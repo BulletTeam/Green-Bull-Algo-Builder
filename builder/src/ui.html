@@ -134,21 +134,102 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
 .lbox canvas{position:absolute;inset:0;width:100%;height:100%}
 .lstat{font-size:11.5px;color:var(--mut);padding:6px 4px 0;min-height:16px}
 .lst-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#3a4a41;margin-right:5px}.lst-dot.on{background:#2ee27d;box-shadow:0 0 6px #2ee27d}
+
+/* ===== THEME v2 — GREEN BULL neon-glass (ডিজাইন-মকআপ অনুযায়ী) ===== */
+:root{--bg:#030a06;--card:#07110c;--line:#14392a;--line2:#1f6b43;--ac:#1fff72;--ac2:#10c955;--g:#2cff7d;--neon:#2cff7d}
+body{background:radial-gradient(1100px 520px at 70% -180px,#0f4a28 0%,transparent 60%),radial-gradient(700px 360px at 0% 30%,#0a2c1b88 0%,transparent 70%),
+ linear-gradient(115deg,transparent 62%,#1fff7210 62.2%,transparent 62.6%),linear-gradient(115deg,transparent 70%,#1fff7208 70.2%,transparent 70.5%),var(--bg);background-attachment:fixed}
+header.top{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 14px;background:linear-gradient(180deg,#071a0fee,#040e08e6);border-bottom:1px solid #1fff7233}
+header.top:after{background:linear-gradient(90deg,transparent,#1fff72cc,transparent)}
+.brand{gap:10px;flex:0 0 auto}
+.logo{width:50px;height:50px;border-radius:14px;background:radial-gradient(circle at 50% 35%,#0e3a20,#04100a);box-shadow:0 0 0 1px #1fff7255,0 0 22px #1fff7255}
+.logo svg{width:38px;height:38px;filter:drop-shadow(0 0 6px #2cff7d)}
+h1{font-size:19px;letter-spacing:.8px;text-transform:uppercase}
+h1 span{background:none;color:#2cff7d;-webkit-text-fill-color:#2cff7d;text-shadow:0 0 14px #2cff7d77}
+.tag{color:#3fe58a;font-size:10px;letter-spacing:.6px;text-transform:none;font-style:italic}
+.sub1{font-size:12px;color:#d7efe0;line-height:1.1;margin-top:1px}
+.tick{display:flex;gap:0;flex:1 1 320px;min-width:0;overflow-x:auto;scrollbar-width:none;border:1px solid #1fff7233;border-radius:16px;background:#050f09cc;order:3;width:100%}
+.tick::-webkit-scrollbar{display:none}
+.tk{flex:1 0 auto;padding:6px 14px;border-right:1px solid #14392a;min-width:108px}
+.tk:last-child{border-right:0}
+.tk small{display:block;font-size:10px;letter-spacing:.8px;color:#a9d3bd;text-transform:uppercase}
+.tk b{font-size:14px;font-weight:700;white-space:nowrap}
+.tk i{font-style:normal;font-size:11px;font-weight:700;margin-left:6px}
+.tk i.up{color:#2cff7d}.tk i.dn{color:#ff5a67}
+.tk u{text-decoration:none;font-size:8px;margin-left:5px;padding:1px 4px;border-radius:5px;border:1px solid #1f6b43;color:#7fe0a8}
+#dinfo{order:4;width:100%}
+.avpill{margin-left:auto;background:#06150d;border-color:#1fff7244;padding:4px 12px 4px 5px;order:2}
+.avpill .av{width:30px;height:30px;background:linear-gradient(135deg,#1fff72,#0f9a49)}
+.card{border:1px solid #1fff7226;border-radius:18px;background:linear-gradient(180deg,#08140eee,#050d09f2);box-shadow:0 0 0 1px #1fff720d inset,0 0 26px -12px #1fff7266,0 14px 28px -18px #000}
+.card[open]{border-color:#1fff723d}
+.card>summary{font-size:15px}
+.h2{color:#3fe58a;letter-spacing:1.6px}
+.btn{background:#07150e;border:1px solid #1f6b43;border-radius:12px}
+.btn.p,.btn.g{background:linear-gradient(180deg,#27ff7c,#0fc653);border-color:#6bffa4;color:#02170a;font-weight:800;box-shadow:0 0 18px -2px #1fff7299}
+.bar{background:#050f09f2;border-color:#1fff7233;box-shadow:0 0 26px -10px #1fff72aa}
+select,input[type=text],input[type=number],input[type=password],input[type=date],input[type=time],input[type=tel],input[type=email],input[type=search],input[type=url],textarea{background:#050d09;border-color:#14392a}
+nav{height:60px;border-color:#1fff7233;background:#040e08f2;box-shadow:0 0 28px -10px #1fff7288;overflow:visible}
+nav button.on{background:linear-gradient(180deg,#1fff72,#0fc653);color:#02170a;box-shadow:0 0 16px #1fff7288}
+nav button.home{flex:0 0 58px;height:58px;margin-top:-22px;border-radius:50%;background:radial-gradient(circle at 50% 35%,#0f3d22,#040e08);border:2px solid #2cff7d;color:#2cff7d;box-shadow:0 0 20px #2cff7d88,0 0 0 4px #040e08;padding:0}
+nav button.home svg{width:34px;height:34px;fill:#2cff7d18;stroke-width:2.6;filter:drop-shadow(0 0 5px #2cff7d)}
+nav button.home.on{background:radial-gradient(circle at 50% 35%,#16603a,#05140b);color:#2cff7d;box-shadow:0 0 28px #2cff7dcc,0 0 0 4px #040e08}
+nav button.home span{display:none}
+/* হোম/ড্যাশবোর্ড */
+.sg{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin:0 0 12px}
+.st{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:16px;border:1px solid #1fff7233;background:linear-gradient(135deg,#0b2a18,#07140d);box-shadow:0 0 22px -12px #1fff7288}
+.st .ic{font-size:26px;filter:drop-shadow(0 0 6px #0008)}
+.st small{display:block;font-size:11px;color:#c3dccf}
+.st b{font-size:19px;font-weight:800;display:block;line-height:1.15}
+.st i{font-style:normal;font-size:11px;font-weight:700}
+.st.p{background:linear-gradient(135deg,#1c1740,#0b0e24);border-color:#7a5cff55}
+.st.y{background:linear-gradient(135deg,#33270a,#1a1405);border-color:#f5c54255}
+.st.r{background:linear-gradient(135deg,#3a0f15,#1a070a);border-color:#ff5a6755}
+.st.b{background:linear-gradient(135deg,#0c2437,#07111c);border-color:#4f9cff55}
+.qa{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.qa button{background:#06140d;border:1px solid #1fff7233;border-radius:14px;color:#d7efe0;padding:12px 4px;font-size:11px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer}
+.qa button span{font-size:22px;filter:drop-shadow(0 0 6px #2cff7d88)}
+.rowl{display:flex;justify-content:space-between;gap:8px;padding:7px 2px;border-bottom:1px solid #14392a;font-size:13px}
+.rowl:last-child{border:0}
+.spark{width:100%;height:92px;display:block}
+.hgrid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:900px){
+  header.top{padding:10px 22px;flex-wrap:nowrap}
+  .tick{order:0;width:auto}
+  #dinfo{order:0;width:auto;max-width:260px}
+  .avpill{margin-left:0}
+  nav{position:fixed;left:14px;top:96px;bottom:14px;right:auto;width:206px;height:auto;flex-direction:column;justify-content:flex-start;gap:4px;padding:10px 8px;border-radius:20px;overflow:auto}
+  nav button{flex:0 0 auto;flex-direction:row;justify-content:flex-start;gap:12px;font-size:13px;padding:11px 14px;letter-spacing:.2px;border-radius:12px}
+  nav button svg{width:20px;height:20px}
+  nav button.home{order:-1;flex:0 0 auto;width:auto;height:auto;margin:0;border-radius:12px;border:1px solid #1fff7244;box-shadow:none;background:transparent;padding:11px 14px;color:#6f857b}
+  nav button.home span{display:inline}
+  nav button.home svg{width:20px;height:20px;filter:none;fill:none;stroke-width:1.8}
+  nav button.home.on{color:#02170a;background:linear-gradient(180deg,#1fff72,#0fc653);box-shadow:0 0 16px #1fff7288}
+  main{margin-left:240px;max-width:1120px;padding:16px 22px 120px}
+  .bar{left:240px;right:22px;bottom:14px;max-width:1076px}
+  #prog{left:240px;bottom:62px}
+  .sg{grid-template-columns:repeat(4,1fr)}
+  .hgrid{grid-template-columns:1.6fr 1fr}
+  .lbox{height:420px}
+}
+@media(max-width:380px){.qa{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
-<header class="top"><div class="brand"><div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-6 4 3 7-9"/><path d="M15 5h5v5"/></svg></div><div><h1>Green Bull <span>Algo Builder</span></h1><div class="tag">Quant Strategy Lab · Backtest · Optimize</div></div></div><div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div><button class="avpill" id="avatar" title="প্রোফাইল হাব"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="bull" viewBox="0 0 64 64"><path d="M5 7c0 14 8 23 19 25M59 7c0 14-8 23-19 25" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M24 32l-4 9 6 14h12l6-14-4-9c-5-3-11-3-16 0z" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/><path d="M25 39l5 2M39 39l-5 2M28 50q4 3 8 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol></svg>
+<header class="top"><div class="brand"><div class="logo" style="color:#2cff7d"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div><div><h1>Green <span>Bull</span></h1><div class="sub1">The Quant Analysis Lab</div><div class="tag">Trade Smarter. Not Harder.</div></div></div><div class="tick" id="tick"><div class="tk"><small>মার্কেট</small><b>লোড হচ্ছে…</b></div></div><div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div><button class="avpill" id="avatar" title="প্রোফাইল হাব"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></header>
 <nav>
-  <button data-tab="build" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Strategy</button>
+  <button data-tab="build"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Strategy</button>
   <button data-tab="res"><svg viewBox="0 0 24 24"><path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/></svg>Results</button>
   <button data-tab="tune"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>Optimize</button>
+  <button data-tab="home" class="home" style="color:#2cff7d"><svg viewBox="0 0 64 64"><use href="#bull"/></svg><span>Home</span></button>
   <button data-tab="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
   <button data-tab="paper"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Paper</button>
   <button data-tab="pre"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
   <button data-tab="data"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
 </nav>
 <main>
-  <section id="t-build"></section>
+  <section id="t-home"></section>
+  <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
   <section id="t-tune" hidden></section>
   <section id="t-ai" hidden></section>
@@ -1975,10 +2056,12 @@ async function loadPaperList() {
 /* ---------- ট্যাব ---------- */
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  for (const k of ['build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
-  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data' || t === 'paper') ? 'none' : ''; }
+  for (const k of ['home', 'build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'home' || t === 'ai' || t === 'pre' || t === 'data' || t === 'paper') ? 'none' : ''; }
   if (t === 'res') drawEq();
   if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
+  if (t !== 'home') { const hm_ = $('#t-home'); if (hm_) hm_.innerHTML = ''; }   // চার্ট-স্ট্রিম বন্ধ হয়
+  if (t === 'home') renderHome();
   if (t === 'data') renderData();
   if (t === 'ai') renderAI();
   if (t === 'paper') { renderPaper(); paperPoll(); }
@@ -2123,6 +2206,52 @@ function chartCmd(text) {
   return liveChartCard({symbol: ['BN', 'N50', 'FIN', 'SEN'].includes(a) ? a : undefined, tf: m[2] ? +m[2] : 5});
 }
 
+
+/* ---------- হোম / ড্যাশবোর্ড + টিকার ---------- */
+async function loadTicker() {
+  try { const r = await api('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
+    (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
+      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), x.src === 'live' ? h('u', {}, 'LIVE') : h('u', {}, 'DB')))));
+  } catch (e) {}
+}
+function spark(cv, ys, col) {
+  const W = cv.clientWidth || 300, H = cv.clientHeight || 92, dpr = window.devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H); if (!ys || ys.length < 2) return;
+  const mn = Math.min(0, ...ys), mx = Math.max(0, ...ys), Y = v => 6 + (mx - v) / ((mx - mn) || 1) * (H - 12), X = i => i / (ys.length - 1) * (W - 2) + 1;
+  const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, col + '66'); gr.addColorStop(1, col + '00');
+  g.beginPath(); ys.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.lineTo(W, Y(0)); g.lineTo(0, Y(0)); g.closePath(); g.fillStyle = gr; g.fill();
+  g.beginPath(); ys.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.strokeStyle = col; g.lineWidth = 2; g.shadowColor = col; g.shadowBlur = 8; g.stroke();
+}
+function renderHome() {
+  const root = $('#t-home'); root.innerHTML = '';
+  const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null, none = 'Run দিলে দেখা যাবে';
+  const tile = (c, ic, l, v, sub, cc) => h('div', {class: 'st ' + c}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {class: cc || ''}, v), h('i', {style: 'color:var(--mut)'}, sub || '')));
+  root.append(h('div', {class: 'sg'},
+    tile('', '📈', 'নেট P&L (শেষ রান)', A ? inr(A.net) : '—', A ? A.n + ' ট্রেড' : none, A ? cls(A.net) : ''),
+    tile('p', '🎯', 'Profit Factor', A ? f2(A.pf) : '—', A ? 'RR ' + f2(A.rr) : none),
+    tile('y', '🏆', 'Win Rate', A ? A.win.toFixed(1) + '%' : '—', A ? 'গড় লাভ ÷ গড় লস' : none),
+    tile('r', '🛡', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : none, A ? 'neg' : '')));
+  const left = h('div', {}, h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: true}));
+  const right = h('div', {});
+  const eq = h('canvas', {class: 'spark'});
+  right.append(h('div', {class: 'h2'}, '⚡ Quick Actions'), h('div', {class: 'qa'},
+    h('button', {on: {click: () => { showTab('build'); setTimeout(() => $('#run').click(), 80); }}}, h('span', {}, '▶'), 'Run Backtest'),
+    h('button', {on: {click: () => showTab('build')}}, h('span', {}, '🧩'), 'Create Strategy'),
+    h('button', {on: {click: () => showTab('paper')}}, h('span', {}, '📄'), 'Paper / Live'),
+    h('button', {on: {click: () => showTab('ai')}}, h('span', {}, '🤖'), 'AI Advisor')),
+    h('div', {class: 'h2'}, '📊 Strategy Performance'), h('div', {class: 'card', style: 'padding:10px 12px'}, eq,
+      h('div', {class: 'note', style: 'margin:4px 0 0'}, A ? 'শেষ রানের ইকুইটি কার্ভ · Sharpe ' + (LAST.an && LAST.an.sharpe != null ? Number(LAST.an.sharpe).toFixed(2) : '—') : 'এখনও কোনো রান নেই — Strategy ট্যাবে ▶ Run দিন।')));
+  const rec = h('div', {class: 'card', style: 'padding:6px 12px'}, h('div', {class: 'note'}, 'লোড হচ্ছে…'));
+  right.append(h('div', {class: 'h2'}, '🗂 সাম্প্রতিক স্ট্র্যাটেজি'), rec);
+  root.append(h('div', {class: 'hgrid'}, left, right));
+  setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#2cff7d'); }, 30);
+  Promise.all([api('/api/vault/list', {}), api('/api/paper/list')]).then(([v, p]) => { rec.innerHTML = '';
+    (v.items || []).slice(0, 4).forEach(it => rec.append(h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '📌 ' : '') + it.name), h('span', {style: 'color:var(--mut)'}, it.folder))));
+    (p.list || []).slice(0, 3).forEach(x => rec.append(h('div', {class: 'rowl'}, h('span', {}, '📄 ' + (x.name || x.id)), h('span', {class: x.net >= 0 ? 'pos' : 'neg'}, inr(x.net || 0)))));
+    if (!rec.children.length) rec.append(h('div', {class: 'note'}, 'এখনও কিছু সেভ নেই।'));
+  }).catch(() => {});
+}
+
 /* ---------- প্রোফাইল হাব ---------- */
 let PROF = null, PD = null;
 const BROKERS = {
@@ -2261,7 +2390,7 @@ $('#avatar').addEventListener('click', openProfile);
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    renderBuild(); renderPresets(); loadProf();
+    renderBuild(); renderPresets(); loadProf(); loadTicker(); setInterval(loadTicker, 20000); showTab('home');
   } catch (e) {
     $('#dinfo').innerHTML = '<span class="pl" style="color:#ff8a8a">ত্রুটি: ' + e.message + '</span>';
   }

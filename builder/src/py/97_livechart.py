@@ -428,3 +428,44 @@ def chart_stream(h, q):
             h.close_connection = True
         except Exception:
             pass
+
+
+# ---------------- হেডার-টিকার (/api/ticker) ----------------
+TICK_CACHE = {"t": 0.0, "v": None}
+TICK_NAMES = [("N50", "NIFTY 50"), ("BN", "BANK NIFTY"), ("FIN", "FIN NIFTY"), ("SEN", "SENSEX")]
+
+
+def ticker_data():
+    """Upstox টোকেন থাকলে লাইভ (আজকের ওপেনের তুলনায়), না থাকলে ডেটাবেসের শেষ ক্লোজ (আগের দিনের ক্লোজের তুলনায়) — শুধু লোড করা সিম্বলের জন্য। ১৫ সেকেন্ড ক্যাশ"""
+    now = time.time()
+    if TICK_CACHE["v"] is not None and now - TICK_CACHE["t"] < 15:
+        return TICK_CACHE["v"]
+    D = DATA.get("D")
+    inst = (DATA.get("src") or {}).get("inst")
+    try:
+        tok = profile_token(get_current_user(), "upstox")
+    except Exception:
+        tok = ""
+    items, live_n = [], 0
+    for k, nm in TICK_NAMES:
+        it = {"sym": k, "name": nm, "ltp": None, "chg": None, "pct": None, "src": None}
+        if tok and k in LIVE_KEYS:
+            try:
+                st, rows = make_feed("upstox").spot_today(LIVE_KEYS[k])
+                if st == 200 and rows:
+                    ltp, ref = rows[-1][4], rows[0][1]
+                    it.update(ltp=ltp, chg=ltp - ref, pct=(ltp - ref) / ref * 100 if ref else 0, src="live")
+                    live_n += 1
+            except Exception:
+                pass
+        if it["ltp"] is None and D is not None and ((inst or "BN") == k):
+            days = np.unique(D.day)
+            if len(days) >= 2:
+                last_d, prev_d = days[-1], days[-2]
+                ltp = float(D.c[D.day == last_d][-1])
+                pc = float(D.c[D.day == prev_d][-1])
+                it.update(ltp=ltp, chg=ltp - pc, pct=(ltp - pc) / pc * 100 if pc else 0, src="db")
+        items.append(it)
+    out = {"items": items, "live": live_n > 0, "t": dt.datetime.now().strftime("%H:%M:%S")}
+    TICK_CACHE.update(t=now, v=out)
+    return out

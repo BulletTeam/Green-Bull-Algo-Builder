@@ -102,3 +102,6 @@ Black-Scholes IV/Greeks, ৯টি টেমপ্লেট (Short Straddle/Stra
 
 ## লাইভ চার্ট
 Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, বা AI ট্যাবের বক্সে `/chart BN 5`। TradingView Lightweight Charts v4.2.3 (CDN; না এলে নিজস্ব canvas)। সার্ভার-সাইড SSE: `/api/chart/stream?symbol=BN&tf=5&feed=auto|upstox|replay|db&ov=ema:20,st:10:3`। নতুন ব্রোকার ফিড: `register_chart_feed(name, factory)` (`97_livechart.py`)।
+
+## নতুন থিম (Neon-Glass)
+ডেস্কটপে বাঁ-সাইডবার, মোবাইলে মাঝখানে বুল-বাটনসহ বটম নেভ; উপরে মার্কেট টিকার (`/api/ticker` — Upstox টোকেন থাকলে লাইভ, নইলে ডেটাবেসের শেষ ক্লোজ; কেবল সেই সিম্বল যার ডেটা আছে); **Home** ট্যাবে শেষ রানের KPI, লাইভ চার্ট, Quick Actions, সাম্প্রতিক স্ট্র্যাটেজি। সব সংখ্যা আসল ডেটা থেকে — নকল/ডেমো মান নেই।

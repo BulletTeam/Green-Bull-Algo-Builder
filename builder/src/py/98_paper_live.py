@@ -760,6 +760,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path == "/api/ticker":
+                return self._json(clean(ticker_data()))
             if u.path == "/api/chart/feeds":
                 return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
