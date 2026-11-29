@@ -1,0 +1,243 @@
+UPD = {"running": False, "log": [], "started": ""}
+
+
+def run_update(backend_dir, db_dir):
+    """backend-এর ডাউনলোডারগুলো পালা করে চালায়: স্পট → ফিউচার ভলিউম → অপশন"""
+    env = dict(os.environ, GB_HOME=db_dir, PYTHONUNBUFFERED="1")
+    try:
+        for name, script in (("স্পট", "downloader.py"), ("ফিউচার ভলিউম", "futures.py"), ("অপশন", "options.py")):
+            UPD["log"].append("== %s ==" % name)
+            p = subprocess.Popen([sys.executable, "-u", script], cwd=backend_dir, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in p.stdout:
+                UPD["log"].append(line.rstrip())
+                del UPD["log"][:-300]
+            p.wait()
+            if p.returncode:
+                UPD["log"].append("⚠ %s ধাপ ত্রুটিতে থেমেছে (কোড %s)" % (name, p.returncode))
+    except Exception as e:
+        UPD["log"].append("ত্রুটি: %s" % e)
+    finally:
+        UPD["running"] = False
+
+
+def start_job(kind, payload):
+    JOB_N[0] += 1
+    jid = str(JOB_N[0])
+    JOBS[jid] = {"status": "queued", "progress": 0.0}
+    for old in list(JOBS.keys())[:-20]:
+        JOBS.pop(old, None)
+
+    def work():
+        with RUN_LOCK:
+            JOBS[jid]["status"] = "running"
+            t0 = dt.datetime.now()
+            try:
+                prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
+                D = DATA["D"]
+                if kind == "run":
+                    res = backtest(D, payload["settings"], progress=prog)
+                elif kind == "sell":
+                    res = sell_backtest(D, payload["settings"], progress=prog)
+                elif kind == "sellprev":
+                    o_ = payload.get("opts") or {}
+                    cfg_ = payload["settings"]
+                    if "cases" in (cfg_ or {}):            # একীভূত Case → সেলিং-কনফিগ
+                        st_ = norm_settings(cfg_)
+                        ci_ = int(o_.get("case", 0))
+                        cfg_ = unified_to_sell_cfg(st_, st_["cases"][ci_])
+                        cfg_["entry"]["time"] = st_["cases"][ci_]["entry_time"] if st_["cases"][ci_]["trigger"] != "cond" else st_["general"]["win_from"]
+                    res = sell_preview(D, cfg_, o_.get("date"))
+                elif kind == "portfolio":
+                    res = portfolio_run(D, payload["settings"], progress=prog)
+                elif kind == "stress":
+                    res = stress_test(D, payload["settings"])
+                elif kind == "advise2":
+                    res = advise3(D, payload["settings"], payload.get("opts", {}), progress=prog)
+                elif kind == "advise":
+                    res = advise(D, payload["settings"], payload.get("opts", {}), progress=prog)
+                elif kind == "multi":
+                    res = run_multi(payload, prog)
+                else:
+                    res = run_sweep(D, payload["settings"], payload["params"], progress=prog)
+                JOBS[jid].update(status="done", progress=1.0, result=clean(res),
+                                 secs=(dt.datetime.now() - t0).total_seconds())
+            except Exception as e:
+                traceback.print_exc()
+                JOBS[jid].update(status="error", error="%s: %s" % (type(e).__name__, e))
+    threading.Thread(target=work, daemon=True).start()
+    return jid
+
+
+def data_info():
+    D = DATA["D"]
+    ex = []
+    for e in D.expiries:
+        lo, hi = D.exp_range[e]
+        ex.append({"expiry": day_str(e), "lot": D.exp_lot.get(e), "from": day_str(lo // 1440), "to": day_str(hi // 1440),
+                   "ce": int(len(D.strikes.get((e, "CE"), []))), "pe": int(len(D.strikes.get((e, "PE"), [])))})
+    src = DATA.get("src") or {}
+    return {"spot_from": day_str(D.du[0]), "spot_to": day_str(D.du[-1]), "spot_days": int(len(D.du)),
+            "expiries": ex, "contracts": len(D.opt), "base": BASE_TF,
+            "name": src.get("name", "BankNifty"), "inst": src.get("inst", ""), "mode": src.get("mode", "csv"),
+            "from": src.get("from", ""), "to": src.get("to", ""),
+            "vol_days": int(len(np.unique(D.day[D.v > 0])))}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body if isinstance(body, (bytes, bytearray)) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(clean(obj), ensure_ascii=False))
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        try:
+            if u.path in ("/", "/index.html"):
+                return self._send(200, HTML, "text/html")
+            if u.path == "/api/meta":
+                return self._json({"sources": SOURCES, "ops": OPS, "defaults": default_settings(),
+                                   "case": default_case(1), "slot": slot(), "info": data_info(), "case_templates": case_templates(),
+                                   "sell": {"templates": sell_templates(), "defaults": sell_defaults()},
+                                   "datasets": (datasets_info(DATA["src"]["db_dir"]) if (DATA.get("src") or {}).get("mode") == "db" else None),
+                                   "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": vault_backend().root()})
+            if u.path == "/api/update/status":
+                return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
+            if u.path == "/api/paper/status":
+                return self._json(clean(paper_status()))
+            if u.path.startswith("/api/profile/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                bd["include_secrets"] = bd.get("include_secrets") == "1"
+                return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
+            if u.path == "/api/chart/stream":
+                return chart_stream(self, parse_qs(u.query))
+            if u.path == "/api/ticker":
+                return self._json(clean(ticker_data()))
+            if u.path == "/api/chart/feeds":
+                return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
+            if u.path == "/api/paper/list":
+                return self._json(paper_list())
+            if u.path == "/api/job":
+                jid = parse_qs(u.query).get("id", [""])[0]
+                j = JOBS.get(jid)
+                return self._json(j if j else {"status": "error", "error": "job নেই"})
+            return self._send(404, "not found", "text/plain")
+        except Exception as e:
+            traceback.print_exc()
+            return self._json({"error": str(e)}, 500)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            if u.path == "/api/chart/cfg":
+                cid = uuid.uuid4().hex[:8]
+                CHART_CFG[cid] = body.get("settings") or {}
+                while len(CHART_CFG) > 20:
+                    CHART_CFG.pop(next(iter(CHART_CFG)))
+                return self._json({"cfg": cid})
+            if u.path == "/api/paper/start":
+                return self._json({"id": paper_start(body)})
+            if u.path == "/api/copilot":
+                key = llm_key(body.get("key"))
+                LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
+                if not key:
+                    return self._json({"error": "API Key দেওয়া নেই (এটি ঐচ্ছিক ফিচার; অফলাইন অ্যাডভাইজার Key ছাড়াই চলে)"})
+                try:
+                    if body.get("mode") == "idea":
+                        return self._json({"case": copilot_idea(str(body.get("text", ""))[:1500], key)})
+                    return self._json({"text": copilot_explain(body.get("payload") or {}, key)})
+                except Exception as e:
+                    return self._json({"error": str(e)})
+            if u.path == "/api/live/test":
+                src = DATA.get("src") or {}
+                return self._json(live_selftest(body.get("inst") or src.get("inst") or "N50", body.get("provider", "upstox")))
+            if u.path == "/api/alert/test":
+                ok = tg_send({"token": str(body.get("token", "")).strip(), "chat": str(body.get("chat", "")).strip()}, "✅ Green Bull Algo Builder: Telegram অ্যালার্ট সংযোগ ঠিক আছে")
+                return self._json({"ok": bool(ok), "error": None if ok else "Token ও Chat ID দুটোই দিন"})
+            if u.path == "/api/paper/stop":
+                PAPER["stop"] = True
+                return self._json({"ok": True})
+            if u.path == "/api/paper/reset":
+                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
+                    return self._json({"error": "আগে থামান"}, 400)
+                PAPER["sess"] = None
+                return self._json({"ok": True})
+            if u.path == "/api/paper/load":
+                ls = STORE.get_session(get_current_user(), body.get("id"))
+                if not ls:
+                    return self._json({"error": "সেশন নেই"}, 404)
+                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
+                    return self._json({"error": "আগে চলমান সেশন থামান"}, 400)
+                PAPER["sess"] = ls
+                PAPER["sess"].setdefault("today", [])
+                PAPER["sess"]["open"] = None
+                return self._json({"ok": True})
+            if u.path == "/api/start":
+                return self._json({"id": start_job(body["kind"], body)})
+            if u.path == "/api/update":
+                src = DATA.get("src")
+                bd = DATA.get("backend") or ""
+                if not src or src.get("mode") != "db":
+                    return self._json({"error": "আপডেট শুধু --db মোডে"}, 400)
+                if not os.path.exists(os.path.join(bd, "downloader.py")):
+                    return self._json({"error": "backend ফোল্ডার পাওয়া যায়নি: %s (--backend দিয়ে দিন)" % bd}, 400)
+                if UPD["running"]:
+                    return self._json({"started": False})
+                UPD.update(running=True, log=[], started=dt.datetime.now().isoformat(timespec="seconds"))
+                threading.Thread(target=run_update, args=(bd, src["db_dir"]), daemon=True).start()
+                return self._json({"started": True})
+            if u.path == "/api/load":
+                src = DATA.get("src")
+                if not src or src.get("mode") != "db":
+                    return self._json({"error": "এই মোড CSV-র। SQLite ডেটার জন্য --db দিয়ে চালান"}, 400)
+                inst = str(body.get("inst", "")).upper()
+                with RUN_LOCK:
+                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None)
+                    d = DATA["D"]
+                    src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
+                info = data_info()
+                if not info["expiries"]:
+                    info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
+                return self._json({"info": info})
+            if u.path == "/api/sell/chain":
+                with RUN_LOCK:
+                    return self._json(clean(sell_chain(DATA["D"], body.get("settings"), body)))
+            if u.path == "/api/chart":
+                with RUN_LOCK:
+                    return self._json(chart_data(DATA["D"], body["settings"], body))
+            if u.path == "/api/chart/live/config":
+                return self._json({"cfg": chart_cfg_put(body)})
+            if u.path.startswith("/api/vault/"):
+                return self._json(vault_api(u.path[len("/api/vault/"):], body))
+            if u.path.startswith("/api/profile/"):
+                return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
+                return self._json(list_api(u.path[5:], body, get_current_user(self)))
+            if u.path == "/api/preset/save":
+                p = load_user_presets()
+                p[body["name"]] = body["settings"]
+                save_user_presets(p)
+                return self._json({"ok": True, "user": p})
+            if u.path == "/api/preset/delete":
+                p = load_user_presets()
+                p.pop(body["name"], None)
+                save_user_presets(p)
+                return self._json({"ok": True, "user": p})
+            return self._send(404, "not found", "text/plain")
+        except Exception as e:
+            traceback.print_exc()
+            return self._json({"error": str(e)}, 500)
+
+

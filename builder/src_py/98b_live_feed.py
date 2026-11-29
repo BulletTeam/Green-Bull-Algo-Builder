@@ -1,0 +1,272 @@
+LIVE_KEYS = {"BN": "NSE_INDEX|Nifty Bank", "N50": "NSE_INDEX|Nifty 50", "FIN": "NSE_INDEX|Nifty Fin Service",
+             "SEN": "BSE_INDEX|SENSEX"}
+
+
+def ist_now():
+    n = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(hours=5, minutes=30)
+    return int((n.date().toordinal() - 719163) * 1440 + n.hour * 60 + n.minute), n.second
+
+
+def _cmin(ts):
+    """Upstox ক্যান্ডেলের সময় ('2026-11-27T09:15:00+05:30') → IST মিনিট (epoch থেকে)"""
+    p = pd.Timestamp(str(ts))
+    if p.tzinfo is not None:
+        p = p.tz_localize(None)
+    return int((p - EPOCH) // pd.Timedelta(minutes=1))
+
+
+def _exp_date(x):
+    if isinstance(x, (int, float)):
+        return (dt.datetime.fromtimestamp(x / 1000.0, dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(hours=5, minutes=30)).date()
+    return dt.date.fromisoformat(str(x)[:10])
+
+
+class UpstoxFeed:
+    name = "Upstox"
+    V2 = "https://api.upstox.com/v2"
+    V3 = "https://api.upstox.com/v3"
+    token_fn = None
+
+    def __init__(self, token_file, token_fn=None):
+        self.token_file = token_file
+        self.token_fn = token_fn
+        self.sleep = 0.35
+        self._tl = threading.local()
+
+    def token(self):
+        """প্রথমে প্রোফাইলের টোকেন, না থাকলে upstox_token.txt"""
+        t = ""
+        try:
+            t = (self.token_fn() or "").strip() if self.token_fn else ""
+        except Exception:
+            t = ""
+        if not t:
+            if not os.path.exists(self.token_file):
+                raise ValueError("টোকেন নেই — প্রোফাইল হাবে Upstox Access Token দিন (বা %s রাখুন)" % self.token_file)
+            t = open(self.token_file, encoding="utf-8").read().strip()
+        return t
+
+    def has_token(self):
+        try:
+            return len(self.token()) > 10
+        except ValueError:
+            return False
+
+    @property
+    def last_body(self):
+        return getattr(self._tl, "b", {})
+
+    @last_body.setter
+    def last_body(self, v):
+        self._tl.b = v
+
+    def get(self, url):
+        tok = self.token()
+        hdr = {"Accept": "application/json", "Authorization": "Bearer " + tok,
+               "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"}
+        try:
+            try:
+                import requests          # backend-এর মতোই (WAF অনেক সময় urllib-এর UA আটকায়)
+                r = requests.get(url, headers=dict(hdr, **{"User-Agent": "python-requests/2.32"}), timeout=30)
+                st, txt = r.status_code, r.text
+            except ImportError:
+                import urllib.request, urllib.error
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=30) as r:
+                        st, txt = r.status, r.read().decode("utf-8")
+                except urllib.error.HTTPError as e:
+                    st, txt = e.code, e.read().decode("utf-8", "replace")
+        except Exception as e:
+            return 0, {"error": str(e)}
+        try:
+            body = json.loads(txt or "{}")
+        except Exception:
+            body = {"raw": (txt or "")[:200]}
+        self.last_body = body
+        time.sleep(self.sleep)
+        return st, body
+
+    @staticmethod
+    def why(body):
+        """ব্যর্থ উত্তর থেকে ছোট কারণ-বাক্য (বিশ্লেষণের জন্য)"""
+        try:
+            e = (body.get("errors") or [{}])[0]
+            return (e.get("message") or e.get("errorCode") or body.get("message") or body.get("error") or body.get("raw") or "")[:140]
+        except Exception:
+            return ""
+
+    def _candles(self, key):
+        from urllib.parse import quote
+        st, body = self.get("%s/historical-candle/intraday/%s/minutes/1" % (self.V3, quote(key, safe="")))
+        if st == 401:
+            raise ValueError("Upstox টোকেন কাজ করছে না (401) — নতুন টোকেন দিন")
+        cs = ((body or {}).get("data") or {}).get("candles") or []
+        rows = []
+        for r in cs:
+            try:
+                rows.append((_cmin(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)))
+            except Exception:
+                pass
+        rows.sort()
+        return st, rows
+
+    def spot_today(self, key):
+        return self._candles(key)
+
+    def option_today(self, ikey):
+        return self._candles(ikey)
+
+    def contracts(self, key):
+        from urllib.parse import quote
+        st, body = self.get("%s/option/contract?instrument_key=%s" % (self.V2, quote(key, safe="")))
+        if st == 401:
+            raise ValueError("Upstox টোকেন কাজ করছে না (401) — নতুন টোকেন দিন")
+        d = (body or {}).get("data")
+        return st, (d if isinstance(d, list) else [])
+
+
+LIVE_FEEDS = {"upstox": UpstoxFeed}
+
+
+def make_feed(name):
+    cls = LIVE_FEEDS.get(name)
+    if cls is None:
+        raise ValueError("এই ব্রোকারের ফিড এখনো নেই: %s" % name)
+    src = DATA.get("src") or {}
+    uid = get_current_user()
+    feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
+    feed.token_fn = lambda: profile_token(uid, "upstox")
+    return feed
+
+
+class LiveState:
+    def __init__(self, feed, inst, band, min_dte):
+        self.feed, self.inst, self.band, self.min_dte = feed, inst, band, min_dte
+        self.key = LIVE_KEYS[inst]
+        self.contracts = None       # নির্বাচিত এক্সপায়ারির কন্ট্র্যাক্ট: {(typ, strike): (ikey, lot)}
+        self.expiry = None
+        self.spot = []
+        self.opt = {}               # (typ, strike) -> rows
+        self.fetched = set()
+        self.last_err = ""
+
+    def pick_expiry(self, today):
+        st, cons = self.feed.contracts(self.key)
+        if st != 200 or not cons:
+            raise ValueError("কন্ট্র্যাক্ট তালিকা আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
+        by = {}
+        for c in cons:
+            try:
+                e = _exp_date(c.get("expiry"))
+                stk = float(c.get("strike_price"))
+            except Exception:
+                continue
+            if c.get("instrument_type") in ("CE", "PE") and c.get("instrument_key"):
+                by.setdefault(e, {})[(c["instrument_type"], stk)] = (c["instrument_key"], int(c.get("lot_size") or 0))
+        tgt = dt.date.fromordinal(719163 + today) + dt.timedelta(days=self.min_dte)
+        ex = [e for e in sorted(by) if e >= tgt]
+        if not ex:
+            raise ValueError("আজ বা পরের কোনো এক্সপায়ারি পাওয়া যায়নি")
+        self.expiry = ex[0]
+        self.contracts = by[self.expiry]
+
+    def refresh(self, now):
+        today = now // 1440
+        if self.contracts is None:
+            self.pick_expiry(today)
+        st, rows = self.feed.spot_today(self.key)
+        if st != 200:
+            raise ValueError("স্পট ক্যান্ডেল আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
+        self.spot = [r for r in rows if r[0] // 1440 == today]
+        if not self.spot:
+            return False
+        strikes = sorted({k[1] for k in self.contracts})
+        last = self.spot[-1][4]
+        i = int(np.argmin(np.abs(np.array(strikes) - last)))
+        for j in range(max(0, i - self.band), min(len(strikes), i + self.band + 1)):
+            for typ in ("CE", "PE"):
+                if (typ, strikes[j]) in self.contracts:
+                    self.fetched.add((typ, strikes[j]))
+        from concurrent.futures import ThreadPoolExecutor
+        keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
+        far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
+        self.fetched -= far          # দাম অনেক সরে গেলে পুরনো দূরের স্ট্রাইক আর পোল নয়
+        ks = sorted(self.fetched)
+
+        def one(k):
+            if PAPER["stop"]:
+                return k, 0, []
+            st, r = self.feed.option_today(self.contracts[k][0])
+            return k, st, r
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for k, st, r in ex.map(one, ks):
+                if st == 200:
+                    self.opt[k] = [x for x in r if x[0] // 1440 == today]
+                elif st:
+                    self.last_err = "অপশন %s %s: status %s" % (k[0], k[1], st)
+        return True
+
+    def build(self, Dh, now):
+        """ইতিহাস (Dh-এর শেষ ৩০ দিন) + আজকের লাইভ বার → ডেটা-অবজেক্ট"""
+        today = now // 1440
+        i0 = int(np.searchsorted(Dh.day, today - 30, "left"))
+        i1 = int(np.searchsorted(Dh.day, today, "left"))
+        a = np.array(self.spot, dtype="float64")
+        t = np.r_[Dh.t[i0:i1], a[:, 0].astype("int64")]
+        V = Data()
+        V._bars, V._cache = {}, {}
+        V.t = t
+        V.o, V.h, V.l, V.c, V.v = (np.r_[getattr(Dh, n)[i0:i1], a[:, k]] for n, k in (("o", 1), ("h", 2), ("l", 3), ("c", 4), ("v", 5)))
+        _spot_finish(V, lambda *x: None, view=True)
+        ex = day_int(self.expiry.isoformat())
+        V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
+        lo = hi = None
+        for (typ, stk), rows in self.opt.items():
+            if not rows:
+                continue
+            b = np.array(rows, dtype="float64")
+            V.opt[(ex, typ, float(stk))] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
+            lo = int(b[0, 0]) if lo is None else min(lo, int(b[0, 0]))
+            hi = int(b[-1, 0]) if hi is None else max(hi, int(b[-1, 0]))
+            if self.contracts[(typ, stk)][1]:
+                V.exp_lot[ex] = self.contracts[(typ, stk)][1]
+        if lo is not None:
+            V.exp_range[ex] = (lo, hi)
+        _opt_finish(V, lambda *x: None)
+        return V
+
+
+def live_selftest(inst, provider="upstox"):
+    """সাবধানী কানেকশন টেস্ট: প্রতিটি ধাপের status ও কয়টা বার এল — সমস্যা হলে এই আউটপুট পাঠান।"""
+    out = []
+
+    def ck(name, ok, detail):
+        out.append({"name": name, "ok": bool(ok), "detail": detail})
+    try:
+        feed = make_feed(provider)
+        has = feed.has_token()
+        ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — প্রোফাইল হাবে Upstox Access Token দিন")
+        if not has:
+            return {"checks": out, "all_ok": False}
+        key = LIVE_KEYS[inst]
+        st, rows = feed.spot_today(key)
+        ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", st == 200 and len(rows) > 0,
+           "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ((" — " + UpstoxFeed.why(feed.last_body)) if st != 200 else " (বাজার বন্ধ/ছুটি হলে ০ স্বাভাবিক)")))
+        st, cons = feed.contracts(key)
+        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", st == 200 and len(cons) > 0, "status %s, %d কন্ট্র্যাক্ট%s" % (st, len(cons), (" — " + UpstoxFeed.why(feed.last_body)) if st != 200 else ""))
+        if cons:
+            ex = sorted({_exp_date(c.get("expiry")) for c in cons if c.get("expiry") is not None})
+            ck("এক্সপায়ারি", bool(ex), ", ".join(str(e) for e in ex[:4]))
+            if rows:
+                last = rows[-1][4]
+                e0 = ex[0]
+                cs = [c for c in cons if _exp_date(c.get("expiry")) == e0 and c.get("instrument_type") == "CE"]
+                if cs:
+                    c = min(cs, key=lambda c: abs(float(c["strike_price"]) - last))
+                    st2, r2 = feed.option_today(c["instrument_key"])
+                    ck("অপশন (ATM CE) ১-মিনিট", st2 == 200 and len(r2) > 0, "%s স্ট্রাইক %s: status %s, %d বার" % (e0, c["strike_price"], st2, len(r2)))
+    except Exception as e:
+        ck("ত্রুটি", False, "%s: %s" % (type(e).__name__, e))
+    return {"checks": out, "all_ok": all(c["ok"] for c in out) and len(out) >= 3}
+
+

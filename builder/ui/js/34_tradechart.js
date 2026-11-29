@@ -1,0 +1,356 @@
+/* ---------- একটি ট্রেডের চার্ট (স্পট + প্রিমিয়াম) ---------- */
+const COLS = ['#f1c40f', '#c678dd', '#56b6c2', '#e5894f', '#98c379', '#e06c9f'];
+function hmOf(t) { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
+/* ---------- চার্ট (নতুন): পিঞ্চ-জুম, ক্রসহেয়ার, সিঙ্ক ---------- */
+let CH = {i: 0};
+const CHS = {view: 'both', hide: {}, vol: true, fvg: true, ctx: false, ruler: false};
+const CU = '#26c281', CD = '#ff5d5d';
+function fnum(x, rg) { if (x == null || !isFinite(x)) return '–'; return x.toFixed(rg > 80 ? 0 : rg > 6 ? 1 : 2); }
+function niceStep(span) { for (const s of [300, 600, 900, 1800, 3600, 7200]) if (span / s <= 6.5) return s; return 7200; }
+function setupCv(cv, W, H) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv._w = W; cv._h = H; cv._dpr = dpr; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+}
+function pill(g, txt, x, y, bg, fg, align) {
+  g.font = 'bold 10px sans-serif'; const w = g.measureText(txt).width + 8;
+  const x1 = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+  g.fillStyle = bg; g.beginPath(); (g.roundRect ? g.roundRect(x1, y - 8, w, 16, 4) : g.rect(x1, y - 8, w, 16)); g.fill();
+  g.fillStyle = fg || '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, x1 + w / 2, y + 0.5);
+}
+function drawPane(cv, o, R) {
+  const dpr = cv._dpr, W = cv._w, H = cv._h, g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const padR = 52, padT = 24, padB = o.last ? 20 : 6, x0 = 2, a = R.a, b = R.b;
+  const X = t => x0 + (t - a) / (b - a) * (W - padR - x0);
+  const vis = t => t >= a - 900 && t <= b + 900;
+  let vals = [];
+  (o.bars || []).forEach(k => { if (vis(k.t)) vals.push(k.h, k.l); });
+  (o.lines || []).forEach(L => { if (!L.hide) L.data.forEach(p => { if (vis(p.t)) vals.push(p.v); }); });
+  (o.steps || []).forEach(L => L.pts.forEach(p => { if (vis(p.t)) vals.push(p.v); })); (o.hl || []).forEach(v => vals.push(v)); (o.hlines || []).forEach(L => vals.push(L.v));
+  (o.hist || []).forEach(k => { if (vis(k.t)) vals.push(k.v, 0); });
+  g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
+  if (!vals.length) { g.fillStyle = '#8b96a8'; g.font = '11px sans-serif'; g.fillText(o.title + ' — এই অংশে ডেটা নেই', 8, 14); return; }
+  let mn = Math.min(...vals), mx = Math.max(...vals); if (mx === mn) { mx += 1; mn -= 1; }
+  const rg = mx - mn, pd = rg * 0.07; mn -= pd; mx += pd;
+  const Y = v => padT + (H - padT - padB) * (1 - (v - mn) / (mx - mn));
+  cv._inv = y => mn + (mx - mn) * (1 - (y - padT) / (H - padT - padB));
+  const dec = (mx - mn);
+  g.font = '10px sans-serif'; g.textBaseline = 'middle';
+  for (let k = 0; k <= 4; k++) {
+    const v = mn + (mx - mn) * k / 4, y = Y(v);
+    g.strokeStyle = '#1c2431'; g.lineWidth = 1; g.beginPath(); g.moveTo(x0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillStyle = '#7d889b'; g.textAlign = 'left'; g.fillText(fnum(v, dec), W - padR + 5, y);
+  }
+  const ts = niceStep(b - a);
+  for (let t = Math.ceil(a / ts) * ts; t <= b; t += ts) {
+    const x = X(t); g.strokeStyle = '#1c2431'; g.beginPath(); g.moveTo(x, padT); g.lineTo(x, H - padB); g.stroke();
+    if (o.last) { g.fillStyle = '#7d889b'; g.textAlign = 'center'; g.fillText(hmOf(t), x, H - 8); }
+  }
+  // ট্রেডের সময়কাল ও SL/টার্গেট জোন
+  if (o.zone) {
+    const xa = X(o.zone.a), xb = X(o.zone.b);
+    g.fillStyle = o.zone.color; g.fillRect(xa, padT, Math.max(xb - xa, 1), H - padT - padB);
+    (o.bands || []).forEach(bd => { g.fillStyle = bd.color; const y1 = Y(bd.v1), y2 = Y(bd.v2); g.fillRect(xa, Math.min(y1, y2), Math.max(xb - xa, 1), Math.abs(y2 - y1)); });
+  }
+  (o.hl || []).forEach(v => { g.strokeStyle = '#4d5a70'; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(x0, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]); g.fillStyle = '#7d889b'; g.textAlign = 'left'; g.fillText(v, W - padR + 5, Y(v) - 8); });
+  // BB ব্যান্ড ফিল
+  const up = (o.lines || []).find(L => L.name === 'BB Upper' && !L.hide), lo = (o.lines || []).find(L => L.name === 'BB Lower' && !L.hide);
+  if (up && lo && up.data.length === lo.data.length) {
+    g.fillStyle = 'rgba(86,182,194,.09)'; g.beginPath();
+    up.data.forEach((p, i) => { const x = X(p.t + o.lstep / 2); i ? g.lineTo(x, Y(p.v)) : g.moveTo(x, Y(p.v)); });
+    for (let i = lo.data.length - 1; i >= 0; i--) g.lineTo(X(lo.data[i].t + o.lstep / 2), Y(lo.data[i].v));
+    g.closePath(); g.fill();
+  }
+  // FVG বক্স ও ভলিউম হিস্টোগ্রাম
+  (o.boxes || []).forEach(bx => { const xa = X(bx.a), xb = X(bx.b + o.step), y1 = Y(bx.hi), y2 = Y(bx.lo); g.fillStyle = bx.k === 'bull' ? 'rgba(38,194,129,.14)' : 'rgba(255,93,93,.14)'; g.fillRect(xa, y1, Math.max(xb - xa, 2), Math.max(y2 - y1, 1)); g.fillStyle = bx.k === 'bull' ? '#26c281' : '#ff5d5d'; g.font = '9px sans-serif'; g.textAlign = 'left'; g.fillText('FVG', xa + 2, y1 + 8); });
+  (o.hist || []).forEach(k => { if (!vis(k.t)) return; const w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7), xc = X(k.t + o.step / 2); g.fillStyle = k.up ? 'rgba(38,194,129,.7)' : 'rgba(255,93,93,.7)'; g.fillRect(xc - w / 2, Y(k.v), w, Math.max(1, Y(0) - Y(k.v))); });
+  // ক্যান্ডেল
+  (o.bars || []).forEach(k => {
+    if (!vis(k.t)) return;
+    const upc = k.c >= k.o, col = upc ? CU : CD, xc = X(k.t + o.step / 2), w = Math.max(1, (X(k.t + o.step) - X(k.t)) * 0.7);
+    g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(xc, Y(k.h)); g.lineTo(xc, Y(k.l)); g.stroke();
+    const y1 = Y(Math.max(k.o, k.c)), y2 = Y(Math.min(k.o, k.c)); g.fillRect(xc - w / 2, y1, w, Math.max(1, y2 - y1));
+  });
+  // ইন্ডিকেটর লাইন
+  (o.lines || []).forEach((L, i) => {
+    if (L.hide) return;
+    g.strokeStyle = L.color || COLS[i % COLS.length]; g.lineWidth = 1.6; g.lineJoin = 'round'; g.beginPath(); let first = true, last = null;
+    L.data.forEach(p => { const x = X(p.t + o.lstep / 2), y = Y(p.v); if (first || (last !== null && p.t - last > o.lstep * 3)) g.moveTo(x, y); else g.lineTo(x, y); first = false; last = p.t; }); g.stroke();
+  });
+  // এন্ট্রি / SL / টার্গেট লেভেল
+  (o.hlines || []).forEach(L => {
+    g.strokeStyle = L.color; g.setLineDash([6, 3]); g.lineWidth = 1.1; g.beginPath(); g.moveTo(x0, Y(L.v)); g.lineTo(W - padR, Y(L.v)); g.stroke(); g.setLineDash([]);
+    pill(g, fnum(L.v, 0.1), W - padR + 1, Y(L.v), L.color, '#0b0f14', 'left');
+    g.fillStyle = L.color; g.font = '10px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(L.name, x0 + 4, Y(L.v) - 7);
+  });
+  if (R.ruler && R.ruler.id === cv._id && R.ruler.a) {
+    const A = R.ruler.a, Bp = R.ruler.b || null, xa = X(A.t), ya = Y(A.p);
+    g.fillStyle = '#f5c542'; g.beginPath(); g.arc(xa, ya, 4, 0, 6.3); g.fill();
+    if (Bp) {
+      const xb = X(Bp.t), yb = Y(Bp.p), dp = Bp.p - A.p, pc_ = A.p ? dp / A.p * 100 : 0, nb = Math.round((Bp.t - A.t) / o.step);
+      g.strokeStyle = '#f5c542'; g.lineWidth = 1.5; g.setLineDash([5, 3]); g.beginPath(); g.moveTo(xa, ya); g.lineTo(xb, yb); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.arc(xb, yb, 4, 0, 6.3); g.fill();
+      pill(g, (dp >= 0 ? '+' : '') + fnum(dp, 100) + ' (' + (pc_ >= 0 ? '+' : '') + pc_.toFixed(2) + '%) · ' + nb + ' বার', Math.min(Math.max((xa + xb) / 2, 70), W - padR - 70), Math.min(ya, yb) - 14, '#f5c542', '#0b0f14', 'center');
+    }
+  }
+  // ট্রেইলিং / ব্রেকইভেন SL-এর সিঁড়ি-রেখা
+  (o.steps || []).forEach(L => {
+    if (L.pts.length < 2) return;
+    g.strokeStyle = L.color; g.lineWidth = 1.6; g.setLineDash([2, 2]); g.beginPath();
+    L.pts.forEach((p, i) => { const x = X(p.t + o.step / 2), y = Y(p.v); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke(); g.setLineDash([]);
+    const q = L.pts[L.pts.length - 1]; pill(g, 'SL ' + fnum(q.v, 100), X(q.t + o.step / 2), Y(q.v) + 12, L.color, '#0b0f14', 'center');
+  });
+  // এন্ট্রি → এক্সিট সংযোগ ও মার্কার
+  const mi = (o.marks || []).find(m => m.k === 'in'), mo = (o.marks || []).find(m => m.k === 'out');
+  if (mi && mo) { g.strokeStyle = mo.win ? CU : CD; g.setLineDash([3, 3]); g.lineWidth = 1.4; g.beginPath(); g.moveTo(X(mi.t + o.step / 2), Y(mi.p)); g.lineTo(X(mo.t + o.step / 2), Y(mo.p)); g.stroke(); g.setLineDash([]); }
+  (o.marks || []).forEach(m => {
+    if (m.k === 'part') { const px_ = X(m.t + o.step / 2), py_ = Y(m.p); g.fillStyle = '#f5c542'; g.beginPath(); g.moveTo(px_, py_ - 6); g.lineTo(px_ + 6, py_); g.lineTo(px_, py_ + 6); g.lineTo(px_ - 6, py_); g.closePath(); g.fill();
+      pill(g, m.why + ' ×' + m.q + ' ' + fnum(m.p, 100), Math.min(Math.max(px_, 46), W - padR - 46), py_ - 20, '#f5c542', '#0b0f14', 'center'); return; }
+    const x = X(m.t + o.step / 2), y = Y(m.p), inn = m.k === 'in', col = inn ? '#4f9cff' : (m.win ? CU : CD);
+    g.fillStyle = col; g.beginPath();
+    if (inn) { g.moveTo(x, y + 3); g.lineTo(x - 6, y + 13); g.lineTo(x + 6, y + 13); } else { g.moveTo(x, y - 3); g.lineTo(x - 6, y - 13); g.lineTo(x + 6, y - 13); }
+    g.closePath(); g.fill();
+    pill(g, (inn ? 'IN ' : 'OUT ') + fnum(m.p, 100), Math.min(Math.max(x, 36), W - padR - 36), inn ? y + 25 : y - 25, col, '#0b0f14', 'center');
+  });
+  // শিরোনাম + লেজেন্ড (ট্যাপ করলে লুকায়/দেখায়)
+  g.textAlign = 'left'; g.textBaseline = 'alphabetic'; let lx = 6; o._leg = [];
+  g.font = 'bold 11px sans-serif'; g.fillStyle = '#e8ebf0'; g.fillText(o.title, lx, 14); lx += g.measureText(o.title).width + 10; g.font = '10px sans-serif';
+  (o.lines || []).forEach((L, i) => {
+    const col = L.color || COLS[i % COLS.length], t = '● ' + L.name, w = g.measureText(t).width;
+    if (L.name) { g.fillStyle = L.hide ? '#4d5a70' : col; g.fillText(t, lx, 14); o._leg.push({n: L.name, a: lx - 3, b: lx + w + 3}); lx += w + 10; }
+  });
+  // ক্রসহেয়ার
+  if (R.cx != null) {
+    const x = X(R.cx);
+    if (x >= x0 && x <= W - padR) {
+      g.strokeStyle = '#9aa7bb'; g.lineWidth = 1; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, padT); g.lineTo(x, H - padB); g.stroke();
+      if (R.cy != null && R.cid === o.id) {
+        g.beginPath(); g.moveTo(x0, R.cy); g.lineTo(W - padR, R.cy); g.stroke();
+        const v = mn + (mx - mn) * (1 - (R.cy - padT) / (H - padT - padB));
+        g.setLineDash([]); pill(g, fnum(v, dec), W - padR + 1, R.cy, '#3a4658', '#fff', 'left');
+      }
+      g.setLineDash([]);
+      if (o.last) pill(g, hmOf(R.cx), x, H - 9, '#3a4658', '#fff', 'center');
+    }
+  }
+  g.setLineDash([]);
+}
+function stepSL(d, mIn, mOut) {
+  const sl = d.marks && d.marks.slh; if (!mIn || !mOut || !sl || !sl.length || d.marks.sl0 == null) return [];
+  const pts = [{t: mIn.t, v: d.marks.sl0}]; let cur = d.marks.sl0;
+  sl.forEach(x => { pts.push({t: x.t, v: cur}); pts.push({t: x.t, v: x.p}); cur = x.p; });
+  pts.push({t: mOut.t, v: cur});
+  return [{color: '#e5894f', pts}];
+}
+async function openChart(i) {
+  if (!LAST || !LAST.trades.length) return;
+  i = Math.max(0, Math.min(LAST.trades.length - 1, i)); CH.i = i;
+  let ov = $('#chOv'); if (!ov) { ov = h('div', {id: 'chOv', style: 'position:fixed;inset:0;background:#0b0f14;z-index:30;overflow:auto;-webkit-overflow-scrolling:touch'}); document.body.append(ov); }
+  ov.innerHTML = ''; ov.hidden = false;
+  const T = LAST.trades[i], N = LAST.trades.length, win = T.net > 0;
+  const nav = h('div', {style: 'position:sticky;top:0;z-index:6;background:#0b0f14ee;border-bottom:1px solid #2a3445;padding:8px 10px;display:flex;gap:6px;align-items:center'},
+    h('button', {class: 'btn s', on: {click: () => openChart(i - 1)}}, '◀'),
+    h('div', {style: 'flex:1;text-align:center;line-height:1.2'}, h('b', {}, 'ট্রেড #' + (i + 1) + ' / ' + N), h('div', {style: 'font-size:11px;color:#8b96a8'}, T.date + ' (' + T.dow + ') · ' + T.case)),
+    h('button', {class: 'btn s', on: {click: () => openChart(i + 1)}}, '▶'),
+    h('button', {class: 'btn s', on: {click: () => { const e = ov; if (document.fullscreenElement) document.exitFullscreen(); else if (e.requestFullscreen) e.requestFullscreen().catch(() => {}); }}}, '⤢'),
+    h('button', {class: 'btn s d', on: {click: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); ov.hidden = true; window.removeEventListener('resize', ov._rs || (() => {})); }}}, '✕'));
+  ov.append(nav);
+  const pc = win ? '#26c281' : '#ff5d5d';
+  ov.append(h('div', {style: 'margin:8px 10px;padding:10px 12px;border:1px solid #2a3445;border-left:4px solid ' + pc + ';border-radius:10px;background:#131922'},
+    h('div', {style: 'display:flex;justify-content:space-between;align-items:baseline;gap:8px'},
+      h('span', {style: 'font-weight:600'}, T.side), h('b', {style: 'font-size:20px;color:' + pc}, inr(T.net))),
+    h('div', {style: 'font-size:12px;color:#8b96a8;margin-top:4px'}, 'এক্সপায়ারি ' + T.expiry + ' · DTE ' + T.dte),
+    h('div', {style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px'},
+      [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
+        .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
+    (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+  if (T.basket) {
+    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Qty</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
+      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + l.qty + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
+    ov.append(h('div', {class: 'note', style: 'margin:6px 10px', html: 'মার্জিন ≈ ' + inr(T.margin) + ' · ROM ' + (T.rom == null ? '–' : T.rom + '%') + ' · MTM সর্বোচ্চ ' + inr(T.mtm_peak) + ' / সর্বনিম্ন ' + inr(T.mtm_low) + (T.events && T.events.length ? '<br>ঘটনা: ' + T.events.join(' · ') : '')}));
+    return;
+  }
+  const loading = h('div', {class: 'note', style: 'margin:10px'}, 'চার্ট লোড হচ্ছে...'); ov.append(loading);
+  let d;
+  try { d = await api('/api/chart', {settings: JSON.parse(LASTRUN || JSON.stringify(S)), date: T.date, side: T.side, expiry: T.expiry, in: T.in, out: T.out, entry: T.entry, exit: T.exit, case: T.case, legs: T.legs, slh: T.slh, sl0: T.sl0}); } catch (e) { d = {error: String(e)}; }
+  loading.remove();
+  if (d.error) { ov.append(h('div', {class: 'warn', style: 'margin:10px'}, 'চার্ট আনা যায়নি: ' + d.error)); return; }
+  const t0 = d.spot[0].t, t1 = t0 + 375 * 60, full = t1 - t0, base = d.base * 60, tfs = d.tf * 60;
+  const mIn = d.marks.prem.find(m => m.k === 'in'), mOut = d.marks.prem.find(m => m.k === 'out');
+  const R = {a: t0, b: t1, cx: null, cy: null, cid: null};
+  const zone = mIn && mOut ? {a: mIn.t, b: mOut.t + base, color: win ? 'rgba(38,194,129,.07)' : 'rgba(255,93,93,.07)'} : null;
+  const lv = nm => (d.lines || []).find(l => l.name === nm);
+  const bands = [];
+  if (lv('এন্ট্রি') && lv('SL')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('SL').v, color: 'rgba(255,93,93,.10)'});
+  if (lv('এন্ট্রি') && lv('টার্গেট')) bands.push({v1: lv('এন্ট্রি').v, v2: lv('টার্গেট').v, color: 'rgba(38,194,129,.10)'});
+  const ctl = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap;margin:0 10px 8px'});
+  ov.append(ctl);
+  const ctxBox = h('div', {style: 'margin:0 10px 8px'}); ov.append(ctxBox);
+  const drawCtxBox = () => { ctxBox.innerHTML = ''; if (!CHS.ctx || !d.ctx) return; const cv = h('canvas', {style: 'display:block;border-radius:8px'}); ctxBox.append(h('div', {style: 'font-size:11px;color:#8b96a8;margin-bottom:3px'}, 'মাল্টি-ডে প্রেক্ষাপট (আগের দিনগুলো + আজ, ' + d.tf + 'm বার; PDH/PDL ও গ্যাপ)'), cv); drawCtx(cv, d); };
+  const info = h('div', {style: 'margin:0 10px 8px;min-height:88px;font-size:12px;line-height:1.5;background:#131922;border:1px solid #2a3445;border-radius:8px;padding:6px 9px;color:#c7d0de'}, 'চার্টে আঙুল রাখুন বা টানুন: ক্রসহেয়ার ও মান দেখাবে। দুই আঙুলে জুম/সরানো, ডবল-ট্যাপে পুরো দিন। ওপরের নামে ট্যাপ করলে ইন্ডিকেটর লুকাবে।');
+  ov.append(info);
+  const box = h('div', {style: 'position:relative;margin:0 0 6px;touch-action:pan-y;user-select:none;-webkit-user-select:none'}); ov.append(box);
+  let panes = [];
+  const mk = (id, h_, o) => { const cv = h('canvas', {style: 'display:block;border-bottom:1px solid #1c2431;touch-action:pan-y'}); cv._id = id; cv._H = h_; cv._o = o; return cv; };
+  const lines = (arr, tag) => (arr || []).map(x => ({name: x.name, data: x.data, hide: !!CHS.hide[tag + x.name], tag}));
+  function build() {
+    box.innerHTML = ''; panes = [];
+    const v = CHS.view, single = v !== 'both', Hm = single ? 330 : 250;
+    const list = [];
+    if (v !== 'prem') {
+      list.push(['spot', Hm, {title: 'স্পট ' + d.tf + 'm', bars: d.spot, step: tfs, lstep: tfs, lines: lines(d.overlays, 's:'), zone, boxes: CHS.fvg ? d.fvg : [], hlines: [d.pdh != null ? {v: d.pdh, name: 'PDH', color: '#8b96a8'} : null, d.pdl != null ? {v: d.pdl, name: 'PDL', color: '#8b96a8'} : null].filter(Boolean), marks: d.marks.spot.map(m => Object.assign({win}, m))}]);
+      if (CHS.vol && d.vol && d.vol.length) list.push(['vol', 90, {title: 'ভলিউম (শেষ বারের RVOL: ' + rvolTxt(d) + ')', step: tfs, lstep: tfs, hist: d.vol, zone}]);
+      (d.panes || []).forEach((p, k) => list.push(['sp' + k, 110, {title: p.name, step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
+    }
+    if (v !== 'spot' && d.prem.length) {
+      list.push(['prem', Hm, {title: 'প্রিমিয়াম ' + T.side.replace(/^BUY |^SELL /, '') + (d.pmode ? ' · ' + d.tf + 'm সিগন্যাল' : ''), bars: d.prem, step: base, lstep: tfs, lines: lines(d.pov, 'p:'), hlines: d.lines, steps: stepSL(d, mIn, mOut), zone, bands, marks: d.marks.prem.map(m => Object.assign({win}, m))}]);
+      (d.ppan || []).forEach((p, k) => list.push(['pp' + k, 110, {title: p.name + ' (প্রিমিয়াম)', step: tfs, lstep: tfs, lines: [{name: '', data: p.data, color: '#56b6c2'}], hl: p.hl, zone}]));
+    }
+    if (v !== 'spot' && !d.prem.length) box.append(h('div', {class: 'warn', style: 'margin:10px'}, 'এই কন্ট্র্যাক্টের প্রিমিয়াম ডেটা পাওয়া যায়নি।'));
+    list.forEach(([id, H_, o], k) => { o.id = id; o.last = k === list.length - 1; const cv = mk(id, H_, o); box.append(cv); panes.push(cv); });
+    resize();
+  }
+  function resize() { const W = Math.max(box.clientWidth, 200); panes.forEach(cv => setupCv(cv, W, cv._H)); redraw(); }
+  let raf = 0;
+  function redraw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; panes.forEach(cv => drawPane(cv, cv._o, R)); }); }
+  const plotW = () => (panes[0] ? panes[0]._w : 300) - 52 - 2;
+  const tAt = x => R.a + (x - 2) / plotW() * (R.b - R.a);
+  function setRange(a, b) {
+    const minS = Math.max(base * 6, 1080); let span = Math.min(Math.max(b - a, minS), full);
+    const c = (a + b) / 2; a = c - span / 2; b = c + span / 2;
+    if (a < t0) { b += t0 - a; a = t0; } if (b > t1) { a -= b - t1; b = t1; }
+    R.a = Math.max(a, t0); R.b = Math.min(b, t1); redraw();
+  }
+  const fitDay = () => setRange(t0, t1);
+  const fitTrade = () => { if (mIn && mOut) setRange(mIn.t - 40 * 60, mOut.t + 40 * 60); };
+  const zoom = k => { const c = (R.a + R.b) / 2, s = (R.b - R.a) * k / 2; setRange(c - s, c + s); };
+  const pan = k => { const s = (R.b - R.a) * k; setRange(R.a + s, R.b + s); };
+  const chip = (txt, fn, on) => h('button', {class: 'btn s', style: on ? 'background:#4f9cff;border-color:#4f9cff;color:#fff' : '', on: {click: fn}}, txt);
+  function drawCtl() {
+    ctl.innerHTML = '';
+    [['both', 'দুটোই'], ['spot', 'স্পট'], ['prem', 'প্রিমিয়াম']].forEach(([k, t]) => ctl.append(chip(t, () => { CHS.view = k; drawCtl(); build(); }, CHS.view === k)));
+    ctl.append(chip('পুরো দিন', fitDay), chip('ট্রেডে ফোকাস', fitTrade), chip('＋', () => zoom(0.6)), chip('－', () => zoom(1.6)), chip('⟵', () => pan(-0.3)), chip('⟶', () => pan(0.3)),
+      chip('📏 রুলার', () => { CHS.ruler = !CHS.ruler; R.ruler = null; drawCtl(); redraw(); }, CHS.ruler), chip('▮ ভলিউম', () => { CHS.vol = !CHS.vol; drawCtl(); build(); }, CHS.vol), chip('▭ FVG', () => { CHS.fvg = !CHS.fvg; drawCtl(); build(); }, CHS.fvg), chip('📆 ৩ দিন', () => { CHS.ctx = !CHS.ctx; drawCtl(); drawCtxBox(); }, CHS.ctx));
+  }
+  const find = (arr, t, step) => arr.find(k => t >= k.t && t < k.t + step);
+  function showInfo(t) {
+    const a = find(d.spot, t, tfs), b = find(d.prem, t, base), rows = [];
+    const cl = (x, rg) => x ? 'O ' + fnum(x.o, rg) + ' H ' + fnum(x.h, rg) + ' L ' + fnum(x.l, rg) + ' C ' + fnum(x.c, rg) : '–';
+    const colr = x => x ? (x.c >= x.o ? CU : CD) : '#8b96a8';
+    const sp = h('div', {}, h('b', {}, hmOf(t) + '  '), 'স্পট ', h('span', {style: 'color:' + colr(a)}, cl(a, 100)));
+    const pr = h('div', {}, 'প্রিমিয়াম ', h('span', {style: 'color:' + colr(b)}, cl(b, 10)));
+    info.innerHTML = ''; info.append(sp, pr);
+    const iv = [];
+    const val = (L, step) => { const p = L.data.find(q => t >= q.t && t < q.t + step); return p ? L.name + ' ' + p.v.toFixed(2) : null; };
+    [...(d.overlays || []), ...(d.panes || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s); });
+    [...(d.pov || []), ...(d.ppan || [])].forEach(L => { const s = val(L, tfs); if (s) iv.push(s + ' (প্রি)'); });
+    if (iv.length) info.append(h('div', {style: 'color:#8b96a8'}, iv.join(' · ')));
+  }
+  // টাচ/মাউস
+  const P = new Map(); let pinch = null, tapAt = 0, moved = 0, startXY = null;
+  const local = e => { for (const cv of panes) { const r = cv.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom) return {cv, x: e.clientX - r.left, y: e.clientY - r.top}; } const r = panes[0].getBoundingClientRect(); return {cv: panes[0], x: e.clientX - r.left, y: 0}; };
+  function cross(e) {
+    const L = local(e), t = tAt(L.x), snapped = t0 + Math.floor((t - t0) / base) * base + base / 2;
+    if (t < t0 || t > t1) return;
+    R.cx = snapped; R.cy = L.y; R.cid = L.cv._id; showInfo(snapped); redraw();
+  }
+  box.addEventListener('pointerdown', e => {
+    if (!panes.length) return;
+    P.set(e.pointerId, {x: e.clientX, y: e.clientY}); moved = 0; startXY = {x: e.clientX, y: e.clientY};
+    try { box.setPointerCapture(e.pointerId); } catch (_) {}
+    if (P.size === 2) { const [p, q] = [...P.values()]; const r = box.getBoundingClientRect(); pinch = {d: Math.hypot(p.x - q.x, p.y - q.y) || 1, a: R.a, b: R.b, m: (p.x + q.x) / 2 - r.left}; R.cx = null; }
+    else if (e.pointerType !== 'mouse' || e.button === 0) cross(e);
+  });
+  box.addEventListener('pointermove', e => {
+    if (!panes.length) return;
+    const prev = P.get(e.pointerId);
+    if (prev) { moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); P.set(e.pointerId, {x: e.clientX, y: e.clientY}); }
+    if (P.size >= 2 && pinch) {
+      const [p, q] = [...P.values()], r = box.getBoundingClientRect(), dist = Math.hypot(p.x - q.x, p.y - q.y) || 1, mid = (p.x + q.x) / 2 - r.left;
+      const span = (pinch.b - pinch.a) * pinch.d / dist, tc = pinch.a + (pinch.m - 2) / plotW() * (pinch.b - pinch.a);
+      const f = (mid - 2) / plotW(); setRange(tc - f * span, tc - f * span + span); return;
+    }
+    if (e.pointerType === 'mouse') {
+      if (e.buttons & 1 && prev) { const dx = e.clientX - prev.x; const s = -dx / plotW() * (R.b - R.a); setRange(R.a + s, R.b + s); }
+      else cross(e);
+    } else if (prev) cross(e);
+  });
+  const up = e => {
+    const had = P.delete(e.pointerId); if (P.size < 2) pinch = null;
+    if (!had || P.size) return;
+    if (moved < 8) {
+      const L = local(e), o = L.cv._o;
+      if (L.y < 22 && o._leg) { const hit = o._leg.find(z => L.x >= z.a && L.x <= z.b); if (hit) { const key = (o.id.startsWith('p') && o.id !== 'prem' ? 'p:' : (o.id === 'prem' ? 'p:' : 's:')) + hit.n; CHS.hide[key] = !CHS.hide[key]; build(); return; } }
+      if (CHS.ruler && L.cv._inv) {
+        const tt = t0 + Math.floor((tAt(L.x) - t0) / L.cv._o.step) * L.cv._o.step, pt = {t: tt, p: L.cv._inv(L.y)};
+        if (!R.ruler || R.ruler.id !== L.cv._id || R.ruler.b) R.ruler = {id: L.cv._id, a: pt, b: null}; else R.ruler.b = pt;
+        redraw(); return;
+      }
+      const now = Date.now(); if (now - tapAt < 320) { fitDay(); tapAt = 0; } else tapAt = now;
+    }
+  };
+  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', e => { P.delete(e.pointerId); pinch = null; });
+  box.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { R.cx = null; redraw(); } });
+  box.addEventListener('wheel', e => { e.preventDefault(); const L = local(e), t = tAt(L.x), k = e.deltaY > 0 ? 1.18 : 0.85, f = (L.x - 2) / plotW(); const span = (R.b - R.a) * k; setRange(t - f * span, t - f * span + span); }, {passive: false});
+  ov._rs && window.removeEventListener('resize', ov._rs); ov._rs = () => resize(); window.addEventListener('resize', ov._rs);
+  drawCtl(); build(); drawCtxBox();
+  ov.append(h('div', {class: 'note', style: 'margin:0 10px 24px'}, 'IN = এন্ট্রি (নীল), OUT = এক্সিট (সবুজ/লাল)। প্রিমিয়ামে নীল রেখা = এন্ট্রি, লাল = প্রথম SL, সবুজ = টার্গেট; হালকা লাল/সবুজ জোন = ঝুঁকি/লাভের এলাকা। ইন্ডিকেটর শুধু এই Case-এর শর্তে ব্যবহার হওয়াগুলো দেখায়।'));
+}
+function rvolTxt(d) { try { const v = d.vol.map(x => x.v), n = v.length; if (n < 6) return '–'; const avg = v.slice(0, n - 1).reduce((a, b) => a + b, 0) / (n - 1); return (v[n - 1] / avg).toFixed(2) + '×'; } catch (e) { return '–'; } }
+function drawCtx(cv, d) {
+  const W = Math.max(cv.parentNode.clientWidth - 20, 220), H = 190, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#10151d'; g.fillRect(0, 0, W, H);
+  const all = []; d.ctx.forEach(c => c.bars.forEach(b => all.push(b))); if (!all.length) return;
+  let mx = Math.max(...all.map(b => b[1])), mn = Math.min(...all.map(b => b[2])); const pd = (mx - mn) * 0.06; mx += pd; mn -= pd;
+  const n = all.length, L = 4, R_ = 52, bw = (W - L - R_) / n, Y = v => 8 + (H - 22) * (1 - (v - mn) / (mx - mn));
+  let k = 0;
+  d.ctx.forEach((c, ci) => {
+    c.bars.forEach(b => { const x = L + (k + 0.5) * bw, up = b[3] >= b[0]; g.strokeStyle = g.fillStyle = up ? CU : CD; g.beginPath(); g.moveTo(x, Y(b[1])); g.lineTo(x, Y(b[2])); g.stroke(); g.fillRect(x - Math.max(bw * 0.35, 0.5), Y(Math.max(b[0], b[3])), Math.max(bw * 0.7, 1), Math.max(1, Math.abs(Y(b[0]) - Y(b[3])))); k++; });
+    if (ci > 0) { const x = L + (k - c.bars.length) * bw; g.strokeStyle = '#2a3445'; g.beginPath(); g.moveTo(x, 4); g.lineTo(x, H - 14); g.stroke();
+      const pv = d.ctx[ci - 1].bars, gap = c.bars[0][0] - pv[pv.length - 1][3]; g.fillStyle = gap >= 0 ? CU : CD; g.font = '10px sans-serif'; g.textAlign = 'left'; g.fillText('গ্যাপ ' + (gap >= 0 ? '+' : '') + gap.toFixed(0), x + 3, 12); }
+    g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'center'; g.fillText(c.date.slice(5), L + (k - c.bars.length / 2) * bw, H - 4);
+  });
+  [[d.pdh, 'PDH'], [d.pdl, 'PDL']].forEach(([v, nm]) => { if (v == null) return; g.strokeStyle = '#8b96a8'; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W - R_, Y(v)); g.stroke(); g.setLineDash([]); g.fillStyle = '#8b96a8'; g.textAlign = 'left'; g.fillText(nm + ' ' + v.toFixed(0), W - R_ + 3, Y(v) + 3); });
+}
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; }
+function drawLine(id, arr, color, fill) {
+  const cv = $('#' + id); if (!cv || !arr || !arr.length) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W) return;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d'); g.scale(dpr, dpr);
+  const e = [0].concat(arr), mn = Math.min(...e, 0), mx = Math.max(...e, 0), padL = 8, padR = 8, padT = 16, padB = 14;
+  const X = i => padL + (W - padL - padR) * i / Math.max(e.length - 1, 1), Y = v => H - padB - (H - padT - padB) * (v - mn) / Math.max(mx - mn, 1);
+  g.font = '10px sans-serif'; g.textBaseline = 'middle';
+  for (let k = 0; k <= 3; k++) {
+    const v = mn + (mx - mn) * k / 3, y = Y(v);
+    g.strokeStyle = '#16251d'; g.lineWidth = 1; g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillStyle = '#5d7268'; g.textAlign = 'left'; g.fillText(Math.round(v).toLocaleString('en-IN'), padL + 2, y - 7);
+  }
+  g.strokeStyle = '#2f4a3b'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(padL, Y(0)); g.lineTo(W - padR, Y(0)); g.stroke(); g.setLineDash([]);
+  const up = e[e.length - 1] >= 0, lc = id === 'eq' ? (up ? '#2ee27d' : '#ff5a67') : color;
+  const grd = g.createLinearGradient(0, padT, 0, H - padB); grd.addColorStop(0, rgba(lc, id === 'eq' ? .30 : .26)); grd.addColorStop(1, rgba(lc, 0));
+  g.beginPath(); e.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)));
+  g.lineTo(X(e.length - 1), Y(0)); g.lineTo(X(0), Y(0)); g.closePath(); g.fillStyle = grd; g.fill();
+  g.strokeStyle = lc; g.lineWidth = 2; g.lineJoin = 'round'; g.shadowColor = lc; g.shadowBlur = 8; g.beginPath();
+  e.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke(); g.shadowBlur = 0;
+  const lx = X(e.length - 1), ly = Y(e[e.length - 1]), lab = Math.round(e[e.length - 1]).toLocaleString('en-IN'), w = g.measureText(lab).width + 12;
+  g.fillStyle = lc; g.beginPath(); g.arc(lx, ly, 3.5, 0, 7); g.fill();
+  g.fillStyle = lc; g.beginPath(); (g.roundRect ? g.roundRect(Math.min(lx - w, W - padR - w), Math.max(ly - 22, 2), w, 16, 5) : g.rect(Math.min(lx - w, W - padR - w), Math.max(ly - 22, 2), w, 16)); g.fill();
+  g.fillStyle = '#04140a'; g.textAlign = 'center'; g.font = 'bold 10px sans-serif'; g.fillText(lab, Math.min(lx - w, W - padR - w) + w / 2, Math.max(ly - 22, 2) + 8.5);
+}
+function drawEq() {
+  if (!LAST) return;
+  drawLine('eq', LAST.equity, '#2ee27d');
+  drawLine('ddc', (LAST.an || {}).dd, '#ff6161', 'rgba(255,97,97,.18)');
+}
+function dlCsv() {
+  const T = LAST.trades, cols = Object.keys(T[0]);
+  const csv = [cols.join(',')].concat(T.map(t => cols.map(c => '"' + csvVal(c, t[c]).replace(/"/g, '""') + '"').join(','))).join('\n');
+  const a = h('a', {href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})), download: 'trades.csv'}); document.body.append(a); a.click(); a.remove();
+}
+

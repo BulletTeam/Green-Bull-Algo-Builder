@@ -1,0 +1,203 @@
+# =====================================================================
+#  পেপার ট্রেডিং (রিপ্লে + লাইভ)
+#  নীতি: কোনো আলাদা "লাইভ লজিক" নেই। প্রতি টিকে ব্যাকটেস্ট ইঞ্জিনকেই আজকের দিনের জন্য, "এখন পর্যন্ত জানা ডেটা"
+#  দিয়ে চালানো হয় (স্পট শুধু সম্পূর্ণ হওয়া চার্ট বার; চলতি মিনিটের শুধু open)। তাই পেপারের ফল ও ব্যাকটেস্ট
+#  একই কোড থেকে আসে, আর অবস্থা (state) ফাইলে না রেখে প্রতিবার নতুন হিসাব — রিস্টার্টে কিছু হারায় না।
+# =====================================================================
+PAPER = {"sess": None, "stop": False, "thread": None}
+PLOCK = threading.Lock()
+
+
+def paper_dir():
+    src = DATA.get("src") or {}
+    d = os.path.join(src.get("db_dir") or os.getcwd(), "paper")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def paper_view(D, now, tf, warm=25):
+    """'now' মিনিট পর্যন্ত যা জানা, শুধু সেটুকুর স্পট ডেটা-অবজেক্ট (অপশন ডেটা শেয়ার্ড)।"""
+    day = now // 1440
+    i0 = int(np.searchsorted(D.day, day - warm, "left"))
+    i1 = int(np.searchsorted(D.t, (day + 1) * 1440, "left"))
+    t = D.t[i0:i1]
+    m = t % 1440
+    bs = OPEN_MIN + ((m - OPEN_MIN) // tf) * tf
+    keep = (t // 1440 < day) | (bs + tf <= now % 1440)
+    V = Data()
+    V._bars, V._cache = {}, {}
+    V.t = t[keep]
+    V.o, V.h, V.l, V.c, V.v = (a[i0:i1][keep] for a in (D.o, D.h, D.l, D.c, D.v))
+    _spot_finish(V, lambda *a: None, view=True)
+    V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
+    return V
+
+
+def paper_eval(D, settings, now):
+    """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
+    st = copy.deepcopy(settings)
+    G = st["general"]
+    day = now // 1440
+    G["from"] = G["to"] = day_str(day)
+    tf = int(float(G["tf"]))
+    with RUN_LOCK:
+        V = paper_view(D, now, tf)
+        return backtest(V, st, light="trades", now=now)["trades"]
+
+
+def _tkey(t):
+    return (t["date"], t["in"], t["side"], t["case"])
+
+
+def paper_diff(sess, today, now):
+    """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
+    prev = sess.get("_prev", {})
+    cur = {}
+    for t in today:
+        k = _tkey(t)
+        nl = len(t["legs"]) if t.get("legs") else 1
+        cur[k] = (bool(t["open"]), nl)
+        if k not in prev:
+            paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
+            if not t["open"]:
+                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
+        else:
+            po, pl = prev[k]
+            if po and not t["open"]:
+                paper_event(sess, now, "EXIT", "%s | %s @ %.2f | নেট %+.0f" % (t["side"], t["reason"], t["exit"], t["net"]))
+            elif t["open"] and nl > pl:
+                paper_event(sess, now, "PARTIAL", "%s | আংশিক বুকিং (লেগ %d)" % (t["side"], nl))
+    sess["_prev"] = cur
+
+
+def paper_event(sess, now, kind, msg):
+    with PLOCK:
+        sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
+        del sess["events"][:-400]
+    if kind in ("ENTRY", "EXIT", "PARTIAL", "KILL", "FEED_ERROR") and sess.get("mode") == "live":
+        ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
+        tg_send(sess, "%s %s | %s" % (ic, kind, msg))
+        if sess.get("_uid"):
+            send_alert(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+
+
+def paper_tick(sess, D, now):
+    today = paper_eval(D, sess["settings"], now)
+    paper_diff(sess, today, now)
+    day = now // 1440
+    a = int(np.searchsorted(D.t, day * 1440, "left"))
+    b = int(np.searchsorted(D.t, now, "right"))
+    sp = [[int(D.t[k] % 1440), float(D.c[k])] for k in range(a, b)]
+    if len(sp) > 400:
+        sp = sp[::len(sp) // 400 + 1] + [sp[-1]]
+    dpnl = float(sum(t["net"] for t in today))
+    with PLOCK:
+        sess["now"] = int(now)
+        sess["day"] = day_str(day)
+        sess["today"] = [t for t in today]
+        sess["open"] = next((t for t in today if t["open"]), None)
+        sess["spot"] = sp
+        m = sess.setdefault("mtm", [])
+        tot = float(sum(t["net"] for t in sess["closed"])) + dpnl
+        if not m or m[-1][0] != int(now):
+            m.append([int(now), round(tot, 2)])
+            del m[:-3000]
+        sess["day_pnl"] = dpnl
+    kl = float(sess.get("kill_loss") or 0)
+    if kl > 0 and dpnl <= -kl and not sess.get("killed"):
+        sess["_killnow"] = "আজকের লস ₹%d সীমা (₹%d) ছুঁয়েছে" % (round(-dpnl), round(kl))
+    return today
+
+
+def tg_send(sess_or_cfg, text):
+    """Telegram অ্যালার্ট (ঐচ্ছিক)। ব্যর্থ হলে নীরবে বাদ — ট্রেডিং থামে না।"""
+    cfg = sess_or_cfg.get("_tg") if "_tg" in sess_or_cfg else sess_or_cfg
+    if not cfg or not cfg.get("token") or not cfg.get("chat"):
+        return False
+
+    def go():
+        try:
+            import requests
+            requests.post("https://api.telegram.org/bot%s/sendMessage" % cfg["token"], json={"chat_id": cfg["chat"], "text": text}, timeout=8)
+        except Exception:
+            pass
+    threading.Thread(target=go, daemon=True).start()
+    return True
+
+
+def paper_kill_finish(sess, today, why):
+    """Kill-Switch: খোলা ট্রেড বর্তমান MTM-এ বন্ধ ধরে সেশন থামানো"""
+    with PLOCK:
+        for t in today:
+            if t["open"]:
+                t["open"] = False
+                t["reason"] = "Kill-Switch"
+        sess["killed"] = True
+        sess["kill_why"] = why
+    paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
+    paper_finalize_day(sess, today)
+    PAPER["stop"] = True
+
+
+def paper_finalize_day(sess, today):
+    with PLOCK:
+        done = [t for t in today if not t["open"]]
+        sess["closed"].extend(done)
+        sess["days_done"] = sess.get("days_done", 0) + 1
+        sess["_prev"] = {}
+        sess["today"], sess["open"] = [], None
+    if sess.get("mode") == "live" and sess.get("_uid"):
+        net = float(sum(t["net"] for t in done))
+        send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
+    paper_save(sess)
+
+
+def paper_save(sess):
+    try:
+        slim = {k: v for k, v in sess.items() if not k.startswith("_")}
+        if STORE is not None:
+            STORE.save_session(sess.get("_uid") or get_current_user(), slim)
+        else:
+            with open(os.path.join(paper_dir(), "%s.json" % sess["id"]), "w", encoding="utf-8") as f:
+                json.dump(clean(slim), f, ensure_ascii=False)
+    except Exception:
+        traceback.print_exc()
+
+
+def paper_replay(sess):
+    D = DATA["D"]
+    st = sess["settings"]
+    G = st["general"]
+    tf = int(float(G["tf"]))
+    sq = hm(G["sqoff"])
+    d0, d1 = day_int(sess["from"]), day_int(sess["to"])
+    days = [d for d in D.du.tolist() if d0 <= d <= d1]
+    sess["n_days"] = len(days)
+    step = max(int(sess.get("step", tf)), 1)
+    delay = float(sess.get("delay", 0))
+    for d in days:
+        if PAPER["stop"]:
+            break
+        now = d * 1440 + OPEN_MIN + tf
+        end = d * 1440 + sq
+        today = []
+        while now < end and not PAPER["stop"]:
+            today = paper_tick(sess, D, now)
+            if sess.get("_killnow"):
+                break
+            if delay:
+                time.sleep(delay)
+            now += step
+        if sess.get("_killnow"):
+            paper_kill_finish(sess, today, sess.pop("_killnow"))
+            break
+        if PAPER["stop"]:
+            break
+        today = paper_tick(sess, D, end)
+        paper_finalize_day(sess, today)
+
+
+# ---------------------------------------------------------------------
+#  লাইভ ফিড (মাল্টি-ব্রোকার কাঠামো)। ব্রোকার-নির্ভর অংশ শুধু Feed ক্লাসে; পেপার ইঞ্জিন একই থাকে।
+#  এখন শুধু Upstox ডেটা-ফিড আছে। অন্য ব্রোকার = নতুন Feed ক্লাস (spot_today / contracts / option_today) + LIVE_FEEDS-এ নাম।
+# ---------------------------------------------------------------------

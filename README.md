@@ -42,7 +42,7 @@ python algo_builder.py --db ~/greenbull-data --inst N50
 ব্রাউজারে `http://127.0.0.1:8000` খুলুন। Data ট্যাবে ইনডেক্স (BN/N50/FIN/SEN) ও তারিখ বেছে "লোড করুন" চাপলে ডেটাসেট বদলায়।
 তারিখ না দিলে সব ডেটা লোড হয় (বেশি সময় ও মেমোরি লাগে; দরকারে `--from 2026-01-01` বা Data ট্যাবে তারিখ সীমা দিন)।
 
-সোর্স `builder/src/`-তে (`python make.py` দিলে `algo_builder.py` আবার তৈরি হয়)।
+সোর্স `builder/src_py/` ও `builder/ui/`-তে; `cd builder && python make.py` দিলে `algo_builder.py` আবার তৈরি হয়। ফাইল-মানচিত্র: `builder/ARCHITECTURE.md`।
 
 ### ডেটা আপডেট ও ফিউচার ভলিউম
 
@@ -86,7 +86,7 @@ Black-Scholes IV/Greeks, ৯টি টেমপ্লেট (Short Straddle/Stra
 - **Telegram অ্যালার্ট** (ঐচ্ছিক): লাইভ পেপারে ENTRY/EXIT/PARTIAL/KILL বার্তা; টোকেন সেশন-ফাইলে সেভ হয় না।
 - **লাইভ চার্ট**: আজকের স্পট + এন্ট্রি/এক্সিট মার্কার, লাইভ MTM ইকুইটি কার্ভ।
 - **পোর্টফোলিও ব্যাকটেস্ট + কোরিলেশন ম্যাট্রিক্স** (Library ট্যাব): সেভ করা স্ট্র্যাটেজি ও Selling বাস্কেট একসাথে।
-- **মডুলার কোড**: `builder/src/py/*.py` (ডেটা, ইন্ডিকেটর, ইঞ্জিন, সেলিং, অ্যাডভাইজার, সার্ভার, পেপার) → `cd builder/src && python make.py`।
+- **মডুলার কোড**: `builder/src_py/*.py` (২৮টি ছোট মডিউল) ও `builder/ui/js/*.js` (১৮টি) → `cd builder && python make.py`। কোনো ফাইল ~৯০০ লাইনের বেশি নয়।
 
 ### Advisor v3 (জিরো-লিকেজ)
 সব বাছাই কেবল TRAIN-এ (TEST শুধু রিপোর্টে; টেস্টে প্রমাণিত)। BUY/SELL-সচেতন সার্চ-গ্রিড, এন্ট্রি+এক্সিট রুল অ্যাব্লেশন, বৈচিত্র্যময় ফিল্টার মাইনিং, থ্রেশহোল্ড/ইন্ডিকেটর সার্চ, Quant Doctor ডায়াগনসিস, Perturbation Acid Test, ৩ প্রোফাইল (Safe/Balanced/Aggressive), ০–১০০ Health Scorecard। সাথে: সেল-লেগে TP ≤ ৯৫% ক্ল্যাম্প, MAE/MFE স্ক্যাটারে SL/TP রেখা, AI/Library/Data ট্যাবে Run-বার লুকানো।

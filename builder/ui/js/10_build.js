@@ -1,0 +1,300 @@
+/* ---------- আংশিক প্রফিট বুকিং (T1/T2) ---------- */
+function lotPlan(L, tg) {
+  if (L < 2) return null;
+  let left = L - 1; const parts = [];
+  const spec = [['T1', tg.t1.qty]].concat(tg.t2.on ? [['T2', tg.t2.qty]] : []);
+  spec.forEach(([tag, q]) => { if (left <= 0) return; const n = Math.max(1, Math.min(Math.floor(L * q / 100 + 0.4999), left)); parts.push([tag, n]); left -= n; });
+  return {parts, runner: L - parts.reduce((a, x) => a + x[1], 0)};
+}
+function tgBlock(c, p) {
+  const tg = c.tg, L = S.general.lots, box = h('div', {class: 'tgbox'});
+  box.append(h('div', {class: 'tgh'}, '🎯 আংশিক প্রফিট বুকিং (Scale-out)'));
+  box.append(FC('চালু: Target ছুঁলে কিছু লট বেচে SL সরান', chkCtl(p + '.tg.on', () => renderBuild())));
+  if (!tg.on) { box.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'যেমন ২ লটে T1-এ ১ লট বেচে SL এন্ট্রিতে আনলে ঝুঁকিহীন রানার বাকি থাকে। লট কমপক্ষে ২ লাগবে।')); return [box]; }
+  box.append(F('টার্গেটের একক', selCtl(p + '.tg.unit', [['pct', '% প্রিমিয়াম'], ['pts', 'পয়েন্ট ₹'], ['rr', 'RR × SL']], () => renderBuild())));
+  box.append(F('Target 1 মান', numCtl(p + '.tg.t1.val', c.name + ' T1', 1)), F('T1-এ কত % লট বেচবেন', numCtl(p + '.tg.t1.qty', c.name + ' T1 লট%', 5)));
+  box.append(F('T1 ছুঁলে SL কোথায় যাবে?', selCtl(p + '.tg.a1.mode', [['none', 'সরবে না'], ['be', 'এন্ট্রিতে (ব্রেকইভেন)'], ['lock', 'এন্ট্রির ওপরে লাভ লক']], () => renderBuild())));
+  if (tg.a1.mode === 'lock') box.append(F('লক লাভ % (এন্ট্রির)', numCtl(p + '.tg.a1.val', c.name + ' লক%', 1)));
+  box.append(FC('Target 2-ও ব্যবহার করুন', chkCtl(p + '.tg.t2.on', () => renderBuild())));
+  if (tg.t2.on) {
+    box.append(F('Target 2 মান (T1-এর চেয়ে বড়)', numCtl(p + '.tg.t2.val', c.name + ' T2', 1)), F('T2-তে কত % লট বেচবেন', numCtl(p + '.tg.t2.qty', c.name + ' T2 লট%', 5)));
+    box.append(F('T2 ছুঁলে SL কোথায় যাবে?', selCtl(p + '.tg.a2.mode', [['none', 'সরবে না'], ['t1', 'T1-এর দামে'], ['be', 'এন্ট্রিতে']])));
+  }
+  const plan = lotPlan(L, tg), lp = h('div', {class: 'lotplan'});
+  if (!plan) lp.append(h('div', {class: 'warn', style: 'flex:1 1 100%;margin:0'}, 'এখন লট ' + L + ' — ভাগ করা যায় না, তাই বুকিং কাজ করবে না। "লট সংখ্যা" কমপক্ষে ২ দিন।'));
+  else {
+    lp.append('লট ' + L + ' →');
+    plan.parts.forEach(([tag, n]) => lp.append(h('span', {class: 'lp ' + tag.toLowerCase()}, tag + ': ' + n + ' লট')));
+    lp.append(h('span', {class: 'lp rn'}, 'রানার: ' + plan.runner + ' লট'));
+    lp.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:2px 0 0'}, 'রানার বাকি লট শেষ টার্গেট / SL / ট্রেইলিং / সিগন্যাল এক্সিট / টাইম স্টপে বেরোয়। প্রতিটি আংশিক বিক্রিতে ব্রোকারেজ আলাদা ধরা হয়। লট পূর্ণসংখ্যায় ভাগ হয়, তাই % আনুমানিক।'));
+  }
+  box.append(lp);
+  return [box];
+}
+
+/* ---------- বিল্ড ট্যাব ---------- */
+const OPEN = (() => { try { return JSON.parse(sessionStorage.getItem('ab_open') || '{}'); } catch (e) { return {}; } })();
+function dtl(key, def, ...kids) {
+  const e = h('details', {class: key.startsWith('case') ? 'card case' : 'card', open: key in OPEN ? OPEN[key] : def}, ...kids);
+  e.addEventListener('toggle', () => { OPEN[key] = e.open; try { sessionStorage.setItem('ab_open', JSON.stringify(OPEN)); } catch (_) {} });
+  return e;
+}
+function renderBuild() {
+  SW = [];
+  const root = $('#t-build');
+  root.innerHTML = '';
+  const G = (k, l, st) => F(l, numCtl('general.' + k, l, st));
+
+  root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
+    h('div', {class: 'body'},
+      META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
+      F('সিগন্যাল কোন চার্টে?', selCtl('general.chart', [['spot', 'স্পট (' + INAME() + ' ইনডেক্স)'], ['prem', 'প্রিমিয়াম (অপশনের নিজের চার্ট)']], () => renderBuild())),
+      F('চার্ট টাইমফ্রেম', selCtl('general.tf', CTFS, null, true)),
+      F('লট সংখ্যা', numCtl('general.lots', 'লট সংখ্যা', 1)),
+      F('সাইজিং মোড', selCtl('general.size_mode', [['fixed', 'ফিক্সড লট'], ['compound', 'কম্পাউন্ডিং (মূলধন বাড়লে লট বাড়ে)'], ['risk', 'মূলধনের % ঝুঁকি (SL ধরে লট)']])),
+      F('ঝুঁকি % প্রতি ট্রেড (risk মোডে)', numCtl('general.risk_pct', 'ঝুঁকি %', 0.25)),
+      F('সর্বোচ্চ লট (কম্পাউন্ড/risk মোডে)', numCtl('general.max_lots', 'সর্বোচ্চ লট', 1)),
+      F('মূলধন ₹ (DD% এর জন্য)', numCtl('general.capital', 'মূলধন', 1000, true)),
+      F('ডেটা শুরু (YYYY-MM-DD)', txtCtl('general.from', 'খালি = সব')),
+      F('ডেটা শেষ', txtCtl('general.to', 'খালি = সব')),
+      F('Train/Test ভাগ (ঐচ্ছিক)', selCtl('general.split', [[0,'বন্ধ — পুরো ডেটায় ফাইনাল'],[50,'50 / 50'],[60,'60 / 40'],[70,'70 / 30'],[80,'80 / 20']], null, true)),
+      F('এন্ট্রি শুরু (HH:MM)', txtCtl('general.win_from')),
+      F('এন্ট্রি শেষ', txtCtl('general.win_to')),
+      F('স্কয়ার-অফ', txtCtl('general.sqoff')),
+      G('max_trades', 'দিনে সর্বোচ্চ ট্রেড', 1),
+      G('day_loss', 'দৈনিক লস লিমিট ₹ (0=বন্ধ)', 100),
+      G('day_profit', 'দৈনিক প্রফিট লিমিট ₹ (0=বন্ধ)', 100),
+      G('min_dte', 'এক্সপায়ারি কত দিন দূরে (min DTE)', 1),
+      G('max_dte', 'সর্বোচ্চ DTE (এর বেশি দূরে ট্রেড নয়)', 1),
+      F('ট্রেডের বার', dowCtl()),
+      G('ivp_min', 'IV Percentile ন্যূনতম (0=বন্ধ)', 5),
+      G('ivp_max', 'IV Percentile সর্বোচ্চ (100=বন্ধ)', 5),
+      G('gap_max', 'সর্বোচ্চ গ্যাপ % (0=বন্ধ)', 0.1),
+      G('margin_naked', 'নেকেড সেলিং মার্জিন ₹/লট (ROI-র হিসাবে)', 5000),
+      G('margin_hedged', 'হেজড সেলিং মার্জিন ₹/লট', 5000),
+      FC('এক্সপায়ারির দিন ট্রেড নয়', chkCtl('general.skip_expiry_day')),
+      FC('নতুন সিগন্যাল লাগবে (শর্ত false→true হলে তবেই এন্ট্রি)', chkCtl('general.fresh')),
+      FC('একই বারে SL ও টার্গেট দুটোই ছুঁলে SL ধরা (রক্ষণশীল)', chkCtl('general.sl_first')))));
+
+  root.append(dtl('cost', false, h('summary', {}, '② খরচ (বাস্তব করুন)'),
+    h('div', {class: 'body'},
+      G('brokerage', 'ব্রোকারেজ ₹/অর্ডার', 1),
+      G('slip', 'স্লিপেজ (প্রিমিয়াম পয়েন্ট/সাইড)', 0.1),
+      G('charges_pct', 'চার্জ % (বিক্রয় টার্নওভারে, আনুমানিক)', 0.01),
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'চার্জ % = STT + এক্সচেঞ্জ + GST ইত্যাদির আনুমানিক যোগফল। নিজের ব্রোকারের চার্জ দেখে ঠিক করুন।'))));
+
+  const I = (k, l, parts) => h('div', {class: 'ind'}, h('b', {}, l), ...parts);
+  const ip = (k, f, l, st) => F(l, numCtl('ind.' + k + '.' + f, l + ' [' + k.toUpperCase() + ']', st));
+  const itf = k => F('TF', selCtl('ind.' + k + '.tf', TFS, null, true));
+  const ind = h('div', {class: 'body'});
+  for (const k of ['ma1', 'ma2', 'ma3'])
+    ind.append(I(k, 'Moving Average ' + k.slice(2), [F('টাইপ', selCtl('ind.' + k + '.type', MATYPES)), ip(k, 'len', 'Length', 1), itf(k), F('Source', selCtl('ind.' + k + '.src', PSRC))]));
+  ind.append(I('rsi', 'RSI', [ip('rsi', 'len', 'Length', 1), itf('rsi'), F('Source', selCtl('ind.rsi.src', PSRC))]));
+  ind.append(I('adx', 'ADX / DI', [ip('adx', 'len', 'DI Length', 1), ip('adx', 'smooth', 'Smoothing', 1), itf('adx')]));
+  ind.append(I('atr', 'ATR', [ip('atr', 'len', 'Length', 1), itf('atr')]));
+  for (const k of ['st1', 'st2'])
+    ind.append(I(k, 'Supertrend ' + k.slice(2), [ip(k, 'len', 'Length', 1), ip(k, 'mult', 'Multiplier', 0.5), itf(k)]));
+  ind.append(I('macd', 'MACD', [ip('macd', 'fast', 'Fast', 1), ip('macd', 'slow', 'Slow', 1), ip('macd', 'sig', 'Signal', 1), itf('macd')]));
+  ind.append(I('bb', 'Bollinger Band', [ip('bb', 'len', 'Length', 1), ip('bb', 'mult', 'Multiplier', 0.1), itf('bb'), F('Source', selCtl('ind.bb.src', PSRC))]));
+  ind.append(I('misc', 'অন্যান্য', [ip('orb', 'mins', 'ORB সময় (মিনিট)', 5), ip('vol', 'len', 'Volume SMA Length', 1), ip('don', 'n', 'Highest/Lowest N', 1)]));
+  ind.append(h('div', {class: 'note', style: 'flex:1 1 100%'}, 'উচ্চ TF (যেমন 60m EMA) শুধু সম্পূর্ণ হওয়া বার ধরে, তাই লাইভের চেয়ে একটু পিছিয়ে থাকে (রিপেইন্ট নেই)। ইনডেক্সে ভলিউম না থাকলে VWAP = টাইপিক্যাল প্রাইসের গড়।'));
+  root.append(dtl('ind', false, h('summary', {}, '③ ইন্ডিকেটর প্যারামিটার'), ind));
+
+  S.cases.forEach((c, ci) => root.append(caseCard(ci)));
+  root.append(h('button', {class: 'btn', style: 'width:100%', on: {click: () => {
+    S.cases.push(merge(META.case, {name: 'Case ' + (S.cases.length + 1)})); persist(); renderBuild(); }}}, '＋ নতুন Case যোগ করুন'));
+  renderTune();
+}
+
+function srcSel(path, noNumber) {
+  const s = h('select');
+  let grp = null, gname = '';
+  for (const [id, lb, g] of META.sources) {
+    if (noNumber && id === 'number') continue;
+    if (g !== gname) { grp = h('optgroup', {label: g}); s.append(grp); gname = g; }
+    grp.append(h('option', {value: id}, lb));
+  }
+  s.value = getp(path);
+  return s;
+}
+
+function condRow(cpath, list, i, cname, part) {
+  const p = cpath + '.' + i, sl = list[i];
+  const tag = cname + ' ' + part + '#' + (i + 1);
+  const row = h('div', {class: 'cond' + (sl.on ? '' : ' off')});
+  const on = chkCtl(p + '.on', () => renderBuild());
+  const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']]); join.className = 'jn';
+  if (i === 0) join.style.visibility = 'hidden';
+  const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
+  const op = selCtl(p + '.op', META.ops, () => renderBuild());
+  const noR = (sl.op === 'rising' || sl.op === 'falling');
+  const isNum = sl.r === 'number';
+  const R = srcSel(p + '.r', false); R.addEventListener('change', () => { setp(p + '.r', R.value); renderBuild(); });
+  const mini = (label, ctl) => h('label', {class: 'f mini'}, h('span', {}, label), ctl);
+  const ls = numCtl(p + '.ls', tag + ' বাম shift', 1); ls.min = 0;
+  const r3 = h('div', {class: 'r1'}, mini('বাম shift (বার আগে)', ls));
+  if (!noR) {
+    if (!isNum) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
+    r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
+  }
+  r3.append(h('button', {class: 'btn d s', on: {click: () => { list.splice(i, 1); persist(); renderBuild(); }}}, '✕'));
+  row.append(h('div', {class: 'r1'}, on, join, L), h('div', {class: 'r1'}, op, noR ? null : R), r3);
+  return row;
+}
+
+function condBlock(ci, part, title, hint) {
+  const c = S.cases[ci], list = c[part], cpath = 'cases.' + ci + '.' + part;
+  const wrap = h('div', {style: 'flex:1 1 100%;display:flex;flex-direction:column;gap:6px'});
+  wrap.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, title), h('span', {}, hint)));
+  list.forEach((_, i) => wrap.append(condRow(cpath, list, i, c.name, part === 'entry' ? 'Entry' : 'Exit')));
+  wrap.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => {
+    list.push(merge(META.slot, {join: part === 'exit' ? 'OR' : 'AND'})); persist(); renderBuild(); }}}, '＋ শর্ত যোগ'));
+  return wrap;
+}
+
+
+const MIR_SWAP = {orbh: 'orbl', orbl: 'orbh', donhi: 'donlo', donlo: 'donhi', bbup: 'bblow', bblow: 'bbup', pdh: 'pdl', pdl: 'pdh', swh: 'swl', swl: 'swh', fvgb: 'fvgs', fvgs: 'fvgb', r1: 's1', s1: 'r1', r2: 's2', s2: 'r2', r3: 's3', s3: 'r3', cprt: 'cprb', cprb: 'cprt'};
+const MIR_OP = {cross_above: 'cross_below', cross_below: 'cross_above', above: 'below', below: 'above', rising: 'falling', falling: 'rising'};
+const MIR_NEUTRAL = new Set(['adx', 'atr', 'volume', 'volsma', 'bbw', 'rng', 'body', 'bodyp', 'bodyatr', 'uw', 'lw', 'uwp', 'lwp', 'minsopen', 'cprw', 'orbr', 'gap', 'insb', 'nr7', 'rvol', 'number']);
+function mirrorCase(c) {
+  const m = JSON.parse(JSON.stringify(c));
+  m.opt = c.opt === 'CE' ? 'PE' : 'CE'; m.name = c.name + ' → ' + m.opt + ' মিরর';
+  const fl = s => {
+    if (MIR_NEUTRAL.has(s.l)) return;
+    s.op = MIR_OP[s.op] || s.op;
+    if (MIR_SWAP[s.l]) s.l = MIR_SWAP[s.l];
+    if (MIR_SWAP[s.r]) s.r = MIR_SWAP[s.r];
+    if (s.l === 'rsi' && s.r === 'number') s.num = Math.round((100 - s.num) * 100) / 100;
+    if ((s.l === 'cdir' || s.l === 'bos' || s.l === 'choch') && s.r === 'number') s.num = -s.num;
+  };
+  (m.entry || []).forEach(fl); (m.exit || []).forEach(fl);
+  if (m.legs) m.legs.forEach(l => { l.opt = l.opt === 'CE' ? 'PE' : 'CE'; });
+  return m;
+}
+
+
+/* ---------- Tier-1: ট্রেডের বার (Mon-Fri) ---------- */
+function dowCtl() {
+  const wrap = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap'});
+  ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'].forEach((n, i) => {
+    const cb = h('input', {type: 'checkbox'}); cb.checked = (S.general.dows || [0, 1, 2, 3, 4]).includes(i);
+    cb.addEventListener('change', () => { const cur = new Set(S.general.dows || [0, 1, 2, 3, 4]); cb.checked ? cur.add(i) : cur.delete(i); S.general.dows = [...cur].sort(); persist(); });
+    wrap.append(h('label', {style: 'font-size:12px;display:flex;align-items:center;gap:3px'}, cb, n));
+  });
+  return wrap;
+}
+
+/* ---------- Tier-2/3: টেমপ্লেট, লেগ, বাস্কেট ---------- */
+const isMulti = c => !!(c.legs && c.legs.length > 1);
+const JJ = x => JSON.parse(JSON.stringify(x));
+function legFromCaseJS(c) {
+  const st = JJ(c.strike); if (st.delta == null) st.delta = 0.25;
+  return {action: c.action, opt: c.opt, role: 'main', exp: 'near', lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
+}
+function applyTemplate(ci, key) {
+  const T = META.case_templates[key]; if (!T) return;
+  const c = S.cases[ci];
+  c.name = T.name; c.trigger = T.trigger; c.basket = JJ(T.basket); if (T.entry_time) c.entry_time = T.entry_time;
+  if (T.legs.length === 1) {
+    const l = T.legs[0]; c.legs = null; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
+  } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
+  persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
+}
+function backToSingle(c) {
+  const l = c.legs[0];
+  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+}
+function legCard(ci, k) {
+  const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
+  const rb = () => renderBuild();
+  const box = h('div', {class: 'ind'}, h('b', {}, 'লেগ ' + (k + 1) + ': ' + lg.action + ' ' + lg.opt + (lg.role === 'hedge' ? ' (হেজ)' : '')));
+  box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
+    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
+    F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
+    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
+  if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+  else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
+  else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
+  if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
+  box.append(h('button', {class: 'btn d s', on: {click: () => { c.legs.splice(k, 1); if (c.legs.length === 1) backToSingle(c); persist(); renderBuild(); }}}, '🗑 লেগ মুছুন'));
+  return box;
+}
+async function openPayoff(ci) {
+  let ov = $('#payoff_ov'); if (ov) ov.remove();
+  ov = h('div', {id: 'payoff_ov', style: 'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
+  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
+  const box = h('div', {id: 'sell_pay'});
+  const go = async () => { box.innerHTML = '<div class="note">হিসাব হচ্ছে…</div>'; const r = await runJob({kind: 'sellprev', settings: S, opts: {case: ci, date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } else box.innerHTML = ''; };
+  ov.append(h('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'}, h('b', {}, '📊 Payoff ও Greeks — ' + S.cases[ci].name), pd,
+    h('button', {class: 'btn p s', on: {click: go}}, 'দেখান'), h('button', {class: 'btn d s', on: {click: () => ov.remove()}}, '✕ বন্ধ')), box);
+  document.body.append(ov); go();
+}
+
+function caseCard(ci) {
+  const c = S.cases[ci], p = 'cases.' + ci;
+  const body = h('div', {class: 'body'});
+  body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
+    h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); $('#status').textContent = '✓ Case কপি হয়েছে (নিচে)'; }}}, '⎘ হুবহু কপি'),
+    h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
+    F('Case নাম', txtCtl(p + '.name')),
+    FC('চালু', chkCtl(p + '.on')),
+    F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
+    F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
+    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    ...(isMulti(c) ? [] : [
+      F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
+      F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
+      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild()))])
+  );
+  if (isMulti(c)) {
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
+    c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?')) { backToSingle(c); persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
+    body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
+      F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
+      F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। পেপার ট্রেড এখন শুধু একক-লেগ।'));
+  } else {
+    if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+    else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
+    if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
+    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+  }
+  body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
+  body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
+  body.append(condBlock(ci, 'exit', 'এক্সিট শর্ত (ঐচ্ছিক)', 'ফাঁকা = শুধু SL/টার্গেট/স্কয়ার-অফ'));
+  const pr = '(প্রিমিয়ামের উপর)';
+  body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'SL / টার্গেট ' + pr), h('span', {})));
+  body.append(...[
+    F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '% '], ['pts', 'পয়েন্ট']], () => renderBuild())),
+    c.sl.mode !== 'none' ? F('SL মান', numCtl(p + '.sl.val', c.name + ' SL মান', 1)) : null,
+    F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%'], ['pts', 'পয়েন্ট'], ['rr', 'RR (×SL)']], () => renderBuild())),
+    c.tp.mode !== 'none' ? F('টার্গেট মান', numCtl(p + '.tp.val', c.name + ' টার্গেট মান', 1)) : null,
+    F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['step', 'স্টেপ: দাম X সরলে SL Y সরবে'], ['pct', 'পিক থেকে % পিছনে']], () => renderBuild())),
+    c.trail.mode === 'pct' ? F('পিক থেকে দূরত্ব %', numCtl(p + '.trail.val', c.name + ' Trail %', 1)) : null,
+    c.trail.mode === 'pct' ? F('শুরু হবে লাভ ≥ % (0=সাথে সাথে)', numCtl(p + '.trail.act', c.name + ' Trail শুরু %', 1)) : null,
+    c.trail.mode === 'step' ? F('একক', selCtl(p + '.trail.unit', [['pct', '% (এন্ট্রি প্রিমিয়ামের)'], ['pts', 'পয়েন্ট (₹)']], () => renderBuild())) : null,
+    c.trail.mode === 'step' ? F('দাম এগোলে (X)', numCtl(p + '.trail.trig', c.name + ' Trail X', 1)) : null,
+    c.trail.mode === 'step' ? F('SL সরবে (Y)', numCtl(p + '.trail.move', c.name + ' Trail Y', 1)) : null,
+    c.trail.mode === 'step' ? h('div', {class: 'note', style: 'flex:1 1 100%'}, 'উদাহরণ X=10, Y=5: প্রিমিয়াম এন্ট্রি থেকে ১০ এগোলে SL ৫ ওপরে ওঠে, ২০ এগোলে ১০ ওপরে… (শুরুর SL থেকে গোনা)। Y ≤ X রাখুন। হিসাব হয় প্রতিটি বারের শেষে, SL পরের বার থেকে কার্যকর।') : null,
+    FC('Breakeven (লাভ এত % হলে SL = এন্ট্রি)', chkCtl(p + '.be.on', () => renderBuild())),
+    c.be.on ? F('BE ট্রিগার %', numCtl(p + '.be.val', c.name + ' BE %', 1)) : null,
+    F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5))].filter(Boolean));
+  body.append(...tgBlock(c, p));
+  body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px'},
+    h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); }}}, '⎘ কপি'),
+    h('button', {class: 'btn d s', on: {click: () => { if (S.cases.length > 1 || confirm('শেষ Case মুছবেন?')) { S.cases.splice(ci, 1); persist(); renderBuild(); } }}}, '🗑 মুছুন')));
+  return dtl('case' + ci, ci === 0, h('summary', {}, '④ ' + c.name + ' — ' + c.action + ' ' + c.opt + (c.on ? '' : ' (বন্ধ)')), body);
+}
+

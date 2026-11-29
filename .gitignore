@@ -7,3 +7,5 @@ greenbull-data/
 __pycache__/
 *.pyc
 .env
+builder/algo_builder.tpl.py
+builder/ui.html

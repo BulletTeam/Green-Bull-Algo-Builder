@@ -1,0 +1,164 @@
+def paper_live(sess):
+    """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
+    D = DATA["D"]
+    G = sess["settings"]["general"]
+    inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
+    if inst not in LIVE_KEYS:
+        raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
+    feed = make_feed(sess.get("feed", "upstox"))
+    LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
+    sq = hm(G["sqoff"])
+    sess["msg"] = "লাইভ ফিডের অপেক্ষা…"
+    clock = sess.get("_clock") or ist_now
+    def isleep(n):
+        end = time.time() + n
+        while time.time() < end and not PAPER["stop"]:
+            time.sleep(0.25)
+    sleeper = sess.get("_sleep") or isleep
+    last_now = -1
+    fails = 0
+    while not PAPER["stop"]:
+        now, sec = clock()
+        mod = now % 1440
+        if mod < OPEN_MIN + 1:
+            sess["msg"] = "বাজার খোলার অপেক্ষা (৯:১৫)…"
+            sleeper(15)
+            continue
+        if now == last_now:
+            sleeper(max(1, 60 - sec + 3))
+            continue
+        t_net = time.time()
+        try:
+            _o = sess.get('open')
+            if _o:
+                try:
+                    _p = _o['side'].split()
+                    LS.hold_keys = {(_p[1], float(_p[2]))}
+                except Exception:
+                    LS.hold_keys = set()
+            else:
+                LS.hold_keys = set()
+            ok = LS.refresh(now)
+            fails = 0
+        except ValueError as e:
+            sess["msg"] = "ফিড ত্রুটি: %s" % e
+            if "টোকেন" in str(e):
+                raise
+            fails += 1
+            if fails == 3:
+                paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
+            lim = int(sess.get("kill_feed") or 0)
+            if lim and fails >= lim and sess.get("open"):
+                paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
+                break
+            sleeper(20)
+            continue
+        sess["feed_secs"] = round(time.time() - t_net, 1)
+        if PAPER["stop"]:
+            break
+        if not ok:
+            sess["msg"] = "আজকের স্পট ক্যান্ডেল নেই (ছুটি/বাজার বন্ধ?)"
+            if mod > sq + 5:
+                break
+            sleeper(30)
+            continue
+        Dl = LS.build(D, now)
+        today = paper_tick(sess, Dl, now)
+        if sess.get("_killnow"):
+            paper_kill_finish(sess, today, sess.pop("_killnow"))
+            break
+        sess["msg"] = "চলছে | ফিড %.1fs | স্ট্রাইক %d | %s" % (sess["feed_secs"], len(LS.fetched), LS.last_err)
+        last_now = now
+        if mod >= sq:
+            paper_finalize_day(sess, today)
+            sess["msg"] = "আজকের সেশন শেষ"
+            break
+        sleeper(max(1, 60 - sec + 3))
+
+
+def paper_start(payload):
+    if PAPER["thread"] is not None and PAPER["thread"].is_alive():
+        raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
+    mode = payload.get("mode", "replay")
+    st = norm_settings(payload["settings"])
+    if st["general"].get("chart") == "prem":
+        raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
+    if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
+    D = DATA["D"]
+    uid = get_current_user()
+    try:
+        pf = STORE.get_profile_secret(uid)["prefs"]
+    except Exception:
+        pf = {}
+    if not payload.get("kill_loss") and pf.get("daily_kill_switch"):
+        payload["kill_loss"] = pf["daily_kill_switch"]
+    if not payload.get("kill_feed") and pf.get("feed_fail_stop"):
+        payload["kill_feed"] = pf["feed_fail_stop"]
+    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
+            "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running", "msg": "",
+            "settings": st, "capital": st["general"]["capital"], "closed": [], "events": [], "today": [], "open": None,
+            "now": 0, "day": "", "days_done": 0, "n_days": 0,
+            "from": payload.get("from") or day_str(int(D.du[-1])), "to": payload.get("to") or day_str(int(D.du[-1])),
+            "step": int(payload.get("step") or st["general"]["tf"]), "delay": float(payload.get("delay") or 0),
+            "feed": payload.get("feed", "upstox"), "band": int(payload.get("band") or 3),
+            "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
+            "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    if payload.get("_test_clock"):
+        sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
+    PAPER["stop"] = False
+    PAPER["sess"] = sess
+
+    def work():
+        try:
+            if mode == "replay":
+                paper_replay(sess)
+            else:
+                paper_live(sess)
+            sess["status"] = "stopped" if PAPER["stop"] else "done"
+        except Exception as e:
+            traceback.print_exc()
+            sess["status"] = "error"
+            sess["msg"] = "%s: %s" % (type(e).__name__, e)
+        finally:
+            paper_save(sess)
+    th = threading.Thread(target=work, daemon=True)
+    PAPER["thread"] = th
+    th.start()
+    return sid
+
+
+def paper_status():
+    sess = PAPER["sess"]
+    if not sess:
+        return {"sess": None}
+    with PLOCK:
+        out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
+        closed = list(sess["closed"])
+        today_closed = [t for t in sess.get("today", []) if not t["open"]]
+    allc = closed + today_closed
+    cap = sess["capital"]
+    out["stats"] = calc_stats(allc, cap)
+    out["trades"] = allc
+    out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
+    out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
+    out["running"] = bool(PAPER["thread"] is not None and PAPER["thread"].is_alive())
+    return {"sess": out}
+
+
+def paper_list():
+    if STORE is not None:
+        return {"list": STORE.list_sessions(get_current_user())}
+    res = []
+    for fn in sorted(glob.glob(os.path.join(paper_dir(), "*.json")))[-30:]:
+        try:
+            with open(fn, encoding="utf-8") as f:
+                s = json.load(f)
+            res.append({"id": s["id"], "name": s.get("name"), "mode": s.get("mode"), "from": s.get("from"), "to": s.get("to"),
+                        "n": len(s.get("closed", [])), "net": float(sum(t["net"] for t in s.get("closed", []))), "status": s.get("status")})
+        except Exception:
+            pass
+    return {"list": res[::-1]}
+
+
