@@ -37,6 +37,11 @@ def start_job(kind, payload):
                 D = DATA["D"]
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
+                    try:
+                        a_ = ((res.get("stats") or {}).get("all") or {})
+                        LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
+                    except Exception:
+                        pass
                 elif kind == "sell":
                     res = sell_backtest(D, payload["settings"], progress=prog)
                 elif kind == "sellprev":
@@ -121,6 +126,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path.startswith("/api/mkt/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                return self._json(mkt_api(u.path[len("/api/mkt/"):], bd, get_current_user(self)))
             if u.path == "/api/ticker":
                 return self._json(clean(ticker_data()))
             if u.path == "/api/chart/feeds":
@@ -223,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/mkt/"):
+                return self._json(mkt_api(u.path[len("/api/mkt/"):], body, get_current_user(self)))
             if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
                 return self._json(list_api(u.path[5:], body, get_current_user(self)))
             if u.path == "/api/preset/save":

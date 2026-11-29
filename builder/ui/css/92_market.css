@@ -1,0 +1,35 @@
+/* মার্কেট স্ক্রিন + নেভ "More" */
+.demo{display:inline-block;background:#ff8a3d22;border:1px solid #ff8a3d;color:#ffb27a;border-radius:99px;padding:1px 9px;font-size:10.5px;font-weight:800;letter-spacing:.4px;margin-left:8px}
+.mhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 10px;justify-content:space-between}
+.seg{display:flex;gap:4px;overflow-x:auto;margin:0 0 10px;padding:3px;border:1px solid #1fff7226;border-radius:12px;background:#050d09}
+.seg button{flex:1;white-space:nowrap;border:0;background:transparent;color:#9db7a9;padding:7px 10px;border-radius:9px;font-size:12px;font-weight:700}
+.seg button.on{background:linear-gradient(180deg,#1fff72,#0fc653);color:#02170a}
+.fl,.frow{padding:8px 10px}.frow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 8px}
+.frow label{font-size:11px;color:#9db7a9;display:flex;gap:5px;align-items:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.chipb{border:1px solid #1fff7233;background:#08140e;color:#c3dccf;border-radius:99px;padding:5px 12px;font-size:12px}
+.chipb.on{background:#1fff7226;border-color:#2cff7d;color:#2cff7d}
+.tbl{overflow-x:auto}.tbl table{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;color:#9db7a9;font-weight:700;padding:8px 8px;border-bottom:1px solid #1fff7222;white-space:nowrap;cursor:pointer}
+.tbl td{padding:7px 8px;border-bottom:1px solid #1fff720f;white-space:nowrap}.tbl td small{display:block;color:#6f857b;font-size:10px}
+.tbl tr:hover td{background:#1fff720a}
+.sig{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:800}
+.sig.buy{background:#1fff7226;color:#2cff7d;border:1px solid #2cff7d}.sig.sell{background:#ff5a6726;color:#ff7480;border:1px solid #ff5a67}.sig.neutral,.sig.na{background:#ffffff12;color:#c3dccf;border:1px solid #ffffff33}
+.up{color:#2cff7d}.dn{color:#ff6672}
+.heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.heat div{border:1px solid;border-radius:12px;padding:9px 8px;text-align:center}.heat b{display:block;font-size:12px}.heat i{font-style:normal;font-size:13px;font-weight:800}
+.ins{margin:4px 0 8px 18px;padding:0;font-size:12.5px;color:#c3dccf}
+.gi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.gcard{padding:10px 12px;margin:0}.gcard small{display:block;color:#9db7a9;font-size:11px}.gcard b{font-size:17px;display:block}.gcard i{font-style:normal;font-size:12px;font-weight:700}
+.news{padding:9px 0;border-bottom:1px solid #1fff7214}.news a{color:#e7fff0;text-decoration:none;font-size:13px}.news small{display:block;color:#6f857b;font-size:10.5px;margin-top:2px}
+.diag{padding:10px 12px}.diag .dh{display:flex;justify-content:space-between;align-items:center}.diag ul{margin:6px 0 6px 16px;padding:0;font-size:12.5px;color:#c3dccf}.diag .dg{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ltp{margin:2px 0 6px}.ltp b{font-size:22px}.ltp i{font-style:normal;margin-left:8px;font-weight:700}
+.chat{max-height:46vh;overflow:auto;display:flex;flex-direction:column;gap:7px;margin-bottom:6px}.msg{padding:8px 11px;border-radius:12px;font-size:13px;white-space:pre-wrap;max-width:92%}
+.msg.u{align-self:flex-end;background:#1fff7222;border:1px solid #1fff7255}.msg.a{align-self:flex-start;background:#0b1a12;border:1px solid #1fff721f}
+.msp{width:90px;height:26px}
+nav button.x{display:none}nav button.more{display:flex}
+#more{position:fixed;inset:0;z-index:60;background:#000a;display:flex;align-items:flex-end}#more[hidden]{display:none}
+#more .mbox{width:100%;background:#06120b;border-top:1px solid #2cff7d66;border-radius:20px 20px 0 0;padding:14px 12px 74px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#more .mbox button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 4px;border:1px solid #1fff7233;border-radius:14px;background:#08140e;color:#c3dccf;font-size:12px}
+#more .mbox svg{width:22px;height:22px;stroke:#2cff7d;fill:none;stroke-width:1.8}
+@media(min-width:900px){nav button.x{display:flex}nav button.more{display:none}.gi{grid-template-columns:repeat(4,1fr)}}
+.tbl th:not(:first-child){text-align:right}.tbl td:last-child{text-align:right}

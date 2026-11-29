@@ -2958,6 +2958,496 @@ def portfolio_run(D, payload, progress=None):
     return out
 
 
+# ============================================================
+# মার্কেট-ডেটা লেয়ার: ইউনিভার্স + অ্যাডাপ্টার (Yahoo / DEMO) + ক্যাশ
+# সব রেসপন্সে "demo": true/false থাকে — UI ডেমো ডেটাকে স্পষ্ট লেবেল করে।
+# নতুন উৎস যোগ: register_mdata(name, obj) — obj.daily(sym) / .quote_info(sym) / .news(q)
+# ============================================================
+import urllib.request as _ur
+import http.cookiejar as _cj
+import re as _re
+from concurrent.futures import ThreadPoolExecutor
+
+UNIVERSE = [
+    ("RELIANCE", "Energy"), ("TCS", "IT"), ("HDFCBANK", "Banking"), ("INFY", "IT"), ("ICICIBANK", "Banking"),
+    ("HINDUNILVR", "FMCG"), ("ITC", "FMCG"), ("SBIN", "Banking"), ("BHARTIARTL", "Telecom"), ("KOTAKBANK", "Banking"),
+    ("LT", "Infra"), ("AXISBANK", "Banking"), ("ASIANPAINT", "Consumer"), ("MARUTI", "Auto"), ("SUNPHARMA", "Pharma"),
+    ("TITAN", "Consumer"), ("BAJFINANCE", "Financials"), ("HCLTECH", "IT"), ("WIPRO", "IT"), ("ULTRACEMCO", "Infra"),
+    ("NTPC", "Power"), ("POWERGRID", "Power"), ("ONGC", "Energy"), ("TATAMOTORS", "Auto"), ("TATASTEEL", "Metals"),
+    ("JSWSTEEL", "Metals"), ("M&M", "Auto"), ("NESTLEIND", "FMCG"), ("DRREDDY", "Pharma"), ("CIPLA", "Pharma"),
+    ("COALINDIA", "Energy"), ("ADANIPORTS", "Infra"), ("TECHM", "IT"), ("HINDALCO", "Metals"), ("BAJAJFINSV", "Financials"),
+]
+SECTOR_OF = dict(UNIVERSE)
+GLOBAL_IDX = [("^NSEI", "NIFTY 50"), ("^NSEBANK", "BANK NIFTY"), ("^BSESN", "SENSEX"), ("^INDIAVIX", "India VIX"), ("^GSPC", "S&P 500"),
+              ("^IXIC", "NASDAQ"), ("^FTSE", "FTSE 100"), ("^N225", "Nikkei 225"), ("^HSI", "Hang Seng")]
+MDATA = {}            # name -> adapter
+MD_CACHE = {}         # key -> (ts, value)
+MD_TTL = {"daily": 600, "info": 6 * 3600, "news": 900}
+MD_LOCK = threading.Lock()
+
+
+def _ysym(s):
+    if s.startswith("^"):
+        return s
+    return s.replace("&", "%26") + ".NS"
+
+
+def _http(url, headers=None, opener=None, timeout=12):
+    rq = _ur.Request(url, headers=dict({"User-Agent": "Mozilla/5.0 (Linux; Android 13) GreenBull"}, **(headers or {})))
+    r = (opener.open(rq, timeout=timeout) if opener else _ur.urlopen(rq, timeout=timeout))
+    return r.read().decode("utf-8", "replace")
+
+
+class YahooData:
+    name = "yahoo"
+    demo = False
+
+    def __init__(self):
+        self._crumb = None
+        self._op = None
+
+    def daily(self, sym, rng="1y"):
+        t = _http("https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (_ysym(sym), rng))
+        j = json.loads(t)["chart"]["result"][0]
+        q = j["indicators"]["quote"][0]
+        rows = []
+        for i, ts in enumerate(j["timestamp"]):
+            if q["close"][i] is None or q["open"][i] is None:
+                continue
+            rows.append((int(ts) + 19800, q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i] or 0))
+        if len(rows) < 2:
+            raise ValueError("ডেটা নেই")
+        return rows
+
+    def _login(self):
+        self._op = _ur.build_opener(_ur.HTTPCookieProcessor(_cj.CookieJar()))
+        try:
+            _http("https://fc.yahoo.com", opener=self._op)
+        except Exception:
+            pass                       # কুকি সেট হলেই চলে (৪০৪ স্বাভাবিক)
+        self._crumb = _http("https://query1.finance.yahoo.com/v1/test/getcrumb", opener=self._op).strip()
+
+    def quote_info(self, sym):
+        if not self._crumb:
+            self._login()
+        mods = "financialData,defaultKeyStatistics,summaryDetail,assetProfile,price"
+        t = _http("https://query2.finance.yahoo.com/v10/finance/quoteSummary/%s?modules=%s&crumb=%s" % (_ysym(sym), mods, self._crumb), opener=self._op)
+        r = json.loads(t)["quoteSummary"]["result"][0]
+        g = lambda m, k: ((r.get(m) or {}).get(k) or {}).get("raw") if isinstance((r.get(m) or {}).get(k), dict) else (r.get(m) or {}).get(k)
+        return {"name": (r.get("price") or {}).get("longName") or sym, "sector": (r.get("assetProfile") or {}).get("sector"),
+                "summary": (r.get("assetProfile") or {}).get("longBusinessSummary"), "mcap": g("price", "marketCap"),
+                "pe": g("summaryDetail", "trailingPE"), "pb": g("defaultKeyStatistics", "priceToBook"), "roe": g("financialData", "returnOnEquity"),
+                "de": g("financialData", "debtToEquity"), "rev_g": g("financialData", "revenueGrowth"), "margin": g("financialData", "profitMargins"),
+                "div_y": g("summaryDetail", "dividendYield"), "revenue": g("financialData", "totalRevenue"), "eps": g("defaultKeyStatistics", "trailingEps"),
+                "hi52": g("summaryDetail", "fiftyTwoWeekHigh"), "lo52": g("summaryDetail", "fiftyTwoWeekLow"),
+                "inst_pct": g("defaultKeyStatistics", "heldPercentInstitutions"), "insider_pct": g("defaultKeyStatistics", "heldPercentInsiders")}
+
+    def news(self, q):
+        t = _http("https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en" % _ur.quote(q))
+        out = []
+        for it in _re.findall(r"<item>(.*?)</item>", t, _re.S)[:15]:
+            ti = _re.search(r"<title>(.*?)</title>", it, _re.S)
+            lk = _re.search(r"<link>(.*?)</link>", it, _re.S)
+            sr = _re.search(r"<source[^>]*>(.*?)</source>", it, _re.S)
+            pd_ = _re.search(r"<pubDate>(.*?)</pubDate>", it, _re.S)
+            if ti:
+                out.append({"title": _re.sub(r"<!\[CDATA\[|\]\]>|&amp;|&#39;|&quot;", lambda m: {"&amp;": "&", "&#39;": "'", "&quot;": '"'}.get(m.group(0), ""), ti.group(1)).strip(),
+                            "url": (lk.group(1).strip() if lk else ""), "src": (sr.group(1).strip() if sr else ""), "time": (pd_.group(1).strip() if pd_ else "")})
+        return out
+
+
+class DemoData:
+    """নির্ধারিত (deterministic) নকল ডেটা — শুধু পরীক্ষা/অফলাইন ডেমোর জন্য। UI-তে 'DEMO' ব্যাজ।"""
+    name = "demo"
+    demo = True
+
+    def daily(self, sym, rng="1y"):
+        seed = sum(ord(c) * (i + 3) for i, c in enumerate(sym)) % 100000
+        rs = np.random.RandomState(seed)
+        n = 260
+        base = 100 + seed % 2400
+        drift = (rs.rand() - 0.45) * 0.0012
+        r = rs.randn(n) * 0.014 + drift
+        c = base * np.exp(np.cumsum(r))
+        o = np.concatenate([[base], c[:-1]]) * (1 + rs.randn(n) * 0.002)
+        hi = np.maximum(o, c) * (1 + np.abs(rs.randn(n)) * 0.006)
+        lo = np.minimum(o, c) * (1 - np.abs(rs.randn(n)) * 0.006)
+        v = (rs.rand(n) * 4e6 + 5e5).astype(int)
+        day0 = dt.date(2025, 11, 28).toordinal()
+        d = []
+        k = 0
+        while len(d) < n:
+            dd = dt.date.fromordinal(day0 + k)
+            k += 1
+            if dd.weekday() < 5:
+                d.append(int(dt.datetime(dd.year, dd.month, dd.day, 9, 15).timestamp()))
+        return [(d[i] + 19800 - 0, float(o[i]), float(hi[i]), float(lo[i]), float(c[i]), int(v[i])) for i in range(n)]
+
+    def quote_info(self, sym):
+        rs = np.random.RandomState(sum(ord(c) for c in sym))
+        return {"name": sym + " (DEMO)", "sector": SECTOR_OF.get(sym, "—"), "summary": "ডেমো ডেটা — আসল কোম্পানি তথ্য নয়।",
+                "mcap": float(rs.randint(50, 2000)) * 1e9, "pe": round(10 + rs.rand() * 30, 1), "pb": round(1 + rs.rand() * 8, 1),
+                "roe": round(rs.rand() * 0.3, 3), "de": round(rs.rand() * 120, 1), "rev_g": round(rs.rand() * 0.25 - 0.03, 3),
+                "margin": round(rs.rand() * 0.25, 3), "div_y": round(rs.rand() * 0.03, 4), "revenue": float(rs.randint(10, 900)) * 1e9,
+                "eps": round(rs.rand() * 120, 1), "hi52": None, "lo52": None, "inst_pct": round(0.2 + rs.rand() * 0.4, 3), "insider_pct": round(0.3 + rs.rand() * 0.3, 3)}
+
+    def news(self, q):
+        return [{"title": "DEMO: ডেমো সংবাদ — আসল খবর নয় (%s)" % q, "url": "", "src": "demo", "time": ""}]
+
+
+MDATA["yahoo"] = YahooData()
+MDATA["demo"] = DemoData()
+MD_SRC = {"pref": "yahoo", "fail": {}}         # pref: yahoo|demo ; fail: কারণ লগ
+
+
+def register_mdata(name, obj):
+    MDATA[name] = obj
+
+
+def md_set_pref(name):
+    if name in MDATA:
+        MD_SRC["pref"] = name
+    return MD_SRC["pref"]
+
+
+def md_get(kind, key, fn_name, *args):
+    """ক্যাশসহ আনা; পছন্দের উৎস ব্যর্থ হলে DEMO তে নামে — (value, demo_flag, err)"""
+    ck = (kind, key, MD_SRC["pref"])
+    now = time.time()
+    with MD_LOCK:
+        c = MD_CACHE.get(ck)
+        if c and now - c[0] < MD_TTL.get(kind, 600):
+            return c[1], c[2], c[3]
+    src = MDATA[MD_SRC["pref"]]
+    err = None
+    try:
+        ft = MD_SRC.setdefault("fail_ts", {}).get(kind, 0)
+        if now - ft < 90 and not src.demo:      # সার্কিট-ব্রেকার: সাম্প্রতিক ব্যর্থতার পর ৯০ সেকেন্ড সরাসরি DEMO
+            raise RuntimeError(MD_SRC["fail"].get(kind, "উৎস সাময়িক বন্ধ"))
+        val = getattr(src, fn_name)(*args)
+        demo = bool(src.demo)
+    except Exception as e:
+        err = "%s: %s" % (src.name, str(e)[:120])
+        MD_SRC["fail"][kind] = err
+        if now - MD_SRC["fail_ts"].get(kind, 0) >= 90:
+            MD_SRC["fail_ts"][kind] = now
+        val = getattr(MDATA["demo"], fn_name)(*args)
+        demo = True
+    with MD_LOCK:
+        MD_CACHE[ck] = (now, val, demo, err)
+        if len(MD_CACHE) > 600:
+            MD_CACHE.pop(next(iter(MD_CACHE)))
+    return val, demo, err
+
+
+def md_daily(sym):
+    return md_get("daily", sym, "daily", sym)
+
+
+def md_daily_many(syms, workers=6):
+    with ThreadPoolExecutor(workers) as ex:
+        res = list(ex.map(lambda s: md_daily(s), syms))
+    return dict(zip(syms, res))
+
+
+def mdata_status():
+    return {"pref": MD_SRC["pref"], "sources": list(MDATA), "last_errors": MD_SRC["fail"]}
+# ============================================================
+# স্ক্যানার + ইন্ডিকেটর + ডায়াগনসিস (শুধু numpy/pandas; কোনো look-ahead নেই — সব মান বন্ধ বারের)
+# ============================================================
+def _ema(x, n):
+    return pd.Series(x).ewm(span=n, adjust=False, min_periods=n).mean().to_numpy()
+
+
+def macd_calc(c, f=12, s=26, g=9):
+    m = _ema(c, f) - _ema(c, s)
+    sg = pd.Series(m).ewm(span=g, adjust=False, min_periods=g).mean().to_numpy()
+    return m, sg, m - sg
+
+
+def bb_calc(c, n=20, k=2.0):
+    s = pd.Series(c)
+    mid = s.rolling(n).mean()
+    sd = s.rolling(n).std(ddof=0)
+    return (mid + k * sd).to_numpy(), mid.to_numpy(), (mid - k * sd).to_numpy()
+
+
+def _arr(rows):
+    a = np.array(rows, dtype=float)
+    return a[:, 0], a[:, 1], a[:, 2], a[:, 3], a[:, 4], a[:, 5]
+
+
+def _last(a):
+    v = a[-1]
+    return None if v != v else float(v)
+
+
+def analyze_rows(rows):
+    t, o, h, l, c, v = _arr(rows)
+    e20, e50 = _ema(c, 20), _ema(c, 50)
+    rsi = rsi_calc(c, 14)
+    m, sg, hist = macd_calc(c)
+    adx = dmi_calc(h, l, c, 14, 14)[0]
+    return {"t": t, "o": o, "h": h, "l": l, "c": c, "v": v, "e20": e20, "e50": e50, "rsi": rsi, "macd": m, "sig": sg, "hist": hist, "adx": adx}
+
+
+def signal_of(a):
+    """BUY: EMA20>EMA50 + RSI>50 + MACD হিস্টোগ্রাম>0 ; SELL: তিনটিই উল্টো ; নইলে NEUTRAL"""
+    i = len(a["c"]) - 1
+    e20, e50, r, hh = a["e20"][i], a["e50"][i], a["rsi"][i], a["hist"][i]
+    if any(x != x for x in (e20, e50, r, hh)):
+        return "NA"
+    if e20 > e50 and r > 50 and hh > 0:
+        return "BUY"
+    if e20 < e50 and r < 50 and hh < 0:
+        return "SELL"
+    return "NEUTRAL"
+
+
+def scan(p):
+    """p: {syms?, sector?, signal?, rsi_min, rsi_max, adx_min, above_ema(0/20/50), q?}"""
+    syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
+    data = md_daily_many(syms)
+    rows, demo, errs = [], False, []
+    for s in syms:
+        rr, dm, er = data[s]
+        demo = demo or dm
+        if er:
+            errs.append(er)
+        if len(rr) < 60:
+            continue
+        a = analyze_rows(rr)
+        c = a["c"]
+        sg = signal_of(a)
+        adx = a["adx"]
+        row = {"sym": s, "sector": SECTOR_OF.get(s, "—"), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
+               "vol": float(a["v"][-1]), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
+               "ema20": _last(a["e20"]), "ema50": _last(a["e50"]), "signal": sg, "trend": "UP" if (a["e20"][-1] > a["e50"][-1]) else "DOWN",
+               "spark": [round(float(x), 2) for x in c[-30:]]}
+        rows.append(row)
+
+    def ok(r):
+        if p.get("signal") and p["signal"] != "ALL" and r["signal"] != p["signal"]:
+            return False
+        if p.get("q") and p["q"].upper() not in r["sym"]:
+            return False
+        if r["rsi"] is not None:
+            if p.get("rsi_min") not in (None, "") and r["rsi"] < float(p["rsi_min"]):
+                return False
+            if p.get("rsi_max") not in (None, "") and r["rsi"] > float(p["rsi_max"]):
+                return False
+        if p.get("adx_min") not in (None, "") and (r["adx"] is None or r["adx"] < float(p["adx_min"])):
+            return False
+        ae = int(p.get("above_ema") or 0)
+        if ae and (r.get("ema%d" % ae) is None or r["ltp"] <= r["ema%d" % ae]):
+            return False
+        return True
+    res = [r for r in rows if ok(r)]
+    sec = {}
+    for r in rows:
+        sec.setdefault(r["sector"], []).append(r["pct"])
+    srt = sorted(rows, key=lambda r: r["pct"])
+    nb = sum(1 for r in rows if r["signal"] == "BUY")
+    ns = sum(1 for r in rows if r["signal"] == "SELL")
+    return {"rows": res, "total": len(rows), "demo": demo, "errors": errs[:3],
+            "sectors": [{"name": k, "pct": float(np.mean(v)), "n": len(v)} for k, v in sorted(sec.items(), key=lambda kv: -np.mean(kv[1]))],
+            "gainers": srt[::-1][:5], "losers": srt[:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
+            "insight": scan_insight(rows, nb, ns)}
+
+
+def scan_insight(rows, nb, ns):
+    if not rows:
+        return []
+    n = len(rows)
+    out = []
+    up = sum(1 for r in rows if r["pct"] > 0)
+    out.append("%d/%d স্টকে আজ বাড়তি (%.0f%%)" % (up, n, up * 100.0 / n))
+    out.append("BUY সিগন্যাল %d টি, SELL %d টি (EMA20/50 + RSI + MACD)" % (nb, ns))
+    ob = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] > 70]
+    os_ = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] < 30]
+    if ob:
+        out.append("RSI>70 (ওভারবট): " + ", ".join(ob[:6]))
+    if os_:
+        out.append("RSI<30 (ওভারসোল্ড): " + ", ".join(os_[:6]))
+    return out
+
+
+DIAG_T = {
+    "bn": {"say": "এটি কী বলছে", "good": "ভালো সংকেত", "bad": "খারাপ সংকেত"},
+    "en": {"say": "What it says", "good": "Good signals", "bad": "Bad signals"},
+    "hi": {"say": "यह क्या कहता है", "good": "अच्छे संकेत", "bad": "बुरे संकेत"},
+}
+
+
+def diagnose(a, lang="bn"):
+    """নিয়ম-ভিত্তিক ব্যাখ্যা (LLM নয়) — প্রতিটি লাইনের পেছনে গণনা-করা মান আছে"""
+    i = len(a["c"]) - 1
+    c, e20, e50, r, hh, ad = a["c"][i], a["e20"][i], a["e50"][i], a["rsi"][i], a["hist"][i], (a["adx"][i] if a["adx"] is not None else float("nan"))
+    L = {
+        "bn": {"up": "ট্রেন্ড ঊর্ধ্বমুখী: EMA20 > EMA50", "dn": "ট্রেন্ড নিম্নমুখী: EMA20 < EMA50", "pa": "দাম EMA20 এর %s", "ab": "উপরে", "be": "নিচে",
+               "rs_hi": "RSI %.0f — ওভারবট এলাকা, পুলব্যাকের ঝুঁকি", "rs_lo": "RSI %.0f — ওভারসোল্ড, বাউন্সের সম্ভাবনা", "rs_mid": "RSI %.0f — স্বাভাবিক এলাকা",
+               "mc_up": "MACD হিস্টোগ্রাম ধনাত্মক — মোমেন্টাম বুলিশ", "mc_dn": "MACD হিস্টোগ্রাম ঋণাত্মক — মোমেন্টাম বেয়ারিশ",
+               "ad_hi": "ADX %.0f — ট্রেন্ড শক্তিশালী", "ad_lo": "ADX %.0f — ট্রেন্ড দুর্বল/সাইডওয়েজ"},
+        "en": {"up": "Uptrend: EMA20 above EMA50", "dn": "Downtrend: EMA20 below EMA50", "pa": "Price %s EMA20", "ab": "above", "be": "below",
+               "rs_hi": "RSI %.0f — overbought, pullback risk", "rs_lo": "RSI %.0f — oversold, bounce possible", "rs_mid": "RSI %.0f — neutral zone",
+               "mc_up": "MACD histogram positive — bullish momentum", "mc_dn": "MACD histogram negative — bearish momentum",
+               "ad_hi": "ADX %.0f — strong trend", "ad_lo": "ADX %.0f — weak / sideways"},
+        "hi": {"up": "ट्रेंड ऊपर: EMA20 > EMA50", "dn": "ट्रेंड नीचे: EMA20 < EMA50", "pa": "कीमत EMA20 से %s", "ab": "ऊपर", "be": "नीचे",
+               "rs_hi": "RSI %.0f — ओवरबॉट, गिरावट का जोखिम", "rs_lo": "RSI %.0f — ओवरसोल्ड, उछाल संभव", "rs_mid": "RSI %.0f — सामान्य क्षेत्र",
+               "mc_up": "MACD हिस्टोग्राम सकारात्मक — बुलिश", "mc_dn": "MACD हिस्टोग्राम नकारात्मक — बेयरिश",
+               "ad_hi": "ADX %.0f — मजबूत ट्रेंड", "ad_lo": "ADX %.0f — कमजोर/साइडवेज"},
+    }[lang if lang in DIAG_T else "bn"]
+    good, bad, say = [], [], []
+    if e20 == e20 and e50 == e50:
+        (good if e20 > e50 else bad).append(L["up"] if e20 > e50 else L["dn"])
+    if e20 == e20:
+        (good if c > e20 else bad).append(L["pa"] % (L["ab"] if c > e20 else L["be"]))
+    if r == r:
+        if r > 70:
+            bad.append(L["rs_hi"] % r)
+        elif r < 30:
+            good.append(L["rs_lo"] % r)
+        else:
+            say.append(L["rs_mid"] % r)
+    if hh == hh:
+        (good if hh > 0 else bad).append(L["mc_up"] if hh > 0 else L["mc_dn"])
+    if ad == ad:
+        say.append((L["ad_hi"] if ad >= 25 else L["ad_lo"]) % ad)
+    sg = signal_of(a)
+    return {"labels": DIAG_T.get(lang, DIAG_T["bn"]), "signal": sg, "say": say, "good": good, "bad": bad}
+
+
+def mkt_chart_data(sym, lang="bn", last=160):
+    rr, demo, err = md_daily(sym)
+    a = analyze_rows(rr)
+    bu, bm, bl = bb_calc(a["c"])
+    n = len(a["c"])
+    s0 = max(0, n - last)
+    sl = lambda x: [None if v != v else round(float(v), 4) for v in x[s0:]]
+    sma50 = pd.Series(a["c"]).rolling(50).mean().to_numpy()
+    candles = [{"t": int(a["t"][i]), "o": float(a["o"][i]), "h": float(a["h"][i]), "l": float(a["l"][i]), "c": float(a["c"][i]), "v": float(a["v"][i])} for i in range(s0, n)]
+    return {"sym": sym, "demo": demo, "error": err, "candles": candles,
+            "ind": {"ema20": sl(a["e20"]), "ema50": sl(a["e50"]), "sma50": sl(sma50), "bb_u": sl(bu), "bb_l": sl(bl), "rsi": sl(a["rsi"]),
+                    "macd": sl(a["macd"]), "sig": sl(a["sig"]), "hist": sl(a["hist"]), "adx": sl(a["adx"]) if a["adx"] is not None else []},
+            "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—")}
+# ============================================================
+# মার্কেট API: Intelligence / Fundamental / Portfolio Analytics / Screen AI + /api/mkt/* ডিসপ্যাচ
+# ============================================================
+def mkt_global():
+    out, demo = [], False
+    def one(x):
+        try:
+            rr, dm, er = md_daily(x[0])
+            c = [r[4] for r in rr]
+            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": dm}
+        except Exception as e:
+            return {"sym": x[0], "name": x[1], "ltp": None, "pct": 0, "spark": [], "demo": True}
+    with ThreadPoolExecutor(5) as ex:
+        out = list(ex.map(one, GLOBAL_IDX))
+    demo = any(o["demo"] for o in out)
+    return {"items": out, "demo": demo}
+
+
+def mkt_news(q):
+    v, demo, err = md_get("news", q or "Indian stock market", "news", q or "Indian stock market")
+    return {"items": v, "demo": demo, "error": err}
+
+
+def mkt_fund(sym):
+    v, demo, err = md_get("info", sym, "quote_info", sym)
+    return {"sym": sym, "info": v, "demo": demo, "error": err}
+
+
+def mkt_portfolio_analytics(uid):
+    """হোল্ডিং × ডেইলি ক্লোজ → মূল্য, P&L, অ্যালোকেশন; ইকুইটি-কার্ভ = বর্তমান পজিশন ধরে পেছনের ১ বছর (আনুমানিক, লেবেলসহ)"""
+    hs = [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0]
+    if not hs:
+        return {"empty": True}
+    syms = sorted({h["symbol"] for h in hs})
+    data = md_daily_many(syms)
+    demo = any(data[s][1] for s in syms)
+    rows, tot_v, tot_c, sec = [], 0.0, 0.0, {}
+    series = None
+    for h in hs:
+        rr = data[h["symbol"]][0]
+        c = np.array([r[4] for r in rr], dtype=float)
+        ltp = float(c[-1])
+        val, cost = ltp * h["qty"], h["avg_price"] * h["qty"]
+        tot_v += val
+        tot_c += cost
+        sc = SECTOR_OF.get(h["symbol"], "Other")
+        sec[sc] = sec.get(sc, 0) + val
+        rows.append({"sym": h["symbol"], "qty": h["qty"], "avg": h["avg_price"], "ltp": ltp, "value": val, "pnl": val - cost, "pnl_pct": (val / cost - 1) * 100 if cost else 0,
+                     "day_pct": float((c[-1] / c[-2] - 1) * 100), "sector": sc, "target": h.get("target"), "sl": h.get("sl")})
+        s = c[-250:] * h["qty"]
+        series = s if series is None else (series[-len(s):] + s[-len(series):] if len(s) != len(series) else series + s)
+    n = min(len(series), 250)
+    series = np.asarray(series[-n:], dtype=float)
+    ret = np.diff(series) / series[:-1]
+    cagr = (series[-1] / series[0]) ** (252.0 / max(len(series) - 1, 1)) - 1 if series[0] > 0 else 0
+    sharpe = float(ret.mean() / ret.std() * np.sqrt(252)) if ret.std() > 0 else 0
+    pk = np.maximum.accumulate(series)
+    dd = float(((series - pk) / pk).min() * 100)
+    day = sum(r["value"] * r["day_pct"] / (100 + r["day_pct"]) for r in rows)
+    for r in rows:
+        r["weight"] = r["value"] / tot_v * 100
+    return {"demo": demo, "value": tot_v, "cost": tot_c, "pnl": tot_v - tot_c, "pnl_pct": (tot_v / tot_c - 1) * 100 if tot_c else 0, "day": day,
+            "cagr": cagr * 100, "sharpe": sharpe, "maxdd": dd, "win_days": float((ret > 0).mean() * 100),
+            "holdings": sorted(rows, key=lambda r: -r["value"]), "alloc": [{"name": k, "value": v, "pct": v / tot_v * 100} for k, v in sorted(sec.items(), key=lambda kv: -kv[1])],
+            "curve": [round(float(x), 2) for x in series[::max(1, len(series) // 120)]],
+            "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
+
+
+def mkt_ai(b, key):
+    """Screen AI — গণনা-করা ডেটা প্রসঙ্গ হিসেবে দিয়ে LLM; Key না থাকলে নিয়ম-ভিত্তিক উত্তর"""
+    mode, q, sym, lang = b.get("mode") or "ask", str(b.get("q") or "")[:600], (b.get("sym") or "").upper(), b.get("lang") or "bn"
+    ctx = []
+    if sym:
+        cd = mkt_chart_data(sym, lang)
+        d = cd["diag"]
+        ctx.append("%s সিগন্যাল=%s | বলছে: %s | ভালো: %s | খারাপ: %s" % (sym, d["signal"], "; ".join(d["say"]), "; ".join(d["good"]), "; ".join(d["bad"])))
+    else:
+        sc = scan({})
+        ctx.append("বাজার: " + " | ".join(sc["insight"]))
+        ctx.append("টপ গেইনার: " + ", ".join("%s %+.1f%%" % (r["sym"], r["pct"]) for r in sc["gainers"]))
+        ctx.append("টপ লুজার: " + ", ".join("%s %+.1f%%" % (r["sym"], r["pct"]) for r in sc["losers"]))
+    role = {"ask": "প্রশ্নের উত্তর দাও", "chart": "চার্টটি ব্যাখ্যা করো", "ideas": "২-৩টি ট্রেডিং আইডিয়া দাও (এন্ট্রি/স্টপ/লক্ষ্য শর্তসহ)", "doctor": "স্ট্র্যাটেজির দুর্বলতা খুঁজে সংশোধন প্রস্তাব করো"}.get(mode, "উত্তর দাও")
+    if mode == "doctor" and LAST_RUN_SUMMARY.get("txt"):
+        ctx.append("শেষ ব্যাকটেস্ট: " + LAST_RUN_SUMMARY["txt"])
+    if not key:
+        return {"text": "(Key নেই — নিয়ম-ভিত্তিক সারাংশ)\n" + "\n".join(ctx), "rule_based": True}
+    sys_ = "তুমি বাংলায় সংক্ষিপ্ত মার্কেট অ্যানালিস্ট। শুধু দেওয়া ডেটা ব্যবহার করো, সংখ্যা বানাবে না, এটি বিনিয়োগ পরামর্শ নয় — কাজ: " + role
+    return {"text": llm_call(sys_, "ডেটা:\n" + "\n".join(ctx) + "\n\nব্যবহারকারী: " + q, key, 900), "rule_based": False}
+
+
+LAST_RUN_SUMMARY = {"txt": ""}
+
+
+def mkt_api(path, b, uid):
+    if path == "scan":
+        return scan(b)
+    if path == "chart":
+        return mkt_chart_data((b.get("sym") or "RELIANCE").upper(), b.get("lang") or "bn")
+    if path == "global":
+        return mkt_global()
+    if path == "news":
+        return mkt_news(b.get("q"))
+    if path == "fund":
+        return mkt_fund((b.get("sym") or "RELIANCE").upper())
+    if path == "portfolio":
+        return mkt_portfolio_analytics(uid)
+    if path == "source":
+        if b.get("pref"):
+            md_set_pref(b["pref"])
+            MD_CACHE.clear()
+        return mdata_status()
+    if path == "universe":
+        return {"items": [{"sym": s, "sector": c} for s, c in UNIVERSE], "sectors": sorted(set(c for _, c in UNIVERSE))}
+    if path == "ai":
+        key = llm_key(b.get("key"))
+        LLM_OPTS["model"] = (b.get("model") or "").strip() or profile_model(key)
+        return mkt_ai(b, key)
+    raise ValueError("অজানা API: mkt/" + path)
 # =====================================================================
 #  টিউনিং (প্যারামিটার সুইপ)
 # =====================================================================
@@ -8139,6 +8629,11 @@ def start_job(kind, payload):
                 D = DATA["D"]
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
+                    try:
+                        a_ = ((res.get("stats") or {}).get("all") or {})
+                        LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
+                    except Exception:
+                        pass
                 elif kind == "sell":
                     res = sell_backtest(D, payload["settings"], progress=prog)
                 elif kind == "sellprev":
@@ -8223,6 +8718,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path.startswith("/api/mkt/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                return self._json(mkt_api(u.path[len("/api/mkt/"):], bd, get_current_user(self)))
             if u.path == "/api/ticker":
                 return self._json(clean(ticker_data()))
             if u.path == "/api/chart/feeds":
@@ -8325,6 +8823,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/mkt/"):
+                return self._json(mkt_api(u.path[len("/api/mkt/"):], body, get_current_user(self)))
             if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
                 return self._json(list_api(u.path[5:], body, get_current_user(self)))
             if u.path == "/api/preset/save":
@@ -8606,6 +9106,41 @@ nav button.home span{display:none}
   .lbox{height:420px}
 }
 @media(max-width:380px){.qa{grid-template-columns:repeat(2,1fr)}}
+/* মার্কেট স্ক্রিন + নেভ "More" */
+.demo{display:inline-block;background:#ff8a3d22;border:1px solid #ff8a3d;color:#ffb27a;border-radius:99px;padding:1px 9px;font-size:10.5px;font-weight:800;letter-spacing:.4px;margin-left:8px}
+.mhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 10px;justify-content:space-between}
+.seg{display:flex;gap:4px;overflow-x:auto;margin:0 0 10px;padding:3px;border:1px solid #1fff7226;border-radius:12px;background:#050d09}
+.seg button{flex:1;white-space:nowrap;border:0;background:transparent;color:#9db7a9;padding:7px 10px;border-radius:9px;font-size:12px;font-weight:700}
+.seg button.on{background:linear-gradient(180deg,#1fff72,#0fc653);color:#02170a}
+.fl,.frow{padding:8px 10px}.frow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 8px}
+.frow label{font-size:11px;color:#9db7a9;display:flex;gap:5px;align-items:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.chipb{border:1px solid #1fff7233;background:#08140e;color:#c3dccf;border-radius:99px;padding:5px 12px;font-size:12px}
+.chipb.on{background:#1fff7226;border-color:#2cff7d;color:#2cff7d}
+.tbl{overflow-x:auto}.tbl table{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;color:#9db7a9;font-weight:700;padding:8px 8px;border-bottom:1px solid #1fff7222;white-space:nowrap;cursor:pointer}
+.tbl td{padding:7px 8px;border-bottom:1px solid #1fff720f;white-space:nowrap}.tbl td small{display:block;color:#6f857b;font-size:10px}
+.tbl tr:hover td{background:#1fff720a}
+.sig{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:800}
+.sig.buy{background:#1fff7226;color:#2cff7d;border:1px solid #2cff7d}.sig.sell{background:#ff5a6726;color:#ff7480;border:1px solid #ff5a67}.sig.neutral,.sig.na{background:#ffffff12;color:#c3dccf;border:1px solid #ffffff33}
+.up{color:#2cff7d}.dn{color:#ff6672}
+.heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.heat div{border:1px solid;border-radius:12px;padding:9px 8px;text-align:center}.heat b{display:block;font-size:12px}.heat i{font-style:normal;font-size:13px;font-weight:800}
+.ins{margin:4px 0 8px 18px;padding:0;font-size:12.5px;color:#c3dccf}
+.gi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.gcard{padding:10px 12px;margin:0}.gcard small{display:block;color:#9db7a9;font-size:11px}.gcard b{font-size:17px;display:block}.gcard i{font-style:normal;font-size:12px;font-weight:700}
+.news{padding:9px 0;border-bottom:1px solid #1fff7214}.news a{color:#e7fff0;text-decoration:none;font-size:13px}.news small{display:block;color:#6f857b;font-size:10.5px;margin-top:2px}
+.diag{padding:10px 12px}.diag .dh{display:flex;justify-content:space-between;align-items:center}.diag ul{margin:6px 0 6px 16px;padding:0;font-size:12.5px;color:#c3dccf}.diag .dg{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ltp{margin:2px 0 6px}.ltp b{font-size:22px}.ltp i{font-style:normal;margin-left:8px;font-weight:700}
+.chat{max-height:46vh;overflow:auto;display:flex;flex-direction:column;gap:7px;margin-bottom:6px}.msg{padding:8px 11px;border-radius:12px;font-size:13px;white-space:pre-wrap;max-width:92%}
+.msg.u{align-self:flex-end;background:#1fff7222;border:1px solid #1fff7255}.msg.a{align-self:flex-start;background:#0b1a12;border:1px solid #1fff721f}
+.msp{width:90px;height:26px}
+nav button.x{display:none}nav button.more{display:flex}
+#more{position:fixed;inset:0;z-index:60;background:#000a;display:flex;align-items:flex-end}#more[hidden]{display:none}
+#more .mbox{width:100%;background:#06120b;border-top:1px solid #2cff7d66;border-radius:20px 20px 0 0;padding:14px 12px 74px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#more .mbox button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 4px;border:1px solid #1fff7233;border-radius:14px;background:#08140e;color:#c3dccf;font-size:12px}
+#more .mbox svg{width:22px;height:22px;stroke:#2cff7d;fill:none;stroke-width:1.8}
+@media(min-width:900px){nav button.x{display:flex}nav button.more{display:none}.gi{grid-template-columns:repeat(4,1fr)}}
+.tbl th:not(:first-child){text-align:right}.tbl td:last-child{text-align:right}
 </style>
 </head>
 <body>
@@ -8618,8 +9153,15 @@ nav button.home span{display:none}
   <button data-tab="home" class="home" style="color:#2cff7d"><svg viewBox="0 0 64 64"><use href="#bull"/></svg><span>Home</span></button>
   <button data-tab="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
   <button data-tab="paper"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Paper</button>
-  <button data-tab="pre"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
-  <button data-tab="data"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
+  <button data-tab="pre" class="x"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
+  <button data-tab="data" class="x"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
+  <button data-tab="scan" class="x"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-5-5"/></svg>Scanner</button>
+  <button data-tab="mchart" class="x"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 16l5-5 4 3 6-8"/></svg>Charts</button>
+  <button data-tab="intel" class="x"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Intel</button>
+  <button data-tab="fund" class="x"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h4"/></svg>Fundamental</button>
+  <button data-tab="pf" class="x"><svg viewBox="0 0 24 24"><path d="M3 8h18v12H3zM8 8V5h8v3"/></svg>Portfolio</button>
+  <button data-tab="sai" class="x"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Screen AI</button>
+  <button class="more" id="morebtn"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
 </nav>
 <main>
   <section id="t-home"></section>
@@ -8630,6 +9172,13 @@ nav button.home span{display:none}
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>
+  <section id="t-scan" hidden></section>
+  <section id="t-mchart" hidden></section>
+  <section id="t-intel" hidden></section>
+  <section id="t-fund" hidden></section>
+  <section id="t-pf" hidden></section>
+  <section id="t-sai" hidden></section>
+  <div id="more" hidden><div class="mbox"></div></div>
 </main>
 <div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>
 <div id="prog"></div>
@@ -10048,6 +10597,172 @@ function drawPayoff() {
     sk.append(h('div', {class: 'note'}, 'স্ট্রাইকওয়ার্ক Black-Scholes IV (সবুজ CE, লাল PE; ড্যাশ = স্পট)। ডেটাবেসে OI নেই বলে Strike-wise OI চার্ট সম্ভব নয়।'));
   }}}, '📈 IV স্কিউ দেখুন'))));
 }
+/* ---------- মার্কেট স্ক্রিনের সাধারণ সরঞ্জাম ---------- */
+const mk = (p, b) => api('/api/mkt/' + p, b || {});
+const demoBadge = (d, err) => d ? h('span', {class: 'demo', title: err || 'আসল সোর্স থেকে ডেটা আসেনি'}, 'DEMO ডেটা') : null;
+const pctCls = v => v > 0 ? 'up' : v < 0 ? 'dn' : '';
+const pctTxt = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const sigPill = s => h('span', {class: 'sig ' + (s || '').toLowerCase()}, s === 'NEUTRAL' ? 'HOLD' : s);
+function tabs(items, cur, on) {
+  const box = h('div', {class: 'seg'});
+  items.forEach(([k, l]) => box.append(h('button', {class: k === cur ? 'on' : '', on: {click: () => on(k)}}, l)));
+  return box;
+}
+function miniSpark(arr, col) {
+  const cv = h('canvas', {class: 'msp', width: 90, height: 26});
+  setTimeout(() => { const g = cv.getContext('2d'); if (!arr || arr.length < 2) return; const mn = Math.min(...arr), mx = Math.max(...arr);
+    g.strokeStyle = col || (arr[arr.length - 1] >= arr[0] ? '#2cff7d' : '#ff5a67'); g.lineWidth = 1.6; g.beginPath();
+    arr.forEach((v, i) => { const x = i / (arr.length - 1) * 88 + 1, y = 24 - (v - mn) / ((mx - mn) || 1) * 22; i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); }, 0);
+  return cv;
+}
+/* সেক্টর হিটম্যাপ */
+function heatmap(sectors) {
+  const mx = Math.max(1, ...sectors.map(s => Math.abs(s.pct)));
+  return h('div', {class: 'heat'}, sectors.map(s => { const a = Math.min(1, Math.abs(s.pct) / mx), c = s.pct >= 0 ? '31,255,114' : '255,90,103';
+    return h('div', {style: 'background:rgba(' + c + ',' + (0.12 + a * 0.5).toFixed(2) + ');border-color:rgba(' + c + ',.45)'}, h('b', {}, s.name), h('i', {class: pctCls(s.pct)}, pctTxt(s.pct))); }));
+}
+function donut(items, size) {
+  size = size || 150; const cv = h('canvas', {width: size, height: size, style: 'width:' + size + 'px;height:' + size + 'px'}), cols = ['#2cff7d', '#7a5cff', '#f5c542', '#ff5a67', '#34c3ff', '#ff8a3d', '#c3dccf', '#00d4b4'];
+  setTimeout(() => { const g = cv.getContext('2d'), tot = items.reduce((a, x) => a + x.v, 0) || 1; let a0 = -Math.PI / 2;
+    items.forEach((x, i) => { const a1 = a0 + x.v / tot * Math.PI * 2; g.beginPath(); g.arc(size / 2, size / 2, size / 2 - 6, a0, a1); g.lineWidth = 16; g.strokeStyle = cols[i % cols.length]; g.stroke(); a0 = a1; }); }, 0);
+  return {cv, cols};
+}
+function gauge(val, label) {   // 0-100
+  const cv = h('canvas', {width: 170, height: 100, style: 'width:170px;height:100px'});
+  setTimeout(() => { const g = cv.getContext('2d'); g.lineWidth = 12; g.lineCap = 'round'; g.strokeStyle = '#1b2a22'; g.beginPath(); g.arc(85, 90, 66, Math.PI, 2 * Math.PI); g.stroke();
+    g.strokeStyle = val > 66 ? '#2cff7d' : val > 33 ? '#f5c542' : '#ff5a67'; g.shadowColor = g.strokeStyle; g.shadowBlur = 8; g.beginPath(); g.arc(85, 90, 66, Math.PI, Math.PI + val / 100 * Math.PI); g.stroke();
+    g.shadowBlur = 0; g.fillStyle = '#e7fff0'; g.font = '700 22px sans-serif'; g.textAlign = 'center'; g.fillText(Math.round(val), 85, 82); g.font = '11px sans-serif'; g.fillStyle = '#9db7a9'; g.fillText(label || '', 85, 98); }, 0);
+  return cv;
+}
+function mhead(title, demo, err, extra) { return h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, title), demoBadge(demo, err), extra || null); }
+/* ---------- Market Scanner ---------- */
+const SC = {tab: 'pre', sector: 'All', signal: 'ALL', rsi_min: '', rsi_max: '', adx_min: '', above_ema: 0, q: '', data: null, sort: 'pct', dir: -1};
+const SC_TABS = [['pre', 'Predefined'], ['cus', 'Custom'], ['ai', 'AI'], ['sec', 'Sector']];
+const SC_PRE = {pre: [['সব', {signal: 'ALL'}], ['BUY সিগন্যাল', {signal: 'BUY'}], ['SELL সিগন্যাল', {signal: 'SELL'}], ['ওভারসোল্ড (RSI<30)', {signal: 'ALL', rsi_max: 30}], ['ওভারবট (RSI>70)', {signal: 'ALL', rsi_min: 70}], ['শক্তিশালী ট্রেন্ড (ADX>25)', {signal: 'ALL', adx_min: 25}]]};
+async function renderScanner() {
+  const root = $('#t-scan'); root.innerHTML = '';
+  const body = h('div', {}); root.append(body);
+  const draw = () => {
+    body.innerHTML = '';
+    const d = SC.data;
+    body.append(mhead('🔎 Market Scanner', d && d.demo, d && d.errors && d.errors[0]));
+    body.append(tabs(SC_TABS, SC.tab, k => { SC.tab = k; draw(); }));
+    const fl = h('div', {class: 'card fl'});
+    const inp = (l, k, w) => h('label', {}, l, h('input', {value: SC[k], style: 'width:' + (w || 60) + 'px', on: {change: e => SC[k] = e.target.value}}));
+    if (SC.tab === 'pre') {
+      fl.append(h('div', {class: 'chips'}, SC_PRE.pre.map(([l, p]) => h('button', {class: 'chipb', on: {click: () => { Object.assign(SC, {signal: 'ALL', rsi_min: '', rsi_max: '', adx_min: ''}, p); run(); }}}, l))));
+    } else if (SC.tab === 'cus') {
+      fl.append(h('div', {class: 'frow'}, inp('RSI ≥', 'rsi_min'), inp('RSI ≤', 'rsi_max'), inp('ADX ≥', 'adx_min'),
+        h('label', {}, 'দাম EMA-র উপরে', h('select', {on: {change: e => SC.above_ema = +e.target.value}}, [[0, 'যেকোনো'], [20, 'EMA20'], [50, 'EMA50']].map(([v, l]) => h('option', {value: v, selected: v == SC.above_ema}, l)))),
+        h('label', {}, 'সিগন্যাল', h('select', {on: {change: e => SC.signal = e.target.value}}, ['ALL', 'BUY', 'SELL', 'NEUTRAL'].map(v => h('option', {value: v, selected: v === SC.signal}, v)))),
+        h('button', {class: 'btn', on: {click: run}}, 'স্ক্যান')));
+    } else if (SC.tab === 'ai') {
+      fl.append(h('div', {class: 'note'}, 'বাজারের নিয়ম-ভিত্তিক সারাংশ (গণনা-করা সংখ্যা থেকে):'), h('ul', {class: 'ins'}, ((d && d.insight) || []).map(x => h('li', {}, x))),
+        h('button', {class: 'btn', on: {click: () => { showTab('sai'); }}}, '🤖 Screen AI-তে জিজ্ঞেস করুন'));
+    } else {
+      fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
+    }
+    body.append(fl);
+    if (!d) { body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…')); return; }
+    body.append(h('div', {class: 'sg'},
+      h('div', {class: 'st'}, h('div', {}, h('small', {}, 'বাড়তি / কমতি'), h('b', {}, d.breadth.adv + ' / ' + d.breadth.dec))),
+      h('div', {class: 'st'}, h('div', {}, h('small', {}, 'BUY / SELL'), h('b', {}, d.breadth.buy + ' / ' + d.breadth.sell)))));
+    const cols = [['sym', 'স্টক'], ['ltp', 'দাম'], ['pct', '%'], ['rsi', 'RSI'], ['adx', 'ADX'], ['signal', 'সিগন্যাল'], ['trend', 'ট্রেন্ড']];
+    const rows = d.rows.slice().sort((a, b) => { const x = a[SC.sort], y = b[SC.sort]; return (x > y ? 1 : x < y ? -1 : 0) * SC.dir; });
+    body.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, cols.concat([['spark', '30d']]).map(([k, l]) => h('th', {on: {click: () => { SC.dir = SC.sort === k ? -SC.dir : -1; SC.sort = k; draw(); }}}, l + (SC.sort === k ? (SC.dir < 0 ? ' ▼' : ' ▲') : ''))))),
+      h('tbody', {}, rows.map(r => h('tr', {on: {click: () => openMChart(r.sym)}}, h('td', {}, h('b', {}, r.sym), h('small', {}, r.sector)), h('td', {}, fmtP(r.ltp)), h('td', {class: pctCls(r.pct)}, pctTxt(r.pct)),
+        h('td', {}, r.rsi == null ? '—' : r.rsi.toFixed(0)), h('td', {}, r.adx == null ? '—' : r.adx.toFixed(0)), h('td', {}, sigPill(r.signal)), h('td', {class: r.trend === 'UP' ? 'up' : 'dn'}, r.trend === 'UP' ? '▲' : '▼'), h('td', {}, miniSpark(r.spark))))))),
+      rows.length ? null : h('div', {class: 'note', style: 'padding:10px'}, 'শর্তে কোনো স্টক মেলেনি।'));
+    body.append(h('div', {class: 'hgrid'},
+      h('div', {}, h('div', {class: 'h2'}, '🟩 সেক্টর হিটম্যাপ'), heatmap(d.sectors)),
+      h('div', {}, h('div', {class: 'h2'}, '🚀 টপ গেইনার / লুজার'), h('div', {class: 'card', style: 'padding:6px 12px'},
+        d.gainers.map(r => h('div', {class: 'rowl', on: {click: () => openMChart(r.sym)}}, h('span', {}, r.sym), h('span', {class: 'up'}, pctTxt(r.pct)))),
+        h('hr', {style: 'border:0;border-top:1px solid #1fff7222;margin:4px 0'}),
+        d.losers.map(r => h('div', {class: 'rowl', on: {click: () => openMChart(r.sym)}}, h('span', {}, r.sym), h('span', {class: 'dn'}, pctTxt(r.pct))))))));
+    body.append(h('div', {class: 'note'}, 'সিগন্যাল নিয়ম: BUY = EMA20>EMA50 ও RSI>50 ও MACD হিস্টো>0; SELL = তিনটিই উল্টো; নইলে HOLD। দৈনিক বন্ধ-দামে গণনা। এটি বিনিয়োগ পরামর্শ নয়।'));
+  };
+  const run = async () => { SC.data = null; draw(); try { SC.data = await mk('scan', {sector: SC.sector, signal: SC.signal, rsi_min: SC.rsi_min, rsi_max: SC.rsi_max, adx_min: SC.adx_min, above_ema: SC.above_ema, q: SC.q}); } catch (e) { SC.data = {rows: [], sectors: [], gainers: [], losers: [], breadth: {adv: 0, dec: 0, buy: 0, sell: 0}, insight: [], demo: true, errors: [String(e)]}; } draw(); };
+  draw(); run();
+}
+/* ---------- Advanced Charts: ক্যানভাস মাল্টি-পেন (দাম + RSI + MACD), ইন্ডিকেটর টগল, ডায়াগনসিস ---------- */
+const MC = {sym: 'RELIANCE', lang: 'bn', on: {ema20: true, ema50: true, sma50: false, bb: false, rsi: true, macd: true, adx: false}, data: null, cmp: null, cmpSym: ''};
+function openMChart(sym) { MC.sym = sym; MC.data = null; showTab('mchart'); }
+function drawMChart(cv, D, C) {
+  const W = cv.clientWidth || 340, panes = ['p'].concat(MC.on.rsi ? ['rsi'] : [], MC.on.macd ? ['macd'] : [], MC.on.adx ? ['adx'] : []), Ht = 250 + (panes.length - 1) * 90, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = Ht * dpr; cv.style.height = Ht + 'px'; const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, Ht);
+  const cs = D.candles, n = cs.length, pw = W - 52, bw = Math.max(1, pw / n * 0.7), X = i => 4 + (i + 0.5) * pw / n;
+  const lines = (arr, Y, col, w) => { g.strokeStyle = col; g.lineWidth = w || 1.4; g.beginPath(); let s = false; arr.forEach((v, i) => { if (v == null) { s = false; return; } s ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); s = true; }); g.stroke(); };
+  let top = 4;
+  panes.forEach(p => {
+    const ph = p === 'p' ? 236 : 82, y0 = top, y1 = top + ph - 14;
+    let vals = [];
+    if (p === 'p') { vals = cs.flatMap(c => [c.h, c.l]); if (MC.on.bb) vals = vals.concat(D.ind.bb_u.filter(v => v != null), D.ind.bb_l.filter(v => v != null)); if (C) vals = vals.concat(C.map(v => v)); }
+    else if (p === 'rsi') vals = [0, 100]; else if (p === 'macd') vals = D.ind.macd.concat(D.ind.sig, D.ind.hist).filter(v => v != null).concat([0]); else vals = D.ind.adx.filter(v => v != null).concat([0, 40]);
+    let mn = Math.min(...vals), mx = Math.max(...vals); if (mx === mn) mx = mn + 1; const Y = v => y1 - (v - mn) / (mx - mn) * (y1 - y0);
+    g.strokeStyle = '#1fff7216'; g.lineWidth = 1; g.fillStyle = '#6f857b'; g.font = '10px sans-serif'; g.textAlign = 'left';
+    for (let k = 0; k <= 4; k++) { const v = mn + (mx - mn) * k / 4, y = Y(v); g.beginPath(); g.moveTo(0, y); g.lineTo(pw + 6, y); g.stroke(); g.fillText(p === 'p' ? fmtP(v).replace(/\.\d+$/, '') : v.toFixed(p === 'macd' ? 1 : 0), pw + 8, y + 3); }
+    if (p === 'p') {
+      cs.forEach((c, i) => { const up = c.c >= c.o, col = up ? '#2cff7d' : '#ff5a67'; g.strokeStyle = g.fillStyle = col; g.beginPath(); g.moveTo(X(i), Y(c.h)); g.lineTo(X(i), Y(c.l)); g.stroke(); const yo = Y(c.o), yc = Y(c.c); g.fillRect(X(i) - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yo - yc))); });
+      if (MC.on.ema20) lines(D.ind.ema20, Y, '#f5c542'); if (MC.on.ema50) lines(D.ind.ema50, Y, '#34c3ff'); if (MC.on.sma50) lines(D.ind.sma50, Y, '#c78bff');
+      if (MC.on.bb) { lines(D.ind.bb_u, Y, '#7a5cffaa', 1); lines(D.ind.bb_l, Y, '#7a5cffaa', 1); }
+      if (C) { g.setLineDash([4, 3]); lines(C, Y, '#ffffffaa', 1.4); g.setLineDash([]); }
+    } else if (p === 'rsi') { g.fillStyle = '#ff5a6711'; g.fillRect(0, Y(100), pw + 6, Y(70) - Y(100)); g.fillStyle = '#2cff7d11'; g.fillRect(0, Y(30), pw + 6, Y(0) - Y(30)); lines(D.ind.rsi, Y, '#c78bff'); g.fillStyle = '#9db7a9'; g.fillText('RSI 14', 4, y0 + 10); }
+    else if (p === 'macd') { D.ind.hist.forEach((v, i) => { if (v == null) return; g.fillStyle = v >= 0 ? '#2cff7d99' : '#ff5a6799'; g.fillRect(X(i) - bw / 2, Math.min(Y(0), Y(v)), bw, Math.max(1, Math.abs(Y(v) - Y(0)))); }); lines(D.ind.macd, Y, '#34c3ff'); lines(D.ind.sig, Y, '#f5c542'); g.fillStyle = '#9db7a9'; g.fillText('MACD 12/26/9', 4, y0 + 10); }
+    else { lines(D.ind.adx, Y, '#ff8a3d'); g.strokeStyle = '#ffffff33'; g.beginPath(); g.moveTo(0, Y(25)); g.lineTo(pw + 6, Y(25)); g.stroke(); g.fillStyle = '#9db7a9'; g.fillText('ADX 14 (25 = ট্রেন্ড-সীমা)', 4, y0 + 10); }
+    top += ph;
+  });
+}
+async function renderMChart() {
+  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+  const root = $('#t-mchart'); root.innerHTML = '';
+  const head = h('div', {}), cvw = h('div', {class: 'card', style: 'padding:6px'}), diag = h('div', {});
+  const cv = h('canvas', {style: 'width:100%;display:block'}); cvw.append(cv);
+  const load = async () => { MC.data = null; paint(); try { MC.data = await mk('chart', {sym: MC.sym, lang: MC.lang}); } catch (e) { MC.data = {error: String(e), candles: [], ind: {}, diag: {say: [], good: [], bad: [], labels: {}}, demo: true}; }
+    MC.cmp = null; if (MC.cmpSym) { try { const c = await mk('chart', {sym: MC.cmpSym, lang: MC.lang}); const a = c.candles.map(x => x.c), b = MC.data.candles.map(x => x.c), k = b[0] / a[0]; MC.cmp = a.map(v => v * k); } catch (e) {} }
+    paint(); };
+  const paint = () => {
+    const D = MC.data; head.innerHTML = '';
+    const sel = h('select', {on: {change: e => { MC.sym = e.target.value; load(); }}}, UNI_LIST().map(s => h('option', {value: s, selected: s === MC.sym}, s)));
+    const cmp = h('select', {on: {change: e => { MC.cmpSym = e.target.value; load(); }}}, h('option', {value: ''}, 'Compare…'), UNI_LIST().map(s => h('option', {value: s, selected: s === MC.cmpSym}, s)));
+    const last = D && D.candles.length ? D.candles[D.candles.length - 1] : null, prev = D && D.candles.length > 1 ? D.candles[D.candles.length - 2] : null;
+    head.append(mhead('📈 Advanced Chart', D && D.demo, D && D.error), h('div', {class: 'frow'}, sel, cmp, h('div', {class: 'seg'}, [['bn', 'বাংলা'], ['en', 'EN'], ['hi', 'हिन्दी']].map(([k, l]) => h('button', {class: MC.lang === k ? 'on' : '', on: {click: () => { MC.lang = k; load(); }}}, l)))),
+      last ? h('div', {class: 'ltp'}, h('b', {}, fmtP(last.c)), h('i', {class: pctCls(last.c - prev.c)}, pctTxt((last.c / prev.c - 1) * 100)), h('small', {}, ' ' + MC.sym + ' · দৈনিক')) : null,
+      h('div', {class: 'chips'}, [['ema20', 'EMA 20'], ['ema50', 'EMA 50'], ['sma50', 'SMA 50'], ['bb', 'Bollinger'], ['rsi', 'RSI'], ['macd', 'MACD'], ['adx', 'ADX']].map(([k, l]) => h('button', {class: 'chipb' + (MC.on[k] ? ' on' : ''), on: {click: () => { MC.on[k] = !MC.on[k]; paint(); }}}, l))));
+    diag.innerHTML = '';
+    if (D && D.candles.length) { const dg = D.diag, L = dg.labels || {};
+      diag.append(h('div', {class: 'card diag'}, h('div', {class: 'dh'}, h('b', {}, L.say || ''), sigPill(dg.signal)), h('ul', {}, dg.say.map(x => h('li', {}, x))),
+        h('div', {class: 'dg'}, h('div', {}, h('b', {class: 'up'}, '✔ ' + (L.good || '')), h('ul', {}, dg.good.length ? dg.good.map(x => h('li', {}, x)) : h('li', {}, '—'))), h('div', {}, h('b', {class: 'dn'}, '✖ ' + (L.bad || '')), h('ul', {}, dg.bad.length ? dg.bad.map(x => h('li', {}, x)) : h('li', {}, '—')))),
+        h('div', {class: 'note', style: 'margin:4px 0 0'}, 'নিয়ম-ভিত্তিক ব্যাখ্যা; বিনিয়োগ পরামর্শ নয়।')));
+      setTimeout(() => drawMChart(cv, D, MC.cmp), 0); } else { const c2 = cv.getContext('2d'); c2.clearRect(0, 0, cv.width, cv.height); }
+  };
+  root.append(head, cvw, diag); window.addEventListener('resize', () => { if (MC.data && $('#t-mchart') && !$('#t-mchart').hidden) drawMChart(cv, MC.data, MC.cmp); }); paint(); load();
+}
+let UNI_CACHE = null;
+function UNI_LIST() { if (UNI_CACHE) return UNI_CACHE; return ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'SBIN', 'ITC', 'LT']; }
+/* ---------- Market Intelligence: গ্লোবাল ইনডেক্স, সেক্টর ব্রেডথ, নিউজ ---------- */
+const MI = {tab: 'glob', q: 'Indian stock market'};
+async function renderIntel() {
+  const root = $('#t-intel'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
+  const draw = async () => {
+    body.innerHTML = ''; body.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '🌐 Market Intelligence')),
+      tabs([['glob', 'Global Markets'], ['sec', 'Sectors'], ['news', 'News'], ['flow', 'FII/DII & Economics']], MI.tab, k => { MI.tab = k; draw(); }));
+    const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(box);
+    try {
+      if (MI.tab === 'glob') { const r = await mk('global'); box.innerHTML = ''; box.append(demoBadge(r.demo) || '',
+        h('div', {class: 'gi'}, r.items.map(x => h('div', {class: 'card gcard'}, h('small', {}, x.name), h('b', {}, x.ltp == null ? '—' : fmtP(x.ltp)), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), miniSpark(x.spark)))),
+        h('div', {class: 'note'}, 'দৈনিক বন্ধ-দাম (Yahoo Finance)। বিলম্বিত হতে পারে।')); }
+      else if (MI.tab === 'sec') { const r = await mk('scan', {}); box.innerHTML = ''; const tot = r.breadth.adv + r.breadth.dec || 1;
+        box.append(demoBadge(r.demo) || '', h('div', {class: 'hgrid'}, h('div', {}, h('div', {class: 'h2'}, 'সেক্টর পারফরম্যান্স (গড় %)'), heatmap(r.sectors)),
+          h('div', {}, h('div', {class: 'h2'}, 'মার্কেট ব্রেডথ'), h('div', {class: 'card', style: 'padding:10px;text-align:center'}, gauge(r.breadth.adv / tot * 100, 'বাড়তি স্টক %'), h('div', {class: 'note'}, r.breadth.adv + ' বাড়তি · ' + r.breadth.dec + ' কমতি (NIFTY-50 ইউনিভার্স)')))));
+      } else if (MI.tab === 'news') { const r = await mk('news', {q: MI.q}); box.innerHTML = '';
+        box.append(h('div', {class: 'frow'}, h('input', {value: MI.q, style: 'flex:1', on: {change: e => MI.q = e.target.value}}), h('button', {class: 'btn', on: {click: draw}}, 'খুঁজুন')), demoBadge(r.demo, r.error) || '',
+          h('div', {class: 'card', style: 'padding:4px 12px'}, r.items.map(n => h('div', {class: 'news'}, n.url ? h('a', {href: n.url, target: '_blank', rel: 'noopener'}, n.title) : h('span', {}, n.title), h('small', {}, [n.src, n.time].filter(Boolean).join(' · '))))));
+      } else { box.innerHTML = ''; box.append(h('div', {class: 'card', style: 'padding:12px'}, h('b', {}, 'FII/DII ফ্লো ও অর্থনৈতিক ক্যালেন্ডার'),
+        h('div', {class: 'note'}, 'এই দুটির জন্য কোনো নির্ভরযোগ্য বিনামূল্যের API নেই (NSE সরাসরি স্ক্র্যাপিং ব্লক করে ও ভাঙনপ্রবণ)। নকল সংখ্যা দেখানো হবে না। উৎস যোগ করতে চাইলে Python-এ register_mdata() অ্যাডাপ্টার দিয়ে জুড়ে দেওয়া যায় — ARCHITECTURE.md দেখুন।'))); }
+    } catch (e) { box.innerHTML = ''; box.append(h('div', {class: 'note'}, 'ত্রুটি: ' + e)); }
+  };
+  draw();
+}
 function hbars(root, labels, vals, title) {
   const mx = Math.max(1, ...vals.map(Math.abs));
   root.append(h('div', {class: 'note', style: 'margin-bottom:2px'}, title));
@@ -10300,6 +11015,71 @@ function renderAI() {
 }
 
 
+/* ---------- Fundamental Research ---------- */
+const FD = {sym: 'RELIANCE'};
+async function renderFund() {
+  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+  const root = $('#t-fund'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
+  const draw = async () => {
+    body.innerHTML = ''; const sel = h('select', {on: {change: e => { FD.sym = e.target.value; draw(); }}}, UNI_LIST().map(s => h('option', {value: s, selected: s === FD.sym}, s)));
+    const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '📚 Fundamental Research'), sel), box);
+    try {
+      const r = await mk('fund', {sym: FD.sym}), i = r.info || {}, cr = v => v == null ? '—' : (v / 1e7).toLocaleString('en-IN', {maximumFractionDigits: 0}) + ' Cr', pc = v => v == null ? '—' : (v * 100).toFixed(1) + '%', n2 = v => v == null ? '—' : Number(v).toFixed(2);
+      box.innerHTML = ''; const t = (ic, l, v, c) => h('div', {class: 'st ' + (c || '')}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {}, v)));
+      const hold = i.inst_pct != null ? [{n: 'প্রাতিষ্ঠানিক', v: i.inst_pct}, {n: 'ইনসাইডার', v: i.insider_pct || 0}, {n: 'অন্যান্য', v: Math.max(0, 1 - i.inst_pct - (i.insider_pct || 0))}] : null;
+      const dn = hold ? donut(hold.map(x => ({v: x.v}))) : null;
+      box.append(demoBadge(r.demo, r.error) || '', h('div', {class: 'card', style: 'padding:12px'}, h('b', {}, i.name || FD.sym), h('span', {class: 'chip'}, i.sector || '—'), h('div', {class: 'note', style: 'margin-top:6px'}, i.summary ? i.summary.slice(0, 380) + (i.summary.length > 380 ? '…' : '') : 'বিবরণ নেই')),
+        h('div', {class: 'sg'}, t('🏢', 'মার্কেট ক্যাপ', cr(i.mcap)), t('💰', 'রেভিনিউ', cr(i.revenue), 'p'), t('📈', 'রেভিনিউ গ্রোথ', pc(i.rev_g), 'y'), t('🧾', 'প্রফিট মার্জিন', pc(i.margin)), t('🎯', 'ROE', pc(i.roe), 'p'), t('⚖', 'Debt/Equity', n2(i.de), 'r')),
+        h('div', {class: 'hgrid'}, h('div', {class: 'card tbl'}, h('table', {}, h('tbody', {}, [['P/E', n2(i.pe)], ['P/B', n2(i.pb)], ['EPS', n2(i.eps)], ['ডিভিডেন্ড ইল্ড', pc(i.div_y)], ['৫২-সপ্তাহ হাই', n2(i.hi52)], ['৫২-সপ্তাহ লো', n2(i.lo52)]].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {style: 'text-align:right'}, b)))))),
+          h('div', {class: 'card', style: 'padding:10px;display:flex;gap:12px;align-items:center'}, dn ? [dn.cv, h('div', {}, hold.map((x, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k]}, '● ' + x.n), h('span', {}, (x.v * 100).toFixed(1) + '%'))))] : h('div', {class: 'note'}, 'শেয়ারহোল্ডিং তথ্য নেই'))),
+        h('div', {class: 'note'}, 'Balance Sheet / P&L / Peer তুলনার জন্য ধারাবাহিক বিনামূল্যের উৎস নেই; এখানে শুধু Yahoo-র সারাংশ সূচক দেখানো হচ্ছে (কুকি/ক্রাম্ব পদ্ধতি — ভাঙতে পারে)।'));
+    } catch (e) { box.innerHTML = ''; box.append(h('div', {class: 'note'}, 'ত্রুটি: ' + e)); }
+  };
+  draw();
+}
+/* ---------- Portfolio + Analytics (হোল্ডিং আসে Profile Hub-এর Portfolio থেকে) ---------- */
+const PF = {tab: 'ov'};
+async function renderPortAna() {
+  const root = $('#t-pf'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
+  const draw = async () => {
+    body.innerHTML = ''; body.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '💼 Portfolio'), h('button', {class: 'btn', on: {click: () => openProfile && openProfile()}}, '＋ হোল্ডিং যোগ')),
+      tabs([['ov', 'Overview'], ['hold', 'Holdings'], ['alloc', 'Allocation'], ['ana', 'Analytics']], PF.tab, k => { PF.tab = k; draw(); }));
+    const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(box);
+    try {
+      const r = await mk('portfolio'); box.innerHTML = '';
+      if (r.empty) { box.append(h('div', {class: 'card', style: 'padding:14px'}, h('b', {}, 'কোনো হোল্ডিং নেই'), h('div', {class: 'note'}, 'প্রোফাইল (👤) → Portfolio থেকে স্টক, পরিমাণ ও গড় দাম যোগ করুন।'))); return; }
+      box.append(demoBadge(r.demo) || '');
+      const tile = (ic, l, v, sub, c) => h('div', {class: 'st ' + (c || '')}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {}, v), h('i', {class: sub && sub[0] === '-' ? 'dn' : 'up'}, sub || '')));
+      if (PF.tab === 'ov') box.append(h('div', {class: 'sg'}, tile('💼', 'Portfolio Value', inr(r.value), 'বিনিয়োগ ' + inr(r.cost)), tile('📈', 'মোট P&L', inr(r.pnl), pctTxt(r.pnl_pct), 'p'), tile('☀', 'আজকের P&L', inr(r.day), '', 'y'), tile('🛡', 'Max Drawdown', r.maxdd.toFixed(1) + '%', '১ বছর', 'r')),
+        h('div', {class: 'h2'}, 'ভ্যালু কার্ভ'), h('div', {class: 'card', style: 'padding:10px'}, (() => { const cv = h('canvas', {class: 'spark'}); setTimeout(() => spark(cv, r.curve.map(v => v - r.curve[0]), '#2cff7d'), 30); return cv; })(), h('div', {class: 'note', style: 'margin:4px 0 0'}, r.curve_note)));
+      if (PF.tab === 'hold') box.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['স্টক', 'পরিমাণ', 'গড়', 'দাম', 'P&L', 'ওজন'].map(x => h('th', {}, x)))), h('tbody', {}, r.holdings.map(x => h('tr', {on: {click: () => openMChart(x.sym)}}, h('td', {}, h('b', {}, x.sym), h('small', {}, x.sector)), h('td', {}, x.qty), h('td', {}, fmtP(x.avg)), h('td', {}, fmtP(x.ltp)), h('td', {class: pctCls(x.pnl)}, inr(x.pnl), h('small', {}, pctTxt(x.pnl_pct))), h('td', {}, x.weight.toFixed(1) + '%')))))));
+      if (PF.tab === 'alloc') { const dn = donut(r.alloc.map(a => ({v: a.value})), 170); box.append(h('div', {class: 'card', style: 'padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap'}, dn.cv, h('div', {style: 'flex:1;min-width:150px'}, r.alloc.map((a, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k % 8]}, '● ' + a.name), h('span', {}, a.pct.toFixed(1) + '%')))))); }
+      if (PF.tab === 'ana') box.append(h('div', {class: 'sg'}, tile('📊', 'CAGR (আনুমানিক)', r.cagr.toFixed(1) + '%', '১ বছরের ডেটা'), tile('⚖', 'Sharpe', r.sharpe.toFixed(2), 'rf=0', 'p'), tile('🛡', 'Max DD', r.maxdd.toFixed(1) + '%', '', 'r'), tile('🏆', 'জেতা দিন', r.win_days.toFixed(0) + '%', '', 'y')),
+        h('div', {class: 'note'}, 'Alpha/বেঞ্চমার্ক তুলনা এখনও নেই — আসল ট্রেড-ইতিহাস ও বেঞ্চমার্ক সিরিজ ছাড়া সৎভাবে দেখানো যায় না। মেট্রিক্স বর্তমান হোল্ডিং পেছনে ১ বছর ধরে রাখার অনুমানে।'));
+    } catch (e) { box.innerHTML = ''; box.append(h('div', {class: 'note'}, 'ত্রুটি: ' + e)); }
+  };
+  draw();
+}
+/* ---------- Screen AI: Ask Anything / Chart Explainer / Trading Ideas / Strategy Doctor ---------- */
+const SAI = {mode: 'ask', sym: '', log: []};
+const SAI_MODES = [['ask', 'Ask Anything'], ['chart', 'Chart Explainer'], ['ideas', 'Trading Ideas'], ['doctor', 'Strategy Doctor']];
+const SAI_CHIPS = {ask: ['আজ বাজার কেমন?', 'কোন সেক্টর শক্তিশালী?', 'RSI ও MACD কী?'], chart: ['এই চার্ট ব্যাখ্যা করো'], ideas: ['আজকের ২টি আইডিয়া'], doctor: ['শেষ ব্যাকটেস্টের দুর্বলতা']};
+async function renderScreenAI() {
+  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+  const root = $('#t-sai'); root.innerHTML = ''; const logBox = h('div', {class: 'chat'});
+  const ask = async q => { SAI.log.push(['u', q]); paint(); let key = ''; try { key = (document.querySelector('#aikey') || {}).value || ''; } catch (e) {}
+    try { const r = await mk('ai', {mode: SAI.mode, q, sym: SAI.sym, key}); SAI.log.push(['a', r.text + (r.rule_based ? '' : '')]); } catch (e) { SAI.log.push(['a', 'ত্রুটি: ' + e]); } paint(); };
+  const paint = () => {
+    logBox.innerHTML = ''; SAI.log.forEach(([w, t]) => logBox.append(h('div', {class: 'msg ' + w}, t))); if (!SAI.log.length) logBox.append(h('div', {class: 'note'}, 'প্রশ্ন লিখুন বা নিচের চিপ চাপুন। উত্তর গণনা-করা ডেটার ওপর ভিত্তি করে; প্রোফাইলে LLM Key থাকলে ব্যাখ্যা আরও বিস্তারিত, না থাকলে নিয়ম-ভিত্তিক সারাংশ।'));
+    logBox.scrollTop = 1e9; chips.innerHTML = ''; (SAI_CHIPS[SAI.mode] || []).forEach(c => chips.append(h('button', {class: 'chipb', on: {click: () => ask(c)}}, c)));
+  };
+  const chips = h('div', {class: 'chips'}), inp = h('input', {placeholder: 'Ask anything…', style: 'flex:1', on: {keydown: e => { if (e.key === 'Enter' && inp.value.trim()) { ask(inp.value.trim()); inp.value = ''; } }}});
+  root.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '🤖 Screen AI')),
+    tabs(SAI_MODES, SAI.mode, k => { SAI.mode = k; renderScreenAI(); }),
+    h('div', {class: 'frow'}, h('label', {}, 'স্টক (ঐচ্ছিক)', h('select', {on: {change: e => SAI.sym = e.target.value}}, [''].concat(UNI_LIST()).map(s => h('option', {value: s, selected: s === SAI.sym}, s || 'পুরো বাজার'))))),
+    h('div', {class: 'card', style: 'padding:10px'}, logBox, chips, h('div', {class: 'frow'}, inp, h('button', {class: 'btn', on: {click: () => { if (inp.value.trim()) { ask(inp.value.trim()); inp.value = ''; } }}}, '➤'))));
+  paint();
+}
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
 let PP = {mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
@@ -10450,18 +11230,29 @@ async function loadPaperList() {
 /* ---------- ট্যাব ---------- */
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  for (const k of ['home', 'build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
-  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'home' || t === 'ai' || t === 'pre' || t === 'data' || t === 'paper') ? 'none' : ''; }
+  for (const k of ['home', 'build', 'res', 'tune', 'ai', 'paper', 'pre', 'data', 'scan', 'mchart', 'intel', 'fund', 'pf', 'sai']) $('#t-' + k).hidden = k !== t;
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (['home', 'ai', 'pre', 'data', 'paper', 'scan', 'mchart', 'intel', 'fund', 'pf', 'sai'].includes(t)) ? 'none' : ''; }
   if (t === 'res') drawEq();
   if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
   if (t !== 'home') { const hm_ = $('#t-home'); if (hm_) hm_.innerHTML = ''; }   // চার্ট-স্ট্রিম বন্ধ হয়
   if (t === 'home') renderHome();
   if (t === 'data') renderData();
+  if (t === 'scan') renderScanner();
+  if (t === 'mchart') renderMChart();
+  if (t === 'intel') renderIntel();
+  if (t === 'fund') renderFund();
+  if (t === 'pf') renderPortAna();
+  if (t === 'sai') renderScreenAI();
+  { const mb = $('#morebtn'); if (mb) mb.classList.toggle('on', document.querySelector('nav button.x.on') != null); const mo = $('#more'); if (mo) mo.hidden = true; }
   if (t === 'ai') renderAI();
   if (t === 'paper') { renderPaper(); paperPoll(); }
   window.scrollTo(0, 0);
 }
-document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+document.querySelectorAll('nav button[data-tab]').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+$('#morebtn').addEventListener('click', () => { const mo = $('#more'), bx = mo.querySelector('.mbox'); bx.innerHTML = '';
+  document.querySelectorAll('nav button.x').forEach(b => { const c = b.cloneNode(true); c.classList.remove('x', 'on'); c.addEventListener('click', () => showTab(b.dataset.tab)); bx.append(c); });
+  mo.hidden = !mo.hidden; });
+$('#more').addEventListener('click', e => { if (e.target.id === 'more') e.target.hidden = true; });
 $('#run').addEventListener('click', async () => {
   const res = await runJob({kind: 'run', settings: S}, 'ব্যাকটেস্ট');
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }

@@ -23,3 +23,10 @@
 
 ## নতুন স্ক্রিন যোগ করতে
 ১) `ui/js/NN_নাম.js` (renderXxx) ২) `75_tabs.js`-এ ট্যাব-নাম ৩) দরকারে `src_py/` নতুন মডিউল ও `98d`-এ রুট ৪) `python make.py`।
+
+## মার্কেট স্ক্রিন (Scanner / Charts / Intel / Fundamental / Portfolio / Screen AI)
+- `84a_mdata_core.py` — ইউনিভার্স, অ্যাডাপ্টার (Yahoo, DEMO), ক্যাশ + সার্কিট-ব্রেকার। নতুন উৎস: `register_mdata(name, obj)`।
+- `84b_scanner.py` — ইন্ডিকেটর, স্ক্যান, সিগন্যাল, নিয়ম-ভিত্তিক ডায়াগনসিস (bn/en/hi)।
+- `84c_mkt_api.py` — `/api/mkt/*` ডিসপ্যাচ (scan, chart, global, news, fund, portfolio, ai, source, universe)।
+- UI: `52_mkt_common.js` (সাধারণ উপাদান), `54_scanner`, `56_mchart`, `58_intel`, `60_fund`, `62_portana`, `64_screenai`; CSS `92_market.css`।
+- ডেটা আসল উৎস থেকে না এলে ডেমোতে নামে এবং UI-তে "DEMO ডেটা" ব্যাজ দেখায়।
