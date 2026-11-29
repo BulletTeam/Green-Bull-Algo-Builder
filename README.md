@@ -90,3 +90,11 @@ Black-Scholes IV/Greeks, ৯টি টেমপ্লেট (Short Straddle/Stra
 
 ### Advisor v3 (জিরো-লিকেজ)
 সব বাছাই কেবল TRAIN-এ (TEST শুধু রিপোর্টে; টেস্টে প্রমাণিত)। BUY/SELL-সচেতন সার্চ-গ্রিড, এন্ট্রি+এক্সিট রুল অ্যাব্লেশন, বৈচিত্র্যময় ফিল্টার মাইনিং, থ্রেশহোল্ড/ইন্ডিকেটর সার্চ, Quant Doctor ডায়াগনসিস, Perturbation Acid Test, ৩ প্রোফাইল (Safe/Balanced/Aggressive), ০–১০০ Health Scorecard। সাথে: সেল-লেগে TP ≤ ৯৫% ক্ল্যাম্প, MAE/MFE স্ক্যাটারে SL/TP রেখা, AI/Library/Data ট্যাবে Run-বার লুকানো।
+
+## প্রোফাইল হাব ও ইউজার-ডেটা (নতুন)
+- হেডারের অ্যাভাটারে ট্যাপ করলে **Profile Hub**: ইউজার ও ডিফল্ট, ব্রোকার হাব (Upstox টোকেন ফ্রেশনেস ব্যাজসহ), Telegram/WhatsApp অ্যালার্ট সেন্টার, AI Key, ব্যাকআপ/রিস্টোর।
+- ডেটা থাকে আলাদা SQLite (WAL) ফাইলে: `$GB_DATA_DIR` → `<db>/app_data/gb_app.db` → `~/.greenbull_data/`। মার্কেট-ডেটা (`gb.db`, `gb_opt.db`) ছোঁয়া হয় না।
+- ব্রোকার/অ্যালার্ট/LLM সিক্রেট এনক্রিপ্টেড (stdlib; PBKDF2 + HMAC)। কী: `GB_MASTER_KEY` বা `.master.key` (chmod 600)। **সীমা:** কী-ফাইল একই ফোনে থাকে, তাই এটা ফাইল-চুরির বিরুদ্ধে মাঝারি সুরক্ষা; ফোন-রুট করা আক্রমণকারীর বিরুদ্ধে নয়।
+- প্রথমবার চালালে পুরনো `presets.json` ("পুরনো প্রিসেট" ফোল্ডার), `upstox_token.txt` ও `paper/*.json` নিজে থেকে ইমপোর্ট হয় (ফাইল মোছা হয় না)। Upstox টোকেন বদলালে `upstox_token.txt`-ও আপডেট হয়, তাই downloader.py/options.py আগের মতো চলে।
+- পেপার/লাইভ সেশন এখন DB-তে; Kill-Switch ডিফল্ট ও অ্যালার্ট প্রোফাইল থেকে আসে।
+- MongoDB সাপোর্ট এখনো নেই (পরের ধাপ)। Vault এখনো ফাইল-ভিত্তিক (পরের ধাপে DB-তে)।

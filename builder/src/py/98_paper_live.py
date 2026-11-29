@@ -74,8 +74,11 @@ def paper_event(sess, now, kind, msg):
     with PLOCK:
         sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
         del sess["events"][:-400]
-    if kind in ("ENTRY", "EXIT", "PARTIAL") and sess.get("mode") == "live":
-        tg_send(sess, "%s %s | %s" % ({"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡"}[kind], kind, msg))
+    if kind in ("ENTRY", "EXIT", "PARTIAL", "KILL", "FEED_ERROR") and sess.get("mode") == "live":
+        ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
+        tg_send(sess, "%s %s | %s" % (ic, kind, msg))
+        if sess.get("_uid"):
+            send_alert(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
 
 
 def paper_tick(sess, D, now):
@@ -132,7 +135,6 @@ def paper_kill_finish(sess, today, why):
         sess["killed"] = True
         sess["kill_why"] = why
     paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
-    tg_send(sess, "⛔ Green Bull Kill-Switch: %s" % why)
     paper_finalize_day(sess, today)
     PAPER["stop"] = True
 
@@ -144,14 +146,20 @@ def paper_finalize_day(sess, today):
         sess["days_done"] = sess.get("days_done", 0) + 1
         sess["_prev"] = {}
         sess["today"], sess["open"] = [], None
+    if sess.get("mode") == "live" and sess.get("_uid"):
+        net = float(sum(t["net"] for t in done))
+        send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
     paper_save(sess)
 
 
 def paper_save(sess):
     try:
         slim = {k: v for k, v in sess.items() if not k.startswith("_")}
-        with open(os.path.join(paper_dir(), "%s.json" % sess["id"]), "w", encoding="utf-8") as f:
-            json.dump(clean(slim), f, ensure_ascii=False)
+        if STORE is not None:
+            STORE.save_session(sess.get("_uid") or get_current_user(), slim)
+        else:
+            with open(os.path.join(paper_dir(), "%s.json" % sess["id"]), "w", encoding="utf-8") as f:
+                json.dump(clean(slim), f, ensure_ascii=False)
     except Exception:
         traceback.print_exc()
 
@@ -220,11 +228,32 @@ class UpstoxFeed:
     name = "Upstox"
     V2 = "https://api.upstox.com/v2"
     V3 = "https://api.upstox.com/v3"
+    token_fn = None
 
-    def __init__(self, token_file):
+    def __init__(self, token_file, token_fn=None):
         self.token_file = token_file
+        self.token_fn = token_fn
         self.sleep = 0.35
         self._tl = threading.local()
+
+    def token(self):
+        """প্রথমে প্রোফাইলের টোকেন, না থাকলে upstox_token.txt"""
+        t = ""
+        try:
+            t = (self.token_fn() or "").strip() if self.token_fn else ""
+        except Exception:
+            t = ""
+        if not t:
+            if not os.path.exists(self.token_file):
+                raise ValueError("টোকেন নেই — প্রোফাইল হাবে Upstox Access Token দিন (বা %s রাখুন)" % self.token_file)
+            t = open(self.token_file, encoding="utf-8").read().strip()
+        return t
+
+    def has_token(self):
+        try:
+            return len(self.token()) > 10
+        except ValueError:
+            return False
 
     @property
     def last_body(self):
@@ -235,9 +264,7 @@ class UpstoxFeed:
         self._tl.b = v
 
     def get(self, url):
-        if not os.path.exists(self.token_file):
-            raise ValueError("টোকেন ফাইল নেই: %s" % self.token_file)
-        tok = open(self.token_file, encoding="utf-8").read().strip()
+        tok = self.token()
         hdr = {"Accept": "application/json", "Authorization": "Bearer " + tok,
                "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"}
         try:
@@ -309,7 +336,10 @@ def make_feed(name):
     if cls is None:
         raise ValueError("এই ব্রোকারের ফিড এখনো নেই: %s" % name)
     src = DATA.get("src") or {}
-    return cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
+    uid = get_current_user()
+    feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
+    feed.token_fn = lambda: profile_token(uid, "upstox")
+    return feed
 
 
 class LiveState:
@@ -417,8 +447,8 @@ def live_selftest(inst, provider="upstox"):
         out.append({"name": name, "ok": bool(ok), "detail": detail})
     try:
         feed = make_feed(provider)
-        has = os.path.exists(feed.token_file) and os.path.getsize(feed.token_file) > 10
-        ck("টোকেন ফাইল", has, feed.token_file + ("" if has else " — নেই/খালি (upstox_token.txt রাখুন ডেটা-ফোল্ডারে)"))
+        has = feed.has_token()
+        ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — প্রোফাইল হাবে Upstox Access Token দিন")
         if not has:
             return {"checks": out, "all_ok": False}
         key = LIVE_KEYS[inst]
@@ -490,6 +520,8 @@ def paper_live(sess):
             if "টোকেন" in str(e):
                 raise
             fails += 1
+            if fails == 3:
+                paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
             lim = int(sess.get("kill_feed") or 0)
             if lim and fails >= lim and sess.get("open"):
                 paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
@@ -529,6 +561,15 @@ def paper_start(payload):
     if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
     D = DATA["D"]
+    uid = get_current_user()
+    try:
+        pf = STORE.get_profile_secret(uid)["prefs"]
+    except Exception:
+        pf = {}
+    if not payload.get("kill_loss") and pf.get("daily_kill_switch"):
+        payload["kill_loss"] = pf["daily_kill_switch"]
+    if not payload.get("kill_feed") and pf.get("feed_fail_stop"):
+        payload["kill_feed"] = pf["feed_fail_stop"]
     sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
             "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running", "msg": "",
@@ -538,7 +579,7 @@ def paper_start(payload):
             "step": int(payload.get("step") or st["general"]["tf"]), "delay": float(payload.get("delay") or 0),
             "feed": payload.get("feed", "upstox"), "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
-            "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+            "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
     PAPER["stop"] = False
@@ -582,6 +623,8 @@ def paper_status():
 
 
 def paper_list():
+    if STORE is not None:
+        return {"list": STORE.list_sessions(get_current_user())}
     res = []
     for fn in sorted(glob.glob(os.path.join(paper_dir(), "*.json")))[-30:]:
         try:
@@ -711,6 +754,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
             if u.path == "/api/paper/status":
                 return self._json(clean(paper_status()))
+            if u.path.startswith("/api/profile/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                bd["include_secrets"] = bd.get("include_secrets") == "1"
+                return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
             if u.path == "/api/job":
@@ -731,7 +778,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"id": paper_start(body)})
             if u.path == "/api/copilot":
                 key = llm_key(body.get("key"))
-                LLM_OPTS["model"] = (body.get("model") or "").strip() or None
+                LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
                 if not key:
                     return self._json({"error": "API Key দেওয়া নেই (এটি ঐচ্ছিক ফিচার; অফলাইন অ্যাডভাইজার Key ছাড়াই চলে)"})
                 try:
@@ -755,13 +802,12 @@ class Handler(BaseHTTPRequestHandler):
                 PAPER["sess"] = None
                 return self._json({"ok": True})
             if u.path == "/api/paper/load":
-                fn = os.path.join(paper_dir(), os.path.basename(str(body.get("id"))) + ".json")
-                if not os.path.exists(fn):
-                    return self._json({"error": "সেশন ফাইল নেই"}, 404)
+                ls = STORE.get_session(get_current_user(), body.get("id"))
+                if not ls:
+                    return self._json({"error": "সেশন নেই"}, 404)
                 if PAPER["thread"] is not None and PAPER["thread"].is_alive():
                     return self._json({"error": "আগে চলমান সেশন থামান"}, 400)
-                with open(fn, encoding="utf-8") as f:
-                    PAPER["sess"] = json.load(f)
+                PAPER["sess"] = ls
                 PAPER["sess"].setdefault("today", [])
                 PAPER["sess"]["open"] = None
                 return self._json({"ok": True})
@@ -800,6 +846,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(chart_data(DATA["D"], body["settings"], body))
             if u.path.startswith("/api/vault/"):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
+            if u.path.startswith("/api/profile/"):
+                return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
+                return self._json(list_api(u.path[5:], body, get_current_user(self)))
             if u.path == "/api/preset/save":
                 p = load_user_presets()
                 p[body["name"]] = body["settings"]
@@ -846,6 +896,11 @@ def main():
         DATA["D"] = load_data(a.spot, a.opt)
         if not DATA["D"].expiries:
             raise SystemExit("অপশন ডেটা পাওয়া যায়নি: %s ফোল্ডারে opt_*.csv.gz নেই" % a.opt)
+    sd = DATA.get("src") or {}
+    ad = app_data_dir(sd.get("db_dir"))
+    init_store(ad)
+    mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd())
+    print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
     try:

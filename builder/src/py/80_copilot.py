@@ -12,6 +12,15 @@ GEMINI_DEFAULT = "gemini-3.5-flash-lite"
 def llm_key(given=None):
     if given:
         return str(given).strip()
+    try:
+        if STORE is not None:
+            L = STORE.get_profile_secret(get_current_user())["llm"]
+            pv = L.get("provider", "auto")
+            k = (L.get("gemini_key") if pv == "gemini" else L.get("anthropic_key") if pv == "anthropic" else (L.get("gemini_key") or L.get("anthropic_key")))
+            if k:
+                return k.strip()
+    except Exception:
+        pass
     for pth in (os.environ.get("GEMINI_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")):
         if pth:
             return pth.strip()
@@ -22,6 +31,18 @@ def llm_key(given=None):
     except Exception:
         pass
     return ""
+
+
+def profile_model(key):
+    """প্রোফাইলের মডেল-নাম, শুধু কী-এর প্রোভাইডারের সাথে মিললে"""
+    try:
+        m = (STORE.get_profile_secret(get_current_user())["llm"].get("model") or "").strip()
+    except Exception:
+        return None
+    k = (key or "")
+    if (m.startswith("gemini") and k.startswith("AIza")) or (m.startswith("claude") and k.startswith("sk-ant-")):
+        return m
+    return None
 
 
 def llm_provider(key):

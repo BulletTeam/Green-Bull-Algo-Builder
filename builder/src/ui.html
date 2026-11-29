@@ -42,7 +42,7 @@ section[hidden]{display:none}
 .f{display:flex;flex-direction:column;gap:3px;min-width:92px;flex:1 1 92px}
 .f>span{font-size:11px;color:var(--mut);letter-spacing:.2px}
 .f.chk{flex-direction:row;align-items:center;gap:8px;flex:1 1 100%}
-select,input[type=text],input[type=number],input[type=password],input[type=date],input[type=time],textarea{background:#0a120e;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-size:14px;width:100%;min-width:0;transition:border-color .15s,box-shadow .15s}
+select,input[type=text],input[type=number],input[type=password],input[type=date],input[type=time],input[type=tel],input[type=email],input[type=search],input[type=url],textarea{background:#0a120e;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-size:14px;width:100%;min-width:0;transition:border-color .15s,box-shadow .15s}
 select:focus,input:focus,textarea:focus{outline:0;border-color:var(--ac);box-shadow:0 0 0 3px #22d36b22}
 input[type=checkbox]{width:19px;height:19px;accent-color:var(--ac)}
 .ind{width:100%;background:#0a120e;border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
@@ -101,10 +101,28 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
 .lotplan{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--mut)}
 .lp{display:inline-flex;align-items:center;gap:5px;border-radius:9px;padding:3px 9px;font-weight:700;font-size:12px;border:1px solid}
 .lp.t1{background:#2a2410;border-color:#6b5a14;color:#f5c542}.lp.t2{background:#2a1c10;border-color:#6b4214;color:#f59e42}.lp.rn{background:#10281a;border-color:#1f6f43;color:#5df5a2}
+
+.avpill{display:inline-flex;align-items:center;gap:7px;background:#101d16;border:1px solid var(--line2);border-radius:999px;padding:3px 10px 3px 4px;color:var(--tx);font-size:12px;font-weight:700;cursor:pointer;margin-left:8px}
+.avpill .av{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#04120a;display:flex;align-items:center;justify-content:center;font-weight:800}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:#3a4a41}.dot.g{background:#2ee27d;box-shadow:0 0 6px #2ee27d88}.dot.y{background:#f5c542}.dot.r{background:#ff5a67}
+.pstrip{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 100%;font-size:12px;background:#0a120e;border:1px solid var(--line);border-radius:11px;padding:7px 10px}
+.pstrip span.it{display:inline-flex;align-items:center;gap:5px}
+.pov{position:fixed;inset:0;z-index:999;background:#050908f2;overflow:auto;-webkit-overflow-scrolling:touch}
+.pov .pin{max-width:760px;margin:0 auto;padding:0 12px 90px}
+.pov .ptop{position:sticky;top:0;z-index:2;background:#050908;display:flex;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);margin-bottom:10px}
+.pov .ptop select{flex:1 1 auto;width:auto}
+.pov .psave{position:fixed;left:0;right:0;bottom:0;padding:10px 12px;background:#050908ee;border-top:1px solid var(--line);z-index:3}
+.pov .psave .btn{display:block;max-width:760px;margin:0 auto;width:100%}
+.pov summary{font-weight:700;padding:12px 14px;cursor:pointer}
+.pov .pb{padding:4px 14px 14px;display:flex;flex-direction:column;gap:9px}
+.pov .eye{flex:0 0 auto}
+.pov .row2{display:flex;gap:6px;align-items:center}
+.pov label.f{margin:0;min-height:0;height:auto;flex:0 0 auto}
+.pov .guide{white-space:pre-line;font-size:11.5px;color:var(--mut);line-height:1.5}
 </style>
 </head>
 <body>
-<header class="top"><div class="brand"><div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-6 4 3 7-9"/><path d="M15 5h5v5"/></svg></div><div><h1>Green Bull <span>Algo Builder</span></h1><div class="tag">Quant Strategy Lab · Backtest · Optimize</div></div></div><div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div></header>
+<header class="top"><div class="brand"><div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-6 4 3 7-9"/><path d="M15 5h5v5"/></svg></div><div><h1>Green Bull <span>Algo Builder</span></h1><div class="tag">Quant Strategy Lab · Backtest · Optimize</div></div></div><div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div><button class="avpill" id="avatar" title="প্রোফাইল হাব"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></header>
 <nav>
   <button data-tab="build" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Strategy</button>
   <button data-tab="res"><svg viewBox="0 0 24 24"><path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/></svg>Results</button>
@@ -1670,11 +1688,8 @@ function renderAI() {
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'রুল অ্যাব্লেশন (কোন এন্ট্রি-শর্ত আসলে কাজ করছে), ফিল্টার মাইনিং, স্মার্ট সার্চ ও রোলিং Walk-Forward। কমপক্ষে ~৫০ ট্রেড দরকার।'))));
   if (AIR2) drawAI2(root, AIR2);
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
-  const lk = h('input', {type: 'password', placeholder: 'Gemini (AIza...) বা Anthropic (sk-ant-...) API Key — শুধু এই ফোনে থাকে', style: 'flex:1 1 100%'}); try { lk.value = localStorage.getItem('gb_llm_key') || ''; } catch (e) {}
-  lk.addEventListener('change', () => { try { localStorage.setItem('gb_llm_key', lk.value.trim()); } catch (e) {} });
-  const lm = h('input', {type: 'text', placeholder: 'মডেল (ঐচ্ছিক) — ফাঁকা = ডিফল্ট (Gemini: gemini-3.5-flash-lite)', style: 'flex:1 1 100%'}); try { lm.value = localStorage.getItem('gb_llm_model') || ''; } catch (e) {}
-  lm.addEventListener('change', () => { try { localStorage.setItem('gb_llm_model', lm.value.trim()); } catch (e) {} });
-  const prov = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}); const showProv = () => { const k = lk.value.trim(); prov.textContent = !k ? '' : k.startsWith('AIza') ? '✓ Google Gemini শনাক্ত' : k.startsWith('sk-ant-') ? '✓ Anthropic শনাক্ত' : '⚠ Key-র ধরন চেনা যায়নি (AIza… বা sk-ant-…)'; }; lk.addEventListener('input', showProv); showProv();
+  const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
+  const prov = profStrip();
   const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
   const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
   root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
@@ -1844,17 +1859,14 @@ function drawPaperForm() {
       h('button', {class: 'btn s', on: {click: async () => { PP.test = 'run'; showTest(); try { PP.test = await api('/api/live/test', {inst: (META.info.inst || 'N50')}); } catch (e) { PP.test = {checks: [{name: 'ত্রুটি', ok: false, detail: String(e)}]}; } showTest(); }}}, '🔌 লাইভ কানেকশন টেস্ট'), out);
     showTest();
   }
-  const kl = h('input', {type: 'number', min: 0, placeholder: '0 = বন্ধ', value: PP.kill_loss || ''}); kl.addEventListener('change', () => PP.kill_loss = parseFloat(kl.value) || 0);
+  const kl = h('input', {type: 'number', min: 0, placeholder: '0 = প্রোফাইল ডিফল্ট', value: PP.kill_loss || ''}); kl.addEventListener('change', () => PP.kill_loss = parseFloat(kl.value) || 0);
   box.append(F('⛔ Kill-Switch: দৈনিক সর্বোচ্চ লস ₹', kl));
   if (PP.mode === 'live') {
     const kf = h('input', {type: 'number', min: 0, placeholder: '0 = বন্ধ', value: PP.kill_feed || ''}); kf.addEventListener('change', () => PP.kill_feed = parseInt(kf.value) || 0);
-    const tt = h('input', {type: 'text', placeholder: 'Telegram Bot Token (ঐচ্ছিক)', value: PP.tg_token || ''}), tc = h('input', {type: 'text', placeholder: 'Chat ID', value: PP.tg_chat || ''});
-    tt.addEventListener('change', () => PP.tg_token = tt.value); tc.addEventListener('change', () => PP.tg_chat = tc.value);
-    box.append(F('ফিড টানা ব্যর্থ হলে বন্ধ (বার)', kf), F('Telegram Token', tt), F('Telegram Chat ID', tc),
-      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/alert/test', {token: PP.tg_token, chat: PP.tg_chat}); alert(r.ok ? 'টেস্ট বার্তা পাঠানো হয়েছে — Telegram দেখুন' : (r.error || 'ব্যর্থ')); }}}, '📨 অ্যালার্ট টেস্ট'));
+    box.append(F('ফিড টানা ব্যর্থ হলে বন্ধ (বার)', kf), profStrip());
   }
   box.append(h('button', {class: 'btn g', on: {click: async () => {
-    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: 'upstox', inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0, tg_token: PP.tg_token || '', tg_chat: PP.tg_chat || ''});
+    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: 'upstox', inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
     if (r.error) { alert(r.error); return; }
     PP.last = {running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
@@ -1963,6 +1975,115 @@ $('#run').addEventListener('click', async () => {
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 
+
+/* ---------- প্রোফাইল হাব ---------- */
+let PROF = null, PD = null;
+const BROKERS = {
+  upstox: ['Upstox', [['client_id', 'Client ID'], ['api_key', 'API Key', 1], ['api_secret', 'API Secret', 1], ['access_token', 'Access Token (দৈনিক)', 1]]],
+  flattrade: ['Flattrade', [['user_id', 'User ID'], ['api_key', 'API Key', 1], ['api_secret', 'API Secret', 1], ['token', 'Token', 1]]],
+  kotak: ['Kotak Neo', [['consumer_key', 'Consumer Key', 1], ['mobile', 'Mobile'], ['ucc', 'UCC'], ['token', 'Token', 1]]],
+  dhan: ['Dhan', [['client_id', 'Client ID'], ['access_token', 'Access Token', 1]]],
+  zerodha: ['Zerodha', [['api_key', 'API Key', 1], ['api_secret', 'API Secret', 1], ['access_token', 'Access Token', 1]]],
+  angel: ['Angel One', [['client_id', 'Client ID'], ['api_key', 'API Key', 1], ['totp_secret', 'TOTP Secret', 1], ['token', 'Token', 1]]]
+};
+async function loadProf() { try { PROF = await api('/api/profile/get'); } catch (e) { PROF = null; } renderAvatar(); return PROF; }
+function statusItems() {
+  const P = PROF && PROF.profile; if (!P) return [];
+  const b = P.brokers.upstox || {}, a = P.alerts, l = P.llm;
+  const tk = b.has_access_token ? (P.upstox_token_status === 'today' ? 'g' : 'y') : 'o';
+  return [['Upstox', tk], ['Telegram', a.telegram.on && a.telegram.has_token && a.telegram.chat_id ? 'g' : 'o'],
+    ['WhatsApp', a.whatsapp.on && a.whatsapp.has_apikey && a.whatsapp.phone ? 'g' : 'o'], ['AI Key', l.has_gemini_key || l.has_anthropic_key ? 'g' : 'o']];
+}
+function profStrip() {
+  const d = h('div', {class: 'pstrip'});
+  const fill = () => { d.innerHTML = ''; statusItems().forEach(([n, c]) => d.append(h('span', {class: 'it'}, h('span', {class: 'dot ' + (c === 'o' ? '' : c)}), n)));
+    d.append(h('button', {class: 'btn s', on: {click: openProfile}}, '⚙ প্রোফাইল')); };
+  fill(); if (!PROF) loadProf().then(fill);
+  return d;
+}
+function renderAvatar() {
+  const el = $('#avatar'); if (!el) return;
+  const u = PROF && PROF.user, it = statusItems();
+  el.querySelector('.av').textContent = ((u && u.name) || '?').trim().charAt(0).toUpperCase();
+  el.querySelector('.nm').textContent = (u && u.name) || 'প্রোফাইল';
+  el.querySelector('.dot').className = 'dot ' + (it.length ? (it[0][1] === 'g' ? 'g' : it[0][1] === 'y' ? 'y' : 'r') : '');
+}
+function pfield(obj, key, label, secret) {
+  const inp = h('input', {type: secret ? 'password' : 'text', value: obj[key] == null ? '' : obj[key], autocomplete: 'off', placeholder: secret && obj['has_' + key] ? '(সেভ করা আছে — বদলাতে নতুনটা লিখুন)' : ''});
+  inp.addEventListener('focus', () => { if (String(inp.value).includes('••••')) inp.select(); });
+  inp.addEventListener('input', () => { obj[key] = inp.value; });
+  const row = h('div', {class: 'row2'}, inp);
+  if (secret) row.append(h('button', {class: 'btn s eye', type: 'button', on: {click: () => { inp.type = inp.type === 'password' ? 'text' : 'password'; }}}, '👁'));
+  return F(label, row);
+}
+function pnum(obj, key, label) { const i = h('input', {type: 'number', step: 'any', value: obj[key]}); i.addEventListener('input', () => obj[key] = parseFloat(i.value) || 0); return F(label, i); }
+function pchk(obj, key, label) { const i = h('input', {type: 'checkbox', checked: !!obj[key]}); i.addEventListener('change', () => obj[key] = i.checked); return h('label', {class: 'f', style: 'flex-direction:row;align-items:center;gap:8px'}, i, h('span', {}, label)); }
+async function saveProf(quiet) {
+  const P = PD.profile;
+  const r = await api('/api/profile/save', {user: PD.user, prefs: P.prefs, brokers: P.brokers, alerts: P.alerts, llm: P.llm});
+  if (r.error) { alert('সেভ ব্যর্থ: ' + r.error); return false; }
+  PROF = r; PD = JSON.parse(JSON.stringify(r)); renderAvatar(); if (!quiet) toastMsg('✓ প্রোফাইল সেভ হয়েছে'); return true;
+}
+function toastMsg(t) { const d = h('div', {style: 'position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:#12301f;border:1px solid var(--ac);color:#d6f5a3;padding:8px 14px;border-radius:10px;z-index:1000;font-size:13px'}, t); document.body.append(d); setTimeout(() => d.remove(), 2200); }
+async function openProfile() {
+  await loadProf(); if (!PROF) { alert('প্রোফাইল ডেটা লোড হয়নি — সার্ভার চালু আছে তো?'); return; }
+  PD = JSON.parse(JSON.stringify(PROF));
+  let ov = $('#profOv'); if (ov) ov.remove();
+  ov = h('div', {class: 'pov', id: 'profOv'}); document.body.append(ov);
+  const close = () => { ov.remove(); renderAvatar(); const t = document.querySelector('nav button.on, nav button.active'); if (t) showTab(t.dataset.tab); };
+  const draw = () => {
+    ov.innerHTML = ''; const P = PD.profile, inn = h('div', {class: 'pin'}); ov.append(inn);
+    const sw = h('select', {}); PROF.users.forEach(u => sw.append(h('option', {value: u.user_id, selected: u.user_id === PROF.active}, u.name + ' (' + u.user_id + ')')));
+    sw.addEventListener('change', async () => { await api('/api/profile/switch', {user_id: sw.value}); await loadProf(); PD = JSON.parse(JSON.stringify(PROF)); draw(); });
+    inn.append(h('div', {class: 'ptop'}, sw,
+      h('button', {class: 'btn s', on: {click: async () => { const n = prompt('নতুন প্রোফাইলের নাম:'); if (!n) return; const r = await api('/api/profile/create', {name: n}); if (r.error) return alert(r.error); await loadProf(); PD = JSON.parse(JSON.stringify(PROF)); draw(); }}}, '＋ নতুন প্রোফাইল'),
+      h('button', {class: 'btn s', on: {click: close}}, '✕')));
+    const sec = (title, open, ...k) => { const d = h('details', {class: 'card', open}, h('summary', {}, title), h('div', {class: 'pb'}, ...k)); return d; };
+    // ১) ইউজার ও ডিফল্ট
+    inn.append(sec('👤 ইউজার ও ডিফল্ট', true, pfield(PD.user, 'name', 'নাম'), pfield(PD.user, 'phone', 'ফোন'), pfield(PD.user, 'email', 'ইমেইল'),
+      pnum(P.prefs, 'default_capital', 'ডিফল্ট ক্যাপিটাল ₹'), pnum(P.prefs, 'default_lots', 'ডিফল্ট লট'), pnum(P.prefs, 'daily_kill_switch', '⛔ দৈনিক Kill-Switch লস ₹ (0 = বন্ধ)'),
+      pnum(P.prefs, 'feed_fail_stop', 'ফিড টানা ব্যর্থ হলে বন্ধ (বার)'), pnum(P.prefs, 'default_brokerage', 'ডিফল্ট ব্রোকারেজ ₹/অর্ডার'), pnum(P.prefs, 'default_slip', 'ডিফল্ট স্লিপেজ (পয়েন্ট)'), pnum(P.prefs, 'default_charges_pct', 'ডিফল্ট চার্জ %')));
+    // ২) ব্রোকার হাব
+    const bsel = h('select', {}); Object.keys(BROKERS).forEach(k => bsel.append(h('option', {value: k, selected: P.brokers.active === k}, BROKERS[k][0] + (k === 'upstox' ? '' : ' (শুধু সংরক্ষণ)'))));
+    bsel.addEventListener('change', () => P.brokers.active = bsel.value);
+    const st = {today: '🟢 আজকের টোকেন', old: '🟡 পুরনো টোকেন — আজ নতুন দিন', missing: '🔴 টোকেন নেই'}[PD.profile.upstox_token_status];
+    const bo = h('div', {class: 'note', style: 'margin:0'}, '');
+    const bcards = Object.keys(BROKERS).map(k => { const [nm, fl] = BROKERS[k]; const b = P.brokers[k];
+      return h('details', {class: 'card', open: k === 'upstox'}, h('summary', {}, nm + (k === 'upstox' ? '  —  ' + st : '') + (b.updated_at ? '' : '')), h('div', {class: 'pb'}, fl.map(f => pfield(b, f[0], f[1], f[2])),
+        b.updated_at ? h('div', {class: 'guide'}, 'টোকেন সর্বশেষ বদল: ' + b.updated_at.replace('T', ' ')) : null)); });
+    inn.append(sec('🏦 ব্রোকার হাব', false, F('সক্রিয় ব্রোকার (লাইভ ফিড)', bsel), bcards,
+      h('button', {class: 'btn s', on: {click: async () => { if (!await saveProf(true)) return; bo.textContent = 'টেস্ট চলছে…'; try { const r = await api('/api/profile/test-broker', {inst: (META.info.inst || 'N50')}); bo.innerHTML = (r.checks || []).map(c => (c.ok ? '✅ ' : '❌ ') + c.name + ' — ' + String(c.detail).replace(/</g, '&lt;')).join('<br>'); } catch (e) { bo.textContent = String(e); } }}}, '🔌 ব্রোকার টেস্ট'), bo,
+      h('div', {class: 'guide'}, 'Upstox টোকেন সেভ করলে আপনার upstox_token.txt-ও আপডেট হয়, তাই downloader.py/options.py আগের মতোই চলে।')));
+    // ৩) অ্যালার্ট
+    const A = P.alerts, ao = h('div', {class: 'note', style: 'margin:0'});
+    const tst = ch => h('button', {class: 'btn s', on: {click: async () => { if (!await saveProf(true)) return; ao.textContent = 'পাঠানো হচ্ছে…'; const r = await api('/api/profile/test-alert', {channel: ch}); ao.textContent = r.msg || r.error || ''; }}}, '📨 ' + ch + ' টেস্ট');
+    const EV = {entry_exit: 'এন্ট্রি / এক্সিট', partial: 'আংশিক বুকিং', kill_switch: '⛔ Kill-Switch', feed_error: '⚠️ ফিড ত্রুটি', eod_summary: '📊 দিনশেষ সারাংশ'};
+    inn.append(sec('🔔 অ্যালার্ট সেন্টার', false,
+      h('b', {}, 'Telegram'), pchk(A.telegram, 'on', 'চালু'), pfield(A.telegram, 'token', 'Bot Token', 1), pfield(A.telegram, 'chat_id', 'Chat ID'), tst('telegram'),
+      h('div', {class: 'guide'}, '১) Telegram-এ @BotFather → /newbot → Token কপি। ২) নিজের বটকে একটা মেসেজ দিন। ৩) @userinfobot থেকে Chat ID নিন।'),
+      h('b', {}, 'WhatsApp (CallMeBot)'), pchk(A.whatsapp, 'on', 'চালু'), pfield(A.whatsapp, 'phone', 'ফোন (+91…)'), pfield(A.whatsapp, 'apikey', 'CallMeBot API Key', 1), tst('whatsapp'),
+      h('div', {class: 'guide'}, 'CallMeBot-এর নম্বরে WhatsApp-এ "I allow callmebot to send me messages" পাঠালে API Key উত্তরে আসে।'),
+      h('b', {}, 'কোন ঘটনায় অ্যালার্ট'), Object.keys(EV).map(k => pchk(A.events, k, EV[k])), ao));
+    // ৪) AI
+    const L = P.llm, ps = h('select', {}); [['auto', 'Auto (Key দেখে)'], ['gemini', 'Gemini'], ['anthropic', 'Anthropic']].forEach(([v, t]) => ps.append(h('option', {value: v, selected: L.provider === v}, t)));
+    ps.addEventListener('change', () => L.provider = ps.value);
+    inn.append(sec('🤖 AI / LLM', false, F('প্রোভাইডার', ps), pfield(L, 'gemini_key', 'Gemini API Key (AIza…)', 1), pfield(L, 'anthropic_key', 'Anthropic API Key (sk-ant-…)', 1), pfield(L, 'model', 'মডেল (ফাঁকা = ডিফল্ট)'),
+      h('div', {class: 'guide'}, 'Key এখানে একবার দিলেই AI ট্যাবে আর দিতে হবে না। LLM শুধু আইডিয়া → Case ও ব্যাখ্যা দেয়; গণিত করে আমাদের ইঞ্জিন।')));
+    // ৫) ব্যাকআপ
+    const dbi = PD.db, inc = h('input', {type: 'checkbox'}), ro = h('div', {class: 'note', style: 'margin:0'});
+    const fi = h('input', {type: 'file', accept: '.json', style: 'display:none'});
+    fi.addEventListener('change', async () => { const f = fi.files[0]; if (!f) return; try { const b = JSON.parse(await f.text()); const r = await api('/api/profile/restore', {bundle: b, mode: 'merge'}); ro.textContent = r.error ? '⚠ ' + r.error : '✓ ইমপোর্ট: ' + JSON.stringify(r.imported); await loadProf(); } catch (e) { ro.textContent = '⚠ ' + e.message; } });
+    inn.append(sec('💾 ডেটা ও ব্যাকআপ', false,
+      h('div', {class: 'guide'}, 'ইঞ্জিন: ' + dbi.engine + ' · স্কিমা v' + dbi.schema_ver + '\nফাইল: ' + dbi.path + '\nস্ট্র্যাটেজি ' + dbi.counts.strategies + ' · ট্র্যাশ ' + dbi.counts.trash + ' · হোল্ডিং ' + dbi.counts.holdings + ' · ওয়াচলিস্ট ' + dbi.counts.watchlists + ' · সেশন ' + dbi.counts.sessions, ),
+      h('label', {class: 'f', style: 'flex-direction:row;align-items:center;gap:8px'}, inc, h('span', {}, 'ব্যাকআপে API Key/Token রাখুন (ফাইলটা তখন গোপন রাখতে হবে)')),
+      h('button', {class: 'btn s', on: {click: async () => { const r = await fetch('/api/profile/backup?include_secrets=' + (inc.checked ? 1 : 0)); const b = await r.blob(); const a = h('a', {href: URL.createObjectURL(b), download: 'greenbull_backup_' + new Date().toISOString().slice(0, 10) + '.json'}); document.body.append(a); a.click(); a.remove(); }}}, '⬇ ব্যাকআপ ডাউনলোড'),
+      h('button', {class: 'btn s', on: {click: () => fi.click()}}, '⬆ ব্যাকআপ থেকে রিস্টোর (মার্জ)'), fi, ro));
+    ov.append(h('div', {class: 'psave'}, h('button', {class: 'btn g', on: {click: () => saveProf(false)}}, '💾 প্রোফাইল সেভ করুন')));
+  };
+  draw();
+}
+$('#avatar').addEventListener('click', openProfile);
+
 (async function init() {
   try {
     META = await api('/api/meta');
@@ -1971,7 +2092,7 @@ window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); i
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    renderBuild(); renderPresets();
+    renderBuild(); renderPresets(); loadProf();
   } catch (e) {
     $('#dinfo').innerHTML = '<span class="pl" style="color:#ff8a8a">ত্রুটি: ' + e.message + '</span>';
   }
