@@ -283,8 +283,105 @@ class StrategyVault:
 VAULT = StrategyVault()
 
 
+class DBVault:
+    """StrategyVault-এর হুবহু ইন্টারফেস, কিন্তু ডেটা AppStore (SQLite/Mongo)-এ — ইউজার-স্কোপড"""
+
+    def __init__(self, store):
+        self.S = store
+
+    def _u(self):
+        return get_current_user()
+
+    def root(self):
+        return getattr(self.S, "path", "AppStore")
+
+    def folders(self):
+        return [f["name"] for f in self.S.list_folders(self._u())]
+
+    def _fid(self, name):
+        for f in self.S.list_folders(self._u()):
+            if f["name"] == name:
+                return f["folder_id"]
+        raise ValueError("ফোল্ডার নেই")
+
+    def folder_create(self, name):
+        self.S.create_folder(self._u(), name)
+
+    def folder_rename(self, old, new):
+        self.S.rename_folder(self._u(), self._fid(old), new)
+
+    def folder_delete(self, name):
+        u = self._u()
+        n = len(self.S.list_strategies(u, name)) + len(self.S.list_strategies(u, name, trash=True))
+        self.S.delete_folder(u, self._fid(name))
+        return {"folders": self.folders(), "moved": n}
+
+    def _rec(self, r, trash=None):
+        d = {"schema_ver": r.get("schema_ver"), "id": r["id"], "name": r["name"], "folder": r.get("folder") or GENERAL_FOLDER, "pinned": r["pinned"], "note": r["note"],
+             "created": r["created_at"], "updated": r["updated_at"], "summary": r["stats"]}
+        if r.get("deleted_at"):
+            d["deleted"] = r["deleted_at"]
+        if "settings" in r:
+            d["settings"] = r["settings"]
+        return d
+
+    def get(self, sid, trash=False):
+        r = self.S.get_strategy(self._u(), sid)
+        if not r or bool(r["deleted_at"]) != bool(trash):
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        return self._rec(r)
+
+    def save_new(self, name, settings, folder=None, summary=None, note=""):
+        fl = self.folders()
+        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary)
+
+    def update(self, sid, settings=None, summary=None, name=None, note=None):
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, name=(str(name).strip() if name else None), note=note, stats=summary, settings=settings)
+
+    def duplicate(self, sid):
+        self.get(sid)
+        return self.S.dup_strategy(self._u(), sid)
+
+    def move(self, sid, folder):
+        if folder not in self.folders():
+            raise ValueError("ফোল্ডার নেই")
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, folder=folder)
+
+    def pin(self, sid, on):
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, pinned=bool(on))
+
+    def delete(self, sid):
+        self.get(sid)
+        self.S.delete_strategy(self._u(), sid)
+
+    def restore(self, sid):
+        self.S.restore_strategy(self._u(), sid)
+
+    def purge(self, sid):
+        self.S.delete_strategy(self._u(), sid, permanent=True)
+
+    def list(self, trash=False, with_settings=False):
+        u = self._u()
+        out = []
+        for r in self.S.list_strategies(u, "ALL", trash):
+            if with_settings:
+                r = self.S.get_strategy(u, r["id"])
+            rec = self._rec(r)
+            if not with_settings:
+                rec["legs"] = None
+            out.append(rec)
+        return out
+
+
+def vault_backend():
+    return DBVault(STORE) if STORE is not None else VAULT
+
+
 def vault_api(op, b):
-    V = VAULT
+    V = vault_backend()
     if op == "list":
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":

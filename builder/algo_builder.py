@@ -2892,7 +2892,7 @@ def portfolio_run(D, payload, progress=None):
     for k, it in enumerate(items):
         w = float(it.get("weight") or 1.0)
         if it.get("id") and not it.get("settings"):
-            it = dict(it, settings=VAULT.get(it["id"])["settings"])
+            it = dict(it, settings=vault_backend().get(it["id"])["settings"])
         raw = copy.deepcopy(it["settings"])
         if d_from:
             raw.setdefault("general", {})["from"] = d_from
@@ -5474,8 +5474,105 @@ class StrategyVault:
 VAULT = StrategyVault()
 
 
+class DBVault:
+    """StrategyVault-এর হুবহু ইন্টারফেস, কিন্তু ডেটা AppStore (SQLite/Mongo)-এ — ইউজার-স্কোপড"""
+
+    def __init__(self, store):
+        self.S = store
+
+    def _u(self):
+        return get_current_user()
+
+    def root(self):
+        return getattr(self.S, "path", "AppStore")
+
+    def folders(self):
+        return [f["name"] for f in self.S.list_folders(self._u())]
+
+    def _fid(self, name):
+        for f in self.S.list_folders(self._u()):
+            if f["name"] == name:
+                return f["folder_id"]
+        raise ValueError("ফোল্ডার নেই")
+
+    def folder_create(self, name):
+        self.S.create_folder(self._u(), name)
+
+    def folder_rename(self, old, new):
+        self.S.rename_folder(self._u(), self._fid(old), new)
+
+    def folder_delete(self, name):
+        u = self._u()
+        n = len(self.S.list_strategies(u, name)) + len(self.S.list_strategies(u, name, trash=True))
+        self.S.delete_folder(u, self._fid(name))
+        return {"folders": self.folders(), "moved": n}
+
+    def _rec(self, r, trash=None):
+        d = {"schema_ver": r.get("schema_ver"), "id": r["id"], "name": r["name"], "folder": r.get("folder") or GENERAL_FOLDER, "pinned": r["pinned"], "note": r["note"],
+             "created": r["created_at"], "updated": r["updated_at"], "summary": r["stats"]}
+        if r.get("deleted_at"):
+            d["deleted"] = r["deleted_at"]
+        if "settings" in r:
+            d["settings"] = r["settings"]
+        return d
+
+    def get(self, sid, trash=False):
+        r = self.S.get_strategy(self._u(), sid)
+        if not r or bool(r["deleted_at"]) != bool(trash):
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        return self._rec(r)
+
+    def save_new(self, name, settings, folder=None, summary=None, note=""):
+        fl = self.folders()
+        return self.S.save_strategy(self._u(), name, settings, folder if folder in fl else GENERAL_FOLDER, note or "", summary)
+
+    def update(self, sid, settings=None, summary=None, name=None, note=None):
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, name=(str(name).strip() if name else None), note=note, stats=summary, settings=settings)
+
+    def duplicate(self, sid):
+        self.get(sid)
+        return self.S.dup_strategy(self._u(), sid)
+
+    def move(self, sid, folder):
+        if folder not in self.folders():
+            raise ValueError("ফোল্ডার নেই")
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, folder=folder)
+
+    def pin(self, sid, on):
+        self.get(sid)
+        self.S.update_strategy(self._u(), sid, pinned=bool(on))
+
+    def delete(self, sid):
+        self.get(sid)
+        self.S.delete_strategy(self._u(), sid)
+
+    def restore(self, sid):
+        self.S.restore_strategy(self._u(), sid)
+
+    def purge(self, sid):
+        self.S.delete_strategy(self._u(), sid, permanent=True)
+
+    def list(self, trash=False, with_settings=False):
+        u = self._u()
+        out = []
+        for r in self.S.list_strategies(u, "ALL", trash):
+            if with_settings:
+                r = self.S.get_strategy(u, r["id"])
+            rec = self._rec(r)
+            if not with_settings:
+                rec["legs"] = None
+            out.append(rec)
+        return out
+
+
+def vault_backend():
+    return DBVault(STORE) if STORE is not None else VAULT
+
+
 def vault_api(op, b):
-    V = VAULT
+    V = vault_backend()
     if op == "list":
         return {"folders": V.folders(), "items": V.list(), "trash": len(V.list(trash=True)), "dir": V.root()}
     if op == "trash_list":
@@ -5508,6 +5605,436 @@ def vault_api(op, b):
     else:
         raise ValueError("অজানা ভল্ট-অপারেশন")
     return vault_api("list", {})
+# =====================================================================
+#  লাইভ চার্ট: ফিড-অ্যাডাপ্টার + Server-Sent Events (SSE)
+#   * চার্ট-কোড (UI) শুধু এই ইভেন্ট-ফরম্যাট চেনে — ফিড বদলালে (Flattrade/Kotak/Dhan/WebSocket) UI বদলাতে হয় না
+#   * নতুন ফিড যোগ: register_chart_feed("নাম", factory)   factory(symbol, ctx) -> ChartFeed-সদৃশ অবজেক্ট
+#   * সময় IST-শিফট করা সেকেন্ডে পাঠানো হয় (D.t = IST-মিনিট), তাই চার্ট-অক্ষে সরাসরি IST দেখায়
+# =====================================================================
+import select
+import socket
+
+CHART_FEEDS = {}
+CHART_CFG = {}                      # cfg-id -> settings (UI-র বর্তমান স্ট্র্যাটেজি; সিগন্যাল/ইন্ডিকেটরের জন্য)
+CHART_SIG_CACHE = {}
+STREAM_SEM = threading.BoundedSemaphore(4)
+STREAM_STATS = {"open": 0, "total": 0}
+CHART_MAX_SECS = 8 * 3600
+OV_COLORS = ["#f5c542", "#4f9cff", "#c77dff", "#ff9f43"]
+
+
+def register_chart_feed(name, factory):
+    CHART_FEEDS[name] = factory
+
+
+def _symbol_inst(sym):
+    s = str(sym or "").upper().replace(" ", "")
+    alias = {"BANKNIFTY": "BN", "NIFTYBANK": "BN", "NIFTY": "N50", "NIFTY50": "N50", "FINNIFTY": "FIN", "SENSEX": "SEN"}
+    return alias.get(s, s)
+
+
+class ChartFeed:
+    """অ্যাডাপ্টার ইন্টারফেস।  history(days) → বেস-রেজোলিউশনের সারি (t_min, o, h, l, c, v);
+    poll() → আজকের সারির পুরো তালিকা (বদলায়নি হলে None); interval = পোল-ব্যবধান (সেকেন্ড); note = UI-তে দেখানোর বার্তা"""
+    name = "base"
+    interval = 5.0
+    note = ""
+
+    def __init__(self, symbol, ctx):
+        self.symbol, self.ctx = symbol, ctx
+
+    def history(self, days):
+        return []
+
+    def poll(self):
+        return None
+
+
+def _d_rows(D, lo_day, hi_day):
+    m = (D.day >= lo_day) & (D.day <= hi_day)
+    return list(zip(D.t[m].tolist(), D.o[m].tolist(), D.h[m].tolist(), D.l[m].tolist(), D.c[m].tolist(), D.v[m].tolist()))
+
+
+class DBChartFeed(ChartFeed):
+    name = "db"
+
+    def _ok(self):
+        D = DATA.get("D")
+        inst = (DATA.get("src") or {}).get("inst")
+        return D is not None and (not inst or _symbol_inst(self.symbol) == inst)
+
+    def _last_days(self, n):
+        D = DATA["D"]
+        du = [int(x) for x in D.du]
+        return du[-max(1, n):]
+
+    def history(self, days):
+        if not self._ok():
+            self.note = "এই সিম্বলের ইতিহাস ডেটাবেসে নেই (লোড করা: %s)" % (DATA.get("src") or {}).get("inst")
+            return []
+        ds = self._last_days(days)
+        return _d_rows(DATA["D"], ds[0], ds[-1])
+
+
+class ReplayChartFeed(DBChartFeed):
+    """বাজার বন্ধ/ডেমো: শেষ দিনের বার একটা একটা করে 'লাইভ'-এর মতো আসে (speed = সারি/সেকেন্ড)"""
+    name = "replay"
+    interval = 1.0
+
+    def __init__(self, symbol, ctx):
+        super().__init__(symbol, ctx)
+        self.speed = float(ctx.get("speed") or 1)
+        self.t0 = time.time()
+        self.day_rows = []
+
+    def history(self, days):
+        if not self._ok():
+            self.note = "এই সিম্বলের ইতিহাস ডেটাবেসে নেই"
+            return []
+        ds = self._last_days(days)
+        D = DATA["D"]
+        self.day_rows = _d_rows(D, ds[-1], ds[-1])
+        self.note = "রিপ্লে মোড (ডেমো): %s-এর বার একটা একটা করে আসছে" % day_str(ds[-1])
+        return _d_rows(D, ds[0], ds[-2]) if len(ds) > 1 else []
+
+    def poll(self):
+        n = min(len(self.day_rows), int((time.time() - self.t0) * self.speed) + 1)
+        return self.day_rows[:n]
+
+
+class UpstoxChartFeed(DBChartFeed):
+    """ইতিহাস ডেটাবেস থেকে + আজকের ১-মিনিট ক্যান্ডেল Upstox পোলিংয়ে (ব্রোকার-WebSocket বসালে শুধু এই ক্লাস বদলায়)"""
+    name = "upstox"
+    interval = 4.0
+
+    def __init__(self, symbol, ctx):
+        super().__init__(symbol, ctx)
+        self.feed = make_feed("upstox")
+        self.key = LIVE_KEYS.get(_symbol_inst(symbol))
+        self.err = ""
+        self.sig = None
+        if not self.key:
+            raise ValueError("লাইভের জন্য সিম্বল অজানা: %s (BN, N50, FIN, SEN)" % symbol)
+
+    def history(self, days):
+        if not self._ok():
+            return []
+        ds = self._last_days(days)
+        today = day_int(dt.datetime.now().date().isoformat())
+        hi = ds[-1] if ds[-1] < today else (ds[-2] if len(ds) > 1 else ds[-1])
+        return _d_rows(DATA["D"], ds[0], hi)
+
+    def poll(self):
+        try:
+            st, rows = self.feed.spot_today(self.key)
+        except ValueError as e:
+            self.err = str(e)
+            self.note = "⚠ " + self.err
+            return None
+        if st != 200:
+            self.note = "⚠ Upstox status %s %s" % (st, UpstoxFeed.why(self.feed.last_body))
+            return None
+        self.note = ""
+        sig = (len(rows), rows[-1] if rows else None)
+        if sig == self.sig:
+            return None
+        self.sig = sig
+        return rows
+
+
+register_chart_feed("db", DBChartFeed)
+register_chart_feed("replay", ReplayChartFeed)
+register_chart_feed("upstox", UpstoxChartFeed)
+
+
+# ---------------- বার-সংযোজন ও ইন্ডিকেটর ----------------
+def _bucket(tmin, tf):
+    day, m = divmod(int(tmin), 1440)
+    return day * 1440 + OPEN_MIN + max(0, (m - OPEN_MIN) // tf) * tf
+
+
+def _agg(rows, tf, into=None):
+    """বেস-সারি → tf-মিনিটের বার; ফেরত: {bucket: [o,h,l,c,v]}"""
+    out = {} if into is None else into
+    for t, o, h_, l, c, v in rows:
+        b = _bucket(t, tf)
+        x = out.get(b)
+        if x is None:
+            out[b] = [o, h_, l, c, v]
+        else:
+            x[1] = max(x[1], h_)
+            x[2] = min(x[2], l)
+            x[3] = c
+            x[4] += v
+    return out
+
+
+def parse_overlays(spec):
+    res = []
+    for p in str(spec or "ema:20,ema:50,st:10:3").split(","):
+        a = p.strip().lower().split(":")
+        try:
+            if a[0] in ("ema", "sma") and len(a) >= 2:
+                res.append((a[0], int(a[1])))
+            elif a[0] == "st":
+                res.append(("st", int(a[1]) if len(a) > 1 else 10, float(a[2]) if len(a) > 2 else 3.0))
+        except Exception:
+            pass
+    return res[:5]
+
+
+def calc_overlays(ts, o, h_, l, c, ovs):
+    """ফেরত: [(id, color, {t: value|None})]  — ts বারের সময়-তালিকা"""
+    out = []
+    cs = pd.Series(c)
+    for i, ov in enumerate(ovs):
+        col = OV_COLORS[i % len(OV_COLORS)]
+        if ov[0] == "ema":
+            v = cs.ewm(span=ov[1], adjust=False).mean().to_numpy().copy()
+            v[:ov[1] - 1] = np.nan
+            out.append(("ema%d" % ov[1], col, v))
+        elif ov[0] == "sma":
+            out.append(("sma%d" % ov[1], col, cs.rolling(ov[1]).mean().to_numpy()))
+        elif ov[0] == "st" and len(c) > ov[1] + 1:
+            st, di = supertrend_calc(np.asarray(h_, float), np.asarray(l, float), np.asarray(c, float), ov[1], ov[2])
+            out.append(("st_up", "#2ee27d", np.where(di == 1, st, np.nan)))
+            out.append(("st_dn", "#ff5a67", np.where(di == -1, st, np.nan)))
+    res = []
+    for oid, col, v in out:
+        res.append((oid, col, {int(t): (None if (x != x) else round(float(x), 2)) for t, x in zip(ts, v)}))
+    return res
+
+
+def _ist_sec(tmin):
+    return int(tmin) * 60
+
+
+def _marker(tmin, tf, kind, text, net=None):
+    b = _bucket(tmin, tf)
+    if kind == "BUY":
+        return {"time": _ist_sec(b), "position": "belowBar", "color": "#2ee27d", "shape": "arrowUp", "text": text}
+    if kind == "SELL":
+        return {"time": _ist_sec(b), "position": "aboveBar", "color": "#ff5a67", "shape": "arrowDown", "text": text}
+    col = "#7f948a" if net is None else ("#2ee27d" if net >= 0 else "#ff5a67")
+    return {"time": _ist_sec(b), "position": "inBar", "color": col, "shape": "circle", "text": text}
+
+
+def backtest_markers(D, settings, tf, lo_day, hi_day):
+    """ব্যাকটেস্ট ইঞ্জিন থেকে এন্ট্রি/এক্সিট মার্কার (জানালার দিনগুলোর জন্য); ফলাফল ক্যাশড"""
+    st = norm_settings(settings)
+    ck = (id(D), json.dumps(st, sort_keys=True, default=str), lo_day, hi_day, tf)
+    if ck in CHART_SIG_CACHE:
+        return CHART_SIG_CACHE[ck]
+    with RUN_LOCK:
+        res = backtest(D, st, light="trades")
+    mk = []
+    for t in res.get("trades", []):
+        d = day_int(t["date"])
+        if d < lo_day or d > hi_day:
+            continue
+        side = str(t["side"]).split()
+        act = side[0] if side else "BUY"
+        te = d * 1440 + hm(t["in"])
+        tx = d * 1440 + hm(t["out"])
+        mk.append(_marker(te, tf, "BUY" if act == "BUY" else "SELL", "%s %s" % (act, " ".join(side[1:])) if len(side) > 1 else act))
+        mk.append(_marker(tx, tf, "EXIT", "%+.0f" % t["net"], t["net"]))
+    CHART_SIG_CACHE.clear()
+    CHART_SIG_CACHE[ck] = mk
+    return mk
+
+
+def session_markers(sess, tf, seen):
+    """চলমান পেপার/লাইভ সেশনের নতুন ইভেন্ট → মার্কার (seen = ইতিমধ্যে পাঠানো ইভেন্টের কী)"""
+    out = []
+    if not sess:
+        return out
+    with PLOCK:
+        evs = list(sess.get("events") or [])
+    for e in evs:
+        key = (e.get("day"), e.get("t"), e.get("k"), e.get("msg"))
+        if key in seen or e.get("k") not in ("ENTRY", "EXIT", "KILL"):
+            continue
+        seen.add(key)
+        try:
+            tm = day_int(e["day"]) * 1440 + hm(e["t"])
+        except Exception:
+            continue
+        msg = str(e.get("msg", ""))
+        if e["k"] == "ENTRY":
+            import re as _re
+            m = _re.search(r"\b(BUY|SELL)\b", msg)
+            act = m.group(1) if m else "BUY"
+            out.append(_marker(tm, tf, act, msg.split("|")[0].strip()[:24]))
+        elif e["k"] == "EXIT":
+            import re as _re
+            m = _re.search(r"নেট\s*([+-]?\d+)", msg)
+            net = float(m.group(1)) if m else None
+            out.append(_marker(tm, tf, "EXIT", ("%+.0f" % net) if net is not None else "EXIT", net))
+        else:
+            out.append(_marker(tm, tf, "EXIT", "⛔", -1))
+    return out
+
+
+# ---------------- SSE ----------------
+def _sse(wf, event, data):
+    wf.write(("event: %s\ndata: %s\n\n" % (event, json.dumps(clean(data), ensure_ascii=False, separators=(",", ":")))).encode("utf-8"))
+    wf.flush()
+
+
+def _peer_closed(conn):
+    try:
+        r, _, _ = select.select([conn], [], [], 0)
+        if r:
+            return conn.recv(1, socket.MSG_PEEK) == b""
+    except Exception:
+        return True
+    return False
+
+
+def _pick_feed(name):
+    if name in ("", "auto", None):
+        try:
+            if profile_token(get_current_user(), "upstox"):
+                return "upstox"
+        except Exception:
+            pass
+        return "replay"
+    return name
+
+
+def chart_stream(h, q):
+    """GET /api/chart/stream?symbol=BN&tf=5&feed=auto|upstox|replay|db&ov=ema:20,st:10:3&days=5&cfg=<id>&signals=1"""
+    g = lambda k, d="": (q.get(k) or [d])[0]
+    D = DATA.get("D")
+    if D is None:
+        return h._json({"error": "ডেটা লোড হয়নি"}, 400)
+    if not STREAM_SEM.acquire(blocking=False):
+        return h._json({"error": "একসাথে সর্বোচ্চ ৪টি চার্ট-স্ট্রিম চলে — আগেরটা বন্ধ করুন"}, 429)
+    STREAM_STATS["open"] += 1
+    STREAM_STATS["total"] += 1
+    wf = h.wfile
+    try:
+        base = int(BASE_TF or 5)
+        tf = int(g("tf", "5") or 5)
+        if tf % base:
+            tf = base * max(1, round(tf / base))
+        days = max(1, min(30, int(g("days", "5") or 5)))
+        symbol = g("symbol", (DATA.get("src") or {}).get("inst", "BN"))
+        fname = _pick_feed(g("feed", "auto"))
+        fac = CHART_FEEDS.get(fname)
+        if fac is None:
+            return h._json({"error": "অজানা ফিড: %s (আছে: %s)" % (fname, ", ".join(CHART_FEEDS))}, 400)
+        ctx = {"speed": g("speed", "1")}
+        try:
+            feed = fac(symbol, ctx)
+        except Exception as e:
+            return h._json({"error": str(e)}, 400)
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        h.send_header("Cache-Control", "no-store")
+        h.send_header("X-Accel-Buffering", "no")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        try:
+            h.connection.settimeout(15)
+        except Exception:
+            pass
+        ovs = parse_overlays(g("ov", "ema:20,ema:50,st:10:3"))
+        bars = _agg(feed.history(days), tf)
+        live = {}
+        prev_snap = {}
+
+        def arrays():
+            ts = sorted(bars)
+            return ts, [bars[t][0] for t in ts], [bars[t][1] for t in ts], [bars[t][2] for t in ts], [bars[t][3] for t in ts]
+
+        def prev_close(ts, c):
+            if not ts:
+                return None
+            d0 = ts[-1] // 1440
+            for t, x in zip(reversed(ts), reversed(c)):
+                if t // 1440 < d0:
+                    return x
+            return None
+        ts, o_, h_, l_, c_ = arrays()
+        pc = prev_close(ts, c_)
+        inds = calc_overlays(ts, o_, h_, l_, c_, ovs) if ts else []
+        _sse(wf, "history", {"symbol": symbol, "tf": tf, "feed": feed.name, "feeds": list(CHART_FEEDS), "note": feed.note,
+                             "bars": [{"time": _ist_sec(t), "open": bars[t][0], "high": bars[t][1], "low": bars[t][2], "close": bars[t][3], "volume": bars[t][4]} for t in ts],
+                             "ind": [{"id": i, "color": col, "data": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if v is not None]} for i, col, dd in inds],
+                             "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST"})
+        prev_snap = {t: tuple(bars[t]) for t in bars}
+        lo_day, hi_day = (ts[0] // 1440, ts[-1] // 1440) if ts else (0, 0)
+        want_sig = g("signals", "1") != "0"
+        sig_done = not want_sig
+        seen = set()
+        sess_sent = False
+        t0 = time.time()
+        last_ping = time.time()
+        next_poll = 0.0
+        last_note = feed.note
+        while time.time() - t0 < CHART_MAX_SECS:
+            now = time.time()
+            if _peer_closed(h.connection):
+                break
+            if not sig_done:
+                sig_done = True
+                cfgid = g("cfg")
+                cs = CHART_CFG.get(cfgid) or default_settings()
+                try:
+                    cs = json.loads(json.dumps(cs))
+                    cs.setdefault("general", {})["tf"] = tf
+                    mk = backtest_markers(D, cs, tf, lo_day, hi_day) if ts else []
+                    _sse(wf, "signals", {"markers": mk, "source": "backtest"})
+                except Exception as e:
+                    _sse(wf, "status", {"msg": "সিগন্যাল তৈরি হয়নি: %s" % e})
+            if now >= next_poll:
+                next_poll = now + max(0.5, feed.interval)
+                try:
+                    rows = feed.poll()
+                except Exception as e:
+                    rows = None
+                    feed.note = "⚠ ফিড ত্রুটি: %s" % e
+                if rows:
+                    lt = {}
+                    _agg(rows, tf, lt)
+                    for b in lt:
+                        bars[b] = lt[b]
+                    chg = [b for b in sorted(bars) if prev_snap.get(b) != tuple(bars[b])]
+                    if chg:
+                        ts, o_, h_, l_, c_ = arrays()
+                        inds = calc_overlays(ts, o_, h_, l_, c_, ovs)
+                        cset = set(chg)
+                        _sse(wf, "bar", {"bars": [{"time": _ist_sec(b), "open": bars[b][0], "high": bars[b][1], "low": bars[b][2], "close": bars[b][3], "volume": bars[b][4]} for b in chg],
+                                         "ind": [{"id": i, "color": col, "points": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if t in cset]} for i, col, dd in inds],
+                                         "ltp": c_[-1], "prev_close": prev_close(ts, c_)})
+                        for b in chg:
+                            prev_snap[b] = tuple(bars[b])
+                if feed.note != last_note:
+                    last_note = feed.note
+                    _sse(wf, "status", {"msg": feed.note})
+                sess = PAPER.get("sess")
+                if sess and _symbol_inst(sess.get("inst")) == _symbol_inst(symbol):
+                    mk = session_markers(sess, tf, seen)
+                    if mk:
+                        _sse(wf, "signals", {"markers": mk, "source": "session", "append": True})
+                last_ping = time.time()
+            if time.time() - last_ping > 15:
+                wf.write(b": ping\n\n")
+                wf.flush()
+                last_ping = time.time()
+            time.sleep(0.4)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout, OSError):
+        pass
+    except Exception:
+        traceback.print_exc()
+    finally:
+        STREAM_STATS["open"] -= 1
+        STREAM_SEM.release()
+        try:
+            h.close_connection = True
+        except Exception:
+            pass
 # =====================================================================
 #  AppStore — কেন্দ্রীয়, আপডেট-নিরাপদ, মাল্টি-ইউজার-প্রস্তুত ইউজার-ডেটা স্তর
 #   * ডিফল্ট: SQLite (WAL) — শুধু stdlib; অবস্থান: $GB_DATA_DIR → <db_dir>/app_data → ~/.greenbull_data
@@ -5601,12 +6128,253 @@ class AppStore:
     ENGINE = "abstract"
     METHODS = ("info", "counts", "run_migrations", "active_user", "set_active_user", "list_users", "get_user", "create_user", "update_user",
                "get_profile", "get_profile_secret", "save_profile", "list_folders", "create_folder", "rename_folder", "delete_folder",
-               "save_strategy", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
+               "save_strategy", "import_strategy_raw", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
                "list_holdings", "save_holding", "delete_holding", "list_watchlists", "save_watchlist", "delete_watchlist",
                "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle")
 
 
-class SQLiteStore(AppStore):
+class StoreCommon:
+    """AppStore-এর সব ব্যাকএন্ডের সাধারণ লজিক — শুধু ছোট primitive (_profile_row/_profile_write/_wipe_user_data…) ব্যাকএন্ড দেয়"""
+
+    def get_profile_secret(self, uid):
+        r = self._profile_row(uid)
+        if not r:
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        base = default_profile_parts()
+
+        def dec(x, k):
+            try:
+                v = json.loads(self.box.decrypt(x) or "{}")
+            except Exception:
+                v = {}
+            return deep_merge(base[k], v)
+        try:
+            prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
+        except Exception:
+            prefs = base["prefs"]
+        return {"prefs": prefs, "brokers": dec(r["brokers_enc"], "brokers"), "alerts": dec(r["alerts_enc"], "alerts"), "llm": dec(r["llm_enc"], "llm"), "updated_at": r["updated_at"]}
+
+    def get_profile(self, uid):
+        """মাস্ক করা প্রোফাইল (প্লেইন কী কখনো ফেরত যায় না)"""
+        p = self.get_profile_secret(uid)
+
+        def mk(k, v):
+            return mask_secret(v)
+
+        def flags(o):
+            if isinstance(o, dict):
+                out = {}
+                for k, v in o.items():
+                    if k in SECRET_FIELDS and not isinstance(v, (dict, list)):
+                        out[k] = mask_secret(v)
+                        out["has_" + k] = bool(v)
+                    else:
+                        out[k] = flags(v)
+                return out
+            return o
+        out = {"prefs": p["prefs"], "brokers": flags(p["brokers"]), "alerts": flags(p["alerts"]), "llm": flags(p["llm"]), "updated_at": p["updated_at"]}
+        out["upstox_token_status"] = self.token_status(p["brokers"].get("upstox", {}).get("updated_at", ""), bool(p["brokers"].get("upstox", {}).get("access_token")))
+        return out
+
+    @staticmethod
+    def token_status(updated_at, has):
+        if not has:
+            return "missing"
+        return "today" if (updated_at or "")[:10] == dt.date.today().isoformat() else "old"
+
+    def save_profile(self, uid, patch):
+        """patch: {prefs?, brokers?, alerts?, llm?, user?}। মাস্ক করা ('••••') বা অনুপস্থিত সিক্রেট = আগেরটাই থাকে; clear_<field>:true = মুছে ফেলা"""
+        cur = self.get_profile_secret(uid)
+        changed_upstox = False
+
+        def merge(old, new):
+            res = copy.deepcopy(old)
+            for k, v in (new or {}).items():
+                if k.startswith("clear_") or k.startswith("has_"):
+                    continue
+                if isinstance(v, dict) and isinstance(res.get(k), dict):
+                    res[k] = merge(res[k], v)
+                    continue
+                if k in SECRET_FIELDS:
+                    if (new or {}).get("clear_" + k):
+                        res[k] = ""
+                        continue
+                    if v is None or MASK in str(v):
+                        continue
+                    res[k] = str(v).strip()
+                    continue
+                if k in res or isinstance(v, (str, int, float, bool)):
+                    res[k] = v
+            for k in list((new or {}).keys()):
+                if k.startswith("clear_") and k[6:] in SECRET_FIELDS and (new or {}).get(k):
+                    res[k[6:]] = ""
+            return res
+        old_tok = cur["brokers"].get("upstox", {}).get("access_token", "")
+        now = _now_iso()
+        newp = {k: merge(cur[k], patch.get(k)) if patch.get(k) else cur[k] for k in ("prefs", "brokers", "alerts", "llm")}
+        # প্রতিটি ব্রোকারের টোকেন-ফিল্ড বদলালে updated_at আপডেট
+        for b, d in newp["brokers"].items():
+            if isinstance(d, dict):
+                o = cur["brokers"].get(b, {})
+                if any(d.get(f) != o.get(f) for f in ("access_token", "token") if f in d):
+                    d["updated_at"] = now
+        new_tok = newp["brokers"].get("upstox", {}).get("access_token", "")
+        self._profile_write(uid, self.box.encrypt(json.dumps(newp["brokers"])), self.box.encrypt(json.dumps(newp["alerts"])), self.box.encrypt(json.dumps(newp["llm"])),
+                            json.dumps(newp["prefs"]), now)
+        if patch.get("user"):
+            self.update_user(uid, patch["user"])
+        return {"upstox_token_changed": new_tok != old_tok, "upstox_token": new_tok}
+
+    def dup_strategy(self, uid, sid):
+        s = self.get_strategy(uid, sid)
+        if not s:
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        return self.save_strategy(uid, s["name"] + " (কপি)", s["settings"], s.get("folder"), s["note"], s["stats"], s["inst"], tags=s["tags"])
+
+    def export_user_bundle(self, uid, include_secrets=False):
+        prof = self.get_profile_secret(uid)
+        if not include_secrets:
+            prof = {k: (_walk_secrets(v, lambda kk, vv: "") if isinstance(v, dict) else v) for k, v in prof.items()}
+        strats = []
+        for tr in (False, True):
+            for r in self.list_strategies(uid, "ALL", tr):
+                full = self.get_strategy(uid, r["id"])
+                strats.append(full)
+        return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
+                "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
+                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
+
+    def import_user_bundle(self, uid, bundle, mode="merge"):
+        if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
+            raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
+        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
+        if mode == "replace":
+            self._wipe_user_data(uid)
+        prof = bundle.get("profile") or {}
+        patch = {k: prof[k] for k in ("prefs", "brokers", "alerts", "llm") if prof.get(k)}
+        if bundle.get("secrets_included") is False:      # সিক্রেট ফাঁকা থাকলে বিদ্যমান সিক্রেট অক্ষত রাখতে মাস্ক বসাই
+            patch = {k: _walk_secrets(v, lambda kk, vv: MASK) if isinstance(v, dict) else v for k, v in patch.items()}
+        self.save_profile(uid, patch)
+        fmap = {}
+        for f in bundle.get("folders") or []:
+            try:
+                fmap[f["folder_id"]] = self._folder_by_name(uid, f["name"], f.get("kind", "strategy"), create=True)
+            except Exception:
+                pass
+        have = {(s["name"], json.dumps(s.get("settings"), sort_keys=True)) for s in (self.get_strategy(uid, r["id"]) for r in self.list_strategies(uid, "ALL", False))}
+        for s in bundle.get("strategies") or []:
+            key = (s["name"], json.dumps(s.get("settings"), sort_keys=True))
+            if key in have and not s.get("deleted_at"):
+                continue
+            sid = self.save_strategy(uid, s["name"], s.get("settings") or {}, s.get("folder") or STORE_GENERAL, s.get("note", ""), s.get("stats"), s.get("inst", ""), tags=s.get("tags"))
+            if s.get("pinned"):
+                self.update_strategy(uid, sid, pinned=True)
+            if s.get("deleted_at"):
+                self.delete_strategy(uid, sid)
+            n["strategies"] += 1
+        for h in bundle.get("portfolios") or []:
+            h = dict(h)
+            h.pop("user_id", None)
+            old = h.get("holding_id")
+            if old and any(x["holding_id"] == old for x in self.list_holdings(uid)):
+                pass
+            else:
+                h["holding_id"] = None
+            self.save_holding(uid, h)
+            n["holdings"] += 1
+        for w in bundle.get("watchlists") or []:
+            w = dict(w)
+            if not any(x["name"] == w.get("name") and x["symbols"] == w.get("symbols") for x in self.list_watchlists(uid)):
+                w["list_id"] = None
+                self.save_watchlist(uid, w)
+                n["watchlists"] += 1
+        for s in bundle.get("sessions") or []:
+            if s and not self.get_session(uid, s["id"]):
+                self.save_session(uid, dict(s, started=s.get("started")))
+                n["sessions"] += 1
+        return n
+
+    def run_migrations(self, db_dir=None, cwd=None, vault_root=None):
+        uid = self.active_user()
+        out = {}
+        cwd = cwd or os.getcwd()
+        # ০) পুরনো ফাইল-ভল্ট (strategies/ + trash/) → DB (আইডিসহ; ফাইল মোছা হয় না)
+        if vault_root and self._meta("mig_vault") != "1" and os.path.isdir(vault_root):
+            n = 0
+            try:
+                for sub, deleted in (("strategies", False), ("trash", True)):
+                    d = os.path.join(vault_root, sub)
+                    for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                        if not fn.endswith(".json"):
+                            continue
+                        try:
+                            with open(os.path.join(d, fn), encoding="utf-8") as f:
+                                rec = json.load(f)
+                            if deleted and not rec.get("deleted"):
+                                rec["deleted"] = _now_iso()
+                            if rec.get("id") and self.import_strategy_raw(uid, rec):
+                                n += 1
+                        except Exception:
+                            pass
+                if os.path.exists(os.path.join(vault_root, ".presets_migrated")):
+                    self._set_meta("mig_presets", "1")
+                self._set_meta("mig_vault", "1")
+                out["vault"] = n
+            except Exception as e:
+                out["vault_err"] = str(e)
+        # ১) presets.json → "পুরনো প্রিসেট"
+        pf = os.path.join(cwd, "presets.json")
+        if self._meta("mig_presets") != "1" and os.path.exists(pf):
+            try:
+                with open(pf, encoding="utf-8") as f:
+                    pr = json.load(f)
+                n = 0
+                have = {x["name"] for x in self.list_strategies(uid, STORE_LEGACY)}
+                for name, st in (pr or {}).items():
+                    if name in have:
+                        continue
+                    meta = (st or {}).get("_meta") or {}
+                    self.save_strategy(uid, name, st, STORE_LEGACY, meta.get("note", ""), meta.get("stats"))
+                    n += 1
+                out["presets"] = n
+                self._set_meta("mig_presets", "1")
+            except Exception as e:
+                out["presets_err"] = str(e)
+        # ২) upstox_token.txt → প্রোফাইল (শুধু প্রোফাইলে টোকেন না থাকলে)
+        if db_dir:
+            tf = os.path.join(db_dir, "upstox_token.txt")
+            try:
+                if os.path.exists(tf):
+                    tok = open(tf, encoding="utf-8").read().strip()
+                    cur = self.get_profile_secret(uid)["brokers"].get("upstox", {})
+                    if tok and not cur.get("access_token"):
+                        self.save_profile(uid, {"brokers": {"upstox": {"access_token": tok}}})
+                        # updated_at = ফাইলের পরিবর্তনের সময়
+                        pr = self.get_profile_secret(uid)
+                        pr["brokers"]["upstox"]["updated_at"] = dt.datetime.fromtimestamp(os.path.getmtime(tf)).isoformat(timespec="seconds")
+                        self._profile_write_brokers(uid, self.box.encrypt(json.dumps(pr["brokers"])))
+                        out["token"] = True
+            except Exception as e:
+                out["token_err"] = str(e)
+            # ৩) paper/*.json → trade_sessions
+            pd = os.path.join(db_dir, "paper")
+            if self._meta("mig_paper") != "1" and os.path.isdir(pd):
+                n = 0
+                for fn in glob.glob(os.path.join(pd, "*.json")):
+                    try:
+                        with open(fn, encoding="utf-8") as f:
+                            s = json.load(f)
+                        if s.get("id") and not self.get_session(uid, s["id"]):
+                            self.save_session(uid, s)
+                            n += 1
+                    except Exception:
+                        pass
+                out["paper"] = n
+                self._set_meta("mig_paper", "1")
+        return out
+
+
+class SQLiteStore(StoreCommon, AppStore):
     ENGINE = "SQLite WAL"
 
     def __init__(self, path, master_key=None):
@@ -5756,98 +6524,9 @@ class SQLiteStore(AppStore):
                 raise ValueError("প্রোফাইল পাওয়া যায়নি")
 
     # ---- প্রোফাইল (সিক্রেটসহ) ----
-    def get_profile_secret(self, uid):
-        with self.lock:
-            r = self.db.execute("SELECT * FROM profiles WHERE user_id=?", (uid,)).fetchone()
-        if not r:
-            raise ValueError("প্রোফাইল পাওয়া যায়নি")
-        base = default_profile_parts()
 
-        def dec(x, k):
-            try:
-                v = json.loads(self.box.decrypt(x) or "{}")
-            except Exception:
-                v = {}
-            return deep_merge(base[k], v)
-        try:
-            prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
-        except Exception:
-            prefs = base["prefs"]
-        return {"prefs": prefs, "brokers": dec(r["brokers_enc"], "brokers"), "alerts": dec(r["alerts_enc"], "alerts"), "llm": dec(r["llm_enc"], "llm"), "updated_at": r["updated_at"]}
 
-    def get_profile(self, uid):
-        """মাস্ক করা প্রোফাইল (প্লেইন কী কখনো ফেরত যায় না)"""
-        p = self.get_profile_secret(uid)
 
-        def mk(k, v):
-            return mask_secret(v)
-
-        def flags(o):
-            if isinstance(o, dict):
-                out = {}
-                for k, v in o.items():
-                    if k in SECRET_FIELDS and not isinstance(v, (dict, list)):
-                        out[k] = mask_secret(v)
-                        out["has_" + k] = bool(v)
-                    else:
-                        out[k] = flags(v)
-                return out
-            return o
-        out = {"prefs": p["prefs"], "brokers": flags(p["brokers"]), "alerts": flags(p["alerts"]), "llm": flags(p["llm"]), "updated_at": p["updated_at"]}
-        out["upstox_token_status"] = self.token_status(p["brokers"].get("upstox", {}).get("updated_at", ""), bool(p["brokers"].get("upstox", {}).get("access_token")))
-        return out
-
-    @staticmethod
-    def token_status(updated_at, has):
-        if not has:
-            return "missing"
-        return "today" if (updated_at or "")[:10] == dt.date.today().isoformat() else "old"
-
-    def save_profile(self, uid, patch):
-        """patch: {prefs?, brokers?, alerts?, llm?, user?}। মাস্ক করা ('••••') বা অনুপস্থিত সিক্রেট = আগেরটাই থাকে; clear_<field>:true = মুছে ফেলা"""
-        cur = self.get_profile_secret(uid)
-        changed_upstox = False
-
-        def merge(old, new):
-            res = copy.deepcopy(old)
-            for k, v in (new or {}).items():
-                if k.startswith("clear_") or k.startswith("has_"):
-                    continue
-                if isinstance(v, dict) and isinstance(res.get(k), dict):
-                    res[k] = merge(res[k], v)
-                    continue
-                if k in SECRET_FIELDS:
-                    if (new or {}).get("clear_" + k):
-                        res[k] = ""
-                        continue
-                    if v is None or MASK in str(v):
-                        continue
-                    res[k] = str(v).strip()
-                    continue
-                if k in res or isinstance(v, (str, int, float, bool)):
-                    res[k] = v
-            for k in list((new or {}).keys()):
-                if k.startswith("clear_") and k[6:] in SECRET_FIELDS and (new or {}).get(k):
-                    res[k[6:]] = ""
-            return res
-        old_tok = cur["brokers"].get("upstox", {}).get("access_token", "")
-        now = _now_iso()
-        newp = {k: merge(cur[k], patch.get(k)) if patch.get(k) else cur[k] for k in ("prefs", "brokers", "alerts", "llm")}
-        # প্রতিটি ব্রোকারের টোকেন-ফিল্ড বদলালে updated_at আপডেট
-        for b, d in newp["brokers"].items():
-            if isinstance(d, dict):
-                o = cur["brokers"].get(b, {})
-                if any(d.get(f) != o.get(f) for f in ("access_token", "token") if f in d):
-                    d["updated_at"] = now
-        new_tok = newp["brokers"].get("upstox", {}).get("access_token", "")
-        with self.lock:
-            self.db.execute("UPDATE profiles SET brokers_enc=?, alerts_enc=?, llm_enc=?, prefs_json=?, updated_at=? WHERE user_id=?",
-                            (self.box.encrypt(json.dumps(newp["brokers"])), self.box.encrypt(json.dumps(newp["alerts"])), self.box.encrypt(json.dumps(newp["llm"])),
-                             json.dumps(newp["prefs"]), now, uid))
-            self.db.commit()
-        if patch.get("user"):
-            self.update_user(uid, patch["user"])
-        return {"upstox_token_changed": new_tok != old_tok, "upstox_token": new_tok}
 
     # ---- ফোল্ডার ----
     def list_folders(self, uid, kind="strategy"):
@@ -5958,7 +6637,7 @@ class SQLiteStore(AppStore):
         rows.sort(key=lambda x: not x["pinned"])
         return rows
 
-    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None):
+    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
         sets, args = [], []
         with self.lock:
             if not self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=?", (sid, uid)).fetchone():
@@ -5973,15 +6652,25 @@ class SQLiteStore(AppStore):
                 sets.append("note=?"); args.append(note)
             if stats is not None:
                 sets.append("stats_json=?"); args.append(json.dumps(stats))
+            if settings is not None:
+                sets.append("settings_json=?"); args.append(json.dumps(settings, ensure_ascii=False))
             if sets:
                 self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [_now_iso(), sid, uid])
                 self.db.commit()
 
-    def dup_strategy(self, uid, sid):
-        s = self.get_strategy(uid, sid)
-        if not s:
-            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
-        return self.save_strategy(uid, s["name"] + " (কপি)", s["settings"], s.get("folder"), s["note"], s["stats"], s["inst"], tags=s["tags"])
+    def import_strategy_raw(self, uid, rec):
+        """পুরনো ফাইল-ভল্টের রেকর্ড আইডি/তারিখসহ হুবহু আমদানি (আইডি আগে থাকলে বাদ)"""
+        with self.lock:
+            if self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=?", (rec["id"],)).fetchone():
+                return False
+            fid = self._folder_by_name(uid, rec.get("folder") or STORE_GENERAL, create=True)
+            now = _now_iso()
+            self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (rec["id"], uid, fid, STORE_SCHEMA, rec.get("name") or "?", rec.get("note") or "", rec.get("inst") or "",
+                            json.dumps(rec.get("tags") or []), 1 if rec.get("pinned") else 0, json.dumps(rec.get("settings") or {}, ensure_ascii=False), json.dumps(rec.get("summary")),
+                            rec.get("created") or now, rec.get("updated") or now, rec.get("deleted")))
+            self.db.commit()
+        return True
+
 
     def delete_strategy(self, uid, sid, permanent=False):
         with self.lock:
@@ -6096,6 +6785,28 @@ class SQLiteStore(AppStore):
             res.append({"id": r["session_id"], "name": r["name"], "mode": r["mode"], "from": r["from_date"], "to": r["to_date"], "n": n, "net": r["pnl"], "status": r["status"]})
         return res
 
+    # ---- StoreCommon-এর primitive ----
+    def _profile_row(self, uid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM profiles WHERE user_id=?", (uid,)).fetchone()
+        return dict(r) if r else None
+
+    def _profile_write(self, uid, b_enc, a_enc, l_enc, prefs_json, now):
+        with self.lock:
+            self.db.execute("UPDATE profiles SET brokers_enc=?, alerts_enc=?, llm_enc=?, prefs_json=?, updated_at=? WHERE user_id=?", (b_enc, a_enc, l_enc, prefs_json, now, uid))
+            self.db.commit()
+
+    def _profile_write_brokers(self, uid, b_enc):
+        with self.lock:
+            self.db.execute("UPDATE profiles SET brokers_enc=? WHERE user_id=?", (b_enc, uid))
+            self.db.commit()
+
+    def _wipe_user_data(self, uid):
+        with self.lock:
+            for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+                self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
+            self.db.commit()
+
     # ---- তথ্য ----
     def counts(self, uid):
         with self.lock:
@@ -6113,136 +6824,417 @@ class SQLiteStore(AppStore):
                 "counts": self.counts(uid or self.active_user())}
 
     # ---- ব্যাকআপ / রিস্টোর ----
-    def export_user_bundle(self, uid, include_secrets=False):
-        prof = self.get_profile_secret(uid)
-        if not include_secrets:
-            prof = {k: (_walk_secrets(v, lambda kk, vv: "") if isinstance(v, dict) else v) for k, v in prof.items()}
-        strats = []
-        for tr in (False, True):
-            for r in self.list_strategies(uid, "ALL", tr):
-                full = self.get_strategy(uid, r["id"])
-                strats.append(full)
-        return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
-                "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
-                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
 
-    def import_user_bundle(self, uid, bundle, mode="merge"):
-        if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
-            raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
-        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
-        if mode == "replace":
-            with self.lock:
-                for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
-                    self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
-                self.db.commit()
-        prof = bundle.get("profile") or {}
-        patch = {k: prof[k] for k in ("prefs", "brokers", "alerts", "llm") if prof.get(k)}
-        if bundle.get("secrets_included") is False:      # সিক্রেট ফাঁকা থাকলে বিদ্যমান সিক্রেট অক্ষত রাখতে মাস্ক বসাই
-            patch = {k: _walk_secrets(v, lambda kk, vv: MASK) if isinstance(v, dict) else v for k, v in patch.items()}
-        self.save_profile(uid, patch)
-        fmap = {}
-        for f in bundle.get("folders") or []:
-            try:
-                fmap[f["folder_id"]] = self._folder_by_name(uid, f["name"], f.get("kind", "strategy"), create=True)
-            except Exception:
-                pass
-        have = {(s["name"], json.dumps(s.get("settings"), sort_keys=True)) for s in (self.get_strategy(uid, r["id"]) for r in self.list_strategies(uid, "ALL", False))}
-        for s in bundle.get("strategies") or []:
-            key = (s["name"], json.dumps(s.get("settings"), sort_keys=True))
-            if key in have and not s.get("deleted_at"):
-                continue
-            sid = self.save_strategy(uid, s["name"], s.get("settings") or {}, s.get("folder") or STORE_GENERAL, s.get("note", ""), s.get("stats"), s.get("inst", ""), tags=s.get("tags"))
-            if s.get("pinned"):
-                self.update_strategy(uid, sid, pinned=True)
-            if s.get("deleted_at"):
-                self.delete_strategy(uid, sid)
-            n["strategies"] += 1
-        for h in bundle.get("portfolios") or []:
-            h = dict(h)
-            h.pop("user_id", None)
-            old = h.get("holding_id")
-            if old and any(x["holding_id"] == old for x in self.list_holdings(uid)):
-                pass
-            else:
-                h["holding_id"] = None
-            self.save_holding(uid, h)
-            n["holdings"] += 1
-        for w in bundle.get("watchlists") or []:
-            w = dict(w)
-            if not any(x["name"] == w.get("name") and x["symbols"] == w.get("symbols") for x in self.list_watchlists(uid)):
-                w["list_id"] = None
-                self.save_watchlist(uid, w)
-                n["watchlists"] += 1
-        for s in bundle.get("sessions") or []:
-            if s and not self.get_session(uid, s["id"]):
-                self.save_session(uid, dict(s, started=s.get("started")))
-                n["sessions"] += 1
-        return n
 
     # ---- একবার-চলা মাইগ্রেশন ----
-    def run_migrations(self, db_dir=None, cwd=None):
-        uid = self.active_user()
-        out = {}
-        cwd = cwd or os.getcwd()
-        # ১) presets.json → "পুরনো প্রিসেট"
-        pf = os.path.join(cwd, "presets.json")
-        if self._meta("mig_presets") != "1" and os.path.exists(pf):
+
+
+class MongoStore(StoreCommon, AppStore):
+    """MongoDB ব্যাকএন্ড — SQLiteStore-এর হুবহু পাবলিক মেথড। pymongo লেজি-ইমপোর্ট (না থাকলে অ্যাপ SQLite-এ চলে)।
+    শুধু সরল ইকুয়ালিটি-ফিল্টার ব্যবহার করা হয়েছে (সর্টিং/সার্চ পাইথনে), তাই API-সাবসেট ছোট ও ফেক দিয়ে পরীক্ষাযোগ্য।"""
+    ENGINE = "MongoDB"
+
+    def __init__(self, uri=None, dbname="greenbull", master_key=None, client=None, key_dir=None):
+        self.lock = threading.RLock()
+        self.uri = uri or ""
+        self.dir = key_dir or os.path.join(os.path.expanduser("~"), ".greenbull_data")
+        os.makedirs(self.dir, exist_ok=True)
+        self.path = "mongodb://…/" + dbname
+        self.box = SecretBox(master_key or SQLiteStore._load_master(self))
+        if client is None:
+            import pymongo                                       # লেজি
+            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=5000)
+            client.admin.command("ping")
+        self.cli = client
+        self.m = client[dbname]
+        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"])):
             try:
-                with open(pf, encoding="utf-8") as f:
-                    pr = json.load(f)
-                n = 0
-                for name, st in (pr or {}).items():
-                    meta = (st or {}).get("_meta") or {}
-                    self.save_strategy(uid, name, st, STORE_LEGACY, meta.get("note", ""), meta.get("stats"))
-                    n += 1
-                out["presets"] = n
-                self._set_meta("mig_presets", "1")
-            except Exception as e:
-                out["presets_err"] = str(e)
-        # ২) upstox_token.txt → প্রোফাইল (শুধু প্রোফাইলে টোকেন না থাকলে)
-        if db_dir:
-            tf = os.path.join(db_dir, "upstox_token.txt")
-            try:
-                if os.path.exists(tf):
-                    tok = open(tf, encoding="utf-8").read().strip()
-                    cur = self.get_profile_secret(uid)["brokers"].get("upstox", {})
-                    if tok and not cur.get("access_token"):
-                        self.save_profile(uid, {"brokers": {"upstox": {"access_token": tok}}})
-                        # updated_at = ফাইলের পরিবর্তনের সময়
-                        pr = self.get_profile_secret(uid)
-                        pr["brokers"]["upstox"]["updated_at"] = dt.datetime.fromtimestamp(os.path.getmtime(tf)).isoformat(timespec="seconds")
-                        with self.lock:
-                            self.db.execute("UPDATE profiles SET brokers_enc=? WHERE user_id=?", (self.box.encrypt(json.dumps(pr["brokers"])), uid))
-                            self.db.commit()
-                        out["token"] = True
-            except Exception as e:
-                out["token_err"] = str(e)
-            # ৩) paper/*.json → trade_sessions
-            pd = os.path.join(db_dir, "paper")
-            if self._meta("mig_paper") != "1" and os.path.isdir(pd):
-                n = 0
-                for fn in glob.glob(os.path.join(pd, "*.json")):
-                    try:
-                        with open(fn, encoding="utf-8") as f:
-                            s = json.load(f)
-                        if s.get("id") and not self.get_session(uid, s["id"]):
-                            self.save_session(uid, s)
-                            n += 1
-                    except Exception:
-                        pass
-                out["paper"] = n
-                self._set_meta("mig_paper", "1")
+                self.m[c].create_index(keys[0])
+            except Exception:
+                pass
+        self._set_meta_if_absent("schema_ver", STORE_SCHEMA)
+        self._ensure_default_user()
+
+    def _col(self, n):
+        return self.m[n]
+
+    # ---- meta ----
+    def _meta(self, k, default=None):
+        d = self._col("schema_meta").find_one({"_id": k})
+        return d["val"] if d else default
+
+    def _set_meta(self, k, v):
+        self._col("schema_meta").replace_one({"_id": k}, {"_id": k, "val": str(v)}, upsert=True)
+
+    def _set_meta_if_absent(self, k, v):
+        if self._meta(k) is None:
+            self._set_meta(k, v)
+
+    # ---- users ----
+    def _ensure_default_user(self):
+        if self._col("users").count_documents({}) == 0:
+            self.create_user("Local Trader", user_id="local_admin", role="admin")
+        if not self._meta("active_user"):
+            us = sorted(self._col("users").find({}), key=lambda d: d["created_at"])
+            self._set_meta("active_user", us[0]["_id"])
+
+    def active_user(self):
+        u = self._meta("active_user")
+        d = self._col("users").find_one({"_id": u}) if u else None
+        if d and d.get("is_active"):
+            return u
+        us = sorted([x for x in self._col("users").find({}) if x.get("is_active")], key=lambda d: d["created_at"])
+        return us[0]["_id"] if us else "local_admin"
+
+    def set_active_user(self, uid):
+        d = self._col("users").find_one({"_id": uid})
+        if not d or not d.get("is_active"):
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        self._set_meta("active_user", uid)
+
+    @staticmethod
+    def _u(d, full=False):
+        o = {"user_id": d["_id"], "name": d.get("name"), "phone": d.get("phone"), "email": d.get("email"), "role": d.get("role"), "is_active": int(bool(d.get("is_active"))), "created_at": d.get("created_at")}
+        if full:
+            o["updated_at"] = d.get("updated_at")
+        return o
+
+    def list_users(self):
+        return [self._u(d) for d in sorted((x for x in self._col("users").find({}) if x.get("is_active")), key=lambda d: d["created_at"])]
+
+    def get_user(self, uid):
+        d = self._col("users").find_one({"_id": uid})
+        return self._u(d, True) if d else None
+
+    def create_user(self, name, phone="", email="", user_id=None, role="user", password=None):
+        uid = user_id or ("usr_" + secrets.token_hex(4))
+        if self._col("users").find_one({"_id": uid}):
+            raise ValueError("এই user_id আগেই আছে")
+        ph = ""
+        if password:
+            salt = secrets.token_bytes(16)
+            ph = "pbkdf2$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100000)).decode()
+        now = _now_iso()
+        self._col("users").insert_one({"_id": uid, "name": name or "ইউজার", "phone": phone, "email": email, "pass_hash": ph, "role": role, "is_active": 1, "created_at": now, "updated_at": now})
+        parts = default_profile_parts()
+        self._col("profiles").replace_one({"_id": uid}, {"_id": uid, "brokers_enc": self.box.encrypt(json.dumps(parts["brokers"])), "alerts_enc": self.box.encrypt(json.dumps(parts["alerts"])),
+                                                         "llm_enc": self.box.encrypt(json.dumps(parts["llm"])), "prefs_json": json.dumps(parts["prefs"]), "updated_at": now}, upsert=True)
+        for i, fn in enumerate(STORE_DEFAULT_FOLDERS):
+            fid = "fl_" + secrets.token_hex(4)
+            self._col("folders").insert_one({"_id": fid, "user_id": uid, "name": fn, "kind": "strategy", "sort_order": i, "created_at": now})
+        return uid
+
+    def update_user(self, uid, fields):
+        ok = {k: str(fields[k]) for k in ("name", "phone", "email") if k in fields}
+        if not ok:
+            return
+        if not self._col("users").find_one({"_id": uid}):
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        ok["updated_at"] = _now_iso()
+        self._col("users").update_one({"_id": uid}, {"$set": ok})
+
+    # ---- profile primitives ----
+    def _profile_row(self, uid):
+        d = self._col("profiles").find_one({"_id": uid})
+        return dict(d) if d else None
+
+    def _profile_write(self, uid, b_enc, a_enc, l_enc, prefs_json, now):
+        self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc, "alerts_enc": a_enc, "llm_enc": l_enc, "prefs_json": prefs_json, "updated_at": now}})
+
+    def _profile_write_brokers(self, uid, b_enc):
+        self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc}})
+
+    def _wipe_user_data(self, uid):
+        for c in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+            self._col(c).delete_many({"user_id": uid})
+
+    # ---- folders ----
+    def list_folders(self, uid, kind="strategy"):
+        rows = [d for d in self._col("folders").find({"user_id": uid}) if d.get("kind") == kind]
+        rows.sort(key=lambda d: (d.get("sort_order", 0), d.get("created_at", "")))
+        return [{"folder_id": d["_id"], "name": d["name"], "kind": d["kind"], "sort_order": d.get("sort_order", 0)} for d in rows]
+
+    def _folder_by_name(self, uid, name, kind="strategy", create=False):
+        for f in self.list_folders(uid, kind):
+            if f["name"] == name:
+                return f["folder_id"]
+        return self.create_folder(uid, name, kind) if create else None
+
+    def create_folder(self, uid, name, kind="strategy"):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("ফোল্ডারের নাম দিন")
+        fl = self.list_folders(uid, kind)
+        if any(f["name"] == name for f in fl):
+            raise ValueError("এই নামে ফোল্ডার আছে")
+        fid = "fl_" + secrets.token_hex(4)
+        self._col("folders").insert_one({"_id": fid, "user_id": uid, "name": name, "kind": kind, "sort_order": len(fl), "created_at": _now_iso()})
+        return fid
+
+    def _own_folder(self, uid, fid):
+        d = self._col("folders").find_one({"_id": fid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("ফোল্ডার পাওয়া যায়নি")
+        return d
+
+    def rename_folder(self, uid, folder_id, name):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("নাম দিন")
+        d = self._own_folder(uid, folder_id)
+        if d["name"] == STORE_GENERAL:
+            raise ValueError("'%s' ফোল্ডারের নাম বদলানো যায় না" % STORE_GENERAL)
+        self._col("folders").update_one({"_id": folder_id}, {"$set": {"name": name}})
+
+    def delete_folder(self, uid, folder_id):
+        d = self._own_folder(uid, folder_id)
+        if d["name"] == STORE_GENERAL:
+            raise ValueError("'%s' ফোল্ডার মোছা যায় না" % STORE_GENERAL)
+        gid = self._folder_by_name(uid, STORE_GENERAL, d["kind"], create=True)
+        for c in ("strategies", "watchlists"):
+            for x in self._col(c).find({"user_id": uid}):
+                if x.get("folder_id") == folder_id:
+                    self._col(c).update_one({"_id": x["_id"]}, {"$set": {"folder_id": gid}})
+        self._col("folders").delete_one({"_id": folder_id})
+
+    # ---- strategies ----
+    def _fname(self, uid, fid):
+        for f in self.list_folders(uid):
+            if f["folder_id"] == fid:
+                return f["name"]
+        return None
+
+    def _srow(self, uid, d, full=True):
+        o = {"id": d["_id"], "name": d["name"], "note": d.get("note") or "", "inst": d.get("inst") or "", "folder_id": d.get("folder_id"), "pinned": bool(d.get("pinned")),
+             "tags": json.loads(d.get("tags_json") or "[]"), "stats": json.loads(d.get("stats_json") or "null"), "created_at": d.get("created_at"), "updated_at": d.get("updated_at"),
+             "deleted_at": d.get("deleted_at"), "schema_ver": d.get("schema_ver"), "folder": self._fname(uid, d.get("folder_id"))}
+        if full:
+            o["settings"] = json.loads(d.get("settings_json") or "{}")
+        return o
+
+    def _own_strat(self, uid, sid):
+        d = self._col("strategies").find_one({"_id": sid})
+        return d if (d and d["user_id"] == uid) else None
+
+    def save_strategy(self, uid, name, settings, folder=None, note="", stats=None, inst="", strategy_id=None, tags=None):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("স্ট্র্যাটেজির নাম দিন")
+        now = _now_iso()
+        fid = self._folder_by_name(uid, folder or STORE_GENERAL, create=True)
+        if strategy_id:
+            d = self._own_strat(uid, strategy_id)
+            if not d or d.get("deleted_at"):
+                raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+            self._col("strategies").update_one({"_id": strategy_id}, {"$set": {"name": name, "note": note, "inst": inst, "folder_id": fid, "settings_json": json.dumps(settings, ensure_ascii=False),
+                                                                            "stats_json": json.dumps(stats), "updated_at": now, "schema_ver": STORE_SCHEMA}})
+            return strategy_id
+        sid = "st_" + secrets.token_hex(6)
+        self._col("strategies").insert_one({"_id": sid, "user_id": uid, "folder_id": fid, "schema_ver": STORE_SCHEMA, "name": name, "note": note, "inst": inst, "tags_json": json.dumps(tags or []),
+                                            "pinned": 0, "settings_json": json.dumps(settings, ensure_ascii=False), "stats_json": json.dumps(stats), "created_at": now, "updated_at": now, "deleted_at": None})
+        return sid
+
+    def import_strategy_raw(self, uid, rec):
+        if self._col("strategies").find_one({"_id": rec["id"]}):
+            return False
+        fid = self._folder_by_name(uid, rec.get("folder") or STORE_GENERAL, create=True)
+        now = _now_iso()
+        self._col("strategies").insert_one({"_id": rec["id"], "user_id": uid, "folder_id": fid, "schema_ver": STORE_SCHEMA, "name": rec.get("name") or "?", "note": rec.get("note") or "", "inst": rec.get("inst") or "",
+                                            "tags_json": json.dumps(rec.get("tags") or []), "pinned": 1 if rec.get("pinned") else 0, "settings_json": json.dumps(rec.get("settings") or {}, ensure_ascii=False),
+                                            "stats_json": json.dumps(rec.get("summary")), "created_at": rec.get("created") or now, "updated_at": rec.get("updated") or now, "deleted_at": rec.get("deleted")})
+        return True
+
+    def get_strategy(self, uid, sid):
+        d = self._own_strat(uid, sid)
+        return self._srow(uid, d) if d else None
+
+    def list_strategies(self, uid, folder="ALL", trash=False, q="", sort="updated"):
+        rows = []
+        for d in self._col("strategies").find({"user_id": uid}):
+            if bool(d.get("deleted_at")) != bool(trash):
+                continue
+            r = self._srow(uid, d, full=False)
+            if folder and folder != "ALL" and r["folder"] != folder:
+                continue
+            if q and q.lower() not in (r["name"] or "").lower() and q.lower() not in (r["note"] or "").lower():
+                continue
+            rows.append(r)
+        if sort == "net":
+            rows.sort(key=lambda x: -((x["stats"] or {}).get("net") or -1e18))
+        elif sort == "pf":
+            rows.sort(key=lambda x: -((x["stats"] or {}).get("pf") or -1e18))
+        else:
+            rows.sort(key=lambda x: x["updated_at"] or "", reverse=True)
+        rows.sort(key=lambda x: not x["pinned"])
+        return rows
+
+    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
+        if not self._own_strat(uid, sid):
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        st = {}
+        if name is not None:
+            st["name"] = name
+        if folder is not None:
+            st["folder_id"] = self._folder_by_name(uid, folder, create=True)
+        if pinned is not None:
+            st["pinned"] = 1 if pinned else 0
+        if note is not None:
+            st["note"] = note
+        if stats is not None:
+            st["stats_json"] = json.dumps(stats)
+        if settings is not None:
+            st["settings_json"] = json.dumps(settings, ensure_ascii=False)
+        if st:
+            st["updated_at"] = _now_iso()
+            self._col("strategies").update_one({"_id": sid}, {"$set": st})
+
+    def delete_strategy(self, uid, sid, permanent=False):
+        d = self._own_strat(uid, sid)
+        if not d:
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        if permanent:
+            if not d.get("deleted_at"):
+                raise ValueError("স্থায়ীভাবে মুছতে হলে আগে ট্র্যাশে পাঠান")
+            self._col("strategies").delete_one({"_id": sid})
+        else:
+            self._col("strategies").update_one({"_id": sid}, {"$set": {"deleted_at": _now_iso(), "updated_at": _now_iso()}})
+
+    def restore_strategy(self, uid, sid):
+        d = self._own_strat(uid, sid)
+        if not d or not d.get("deleted_at"):
+            raise ValueError("ট্র্যাশে এমন স্ট্র্যাটেজি নেই")
+        self._col("strategies").update_one({"_id": sid}, {"$set": {"deleted_at": None, "updated_at": _now_iso()}})
+
+    # ---- portfolio / watchlist ----
+    def list_holdings(self, uid):
+        rows = sorted(self._col("portfolios").find({"user_id": uid}), key=lambda d: d.get("updated_at") or "", reverse=True)
+        out = []
+        for d in rows:
+            o = {k: v for k, v in d.items() if k != "_id"}
+            o["holding_id"] = d["_id"]
+            o["tags"] = json.loads(o.get("tags_json") or "[]")
+            out.append(o)
         return out
+
+    def save_holding(self, uid, h):
+        sym = str(h.get("symbol", "")).strip().upper()
+        if not sym:
+            raise ValueError("সিম্বল দিন")
+        hid = h.get("holding_id") or ("hld_" + secrets.token_hex(5))
+        old = self._col("portfolios").find_one({"_id": hid})
+        if old and old["user_id"] != uid:
+            raise ValueError("এই আইডি অন্য প্রোফাইলের — ব্যবহার করা যাবে না")
+        doc = {"_id": hid, "user_id": uid, "portfolio_name": h.get("portfolio_name") or "Main Portfolio", "symbol": sym, "exchange": h.get("exchange") or "NSE", "asset_type": h.get("asset_type") or "EQ",
+               "qty": float(h.get("qty") or 0), "avg_price": float(h.get("avg_price") or 0), "target": float(h.get("target") or 0), "sl": float(h.get("sl") or 0), "buy_date": h.get("buy_date") or "",
+               "thesis": h.get("thesis") or "", "tags_json": json.dumps(h.get("tags") or []), "status": h.get("status") or "OPEN", "updated_at": _now_iso()}
+        self._col("portfolios").replace_one({"_id": hid}, doc, upsert=True)
+        return hid
+
+    def delete_holding(self, uid, hid):
+        d = self._col("portfolios").find_one({"_id": hid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("হোল্ডিং পাওয়া যায়নি")
+        self._col("portfolios").delete_one({"_id": hid})
+
+    def list_watchlists(self, uid):
+        rows = sorted(self._col("watchlists").find({"user_id": uid}), key=lambda d: d.get("updated_at") or "", reverse=True)
+        return [{"list_id": d["_id"], "name": d["name"], "folder_id": d.get("folder_id"), "symbols": json.loads(d.get("symbols_json") or "[]"), "updated_at": d.get("updated_at")} for d in rows]
+
+    def save_watchlist(self, uid, w):
+        name = (w.get("name") or "").strip()
+        if not name:
+            raise ValueError("লিস্টের নাম দিন")
+        syms = w.get("symbols") or []
+        if isinstance(syms, str):
+            syms = [{"symbol": x.strip().upper(), "exchange": "NSE"} for x in syms.replace("\n", ",").split(",") if x.strip()]
+        lid = w.get("list_id") or ("wl_" + secrets.token_hex(5))
+        old = self._col("watchlists").find_one({"_id": lid})
+        if old and old["user_id"] != uid:
+            raise ValueError("এই আইডি অন্য প্রোফাইলের")
+        self._col("watchlists").replace_one({"_id": lid}, {"_id": lid, "user_id": uid, "folder_id": w.get("folder_id") or (old or {}).get("folder_id"), "name": name,
+                                                           "symbols_json": json.dumps(syms, ensure_ascii=False), "updated_at": _now_iso()}, upsert=True)
+        return lid
+
+    def delete_watchlist(self, uid, lid):
+        d = self._col("watchlists").find_one({"_id": lid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("ওয়াচলিস্ট পাওয়া যায়নি")
+        self._col("watchlists").delete_one({"_id": lid})
+
+    # ---- sessions ----
+    def save_session(self, uid, s, strategy_id=None):
+        closed = s.get("closed") or []
+        key = uid + ":" + str(s["id"])
+        self._col("trade_sessions").replace_one({"_id": key}, {"_id": key, "session_id": str(s["id"]), "user_id": uid, "strategy_id": strategy_id, "name": s.get("name"), "mode": s.get("mode"), "inst": s.get("inst"),
+            "status": s.get("status"), "capital": float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), "pnl": float(sum(t.get("net", 0) for t in closed)),
+            "from_date": s.get("from"), "to_date": s.get("to"), "trades_json": json.dumps(clean(closed), ensure_ascii=False), "events_json": json.dumps(clean(s.get("events") or []), ensure_ascii=False),
+            "settings_json": json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), "started_at": s.get("started"),
+            "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
+
+    def get_session(self, uid, sid):
+        d = self._col("trade_sessions").find_one({"_id": uid + ":" + str(sid)})
+        if not d:
+            return None
+        return {"id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
+                "closed": json.loads(d["trades_json"] or "[]"), "events": json.loads(d["events_json"] or "[]"), "settings": json.loads(d["settings_json"] or "{}"),
+                "started": d["started_at"], "ended": d["ended_at"], "pnl": d["pnl"]}
+
+    def list_sessions(self, uid, limit=30):
+        rows = sorted(self._col("trade_sessions").find({"user_id": uid}), key=lambda d: d.get("started_at") or "", reverse=True)[:limit]
+        return [{"id": d["session_id"], "name": d["name"], "mode": d["mode"], "from": d["from_date"], "to": d["to_date"], "n": len(json.loads(d["trades_json"] or "[]")), "net": d["pnl"], "status": d["status"]} for d in rows]
+
+    def counts(self, uid):
+        n = lambda c, **f: sum(1 for _ in self._col(c).find({"user_id": uid, **f}))
+        st = list(self._col("strategies").find({"user_id": uid}))
+        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions")}
+
+    def info(self, uid=None):
+        return {"engine": "MongoDB", "path": self.path, "schema_ver": int(self._meta("schema_ver", STORE_SCHEMA)), "mongo": True, "counts": self.counts(uid or self.active_user())}
+
+
+def migrate_sqlite_to_mongo(sqlite_path, mongo_uri, dbname="greenbull", client=None):
+    """--migrate-to-mongo: SQLite → MongoDB হুবহু কপি (আইডিসহ; এনক্রিপ্টেড সিক্রেট যেমন আছে তেমনই — তাই একই মাস্টার-কী লাগবে)"""
+    src = SQLiteStore(sqlite_path)
+    dst = MongoStore(mongo_uri, dbname, master_key=None, client=client, key_dir=src.dir)
+    pk = {"users": "user_id", "profiles": "user_id", "folders": "folder_id", "strategies": "strategy_id", "portfolios": "holding_id", "watchlists": "list_id"}
+    n = {}
+    with src.lock:
+        for t, k in pk.items():
+            c = 0
+            for r in src.db.execute("SELECT * FROM %s" % t):
+                d = dict(r)
+                d["_id"] = d[k] if t not in ("folders",) else d["folder_id"]
+                dst._col(t).replace_one({"_id": d["_id"]}, d, upsert=True)
+                c += 1
+            n[t] = c
+        c = 0
+        for r in src.db.execute("SELECT * FROM trade_sessions"):
+            d = dict(r)
+            d["_id"] = d["user_id"] + ":" + d["session_id"]
+            dst._col("trade_sessions").replace_one({"_id": d["_id"]}, d, upsert=True)
+            c += 1
+        n["trade_sessions"] = c
+    dst._set_meta("active_user", src.active_user())
+    for k in ("mig_presets", "mig_paper", "mig_vault"):
+        if src._meta(k):
+            dst._set_meta(k, src._meta(k))
+    return n
 
 
 STORE = None
 
 
 def init_store(app_data_dir):
-    """GB_MONGO_URI থাকলেও এই সংস্করণে SQLite; MongoDB পরের ধাপে (পরীক্ষিত নয় এমন কোড ডেটা-স্তরে রাখা হয়নি)"""
+    """GB_MONGO_URI থাকলে MongoDB (pymongo লাগবে), না হলে/ব্যর্থ হলে SQLite"""
     global STORE
-    if os.environ.get("GB_MONGO_URI"):
-        print("ℹ GB_MONGO_URI পাওয়া গেছে, কিন্তু MongoDB-সাপোর্ট এই সংস্করণে নেই — SQLite ব্যবহার হচ্ছে।")
+    uri = os.environ.get("GB_MONGO_URI")
+    if uri:
+        try:
+            STORE = MongoStore(uri, os.environ.get("GB_MONGO_DB", "greenbull"), key_dir=app_data_dir)
+            print("✔ MongoDB ব্যবহার হচ্ছে")
+            return STORE
+        except Exception as e:
+            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % e)
     STORE = SQLiteStore(os.path.join(app_data_dir, "gb_app.db"))
     return STORE
 
@@ -7179,7 +8171,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "case": default_case(1), "slot": slot(), "info": data_info(), "case_templates": case_templates(),
                                    "sell": {"templates": sell_templates(), "defaults": sell_defaults()},
                                    "datasets": (datasets_info(DATA["src"]["db_dir"]) if (DATA.get("src") or {}).get("mode") == "db" else None),
-                                   "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": VAULT.root()})
+                                   "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": vault_backend().root()})
             if u.path == "/api/update/status":
                 return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
             if u.path == "/api/paper/status":
@@ -7188,6 +8180,10 @@ class Handler(BaseHTTPRequestHandler):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 bd["include_secrets"] = bd.get("include_secrets") == "1"
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
+            if u.path == "/api/chart/stream":
+                return chart_stream(self, parse_qs(u.query))
+            if u.path == "/api/chart/feeds":
+                return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
             if u.path == "/api/job":
@@ -7204,6 +8200,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            if u.path == "/api/chart/cfg":
+                cid = uuid.uuid4().hex[:8]
+                CHART_CFG[cid] = body.get("settings") or {}
+                while len(CHART_CFG) > 20:
+                    CHART_CFG.pop(next(iter(CHART_CFG)))
+                return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
                 return self._json({"id": paper_start(body)})
             if u.path == "/api/copilot":
@@ -7274,6 +8276,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/chart":
                 with RUN_LOCK:
                     return self._json(chart_data(DATA["D"], body["settings"], body))
+            if u.path == "/api/chart/live/config":
+                return self._json({"cfg": chart_cfg_put(body)})
             if u.path.startswith("/api/vault/"):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
@@ -7308,7 +8312,13 @@ def main():
     ap.add_argument("--to", dest="d_to", default="", help="শেষ তারিখ YYYY-MM-DD")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
     a = ap.parse_args()
+    if a.mig_mongo:
+        ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
+        res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
+        print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
+        return
     print("ডেটা লোড হচ্ছে...")
     if a.db:
         db_dir = os.path.abspath(os.path.expanduser(a.db))
@@ -7329,7 +8339,7 @@ def main():
     sd = DATA.get("src") or {}
     ad = app_data_dir(sd.get("db_dir"))
     init_store(ad)
-    mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd())
+    mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
@@ -7460,6 +8470,21 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
 .pov .row2{display:flex;gap:6px;align-items:center}
 .pov label.f{margin:0;min-height:0;height:auto;flex:0 0 auto}
 .pov .guide{white-space:pre-line;font-size:11.5px;color:var(--mut);line-height:1.5}
+
+.lcard{background:linear-gradient(180deg,#0e1914d9,#0b130fd9);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line2);border-radius:16px;margin:0 0 12px;box-shadow:0 14px 28px -18px #000}
+.lcard>summary{list-style:none;padding:10px 12px;cursor:pointer;display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.lcard>summary::-webkit-details-marker{display:none}
+.lbadge{font-size:11px;font-weight:800;border:1px solid var(--line2);border-radius:8px;padding:2px 8px;background:#0a120e;color:#d6f5a3}
+.lltp{font-size:17px;font-weight:800;margin-left:auto;font-variant-numeric:tabular-nums}
+.lchg{font-size:12px;font-weight:700}.lchg.up{color:#2ee27d}.lchg.dn{color:#ff5a67}
+.lbody{padding:0 8px 10px}
+.lctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 4px 8px;font-size:12px}
+.lctl select{width:auto;padding:5px 7px;font-size:12px}
+.lctl label{display:inline-flex;align-items:center;gap:4px;color:var(--mut)}
+.lbox{height:340px;width:100%;position:relative;border-radius:12px;overflow:hidden}
+.lbox canvas{position:absolute;inset:0;width:100%;height:100%}
+.lstat{font-size:11.5px;color:var(--mut);padding:6px 4px 0;min-height:16px}
+.lst-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#3a4a41;margin-right:5px}.lst-dot.on{background:#2ee27d;box-shadow:0 0 6px #2ee27d}
 </style>
 </head>
 <body>
@@ -9031,11 +10056,11 @@ function renderAI() {
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
   const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
   const prov = profStrip();
-  const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
+  const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, বা চার্ট দেখতে লিখুন: /chart BN 5 — যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
   const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
   root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, lk, prov, lm, li,
-    h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
+    h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
     h('button', {class: 'btn s', on: {click: async () => { if (!AIR2 && !AIR) { lo.textContent = 'আগে অ্যাডভাইজার চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIR2 || AIR; const pl = AIR2 ? {validation: A.validation, base: A.base, final: A.final, wfo: A.wfo, changes: A.changes, ablation: A.ablation} : {validation: A.validation, changes: A.changes}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
     lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
   /* ---- অনুরোধ বাক্স ---- */
@@ -9172,6 +10197,7 @@ function renderPaper() {
   const root = $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
     h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = Upstox থেকে আজকের বাজার।'),
+    h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   api('/api/paper/status').then(r => { PP.last = r.sess; PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run) paperPoll(); });
 }
@@ -9301,7 +10327,7 @@ async function loadPaperList() {
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   for (const k of ['build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
-  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data') ? 'none' : ''; }
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data' || t === 'paper') ? 'none' : ''; }
   if (t === 'res') drawEq();
   if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
   if (t === 'data') renderData();
@@ -9316,6 +10342,137 @@ $('#run').addEventListener('click', async () => {
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 
+
+
+/* ---------- লাইভ চার্ট (SSE + TradingView Lightweight Charts v4.2.3, CDN; ব্যর্থ হলে canvas ফলব্যাক) ---------- */
+const LW_URLS = ['https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
+                 'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js'];
+let LW_P = null;
+function loadLW() {
+  if (window.LightweightCharts) return Promise.resolve(true);
+  if (LW_P) return LW_P;
+  LW_P = new Promise(res => {
+    let i = 0;
+    const next = () => { if (i >= LW_URLS.length) { res(false); return; }
+      const sc = document.createElement('script'); sc.src = LW_URLS[i++]; sc.crossOrigin = 'anonymous';
+      sc.onload = () => res(!!window.LightweightCharts); sc.onerror = () => { sc.remove(); next(); }; document.head.append(sc); };
+    next(); setTimeout(() => res(!!window.LightweightCharts), 12000);
+  });
+  return LW_P;
+}
+function fmtP(x) { return x == null ? '—' : Number(x).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+/* অভিন্ন চার্ট-র‍্যাপার: LW বা canvas — দুটোর ইন্টারফেস একই */
+function makeChartWrap(el, lw) {
+  const BARS = new Map(), IND = new Map(); let MK = [];
+  const sorted = () => [...BARS.values()].sort((a, b) => a.time - b.time);
+  if (lw) {
+    const chart = LightweightCharts.createChart(el, {
+      layout: {background: {type: 'solid', color: 'transparent'}, textColor: '#9fb7aa', fontSize: 11},
+      grid: {vertLines: {color: 'rgba(46,226,125,0.06)'}, horzLines: {color: 'rgba(46,226,125,0.08)'}},
+      crosshair: {mode: 1, vertLine: {color: '#2ee27d66', labelBackgroundColor: '#13a352'}, horzLine: {color: '#2ee27d66', labelBackgroundColor: '#13a352'}},
+      rightPriceScale: {borderColor: '#1b2c23'}, timeScale: {borderColor: '#1b2c23', timeVisible: true, secondsVisible: false, rightOffset: 4},
+      handleScroll: true, handleScale: true, width: el.clientWidth, height: el.clientHeight});
+    const cs = chart.addCandlestickSeries({upColor: '#2ee27d', downColor: '#ff5a67', borderUpColor: '#2ee27d', borderDownColor: '#ff5a67', wickUpColor: '#2ee27d', wickDownColor: '#ff5a67'});
+    const lines = new Map(); let last = 0;
+    const ro = new ResizeObserver(() => { try { chart.applyOptions({width: el.clientWidth, height: el.clientHeight}); } catch (e) {} }); ro.observe(el);
+    const line = (id, color) => { if (!lines.has(id)) lines.set(id, chart.addLineSeries({color, lineWidth: id.startsWith('st_') ? 2 : 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false})); return lines.get(id); };
+    const api_ = {
+      kind: 'lw',
+      setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); cs.setData(sorted()); last = bars.length ? bars[bars.length - 1].time : 0; chart.timeScale().fitContent(); },
+      update(bars) { let dirty = false; bars.forEach(b => { BARS.set(b.time, b); if (b.time >= last) { try { cs.update(b); last = b.time; } catch (e) { dirty = true; } } else dirty = true; });
+        if (dirty) { cs.setData(sorted()); lines.forEach((s, id) => s.setData(indArr(id))); } },
+      setInd(id, color, data) { IND.set(id, new Map(data.map(d => [d.time, d.value]))); line(id, color).setData(indArr(id)); },
+      updInd(id, color, pts) { const m = IND.get(id) || new Map(); IND.set(id, m); const s = line(id, color); let dirty = false;
+        pts.forEach(p => { if (p.value == null) m.delete(p.time); else m.set(p.time, p.value); try { s.update(p.value == null ? {time: p.time} : p); } catch (e) { dirty = true; } }); if (dirty) s.setData(indArr(id)); },
+      setMarkers(mk) { MK = mk; cs.setMarkers([...mk].sort((a, b) => a.time - b.time)); },
+      addMarkers(mk) { MK = MK.concat(mk); cs.setMarkers([...MK].sort((a, b) => a.time - b.time)); },
+      destroy() { try { ro.disconnect(); chart.remove(); } catch (e) {} }
+    };
+    const indArr = id => [...(IND.get(id) || new Map()).entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({time, value}));
+    return api_;
+  }
+  /* canvas ফলব্যাক — CDN না এলেও চার্ট দেখায় */
+  const cv = document.createElement('canvas'); el.append(cv); let view = 90, off = 0;
+  const draw = () => {
+    const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+    const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+    const all = sorted(); if (!all.length) return;
+    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 56, cw = (W - PW) / Math.max(bars.length, 1);
+    let lo = Math.min(...bars.map(b => b.low)), hi = Math.max(...bars.map(b => b.high)); const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
+    const y = v => 6 + (hi - v) / (hi - lo) * (H - 28), t0 = bars[0].time, idx = new Map(bars.map((b, i) => [b.time, i]));
+    g.strokeStyle = 'rgba(46,226,125,.08)'; g.fillStyle = '#7f948a'; g.font = '10px sans-serif';
+    for (let k = 0; k <= 5; k++) { const v = lo + (hi - lo) * k / 5, yy = y(v); g.beginPath(); g.moveTo(0, yy); g.lineTo(W - PW, yy); g.stroke(); g.fillText(v.toFixed(1), W - PW + 4, yy + 3); }
+    bars.forEach((b, i) => { const x = i * cw + cw / 2, up = b.close >= b.open; g.strokeStyle = g.fillStyle = up ? '#2ee27d' : '#ff5a67';
+      g.beginPath(); g.moveTo(x, y(b.high)); g.lineTo(x, y(b.low)); g.stroke(); const yo = y(b.open), yc = y(b.close); g.fillRect(x - cw * .35, Math.min(yo, yc), cw * .7, Math.max(1, Math.abs(yo - yc))); });
+    IND.forEach((m, id) => { g.strokeStyle = id === 'st_up' ? '#2ee27d' : id === 'st_dn' ? '#ff5a67' : (LINE_COL[id] || '#f5c542'); g.beginPath(); let st = false;
+      bars.forEach((b, i) => { const v = m.get(b.time); if (v == null) { st = false; return; } const x = i * cw + cw / 2; if (!st) { g.moveTo(x, y(v)); st = true; } else g.lineTo(x, y(v)); }); g.stroke(); });
+    MK.forEach(m => { const i = idx.get(m.time); if (i == null) return; const x = i * cw + cw / 2, b = bars[i]; g.fillStyle = m.color;
+      if (m.shape === 'arrowUp') { const yy = y(b.low) + 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy + 9); g.lineTo(x + 5, yy + 9); g.fill(); }
+      else if (m.shape === 'arrowDown') { const yy = y(b.high) - 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy - 9); g.lineTo(x + 5, yy - 9); g.fill(); }
+      else { g.beginPath(); g.arc(x, y((b.high + b.low) / 2), 3, 0, 7); g.fill(); } });
+    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+    [0, .5, 1].forEach(f => { const b = bars[Math.min(bars.length - 1, Math.floor(f * (bars.length - 1)))]; g.fillText(fm(b.time), Math.max(0, f * (W - PW) - 12), H - 4); });
+  };
+  const LINE_COL = {}; let dr = 0; const sched = () => { cancelAnimationFrame(dr); dr = requestAnimationFrame(draw); };
+  let px = null; cv.addEventListener('pointerdown', e => { px = e.clientX; }); cv.addEventListener('pointerup', () => { px = null; });
+  cv.addEventListener('pointermove', e => { if (px == null) return; const dx = e.clientX - px; if (Math.abs(dx) > 6) { off = Math.max(0, off + (dx > 0 ? 1 : -1) * Math.ceil(Math.abs(dx) / 12)); px = e.clientX; sched(); } });
+  cv.addEventListener('wheel', e => { e.preventDefault(); view = Math.max(20, Math.min(400, view + (e.deltaY > 0 ? 10 : -10))); sched(); }, {passive: false});
+  const ro = new ResizeObserver(sched); ro.observe(el);
+  return {kind: 'canvas',
+    setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.forEach(b => BARS.set(b.time, b)); sched(); },
+    setInd(id, color, data) { LINE_COL[id] = color; IND.set(id, new Map(data.map(d => [d.time, d.value]))); sched(); },
+    updInd(id, color, pts) { LINE_COL[id] = color; const m = IND.get(id) || new Map(); IND.set(id, m); pts.forEach(p => p.value == null ? m.delete(p.time) : m.set(p.time, p.value)); sched(); },
+    setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, destroy() { ro.disconnect(); cv.remove(); }};
+}
+function liveChartCard(o) {
+  const bs = (META && META.info && META.info.base) || 5, tfs = [...new Set([1, 3, 5, 10, 15, 30, 60].filter(x => x % bs === 0).concat([bs, bs * 2]))].sort((a, b) => a - b);
+  o = Object.assign({symbol: (META && META.info && META.info.inst) || 'BN', tf: tfs.find(x => x >= 5) || bs, feed: 'auto', days: 5, open: true}, o || {});
+  const ST = {es: null, chart: null, hist: null, prevClose: null, gen: 0};
+  const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
+  const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
+  const sum = h('summary', {}, h('span', {}, '📈'), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
+  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, '');
+  const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
+  const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
+  const selF = h('select', {}, [['auto', 'Auto'], ['upstox', 'Upstox লাইভ'], ['replay', 'রিপ্লে (ডেমো)'], ['db', 'শুধু ডেটাবেস']].map(([v, t]) => h('option', {value: v, selected: v === o.feed}, t)));
+  const ovs = {ema20: ['EMA 20', true], ema50: ['EMA 50', true], st: ['Supertrend', true]};
+  const ovc = Object.entries(ovs).map(([k, [t, on]]) => { const c = h('input', {type: 'checkbox', checked: on}); c.dataset.k = k; c.addEventListener('change', start); return h('label', {}, c, t); });
+  const ctl = h('div', {class: 'lctl'}, selS, selT, selF, ovc, h('button', {class: 'btn s', on: {click: start}}, '↻'));
+  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, stat));
+  const setStat = (t, on) => { stat.innerHTML = ''; stat.append(h('span', {class: 'lst-dot' + (on ? ' on' : '')}), t || ''); };
+  const stop = () => { ST.gen++; if (ST.es) { ST.es.close(); ST.es = null; } };
+  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); if (pc && v != null) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
+  async function start() {
+    stop(); const gen = ST.gen;
+    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.innerHTML = '';
+    setStat('চার্ট লোড হচ্ছে…', false);
+    const lw = await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
+    ST.chart = makeChartWrap(box, lw);
+    let cfg = ''; try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}
+    const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
+    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '');
+    bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
+    const es = new EventSource(url); ST.es = es; const cols = {};
+    es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
+      bFeed.textContent = d.feed === 'upstox' ? '🟢 LIVE' : d.feed === 'replay' ? '▶ REPLAY' : '🗄 DB'; bTf.textContent = d.tf + 'm';
+      ST.chart.setData(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.setInd(i.id, i.color, i.data); }); showLtp(d.ltp, d.prev_close);
+      setStat(d.note || (d.bars.length + ' বার · লাইভ আপডেট চলছে'), d.feed !== 'db'); if (!d.bars.length) setStat(d.note || 'কোনো ডেটা নেই', false); });
+    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.chart.update(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points); }); showLtp(d.ltp, d.prev_close || ST.prevClose); });
+    es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
+    es.addEventListener('status', e => { if (gen !== ST.gen) return; setStat(JSON.parse(e.data).msg, true); });
+    es.onerror = () => { if (gen === ST.gen) setStat('সংযোগ ছিন্ন — আবার চেষ্টা চলছে…', false); };
+  }
+  const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
+  card.addEventListener('toggle', () => { if (card.open) start(); else stop(); });
+  selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
+  card.start = start; card.stop = stop; if (o.open) setTimeout(start, 50);
+  return card;
+}
+function chartCmd(text) {
+  const m = String(text || '').trim().match(/^\/?(?:chart|চার্ট)\s*([A-Za-z0-9]+)?\s*(\d+)?\s*(?:m|মি)?/i); if (!m) return null;
+  const sym = (m[1] || '').toUpperCase(), a = {BANKNIFTY: 'BN', NIFTY: 'N50', NIFTY50: 'N50', FINNIFTY: 'FIN', SENSEX: 'SEN'}[sym] || sym;
+  return liveChartCard({symbol: ['BN', 'N50', 'FIN', 'SEN'].includes(a) ? a : undefined, tf: m[2] ? +m[2] : 5});
+}
 
 /* ---------- প্রোফাইল হাব ---------- */
 let PROF = null, PD = null;
@@ -9410,6 +10567,28 @@ async function openProfile() {
     ps.addEventListener('change', () => L.provider = ps.value);
     inn.append(sec('🤖 AI / LLM', false, F('প্রোভাইডার', ps), pfield(L, 'gemini_key', 'Gemini API Key (AIza…)', 1), pfield(L, 'anthropic_key', 'Anthropic API Key (sk-ant-…)', 1), pfield(L, 'model', 'মডেল (ফাঁকা = ডিফল্ট)'),
       h('div', {class: 'guide'}, 'Key এখানে একবার দিলেই AI ট্যাবে আর দিতে হবে না। LLM শুধু আইডিয়া → Case ও ব্যাখ্যা দেয়; গণিত করে আমাদের ইঞ্জিন।')));
+    // ৪.৫) পোর্টফোলিও ও ওয়াচলিস্ট
+    const hl = h('div', {class: 'guide'}, 'লোড হচ্ছে…'), wl = h('div', {class: 'guide'}, 'লোড হচ্ছে…');
+    const HF = {symbol: '', qty: '', avg_price: '', target: '', sl: '', thesis: ''};
+    const refreshPW = async () => {
+      const hr = await api('/api/portfolio/list', {}), wr = await api('/api/watchlist/list', {});
+      hl.innerHTML = ''; (hr.items || []).forEach(x => { const inv = x.qty * x.avg_price;
+        hl.append(h('div', {class: 'row2', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0'}, h('span', {}, h('b', {}, x.symbol), ' · ' + x.qty + ' × ₹' + x.avg_price + (x.target ? ' · 🎯' + x.target : '') + (x.sl ? ' · 🛑' + x.sl : '') + '  (₹' + Math.round(inv).toLocaleString('en-IN') + ')'),
+          h('button', {class: 'btn d s', on: {click: async () => { if (!confirm(x.symbol + ' মুছবেন?')) return; await api('/api/portfolio/delete', {holding_id: x.holding_id}); refreshPW(); }}}, '✕'))); });
+      if (!(hr.items || []).length) hl.textContent = 'কোনো হোল্ডিং নেই।';
+      wl.innerHTML = ''; (wr.items || []).forEach(x => wl.append(h('div', {class: 'row2', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0'},
+        h('span', {}, h('b', {}, x.name), ' · ' + x.symbols.map(q => q.symbol || q).join(', ')),
+        h('button', {class: 'btn d s', on: {click: async () => { if (!confirm(x.name + ' মুছবেন?')) return; await api('/api/watchlist/delete', {list_id: x.list_id}); refreshPW(); }}}, '✕'))));
+      if (!(wr.items || []).length) wl.textContent = 'কোনো ওয়াচলিস্ট নেই।';
+    };
+    const hf = {}; ['symbol:সিম্বল (যেমন TCS)', 'qty:পরিমাণ', 'avg_price:গড় দাম ₹', 'target:টার্গেট ₹', 'sl:স্টপলস ₹'].forEach(kv => { const [k, l] = kv.split(':'); hf[k] = h('input', {type: k === 'symbol' ? 'text' : 'number', step: 'any', placeholder: l, style: 'flex:1 1 90px;min-width:80px'}); });
+    const wn = h('input', {type: 'text', placeholder: 'ওয়াচলিস্টের নাম'}), ws = h('textarea', {rows: 2, placeholder: 'সিম্বল, কমা দিয়ে: TCS, INFY, RELIANCE'});
+    inn.append(sec('📂 পোর্টফোলিও ও ওয়াচলিস্ট', false, h('b', {}, 'হোল্ডিং'), hl,
+      h('div', {class: 'row2', style: 'flex-wrap:wrap'}, Object.values(hf)),
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/portfolio/save', Object.fromEntries(Object.entries(hf).map(([k, e]) => [k, e.value]))); if (r.error) return alert(r.error); Object.values(hf).forEach(e => e.value = ''); refreshPW(); }}}, '＋ হোল্ডিং যোগ'),
+      h('b', {}, 'ওয়াচলিস্ট'), wl, wn, ws,
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/watchlist/save', {name: wn.value, symbols: ws.value}); if (r.error) return alert(r.error); wn.value = ws.value = ''; refreshPW(); }}}, '＋ ওয়াচলিস্ট সেভ')));
+    refreshPW();
     // ৫) ব্যাকআপ
     const dbi = PD.db, inc = h('input', {type: 'checkbox'}), ro = h('div', {class: 'note', style: 'margin:0'});
     const fi = h('input', {type: 'file', accept: '.json', style: 'display:none'});

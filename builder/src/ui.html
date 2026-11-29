@@ -119,6 +119,21 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
 .pov .row2{display:flex;gap:6px;align-items:center}
 .pov label.f{margin:0;min-height:0;height:auto;flex:0 0 auto}
 .pov .guide{white-space:pre-line;font-size:11.5px;color:var(--mut);line-height:1.5}
+
+.lcard{background:linear-gradient(180deg,#0e1914d9,#0b130fd9);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line2);border-radius:16px;margin:0 0 12px;box-shadow:0 14px 28px -18px #000}
+.lcard>summary{list-style:none;padding:10px 12px;cursor:pointer;display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.lcard>summary::-webkit-details-marker{display:none}
+.lbadge{font-size:11px;font-weight:800;border:1px solid var(--line2);border-radius:8px;padding:2px 8px;background:#0a120e;color:#d6f5a3}
+.lltp{font-size:17px;font-weight:800;margin-left:auto;font-variant-numeric:tabular-nums}
+.lchg{font-size:12px;font-weight:700}.lchg.up{color:#2ee27d}.lchg.dn{color:#ff5a67}
+.lbody{padding:0 8px 10px}
+.lctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 4px 8px;font-size:12px}
+.lctl select{width:auto;padding:5px 7px;font-size:12px}
+.lctl label{display:inline-flex;align-items:center;gap:4px;color:var(--mut)}
+.lbox{height:340px;width:100%;position:relative;border-radius:12px;overflow:hidden}
+.lbox canvas{position:absolute;inset:0;width:100%;height:100%}
+.lstat{font-size:11.5px;color:var(--mut);padding:6px 4px 0;min-height:16px}
+.lst-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#3a4a41;margin-right:5px}.lst-dot.on{background:#2ee27d;box-shadow:0 0 6px #2ee27d}
 </style>
 </head>
 <body>
@@ -1690,11 +1705,11 @@ function renderAI() {
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
   const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
   const prov = profStrip();
-  const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
+  const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, বা চার্ট দেখতে লিখুন: /chart BN 5 — যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
   const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
   root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, lk, prov, lm, li,
-    h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
+    h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
     h('button', {class: 'btn s', on: {click: async () => { if (!AIR2 && !AIR) { lo.textContent = 'আগে অ্যাডভাইজার চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIR2 || AIR; const pl = AIR2 ? {validation: A.validation, base: A.base, final: A.final, wfo: A.wfo, changes: A.changes, ablation: A.ablation} : {validation: A.validation, changes: A.changes}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
     lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
   /* ---- অনুরোধ বাক্স ---- */
@@ -1831,6 +1846,7 @@ function renderPaper() {
   const root = $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
     h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = Upstox থেকে আজকের বাজার।'),
+    h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   api('/api/paper/status').then(r => { PP.last = r.sess; PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run) paperPoll(); });
 }
@@ -1960,7 +1976,7 @@ async function loadPaperList() {
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   for (const k of ['build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
-  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data') ? 'none' : ''; }
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data' || t === 'paper') ? 'none' : ''; }
   if (t === 'res') drawEq();
   if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
   if (t === 'data') renderData();
@@ -1975,6 +1991,137 @@ $('#run').addEventListener('click', async () => {
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 
+
+
+/* ---------- লাইভ চার্ট (SSE + TradingView Lightweight Charts v4.2.3, CDN; ব্যর্থ হলে canvas ফলব্যাক) ---------- */
+const LW_URLS = ['https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
+                 'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js'];
+let LW_P = null;
+function loadLW() {
+  if (window.LightweightCharts) return Promise.resolve(true);
+  if (LW_P) return LW_P;
+  LW_P = new Promise(res => {
+    let i = 0;
+    const next = () => { if (i >= LW_URLS.length) { res(false); return; }
+      const sc = document.createElement('script'); sc.src = LW_URLS[i++]; sc.crossOrigin = 'anonymous';
+      sc.onload = () => res(!!window.LightweightCharts); sc.onerror = () => { sc.remove(); next(); }; document.head.append(sc); };
+    next(); setTimeout(() => res(!!window.LightweightCharts), 12000);
+  });
+  return LW_P;
+}
+function fmtP(x) { return x == null ? '—' : Number(x).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+/* অভিন্ন চার্ট-র‍্যাপার: LW বা canvas — দুটোর ইন্টারফেস একই */
+function makeChartWrap(el, lw) {
+  const BARS = new Map(), IND = new Map(); let MK = [];
+  const sorted = () => [...BARS.values()].sort((a, b) => a.time - b.time);
+  if (lw) {
+    const chart = LightweightCharts.createChart(el, {
+      layout: {background: {type: 'solid', color: 'transparent'}, textColor: '#9fb7aa', fontSize: 11},
+      grid: {vertLines: {color: 'rgba(46,226,125,0.06)'}, horzLines: {color: 'rgba(46,226,125,0.08)'}},
+      crosshair: {mode: 1, vertLine: {color: '#2ee27d66', labelBackgroundColor: '#13a352'}, horzLine: {color: '#2ee27d66', labelBackgroundColor: '#13a352'}},
+      rightPriceScale: {borderColor: '#1b2c23'}, timeScale: {borderColor: '#1b2c23', timeVisible: true, secondsVisible: false, rightOffset: 4},
+      handleScroll: true, handleScale: true, width: el.clientWidth, height: el.clientHeight});
+    const cs = chart.addCandlestickSeries({upColor: '#2ee27d', downColor: '#ff5a67', borderUpColor: '#2ee27d', borderDownColor: '#ff5a67', wickUpColor: '#2ee27d', wickDownColor: '#ff5a67'});
+    const lines = new Map(); let last = 0;
+    const ro = new ResizeObserver(() => { try { chart.applyOptions({width: el.clientWidth, height: el.clientHeight}); } catch (e) {} }); ro.observe(el);
+    const line = (id, color) => { if (!lines.has(id)) lines.set(id, chart.addLineSeries({color, lineWidth: id.startsWith('st_') ? 2 : 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false})); return lines.get(id); };
+    const api_ = {
+      kind: 'lw',
+      setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); cs.setData(sorted()); last = bars.length ? bars[bars.length - 1].time : 0; chart.timeScale().fitContent(); },
+      update(bars) { let dirty = false; bars.forEach(b => { BARS.set(b.time, b); if (b.time >= last) { try { cs.update(b); last = b.time; } catch (e) { dirty = true; } } else dirty = true; });
+        if (dirty) { cs.setData(sorted()); lines.forEach((s, id) => s.setData(indArr(id))); } },
+      setInd(id, color, data) { IND.set(id, new Map(data.map(d => [d.time, d.value]))); line(id, color).setData(indArr(id)); },
+      updInd(id, color, pts) { const m = IND.get(id) || new Map(); IND.set(id, m); const s = line(id, color); let dirty = false;
+        pts.forEach(p => { if (p.value == null) m.delete(p.time); else m.set(p.time, p.value); try { s.update(p.value == null ? {time: p.time} : p); } catch (e) { dirty = true; } }); if (dirty) s.setData(indArr(id)); },
+      setMarkers(mk) { MK = mk; cs.setMarkers([...mk].sort((a, b) => a.time - b.time)); },
+      addMarkers(mk) { MK = MK.concat(mk); cs.setMarkers([...MK].sort((a, b) => a.time - b.time)); },
+      destroy() { try { ro.disconnect(); chart.remove(); } catch (e) {} }
+    };
+    const indArr = id => [...(IND.get(id) || new Map()).entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({time, value}));
+    return api_;
+  }
+  /* canvas ফলব্যাক — CDN না এলেও চার্ট দেখায় */
+  const cv = document.createElement('canvas'); el.append(cv); let view = 90, off = 0;
+  const draw = () => {
+    const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+    const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+    const all = sorted(); if (!all.length) return;
+    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 56, cw = (W - PW) / Math.max(bars.length, 1);
+    let lo = Math.min(...bars.map(b => b.low)), hi = Math.max(...bars.map(b => b.high)); const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
+    const y = v => 6 + (hi - v) / (hi - lo) * (H - 28), t0 = bars[0].time, idx = new Map(bars.map((b, i) => [b.time, i]));
+    g.strokeStyle = 'rgba(46,226,125,.08)'; g.fillStyle = '#7f948a'; g.font = '10px sans-serif';
+    for (let k = 0; k <= 5; k++) { const v = lo + (hi - lo) * k / 5, yy = y(v); g.beginPath(); g.moveTo(0, yy); g.lineTo(W - PW, yy); g.stroke(); g.fillText(v.toFixed(1), W - PW + 4, yy + 3); }
+    bars.forEach((b, i) => { const x = i * cw + cw / 2, up = b.close >= b.open; g.strokeStyle = g.fillStyle = up ? '#2ee27d' : '#ff5a67';
+      g.beginPath(); g.moveTo(x, y(b.high)); g.lineTo(x, y(b.low)); g.stroke(); const yo = y(b.open), yc = y(b.close); g.fillRect(x - cw * .35, Math.min(yo, yc), cw * .7, Math.max(1, Math.abs(yo - yc))); });
+    IND.forEach((m, id) => { g.strokeStyle = id === 'st_up' ? '#2ee27d' : id === 'st_dn' ? '#ff5a67' : (LINE_COL[id] || '#f5c542'); g.beginPath(); let st = false;
+      bars.forEach((b, i) => { const v = m.get(b.time); if (v == null) { st = false; return; } const x = i * cw + cw / 2; if (!st) { g.moveTo(x, y(v)); st = true; } else g.lineTo(x, y(v)); }); g.stroke(); });
+    MK.forEach(m => { const i = idx.get(m.time); if (i == null) return; const x = i * cw + cw / 2, b = bars[i]; g.fillStyle = m.color;
+      if (m.shape === 'arrowUp') { const yy = y(b.low) + 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy + 9); g.lineTo(x + 5, yy + 9); g.fill(); }
+      else if (m.shape === 'arrowDown') { const yy = y(b.high) - 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy - 9); g.lineTo(x + 5, yy - 9); g.fill(); }
+      else { g.beginPath(); g.arc(x, y((b.high + b.low) / 2), 3, 0, 7); g.fill(); } });
+    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+    [0, .5, 1].forEach(f => { const b = bars[Math.min(bars.length - 1, Math.floor(f * (bars.length - 1)))]; g.fillText(fm(b.time), Math.max(0, f * (W - PW) - 12), H - 4); });
+  };
+  const LINE_COL = {}; let dr = 0; const sched = () => { cancelAnimationFrame(dr); dr = requestAnimationFrame(draw); };
+  let px = null; cv.addEventListener('pointerdown', e => { px = e.clientX; }); cv.addEventListener('pointerup', () => { px = null; });
+  cv.addEventListener('pointermove', e => { if (px == null) return; const dx = e.clientX - px; if (Math.abs(dx) > 6) { off = Math.max(0, off + (dx > 0 ? 1 : -1) * Math.ceil(Math.abs(dx) / 12)); px = e.clientX; sched(); } });
+  cv.addEventListener('wheel', e => { e.preventDefault(); view = Math.max(20, Math.min(400, view + (e.deltaY > 0 ? 10 : -10))); sched(); }, {passive: false});
+  const ro = new ResizeObserver(sched); ro.observe(el);
+  return {kind: 'canvas',
+    setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.forEach(b => BARS.set(b.time, b)); sched(); },
+    setInd(id, color, data) { LINE_COL[id] = color; IND.set(id, new Map(data.map(d => [d.time, d.value]))); sched(); },
+    updInd(id, color, pts) { LINE_COL[id] = color; const m = IND.get(id) || new Map(); IND.set(id, m); pts.forEach(p => p.value == null ? m.delete(p.time) : m.set(p.time, p.value)); sched(); },
+    setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, destroy() { ro.disconnect(); cv.remove(); }};
+}
+function liveChartCard(o) {
+  const bs = (META && META.info && META.info.base) || 5, tfs = [...new Set([1, 3, 5, 10, 15, 30, 60].filter(x => x % bs === 0).concat([bs, bs * 2]))].sort((a, b) => a - b);
+  o = Object.assign({symbol: (META && META.info && META.info.inst) || 'BN', tf: tfs.find(x => x >= 5) || bs, feed: 'auto', days: 5, open: true}, o || {});
+  const ST = {es: null, chart: null, hist: null, prevClose: null, gen: 0};
+  const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
+  const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
+  const sum = h('summary', {}, h('span', {}, '📈'), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
+  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, '');
+  const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
+  const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
+  const selF = h('select', {}, [['auto', 'Auto'], ['upstox', 'Upstox লাইভ'], ['replay', 'রিপ্লে (ডেমো)'], ['db', 'শুধু ডেটাবেস']].map(([v, t]) => h('option', {value: v, selected: v === o.feed}, t)));
+  const ovs = {ema20: ['EMA 20', true], ema50: ['EMA 50', true], st: ['Supertrend', true]};
+  const ovc = Object.entries(ovs).map(([k, [t, on]]) => { const c = h('input', {type: 'checkbox', checked: on}); c.dataset.k = k; c.addEventListener('change', start); return h('label', {}, c, t); });
+  const ctl = h('div', {class: 'lctl'}, selS, selT, selF, ovc, h('button', {class: 'btn s', on: {click: start}}, '↻'));
+  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, stat));
+  const setStat = (t, on) => { stat.innerHTML = ''; stat.append(h('span', {class: 'lst-dot' + (on ? ' on' : '')}), t || ''); };
+  const stop = () => { ST.gen++; if (ST.es) { ST.es.close(); ST.es = null; } };
+  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); if (pc && v != null) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
+  async function start() {
+    stop(); const gen = ST.gen;
+    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.innerHTML = '';
+    setStat('চার্ট লোড হচ্ছে…', false);
+    const lw = await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
+    ST.chart = makeChartWrap(box, lw);
+    let cfg = ''; try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}
+    const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
+    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '');
+    bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
+    const es = new EventSource(url); ST.es = es; const cols = {};
+    es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
+      bFeed.textContent = d.feed === 'upstox' ? '🟢 LIVE' : d.feed === 'replay' ? '▶ REPLAY' : '🗄 DB'; bTf.textContent = d.tf + 'm';
+      ST.chart.setData(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.setInd(i.id, i.color, i.data); }); showLtp(d.ltp, d.prev_close);
+      setStat(d.note || (d.bars.length + ' বার · লাইভ আপডেট চলছে'), d.feed !== 'db'); if (!d.bars.length) setStat(d.note || 'কোনো ডেটা নেই', false); });
+    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.chart.update(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points); }); showLtp(d.ltp, d.prev_close || ST.prevClose); });
+    es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
+    es.addEventListener('status', e => { if (gen !== ST.gen) return; setStat(JSON.parse(e.data).msg, true); });
+    es.onerror = () => { if (gen === ST.gen) setStat('সংযোগ ছিন্ন — আবার চেষ্টা চলছে…', false); };
+  }
+  const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
+  card.addEventListener('toggle', () => { if (card.open) start(); else stop(); });
+  selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
+  card.start = start; card.stop = stop; if (o.open) setTimeout(start, 50);
+  return card;
+}
+function chartCmd(text) {
+  const m = String(text || '').trim().match(/^\/?(?:chart|চার্ট)\s*([A-Za-z0-9]+)?\s*(\d+)?\s*(?:m|মি)?/i); if (!m) return null;
+  const sym = (m[1] || '').toUpperCase(), a = {BANKNIFTY: 'BN', NIFTY: 'N50', NIFTY50: 'N50', FINNIFTY: 'FIN', SENSEX: 'SEN'}[sym] || sym;
+  return liveChartCard({symbol: ['BN', 'N50', 'FIN', 'SEN'].includes(a) ? a : undefined, tf: m[2] ? +m[2] : 5});
+}
 
 /* ---------- প্রোফাইল হাব ---------- */
 let PROF = null, PD = null;
@@ -2069,6 +2216,28 @@ async function openProfile() {
     ps.addEventListener('change', () => L.provider = ps.value);
     inn.append(sec('🤖 AI / LLM', false, F('প্রোভাইডার', ps), pfield(L, 'gemini_key', 'Gemini API Key (AIza…)', 1), pfield(L, 'anthropic_key', 'Anthropic API Key (sk-ant-…)', 1), pfield(L, 'model', 'মডেল (ফাঁকা = ডিফল্ট)'),
       h('div', {class: 'guide'}, 'Key এখানে একবার দিলেই AI ট্যাবে আর দিতে হবে না। LLM শুধু আইডিয়া → Case ও ব্যাখ্যা দেয়; গণিত করে আমাদের ইঞ্জিন।')));
+    // ৪.৫) পোর্টফোলিও ও ওয়াচলিস্ট
+    const hl = h('div', {class: 'guide'}, 'লোড হচ্ছে…'), wl = h('div', {class: 'guide'}, 'লোড হচ্ছে…');
+    const HF = {symbol: '', qty: '', avg_price: '', target: '', sl: '', thesis: ''};
+    const refreshPW = async () => {
+      const hr = await api('/api/portfolio/list', {}), wr = await api('/api/watchlist/list', {});
+      hl.innerHTML = ''; (hr.items || []).forEach(x => { const inv = x.qty * x.avg_price;
+        hl.append(h('div', {class: 'row2', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0'}, h('span', {}, h('b', {}, x.symbol), ' · ' + x.qty + ' × ₹' + x.avg_price + (x.target ? ' · 🎯' + x.target : '') + (x.sl ? ' · 🛑' + x.sl : '') + '  (₹' + Math.round(inv).toLocaleString('en-IN') + ')'),
+          h('button', {class: 'btn d s', on: {click: async () => { if (!confirm(x.symbol + ' মুছবেন?')) return; await api('/api/portfolio/delete', {holding_id: x.holding_id}); refreshPW(); }}}, '✕'))); });
+      if (!(hr.items || []).length) hl.textContent = 'কোনো হোল্ডিং নেই।';
+      wl.innerHTML = ''; (wr.items || []).forEach(x => wl.append(h('div', {class: 'row2', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0'},
+        h('span', {}, h('b', {}, x.name), ' · ' + x.symbols.map(q => q.symbol || q).join(', ')),
+        h('button', {class: 'btn d s', on: {click: async () => { if (!confirm(x.name + ' মুছবেন?')) return; await api('/api/watchlist/delete', {list_id: x.list_id}); refreshPW(); }}}, '✕'))));
+      if (!(wr.items || []).length) wl.textContent = 'কোনো ওয়াচলিস্ট নেই।';
+    };
+    const hf = {}; ['symbol:সিম্বল (যেমন TCS)', 'qty:পরিমাণ', 'avg_price:গড় দাম ₹', 'target:টার্গেট ₹', 'sl:স্টপলস ₹'].forEach(kv => { const [k, l] = kv.split(':'); hf[k] = h('input', {type: k === 'symbol' ? 'text' : 'number', step: 'any', placeholder: l, style: 'flex:1 1 90px;min-width:80px'}); });
+    const wn = h('input', {type: 'text', placeholder: 'ওয়াচলিস্টের নাম'}), ws = h('textarea', {rows: 2, placeholder: 'সিম্বল, কমা দিয়ে: TCS, INFY, RELIANCE'});
+    inn.append(sec('📂 পোর্টফোলিও ও ওয়াচলিস্ট', false, h('b', {}, 'হোল্ডিং'), hl,
+      h('div', {class: 'row2', style: 'flex-wrap:wrap'}, Object.values(hf)),
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/portfolio/save', Object.fromEntries(Object.entries(hf).map(([k, e]) => [k, e.value]))); if (r.error) return alert(r.error); Object.values(hf).forEach(e => e.value = ''); refreshPW(); }}}, '＋ হোল্ডিং যোগ'),
+      h('b', {}, 'ওয়াচলিস্ট'), wl, wn, ws,
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/watchlist/save', {name: wn.value, symbols: ws.value}); if (r.error) return alert(r.error); wn.value = ws.value = ''; refreshPW(); }}}, '＋ ওয়াচলিস্ট সেভ')));
+    refreshPW();
     // ৫) ব্যাকআপ
     const dbi = PD.db, inc = h('input', {type: 'checkbox'}), ro = h('div', {class: 'note', style: 'margin:0'});
     const fi = h('input', {type: 'file', accept: '.json', style: 'display:none'});

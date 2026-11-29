@@ -97,4 +97,8 @@ Black-Scholes IV/Greeks, ৯টি টেমপ্লেট (Short Straddle/Stra
 - ব্রোকার/অ্যালার্ট/LLM সিক্রেট এনক্রিপ্টেড (stdlib; PBKDF2 + HMAC)। কী: `GB_MASTER_KEY` বা `.master.key` (chmod 600)। **সীমা:** কী-ফাইল একই ফোনে থাকে, তাই এটা ফাইল-চুরির বিরুদ্ধে মাঝারি সুরক্ষা; ফোন-রুট করা আক্রমণকারীর বিরুদ্ধে নয়।
 - প্রথমবার চালালে পুরনো `presets.json` ("পুরনো প্রিসেট" ফোল্ডার), `upstox_token.txt` ও `paper/*.json` নিজে থেকে ইমপোর্ট হয় (ফাইল মোছা হয় না)। Upstox টোকেন বদলালে `upstox_token.txt`-ও আপডেট হয়, তাই downloader.py/options.py আগের মতো চলে।
 - পেপার/লাইভ সেশন এখন DB-তে; Kill-Switch ডিফল্ট ও অ্যালার্ট প্রোফাইল থেকে আসে।
-- MongoDB সাপোর্ট এখনো নেই (পরের ধাপ)। Vault এখনো ফাইল-ভিত্তিক (পরের ধাপে DB-তে)।
+- Vault এখন DB-তে (পুরনো ফাইল-ভল্ট আইডিসহ একবার ইমপোর্ট হয়, ফাইল থাকে)। Portfolio/Watchlist: প্রোফাইল হাবে।
+- MongoDB: `GB_MONGO_URI=... python algo_builder.py ...` (pymongo লাগবে; না পেলে SQLite)। SQLite→Mongo কপি: `python algo_builder.py --db ~/greenbull-data --migrate-to-mongo "mongodb://..."`। *ফেক-কালেকশনে পরীক্ষিত; আসল সার্ভারে নয়।*
+
+## লাইভ চার্ট
+Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, বা AI ট্যাবের বক্সে `/chart BN 5`। TradingView Lightweight Charts v4.2.3 (CDN; না এলে নিজস্ব canvas)। সার্ভার-সাইড SSE: `/api/chart/stream?symbol=BN&tf=5&feed=auto|upstox|replay|db&ov=ema:20,st:10:3`। নতুন ব্রোকার ফিড: `register_chart_feed(name, factory)` (`97_livechart.py`)।

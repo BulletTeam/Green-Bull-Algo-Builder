@@ -91,12 +91,253 @@ class AppStore:
     ENGINE = "abstract"
     METHODS = ("info", "counts", "run_migrations", "active_user", "set_active_user", "list_users", "get_user", "create_user", "update_user",
                "get_profile", "get_profile_secret", "save_profile", "list_folders", "create_folder", "rename_folder", "delete_folder",
-               "save_strategy", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
+               "save_strategy", "import_strategy_raw", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
                "list_holdings", "save_holding", "delete_holding", "list_watchlists", "save_watchlist", "delete_watchlist",
                "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle")
 
 
-class SQLiteStore(AppStore):
+class StoreCommon:
+    """AppStore-এর সব ব্যাকএন্ডের সাধারণ লজিক — শুধু ছোট primitive (_profile_row/_profile_write/_wipe_user_data…) ব্যাকএন্ড দেয়"""
+
+    def get_profile_secret(self, uid):
+        r = self._profile_row(uid)
+        if not r:
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        base = default_profile_parts()
+
+        def dec(x, k):
+            try:
+                v = json.loads(self.box.decrypt(x) or "{}")
+            except Exception:
+                v = {}
+            return deep_merge(base[k], v)
+        try:
+            prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
+        except Exception:
+            prefs = base["prefs"]
+        return {"prefs": prefs, "brokers": dec(r["brokers_enc"], "brokers"), "alerts": dec(r["alerts_enc"], "alerts"), "llm": dec(r["llm_enc"], "llm"), "updated_at": r["updated_at"]}
+
+    def get_profile(self, uid):
+        """মাস্ক করা প্রোফাইল (প্লেইন কী কখনো ফেরত যায় না)"""
+        p = self.get_profile_secret(uid)
+
+        def mk(k, v):
+            return mask_secret(v)
+
+        def flags(o):
+            if isinstance(o, dict):
+                out = {}
+                for k, v in o.items():
+                    if k in SECRET_FIELDS and not isinstance(v, (dict, list)):
+                        out[k] = mask_secret(v)
+                        out["has_" + k] = bool(v)
+                    else:
+                        out[k] = flags(v)
+                return out
+            return o
+        out = {"prefs": p["prefs"], "brokers": flags(p["brokers"]), "alerts": flags(p["alerts"]), "llm": flags(p["llm"]), "updated_at": p["updated_at"]}
+        out["upstox_token_status"] = self.token_status(p["brokers"].get("upstox", {}).get("updated_at", ""), bool(p["brokers"].get("upstox", {}).get("access_token")))
+        return out
+
+    @staticmethod
+    def token_status(updated_at, has):
+        if not has:
+            return "missing"
+        return "today" if (updated_at or "")[:10] == dt.date.today().isoformat() else "old"
+
+    def save_profile(self, uid, patch):
+        """patch: {prefs?, brokers?, alerts?, llm?, user?}। মাস্ক করা ('••••') বা অনুপস্থিত সিক্রেট = আগেরটাই থাকে; clear_<field>:true = মুছে ফেলা"""
+        cur = self.get_profile_secret(uid)
+        changed_upstox = False
+
+        def merge(old, new):
+            res = copy.deepcopy(old)
+            for k, v in (new or {}).items():
+                if k.startswith("clear_") or k.startswith("has_"):
+                    continue
+                if isinstance(v, dict) and isinstance(res.get(k), dict):
+                    res[k] = merge(res[k], v)
+                    continue
+                if k in SECRET_FIELDS:
+                    if (new or {}).get("clear_" + k):
+                        res[k] = ""
+                        continue
+                    if v is None or MASK in str(v):
+                        continue
+                    res[k] = str(v).strip()
+                    continue
+                if k in res or isinstance(v, (str, int, float, bool)):
+                    res[k] = v
+            for k in list((new or {}).keys()):
+                if k.startswith("clear_") and k[6:] in SECRET_FIELDS and (new or {}).get(k):
+                    res[k[6:]] = ""
+            return res
+        old_tok = cur["brokers"].get("upstox", {}).get("access_token", "")
+        now = _now_iso()
+        newp = {k: merge(cur[k], patch.get(k)) if patch.get(k) else cur[k] for k in ("prefs", "brokers", "alerts", "llm")}
+        # প্রতিটি ব্রোকারের টোকেন-ফিল্ড বদলালে updated_at আপডেট
+        for b, d in newp["brokers"].items():
+            if isinstance(d, dict):
+                o = cur["brokers"].get(b, {})
+                if any(d.get(f) != o.get(f) for f in ("access_token", "token") if f in d):
+                    d["updated_at"] = now
+        new_tok = newp["brokers"].get("upstox", {}).get("access_token", "")
+        self._profile_write(uid, self.box.encrypt(json.dumps(newp["brokers"])), self.box.encrypt(json.dumps(newp["alerts"])), self.box.encrypt(json.dumps(newp["llm"])),
+                            json.dumps(newp["prefs"]), now)
+        if patch.get("user"):
+            self.update_user(uid, patch["user"])
+        return {"upstox_token_changed": new_tok != old_tok, "upstox_token": new_tok}
+
+    def dup_strategy(self, uid, sid):
+        s = self.get_strategy(uid, sid)
+        if not s:
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        return self.save_strategy(uid, s["name"] + " (কপি)", s["settings"], s.get("folder"), s["note"], s["stats"], s["inst"], tags=s["tags"])
+
+    def export_user_bundle(self, uid, include_secrets=False):
+        prof = self.get_profile_secret(uid)
+        if not include_secrets:
+            prof = {k: (_walk_secrets(v, lambda kk, vv: "") if isinstance(v, dict) else v) for k, v in prof.items()}
+        strats = []
+        for tr in (False, True):
+            for r in self.list_strategies(uid, "ALL", tr):
+                full = self.get_strategy(uid, r["id"])
+                strats.append(full)
+        return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
+                "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
+                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
+
+    def import_user_bundle(self, uid, bundle, mode="merge"):
+        if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
+            raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
+        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
+        if mode == "replace":
+            self._wipe_user_data(uid)
+        prof = bundle.get("profile") or {}
+        patch = {k: prof[k] for k in ("prefs", "brokers", "alerts", "llm") if prof.get(k)}
+        if bundle.get("secrets_included") is False:      # সিক্রেট ফাঁকা থাকলে বিদ্যমান সিক্রেট অক্ষত রাখতে মাস্ক বসাই
+            patch = {k: _walk_secrets(v, lambda kk, vv: MASK) if isinstance(v, dict) else v for k, v in patch.items()}
+        self.save_profile(uid, patch)
+        fmap = {}
+        for f in bundle.get("folders") or []:
+            try:
+                fmap[f["folder_id"]] = self._folder_by_name(uid, f["name"], f.get("kind", "strategy"), create=True)
+            except Exception:
+                pass
+        have = {(s["name"], json.dumps(s.get("settings"), sort_keys=True)) for s in (self.get_strategy(uid, r["id"]) for r in self.list_strategies(uid, "ALL", False))}
+        for s in bundle.get("strategies") or []:
+            key = (s["name"], json.dumps(s.get("settings"), sort_keys=True))
+            if key in have and not s.get("deleted_at"):
+                continue
+            sid = self.save_strategy(uid, s["name"], s.get("settings") or {}, s.get("folder") or STORE_GENERAL, s.get("note", ""), s.get("stats"), s.get("inst", ""), tags=s.get("tags"))
+            if s.get("pinned"):
+                self.update_strategy(uid, sid, pinned=True)
+            if s.get("deleted_at"):
+                self.delete_strategy(uid, sid)
+            n["strategies"] += 1
+        for h in bundle.get("portfolios") or []:
+            h = dict(h)
+            h.pop("user_id", None)
+            old = h.get("holding_id")
+            if old and any(x["holding_id"] == old for x in self.list_holdings(uid)):
+                pass
+            else:
+                h["holding_id"] = None
+            self.save_holding(uid, h)
+            n["holdings"] += 1
+        for w in bundle.get("watchlists") or []:
+            w = dict(w)
+            if not any(x["name"] == w.get("name") and x["symbols"] == w.get("symbols") for x in self.list_watchlists(uid)):
+                w["list_id"] = None
+                self.save_watchlist(uid, w)
+                n["watchlists"] += 1
+        for s in bundle.get("sessions") or []:
+            if s and not self.get_session(uid, s["id"]):
+                self.save_session(uid, dict(s, started=s.get("started")))
+                n["sessions"] += 1
+        return n
+
+    def run_migrations(self, db_dir=None, cwd=None, vault_root=None):
+        uid = self.active_user()
+        out = {}
+        cwd = cwd or os.getcwd()
+        # ০) পুরনো ফাইল-ভল্ট (strategies/ + trash/) → DB (আইডিসহ; ফাইল মোছা হয় না)
+        if vault_root and self._meta("mig_vault") != "1" and os.path.isdir(vault_root):
+            n = 0
+            try:
+                for sub, deleted in (("strategies", False), ("trash", True)):
+                    d = os.path.join(vault_root, sub)
+                    for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                        if not fn.endswith(".json"):
+                            continue
+                        try:
+                            with open(os.path.join(d, fn), encoding="utf-8") as f:
+                                rec = json.load(f)
+                            if deleted and not rec.get("deleted"):
+                                rec["deleted"] = _now_iso()
+                            if rec.get("id") and self.import_strategy_raw(uid, rec):
+                                n += 1
+                        except Exception:
+                            pass
+                if os.path.exists(os.path.join(vault_root, ".presets_migrated")):
+                    self._set_meta("mig_presets", "1")
+                self._set_meta("mig_vault", "1")
+                out["vault"] = n
+            except Exception as e:
+                out["vault_err"] = str(e)
+        # ১) presets.json → "পুরনো প্রিসেট"
+        pf = os.path.join(cwd, "presets.json")
+        if self._meta("mig_presets") != "1" and os.path.exists(pf):
+            try:
+                with open(pf, encoding="utf-8") as f:
+                    pr = json.load(f)
+                n = 0
+                have = {x["name"] for x in self.list_strategies(uid, STORE_LEGACY)}
+                for name, st in (pr or {}).items():
+                    if name in have:
+                        continue
+                    meta = (st or {}).get("_meta") or {}
+                    self.save_strategy(uid, name, st, STORE_LEGACY, meta.get("note", ""), meta.get("stats"))
+                    n += 1
+                out["presets"] = n
+                self._set_meta("mig_presets", "1")
+            except Exception as e:
+                out["presets_err"] = str(e)
+        # ২) upstox_token.txt → প্রোফাইল (শুধু প্রোফাইলে টোকেন না থাকলে)
+        if db_dir:
+            tf = os.path.join(db_dir, "upstox_token.txt")
+            try:
+                if os.path.exists(tf):
+                    tok = open(tf, encoding="utf-8").read().strip()
+                    cur = self.get_profile_secret(uid)["brokers"].get("upstox", {})
+                    if tok and not cur.get("access_token"):
+                        self.save_profile(uid, {"brokers": {"upstox": {"access_token": tok}}})
+                        # updated_at = ফাইলের পরিবর্তনের সময়
+                        pr = self.get_profile_secret(uid)
+                        pr["brokers"]["upstox"]["updated_at"] = dt.datetime.fromtimestamp(os.path.getmtime(tf)).isoformat(timespec="seconds")
+                        self._profile_write_brokers(uid, self.box.encrypt(json.dumps(pr["brokers"])))
+                        out["token"] = True
+            except Exception as e:
+                out["token_err"] = str(e)
+            # ৩) paper/*.json → trade_sessions
+            pd = os.path.join(db_dir, "paper")
+            if self._meta("mig_paper") != "1" and os.path.isdir(pd):
+                n = 0
+                for fn in glob.glob(os.path.join(pd, "*.json")):
+                    try:
+                        with open(fn, encoding="utf-8") as f:
+                            s = json.load(f)
+                        if s.get("id") and not self.get_session(uid, s["id"]):
+                            self.save_session(uid, s)
+                            n += 1
+                    except Exception:
+                        pass
+                out["paper"] = n
+                self._set_meta("mig_paper", "1")
+        return out
+
+
+class SQLiteStore(StoreCommon, AppStore):
     ENGINE = "SQLite WAL"
 
     def __init__(self, path, master_key=None):
@@ -246,98 +487,9 @@ class SQLiteStore(AppStore):
                 raise ValueError("প্রোফাইল পাওয়া যায়নি")
 
     # ---- প্রোফাইল (সিক্রেটসহ) ----
-    def get_profile_secret(self, uid):
-        with self.lock:
-            r = self.db.execute("SELECT * FROM profiles WHERE user_id=?", (uid,)).fetchone()
-        if not r:
-            raise ValueError("প্রোফাইল পাওয়া যায়নি")
-        base = default_profile_parts()
 
-        def dec(x, k):
-            try:
-                v = json.loads(self.box.decrypt(x) or "{}")
-            except Exception:
-                v = {}
-            return deep_merge(base[k], v)
-        try:
-            prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
-        except Exception:
-            prefs = base["prefs"]
-        return {"prefs": prefs, "brokers": dec(r["brokers_enc"], "brokers"), "alerts": dec(r["alerts_enc"], "alerts"), "llm": dec(r["llm_enc"], "llm"), "updated_at": r["updated_at"]}
 
-    def get_profile(self, uid):
-        """মাস্ক করা প্রোফাইল (প্লেইন কী কখনো ফেরত যায় না)"""
-        p = self.get_profile_secret(uid)
 
-        def mk(k, v):
-            return mask_secret(v)
-
-        def flags(o):
-            if isinstance(o, dict):
-                out = {}
-                for k, v in o.items():
-                    if k in SECRET_FIELDS and not isinstance(v, (dict, list)):
-                        out[k] = mask_secret(v)
-                        out["has_" + k] = bool(v)
-                    else:
-                        out[k] = flags(v)
-                return out
-            return o
-        out = {"prefs": p["prefs"], "brokers": flags(p["brokers"]), "alerts": flags(p["alerts"]), "llm": flags(p["llm"]), "updated_at": p["updated_at"]}
-        out["upstox_token_status"] = self.token_status(p["brokers"].get("upstox", {}).get("updated_at", ""), bool(p["brokers"].get("upstox", {}).get("access_token")))
-        return out
-
-    @staticmethod
-    def token_status(updated_at, has):
-        if not has:
-            return "missing"
-        return "today" if (updated_at or "")[:10] == dt.date.today().isoformat() else "old"
-
-    def save_profile(self, uid, patch):
-        """patch: {prefs?, brokers?, alerts?, llm?, user?}। মাস্ক করা ('••••') বা অনুপস্থিত সিক্রেট = আগেরটাই থাকে; clear_<field>:true = মুছে ফেলা"""
-        cur = self.get_profile_secret(uid)
-        changed_upstox = False
-
-        def merge(old, new):
-            res = copy.deepcopy(old)
-            for k, v in (new or {}).items():
-                if k.startswith("clear_") or k.startswith("has_"):
-                    continue
-                if isinstance(v, dict) and isinstance(res.get(k), dict):
-                    res[k] = merge(res[k], v)
-                    continue
-                if k in SECRET_FIELDS:
-                    if (new or {}).get("clear_" + k):
-                        res[k] = ""
-                        continue
-                    if v is None or MASK in str(v):
-                        continue
-                    res[k] = str(v).strip()
-                    continue
-                if k in res or isinstance(v, (str, int, float, bool)):
-                    res[k] = v
-            for k in list((new or {}).keys()):
-                if k.startswith("clear_") and k[6:] in SECRET_FIELDS and (new or {}).get(k):
-                    res[k[6:]] = ""
-            return res
-        old_tok = cur["brokers"].get("upstox", {}).get("access_token", "")
-        now = _now_iso()
-        newp = {k: merge(cur[k], patch.get(k)) if patch.get(k) else cur[k] for k in ("prefs", "brokers", "alerts", "llm")}
-        # প্রতিটি ব্রোকারের টোকেন-ফিল্ড বদলালে updated_at আপডেট
-        for b, d in newp["brokers"].items():
-            if isinstance(d, dict):
-                o = cur["brokers"].get(b, {})
-                if any(d.get(f) != o.get(f) for f in ("access_token", "token") if f in d):
-                    d["updated_at"] = now
-        new_tok = newp["brokers"].get("upstox", {}).get("access_token", "")
-        with self.lock:
-            self.db.execute("UPDATE profiles SET brokers_enc=?, alerts_enc=?, llm_enc=?, prefs_json=?, updated_at=? WHERE user_id=?",
-                            (self.box.encrypt(json.dumps(newp["brokers"])), self.box.encrypt(json.dumps(newp["alerts"])), self.box.encrypt(json.dumps(newp["llm"])),
-                             json.dumps(newp["prefs"]), now, uid))
-            self.db.commit()
-        if patch.get("user"):
-            self.update_user(uid, patch["user"])
-        return {"upstox_token_changed": new_tok != old_tok, "upstox_token": new_tok}
 
     # ---- ফোল্ডার ----
     def list_folders(self, uid, kind="strategy"):
@@ -448,7 +600,7 @@ class SQLiteStore(AppStore):
         rows.sort(key=lambda x: not x["pinned"])
         return rows
 
-    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None):
+    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
         sets, args = [], []
         with self.lock:
             if not self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=? AND user_id=?", (sid, uid)).fetchone():
@@ -463,15 +615,25 @@ class SQLiteStore(AppStore):
                 sets.append("note=?"); args.append(note)
             if stats is not None:
                 sets.append("stats_json=?"); args.append(json.dumps(stats))
+            if settings is not None:
+                sets.append("settings_json=?"); args.append(json.dumps(settings, ensure_ascii=False))
             if sets:
                 self.db.execute("UPDATE strategies SET %s, updated_at=? WHERE strategy_id=? AND user_id=?" % ", ".join(sets), args + [_now_iso(), sid, uid])
                 self.db.commit()
 
-    def dup_strategy(self, uid, sid):
-        s = self.get_strategy(uid, sid)
-        if not s:
-            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
-        return self.save_strategy(uid, s["name"] + " (কপি)", s["settings"], s.get("folder"), s["note"], s["stats"], s["inst"], tags=s["tags"])
+    def import_strategy_raw(self, uid, rec):
+        """পুরনো ফাইল-ভল্টের রেকর্ড আইডি/তারিখসহ হুবহু আমদানি (আইডি আগে থাকলে বাদ)"""
+        with self.lock:
+            if self.db.execute("SELECT 1 FROM strategies WHERE strategy_id=?", (rec["id"],)).fetchone():
+                return False
+            fid = self._folder_by_name(uid, rec.get("folder") or STORE_GENERAL, create=True)
+            now = _now_iso()
+            self.db.execute("INSERT INTO strategies VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (rec["id"], uid, fid, STORE_SCHEMA, rec.get("name") or "?", rec.get("note") or "", rec.get("inst") or "",
+                            json.dumps(rec.get("tags") or []), 1 if rec.get("pinned") else 0, json.dumps(rec.get("settings") or {}, ensure_ascii=False), json.dumps(rec.get("summary")),
+                            rec.get("created") or now, rec.get("updated") or now, rec.get("deleted")))
+            self.db.commit()
+        return True
+
 
     def delete_strategy(self, uid, sid, permanent=False):
         with self.lock:
@@ -586,6 +748,28 @@ class SQLiteStore(AppStore):
             res.append({"id": r["session_id"], "name": r["name"], "mode": r["mode"], "from": r["from_date"], "to": r["to_date"], "n": n, "net": r["pnl"], "status": r["status"]})
         return res
 
+    # ---- StoreCommon-এর primitive ----
+    def _profile_row(self, uid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM profiles WHERE user_id=?", (uid,)).fetchone()
+        return dict(r) if r else None
+
+    def _profile_write(self, uid, b_enc, a_enc, l_enc, prefs_json, now):
+        with self.lock:
+            self.db.execute("UPDATE profiles SET brokers_enc=?, alerts_enc=?, llm_enc=?, prefs_json=?, updated_at=? WHERE user_id=?", (b_enc, a_enc, l_enc, prefs_json, now, uid))
+            self.db.commit()
+
+    def _profile_write_brokers(self, uid, b_enc):
+        with self.lock:
+            self.db.execute("UPDATE profiles SET brokers_enc=? WHERE user_id=?", (b_enc, uid))
+            self.db.commit()
+
+    def _wipe_user_data(self, uid):
+        with self.lock:
+            for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+                self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
+            self.db.commit()
+
     # ---- তথ্য ----
     def counts(self, uid):
         with self.lock:
@@ -603,136 +787,417 @@ class SQLiteStore(AppStore):
                 "counts": self.counts(uid or self.active_user())}
 
     # ---- ব্যাকআপ / রিস্টোর ----
-    def export_user_bundle(self, uid, include_secrets=False):
-        prof = self.get_profile_secret(uid)
-        if not include_secrets:
-            prof = {k: (_walk_secrets(v, lambda kk, vv: "") if isinstance(v, dict) else v) for k, v in prof.items()}
-        strats = []
-        for tr in (False, True):
-            for r in self.list_strategies(uid, "ALL", tr):
-                full = self.get_strategy(uid, r["id"])
-                strats.append(full)
-        return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
-                "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
-                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
 
-    def import_user_bundle(self, uid, bundle, mode="merge"):
-        if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
-            raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
-        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
-        if mode == "replace":
-            with self.lock:
-                for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
-                    self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
-                self.db.commit()
-        prof = bundle.get("profile") or {}
-        patch = {k: prof[k] for k in ("prefs", "brokers", "alerts", "llm") if prof.get(k)}
-        if bundle.get("secrets_included") is False:      # সিক্রেট ফাঁকা থাকলে বিদ্যমান সিক্রেট অক্ষত রাখতে মাস্ক বসাই
-            patch = {k: _walk_secrets(v, lambda kk, vv: MASK) if isinstance(v, dict) else v for k, v in patch.items()}
-        self.save_profile(uid, patch)
-        fmap = {}
-        for f in bundle.get("folders") or []:
-            try:
-                fmap[f["folder_id"]] = self._folder_by_name(uid, f["name"], f.get("kind", "strategy"), create=True)
-            except Exception:
-                pass
-        have = {(s["name"], json.dumps(s.get("settings"), sort_keys=True)) for s in (self.get_strategy(uid, r["id"]) for r in self.list_strategies(uid, "ALL", False))}
-        for s in bundle.get("strategies") or []:
-            key = (s["name"], json.dumps(s.get("settings"), sort_keys=True))
-            if key in have and not s.get("deleted_at"):
-                continue
-            sid = self.save_strategy(uid, s["name"], s.get("settings") or {}, s.get("folder") or STORE_GENERAL, s.get("note", ""), s.get("stats"), s.get("inst", ""), tags=s.get("tags"))
-            if s.get("pinned"):
-                self.update_strategy(uid, sid, pinned=True)
-            if s.get("deleted_at"):
-                self.delete_strategy(uid, sid)
-            n["strategies"] += 1
-        for h in bundle.get("portfolios") or []:
-            h = dict(h)
-            h.pop("user_id", None)
-            old = h.get("holding_id")
-            if old and any(x["holding_id"] == old for x in self.list_holdings(uid)):
-                pass
-            else:
-                h["holding_id"] = None
-            self.save_holding(uid, h)
-            n["holdings"] += 1
-        for w in bundle.get("watchlists") or []:
-            w = dict(w)
-            if not any(x["name"] == w.get("name") and x["symbols"] == w.get("symbols") for x in self.list_watchlists(uid)):
-                w["list_id"] = None
-                self.save_watchlist(uid, w)
-                n["watchlists"] += 1
-        for s in bundle.get("sessions") or []:
-            if s and not self.get_session(uid, s["id"]):
-                self.save_session(uid, dict(s, started=s.get("started")))
-                n["sessions"] += 1
-        return n
 
     # ---- একবার-চলা মাইগ্রেশন ----
-    def run_migrations(self, db_dir=None, cwd=None):
-        uid = self.active_user()
-        out = {}
-        cwd = cwd or os.getcwd()
-        # ১) presets.json → "পুরনো প্রিসেট"
-        pf = os.path.join(cwd, "presets.json")
-        if self._meta("mig_presets") != "1" and os.path.exists(pf):
+
+
+class MongoStore(StoreCommon, AppStore):
+    """MongoDB ব্যাকএন্ড — SQLiteStore-এর হুবহু পাবলিক মেথড। pymongo লেজি-ইমপোর্ট (না থাকলে অ্যাপ SQLite-এ চলে)।
+    শুধু সরল ইকুয়ালিটি-ফিল্টার ব্যবহার করা হয়েছে (সর্টিং/সার্চ পাইথনে), তাই API-সাবসেট ছোট ও ফেক দিয়ে পরীক্ষাযোগ্য।"""
+    ENGINE = "MongoDB"
+
+    def __init__(self, uri=None, dbname="greenbull", master_key=None, client=None, key_dir=None):
+        self.lock = threading.RLock()
+        self.uri = uri or ""
+        self.dir = key_dir or os.path.join(os.path.expanduser("~"), ".greenbull_data")
+        os.makedirs(self.dir, exist_ok=True)
+        self.path = "mongodb://…/" + dbname
+        self.box = SecretBox(master_key or SQLiteStore._load_master(self))
+        if client is None:
+            import pymongo                                       # লেজি
+            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=5000)
+            client.admin.command("ping")
+        self.cli = client
+        self.m = client[dbname]
+        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"])):
             try:
-                with open(pf, encoding="utf-8") as f:
-                    pr = json.load(f)
-                n = 0
-                for name, st in (pr or {}).items():
-                    meta = (st or {}).get("_meta") or {}
-                    self.save_strategy(uid, name, st, STORE_LEGACY, meta.get("note", ""), meta.get("stats"))
-                    n += 1
-                out["presets"] = n
-                self._set_meta("mig_presets", "1")
-            except Exception as e:
-                out["presets_err"] = str(e)
-        # ২) upstox_token.txt → প্রোফাইল (শুধু প্রোফাইলে টোকেন না থাকলে)
-        if db_dir:
-            tf = os.path.join(db_dir, "upstox_token.txt")
-            try:
-                if os.path.exists(tf):
-                    tok = open(tf, encoding="utf-8").read().strip()
-                    cur = self.get_profile_secret(uid)["brokers"].get("upstox", {})
-                    if tok and not cur.get("access_token"):
-                        self.save_profile(uid, {"brokers": {"upstox": {"access_token": tok}}})
-                        # updated_at = ফাইলের পরিবর্তনের সময়
-                        pr = self.get_profile_secret(uid)
-                        pr["brokers"]["upstox"]["updated_at"] = dt.datetime.fromtimestamp(os.path.getmtime(tf)).isoformat(timespec="seconds")
-                        with self.lock:
-                            self.db.execute("UPDATE profiles SET brokers_enc=? WHERE user_id=?", (self.box.encrypt(json.dumps(pr["brokers"])), uid))
-                            self.db.commit()
-                        out["token"] = True
-            except Exception as e:
-                out["token_err"] = str(e)
-            # ৩) paper/*.json → trade_sessions
-            pd = os.path.join(db_dir, "paper")
-            if self._meta("mig_paper") != "1" and os.path.isdir(pd):
-                n = 0
-                for fn in glob.glob(os.path.join(pd, "*.json")):
-                    try:
-                        with open(fn, encoding="utf-8") as f:
-                            s = json.load(f)
-                        if s.get("id") and not self.get_session(uid, s["id"]):
-                            self.save_session(uid, s)
-                            n += 1
-                    except Exception:
-                        pass
-                out["paper"] = n
-                self._set_meta("mig_paper", "1")
+                self.m[c].create_index(keys[0])
+            except Exception:
+                pass
+        self._set_meta_if_absent("schema_ver", STORE_SCHEMA)
+        self._ensure_default_user()
+
+    def _col(self, n):
+        return self.m[n]
+
+    # ---- meta ----
+    def _meta(self, k, default=None):
+        d = self._col("schema_meta").find_one({"_id": k})
+        return d["val"] if d else default
+
+    def _set_meta(self, k, v):
+        self._col("schema_meta").replace_one({"_id": k}, {"_id": k, "val": str(v)}, upsert=True)
+
+    def _set_meta_if_absent(self, k, v):
+        if self._meta(k) is None:
+            self._set_meta(k, v)
+
+    # ---- users ----
+    def _ensure_default_user(self):
+        if self._col("users").count_documents({}) == 0:
+            self.create_user("Local Trader", user_id="local_admin", role="admin")
+        if not self._meta("active_user"):
+            us = sorted(self._col("users").find({}), key=lambda d: d["created_at"])
+            self._set_meta("active_user", us[0]["_id"])
+
+    def active_user(self):
+        u = self._meta("active_user")
+        d = self._col("users").find_one({"_id": u}) if u else None
+        if d and d.get("is_active"):
+            return u
+        us = sorted([x for x in self._col("users").find({}) if x.get("is_active")], key=lambda d: d["created_at"])
+        return us[0]["_id"] if us else "local_admin"
+
+    def set_active_user(self, uid):
+        d = self._col("users").find_one({"_id": uid})
+        if not d or not d.get("is_active"):
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        self._set_meta("active_user", uid)
+
+    @staticmethod
+    def _u(d, full=False):
+        o = {"user_id": d["_id"], "name": d.get("name"), "phone": d.get("phone"), "email": d.get("email"), "role": d.get("role"), "is_active": int(bool(d.get("is_active"))), "created_at": d.get("created_at")}
+        if full:
+            o["updated_at"] = d.get("updated_at")
+        return o
+
+    def list_users(self):
+        return [self._u(d) for d in sorted((x for x in self._col("users").find({}) if x.get("is_active")), key=lambda d: d["created_at"])]
+
+    def get_user(self, uid):
+        d = self._col("users").find_one({"_id": uid})
+        return self._u(d, True) if d else None
+
+    def create_user(self, name, phone="", email="", user_id=None, role="user", password=None):
+        uid = user_id or ("usr_" + secrets.token_hex(4))
+        if self._col("users").find_one({"_id": uid}):
+            raise ValueError("এই user_id আগেই আছে")
+        ph = ""
+        if password:
+            salt = secrets.token_bytes(16)
+            ph = "pbkdf2$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100000)).decode()
+        now = _now_iso()
+        self._col("users").insert_one({"_id": uid, "name": name or "ইউজার", "phone": phone, "email": email, "pass_hash": ph, "role": role, "is_active": 1, "created_at": now, "updated_at": now})
+        parts = default_profile_parts()
+        self._col("profiles").replace_one({"_id": uid}, {"_id": uid, "brokers_enc": self.box.encrypt(json.dumps(parts["brokers"])), "alerts_enc": self.box.encrypt(json.dumps(parts["alerts"])),
+                                                         "llm_enc": self.box.encrypt(json.dumps(parts["llm"])), "prefs_json": json.dumps(parts["prefs"]), "updated_at": now}, upsert=True)
+        for i, fn in enumerate(STORE_DEFAULT_FOLDERS):
+            fid = "fl_" + secrets.token_hex(4)
+            self._col("folders").insert_one({"_id": fid, "user_id": uid, "name": fn, "kind": "strategy", "sort_order": i, "created_at": now})
+        return uid
+
+    def update_user(self, uid, fields):
+        ok = {k: str(fields[k]) for k in ("name", "phone", "email") if k in fields}
+        if not ok:
+            return
+        if not self._col("users").find_one({"_id": uid}):
+            raise ValueError("প্রোফাইল পাওয়া যায়নি")
+        ok["updated_at"] = _now_iso()
+        self._col("users").update_one({"_id": uid}, {"$set": ok})
+
+    # ---- profile primitives ----
+    def _profile_row(self, uid):
+        d = self._col("profiles").find_one({"_id": uid})
+        return dict(d) if d else None
+
+    def _profile_write(self, uid, b_enc, a_enc, l_enc, prefs_json, now):
+        self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc, "alerts_enc": a_enc, "llm_enc": l_enc, "prefs_json": prefs_json, "updated_at": now}})
+
+    def _profile_write_brokers(self, uid, b_enc):
+        self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc}})
+
+    def _wipe_user_data(self, uid):
+        for c in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+            self._col(c).delete_many({"user_id": uid})
+
+    # ---- folders ----
+    def list_folders(self, uid, kind="strategy"):
+        rows = [d for d in self._col("folders").find({"user_id": uid}) if d.get("kind") == kind]
+        rows.sort(key=lambda d: (d.get("sort_order", 0), d.get("created_at", "")))
+        return [{"folder_id": d["_id"], "name": d["name"], "kind": d["kind"], "sort_order": d.get("sort_order", 0)} for d in rows]
+
+    def _folder_by_name(self, uid, name, kind="strategy", create=False):
+        for f in self.list_folders(uid, kind):
+            if f["name"] == name:
+                return f["folder_id"]
+        return self.create_folder(uid, name, kind) if create else None
+
+    def create_folder(self, uid, name, kind="strategy"):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("ফোল্ডারের নাম দিন")
+        fl = self.list_folders(uid, kind)
+        if any(f["name"] == name for f in fl):
+            raise ValueError("এই নামে ফোল্ডার আছে")
+        fid = "fl_" + secrets.token_hex(4)
+        self._col("folders").insert_one({"_id": fid, "user_id": uid, "name": name, "kind": kind, "sort_order": len(fl), "created_at": _now_iso()})
+        return fid
+
+    def _own_folder(self, uid, fid):
+        d = self._col("folders").find_one({"_id": fid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("ফোল্ডার পাওয়া যায়নি")
+        return d
+
+    def rename_folder(self, uid, folder_id, name):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("নাম দিন")
+        d = self._own_folder(uid, folder_id)
+        if d["name"] == STORE_GENERAL:
+            raise ValueError("'%s' ফোল্ডারের নাম বদলানো যায় না" % STORE_GENERAL)
+        self._col("folders").update_one({"_id": folder_id}, {"$set": {"name": name}})
+
+    def delete_folder(self, uid, folder_id):
+        d = self._own_folder(uid, folder_id)
+        if d["name"] == STORE_GENERAL:
+            raise ValueError("'%s' ফোল্ডার মোছা যায় না" % STORE_GENERAL)
+        gid = self._folder_by_name(uid, STORE_GENERAL, d["kind"], create=True)
+        for c in ("strategies", "watchlists"):
+            for x in self._col(c).find({"user_id": uid}):
+                if x.get("folder_id") == folder_id:
+                    self._col(c).update_one({"_id": x["_id"]}, {"$set": {"folder_id": gid}})
+        self._col("folders").delete_one({"_id": folder_id})
+
+    # ---- strategies ----
+    def _fname(self, uid, fid):
+        for f in self.list_folders(uid):
+            if f["folder_id"] == fid:
+                return f["name"]
+        return None
+
+    def _srow(self, uid, d, full=True):
+        o = {"id": d["_id"], "name": d["name"], "note": d.get("note") or "", "inst": d.get("inst") or "", "folder_id": d.get("folder_id"), "pinned": bool(d.get("pinned")),
+             "tags": json.loads(d.get("tags_json") or "[]"), "stats": json.loads(d.get("stats_json") or "null"), "created_at": d.get("created_at"), "updated_at": d.get("updated_at"),
+             "deleted_at": d.get("deleted_at"), "schema_ver": d.get("schema_ver"), "folder": self._fname(uid, d.get("folder_id"))}
+        if full:
+            o["settings"] = json.loads(d.get("settings_json") or "{}")
+        return o
+
+    def _own_strat(self, uid, sid):
+        d = self._col("strategies").find_one({"_id": sid})
+        return d if (d and d["user_id"] == uid) else None
+
+    def save_strategy(self, uid, name, settings, folder=None, note="", stats=None, inst="", strategy_id=None, tags=None):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("স্ট্র্যাটেজির নাম দিন")
+        now = _now_iso()
+        fid = self._folder_by_name(uid, folder or STORE_GENERAL, create=True)
+        if strategy_id:
+            d = self._own_strat(uid, strategy_id)
+            if not d or d.get("deleted_at"):
+                raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+            self._col("strategies").update_one({"_id": strategy_id}, {"$set": {"name": name, "note": note, "inst": inst, "folder_id": fid, "settings_json": json.dumps(settings, ensure_ascii=False),
+                                                                            "stats_json": json.dumps(stats), "updated_at": now, "schema_ver": STORE_SCHEMA}})
+            return strategy_id
+        sid = "st_" + secrets.token_hex(6)
+        self._col("strategies").insert_one({"_id": sid, "user_id": uid, "folder_id": fid, "schema_ver": STORE_SCHEMA, "name": name, "note": note, "inst": inst, "tags_json": json.dumps(tags or []),
+                                            "pinned": 0, "settings_json": json.dumps(settings, ensure_ascii=False), "stats_json": json.dumps(stats), "created_at": now, "updated_at": now, "deleted_at": None})
+        return sid
+
+    def import_strategy_raw(self, uid, rec):
+        if self._col("strategies").find_one({"_id": rec["id"]}):
+            return False
+        fid = self._folder_by_name(uid, rec.get("folder") or STORE_GENERAL, create=True)
+        now = _now_iso()
+        self._col("strategies").insert_one({"_id": rec["id"], "user_id": uid, "folder_id": fid, "schema_ver": STORE_SCHEMA, "name": rec.get("name") or "?", "note": rec.get("note") or "", "inst": rec.get("inst") or "",
+                                            "tags_json": json.dumps(rec.get("tags") or []), "pinned": 1 if rec.get("pinned") else 0, "settings_json": json.dumps(rec.get("settings") or {}, ensure_ascii=False),
+                                            "stats_json": json.dumps(rec.get("summary")), "created_at": rec.get("created") or now, "updated_at": rec.get("updated") or now, "deleted_at": rec.get("deleted")})
+        return True
+
+    def get_strategy(self, uid, sid):
+        d = self._own_strat(uid, sid)
+        return self._srow(uid, d) if d else None
+
+    def list_strategies(self, uid, folder="ALL", trash=False, q="", sort="updated"):
+        rows = []
+        for d in self._col("strategies").find({"user_id": uid}):
+            if bool(d.get("deleted_at")) != bool(trash):
+                continue
+            r = self._srow(uid, d, full=False)
+            if folder and folder != "ALL" and r["folder"] != folder:
+                continue
+            if q and q.lower() not in (r["name"] or "").lower() and q.lower() not in (r["note"] or "").lower():
+                continue
+            rows.append(r)
+        if sort == "net":
+            rows.sort(key=lambda x: -((x["stats"] or {}).get("net") or -1e18))
+        elif sort == "pf":
+            rows.sort(key=lambda x: -((x["stats"] or {}).get("pf") or -1e18))
+        else:
+            rows.sort(key=lambda x: x["updated_at"] or "", reverse=True)
+        rows.sort(key=lambda x: not x["pinned"])
+        return rows
+
+    def update_strategy(self, uid, sid, name=None, folder=None, pinned=None, note=None, stats=None, settings=None):
+        if not self._own_strat(uid, sid):
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        st = {}
+        if name is not None:
+            st["name"] = name
+        if folder is not None:
+            st["folder_id"] = self._folder_by_name(uid, folder, create=True)
+        if pinned is not None:
+            st["pinned"] = 1 if pinned else 0
+        if note is not None:
+            st["note"] = note
+        if stats is not None:
+            st["stats_json"] = json.dumps(stats)
+        if settings is not None:
+            st["settings_json"] = json.dumps(settings, ensure_ascii=False)
+        if st:
+            st["updated_at"] = _now_iso()
+            self._col("strategies").update_one({"_id": sid}, {"$set": st})
+
+    def delete_strategy(self, uid, sid, permanent=False):
+        d = self._own_strat(uid, sid)
+        if not d:
+            raise ValueError("স্ট্র্যাটেজি পাওয়া যায়নি")
+        if permanent:
+            if not d.get("deleted_at"):
+                raise ValueError("স্থায়ীভাবে মুছতে হলে আগে ট্র্যাশে পাঠান")
+            self._col("strategies").delete_one({"_id": sid})
+        else:
+            self._col("strategies").update_one({"_id": sid}, {"$set": {"deleted_at": _now_iso(), "updated_at": _now_iso()}})
+
+    def restore_strategy(self, uid, sid):
+        d = self._own_strat(uid, sid)
+        if not d or not d.get("deleted_at"):
+            raise ValueError("ট্র্যাশে এমন স্ট্র্যাটেজি নেই")
+        self._col("strategies").update_one({"_id": sid}, {"$set": {"deleted_at": None, "updated_at": _now_iso()}})
+
+    # ---- portfolio / watchlist ----
+    def list_holdings(self, uid):
+        rows = sorted(self._col("portfolios").find({"user_id": uid}), key=lambda d: d.get("updated_at") or "", reverse=True)
+        out = []
+        for d in rows:
+            o = {k: v for k, v in d.items() if k != "_id"}
+            o["holding_id"] = d["_id"]
+            o["tags"] = json.loads(o.get("tags_json") or "[]")
+            out.append(o)
         return out
+
+    def save_holding(self, uid, h):
+        sym = str(h.get("symbol", "")).strip().upper()
+        if not sym:
+            raise ValueError("সিম্বল দিন")
+        hid = h.get("holding_id") or ("hld_" + secrets.token_hex(5))
+        old = self._col("portfolios").find_one({"_id": hid})
+        if old and old["user_id"] != uid:
+            raise ValueError("এই আইডি অন্য প্রোফাইলের — ব্যবহার করা যাবে না")
+        doc = {"_id": hid, "user_id": uid, "portfolio_name": h.get("portfolio_name") or "Main Portfolio", "symbol": sym, "exchange": h.get("exchange") or "NSE", "asset_type": h.get("asset_type") or "EQ",
+               "qty": float(h.get("qty") or 0), "avg_price": float(h.get("avg_price") or 0), "target": float(h.get("target") or 0), "sl": float(h.get("sl") or 0), "buy_date": h.get("buy_date") or "",
+               "thesis": h.get("thesis") or "", "tags_json": json.dumps(h.get("tags") or []), "status": h.get("status") or "OPEN", "updated_at": _now_iso()}
+        self._col("portfolios").replace_one({"_id": hid}, doc, upsert=True)
+        return hid
+
+    def delete_holding(self, uid, hid):
+        d = self._col("portfolios").find_one({"_id": hid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("হোল্ডিং পাওয়া যায়নি")
+        self._col("portfolios").delete_one({"_id": hid})
+
+    def list_watchlists(self, uid):
+        rows = sorted(self._col("watchlists").find({"user_id": uid}), key=lambda d: d.get("updated_at") or "", reverse=True)
+        return [{"list_id": d["_id"], "name": d["name"], "folder_id": d.get("folder_id"), "symbols": json.loads(d.get("symbols_json") or "[]"), "updated_at": d.get("updated_at")} for d in rows]
+
+    def save_watchlist(self, uid, w):
+        name = (w.get("name") or "").strip()
+        if not name:
+            raise ValueError("লিস্টের নাম দিন")
+        syms = w.get("symbols") or []
+        if isinstance(syms, str):
+            syms = [{"symbol": x.strip().upper(), "exchange": "NSE"} for x in syms.replace("\n", ",").split(",") if x.strip()]
+        lid = w.get("list_id") or ("wl_" + secrets.token_hex(5))
+        old = self._col("watchlists").find_one({"_id": lid})
+        if old and old["user_id"] != uid:
+            raise ValueError("এই আইডি অন্য প্রোফাইলের")
+        self._col("watchlists").replace_one({"_id": lid}, {"_id": lid, "user_id": uid, "folder_id": w.get("folder_id") or (old or {}).get("folder_id"), "name": name,
+                                                           "symbols_json": json.dumps(syms, ensure_ascii=False), "updated_at": _now_iso()}, upsert=True)
+        return lid
+
+    def delete_watchlist(self, uid, lid):
+        d = self._col("watchlists").find_one({"_id": lid})
+        if not d or d["user_id"] != uid:
+            raise ValueError("ওয়াচলিস্ট পাওয়া যায়নি")
+        self._col("watchlists").delete_one({"_id": lid})
+
+    # ---- sessions ----
+    def save_session(self, uid, s, strategy_id=None):
+        closed = s.get("closed") or []
+        key = uid + ":" + str(s["id"])
+        self._col("trade_sessions").replace_one({"_id": key}, {"_id": key, "session_id": str(s["id"]), "user_id": uid, "strategy_id": strategy_id, "name": s.get("name"), "mode": s.get("mode"), "inst": s.get("inst"),
+            "status": s.get("status"), "capital": float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), "pnl": float(sum(t.get("net", 0) for t in closed)),
+            "from_date": s.get("from"), "to_date": s.get("to"), "trades_json": json.dumps(clean(closed), ensure_ascii=False), "events_json": json.dumps(clean(s.get("events") or []), ensure_ascii=False),
+            "settings_json": json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), "started_at": s.get("started"),
+            "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
+
+    def get_session(self, uid, sid):
+        d = self._col("trade_sessions").find_one({"_id": uid + ":" + str(sid)})
+        if not d:
+            return None
+        return {"id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
+                "closed": json.loads(d["trades_json"] or "[]"), "events": json.loads(d["events_json"] or "[]"), "settings": json.loads(d["settings_json"] or "{}"),
+                "started": d["started_at"], "ended": d["ended_at"], "pnl": d["pnl"]}
+
+    def list_sessions(self, uid, limit=30):
+        rows = sorted(self._col("trade_sessions").find({"user_id": uid}), key=lambda d: d.get("started_at") or "", reverse=True)[:limit]
+        return [{"id": d["session_id"], "name": d["name"], "mode": d["mode"], "from": d["from_date"], "to": d["to_date"], "n": len(json.loads(d["trades_json"] or "[]")), "net": d["pnl"], "status": d["status"]} for d in rows]
+
+    def counts(self, uid):
+        n = lambda c, **f: sum(1 for _ in self._col(c).find({"user_id": uid, **f}))
+        st = list(self._col("strategies").find({"user_id": uid}))
+        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions")}
+
+    def info(self, uid=None):
+        return {"engine": "MongoDB", "path": self.path, "schema_ver": int(self._meta("schema_ver", STORE_SCHEMA)), "mongo": True, "counts": self.counts(uid or self.active_user())}
+
+
+def migrate_sqlite_to_mongo(sqlite_path, mongo_uri, dbname="greenbull", client=None):
+    """--migrate-to-mongo: SQLite → MongoDB হুবহু কপি (আইডিসহ; এনক্রিপ্টেড সিক্রেট যেমন আছে তেমনই — তাই একই মাস্টার-কী লাগবে)"""
+    src = SQLiteStore(sqlite_path)
+    dst = MongoStore(mongo_uri, dbname, master_key=None, client=client, key_dir=src.dir)
+    pk = {"users": "user_id", "profiles": "user_id", "folders": "folder_id", "strategies": "strategy_id", "portfolios": "holding_id", "watchlists": "list_id"}
+    n = {}
+    with src.lock:
+        for t, k in pk.items():
+            c = 0
+            for r in src.db.execute("SELECT * FROM %s" % t):
+                d = dict(r)
+                d["_id"] = d[k] if t not in ("folders",) else d["folder_id"]
+                dst._col(t).replace_one({"_id": d["_id"]}, d, upsert=True)
+                c += 1
+            n[t] = c
+        c = 0
+        for r in src.db.execute("SELECT * FROM trade_sessions"):
+            d = dict(r)
+            d["_id"] = d["user_id"] + ":" + d["session_id"]
+            dst._col("trade_sessions").replace_one({"_id": d["_id"]}, d, upsert=True)
+            c += 1
+        n["trade_sessions"] = c
+    dst._set_meta("active_user", src.active_user())
+    for k in ("mig_presets", "mig_paper", "mig_vault"):
+        if src._meta(k):
+            dst._set_meta(k, src._meta(k))
+    return n
 
 
 STORE = None
 
 
 def init_store(app_data_dir):
-    """GB_MONGO_URI থাকলেও এই সংস্করণে SQLite; MongoDB পরের ধাপে (পরীক্ষিত নয় এমন কোড ডেটা-স্তরে রাখা হয়নি)"""
+    """GB_MONGO_URI থাকলে MongoDB (pymongo লাগবে), না হলে/ব্যর্থ হলে SQLite"""
     global STORE
-    if os.environ.get("GB_MONGO_URI"):
-        print("ℹ GB_MONGO_URI পাওয়া গেছে, কিন্তু MongoDB-সাপোর্ট এই সংস্করণে নেই — SQLite ব্যবহার হচ্ছে।")
+    uri = os.environ.get("GB_MONGO_URI")
+    if uri:
+        try:
+            STORE = MongoStore(uri, os.environ.get("GB_MONGO_DB", "greenbull"), key_dir=app_data_dir)
+            print("✔ MongoDB ব্যবহার হচ্ছে")
+            return STORE
+        except Exception as e:
+            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % e)
     STORE = SQLiteStore(os.path.join(app_data_dir, "gb_app.db"))
     return STORE
 

@@ -749,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "case": default_case(1), "slot": slot(), "info": data_info(), "case_templates": case_templates(),
                                    "sell": {"templates": sell_templates(), "defaults": sell_defaults()},
                                    "datasets": (datasets_info(DATA["src"]["db_dir"]) if (DATA.get("src") or {}).get("mode") == "db" else None),
-                                   "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": VAULT.root()})
+                                   "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": vault_backend().root()})
             if u.path == "/api/update/status":
                 return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
             if u.path == "/api/paper/status":
@@ -758,6 +758,10 @@ class Handler(BaseHTTPRequestHandler):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 bd["include_secrets"] = bd.get("include_secrets") == "1"
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
+            if u.path == "/api/chart/stream":
+                return chart_stream(self, parse_qs(u.query))
+            if u.path == "/api/chart/feeds":
+                return self._json({"feeds": list(CHART_FEEDS), "streams": STREAM_STATS})
             if u.path == "/api/paper/list":
                 return self._json(paper_list())
             if u.path == "/api/job":
@@ -774,6 +778,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            if u.path == "/api/chart/cfg":
+                cid = uuid.uuid4().hex[:8]
+                CHART_CFG[cid] = body.get("settings") or {}
+                while len(CHART_CFG) > 20:
+                    CHART_CFG.pop(next(iter(CHART_CFG)))
+                return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
                 return self._json({"id": paper_start(body)})
             if u.path == "/api/copilot":
@@ -844,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/chart":
                 with RUN_LOCK:
                     return self._json(chart_data(DATA["D"], body["settings"], body))
+            if u.path == "/api/chart/live/config":
+                return self._json({"cfg": chart_cfg_put(body)})
             if u.path.startswith("/api/vault/"):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
@@ -878,7 +890,13 @@ def main():
     ap.add_argument("--to", dest="d_to", default="", help="শেষ তারিখ YYYY-MM-DD")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
     a = ap.parse_args()
+    if a.mig_mongo:
+        ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
+        res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
+        print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
+        return
     print("ডেটা লোড হচ্ছে...")
     if a.db:
         db_dir = os.path.abspath(os.path.expanduser(a.db))
@@ -899,7 +917,7 @@ def main():
     sd = DATA.get("src") or {}
     ad = app_data_dir(sd.get("db_dir"))
     init_store(ad)
-    mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd())
+    mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
