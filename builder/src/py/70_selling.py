@@ -121,7 +121,8 @@ def sell_norm(raw):
                               "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
                               "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0)},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
-                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0)})
+                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
+                              "be": lg.get("be"), "trail": lg.get("trail")})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
@@ -260,7 +261,7 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
         out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
-                    "j0": r[1], "spec": lg["strike"]})
+                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
         for typ in ("CE", "PE"):
@@ -289,7 +290,76 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     return out, spot
 
 
-def sell_backtest(D, raw, progress=None, only_day=None):
+def unified_to_sell_cfg(st, cs):
+    """একীভূত Case(legs[]) → সেলিং-ইঞ্জিনের কনফিগ"""
+    G = st["general"]
+    legs = []
+    for lg in cs["legs"]:
+        sk = lg["strike"]
+        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
+        tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
+        if lg["action"] == "SELL" and tp > 0:
+            tp = min(max(tp, 0.05), 95.0)
+        legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
+                     "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
+    bk = cs["basket"]
+    return {"name": cs["name"], "template": cs["name"], "legs": legs,
+            "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
+            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
+                      "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+            "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
+            "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
+            "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
+
+
+def day_filters(D, eligible, G, te_m):
+    """IVP ও গ্যাপ ফিল্টার (একক-লেগ পথের জন্য)। ফেরত: অনুমোদিত দিনের সেট ও বাদের কারণ"""
+    ok, skipped = set(), {}
+    need_iv = G["ivp_min"] > 0 or G["ivp_max"] < 100
+    ivh = {}
+    if need_iv:
+        for d, ex in eligible:
+            te = d * 1440 + te_m
+            spot = _spot_at(D, te)
+            stk = D.strikes.get((ex, "CE"))
+            if spot is None or stk is None:
+                continue
+            s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
+            r, rp = _find_ct(D, ex, "CE", s_, te), _find_ct(D, ex, "PE", s_, te)
+            if r is None:
+                continue
+            T = _T_years(ex, te)
+            v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
+            if rp is not None:
+                v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
+                v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
+            if np.isfinite(v):
+                ivh[d] = float(v)
+    ivd = sorted(ivh)
+    for d, ex in eligible:
+        if need_iv:
+            iv_now = ivh.get(d)
+            past = [ivh[x] for x in ivd if x < d][-60:]
+            ivp = None
+            if iv_now is not None and len(past) >= 10:
+                ivp = 100.0 * sum(1 for x in past if x <= iv_now) / len(past)
+            if ivp is None or ivp < G["ivp_min"] or ivp > G["ivp_max"]:
+                skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
+                continue
+        if G["gap_max"] > 0:
+            i0 = int(np.searchsorted(D.day, d))
+            j0 = int(np.searchsorted(D.du, d))
+            if j0 > 0 and i0 < len(D.o) and abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100 > G["gap_max"]:
+                skipped["গ্যাপ ফিল্টার"] = skipped.get("গ্যাপ ফিল্টার", 0) + 1
+                continue
+        ok.add(d)
+    return ok, skipped
+
+
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
@@ -315,6 +385,8 @@ def sell_backtest(D, raw, progress=None, only_day=None):
             eligible.append((d, ex))
     if only_day is not None:
         eligible = [x for x in eligible if x[0] == only_day]
+    if etimes is not None:
+        eligible = [x for x in eligible if x[0] in etimes]
     # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): প্রতিদিন এন্ট্রি-সময়ে ATM IV
     ivh = {}
     for d, ex in eligible:
@@ -344,8 +416,12 @@ def sell_backtest(D, raw, progress=None, only_day=None):
     for di, (d, ex) in enumerate(eligible):
         if progress and di % 10 == 0:
             progress(di / total)
-        te = d * 1440 + te_m
+        te = int(etimes[d]) if etimes is not None else d * 1440 + te_m
         sqt = d * 1440 + sq_m
+        if time_stop and time_stop > 0:
+            sqt = min(sqt, te + int(time_stop))
+        if now is not None and te > now:
+            continue
         # IV-ফিল্টার
         iv_now = ivh.get(d)
         ivp = None
@@ -386,10 +462,16 @@ def sell_backtest(D, raw, progress=None, only_day=None):
             if L["tp"] > 0:
                 L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
+        if cfg["margin"].get("flat_naked"):
+            has_h = any(x["act"] == "BUY" for x in legs)
+            margin = float(cfg["margin"]["flat_hedged"] if has_h else cfg["margin"]["flat_naked"]) * mult * max(1, max(x["lots"] for x in legs if x["act"] == "SELL") if any(x["act"] == "SELL" for x in legs) else 1)
         sl_b, tp_b = X["basket_sl"] * mult, X["basket_tp"] * mult
         lock_at, lock_to = X["lock_at"] * mult, X["lock_to"] * mult
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
         allt = np.unique(np.concatenate([x["ct"][0][(x["ct"][0] >= te) & (x["ct"][0] <= sqt)] for x in legs]))
+        if now is not None:
+            allt = allt[allt <= now]
+        is_open_now = False
         peak = -1e18
         low = 1e18
         pend = []
@@ -447,8 +529,33 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                     x["t_out"] = t
                     x["why"] = "Leg " + hit[0]
                     stopped.append((x, hit[0]))
+            # লেগ-লেভেল ব্রেকইভেন / ট্রেইলিং (শুধু % মোড)
+            for x in all_legs:
+                if not x["open"] or id(x) not in bars:
+                    continue
+                o_, h_, l_, c_ = bars[id(x)]
+                e0 = x["entry_raw"]
+                if x["act"] == "SELL":
+                    x["best"] = min(x.get("best", e0), l_)
+                    fav = (e0 - x["best"]) / e0 * 100.0
+                else:
+                    x["best"] = max(x.get("best", e0), h_)
+                    fav = (x["best"] - e0) / e0 * 100.0
+                be_, tr_ = x.get("be") or {}, x.get("trail") or {}
+                if be_.get("on") and fav >= float(be_.get("val", 0) or 0):
+                    x["sl_px"] = e0 if x["sl_px"] is None else (min(x["sl_px"], e0) if x["act"] == "SELL" else max(x["sl_px"], e0))
+                if tr_.get("mode") == "pct" and float(tr_.get("val", 0) or 0) > 0 and fav >= float(tr_.get("act", 0) or 0):
+                    dist = float(tr_["val"]) / 100.0
+                    if x["act"] == "SELL":
+                        ns = x["best"] * (1 + dist)
+                        x["sl_px"] = ns if x["sl_px"] is None else min(x["sl_px"], ns)
+                    else:
+                        ns = max(x["best"] * (1 - dist), 0.05)
+                        x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
+                if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:
+                    done_reason = "Leg SL → সব বন্ধ"
                 if kind == "SL":
                     if R["sl_to_cost"]:
                         for y in all_legs:
@@ -527,8 +634,12 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                             all_legs.append(nl)
                             nadj += 1
                             events.append("%s অ্যাডজাস্ট: %s %d → %d" % (hm_str(t % 1440), win["opt"], int(win["strike"]), int(best[1])))
+            if xset and t > te and t in xset and not done_reason:
+                done_reason = "Signal Exit"
             if done_reason:
                 break
+        if now is not None and not done_reason and t_end < sqt:
+            is_open_now = True
         # শেষ: সেল লেগ আগে, হেজ পরে ক্লোজ (খরচের হিসাবে একই)
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
@@ -553,7 +664,8 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
-                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0})
+                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
+                       "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -652,7 +764,23 @@ def sell_preview(D, raw, date_str=None):
         raise ValueError("এই তারিখে এক্সপায়ারি পাওয়া গেল না")
     ex = exps[k]
     te = d * 1440 + hm(E["time"])
+    _i = int(np.searchsorted(D.t, te))
+    if _i < len(D.t) and D.t[_i] < (d + 1) * 1440:
+        te = int(D.t[_i])                       # সঠিক সময়ে বার না থাকলে পরের প্রথম বার
     legs, spot = _sell_day_setup(D, cfg, d, ex, te)
+    if legs is None and not date_str:                 # তারিখ না দিলে পেছনের দিকে প্রথম কাজের দিন
+        for d2 in sorted([x for x in days if x < d], reverse=True)[:25]:
+            k2 = bisect.bisect_left(exps, d2 + int(E["min_dte"]))
+            if k2 >= len(exps):
+                continue
+            te2 = d2 * 1440 + hm(E["time"])
+            _j = int(np.searchsorted(D.t, te2))
+            if _j < len(D.t) and D.t[_j] < (d2 + 1) * 1440:
+                te2 = int(D.t[_j])
+            l2, sp2 = _sell_day_setup(D, cfg, d2, exps[k2], te2)
+            if l2 is not None:
+                d, ex, te, legs, spot = d2, exps[k2], te2, l2, sp2
+                break
     if legs is None:
         raise ValueError("এই দিনে বাস্কেট বানানো যায়নি: %s" % spot)
     lot = D.exp_lot.get(ex, 1)

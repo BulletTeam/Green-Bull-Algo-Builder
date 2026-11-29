@@ -81,7 +81,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
     wmask = (emod >= w0) & (emod <= w1)
     first_of_day = np.r_[True, B.day[1:] != B.day[:-1]]
 
-    cases = []
+    cases, mcases = [], []
+    et_cache = {}
     for ci, cs in enumerate(st["cases"]):
         if not cs["on"] or PM:
             continue
@@ -93,17 +94,28 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 SRC_CACHE["cond"].clear()
             SRC_CACHE["cond"][cc] = hit
         ent = hit[0]
-        if ent is None:
-            continue
-        if G["fresh"]:
-            prev = np.r_[False, ent[:-1]]
+        trig = cs["trigger"]
+        et = hm(cs["entry_time"])
+        if trig == "time":
+            m_ = emod >= et
+            prev = np.r_[False, m_[:-1]]
             prev[first_of_day] = False
-            sig = ent & ~prev
+            sg_ = m_ & ~prev & (emod < sq)
         else:
-            sig = ent
+            if ent is None:
+                continue
+            if G["fresh"]:
+                prev = np.r_[False, ent[:-1]]
+                prev[first_of_day] = False
+                sig = ent & ~prev
+            else:
+                sig = ent
+            sg_ = sig & wmask
+            if trig == "both":
+                sg_ = sg_ & (emod >= et)
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
-        cases.append((ci, cs, sig & wmask, xs))
+        (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
 
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
@@ -118,13 +130,22 @@ def backtest(D, raw, light=False, progress=None, now=None):
         ex = exps[k]
         if G["skip_expiry_day"] and ex == d:
             continue
+        if ((d + 3) % 7) not in G["dows"] or ex - d > G["max_dte"]:
+            continue
         lo, hi = D.exp_range[ex]
         if lo <= d * 1440 + 1439 and hi >= d * 1440:
             eligible.append((d, ex))
+    if G["ivp_min"] > 0 or G["ivp_max"] < 100 or G["gap_max"] > 0:
+        ok_days, sk_f = day_filters(D, eligible, G, hm(G["win_from"]))
+        eligible_all = eligible
+        eligible = [x for x in eligible if x[0] in ok_days]
+    else:
+        sk_f = {}
 
     PS = prem_signals(D, st, {ex for _, ex in eligible}) if PM else None
     pcases = [(ci, cs) for ci, cs in enumerate(st["cases"]) if cs["on"]] if PM else []
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
+    skipped.update(sk_f)
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
@@ -185,9 +206,13 @@ def backtest(D, raw, light=False, progress=None, now=None):
         sl0 = sl
         tm, tv = cs["tp"]["mode"], float(cs["tp"]["val"])
         if tm == "pct":
+            if side == -1:
+                tv = min(max(tv, 0.05), 95.0)      # সেল-লেগে TP ≤ ৯৫% (প্রিমিয়াম শূন্য ছোঁয়া অসম্ভব)
             tp = raw_e * (1 + side * tv / 100)
         elif tm == "pts":
             tp = raw_e + side * tv
+            if side == -1:
+                tp = max(tp, 0.05)
         elif tm == "rr" and sl is not None:
             tp = raw_e + side * tv * abs(raw_e - sl)
         # ---- আংশিক প্রফিট বুকিং (T1/T2) — লট পূর্ণসংখ্যায়, অন্তত ১ লট রানারের জন্য থাকে ----
@@ -508,6 +533,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 "rret": round(r["rret"], 2),
                 "r": round(r["net"] / r["risk"], 2) if r["risk"] else None,
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
+                "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
                 "open": bool(r["is_open"]), "rem": r["rem"], "slx": r.get("sl_now"), "tpx": r.get("tp_now"),
                 "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init")})
             ntr += 1
@@ -517,6 +543,41 @@ def backtest(D, raw, light=False, progress=None, now=None):
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
+    if PM and any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"] = 1
+    for (ci, cs, sg, xs) in mcases:
+        etimes = {}
+        for d, ex in eligible:
+            i0, i1 = int(np.searchsorted(B.day, d, "left")), int(np.searchsorted(B.day, d, "right"))
+            idx = np.flatnonzero(sg[i0:i1])
+            if len(idx):
+                te_ = int(B.e[i0 + int(idx[0])]) + G["delay"] * int(D.base)
+                if te_ < (d + 1) * 1440:
+                    etimes[d] = te_
+        if not etimes:
+            continue
+        try:
+            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs, time_stop=cs["time_stop"], now=now)
+        except ValueError as e_:
+            skipped["বাস্কেট: %s" % e_] = 1
+            continue
+        for k_, v_ in rb["meta"].get("skipped", {}).items():
+            skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
+        for t in rb["trades"]:
+            te_ = t.pop("te_abs")
+            sells = [x for x in t["legs"] if x["act"] == "SELL"] or t["legs"]
+            qtot = max(1, sum(x["qty"] for x in sells))
+            cred_in = sum((x["entry"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
+            cred_out = sum((x["exit"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
+            mg = t.get("margin") or 0.0
+            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]), entry=round(cred_in, 2), exit=round(cred_out, 2),
+                     ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
+                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
+                     mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
+                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0)
+            trades.append(t)
+    if mcases:
+        trades.sort(key=lambda t: (t["date"], t["in"]))
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     split_date = days_list[cut] if 0 < cut < len(days_list) else None
@@ -526,7 +587,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
     out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
            "meta": {"days": len(days_list), "from": days_list[0] if days_list else None,
                     "to": days_list[-1] if days_list else None, "split_date": split_date,
-                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases)),
+                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
                     "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
                              if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}}
     if light == "trades":
@@ -589,7 +650,7 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     mfe = np.array([abs(t["mfe"]) for t in trades], float)
     mae = np.array([abs(t["mae"]) for t in trades], float)
     eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    dep = np.array([t["entry"] * t["qty"] for t in trades], float)
+    dep = np.array([(t.get("deployed") or t["entry"] * t["qty"]) for t in trades], float)
     out = {"sharpe": float(sharpe), "sortino": float(sortino), "calmar": float(calmar), "sqn": sqn, "eratio": eratio,
            "ann_net": ann, "ann_pct": 100.0 * ann / cap if cap else 0.0, "uw_max": int(best), "uw_now": int(uw), "days": nd,
            "avg_deployed": float(dep.mean()), "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if dep.sum() > 0 else 0.0,

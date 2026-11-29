@@ -526,6 +526,8 @@ def paper_start(payload):
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
+    if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
     D = DATA["D"]
     sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
@@ -634,13 +636,20 @@ def start_job(kind, payload):
                 elif kind == "sell":
                     res = sell_backtest(D, payload["settings"], progress=prog)
                 elif kind == "sellprev":
-                    res = sell_preview(D, payload["settings"], (payload.get("opts") or {}).get("date"))
+                    o_ = payload.get("opts") or {}
+                    cfg_ = payload["settings"]
+                    if "cases" in (cfg_ or {}):            # একীভূত Case → সেলিং-কনফিগ
+                        st_ = norm_settings(cfg_)
+                        ci_ = int(o_.get("case", 0))
+                        cfg_ = unified_to_sell_cfg(st_, st_["cases"][ci_])
+                        cfg_["entry"]["time"] = st_["cases"][ci_]["entry_time"] if st_["cases"][ci_]["trigger"] != "cond" else st_["general"]["win_from"]
+                    res = sell_preview(D, cfg_, o_.get("date"))
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
                     res = stress_test(D, payload["settings"])
                 elif kind == "advise2":
-                    res = advise2(D, payload["settings"], payload.get("opts", {}), progress=prog)
+                    res = advise3(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise":
                     res = advise(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "multi":
@@ -694,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, HTML, "text/html")
             if u.path == "/api/meta":
                 return self._json({"sources": SOURCES, "ops": OPS, "defaults": default_settings(),
-                                   "case": default_case(1), "slot": slot(), "info": data_info(),
+                                   "case": default_case(1), "slot": slot(), "info": data_info(), "case_templates": case_templates(),
                                    "sell": {"templates": sell_templates(), "defaults": sell_defaults()},
                                    "datasets": (datasets_info(DATA["src"]["db_dir"]) if (DATA.get("src") or {}).get("mode") == "db" else None),
                                    "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": VAULT.root()})

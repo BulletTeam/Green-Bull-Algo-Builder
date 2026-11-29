@@ -16,9 +16,82 @@ def default_case(i=1):
         "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "pct", "val": 40},
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
+        "trigger": "cond", "entry_time": "09:20",
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0},
+        "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
     }
+
+
+LEG_KEYS = ("action", "opt", "strike", "sl", "tp", "trail", "be", "tg")
+
+
+def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
+    c = default_case(1)
+    return {"action": action, "opt": opt, "role": role, "exp": "near", "lots": lots,
+            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30},
+            "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "none", "val": 40}, "trail": copy.deepcopy(c["trail"]), "be": {"on": False, "val": 20},
+            "tg": copy.deepcopy(c["tg"])}
+
+
+def leg_from_case(c):
+    """পুরনো একক-লেগ Case-এর সংশ্লিষ্ট ক্ষেত্র থেকে ১টি লেগ"""
+    lg = {"role": "main", "exp": "near", "lots": 1}
+    for k in LEG_KEYS:
+        lg[k] = copy.deepcopy(c[k])
+    lg["strike"].setdefault("delta", 0.25)
+    return lg
+
+
+def case_templates():
+    """Quick Strategy Template: Case-এর trigger/basket/legs একসাথে বসায়"""
+    L = default_leg
+    def sell(opt, off=0, sl=30, role="main", lots=1):
+        g = L("SELL", opt, role, off, lots)
+        g["sl"] = {"mode": "pct", "val": sl}
+        g["tp"] = {"mode": "none", "val": 50}
+        return g
+    def delta(opt, d, sl=30):
+        g = sell(opt, 0, sl)
+        g["strike"]["mode"] = "delta"
+        g["strike"]["delta"] = d
+        return g
+    def hedge(opt, off):
+        g = L("BUY", opt, "hedge", off)
+        g["sl"] = {"mode": "none", "val": 20}
+        return g
+    tm = {"trigger": "time", "entry_time": "09:20"}
+    bk = lambda **kw: dict({"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0}, **kw)
+    return {
+        "buy_ce": {"name": "Single Buy CE", "opt": "CE", "trigger": "cond", "basket": bk(), "legs": [L("BUY", "CE")]},
+        "buy_pe": {"name": "Single Buy PE", "opt": "PE", "trigger": "cond", "basket": bk(), "legs": [L("BUY", "PE")]},
+        "short_straddle": dict(tm, name="Short Straddle", basket=bk(on_leg_sl="cost"), legs=[sell("CE"), sell("PE")]),
+        "short_strangle": dict(tm, name="Short Strangle", basket=bk(on_leg_sl="cost"), legs=[delta("CE", 0.20), delta("PE", 0.20)]),
+        "iron_fly": dict(tm, name="Iron Fly", basket=bk(on_leg_sl="cost"), legs=[hedge("CE", 6), hedge("PE", 6), sell("CE"), sell("PE")]),
+        "iron_condor": dict(tm, name="Iron Condor", basket=bk(on_leg_sl="cost"), legs=[hedge("CE", 8), hedge("PE", 8), delta("CE", 0.20), delta("PE", 0.20)]),
+        "bull_put": dict(tm, name="Bull Put Spread", basket=bk(), legs=[hedge("PE", 6), sell("PE", 2, 35)]),
+        "bear_call": dict(tm, name="Bear Call Spread", basket=bk(), legs=[hedge("CE", 6), sell("CE", 2, 35)]),
+    }
+
+
+def _norm_leg(lg, name="Case"):
+    d = default_leg()
+    lg = lg or {}
+    out = deep_merge(d, {k: v for k, v in lg.items() if k not in ("strike",)})
+    sk = deep_merge(d["strike"], lg.get("strike") or {})
+    if sk.get("mode") not in ("offset", "prem", "delta"):
+        sk["mode"] = "offset"
+    for k in ("off", "prem", "delta", "band"):
+        sk[k] = float(sk.get(k, 0) or 0)
+    sk["off"] = int(sk["off"])
+    out["strike"] = sk
+    out["action"] = "SELL" if str(out.get("action", "BUY")).upper() == "SELL" else "BUY"
+    out["opt"] = "PE" if str(out.get("opt", "CE")).upper() == "PE" else "CE"
+    out["role"] = "hedge" if out.get("role") == "hedge" else "main"
+    out["exp"] = "next" if out.get("exp") in ("next", 1) else "near"
+    out["lots"] = max(1, int(float(out.get("lots", 1) or 1)))
+    return out
 
 
 def default_settings():
@@ -31,6 +104,8 @@ def default_settings():
             "brokerage": 20, "slip": 0.5, "charges_pct": 0.15,
             "sl_first": True, "split": 0, "chart": "spot",
             "size_mode": "fixed", "risk_pct": 1.0, "max_lots": 20, "delay": 0,
+            "max_dte": 60, "dows": [0, 1, 2, 3, 4], "ivp_min": 0, "ivp_max": 100, "gap_max": 0,
+            "margin_naked": 140000, "margin_hedged": 55000,
         },
         "ind": {
             "ma1": {"type": "ema", "len": 5, "tf": 0, "src": "close"},
@@ -76,6 +151,27 @@ def norm_settings(inp):
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
         for part in ("entry", "exit"):
             m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
+        raw_legs = c.get("legs")
+        if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
+            lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
+            for k in LEG_KEYS:
+                m[k] = copy.deepcopy(lg1[k])
+            m["legs"] = [lg1]
+        elif raw_legs and len(raw_legs) > 1:
+            m["legs"] = [_norm_leg(x) for x in raw_legs]
+            m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
+        else:
+            m["legs"] = [leg_from_case(m)]
+        if m.get("trigger") not in ("cond", "time", "both"):
+            m["trigger"] = "cond"
+        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
+            m["entry_time"] = "09:20"
+        bk = deep_merge(dc["basket"], m.get("basket") or {})
+        bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
+        bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
+        bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
     for k in ("tf", "lots", "max_trades", "min_dte", "split"):
@@ -83,12 +179,25 @@ def norm_settings(inp):
     for k in ("capital", "day_loss", "day_profit", "brokerage", "slip", "charges_pct", "risk_pct"):
         G[k] = float(G[k])
     G["max_lots"] = max(1, int(float(G.get("max_lots", 20) or 20)))
+    G["max_dte"] = max(0, int(float(G.get("max_dte", 60) or 0)))
+    G["dows"] = sorted({int(x) for x in (G.get("dows") or []) if 0 <= int(x) <= 4}) or [0, 1, 2, 3, 4]
+    for k in ("ivp_min", "ivp_max", "gap_max", "margin_naked", "margin_hedged"):
+        G[k] = float(G.get(k, 0) or 0)
+    if G["ivp_max"] <= 0:
+        G["ivp_max"] = 100.0
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
     if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
     for c in st["cases"]:
+        for lg in c["legs"]:
+            if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
+                lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
+        if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
+            c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
+        if len(c["legs"]) == 1:
+            c["legs"] = [leg_from_case(c)]
         tg = c["tg"]
         tg["on"] = bool(tg.get("on"))
         if tg.get("unit") not in ("pct", "pts", "rr"):

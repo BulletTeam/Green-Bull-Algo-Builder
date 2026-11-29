@@ -680,9 +680,9 @@ def compute_sources(D, tf, ind):
             trend = -1
         if i >= d0 + 2:
             if lo_[i] > hi_[i - 2]:
-                fvgb[i] = (lo_[i] - hi_[i - 2]) / cl_[i] * 100
+                fvgb[i] = (lo_[i] - hi_[i - 2]) / (cl_[i] if cl_[i] else 1e-9) * 100
             if hi_[i] < lo_[i - 2]:
-                fvgs[i] = (lo_[i - 2] - hi_[i]) / cl_[i] * 100
+                fvgs[i] = (lo_[i - 2] - hi_[i]) / (cl_[i] if cl_[i] else 1e-9) * 100
         if i > d0 and hi_[i] < hi_[i - 1] and lo_[i] > lo_[i - 1]:
             insb[i] = 1
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:
@@ -765,9 +765,82 @@ def default_case(i=1):
         "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "pct", "val": 40},
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
+        "trigger": "cond", "entry_time": "09:20",
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0},
+        "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
     }
+
+
+LEG_KEYS = ("action", "opt", "strike", "sl", "tp", "trail", "be", "tg")
+
+
+def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
+    c = default_case(1)
+    return {"action": action, "opt": opt, "role": role, "exp": "near", "lots": lots,
+            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30},
+            "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "none", "val": 40}, "trail": copy.deepcopy(c["trail"]), "be": {"on": False, "val": 20},
+            "tg": copy.deepcopy(c["tg"])}
+
+
+def leg_from_case(c):
+    """পুরনো একক-লেগ Case-এর সংশ্লিষ্ট ক্ষেত্র থেকে ১টি লেগ"""
+    lg = {"role": "main", "exp": "near", "lots": 1}
+    for k in LEG_KEYS:
+        lg[k] = copy.deepcopy(c[k])
+    lg["strike"].setdefault("delta", 0.25)
+    return lg
+
+
+def case_templates():
+    """Quick Strategy Template: Case-এর trigger/basket/legs একসাথে বসায়"""
+    L = default_leg
+    def sell(opt, off=0, sl=30, role="main", lots=1):
+        g = L("SELL", opt, role, off, lots)
+        g["sl"] = {"mode": "pct", "val": sl}
+        g["tp"] = {"mode": "none", "val": 50}
+        return g
+    def delta(opt, d, sl=30):
+        g = sell(opt, 0, sl)
+        g["strike"]["mode"] = "delta"
+        g["strike"]["delta"] = d
+        return g
+    def hedge(opt, off):
+        g = L("BUY", opt, "hedge", off)
+        g["sl"] = {"mode": "none", "val": 20}
+        return g
+    tm = {"trigger": "time", "entry_time": "09:20"}
+    bk = lambda **kw: dict({"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0}, **kw)
+    return {
+        "buy_ce": {"name": "Single Buy CE", "opt": "CE", "trigger": "cond", "basket": bk(), "legs": [L("BUY", "CE")]},
+        "buy_pe": {"name": "Single Buy PE", "opt": "PE", "trigger": "cond", "basket": bk(), "legs": [L("BUY", "PE")]},
+        "short_straddle": dict(tm, name="Short Straddle", basket=bk(on_leg_sl="cost"), legs=[sell("CE"), sell("PE")]),
+        "short_strangle": dict(tm, name="Short Strangle", basket=bk(on_leg_sl="cost"), legs=[delta("CE", 0.20), delta("PE", 0.20)]),
+        "iron_fly": dict(tm, name="Iron Fly", basket=bk(on_leg_sl="cost"), legs=[hedge("CE", 6), hedge("PE", 6), sell("CE"), sell("PE")]),
+        "iron_condor": dict(tm, name="Iron Condor", basket=bk(on_leg_sl="cost"), legs=[hedge("CE", 8), hedge("PE", 8), delta("CE", 0.20), delta("PE", 0.20)]),
+        "bull_put": dict(tm, name="Bull Put Spread", basket=bk(), legs=[hedge("PE", 6), sell("PE", 2, 35)]),
+        "bear_call": dict(tm, name="Bear Call Spread", basket=bk(), legs=[hedge("CE", 6), sell("CE", 2, 35)]),
+    }
+
+
+def _norm_leg(lg, name="Case"):
+    d = default_leg()
+    lg = lg or {}
+    out = deep_merge(d, {k: v for k, v in lg.items() if k not in ("strike",)})
+    sk = deep_merge(d["strike"], lg.get("strike") or {})
+    if sk.get("mode") not in ("offset", "prem", "delta"):
+        sk["mode"] = "offset"
+    for k in ("off", "prem", "delta", "band"):
+        sk[k] = float(sk.get(k, 0) or 0)
+    sk["off"] = int(sk["off"])
+    out["strike"] = sk
+    out["action"] = "SELL" if str(out.get("action", "BUY")).upper() == "SELL" else "BUY"
+    out["opt"] = "PE" if str(out.get("opt", "CE")).upper() == "PE" else "CE"
+    out["role"] = "hedge" if out.get("role") == "hedge" else "main"
+    out["exp"] = "next" if out.get("exp") in ("next", 1) else "near"
+    out["lots"] = max(1, int(float(out.get("lots", 1) or 1)))
+    return out
 
 
 def default_settings():
@@ -780,6 +853,8 @@ def default_settings():
             "brokerage": 20, "slip": 0.5, "charges_pct": 0.15,
             "sl_first": True, "split": 0, "chart": "spot",
             "size_mode": "fixed", "risk_pct": 1.0, "max_lots": 20, "delay": 0,
+            "max_dte": 60, "dows": [0, 1, 2, 3, 4], "ivp_min": 0, "ivp_max": 100, "gap_max": 0,
+            "margin_naked": 140000, "margin_hedged": 55000,
         },
         "ind": {
             "ma1": {"type": "ema", "len": 5, "tf": 0, "src": "close"},
@@ -825,6 +900,27 @@ def norm_settings(inp):
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
         for part in ("entry", "exit"):
             m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
+        raw_legs = c.get("legs")
+        if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
+            lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
+            for k in LEG_KEYS:
+                m[k] = copy.deepcopy(lg1[k])
+            m["legs"] = [lg1]
+        elif raw_legs and len(raw_legs) > 1:
+            m["legs"] = [_norm_leg(x) for x in raw_legs]
+            m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
+        else:
+            m["legs"] = [leg_from_case(m)]
+        if m.get("trigger") not in ("cond", "time", "both"):
+            m["trigger"] = "cond"
+        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
+            m["entry_time"] = "09:20"
+        bk = deep_merge(dc["basket"], m.get("basket") or {})
+        bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
+        bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
+        bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
     for k in ("tf", "lots", "max_trades", "min_dte", "split"):
@@ -832,12 +928,25 @@ def norm_settings(inp):
     for k in ("capital", "day_loss", "day_profit", "brokerage", "slip", "charges_pct", "risk_pct"):
         G[k] = float(G[k])
     G["max_lots"] = max(1, int(float(G.get("max_lots", 20) or 20)))
+    G["max_dte"] = max(0, int(float(G.get("max_dte", 60) or 0)))
+    G["dows"] = sorted({int(x) for x in (G.get("dows") or []) if 0 <= int(x) <= 4}) or [0, 1, 2, 3, 4]
+    for k in ("ivp_min", "ivp_max", "gap_max", "margin_naked", "margin_hedged"):
+        G[k] = float(G.get(k, 0) or 0)
+    if G["ivp_max"] <= 0:
+        G["ivp_max"] = 100.0
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
     if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
     for c in st["cases"]:
+        for lg in c["legs"]:
+            if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
+                lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
+        if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
+            c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
+        if len(c["legs"]) == 1:
+            c["legs"] = [leg_from_case(c)]
         tg = c["tg"]
         tg["on"] = bool(tg.get("on"))
         if tg.get("unit") not in ("pct", "pts", "rr"):
@@ -1090,7 +1199,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
     wmask = (emod >= w0) & (emod <= w1)
     first_of_day = np.r_[True, B.day[1:] != B.day[:-1]]
 
-    cases = []
+    cases, mcases = [], []
+    et_cache = {}
     for ci, cs in enumerate(st["cases"]):
         if not cs["on"] or PM:
             continue
@@ -1102,17 +1212,28 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 SRC_CACHE["cond"].clear()
             SRC_CACHE["cond"][cc] = hit
         ent = hit[0]
-        if ent is None:
-            continue
-        if G["fresh"]:
-            prev = np.r_[False, ent[:-1]]
+        trig = cs["trigger"]
+        et = hm(cs["entry_time"])
+        if trig == "time":
+            m_ = emod >= et
+            prev = np.r_[False, m_[:-1]]
             prev[first_of_day] = False
-            sig = ent & ~prev
+            sg_ = m_ & ~prev & (emod < sq)
         else:
-            sig = ent
+            if ent is None:
+                continue
+            if G["fresh"]:
+                prev = np.r_[False, ent[:-1]]
+                prev[first_of_day] = False
+                sig = ent & ~prev
+            else:
+                sig = ent
+            sg_ = sig & wmask
+            if trig == "both":
+                sg_ = sg_ & (emod >= et)
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
-        cases.append((ci, cs, sig & wmask, xs))
+        (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
 
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
     d_to = day_int(G["to"]) if G["to"] else 10 ** 9
@@ -1127,13 +1248,22 @@ def backtest(D, raw, light=False, progress=None, now=None):
         ex = exps[k]
         if G["skip_expiry_day"] and ex == d:
             continue
+        if ((d + 3) % 7) not in G["dows"] or ex - d > G["max_dte"]:
+            continue
         lo, hi = D.exp_range[ex]
         if lo <= d * 1440 + 1439 and hi >= d * 1440:
             eligible.append((d, ex))
+    if G["ivp_min"] > 0 or G["ivp_max"] < 100 or G["gap_max"] > 0:
+        ok_days, sk_f = day_filters(D, eligible, G, hm(G["win_from"]))
+        eligible_all = eligible
+        eligible = [x for x in eligible if x[0] in ok_days]
+    else:
+        sk_f = {}
 
     PS = prem_signals(D, st, {ex for _, ex in eligible}) if PM else None
     pcases = [(ci, cs) for ci, cs in enumerate(st["cases"]) if cs["on"]] if PM else []
     skipped = {"ডেটা নেই (কন্ট্র্যাক্টে বার নেই)": 0, "স্ট্রাইক পাওয়া যায়নি": 0}
+    skipped.update(sk_f)
     trades = []
     slip = G["slip"]
     sl_first = bool(G["sl_first"])
@@ -1194,9 +1324,13 @@ def backtest(D, raw, light=False, progress=None, now=None):
         sl0 = sl
         tm, tv = cs["tp"]["mode"], float(cs["tp"]["val"])
         if tm == "pct":
+            if side == -1:
+                tv = min(max(tv, 0.05), 95.0)      # সেল-লেগে TP ≤ ৯৫% (প্রিমিয়াম শূন্য ছোঁয়া অসম্ভব)
             tp = raw_e * (1 + side * tv / 100)
         elif tm == "pts":
             tp = raw_e + side * tv
+            if side == -1:
+                tp = max(tp, 0.05)
         elif tm == "rr" and sl is not None:
             tp = raw_e + side * tv * abs(raw_e - sl)
         # ---- আংশিক প্রফিট বুকিং (T1/T2) — লট পূর্ণসংখ্যায়, অন্তত ১ লট রানারের জন্য থাকে ----
@@ -1517,6 +1651,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 "rret": round(r["rret"], 2),
                 "r": round(r["net"] / r["risk"], 2) if r["risk"] else None,
                 "dte": int(ex - d), "dow": DOWN[(d + 3) % 7], "legs": r["legs"],
+                "deployed": round((float(G["margin_naked"]) * (r["qty"] // max(lot, 1))) if cs["action"] == "SELL" else r["entry_eff"] * r["qty"], 0),
                 "open": bool(r["is_open"]), "rem": r["rem"], "slx": r.get("sl_now"), "tpx": r.get("tp_now"),
                 "slh": [[hm_str(a), round(b, 2)] for a, b in r.get("slh", [])], "sl0": r.get("sl_init")})
             ntr += 1
@@ -1526,6 +1661,41 @@ def backtest(D, raw, light=False, progress=None, now=None):
             if (G["day_loss"] > 0 and dpnl <= -G["day_loss"]) or (G["day_profit"] > 0 and dpnl >= G["day_profit"]):
                 break
 
+    if PM and any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        skipped["প্রিমিয়াম-চার্ট মোডে মাল্টি-লেগ বাদ"] = 1
+    for (ci, cs, sg, xs) in mcases:
+        etimes = {}
+        for d, ex in eligible:
+            i0, i1 = int(np.searchsorted(B.day, d, "left")), int(np.searchsorted(B.day, d, "right"))
+            idx = np.flatnonzero(sg[i0:i1])
+            if len(idx):
+                te_ = int(B.e[i0 + int(idx[0])]) + G["delay"] * int(D.base)
+                if te_ < (d + 1) * 1440:
+                    etimes[d] = te_
+        if not etimes:
+            continue
+        try:
+            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs, time_stop=cs["time_stop"], now=now)
+        except ValueError as e_:
+            skipped["বাস্কেট: %s" % e_] = 1
+            continue
+        for k_, v_ in rb["meta"].get("skipped", {}).items():
+            skipped["[%s] %s" % (cs["name"], k_)] = skipped.get("[%s] %s" % (cs["name"], k_), 0) + v_
+        for t in rb["trades"]:
+            te_ = t.pop("te_abs")
+            sells = [x for x in t["legs"] if x["act"] == "SELL"] or t["legs"]
+            qtot = max(1, sum(x["qty"] for x in sells))
+            cred_in = sum((x["entry"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
+            cred_out = sum((x["exit"] * x["qty"]) * (1 if x["act"] == "SELL" else -1) for x in t["legs"]) / qtot
+            mg = t.get("margin") or 0.0
+            t.update(case=cs["name"], side="BASKET %d লেগ" % len(cs["legs"]), entry=round(cred_in, 2), exit=round(cred_out, 2),
+                     ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
+                     ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
+                     mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
+                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0)
+            trades.append(t)
+    if mcases:
+        trades.sort(key=lambda t: (t["date"], t["in"]))
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
     split_date = days_list[cut] if 0 < cut < len(days_list) else None
@@ -1535,7 +1705,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
     out = {"stats": {"all": calc_stats(trades, cap), "train": calc_stats(tr_tr, cap), "test": calc_stats(tr_te, cap)},
            "meta": {"days": len(days_list), "from": days_list[0] if days_list else None,
                     "to": days_list[-1] if days_list else None, "split_date": split_date,
-                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases)),
+                    "skipped": skipped, "cases_active": (len(pcases) if PM else len(cases) + len(mcases)),
                     "warn": (["আংশিক প্রফিট বুকিং চালু, কিন্তু লট ১ — ভাগ করা যায় না। লট কমপক্ষে ২ দিন।"]
                              if G["lots"] < 2 and any(c["on"] and c["tg"]["on"] for c in st["cases"]) else [])}}
     if light == "trades":
@@ -1598,7 +1768,7 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     mfe = np.array([abs(t["mfe"]) for t in trades], float)
     mae = np.array([abs(t["mae"]) for t in trades], float)
     eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    dep = np.array([t["entry"] * t["qty"] for t in trades], float)
+    dep = np.array([(t.get("deployed") or t["entry"] * t["qty"]) for t in trades], float)
     out = {"sharpe": float(sharpe), "sortino": float(sortino), "calmar": float(calmar), "sqn": sqn, "eratio": eratio,
            "ann_net": ann, "ann_pct": 100.0 * ann / cap if cap else 0.0, "uw_max": int(best), "uw_now": int(uw), "days": nd,
            "avg_deployed": float(dep.mean()), "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if dep.sum() > 0 else 0.0,
@@ -1876,7 +2046,8 @@ def sell_norm(raw):
                               "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
                               "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0)},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
-                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0)})
+                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
+                              "be": lg.get("be"), "trail": lg.get("trail")})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
@@ -2015,7 +2186,7 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
         out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
-                    "j0": r[1], "spec": lg["strike"]})
+                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
         for typ in ("CE", "PE"):
@@ -2044,7 +2215,76 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     return out, spot
 
 
-def sell_backtest(D, raw, progress=None, only_day=None):
+def unified_to_sell_cfg(st, cs):
+    """একীভূত Case(legs[]) → সেলিং-ইঞ্জিনের কনফিগ"""
+    G = st["general"]
+    legs = []
+    for lg in cs["legs"]:
+        sk = lg["strike"]
+        spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
+        tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
+        if lg["action"] == "SELL" and tp > 0:
+            tp = min(max(tp, 0.05), 95.0)
+        legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
+                     "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
+    bk = cs["basket"]
+    return {"name": cs["name"], "template": cs["name"], "legs": legs,
+            "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
+            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
+                      "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+            "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
+            "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
+            "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
+
+
+def day_filters(D, eligible, G, te_m):
+    """IVP ও গ্যাপ ফিল্টার (একক-লেগ পথের জন্য)। ফেরত: অনুমোদিত দিনের সেট ও বাদের কারণ"""
+    ok, skipped = set(), {}
+    need_iv = G["ivp_min"] > 0 or G["ivp_max"] < 100
+    ivh = {}
+    if need_iv:
+        for d, ex in eligible:
+            te = d * 1440 + te_m
+            spot = _spot_at(D, te)
+            stk = D.strikes.get((ex, "CE"))
+            if spot is None or stk is None:
+                continue
+            s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
+            r, rp = _find_ct(D, ex, "CE", s_, te), _find_ct(D, ex, "PE", s_, te)
+            if r is None:
+                continue
+            T = _T_years(ex, te)
+            v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
+            if rp is not None:
+                v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
+                v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
+            if np.isfinite(v):
+                ivh[d] = float(v)
+    ivd = sorted(ivh)
+    for d, ex in eligible:
+        if need_iv:
+            iv_now = ivh.get(d)
+            past = [ivh[x] for x in ivd if x < d][-60:]
+            ivp = None
+            if iv_now is not None and len(past) >= 10:
+                ivp = 100.0 * sum(1 for x in past if x <= iv_now) / len(past)
+            if ivp is None or ivp < G["ivp_min"] or ivp > G["ivp_max"]:
+                skipped["IV ফিল্টার"] = skipped.get("IV ফিল্টার", 0) + 1
+                continue
+        if G["gap_max"] > 0:
+            i0 = int(np.searchsorted(D.day, d))
+            j0 = int(np.searchsorted(D.du, d))
+            if j0 > 0 and i0 < len(D.o) and abs(D.o[i0] / D.dC[j0 - 1] - 1) * 100 > G["gap_max"]:
+                skipped["গ্যাপ ফিল্টার"] = skipped.get("গ্যাপ ফিল্টার", 0) + 1
+                continue
+        ok.add(d)
+    return ok, skipped
+
+
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
@@ -2070,6 +2310,8 @@ def sell_backtest(D, raw, progress=None, only_day=None):
             eligible.append((d, ex))
     if only_day is not None:
         eligible = [x for x in eligible if x[0] == only_day]
+    if etimes is not None:
+        eligible = [x for x in eligible if x[0] in etimes]
     # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): প্রতিদিন এন্ট্রি-সময়ে ATM IV
     ivh = {}
     for d, ex in eligible:
@@ -2099,8 +2341,12 @@ def sell_backtest(D, raw, progress=None, only_day=None):
     for di, (d, ex) in enumerate(eligible):
         if progress and di % 10 == 0:
             progress(di / total)
-        te = d * 1440 + te_m
+        te = int(etimes[d]) if etimes is not None else d * 1440 + te_m
         sqt = d * 1440 + sq_m
+        if time_stop and time_stop > 0:
+            sqt = min(sqt, te + int(time_stop))
+        if now is not None and te > now:
+            continue
         # IV-ফিল্টার
         iv_now = ivh.get(d)
         ivp = None
@@ -2141,10 +2387,16 @@ def sell_backtest(D, raw, progress=None, only_day=None):
             if L["tp"] > 0:
                 L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
+        if cfg["margin"].get("flat_naked"):
+            has_h = any(x["act"] == "BUY" for x in legs)
+            margin = float(cfg["margin"]["flat_hedged"] if has_h else cfg["margin"]["flat_naked"]) * mult * max(1, max(x["lots"] for x in legs if x["act"] == "SELL") if any(x["act"] == "SELL" for x in legs) else 1)
         sl_b, tp_b = X["basket_sl"] * mult, X["basket_tp"] * mult
         lock_at, lock_to = X["lock_at"] * mult, X["lock_to"] * mult
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
         allt = np.unique(np.concatenate([x["ct"][0][(x["ct"][0] >= te) & (x["ct"][0] <= sqt)] for x in legs]))
+        if now is not None:
+            allt = allt[allt <= now]
+        is_open_now = False
         peak = -1e18
         low = 1e18
         pend = []
@@ -2202,8 +2454,33 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                     x["t_out"] = t
                     x["why"] = "Leg " + hit[0]
                     stopped.append((x, hit[0]))
+            # লেগ-লেভেল ব্রেকইভেন / ট্রেইলিং (শুধু % মোড)
+            for x in all_legs:
+                if not x["open"] or id(x) not in bars:
+                    continue
+                o_, h_, l_, c_ = bars[id(x)]
+                e0 = x["entry_raw"]
+                if x["act"] == "SELL":
+                    x["best"] = min(x.get("best", e0), l_)
+                    fav = (e0 - x["best"]) / e0 * 100.0
+                else:
+                    x["best"] = max(x.get("best", e0), h_)
+                    fav = (x["best"] - e0) / e0 * 100.0
+                be_, tr_ = x.get("be") or {}, x.get("trail") or {}
+                if be_.get("on") and fav >= float(be_.get("val", 0) or 0):
+                    x["sl_px"] = e0 if x["sl_px"] is None else (min(x["sl_px"], e0) if x["act"] == "SELL" else max(x["sl_px"], e0))
+                if tr_.get("mode") == "pct" and float(tr_.get("val", 0) or 0) > 0 and fav >= float(tr_.get("act", 0) or 0):
+                    dist = float(tr_["val"]) / 100.0
+                    if x["act"] == "SELL":
+                        ns = x["best"] * (1 + dist)
+                        x["sl_px"] = ns if x["sl_px"] is None else min(x["sl_px"], ns)
+                    else:
+                        ns = max(x["best"] * (1 - dist), 0.05)
+                        x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
+                if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:
+                    done_reason = "Leg SL → সব বন্ধ"
                 if kind == "SL":
                     if R["sl_to_cost"]:
                         for y in all_legs:
@@ -2282,8 +2559,12 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                             all_legs.append(nl)
                             nadj += 1
                             events.append("%s অ্যাডজাস্ট: %s %d → %d" % (hm_str(t % 1440), win["opt"], int(win["strike"]), int(best[1])))
+            if xset and t > te and t in xset and not done_reason:
+                done_reason = "Signal Exit"
             if done_reason:
                 break
+        if now is not None and not done_reason and t_end < sqt:
+            is_open_now = True
         # শেষ: সেল লেগ আগে, হেজ পরে ক্লোজ (খরচের হিসাবে একই)
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
@@ -2308,7 +2589,8 @@ def sell_backtest(D, raw, progress=None, only_day=None):
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
-                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0})
+                       "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
+                       "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -2407,7 +2689,23 @@ def sell_preview(D, raw, date_str=None):
         raise ValueError("এই তারিখে এক্সপায়ারি পাওয়া গেল না")
     ex = exps[k]
     te = d * 1440 + hm(E["time"])
+    _i = int(np.searchsorted(D.t, te))
+    if _i < len(D.t) and D.t[_i] < (d + 1) * 1440:
+        te = int(D.t[_i])                       # সঠিক সময়ে বার না থাকলে পরের প্রথম বার
     legs, spot = _sell_day_setup(D, cfg, d, ex, te)
+    if legs is None and not date_str:                 # তারিখ না দিলে পেছনের দিকে প্রথম কাজের দিন
+        for d2 in sorted([x for x in days if x < d], reverse=True)[:25]:
+            k2 = bisect.bisect_left(exps, d2 + int(E["min_dte"]))
+            if k2 >= len(exps):
+                continue
+            te2 = d2 * 1440 + hm(E["time"])
+            _j = int(np.searchsorted(D.t, te2))
+            if _j < len(D.t) and D.t[_j] < (d2 + 1) * 1440:
+                te2 = int(D.t[_j])
+            l2, sp2 = _sell_day_setup(D, cfg, d2, exps[k2], te2)
+            if l2 is not None:
+                d, ex, te, legs, spot = d2, exps[k2], te2, l2, sp2
+                break
     if legs is None:
         raise ValueError("এই দিনে বাস্কেট বানানো যায়নি: %s" % spot)
     lot = D.exp_lot.get(ex, 1)
@@ -3822,6 +4120,769 @@ def advise2(D, raw, opts, progress=None):
 
 
 # =====================================================================
+#  Advisor v3 — জিরো-লিকেজ কোয়ান্ট বিশেষজ্ঞ (BUY/SELL সচেতন)
+#   * সব বাছাই/র‍্যাংকিং শুধু TRAIN-এ; TEST কেবল শেষে রিপোর্টে
+#   * Walk-Forward-এর পুল অনির্দেশিত (র‍্যান্ডম + বর্তমানের প্রতিবেশী) — ভবিষ্যৎ দেখে বাছা নয়
+#   * এন্ট্রি + এক্সিট রুল অ্যাব্লেশন, ফিল্টার মাইনিং (বৈচিত্র্যসহ), ইন্ডিকেটর/থ্রেশহোল্ড সার্চ
+#   * ডায়াগনসিস, পারটারবেশন টেস্ট, ৩ প্রোফাইল (Safe/Balanced/Aggressive), হেলথ স্কোর
+# =====================================================================
+ADV3_IND_MAP = {"ma1": [("ind.ma1.len", [5, 8, 9, 10, 13, 20, 21, 34, 50])], "ma2": [("ind.ma2.len", [5, 8, 9, 10, 13, 20, 21, 34, 50])], "ma3": [("ind.ma3.len", [10, 20, 21, 34, 50, 100])],
+                "rsi": [("ind.rsi.len", [7, 9, 14, 21])], "adx": [("ind.adx.len", [7, 10, 14, 20])], "dip": [("ind.adx.len", [7, 10, 14, 20])], "dim": [("ind.adx.len", [7, 10, 14, 20])],
+                "atr": [("ind.atr.len", [7, 10, 14, 20])], "bodyatr": [("ind.atr.len", [7, 10, 14, 20])],
+                "st1": [("ind.st1.len", [7, 10, 14]), ("ind.st1.mult", [1.0, 1.5, 2.0, 2.5, 3.0])], "st1dir": [("ind.st1.len", [7, 10, 14]), ("ind.st1.mult", [1.0, 1.5, 2.0, 2.5, 3.0])],
+                "st2": [("ind.st2.len", [7, 10, 14]), ("ind.st2.mult", [2.0, 2.5, 3.0, 4.0])], "st2dir": [("ind.st2.len", [7, 10, 14]), ("ind.st2.mult", [2.0, 2.5, 3.0, 4.0])],
+                "bbup": [("ind.bb.len", [14, 20, 30]), ("ind.bb.mult", [1.5, 2.0, 2.5])], "bblow": [("ind.bb.len", [14, 20, 30]), ("ind.bb.mult", [1.5, 2.0, 2.5])],
+                "bbmid": [("ind.bb.len", [14, 20, 30])], "bbw": [("ind.bb.len", [14, 20, 30]), ("ind.bb.mult", [1.5, 2.0, 2.5])],
+                "donhi": [("ind.don.n", [10, 15, 20, 30])], "donlo": [("ind.don.n", [10, 15, 20, 30])], "orbh": [("ind.orb.mins", [5, 15, 30])], "orbl": [("ind.orb.mins", [5, 15, 30])]}
+
+
+def _fmt_leg_val(v):
+    if v is None:
+        return "নেই"
+    if isinstance(v, tuple):
+        return "RR %g" % v[1] if v[0] == "rr" else ("ট্রেইল %g%% (চালু %g%%)" % (v[1], v[2]) if v[0] == "pct" else "স্টেপ %g%% → %g%%" % (v[1], v[2]))
+    return "%g" % v if isinstance(v, (int, float)) else str(v)
+
+
+def advise3(D, raw, opts, progress=None):
+    t0 = time.time()
+    base = norm_settings(raw)
+    G = base["general"]
+    cap = float(G["capital"])
+    on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
+    if not on_cases:
+        raise ValueError("কোনো Case চালু নেই")
+    ci = int((opts or {}).get("case", on_cases[0]))
+    if ci not in on_cases:
+        ci = on_cases[0]
+    for i, c in enumerate(base["cases"]):
+        c["on"] = (i == ci)
+    if G["split"] <= 0:
+        G["split"] = 70
+    cp = "cases.%d." % ci
+    c0 = base["cases"][ci]
+    multi = len(c0["legs"]) > 1
+    sell_side = (c0["legs"][0]["action"] == "SELL") if not multi else any(l["action"] == "SELL" and l["role"] == "main" for l in c0["legs"])
+    runs = [0]
+    if ADV_CACHE.get("D") is not D:
+        ADV_CACHE.clear()
+        ADV_CACHE["D"] = D
+    cache = ADV_CACHE.setdefault("t3", {})
+    if len(cache) > 1800:
+        cache.clear()
+    lite = multi                       # মাল্টি-লেগ ব্যাকটেস্ট ভারী — সার্চের বাজেট ছোট
+    EST = 150 if lite else 300
+
+    def run(s):
+        k = _ck(s)
+        if k not in cache:
+            cache[k] = backtest(D, s, light="trades")
+            runs[0] += 1
+            if progress:
+                progress(min(0.97, runs[0] / EST))
+        return cache[k]
+
+    b = run(base)
+    bt = b["trades"]
+    if len(bt) < 40:
+        raise ValueError("মোট ট্রেড মাত্র %d — Advisor-এর জন্য অন্তত ৫০+ ট্রেড দরকার। তারিখ-সীমা বাড়ান বা শর্ত শিথিল করুন।" % len(bt))
+    split_date = b["meta"].get("split_date") or "9999-12-31"
+    lo_d, hi_d = (b["meta"].get("from") or ""), (b["meta"].get("to") or "9999")
+    all_days = sorted({day_str(d) for d in D.du.tolist() if lo_d <= day_str(d) <= hi_d})
+    train_days = [d for d in all_days if d < split_date]
+    TR = lambda trs: [t for t in trs if t["date"] < split_date]
+    TE = lambda trs: [t for t in trs if t["date"] >= split_date]
+    bt_tr = TR(bt)
+    if len(bt_tr) < 25:
+        raise ValueError("TRAIN অংশে মাত্র %d ট্রেড — Train/Test স্প্লিট বদলান বা ডেটা বাড়ান।" % len(bt_tr))
+    Ktr = int(min(6, max(3, len(bt_tr) // 20)))
+    ed_tr = _seg_edges(train_days, Ktr)
+    K = int(min(8, max(4, len(bt) // 25)))
+    ed_all = _seg_edges(all_days, K)
+
+    def seg_pos_tr(trs):
+        pos = 0
+        for i in range(Ktr):
+            sl_ = _slice(trs, ed_tr[i], ed_tr[i + 1])
+            if sl_ and sum(t["net"] for t in sl_) > 0:
+                pos += 1
+        return pos / float(Ktr)
+
+    def seg_pos_all(trs):
+        pos = 0
+        for i in range(K):
+            sl_ = _slice(trs, ed_all[i], ed_all[i + 1])
+            if sl_ and sum(t["net"] for t in sl_) > 0:
+                pos += 1
+        return pos / float(K)
+
+    def tscore(trs):
+        """শুধু TRAIN-ভিত্তিক স্কোর: নেট÷(DD+২%মূলধন) × (০.৫+০.৫×ট্রেন-সাব-সেগমেন্টে লাভের হার)"""
+        tr = TR(trs)
+        if len(tr) < max(10, int(0.55 * len(bt_tr))):
+            return None
+        st = calc_stats(tr, cap)
+        return float(st["net"] / (abs(st["dd"]) + 0.02 * cap)) * (0.5 + 0.5 * seg_pos_tr(tr))
+
+    st_b = lambda trs: calc_stats(trs, cap)
+    base_ts = tscore(bt)
+    out = {"case": c0["name"], "case_idx": ci, "K": K, "n_base": len(bt), "split_date": split_date, "multi": multi,
+           "side": "SELL" if sell_side else "BUY", "n_train": len(bt_tr), "n_test": len(TE(bt))}
+
+    # ============ নব (knob) সংজ্ঞা — BUY/SELL সচেতন ============
+    knobs = []
+
+    def knob(key, label, vals, setter, getter):
+        knobs.append({"key": key, "label": label, "vals": vals, "set": setter, "get": getter})
+
+    if not multi:
+        def g_strike(s):
+            c = s["cases"][ci]
+            return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"] if c["strike"]["mode"] == "prem" else None
+
+        def s_strike(s, v):
+            c = s["cases"][ci]
+            if c["strike"]["mode"] == "offset":
+                c["strike"]["off"] = int(v)
+            elif c["strike"]["mode"] == "prem":
+                c["strike"]["prem"] = float(v)
+        if c0["strike"]["mode"] == "offset":
+            knob("strike", "স্ট্রাইক (ATM-অফসেট)", list(range(0, 11)) if sell_side else list(range(-2, 4)), s_strike, g_strike)
+        elif c0["strike"]["mode"] == "prem":
+            knob("strike", "প্রিমিয়াম-স্ট্রাইক ₹", [20, 40, 60, 90, 130, 180, 250] if sell_side else [100, 150, 200, 300, 400, 500], s_strike, g_strike)
+
+        def s_sl(s, v):
+            c = s["cases"][ci]
+            c["sl"] = {"mode": "none", "val": c["sl"]["val"]} if v is None else {"mode": "pct", "val": float(v)}
+        knob("sl", "স্টপ-লস %", [None, 15, 25, 35, 50, 70, 100] if sell_side else [None, 8, 10, 12, 15, 20, 25, 30, 40], s_sl,
+             lambda s: None if s["cases"][ci]["sl"]["mode"] == "none" else (s["cases"][ci]["sl"]["val"] if s["cases"][ci]["sl"]["mode"] == "pct" else "x"))
+
+        def s_tp(s, v):
+            c = s["cases"][ci]
+            if v is None:
+                c["tp"] = {"mode": "none", "val": c["tp"]["val"]}
+            elif isinstance(v, tuple):
+                c["tp"] = {"mode": "rr", "val": float(v[1])}
+            else:
+                c["tp"] = {"mode": "pct", "val": float(v)}
+
+        def g_tp(s):
+            t = s["cases"][ci]["tp"]
+            return None if t["mode"] == "none" else (t["val"] if t["mode"] == "pct" else ("rr", t["val"]) if t["mode"] == "rr" else "x")
+        knob("tp", "টার্গেট", [None, 20, 30, 40, 50, 65, 85] if sell_side else [None, 20, 30, 50, 80, 120, 150, ("rr", 1.5), ("rr", 2.0), ("rr", 3.0)], s_tp, g_tp)
+
+        def s_trail(s, v):
+            c = s["cases"][ci]
+            if v is None:
+                c["trail"]["mode"] = "none"
+            elif v[0] == "pct":
+                c["trail"].update(mode="pct", val=float(v[1]), act=float(v[2]))
+            else:
+                c["trail"].update(mode="step", unit="pct", trig=float(v[1]), move=float(v[2]))
+
+        def g_trail(s):
+            t = s["cases"][ci]["trail"]
+            return None if t["mode"] == "none" else (("pct", t["val"], t["act"]) if t["mode"] == "pct" else ("step", t["trig"], t["move"]) if t.get("unit", "pct") == "pct" else "x")
+        knob("trail", "ট্রেইলিং", [None] + [("pct", v, a) for v in (8, 10, 15, 20) for a in (0, 10, 20)] + [("step", 10, 5), ("step", 15, 10), ("step", 20, 10), ("step", 30, 15)], s_trail, g_trail)
+
+        def s_be(s, v):
+            c = s["cases"][ci]
+            c["be"]["on"] = v is not None
+            if v is not None:
+                c["be"]["val"] = float(v)
+        knob("be", "ব্রেকইভেন", [None, 10, 15, 20, 30], s_be, lambda s: s["cases"][ci]["be"]["val"] if s["cases"][ci]["be"]["on"] else None)
+    else:
+        mains = [k for k, l in enumerate(c0["legs"]) if l["role"] == "main"]
+        lp = lambda k: "legs"
+
+        def s_lsl(s, v):
+            for k in mains:
+                l = s["cases"][ci]["legs"][k]
+                l["sl"] = {"mode": "none", "val": l["sl"]["val"]} if v is None else {"mode": "pct", "val": float(v)}
+        knob("sl", "মেইন-লেগ SL %", [None, 25, 35, 50, 70, 100] if sell_side else [None, 10, 15, 20, 30, 40], s_lsl,
+             lambda s: None if s["cases"][ci]["legs"][mains[0]]["sl"]["mode"] == "none" else s["cases"][ci]["legs"][mains[0]]["sl"]["val"])
+
+        def s_ltp(s, v):
+            for k in mains:
+                l = s["cases"][ci]["legs"][k]
+                l["tp"] = {"mode": "none", "val": l["tp"]["val"]} if v is None else {"mode": "pct", "val": float(v)}
+        knob("tp", "মেইন-লেগ TP %", [None, 20, 35, 50, 70, 85] if sell_side else [None, 30, 50, 80, 120], s_ltp,
+             lambda s: None if s["cases"][ci]["legs"][mains[0]]["tp"]["mode"] == "none" else s["cases"][ci]["legs"][mains[0]]["tp"]["val"])
+
+        def s_ols(s, v):
+            s["cases"][ci]["basket"]["on_leg_sl"] = v
+        knob("ols", "লেগ-SL হলে", ["none", "cost", "exit_all"], s_ols, lambda s: s["cases"][ci]["basket"]["on_leg_sl"])
+
+        def s_msl(s, v):
+            s["cases"][ci]["basket"]["mtm_sl"] = float(v) * cap / 100.0
+        knob("msl", "বাস্কেট MTM-SL (মূলধনের %)", [0, 1, 2, 3, 5], s_msl, lambda s: round(100.0 * s["cases"][ci]["basket"]["mtm_sl"] / cap, 2))
+
+        def s_mtp(s, v):
+            s["cases"][ci]["basket"]["mtm_tp"] = float(v) * cap / 100.0
+        knob("mtp", "বাস্কেট MTM-TP (মূলধনের %)", [0, 1, 2, 3, 5], s_mtp, lambda s: round(100.0 * s["cases"][ci]["basket"]["mtm_tp"] / cap, 2))
+        m0 = c0["legs"][mains[0]]["strike"]
+        if m0["mode"] == "delta":
+            def s_d(s, v):
+                for k in mains:
+                    s["cases"][ci]["legs"][k]["strike"]["delta"] = float(v)
+            knob("strike", "মেইন-লেগ ডেল্টা", [0.12, 0.16, 0.20, 0.25, 0.30, 0.35], s_d, lambda s: s["cases"][ci]["legs"][mains[0]]["strike"]["delta"])
+        elif m0["mode"] == "offset":
+            offs0 = {k: c0["legs"][k]["strike"]["off"] for k in mains}
+
+            def s_o(s, v):
+                for k in mains:
+                    s["cases"][ci]["legs"][k]["strike"]["off"] = int(offs0[k] + v)
+            knob("strike", "মেইন-লেগ স্ট্রাইক-শিফট", [-2, -1, 0, 1, 2, 3, 4], s_o, lambda s: 0)
+
+    def s_ts(s, v):
+        s["cases"][ci]["time_stop"] = int(v)
+    knob("ts", "টাইম-স্টপ (মিনিট)", [0, 15, 30, 45, 60, 90, 120], s_ts, lambda s: int(s["cases"][ci].get("time_stop", 0) or 0))
+
+    order = [k["key"] for k in knobs]
+    kmap = {k["key"]: k for k in knobs}
+
+    def cur_idx_for(settings):
+        ix = {}
+        for k in knobs:
+            v = k["get"](settings)
+            j = None
+            for i, g in enumerate(k["vals"]):
+                if g == v or (isinstance(g, (int, float)) and isinstance(v, (int, float)) and not isinstance(g, bool) and abs(float(g) - float(v)) < 1e-9):
+                    j = i
+                    break
+            ix[k["key"]] = j
+        return ix
+
+    def build(ix, from_s=None):
+        s = copy.deepcopy(from_s or base)
+        for k in knobs:
+            j = ix.get(k["key"])
+            if j is not None:
+                k["set"](s, k["vals"][j])
+        return s
+
+    cur_ix = cur_idx_for(base)
+
+    # ============ ১) পুল ০: অনির্দেশিত (Walk-Forward-এর জন্য) ============
+    pool = {}
+    unguided = set()
+
+    def ev(ix, tag=None):
+        kk = json.dumps({k: ix.get(k) for k in order}, sort_keys=True)
+        if kk not in pool:
+            pool[kk] = (dict(ix), run(build(ix))["trades"])
+        if tag == "u":
+            unguided.add(kk)
+        return kk
+
+    ev(dict(cur_ix), "u")
+    for k in order:                       # বর্তমানের এক-ধাপ প্রতিবেশী (কোনো স্কোর না দেখে)
+        j0 = cur_ix[k] if cur_ix[k] is not None else 0
+        for dl in (-1, 1):
+            j = j0 + dl
+            if 0 <= j < len(kmap[k]["vals"]):
+                ni = dict(cur_ix)
+                ni[k] = j
+                ev(ni, "u")
+    rng = np.random.default_rng(11)
+    for _ in range(16 if lite else 42):
+        ev({k: int(rng.integers(0, len(kmap[k]["vals"]))) for k in order}, "u")
+
+    # ============ ২) নির্দেশিত হিল-ক্লাইম্ব (শুধু TRAIN স্কোর) ============
+    def top_train(n):
+        sc = [(tscore(tr), kk) for kk, (ix, tr) in pool.items()]
+        sc = [(a, kk) for a, kk in sc if a is not None]
+        sc.sort(reverse=True)
+        return [kk for a, kk in sc[:n]]
+    for rnd in range(2):
+        for kk in top_train(2 if lite else 4):
+            ix = dict(pool[kk][0])
+            for k in order:
+                for dl in (-1, 1):
+                    j = (ix[k] if ix[k] is not None else 0) + dl
+                    if 0 <= j < len(kmap[k]["vals"]):
+                        ni = dict(ix)
+                        ni[k] = j
+                        ev(ni)
+        if runs[0] > (80 if lite else 190):
+            break
+
+    # ============ ৩) এন্ট্রি + এক্সিট রুল অ্যাব্লেশন (সিদ্ধান্ত TRAIN-এ, TEST শুধু দেখানো) ============
+    def slot_name(sl_):
+        return "%s %s %s" % (sl_["l"], sl_["op"], (sl_.get("num") if sl_["r"] == "number" else sl_["r"]))
+
+    def ablate(kind):
+        rows = []
+        sl_list = c0[kind]
+        live = [i for i, x in enumerate(sl_list) if x.get("on", True)]
+        if kind == "entry" and len(live) < 2:
+            return rows
+        for i in live:
+            s = copy.deepcopy(base)
+            s["cases"][ci][kind][i]["on"] = False
+            try:
+                r = run(s)["trades"]
+            except Exception:
+                continue
+            a_tr, a_te, b_tr, b_te = TR(r), TE(r), TR(bt), TE(bt)
+            sa, sb = tscore(r), base_ts
+            rows.append({"kind": kind, "idx": i, "rule": slot_name(sl_list[i]), "n": len(r),
+                         "d_net": float(sum(t["net"] for t in r) - sum(t["net"] for t in bt)),
+                         "d_train": float(st_b(a_tr)["net"] - st_b(b_tr)["net"]), "d_test": float(st_b(a_te)["net"] - st_b(b_te)["net"]),
+                         "pf": float(st_b(r)["pf"]), "pf_base": float(st_b(bt)["pf"]), "dd": float(st_b(r)["dd"]), "dd_base": float(st_b(bt)["dd"]),
+                         "pick": bool(sa is not None and sb is not None and sa > sb * 1.08 and len(a_tr) >= 0.55 * len(b_tr)), "sc": sa})
+        return rows
+    abl_e, abl_x = ablate("entry"), ablate("exit")
+    out["ablation"] = abl_e
+    out["ablation_exit"] = abl_x
+
+    # ============ ৪) ফিল্টার মাইনিং (বৈচিত্র্য: ফিচার-প্রতি শীর্ষ ২; শুধু TRAIN) ============
+    Sx = None
+    try:
+        if SRC_CACHE.get("D") is not D:
+            backtest(D, base, light="trades")
+        Sx = SRC_CACHE["v"][0]
+    except Exception:
+        Sx = None
+    filt = []
+    entry_set = copy.deepcopy(c0["entry"])
+    if Sx is not None:
+        tr_b = bt_tr
+
+        def val(name, t):
+            a = Sx.get(name)
+            if a is None:
+                return None
+            try:
+                v = a[t["ib"]]
+            except Exception:
+                return None
+            return None if v is None or not np.isfinite(v) else float(v)
+        per_feat = {}
+        for f in ("adx", "rsi", "bodyatr", "cprw", "gap", "bbw", "minsopen", "atr"):
+            vals = np.array([val(f, t) if val(f, t) is not None else np.nan for t in tr_b], float)
+            ok = np.isfinite(vals)
+            if ok.sum() < 30:
+                continue
+            lst = []
+            for q in (20, 30, 40, 50, 60, 70, 80):
+                thr = float(np.round(np.percentile(vals[ok], q), 2))
+                for op in ("above", "below"):
+                    keep = ok & ((vals > thr) if op == "above" else (vals < thr))
+                    if keep.sum() < max(20, 0.4 * len(tr_b)):
+                        continue
+                    kt = [t for t, k in zip(tr_b, keep) if k]
+                    st = calc_stats(kt, cap)
+                    lst.append((float(st["net"] / (abs(st["dd"]) + 0.02 * cap)), {"l": f, "op": op, "r": "number", "num": thr}))
+            lst.sort(key=lambda x: -x[0])
+            per_feat[f] = lst[:2]
+        for desc, l_, op_, r_, mul in (("vol>volsma", "volume", "above", "volsma", 1.0), ("vol>1.5volsma", "volume", "above", "volsma", 1.5),
+                                       ("DI+>DI-", "dip", "above", "dim", 1.0), ("DI->DI+", "dim", "above", "dip", 1.0),
+                                       ("close>vwap", "close", "above", "vwap", 1.0), ("close<vwap", "close", "below", "vwap", 1.0)):
+            kt = []
+            for t in tr_b:
+                a, c_ = val(l_, t), val(r_, t)
+                if a is None or c_ is None:
+                    continue
+                if (a > c_ * mul) if op_ == "above" else (a < c_ * mul):
+                    kt.append(t)
+            if len(kt) >= max(20, 0.4 * len(tr_b)):
+                st = calc_stats(kt, cap)
+                per_feat.setdefault(l_ + ":" + r_, []).append((float(st["net"] / (abs(st["dd"]) + 0.02 * cap)), {"l": l_, "op": op_, "r": r_, "mul": mul, "num": 0.0}))
+        for k_ in per_feat:
+            per_feat[k_] = sorted(per_feat[k_], key=lambda x: -x[0])[:2]
+        cands = sorted([x for v in per_feat.values() for x in v], key=lambda x: -x[0])[:12]
+        cur_s, cur_trades, seen = copy.deepcopy(base), bt, set()
+        for rnd in range(2):
+            best = None
+            cur_sc = tscore(cur_trades)
+            for sc0, sl_ in cands:
+                key = json.dumps(sl_, sort_keys=True)
+                if key in seen:
+                    continue
+                s = copy.deepcopy(cur_s)
+                s["cases"][ci]["entry"].append(slot(sl_["l"], sl_["op"], sl_["r"], sl_.get("num", 0.0), mul=sl_.get("mul", 1.0), join="AND"))
+                try:
+                    r = run(s)["trades"]
+                except Exception:
+                    continue
+                sa = tscore(r)
+                a_te, p_te = TE(r), TE(cur_trades)
+                rec = {"rule": "%s %s %s" % (sl_["l"], sl_["op"], sl_["num"] if sl_["r"] == "number" else (sl_["r"] if sl_.get("mul", 1.0) == 1.0 else "%s×%s" % (sl_["mul"], sl_["r"]))),
+                       "n": len(r), "n_tr": len(TR(r)), "d_train": float(st_b(TR(r))["net"] - st_b(TR(cur_trades))["net"]),
+                       "d_test": float(st_b(a_te)["net"] - st_b(p_te)["net"]), "round": rnd + 1, "slot": sl_, "sc": sa, "sc_prev": cur_sc}
+                rec["ok"] = bool(sa is not None and cur_sc is not None and sa > cur_sc * 1.03 and rec["d_train"] > 0)     # TEST ব্যবহৃত নয়
+                seen.add(key)
+                filt.append(rec)
+                if rec["ok"] and (best is None or sa > best[0]):
+                    best = (sa, rec, s, r)
+            if best is None:
+                break
+            cur_s, cur_trades = best[2], best[3]
+            best[1]["chosen"] = True
+        entry_set = cur_s["cases"][ci]["entry"]
+    out["filters"] = filt
+
+    # ============ ৫) এন্ট্রি/এক্সিট থ্রেশহোল্ড ও ইন্ডিকেটর-প্যারামিটার (শুধু TRAIN) ============
+    # অ্যাব্লেশন-পিক এবং ফিল্টার প্রয়োগ করে "এন্ট্রি-বেস" তৈরি
+    ent_base = copy.deepcopy(base)
+    ent_base["cases"][ci]["entry"] = copy.deepcopy(entry_set)
+    for rr in abl_x + abl_e:
+        if rr["pick"] and rr["kind"] == "exit":
+            ent_base["cases"][ci]["exit"][rr["idx"]]["on"] = False
+    ent_tr = run(ent_base)["trades"]
+    cands_i, seen_p = [], set()
+    for kind in ("entry", "exit"):
+        for si, sl_ in enumerate(ent_base["cases"][ci][kind]):
+            if not sl_.get("on", True):
+                continue
+            for k_ in ("l", "r"):
+                for pth, gv in ADV3_IND_MAP.get(sl_[k_], []):
+                    if pth not in seen_p:
+                        seen_p.add(pth)
+                        cands_i.append(("ind", pth, gv))
+            if sl_["r"] == "number":
+                v0 = float(sl_.get("num", 0))
+                if sl_["l"] == "rsi":
+                    gv = [round(v0 + d, 2) for d in (-10, -5, 5, 10)]
+                elif v0 != 0:
+                    gv = [round(v0 * f, 2) for f in (0.7, 0.85, 1.15, 1.3)]
+                else:
+                    gv = []
+                if gv:
+                    cands_i.append(("slot", "cases.%d.%s.%d.num" % (ci, kind, si), gv))
+    ind_rows = []
+    cur_s, cur_tr = ent_base, ent_tr
+    n_ind = 0
+    for kind_, pth, gv in cands_i:
+        if n_ind >= (10 if lite else 30):
+            break
+        try:
+            o_ = cur_s
+            for kk in pth.split("."):
+                o_ = o_[int(kk)] if isinstance(o_, list) else o_[kk]
+            base_v = o_
+        except Exception:
+            continue
+        r0 = tscore(cur_tr)
+        best = None
+        for v in gv:
+            if v == base_v:
+                continue
+            s2 = copy.deepcopy(cur_s)
+            set_path(s2, pth, v)
+            try:
+                tr2 = run(s2)["trades"]
+            except Exception:
+                continue
+            n_ind += 1
+            rb = tscore(tr2)
+            if rb is None or r0 is None:
+                continue
+            rec = {"param": pth, "from": base_v, "to": v, "d_train": float(st_b(TR(tr2))["net"] - st_b(TR(cur_tr))["net"]),
+                   "d_test": float(st_b(TE(tr2))["net"] - st_b(TE(cur_tr))["net"]), "n": len(tr2), "sc": rb, "sc_prev": r0}
+            rec["ok"] = bool(rb > r0 * 1.05 and len(TR(tr2)) >= 0.6 * len(TR(cur_tr)))       # TEST ব্যবহৃত নয়
+            ind_rows.append(rec)
+            if rec["ok"] and (best is None or rb > best[0]):
+                best = (rb, v, s2, tr2, rec)
+        if best:
+            gl = sorted(set(list(gv) + [base_v]), key=lambda z: float(z))
+            ix = gl.index(best[1])
+            okp = True
+            for v in [gl[j] for j in (ix - 1, ix + 1) if 0 <= j < len(gl)]:
+                s3 = copy.deepcopy(cur_s)
+                set_path(s3, pth, v)
+                try:
+                    r3 = tscore(run(s3)["trades"])
+                except Exception:
+                    r3 = None
+                if r3 is None or r3 < best[0] * 0.85:
+                    okp = False
+            best[4]["plateau"] = bool(okp)
+            if okp:
+                best[4]["chosen"] = True
+                cur_s, cur_tr = best[2], best[3]
+    out["ind_search"] = ind_rows
+    entry_final_s = cur_s            # এন্ট্রি/এক্সিট-রুল/ইন্ডিকেটর বদলানো সেটিং (এক্সিট-নব এখনও বেস)
+
+    # ============ ৬) ৩ প্রোফাইল (TRAIN-ভিত্তিক Pareto) ============
+    elig = []
+    for kk, (ix, tr) in pool.items():
+        s_ = tscore(tr)
+        if s_ is None:
+            continue
+        a_tr = TR(tr)
+        st = calc_stats(a_tr, cap)
+        elig.append({"kk": kk, "ix": ix, "sc": s_, "net": st["net"], "dd": st["dd"], "pf": st["pf"], "n": len(a_tr)})
+    if not elig:
+        raise ValueError("কোনো বৈধ সেটিং-সংযোগ পাওয়া যায়নি (ট্রেড খুব কমে যাচ্ছে)")
+    elig.sort(key=lambda x: -x["sc"])
+    top_q = elig[:max(5, len(elig) // 4)]
+    bal = elig[0]
+    safe_pool = [e for e in top_q if e["net"] > 0] or top_q
+    safe = max(safe_pool, key=lambda e: (e["dd"], e["sc"]))                   # dd ঋণাত্মক: বড় = ছোট ড্রডাউন
+    agg_pool = [e for e in elig if e["pf"] >= 1.1 and e["net"] > 0] or elig
+    agg = max(agg_pool, key=lambda e: e["net"])
+
+    def apply_entry_to(s_exit):
+        """বাছাইকৃত এক্সিট-নব + এন্ট্রি-স্তরের পরিবর্তন একত্র"""
+        s = copy.deepcopy(entry_final_s)
+        for k in knobs:
+            j = s_exit.get(k["key"])
+            if j is not None:
+                k["set"](s, k["vals"][j])
+        return s
+
+    def pack(trs):
+        a, b2 = TR(trs), TE(trs)
+        return {"all": _tr(calc_stats(trs, cap)), "train": _tr(calc_stats(a, cap)), "test": _tr(calc_stats(b2, cap)), "seg_pos": seg_pos_all(trs), "sc": tscore(trs)}
+
+    def diff_vs_base(s_new):
+        chg = []
+
+        def add(label, a, b2, muts):
+            if a != b2:
+                chg.append({"label": label, "from": a, "to": b2, "muts": muts})
+        cb, cn = c0, s_new["cases"][ci]
+        if not multi:
+            def sk(c):
+                return c["strike"]["off"] if c["strike"]["mode"] == "offset" else c["strike"]["prem"]
+            skp = "strike.off" if cb["strike"]["mode"] == "offset" else "strike.prem"
+            add("স্ট্রাইক", sk(cb), sk(cn), [(cp + skp, sk(cn))])
+            add("স্টপ-লস", ("pct", cb["sl"]["val"]) if cb["sl"]["mode"] == "pct" else None, ("pct", cn["sl"]["val"]) if cn["sl"]["mode"] == "pct" else None, [(cp + "sl.mode", cn["sl"]["mode"]), (cp + "sl.val", cn["sl"]["val"])])
+            tpv = lambda c: None if c["tp"]["mode"] == "none" else (("rr", c["tp"]["val"]) if c["tp"]["mode"] == "rr" else c["tp"]["val"])
+            add("টার্গেট", tpv(cb), tpv(cn), [(cp + "tp.mode", cn["tp"]["mode"]), (cp + "tp.val", cn["tp"]["val"])])
+            tk = lambda c: None if c["trail"]["mode"] == "none" else (("pct", c["trail"].get("val"), c["trail"].get("act")) if c["trail"]["mode"] == "pct" else ("step", c["trail"].get("trig"), c["trail"].get("move")))
+            add("ট্রেইলিং", tk(cb), tk(cn), [(cp + "trail." + k_, cn["trail"].get(k_)) for k_ in ("mode", "val", "act", "unit", "trig", "move") if k_ in cn["trail"]])
+            add("ব্রেকইভেন", cb["be"]["val"] if cb["be"]["on"] else None, cn["be"]["val"] if cn["be"]["on"] else None, [(cp + "be.on", cn["be"]["on"]), (cp + "be.val", cn["be"]["val"])])
+        else:
+            for k in knobs:
+                if k["key"] in ("ts",):
+                    continue
+                a_, b_ = k["get"](base), k["get"](s_new)
+                if a_ != b_:
+                    muts = []
+                    for li, (lo_, ln_) in enumerate(zip(cb["legs"], cn["legs"])):
+                        if lo_ != ln_:
+                            muts.append((cp + "legs.%d" % li, ln_))
+                    if k["key"] in ("ols", "msl", "mtp"):
+                        muts = [(cp + "basket", cn["basket"])]
+                    add(k["label"], a_, b_, muts)
+        add("টাইম-স্টপ (মিনিট)", cb.get("time_stop", 0), cn.get("time_stop", 0), [(cp + "time_stop", cn.get("time_stop", 0))])
+        for kind in ("entry", "exit"):
+            for i, (xo, xn) in enumerate(zip(cb[kind], cn[kind][:len(cb[kind])])):
+                if xo.get("on", True) and not xn.get("on", True):
+                    add(("এন্ট্রি" if kind == "entry" else "এক্সিট") + "-রুল বন্ধ: " + slot_name(xo), "চালু", "বন্ধ", [(cp + "%s.%d.on" % (kind, i), False)])
+                elif xo.get("num") != xn.get("num") and xn["r"] == "number":
+                    add(("এন্ট্রি" if kind == "entry" else "এক্সিট") + "-থ্রেশহোল্ড: " + str(xo["l"]), xo.get("num"), xn.get("num"), [(cp + "%s.%d.num" % (kind, i), xn.get("num"))])
+        if len(cn["entry"]) > len(cb["entry"]):
+            add("অতিরিক্ত এন্ট্রি-ফিল্টার", len(cb["entry"]), len(cn["entry"]), [(cp + "entry", cn["entry"])])
+        for kk_ in ("len", "mult", "n", "mins"):
+            pass
+        for grp in ("ma1", "ma2", "ma3", "rsi", "adx", "atr", "st1", "st2", "bb", "don", "orb"):
+            for pr in ("len", "mult", "n", "mins"):
+                try:
+                    a_, b_ = base["ind"][grp][pr], s_new["ind"][grp][pr]
+                except Exception:
+                    continue
+                if a_ != b_:
+                    add("ইন্ডিকেটর %s.%s" % (grp.upper(), pr), a_, b_, [("ind.%s.%s" % (grp, pr), b_)])
+        return chg
+
+    profiles = []
+    for key, label, e in (("safe", "🛡️ Safe (কম DD)", safe), ("bal", "⚖️ Balanced (এক্সপার্ট পিক)", bal), ("agg", "🚀 Aggressive (সর্বোচ্চ রিটার্ন)", agg)):
+        s_ = apply_entry_to(e["ix"])
+        tr_ = run(s_)["trades"]
+        ch = diff_vs_base(s_)
+        profiles.append({"key": key, "label": label, "pack": pack(tr_), "changes": ch,
+                         "apply": [{"path": p, "value": v} for c in ch for p, v in c["muts"]], "_s": s_, "_tr": tr_})
+    out["base"] = pack(bt)
+    P_bal = profiles[1]
+    out["final"] = P_bal["pack"]
+    out["changes"] = P_bal["changes"]
+    out["apply"] = P_bal["apply"]
+    alld = sorted({t["date"] for t in bt} | {t["date"] for t in P_bal["_tr"]})
+    out["curves"] = {"dates": alld, "base": _daily_curve(bt, alld), "final": _daily_curve(P_bal["_tr"], alld), "split": split_date if split_date != "9999-12-31" else None}
+    out["mc"] = {"base": mc_fan(bt, cap), "final": mc_fan(P_bal["_tr"], cap)}
+
+    # ============ ৭) Rolling Walk-Forward (অনির্দেশিত পুল; প্রতিটি উইন্ডোর [lo,mid] দেখেই বাছাই) ============
+    items = [(kk, pool[kk]) for kk in unguided]
+    base_kk = json.dumps({k: cur_ix.get(k) for k in order}, sort_keys=True)
+    wfo, oos_all, oos_base = [], [], []
+    tr_len = max(2, K - 2)
+    for w in range(0, K - tr_len):
+        lo, mid, hi = ed_all[w], ed_all[w + tr_len], ed_all[w + tr_len + 1]
+        best_kk, best_sc = None, None
+        for kk, (ix, tr) in items:
+            r_ = _sc_basic(_slice(tr, lo, mid), cap, 8)
+            if r_ and (best_sc is None or r_[0] > best_sc):
+                best_kk, best_sc = kk, r_[0]
+        if best_kk is None:
+            continue
+        o, ob = _slice(pool[best_kk][1], mid, hi), _slice(pool[base_kk][1], mid, hi)
+        oos_all += o
+        oos_base += ob
+        wfo.append({"train": "%s→%s" % (lo[:7], mid[:7]), "test": "%s→%s" % (mid[:7], hi[:7] if hi != "9999-12-31" else "শেষ"),
+                    "net_oos": float(sum(t["net"] for t in o)), "net_base": float(sum(t["net"] for t in ob)), "n_oos": len(o),
+                    "net_is": float(sum(t["net"] for t in _slice(pool[best_kk][1], lo, mid)))})
+    so, sb2 = calc_stats(oos_all, cap), calc_stats(oos_base, cap)
+    is_net = sum(w["net_is"] for w in wfo)
+    oos_net = sum(w["net_oos"] for w in wfo)
+    wfe = (oos_net / is_net) * float(tr_len) if is_net > 0 else 0.0
+    out["wfo"] = {"windows": wfo, "oos": {k: so[k] for k in ("n", "net", "pf", "dd", "win")}, "base": {k: sb2[k] for k in ("n", "net", "pf", "dd", "win")},
+                  "wfe": float(wfe), "tr_len": tr_len}
+
+    # ============ ৮) Quant Doctor ডায়াগনসিস (বর্তমান সেটিংয়ের) ============
+    diag = []
+    mfe = np.array([abs(t["mfe"]) for t in bt], float)
+    mae = np.array([abs(t["mae"]) for t in bt], float)
+    er = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
+    diag.append({"k": "এন্ট্রি এজ (E-ratio)", "val": round(er, 2), "flag": "good" if er >= 1.3 else ("warn" if er >= 1.0 else "bad"),
+                 "txt": "গড় MFE ÷ গড় MAE। ১-এর নিচে মানে এন্ট্রিতে নিজস্ব ধার নেই — লাভ কেবল এক্সিট-কৌশল থেকে আসছে।"})
+    gb = [max(0.0, (t["mfe"] - t["ret"]) / t["mfe"]) for t in bt if t["mfe"] > 1]
+    gbp = float(100 * np.mean(gb)) if gb else 0.0
+    diag.append({"k": "প্রফিট গিভব্যাক", "val": "%.0f%%" % gbp, "flag": "good" if gbp < 40 else ("warn" if gbp < 65 else "bad"),
+                 "txt": "ট্রেডে পাওয়া সর্বোচ্চ লাভের কত অংশ ফেরত গেছে। বেশি হলে ট্রেইলিং/টার্গেট/BE শক্ত করার জায়গা আছে।"})
+    nets = np.array(sorted([t["net"] for t in bt], reverse=True), float)
+    k5 = max(1, int(round(0.05 * len(nets))))
+    tot = float(nets.sum())
+    ex_top = float(nets[k5:].sum())
+    diag.append({"k": "আউটলায়ার নির্ভরতা", "val": "%s → %s" % (inr_(tot), inr_(ex_top)), "flag": "good" if ex_top > 0.5 * tot > 0 else ("warn" if ex_top > 0 else "bad"),
+                 "txt": "সেরা ৫%% (%d) ট্রেড বাদ দিলে নেট ₹%s হয়। ঋণাত্মক হলে পুরো লাভ কয়েকটা ভাগ্যের ট্রেডে।" % (k5, "{:,.0f}".format(ex_top))})
+    dts = sorted({t["date"] for t in bt})
+    cutd = dts[int(len(dts) * 0.7)] if len(dts) > 5 else dts[-1]
+    old, new = [t for t in bt if t["date"] < cutd], [t for t in bt if t["date"] >= cutd]
+    e_old = float(np.mean([t["net"] for t in old])) if old else 0.0
+    e_new = float(np.mean([t["net"] for t in new])) if new else 0.0
+    decay = (e_new / e_old) if e_old > 0 else (0.0 if e_new <= 0 else 1.0)
+    diag.append({"k": "অ্যালফা ডিকে (শেষ ৩০% বনাম আগের ৭০%)", "val": "%s → %s /ট্রেড" % (inr_(e_old), inr_(e_new)), "flag": "good" if decay >= 0.8 else ("warn" if decay >= 0.3 else "bad"),
+                 "txt": "সাম্প্রতিক সময়ে ট্রেড-প্রতি গড় লাভ আগের তুলনায় কত টিকেছে। কমে যাওয়া মানে এজ ক্ষয়ে যাচ্ছে।"})
+    sl2 = copy.deepcopy(base)
+    sl2["general"]["slip"] = float(G["slip"]) * 2
+    n2 = float(sum(t["net"] for t in run(sl2)["trades"]))
+    diag.append({"k": "২× স্লিপেজে ভঙ্গুরতা", "val": "%s → %s" % (inr_(tot), inr_(n2)), "flag": "good" if n2 > 0.6 * tot > 0 else ("warn" if n2 > 0 else "bad"),
+                 "txt": "স্লিপেজ দ্বিগুণ হলে নেট কতটা থাকে। বাস্তব ফিল খারাপ হলে স্ট্র্যাটেজি টিকবে কি না তার ইঙ্গিত।"})
+    out["diagnosis"] = diag
+
+    # ============ ৯) Perturbation Acid Test (Balanced-এর ওপর) ============
+    s_fin = P_bal["_s"]
+    num_paths = []
+    cf = s_fin["cases"][ci]
+    if not multi:
+        for key_ in ("sl", "tp"):
+            if cf[key_]["mode"] in ("pct", "pts", "rr"):
+                num_paths.append(cp + key_ + ".val")
+        if cf["trail"]["mode"] == "pct":
+            num_paths += [cp + "trail.val", cp + "trail.act"]
+        elif cf["trail"]["mode"] == "step":
+            num_paths += [cp + "trail.trig", cp + "trail.move"]
+        if cf["be"]["on"]:
+            num_paths.append(cp + "be.val")
+        if cf["strike"]["mode"] == "prem":
+            num_paths.append(cp + "strike.prem")
+    else:
+        for li in range(len(cf["legs"])):
+            for key_ in ("sl", "tp"):
+                if cf["legs"][li][key_]["mode"] == "pct":
+                    num_paths.append(cp + "legs.%d.%s.val" % (li, key_))
+    for kind in ("entry", "exit"):
+        for i, x in enumerate(cf[kind]):
+            if x.get("on", True) and x["r"] == "number" and float(x.get("num", 0)) != 0:
+                num_paths.append(cp + "%s.%d.num" % (kind, i))
+    if cf.get("time_stop"):
+        num_paths.append(cp + "time_stop")
+    pr_rows, rng2 = [], np.random.default_rng(23)
+    fin_net = float(sum(t["net"] for t in P_bal["_tr"]))
+    if num_paths:
+        for _ in range(8 if lite else 14):
+            s = copy.deepcopy(s_fin)
+            for pth in num_paths:
+                o_ = s
+                ks = pth.split(".")
+                for kk in ks[:-1]:
+                    o_ = o_[int(kk)] if isinstance(o_, list) else o_[kk]
+                v0 = o_[int(ks[-1])] if isinstance(o_, list) else o_[ks[-1]]
+                if not isinstance(v0, (int, float)) or v0 == 0:
+                    continue
+                f = float(rng2.uniform(0.10, 0.15)) * (1 if rng2.random() < 0.5 else -1)
+                v1 = v0 * (1 + f)
+                v1 = int(max(1, round(v1))) if isinstance(v0, int) else round(v1, 2)
+                set_path(s, pth, v1)
+            try:
+                tr_ = run(s)["trades"]
+            except Exception:
+                continue
+            pr_rows.append(float(sum(t["net"] for t in tr_)))
+    if pr_rows:
+        prof = 100.0 * sum(1 for x in pr_rows if x > 0) / len(pr_rows)
+        keep50 = 100.0 * sum(1 for x in pr_rows if x >= 0.5 * fin_net > 0) / len(pr_rows)
+        out["perturb"] = {"runs": len(pr_rows), "profitable_pct": prof, "keep50_pct": keep50, "median": float(np.median(pr_rows)), "worst": float(min(pr_rows)),
+                          "verdict": "rock" if prof >= 85 and keep50 >= 60 else ("ok" if prof >= 65 else "fragile"), "params": len(num_paths)}
+    else:
+        out["perturb"] = {"runs": 0, "profitable_pct": 0.0, "keep50_pct": 0.0, "median": 0.0, "worst": 0.0, "verdict": "na", "params": 0}
+
+    # ============ ১০) হেলথ স্কোরকার্ড (০–১০০) ============
+    fin = P_bal["pack"]
+    cl = lambda x: float(max(0.0, min(100.0, x)))
+    n_all = len(P_bal["_tr"])
+    c_sample = cl(100.0 * n_all / 300.0)
+    te_ok = fin["test"]["net"] > 0 and fin["test"]["pf"] > 1.0
+    c_oos = cl((50 if te_ok else 10) + (30 if out["wfo"]["oos"]["net"] > 0 else 0) + (20 if out["wfo"]["oos"]["net"] >= out["wfo"]["base"]["net"] else 0))
+    dp = {}
+    for t in P_bal["_tr"]:
+        dp[t["date"]] = dp.get(t["date"], 0.0) + t["net"]
+    dpa = np.array([dp.get(d, 0.0) for d in all_days], float)
+    shp = float(dpa.mean() / dpa.std(ddof=1) * np.sqrt(252)) if len(dpa) > 2 and dpa.std(ddof=1) > 0 else 0.0
+    c_risk = cl(100.0 * shp / 2.5)
+    pv = out["perturb"]
+    c_pert = cl(pv["profitable_pct"]) if pv["runs"] else 40.0
+    s2x = copy.deepcopy(s_fin)
+    s2x["general"]["slip"] = float(G["slip"]) * 2
+    n2f = float(sum(t["net"] for t in run(s2x)["trades"]))
+    c_cost = cl(100.0 * n2f / fin_net) if fin_net > 0 else 0.0
+    nf = np.array(sorted([t["net"] for t in P_bal["_tr"]], reverse=True), float)
+    kf = max(1, int(round(0.05 * len(nf))))
+    c_out = cl(100.0 * float(nf[kf:].sum()) / fin_net) if fin_net > 0 else 0.0
+    comps = [("নমুনার আকার", c_sample, 15), ("OOS / Walk-Forward টিকে থাকা", c_oos, 25), ("ঝুঁকি-সমন্বিত রিটার্ন (Sharpe)", c_risk, 20),
+             ("প্যারামিটার স্থিতিশীলতা", c_pert, 20), ("খরচ-সহনশীলতা (২× স্লিপেজ)", c_cost, 10), ("আউটলায়ার-মুক্ততা", c_out, 10)]
+    score = sum(v * w for _, v, w in comps) / 100.0
+    out["health"] = {"score": round(score, 1), "grade": "A" if score >= 75 else "B" if score >= 60 else "C" if score >= 45 else "D",
+                     "parts": [{"k": k, "v": round(v, 0), "w": w} for k, v, w in comps]}
+
+    # ============ ১১) রায় ============
+    msgs, level = [], "pass"
+    w = out["wfo"]
+    if not wfo:
+        level = "warn"
+        msgs.append("Walk-Forward চালানোর মতো পর্যাপ্ত সময়-ভাগ নেই — যাচাই দুর্বল।")
+    elif w["oos"]["net"] <= 0:
+        level = "fail"
+        msgs.append("Walk-Forward: অদেখা সময়ে (OOS) টিউনিং-প্রক্রিয়ার মোট নেট ঋণাত্মক — এই স্ট্র্যাটেজিতে টিউনিং ভরসাযোগ্য নয়।")
+    elif w["oos"]["net"] < w["base"]["net"]:
+        level = "warn"
+        msgs.append("Walk-Forward: টিউনিং অদেখা সময়ে বর্তমানের চেয়ে ভালো করেনি (OOS ₹%s বনাম ₹%s)।" % ("{:,.0f}".format(w["oos"]["net"]), "{:,.0f}".format(w["base"]["net"])))
+    else:
+        msgs.append("Walk-Forward: অদেখা সময়ে টিউনিং বর্তমানের চেয়ে ভালো (OOS ₹%s বনাম ₹%s)।" % ("{:,.0f}".format(w["oos"]["net"]), "{:,.0f}".format(w["base"]["net"])))
+    if fin["test"]["net"] < out["base"]["test"]["net"]:
+        level = "warn" if level == "pass" else level
+        msgs.append("Balanced সাজেশন TEST-অংশে (₹%s) বর্তমানের (₹%s) চেয়ে খারাপ — TEST বাছাইয়ে ব্যবহৃত হয়নি, তাই এটা সৎ সতর্কবার্তা।" % ("{:,.0f}".format(fin["test"]["net"]), "{:,.0f}".format(out["base"]["test"]["net"])))
+    if pv["verdict"] == "fragile":
+        level = "warn" if level == "pass" else level
+        msgs.append("প্যারামিটার ±১০–১৫%% নাড়ালে মাত্র %.0f%% রান লাভে — ওভারফিট/ভঙ্গুর হওয়ার ঝুঁকি।" % pv["profitable_pct"])
+    if not P_bal["changes"]:
+        level = "keep"
+        msgs.append("বর্তমান সেটিংই TRAIN-এ সেরা — বদলানোর স্পষ্ট কারণ পাওয়া যায়নি।")
+    out["validation"] = {"level": level, "msgs": msgs}
+    out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
+    out["runs"] = runs[0]
+    out["secs"] = time.time() - t0
+    out["pool"] = len(pool)
+    out["leakage_note"] = "সব বাছাই (সার্চ, ফিল্টার, থ্রেশহোল্ড, প্রোফাইল) কেবল TRAIN (%s-এর আগে) ডেটায়; TEST শুধু শেষে রিপোর্টে।" % split_date
+    out["warnings"] = ["সব ফল ঐতিহাসিক ডেটার ওপর; ট্রেড-সংখ্যা কম হলে (১০০-র নিচে) যেকোনো সাজেশন অস্থির।",
+                       "সার্চে ~%d সেটিং-সংযোগ চালানো হয়েছে; বেশি চেষ্টা = বেশি ভাগ্যের ঝুঁকি — রায় Walk-Forward, TEST ও পারটারবেশন দেখে নিন।" % len(pool)]
+    return out
+
+# =====================================================================
 #  একটি ট্রেডের চার্ট ডেটা (স্পট + প্রিমিয়াম)
 # =====================================================================
 
@@ -4954,6 +6015,8 @@ def paper_start(payload):
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
+    if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
     D = DATA["D"]
     sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
@@ -5062,13 +6125,20 @@ def start_job(kind, payload):
                 elif kind == "sell":
                     res = sell_backtest(D, payload["settings"], progress=prog)
                 elif kind == "sellprev":
-                    res = sell_preview(D, payload["settings"], (payload.get("opts") or {}).get("date"))
+                    o_ = payload.get("opts") or {}
+                    cfg_ = payload["settings"]
+                    if "cases" in (cfg_ or {}):            # একীভূত Case → সেলিং-কনফিগ
+                        st_ = norm_settings(cfg_)
+                        ci_ = int(o_.get("case", 0))
+                        cfg_ = unified_to_sell_cfg(st_, st_["cases"][ci_])
+                        cfg_["entry"]["time"] = st_["cases"][ci_]["entry_time"] if st_["cases"][ci_]["trigger"] != "cond" else st_["general"]["win_from"]
+                    res = sell_preview(D, cfg_, o_.get("date"))
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
                     res = stress_test(D, payload["settings"])
                 elif kind == "advise2":
-                    res = advise2(D, payload["settings"], payload.get("opts", {}), progress=prog)
+                    res = advise3(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise":
                     res = advise(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "multi":
@@ -5122,7 +6192,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, HTML, "text/html")
             if u.path == "/api/meta":
                 return self._json({"sources": SOURCES, "ops": OPS, "defaults": default_settings(),
-                                   "case": default_case(1), "slot": slot(), "info": data_info(),
+                                   "case": default_case(1), "slot": slot(), "info": data_info(), "case_templates": case_templates(),
                                    "sell": {"templates": sell_templates(), "defaults": sell_defaults()},
                                    "datasets": (datasets_info(DATA["src"]["db_dir"]) if (DATA.get("src") or {}).get("mode") == "db" else None),
                                    "presets": {"builtin": builtin_presets(), "user": {}}, "vault": vault_api("list", {}), "vault_dir": VAULT.root()})
@@ -5385,7 +6455,6 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
   <button data-tab="res"><svg viewBox="0 0 24 24"><path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/></svg>Results</button>
   <button data-tab="tune"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>Optimize</button>
   <button data-tab="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
-  <button data-tab="sell"><svg viewBox="0 0 24 24"><path d="M3 17l5-7 4 4 4-9 5 8"/><path d="M3 21h18"/></svg>Selling</button>
   <button data-tab="paper"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Paper</button>
   <button data-tab="pre"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
   <button data-tab="data"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
@@ -5395,7 +6464,6 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
   <section id="t-tune" hidden></section>
   <section id="t-ai" hidden></section>
-  <section id="t-sell" hidden></section>
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>
@@ -5412,7 +6480,7 @@ let TFS = [[0,'চার্ট TF'],[5,'5m'],[10,'10m'],[15,'15m'],[30,'30m'],[6
 let CTFS = TFS.slice(1);
 function setBase(b) { const L = [1,3,5,6,9,10,12,15,18,21,30,45,60].filter(x => x % b === 0 && x >= b); TFS = [[0,'চার্ট TF']].concat(L.map(x => [x, x + 'm'])); CTFS = TFS.slice(1); }
 const PSRC = [['close','Close'],['open','Open'],['high','High'],['low','Low'],['hl2','HL2'],['hlc3','HLC3'],['ohlc4','OHLC4']];
-const OFFS = [[-3,'ITM 3'],[-2,'ITM 2'],[-1,'ITM 1'],[0,'ATM'],[1,'OTM 1'],[2,'OTM 2'],[3,'OTM 3'],[4,'OTM 4']];
+const OFFS = (() => { const a = []; for (let k = -5; k <= 15; k++) a.push([k, k < 0 ? 'ITM ' + (-k) : k === 0 ? 'ATM' : 'OTM ' + k]); return a; })();
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -5544,6 +6612,13 @@ function renderBuild() {
       G('day_loss', 'দৈনিক লস লিমিট ₹ (0=বন্ধ)', 100),
       G('day_profit', 'দৈনিক প্রফিট লিমিট ₹ (0=বন্ধ)', 100),
       G('min_dte', 'এক্সপায়ারি কত দিন দূরে (min DTE)', 1),
+      G('max_dte', 'সর্বোচ্চ DTE (এর বেশি দূরে ট্রেড নয়)', 1),
+      F('ট্রেডের বার', dowCtl()),
+      G('ivp_min', 'IV Percentile ন্যূনতম (0=বন্ধ)', 5),
+      G('ivp_max', 'IV Percentile সর্বোচ্চ (100=বন্ধ)', 5),
+      G('gap_max', 'সর্বোচ্চ গ্যাপ % (0=বন্ধ)', 0.1),
+      G('margin_naked', 'নেকেড সেলিং মার্জিন ₹/লট (ROI-র হিসাবে)', 5000),
+      G('margin_hedged', 'হেজড সেলিং মার্জিন ₹/লট', 5000),
       FC('এক্সপায়ারির দিন ট্রেড নয়', chkCtl('general.skip_expiry_day')),
       FC('নতুন সিগন্যাল লাগবে (শর্ত false→true হলে তবেই এন্ট্রি)', chkCtl('general.fresh')),
       FC('একই বারে SL ও টার্গেট দুটোই ছুঁলে SL ধরা (রক্ষণশীল)', chkCtl('general.sl_first')))));
@@ -5640,7 +6715,73 @@ function mirrorCase(c) {
     if ((s.l === 'cdir' || s.l === 'bos' || s.l === 'choch') && s.r === 'number') s.num = -s.num;
   };
   (m.entry || []).forEach(fl); (m.exit || []).forEach(fl);
+  if (m.legs) m.legs.forEach(l => { l.opt = l.opt === 'CE' ? 'PE' : 'CE'; });
   return m;
+}
+
+
+/* ---------- Tier-1: ট্রেডের বার (Mon-Fri) ---------- */
+function dowCtl() {
+  const wrap = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap'});
+  ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'].forEach((n, i) => {
+    const cb = h('input', {type: 'checkbox'}); cb.checked = (S.general.dows || [0, 1, 2, 3, 4]).includes(i);
+    cb.addEventListener('change', () => { const cur = new Set(S.general.dows || [0, 1, 2, 3, 4]); cb.checked ? cur.add(i) : cur.delete(i); S.general.dows = [...cur].sort(); persist(); });
+    wrap.append(h('label', {style: 'font-size:12px;display:flex;align-items:center;gap:3px'}, cb, n));
+  });
+  return wrap;
+}
+
+/* ---------- Tier-2/3: টেমপ্লেট, লেগ, বাস্কেট ---------- */
+const isMulti = c => !!(c.legs && c.legs.length > 1);
+const JJ = x => JSON.parse(JSON.stringify(x));
+function legFromCaseJS(c) {
+  const st = JJ(c.strike); if (st.delta == null) st.delta = 0.25;
+  return {action: c.action, opt: c.opt, role: 'main', exp: 'near', lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
+}
+function applyTemplate(ci, key) {
+  const T = META.case_templates[key]; if (!T) return;
+  const c = S.cases[ci];
+  c.name = T.name; c.trigger = T.trigger; c.basket = JJ(T.basket); if (T.entry_time) c.entry_time = T.entry_time;
+  if (T.legs.length === 1) {
+    const l = T.legs[0]; c.legs = null; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
+  } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
+  persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
+}
+function backToSingle(c) {
+  const l = c.legs[0];
+  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+}
+function legCard(ci, k) {
+  const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
+  const rb = () => renderBuild();
+  const box = h('div', {class: 'ind'}, h('b', {}, 'লেগ ' + (k + 1) + ': ' + lg.action + ' ' + lg.opt + (lg.role === 'hedge' ? ' (হেজ)' : '')));
+  box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
+    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
+    F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
+    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
+  if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+  else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
+  else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
+  if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
+  box.append(h('button', {class: 'btn d s', on: {click: () => { c.legs.splice(k, 1); if (c.legs.length === 1) backToSingle(c); persist(); renderBuild(); }}}, '🗑 লেগ মুছুন'));
+  return box;
+}
+async function openPayoff(ci) {
+  let ov = $('#payoff_ov'); if (ov) ov.remove();
+  ov = h('div', {id: 'payoff_ov', style: 'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
+  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
+  const box = h('div', {id: 'sell_pay'});
+  const go = async () => { box.innerHTML = '<div class="note">হিসাব হচ্ছে…</div>'; const r = await runJob({kind: 'sellprev', settings: S, opts: {case: ci, date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } else box.innerHTML = ''; };
+  ov.append(h('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'}, h('b', {}, '📊 Payoff ও Greeks — ' + S.cases[ci].name), pd,
+    h('button', {class: 'btn p s', on: {click: go}}, 'দেখান'), h('button', {class: 'btn d s', on: {click: () => ov.remove()}}, '✕ বন্ধ')), box);
+  document.body.append(ov); go();
 }
 
 function caseCard(ci) {
@@ -5651,12 +6792,33 @@ function caseCard(ci) {
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
-    F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']])),
-    F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
-    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild())));
-  if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
-  else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
-  if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', 'সীমা %', 5)));
+    F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
+    F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
+    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    ...(isMulti(c) ? [] : [
+      F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
+      F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
+      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild()))])
+  );
+  if (isMulti(c)) {
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
+    c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?')) { backToSingle(c); persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
+    body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
+      F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
+      F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। পেপার ট্রেড এখন শুধু একক-লেগ।'));
+  } else {
+    if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+    else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
+    if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
+    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+  }
+  body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
   body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
   body.append(condBlock(ci, 'exit', 'এক্সিট শর্ত (ঐচ্ছিক)', 'ফাঁকা = শুধু SL/টার্গেট/স্কয়ার-অফ'));
   const pr = '(প্রিমিয়ামের উপর)';
@@ -5762,7 +6924,7 @@ const inr = x => (x < 0 ? '−' : '') + '₹' + Math.abs(Math.round(x)).toLocale
 const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
-const legTxt = t => t.legs ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
+const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
 const csvVal = (c, v) => c === 'legs' ? (v ? v.map(l => l.why + ' x' + l.q + ' @' + l.px + ' ' + l.t).join(' | ') : '') : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
 function grpTable(root, title, arr, note) {
@@ -5874,6 +7036,7 @@ function heatCell(v, mx) {
   const a = Math.min(1, Math.abs(v) / (mx || 1)) * 0.75;
   return '<td style="background:' + (v >= 0 ? 'rgba(38,194,129,' : 'rgba(255,93,93,') + a.toFixed(2) + ');text-align:center;font-size:10.5px;padding:3px 2px">' + (v === 0 ? '' : (Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v))) + '</td>';
 }
+let SCAT_REDRAW = null;
 function drawAdv(root, V) {
   root.append(h('h3', {}, '📐 রিস্ক-অ্যাডজাস্টেড মেট্রিক্স'));
   root.append(tbl(['মেট্রিক', 'মান', 'মানে'], [
@@ -5924,18 +7087,27 @@ function drawAdv(root, V) {
   const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
   root.append(cv);
   root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। লাল বিন্দু বাঁ-নিচে জমলে SL আরও টাইট করা যায়; সবুজ ডানে ছড়ালে SL ঢিলে রাখা দরকার।'));
-  setTimeout(() => {
+  const draw = () => {
+    if (!cv.isConnected || !cv.clientWidth) return;
     const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
     cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
-    const P = V.scatter, mx = Math.max(10, ...P.map(p => p[0])) * 1.05, my = Math.max(10, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
+    let slv = null, tpv = null;
+    try { const cs = (JSON.parse(LASTRUN || JSON.stringify(S)).cases || []).filter(c => c.on); const c = cs[0]; if (c && !(c.legs && c.legs.length > 1)) { if (c.sl && c.sl.mode === 'pct') slv = +c.sl.val; if (c.tp && c.tp.mode === 'pct') tpv = +c.tp.val; } } catch (e) {}
+    const P = V.scatter, mx = Math.max(10, slv || 0, ...P.map(p => p[0])) * 1.05, my = Math.max(10, tpv || 0, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
     g.strokeStyle = '#1c2431'; g.fillStyle = '#7d889b'; g.font = '10px sans-serif';
     for (let i = 0; i <= 4; i++) {
       const x = L + (W - L - 6) * i / 4, y = 6 + (H - B - 6) * (1 - i / 4);
       g.beginPath(); g.moveTo(x, 6); g.lineTo(x, H - B); g.stroke(); g.beginPath(); g.moveTo(L, y); g.lineTo(W - 6, y); g.stroke();
       g.textAlign = 'center'; g.fillText((mx * i / 4).toFixed(0), x, H - 6); g.textAlign = 'right'; g.fillText((my * i / 4).toFixed(0), L - 3, y + 3);
     }
-    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(L + p[0] / mx * (W - L - 6), 6 + (H - B - 6) * (1 - p[1] / my), 2.6, 0, 6.3); g.fill(); });
-  }, 0);
+    const XX = v => L + v / mx * (W - L - 6), YY = v => 6 + (H - B - 6) * (1 - v / my);
+    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(XX(p[0]), YY(p[1]), 2.6, 0, 6.3); g.fill(); });
+    g.setLineDash([5, 3]); g.lineWidth = 1.3; g.font = 'bold 10px sans-serif';
+    if (slv) { g.strokeStyle = '#ff5d5d'; g.beginPath(); g.moveTo(XX(slv), 6); g.lineTo(XX(slv), H - B); g.stroke(); g.fillStyle = '#ff5d5d'; g.textAlign = 'left'; g.fillText('SL ' + slv + '%', XX(slv) + 3, 16); }
+    if (tpv) { g.strokeStyle = '#26c281'; g.beginPath(); g.moveTo(L, YY(tpv)); g.lineTo(W - 6, YY(tpv)); g.stroke(); g.fillStyle = '#26c281'; g.textAlign = 'right'; g.fillText('TP ' + tpv + '%', W - 8, YY(tpv) - 3); }
+    g.setLineDash([]);
+  };
+  SCAT_REDRAW = draw; setTimeout(draw, 0);
   /* হিটম্যাপ: দিন × সময় */
   const slots = [...new Set(V.heat_slot.map(x => x.slot))].sort(), dows = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'];
   const hm = {}; let m1 = 1; V.heat_slot.forEach(x => { hm[x.dow + x.slot] = x.net; m1 = Math.max(m1, Math.abs(x.net)); });
@@ -6123,7 +7295,13 @@ async function openChart(i) {
     h('div', {style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px'},
       [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
         .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
-    T.legs ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+    (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+  if (T.basket) {
+    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Qty</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
+      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + l.qty + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
+    ov.append(h('div', {class: 'note', style: 'margin:6px 10px', html: 'মার্জিন ≈ ' + inr(T.margin) + ' · ROM ' + (T.rom == null ? '–' : T.rom + '%') + ' · MTM সর্বোচ্চ ' + inr(T.mtm_peak) + ' / সর্বনিম্ন ' + inr(T.mtm_low) + (T.events && T.events.length ? '<br>ঘটনা: ' + T.events.join(' · ') : '')}));
+    return;
+  }
   const loading = h('div', {class: 'note', style: 'margin:10px'}, 'চার্ট লোড হচ্ছে...'); ov.append(loading);
   let d;
   try { d = await api('/api/chart', {settings: JSON.parse(LASTRUN || JSON.stringify(S)), date: T.date, side: T.side, expiry: T.expiry, in: T.in, out: T.out, entry: T.entry, exit: T.exit, case: T.case, legs: T.legs, slh: T.slh, sl0: T.sl0}); } catch (e) { d = {error: String(e)}; }
@@ -6410,14 +7588,9 @@ function renderPortfolio(root) {
     const w = h('input', {type: 'number', value: PORT.w[n] || 1, min: 0.1, step: 0.5, style: 'width:62px'}); w.addEventListener('change', () => PORT.w[n] = parseFloat(w.value) || 1);
     b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, it.name), h('span', {class: 'note', style: 'margin:0'}, 'ওজন ×'), w));
   });
-  if (SELL && SELL.legs) {
-    const cb = h('input', {type: 'checkbox'}); cb.checked = PORT.sellOn; cb.addEventListener('change', () => PORT.sellOn = cb.checked);
-    b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, '🧩 Option Selling: ' + (SELL.name || 'বর্তমান বাস্কেট'))));
-  }
   const fa = h('input', {type: 'date'}), fb = h('input', {type: 'date'});
   b.append(F('শুরু (ঐচ্ছিক)', fa), F('শেষ (ঐচ্ছিক)', fb), h('button', {class: 'btn p', on: {click: async () => {
     const items = vitems.filter(it => PORT.sel[it.id]).map(it => ({id: it.id, name: it.name, type: 'buy', weight: PORT.w[it.id] || 1}));
-    if (PORT.sellOn && SELL) items.push({name: 'Selling: ' + (SELL.name || 'বাস্কেট'), type: 'sell', weight: 1, settings: SELL});
     if (items.length < 2) { alert('কমপক্ষে ২টি বাছুন'); return; }
     const r = await runJob({kind: 'portfolio', settings: {items, from: fa.value, to: fb.value}}, 'পোর্টফোলিও'); if (r) { PORT.res = r; renderPresets(); }
   }}}, '▶ পোর্টফোলিও চালান'));
@@ -6610,82 +7783,7 @@ function drawSweepViz(box, R) {
 }
 
 /* ---------- 🧩 Option Selling Lab (Sensibull-ধাঁচ) ---------- */
-let SELL = null, SELLR = null, SELLP = null, SELLW = {spot: 0, iv: 0, day: 0};
-function sellLoad() {
-  if (SELL) return;
-  try { SELL = JSON.parse(localStorage.getItem('gb_sell') || 'null'); } catch (e) {}
-  if (!SELL || !SELL.legs) SELL = JSON.parse(JSON.stringify(META.sell.defaults));
-  for (const k of ['entry', 'exit', 'rules', 'size', 'margin', 'general']) SELL[k] = Object.assign({}, META.sell.defaults[k], SELL[k] || {});
-}
-function sellSave() { try { localStorage.setItem('gb_sell', JSON.stringify(SELL)); } catch (e) {} }
-function sNum(o, k, step, w) {
-  const i = h('input', {type: 'number', inputmode: 'decimal', step: step || 'any', value: o[k], style: w ? 'width:' + w : ''});
-  i.addEventListener('change', () => { const v = parseFloat(i.value); o[k] = isFinite(v) ? v : 0; sellSave(); }); return i;
-}
-function sTxt(o, k) { const i = h('input', {type: 'text', value: o[k]}); i.addEventListener('change', () => { o[k] = i.value; sellSave(); }); return i; }
-function sChk(o, k, lb) { const i = h('input', {type: 'checkbox'}); i.checked = !!o[k]; i.addEventListener('change', () => { o[k] = i.checked; sellSave(); }); return h('label', {class: 'f', style: 'flex-direction:row;gap:6px;align-items:center'}, i, h('span', {}, lb)); }
-function sSel(o, k, opts, cb) { const s = h('select', {}, ...opts.map(([v, t]) => h('option', {value: v}, t))); s.value = o[k]; s.addEventListener('change', () => { o[k] = (typeof opts[0][0] === 'number') ? parseInt(s.value) : s.value; sellSave(); if (cb) cb(); }); return s; }
-
-function renderSell() {
-  sellLoad();
-  const root = $('#t-sell'); root.innerHTML = '';
-  const T = META.sell.templates;
-  root.append(h('div', {class: 'h2'}, '🧩 Option Selling Lab'));
-  root.append(h('div', {class: 'note'}, 'মাল্টি-লেগ বাস্কেট (Straddle, Strangle, Iron Condor…) ব্যাকটেস্ট, Black-Scholes Greeks/IV ও Payoff। এখনকার সংস্করণ ইন্ট্রাডে (দিনের শেষে স্কোয়ার-অফ)। এটা Strategy ট্যাবের বায়িং-ইঞ্জিন থেকে আলাদা, তবে একই ডেটা ও খরচ-মডেল ব্যবহার করে।'));
-  const ts = h('select', {}, ...Object.entries(T).map(([k, v]) => h('option', {value: k}, v.name + ' — ' + v.view))); ts.value = SELL.template;
-  const tdesc = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (T[SELL.template] || {}).desc || '');
-  ts.addEventListener('change', () => { SELL.template = ts.value; SELL.legs = JSON.parse(JSON.stringify(T[ts.value].legs)); SELL.name = T[ts.value].name + ' ' + SELL.entry.time; sellSave(); SELLP = null; renderSell(); });
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('টেমপ্লেট (এক-ক্লিকে)', ts), F('নাম', sTxt(SELL, 'name')), tdesc)));
-  /* লেগ */
-  root.append(h('h3', {}, 'লেগ (প্রতিটি আলাদা SL)'));
-  const lw = h('div'); root.append(lw);
-  const drawLegs = () => {
-    lw.innerHTML = '';
-    SELL.legs.forEach((lg, i) => {
-      lw.append(h('div', {class: 'card'}, h('div', {class: 'body', style: 'gap:6px'},
-        sSel(lg, 'act', [['SELL', 'SELL'], ['BUY', 'BUY']]), sSel(lg, 'opt', [['CE', 'CE'], ['PE', 'PE']]),
-        sSel(lg.strike, 'mode', [['atm', 'ATM ± স্ট্রাইক-সংখ্যা'], ['pts', 'ATM ± পয়েন্ট'], ['prem', 'প্রিমিয়াম ≈ ₹'], ['delta', 'ডেল্টা ≈ (০.২০)']]),
-        F('মান', sNum(lg.strike, 'val', 'any', '84px')), F('লট', sNum(lg, 'lots', 1, '60px')), F('লেগ SL %', sNum(lg, 'sl', 1, '64px')), F('লেগ TP %', sNum(lg, 'tp', 1, '64px')),
-        sSel(lg, 'role', [['core', 'মূল'], ['hedge', 'হেজ']]), sSel(lg, 'exp', [[0, 'কাছের এক্সপায়ারি'], [1, 'পরের এক্সপায়ারি']]),
-        h('button', {class: 'btn s', on: {click: () => { SELL.legs.splice(i, 1); sellSave(); drawLegs(); }}}, '✕'))));
-    });
-  };
-  drawLegs();
-  root.append(h('button', {class: 'btn s', on: {click: () => { SELL.legs.push({act: 'SELL', opt: 'CE', strike: {mode: 'atm', val: 0}, lots: 1, sl: 30, tp: 0, role: 'core', exp: 0}); sellSave(); drawLegs(); }}}, '＋ লেগ যোগ'));
-  /* এন্ট্রি / এক্সিট */
-  const E = SELL.entry, X = SELL.exit, R = SELL.rules, Z = SELL.size, M = SELL.margin, G = SELL.general;
-  root.append(h('h3', {}, 'এন্ট্রি'));
-  const dw = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'].map((n, i) => { const c = h('input', {type: 'checkbox'}); c.checked = E.dows.includes(i); c.addEventListener('change', () => { E.dows = E.dows.filter(x => x !== i); if (c.checked) E.dows.push(i); sellSave(); }); return h('label', {class: 'f', style: 'flex-direction:row;gap:4px;align-items:center'}, c, h('span', {}, n)); });
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('এন্ট্রি সময় (HH:MM)', sTxt(E, 'time')), F('ন্যূনতম DTE', sNum(E, 'min_dte', 1)), F('সর্বোচ্চ DTE', sNum(E, 'max_dte', 1)),
-    F('IVP ন্যূনতম % (০=বন্ধ)', sNum(E, 'ivp_min', 1)), F('IVP সর্বোচ্চ % (১০০=বন্ধ)', sNum(E, 'ivp_max', 1)), F('গ্যাপ > % হলে বাদ (০=বন্ধ)', sNum(E, 'gap_max', 'any')),
-    h('div', {style: 'display:flex;gap:8px;flex-wrap:wrap;flex:1 1 100%'}, ...dw),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'IVP = এন্ট্রি-সময়ের ATM IV গত ≤৬০ দিনের তুলনায় কত শতাংশ ওপরে (Black-Scholes থেকে নিজে বের করা)। সেলিংয়ে IVP>৬০ ফিল্টার জনপ্রিয়।'))));
-  root.append(h('h3', {}, 'বাস্কেট এক্সিট (১ লটের জন্য ₹; লট বাড়লে গুণ হবে)'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('স্কোয়ার-অফ সময়', sTxt(X, 'time')), F('Basket SL ₹ (০=নেই)', sNum(X, 'basket_sl', 100)), F('Basket TP ₹', sNum(X, 'basket_tp', 100)),
-    F('Lock: লাভ ছুঁলে ₹', sNum(X, 'lock_at', 100)), F('Lock: এই লাভ রক্ষা ₹', sNum(X, 'lock_to', 100)), F('Trail: প্রতি +₹', sNum(X, 'trail_step', 100)), F('Trail: লক বাড়বে ₹', sNum(X, 'trail_lock', 100)))));
-  root.append(h('h3', {}, 'অ্যাডজাস্টমেন্ট ও ঝুঁকি-নিয়ম'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    sChk(R, 'sl_to_cost', 'Move SL to Cost: একদিকে SL লাগলে অন্য সেল-লেগের SL এন্ট্রি-দামে'),
-    F('রি-এন্ট্রি সর্বোচ্চ বার', sNum(R, 'reentry_max', 1)), F('রি-এন্ট্রি মোড', sSel(R, 'reentry_mode', [['asap', 'ASAP (পরের বারেই)'], ['recost', 'Re-Cost (দাম এন্ট্রিতে ফিরলে)']])),
-    sChk(R, 'adjust', 'Auto-Adjust: লাভজনক লেগ রোল-ইন'), F('প্রিমিয়াম অনুপাত ≥', sNum(R, 'adj_ratio', 0.1)), F('|Net Δ| > (০=বন্ধ)', sNum(R, 'adj_delta', 0.05)), F('সর্বোচ্চ অ্যাডজাস্ট', sNum(R, 'adj_max', 1)),
-    sChk(R, 'auto_hedge', 'Auto-Hedge: হেজ না থাকলে সস্তা OTM বাই নিজে যোগ'), F('হেজ প্রিমিয়াম ≈ ₹', sNum(R, 'hedge_prem', 1)))));
-  root.append(h('h3', {}, 'সাইজিং, মার্জিন ও সাধারণ'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    F('সাইজিং', sSel(Z, 'mode', [['fixed', 'ফিক্সড লট'], ['risk', 'মূলধনের % ঝুঁকি (Basket SL ধরে)']])), F('লট', sNum(Z, 'lots', 1)), F('ঝুঁকি % মূলধনের', sNum(Z, 'risk_pct', 0.1)),
-    F('নেকেড মার্জিন % (আনুমানিক)', sNum(M, 'pct', 0.5)), F('মূলধন ₹', sNum(G, 'capital', 10000)), F('স্লিপেজ (পয়েন্ট)', sNum(G, 'slip', 0.1)), F('ব্রোকারেজ/অর্ডার ₹', sNum(G, 'brokerage', 1)), F('চার্জ % (সেল-টার্নওভারে)', sNum(G, 'charges_pct', 0.01)),
-    F('তারিখ থেকে (YYYY-MM-DD)', sTxt(G, 'from')), F('তারিখ পর্যন্ত', sTxt(G, 'to')), F('Train %', sNum(G, 'split', 5)),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'মার্জিন একটি আনুমানিক মডেল (SPAN ঠিক নয়): নেকেড সেলিং = ' + M.pct + '% × নোশনাল, হেজড হলে স্প্রেডের সর্বোচ্চ লসে সীমাবদ্ধ। আসল মার্জিনের জন্য ব্রোকারের ক্যালকুলেটর দেখুন; ROM তারই ভিত্তিতে।'))));
-  /* অ্যাকশন */
-  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    h('button', {class: 'btn g', on: {click: async () => { const r = await runJob({kind: 'sell', settings: SELL}, 'সেলিং ব্যাকটেস্ট'); if (r) { SELLR = r; drawSellRes(); } }}}, '▶ সেলিং ব্যাকটেস্ট'),
-    h('button', {class: 'btn p', on: {click: async () => { const r = await runJob({kind: 'sellprev', settings: SELL, opts: {date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } }}}, '📉 Payoff / Greeks দেখুন'), pd)));
-  root.append(h('div', {id: 'sell_pay'}), h('div', {id: 'sell_res'}));
-  if (SELLP) drawPayoff();
-  if (SELLR) drawSellRes();
-}
-
-/* ---- JS Black-Scholes ---- */
+let SELLP = null, SELLW = {spot: 0, iv: 0, day: 0};
 function jN(x) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), p = t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429)))), c = 1 - Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI) * p; return x >= 0 ? c : 1 - c; }
 function jP(S, K, T, s, typ, r) {
   if (T <= 1e-6) return Math.max(typ === 'CE' ? S - K : K - S, 0);
@@ -6773,7 +7871,7 @@ function drawPayoff() {
   }, 0);
   const sk = h('div'); box.append(sk);
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
-    const r = await api('/api/sell/chain', {date: P.date, time: (SELL.entry && SELL.entry.time) || '09:20'}); sk.innerHTML = '';
+    const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';
     if (r.error) { sk.append(h('div', {class: 'warn'}, r.error)); return; }
     sk.append(h('h3', {}, '📈 IV স্কিউ — ' + r.time + ' · স্পট ' + Math.round(r.spot) + ' · এক্সপায়ারি ' + r.expiry));
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);
@@ -6787,34 +7885,6 @@ function drawPayoff() {
     sk.append(h('div', {class: 'note'}, 'স্ট্রাইকওয়ার্ক Black-Scholes IV (সবুজ CE, লাল PE; ড্যাশ = স্পট)। ডেটাবেসে OI নেই বলে Strike-wise OI চার্ট সম্ভব নয়।'));
   }}}, '📈 IV স্কিউ দেখুন'))));
 }
-function drawSellRes() {
-  const box = $('#sell_res'); if (!box) return; box.innerHTML = ''; const r = SELLR, A = r.stats.all, T = r.stats.train, E = r.stats.test;
-  if (!A.n) { box.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। বাদ পড়া: ' + JSON.stringify(r.meta.skipped))); return; }
-  const kp = (l, v, c) => h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v));
-  box.append(h('h3', {}, 'ফল — ' + r.meta.from + ' → ' + r.meta.to));
-  const M = r.margin || {};
-  box.append(h('div', {class: 'kpis'}, kp('নেট P&L', inr(A.net), cls(A.net)), kp('ট্রেড-দিন', A.n), kp('Win %', A.win.toFixed(1) + '%'), kp('Profit Factor', f2(A.pf)),
-    kp('Max DD', inr(A.dd) + ' (' + A.dd_pct.toFixed(1) + '%)', 'neg'), kp('Recovery', f2(A.rec)), kp('Sharpe / Sortino', f2(r.sharpe || 0) + ' / ' + f2(r.sortino || 0)), kp('মোট খরচ', inr(A.costs)),
-    kp('গড় মার্জিন (আনু.)', inr(M.avg || 0)), kp('ROM মোট / বার্ষিক', (M.rom_total || 0).toFixed(1) + '% / ' + (M.rom_annual || 0).toFixed(1) + '%'), kp('Max DD ÷ মার্জিন', (M.dd_pct_margin || 0).toFixed(1) + '%', 'neg')));
-  if (A.n < 60) box.append(h('div', {class: 'warn'}, 'ট্রেড মাত্র ' + A.n + 'টি — সেলিংয়ে কম নমুনায় বড় ট্রেইল-লস লুকিয়ে থাকে; ফলে অতিরিক্ত ভরসা করবেন না।'));
-  box.append(h('canvas', {id: 'sell_eq', style: 'width:100%;height:170px'}));
-  if (r.meta.split_date) box.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', f2(T.pf), f2(E.pf)], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
-  const g2 = (t, a) => { box.append(h('h3', {}, t)); box.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], a.map(x => [x.k, x.n, x.win.toFixed(0) + '%', pn(x.net), f2(x.pf), pn(x.exp)]))); };
-  g2('এক্সিটের কারণ', r.by_reason); g2('সপ্তাহের দিন', r.by_dow); g2('DTE', r.by_dte);
-  box.append(h('h3', {}, 'মাস অনুযায়ী')); box.append(tbl(['মাস', 'ট্রেড', 'Win%', 'নেট ₹', 'DD'], r.monthly.map(x => [x.k, x.n, x.win.toFixed(0) + '%', pn(x.net), inr(x.dd)])));
-  box.append(h('h3', {}, 'ট্রেড তালিকা (ট্যাপ করলে লেগ-বিবরণ)'));
-  const rows = r.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.in + '→' + t.out + '</td><td>' + t.reason + '</td><td class="' + cls(t.net) + '">' + inr(t.net) + '</td><td>' + (t.rom == null ? '' : t.rom + '%') + '</td></tr>').join('');
-  const det = h('div'); const tb = h('div', {class: 'scroll', style: 'max-height:420px', html: '<table><tr><th>#</th><th>তারিখ</th><th>সময়</th><th>কারণ</th><th>নেট</th><th>ROM</th></tr>' + rows + '</table>'});
-  tb.addEventListener('click', e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const t = r.trades[+tr.dataset.i]; det.innerHTML = '';
-    det.append(h('h3', {}, t.date + ' · স্পট ' + t.spot + ' · IV ' + (t.iv == null ? '–' : t.iv + '%') + (t.ivp == null ? '' : ' (IVP ' + t.ivp + ')')));
-    det.append(tbl(['লেগ', 'স্ট্রাইক', 'Qty', 'ইন', 'আউট', 'এন্ট্রি', 'এক্সিট', 'P&L', 'কারণ'], t.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? '·H' : ''), l.strike, l.qty, l.in, l.out, l.entry, l.exit, pn(l.pnl), l.why])));
-    det.append(h('div', {class: 'note', html: 'পিক MTM ' + inr(t.mtm_peak) + ' · সর্বনিম্ন MTM ' + inr(t.mtm_low) + ' · মার্জিন ' + inr(t.margin) + (t.events.length ? '<br>' + t.events.join('<br>') : '')})); det.scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
-  box.append(tb, det);
-  setTimeout(() => drawLine('sell_eq', r.equity, '#2ee27d', true), 0);
-}
-
-/* ---------- 🧠 AI Advisor ---------- */
-
 function hbars(root, labels, vals, title) {
   const mx = Math.max(1, ...vals.map(Math.abs));
   root.append(h('div', {class: 'note', style: 'margin-bottom:2px'}, title));
@@ -6824,20 +7894,46 @@ function hbars(root, labels, vals, title) {
       '<div style="position:relative;height:9px"><div style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:#4d5a70"></div><div style="position:absolute;top:1px;height:7px;border-radius:3px;background:' + (pos ? '#ff5d5d' : '#26c281') + ';' + (pos ? 'left:50%;' : 'right:50%;') + 'width:' + w.toFixed(1) + '%"></div></div>';
   }).join('')}));
 }
+
+function drawHealth(root, A) {
+  const H = A.health, col = H.score >= 75 ? '#26c281' : H.score >= 60 ? '#f1c40f' : H.score >= 45 ? '#e5894f' : '#ff5d5d';
+  root.append(h('h3', {}, '🏥 Quant Health Scorecard (Balanced সাজেশনের)'));
+  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html:
+    '<div style="display:flex;align-items:center;gap:14px"><div style="font-size:38px;font-weight:700;color:' + col + '">' + H.score + '</div><div><b>গ্রেড ' + H.grade + '</b> / ১০০<div class="note" style="margin:0">ঐতিহাসিক বিশ্লেষণ; লাইভ লাভের নিশ্চয়তা নয়</div></div></div>' +
+    H.parts.map(p => '<div style="margin-top:7px;font-size:11.5px">' + p.k + ' <span style="color:#8b96a8">(ওজন ' + p.w + '%)</span> <b>' + p.v + '</b><div style="height:6px;border-radius:3px;background:#1c2431"><div style="height:6px;border-radius:3px;width:' + p.v + '%;background:' + (p.v >= 70 ? '#26c281' : p.v >= 45 ? '#f1c40f' : '#ff5d5d') + '"></div></div></div>').join('')}))));
+}
 function drawAI2(root, A) {
   const sg = v => (v > 0 ? '+' : '') + inr(v).replace('₹', '₹');
   const pc = v => '<span class="' + (v >= 0 ? 'pos' : 'neg') + '">' + (v >= 0 ? '+' : '−') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN') + '</span>';
   const V = A.validation, lv = {pass: '✅ টেকসই', keep: '👌 বদল দরকার নেই', warn: '⚠️ সতর্কতা', fail: '❌ যাচাইয়ে টেকেনি'}[V.level] || V.level;
-  root.append(h('h3', {}, '🔬 v2 ফল — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
+  root.append(h('h3', {}, '🔬 Advisor v3 — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: '<b>' + lv + '</b><br>' + V.msgs.map(m => '• ' + m).join('<br>')}))));
   const row = (n, x) => [n, x.all.n, pc(x.all.net), x.all.pf.toFixed(2), pc(x.train.net), pc(x.test.net), (x.seg_pos * 100).toFixed(0) + '%'];
+  const fmtV = v => v === null || v === undefined ? 'নেই' : Array.isArray(v) ? (v[0] === 'rr' ? 'RR ' + v[1] : v[0] === 'pct' ? 'ট্রেইল ' + v[1] + '% (চালু ' + v[2] + '%)' : v[0] === 'step' ? 'স্টেপ ' + v[1] + '% → ' + v[2] + '%' : v.join(', ')) : (typeof v === 'boolean' ? (v ? 'চালু' : 'বন্ধ') : String(v));
+  if (A.health) drawHealth(root, A);
+  if (A.diagnosis) { root.append(h('h3', {}, '🩺 Quant Doctor — বর্তমান সেটিংয়ের ডায়াগনসিস'));
+    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: A.diagnosis.map(d => '<div style="margin:7px 0"><b>' + ({good: '🟢', warn: '🟡', bad: '🔴'}[d.flag]) + ' ' + d.k + ':</b> ' + d.val + '<div class="note" style="margin:2px 0 0">' + d.txt + '</div></div>').join('')})))); }
   root.append(h('h3', {}, 'আগে বনাম পরে'));
-  root.append(tbl(['', 'ট্রেড', 'নেট', 'PF', 'TRAIN', 'TEST', 'লাভজনক সময়-ভাগ'], [row('বর্তমান', A.base), row('শুধু এক্সিট টিউন', A.exit_best), row('এক্সিট + ফিল্টার (চূড়ান্ত)', A.final)]));
+  root.append(tbl(['', 'ট্রেড', 'নেট', 'PF', 'TRAIN', 'TEST', 'লাভজনক সময়-ভাগ'], [row('বর্তমান', A.base)].concat((A.profiles || []).map(p => row(p.label, p.pack)))));
+  if (A.leakage_note) root.append(h('div', {class: 'note'}, '🔒 ' + A.leakage_note));
+  if (A.profiles) { root.append(h('h3', {}, '৩ প্রোফাইল (Pareto)'));
+    A.profiles.forEach(p => { root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
+      h('div', {style: 'flex:1 1 100%', html: '<b>' + p.label + '</b><br><span class="note">TRAIN ' + pc(p.pack.train.net) + ' · TEST ' + pc(p.pack.test.net) + ' · PF ' + p.pack.all.pf.toFixed(2) + ' · Max DD ₹' + Math.abs(Math.round(p.pack.all.dd)).toLocaleString('en-IN') + '</span>' +
+        (p.changes.length ? '<table style="margin-top:6px"><tr><th>প্যারামিটার</th><th>এখন</th><th>সাজেশন</th></tr>' + p.changes.map(c => '<tr><td>' + c.label + '</td><td>' + fmtV(c.from) + '</td><td><b>' + fmtV(c.to) + '</b></td></tr>').join('') + '</table>' : '<div class="note">কোনো পরিবর্তন নেই</div>')}),
+      p.changes.length ? h('button', {class: 'btn ' + (p.key === 'bal' ? 'p' : 's'), on: {click: () => { if (!confirm(p.label + ' Strategy ট্যাবে বসানো হবে। এগিয়ে যাবেন?')) return; p.apply.forEach(x => setp(x.path, x.value)); renderBuild(); showTab('build'); $('#status').textContent = '✓ ' + p.label + ' প্রয়োগ হয়েছে — Run দিয়ে দেখুন'; }}}, '✔ এটা প্রয়োগ করুন') : h('span'))));
+    }); }
+  if (A.perturb && A.perturb.runs) { const P = A.perturb, vd = {rock: '🪨 Rock-Solid', ok: '🟡 মোটামুটি স্থিতিশীল', fragile: '⚠️ ভঙ্গুর / ওভারফিট সন্দেহ'}[P.verdict];
+    root.append(h('h3', {}, '🧪 Parameter Perturbation Acid Test (Balanced)'));
+    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: '<b>' + vd + '</b><br>' + P.params + 'টি সংখ্যা ±১০–১৫% নেড়ে ' + P.runs + ' বার চালানো: <b>' + P.profitable_pct.toFixed(0) + '%</b> রান লাভে, <b>' + P.keep50_pct.toFixed(0) + '%</b> রানে মূল নেটের অর্ধেকের বেশি টিকেছে। মধ্যম ' + pn(P.median) + ', সবচেয়ে খারাপ ' + pn(P.worst) + '।'})))); }
   if (A.ablation.length) {
     root.append(h('h3', {}, 'রুল অ্যাব্লেশন — শর্তটি বন্ধ করলে কী হয়'));
     root.append(tbl(['শর্ত', 'ট্রেড', 'নেট Δ', 'TRAIN Δ', 'TEST Δ', 'PF'], A.ablation.map(a => [a.rule, a.n, pc(a.d_net), pc(a.d_train), pc(a.d_test), a.pf.toFixed(2)])));
     hbars(root, A.ablation.map(a => a.rule), A.ablation.map(a => a.d_net), 'শর্ত বন্ধ করলে নেট বদল (বাঁয়ে = শর্তটি লাভ বাড়াচ্ছে, ডানে = ক্ষতিকর)');
     root.append(h('div', {class: 'note'}, 'Δ ঋণাত্মক = শর্তটি লাভ বাড়াচ্ছে (রাখুন); Δ ধনাত্মক = শর্ত বন্ধ করলে ভালো হতো (শর্তটি ক্ষতিকর/অকেজো হতে পারে)।'));
+  }
+  if (A.ablation_exit && A.ablation_exit.length) {
+    root.append(h('h3', {}, 'এক্সিট-রুল অ্যাব্লেশন — সিগন্যাল-এক্সিট বন্ধ করে শুধু SL/TP/ট্রেইল রাখলে'));
+    root.append(tbl(['এক্সিট শর্ত', 'ট্রেড', 'নেট Δ', 'TRAIN Δ', 'TEST Δ', 'PF (আগে→পরে)', 'রায়'], A.ablation_exit.map(a => [a.rule, a.n, pc(a.d_net), pc(a.d_train), pc(a.d_test), a.pf_base.toFixed(2) + ' → ' + a.pf.toFixed(2), a.pick ? '✔ বন্ধ রাখা ভালো (TRAIN-এ)' : 'রাখুন'])));
   }
   if (A.filters.length) {
     root.append(h('h3', {}, 'ফিল্টার মাইনিং (আসল ইঞ্জিনে যাচাই)'));
@@ -6890,15 +7986,6 @@ function drawAI2(root, A) {
   root.append(h('h3', {}, 'রোলিং Walk-Forward (অদেখা সময়ে পরীক্ষা)'));
   root.append(tbl(['ট্রেন', 'টেস্ট', 'OOS নেট (টিউন)', 'OOS নেট (বর্তমান)', 'ট্রেড'], W.windows.map(w => [w.train, w.test, pc(w.net_oos), pc(w.net_base), w.n_oos])));
   root.append(h('div', {class: 'note', html: 'মোট OOS: <b>' + pc(W.oos.net) + '</b> (PF ' + W.oos.pf.toFixed(2) + ') বনাম বর্তমান <b>' + pc(W.base.net) + '</b> | WFE ' + (W.wfe * 100).toFixed(0) + '%'}));
-  if (A.changes.length) {
-    root.append(h('h3', {}, 'সাজেশন'));
-    root.append(tbl(['প্যারামিটার', 'এখন', 'সাজেশন'], A.changes.map(c => [c.label, JSON.stringify(c.from), '<b>' + JSON.stringify(c.to) + '</b>'])));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: () => {
-      if (!confirm('v2 সাজেশন Strategy ট্যাবে বসানো হবে। এগিয়ে যাবেন?')) return;
-      A.apply.forEach(x => setp(x.path, x.value));
-      renderBuild(); showTab('build'); $('#status').textContent = '✓ v2 সাজেশন প্রয়োগ হয়েছে — Run দিয়ে দেখুন';
-    }}}, '✔ v2 সাজেশন প্রয়োগ করুন'))));
-  }
   (A.warnings || []).forEach(w => root.append(h('div', {class: 'note'}, '⚠ ' + w)));
 }
 
@@ -6924,7 +8011,7 @@ function renderAI() {
     h('button', {class: 'btn p', on: {click: async () => {
       const r = await runJob({kind: 'advise2', settings: S, opts: {case: AIOPT.case}}, 'AI v2 গভীর বিশ্লেষণ');
       if (r) { AIR2 = r; renderAI(); }
-    }}}, '🔬 গভীর বিশ্লেষণ (v2)'),
+    }}}, '🔬 গভীর বিশ্লেষণ (Advisor v3)'),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'রুল অ্যাব্লেশন (কোন এন্ট্রি-শর্ত আসলে কাজ করছে), ফিল্টার মাইনিং, স্মার্ট সার্চ ও রোলিং Walk-Forward। কমপক্ষে ~৫০ ট্রেড দরকার।'))));
   if (AIR2) drawAI2(root, AIR2);
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
@@ -7205,11 +8292,12 @@ async function loadPaperList() {
 /* ---------- ট্যাব ---------- */
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  for (const k of ['build', 'res', 'tune', 'ai', 'sell', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
+  for (const k of ['build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data') ? 'none' : ''; }
   if (t === 'res') drawEq();
+  if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
   if (t === 'data') renderData();
   if (t === 'ai') renderAI();
-  if (t === 'sell') renderSell();
   if (t === 'paper') { renderPaper(); paperPoll(); }
   window.scrollTo(0, 0);
 }
@@ -7218,7 +8306,7 @@ $('#run').addEventListener('click', async () => {
   const res = await runJob({kind: 'run', settings: S}, 'ব্যাকটেস্ট');
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
 });
-window.addEventListener('resize', () => { if (!$('#t-res').hidden) drawEq(); });
+window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 
 (async function init() {
   try {

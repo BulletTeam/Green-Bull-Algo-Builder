@@ -363,9 +363,9 @@ def compute_sources(D, tf, ind):
             trend = -1
         if i >= d0 + 2:
             if lo_[i] > hi_[i - 2]:
-                fvgb[i] = (lo_[i] - hi_[i - 2]) / cl_[i] * 100
+                fvgb[i] = (lo_[i] - hi_[i - 2]) / (cl_[i] if cl_[i] else 1e-9) * 100
             if hi_[i] < lo_[i - 2]:
-                fvgs[i] = (lo_[i - 2] - hi_[i]) / cl_[i] * 100
+                fvgs[i] = (lo_[i - 2] - hi_[i]) / (cl_[i] if cl_[i] else 1e-9) * 100
         if i > d0 and hi_[i] < hi_[i - 1] and lo_[i] > lo_[i - 1]:
             insb[i] = 1
         if i >= d0 + 6 and (hi_[i] - lo_[i]) <= np.min(hi_[i - 6:i + 1] - lo_[i - 6:i + 1]) + 1e-12:

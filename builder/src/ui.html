@@ -110,7 +110,6 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
   <button data-tab="res"><svg viewBox="0 0 24 24"><path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/></svg>Results</button>
   <button data-tab="tune"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>Optimize</button>
   <button data-tab="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
-  <button data-tab="sell"><svg viewBox="0 0 24 24"><path d="M3 17l5-7 4 4 4-9 5 8"/><path d="M3 21h18"/></svg>Selling</button>
   <button data-tab="paper"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Paper</button>
   <button data-tab="pre"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
   <button data-tab="data"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
@@ -120,7 +119,6 @@ h3{margin:18px 2px 7px;font-size:14px;font-weight:700;letter-spacing:.2px}
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
   <section id="t-tune" hidden></section>
   <section id="t-ai" hidden></section>
-  <section id="t-sell" hidden></section>
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>
@@ -137,7 +135,7 @@ let TFS = [[0,'চার্ট TF'],[5,'5m'],[10,'10m'],[15,'15m'],[30,'30m'],[6
 let CTFS = TFS.slice(1);
 function setBase(b) { const L = [1,3,5,6,9,10,12,15,18,21,30,45,60].filter(x => x % b === 0 && x >= b); TFS = [[0,'চার্ট TF']].concat(L.map(x => [x, x + 'm'])); CTFS = TFS.slice(1); }
 const PSRC = [['close','Close'],['open','Open'],['high','High'],['low','Low'],['hl2','HL2'],['hlc3','HLC3'],['ohlc4','OHLC4']];
-const OFFS = [[-3,'ITM 3'],[-2,'ITM 2'],[-1,'ITM 1'],[0,'ATM'],[1,'OTM 1'],[2,'OTM 2'],[3,'OTM 3'],[4,'OTM 4']];
+const OFFS = (() => { const a = []; for (let k = -5; k <= 15; k++) a.push([k, k < 0 ? 'ITM ' + (-k) : k === 0 ? 'ATM' : 'OTM ' + k]); return a; })();
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -269,6 +267,13 @@ function renderBuild() {
       G('day_loss', 'দৈনিক লস লিমিট ₹ (0=বন্ধ)', 100),
       G('day_profit', 'দৈনিক প্রফিট লিমিট ₹ (0=বন্ধ)', 100),
       G('min_dte', 'এক্সপায়ারি কত দিন দূরে (min DTE)', 1),
+      G('max_dte', 'সর্বোচ্চ DTE (এর বেশি দূরে ট্রেড নয়)', 1),
+      F('ট্রেডের বার', dowCtl()),
+      G('ivp_min', 'IV Percentile ন্যূনতম (0=বন্ধ)', 5),
+      G('ivp_max', 'IV Percentile সর্বোচ্চ (100=বন্ধ)', 5),
+      G('gap_max', 'সর্বোচ্চ গ্যাপ % (0=বন্ধ)', 0.1),
+      G('margin_naked', 'নেকেড সেলিং মার্জিন ₹/লট (ROI-র হিসাবে)', 5000),
+      G('margin_hedged', 'হেজড সেলিং মার্জিন ₹/লট', 5000),
       FC('এক্সপায়ারির দিন ট্রেড নয়', chkCtl('general.skip_expiry_day')),
       FC('নতুন সিগন্যাল লাগবে (শর্ত false→true হলে তবেই এন্ট্রি)', chkCtl('general.fresh')),
       FC('একই বারে SL ও টার্গেট দুটোই ছুঁলে SL ধরা (রক্ষণশীল)', chkCtl('general.sl_first')))));
@@ -365,7 +370,73 @@ function mirrorCase(c) {
     if ((s.l === 'cdir' || s.l === 'bos' || s.l === 'choch') && s.r === 'number') s.num = -s.num;
   };
   (m.entry || []).forEach(fl); (m.exit || []).forEach(fl);
+  if (m.legs) m.legs.forEach(l => { l.opt = l.opt === 'CE' ? 'PE' : 'CE'; });
   return m;
+}
+
+
+/* ---------- Tier-1: ট্রেডের বার (Mon-Fri) ---------- */
+function dowCtl() {
+  const wrap = h('div', {style: 'display:flex;gap:6px;flex-wrap:wrap'});
+  ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'].forEach((n, i) => {
+    const cb = h('input', {type: 'checkbox'}); cb.checked = (S.general.dows || [0, 1, 2, 3, 4]).includes(i);
+    cb.addEventListener('change', () => { const cur = new Set(S.general.dows || [0, 1, 2, 3, 4]); cb.checked ? cur.add(i) : cur.delete(i); S.general.dows = [...cur].sort(); persist(); });
+    wrap.append(h('label', {style: 'font-size:12px;display:flex;align-items:center;gap:3px'}, cb, n));
+  });
+  return wrap;
+}
+
+/* ---------- Tier-2/3: টেমপ্লেট, লেগ, বাস্কেট ---------- */
+const isMulti = c => !!(c.legs && c.legs.length > 1);
+const JJ = x => JSON.parse(JSON.stringify(x));
+function legFromCaseJS(c) {
+  const st = JJ(c.strike); if (st.delta == null) st.delta = 0.25;
+  return {action: c.action, opt: c.opt, role: 'main', exp: 'near', lots: 1, strike: st, sl: JJ(c.sl), tp: JJ(c.tp), trail: JJ(c.trail), be: JJ(c.be), tg: JJ(c.tg)};
+}
+function applyTemplate(ci, key) {
+  const T = META.case_templates[key]; if (!T) return;
+  const c = S.cases[ci];
+  c.name = T.name; c.trigger = T.trigger; c.basket = JJ(T.basket); if (T.entry_time) c.entry_time = T.entry_time;
+  if (T.legs.length === 1) {
+    const l = T.legs[0]; c.legs = null; c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be);
+  } else { c.legs = JJ(T.legs); c.action = c.legs[0].action; c.opt = c.legs[0].opt; }
+  persist(); renderBuild(); $('#status').textContent = '✓ টেমপ্লেট বসেছে: ' + T.name + ' — এবার Run দিন';
+}
+function backToSingle(c) {
+  const l = c.legs[0];
+  c.action = l.action; c.opt = l.opt; c.strike = JJ(l.strike); c.sl = JJ(l.sl); c.tp = JJ(l.tp); c.trail = JJ(l.trail); c.be = JJ(l.be); c.tg = JJ(l.tg || c.tg); c.legs = null;
+}
+function legCard(ci, k) {
+  const c = S.cases[ci], lg = c.legs[k], p = 'cases.' + ci + '.legs.' + k;
+  const rb = () => renderBuild();
+  const box = h('div', {class: 'ind'}, h('b', {}, 'লেগ ' + (k + 1) + ': ' + lg.action + ' ' + lg.opt + (lg.role === 'hedge' ? ' (হেজ)' : '')));
+  box.append(F('Action', selCtl(p + '.action', [['BUY', 'BUY'], ['SELL', 'SELL']], rb)), F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']], rb)),
+    F('ভূমিকা', selCtl(p + '.role', [['main', 'মূল (main)'], ['hedge', 'হেজ']], rb)), F('এক্সপায়ারি', selCtl(p + '.exp', [['near', 'কাছের'], ['next', 'পরের']])),
+    F('লট ×', numCtl(p + '.lots', 'লেগ লট', 1)),
+    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ['delta', 'ডেল্টা কাছাকাছি']], rb)));
+  if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+  else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
+  else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
+  if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
+  box.append(h('button', {class: 'btn d s', on: {click: () => { c.legs.splice(k, 1); if (c.legs.length === 1) backToSingle(c); persist(); renderBuild(); }}}, '🗑 লেগ মুছুন'));
+  return box;
+}
+async function openPayoff(ci) {
+  let ov = $('#payoff_ov'); if (ov) ov.remove();
+  ov = h('div', {id: 'payoff_ov', style: 'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
+  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
+  const box = h('div', {id: 'sell_pay'});
+  const go = async () => { box.innerHTML = '<div class="note">হিসাব হচ্ছে…</div>'; const r = await runJob({kind: 'sellprev', settings: S, opts: {case: ci, date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } else box.innerHTML = ''; };
+  ov.append(h('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'}, h('b', {}, '📊 Payoff ও Greeks — ' + S.cases[ci].name), pd,
+    h('button', {class: 'btn p s', on: {click: go}}, 'দেখান'), h('button', {class: 'btn d s', on: {click: () => ov.remove()}}, '✕ বন্ধ')), box);
+  document.body.append(ov); go();
 }
 
 function caseCard(ci) {
@@ -376,12 +447,33 @@ function caseCard(ci) {
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, mirrorCase(c)); persist(); renderBuild(); $('#status').textContent = '✓ ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর তৈরি — শর্তগুলো চোখে দেখে নিন'; }}}, '🔁 ' + (c.opt === 'CE' ? 'PE' : 'CE') + ' মিরর কপি')),
     F('Case নাম', txtCtl(p + '.name')),
     FC('চালু', chkCtl(p + '.on')),
-    F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']])),
-    F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
-    F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild())));
-  if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
-  else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
-  if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', 'সীমা %', 5)));
+    F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
+    F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
+    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    ...(isMulti(c) ? [] : [
+      F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
+      F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
+      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild()))])
+  );
+  if (isMulti(c)) {
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
+    c.legs.forEach((lg, k) => body.append(legCard(ci, k)));
+    body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:7px;flex-wrap:wrap'},
+      h('button', {class: 'btn s', on: {click: () => { c.legs.push(Object.assign(JJ(c.legs[c.legs.length - 1]), {role: 'hedge', action: 'BUY'})); persist(); renderBuild(); }}}, '➕ লেগ যোগ'),
+      h('button', {class: 'btn s', on: {click: () => { if (confirm('শুধু প্রথম লেগ রেখে একক-লেগে ফিরবেন?')) { backToSingle(c); persist(); renderBuild(); } }}}, '◀ একক-লেগে ফিরুন')));
+    body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'বাস্কেট নিয়ম (সব লেগ একসাথে)'), h('span', {})));
+    body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
+      F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
+      F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। পেপার ট্রেড এখন শুধু একক-লেগ।'));
+  } else {
+    if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+    else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
+    if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
+    body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
+  }
+  body.append(h('button', {class: 'btn g s', style: 'align-self:flex-start', on: {click: () => openPayoff(ci)}}, '📊 Payoff ও Greeks দেখুন'));
   body.append(condBlock(ci, 'entry', 'এন্ট্রি শর্ত', 'সিগন্যাল ক্যান্ডেল ক্লোজে, এন্ট্রি পরের বারের ওপেনে'));
   body.append(condBlock(ci, 'exit', 'এক্সিট শর্ত (ঐচ্ছিক)', 'ফাঁকা = শুধু SL/টার্গেট/স্কয়ার-অফ'));
   const pr = '(প্রিমিয়ামের উপর)';
@@ -487,7 +579,7 @@ const inr = x => (x < 0 ? '−' : '') + '₹' + Math.abs(Math.round(x)).toLocale
 const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
-const legTxt = t => t.legs ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
+const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
 const csvVal = (c, v) => c === 'legs' ? (v ? v.map(l => l.why + ' x' + l.q + ' @' + l.px + ' ' + l.t).join(' | ') : '') : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
 function grpTable(root, title, arr, note) {
@@ -599,6 +691,7 @@ function heatCell(v, mx) {
   const a = Math.min(1, Math.abs(v) / (mx || 1)) * 0.75;
   return '<td style="background:' + (v >= 0 ? 'rgba(38,194,129,' : 'rgba(255,93,93,') + a.toFixed(2) + ');text-align:center;font-size:10.5px;padding:3px 2px">' + (v === 0 ? '' : (Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v))) + '</td>';
 }
+let SCAT_REDRAW = null;
 function drawAdv(root, V) {
   root.append(h('h3', {}, '📐 রিস্ক-অ্যাডজাস্টেড মেট্রিক্স'));
   root.append(tbl(['মেট্রিক', 'মান', 'মানে'], [
@@ -649,18 +742,27 @@ function drawAdv(root, V) {
   const cv = h('canvas', {style: 'width:100%;height:230px;background:#10151d;border-radius:10px'});
   root.append(cv);
   root.append(h('div', {class: 'note'}, 'অনুভূমিক = সর্বোচ্চ উল্টো যাওয়া (MAE %), উল্লম্ব = সর্বোচ্চ ফেভারে যাওয়া (MFE %)। সবুজ = জেতা, লাল = হারা। লাল বিন্দু বাঁ-নিচে জমলে SL আরও টাইট করা যায়; সবুজ ডানে ছড়ালে SL ঢিলে রাখা দরকার।'));
-  setTimeout(() => {
+  const draw = () => {
+    if (!cv.isConnected || !cv.clientWidth) return;
     const W = cv.clientWidth || 340, H = 230, dpr = Math.min(window.devicePixelRatio || 1, 2);
     cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
-    const P = V.scatter, mx = Math.max(10, ...P.map(p => p[0])) * 1.05, my = Math.max(10, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
+    let slv = null, tpv = null;
+    try { const cs = (JSON.parse(LASTRUN || JSON.stringify(S)).cases || []).filter(c => c.on); const c = cs[0]; if (c && !(c.legs && c.legs.length > 1)) { if (c.sl && c.sl.mode === 'pct') slv = +c.sl.val; if (c.tp && c.tp.mode === 'pct') tpv = +c.tp.val; } } catch (e) {}
+    const P = V.scatter, mx = Math.max(10, slv || 0, ...P.map(p => p[0])) * 1.05, my = Math.max(10, tpv || 0, ...P.map(p => p[1])) * 1.05, L = 34, B = 20;
     g.strokeStyle = '#1c2431'; g.fillStyle = '#7d889b'; g.font = '10px sans-serif';
     for (let i = 0; i <= 4; i++) {
       const x = L + (W - L - 6) * i / 4, y = 6 + (H - B - 6) * (1 - i / 4);
       g.beginPath(); g.moveTo(x, 6); g.lineTo(x, H - B); g.stroke(); g.beginPath(); g.moveTo(L, y); g.lineTo(W - 6, y); g.stroke();
       g.textAlign = 'center'; g.fillText((mx * i / 4).toFixed(0), x, H - 6); g.textAlign = 'right'; g.fillText((my * i / 4).toFixed(0), L - 3, y + 3);
     }
-    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(L + p[0] / mx * (W - L - 6), 6 + (H - B - 6) * (1 - p[1] / my), 2.6, 0, 6.3); g.fill(); });
-  }, 0);
+    const XX = v => L + v / mx * (W - L - 6), YY = v => 6 + (H - B - 6) * (1 - v / my);
+    P.forEach(p => { g.fillStyle = p[2] ? 'rgba(38,194,129,.55)' : 'rgba(255,93,93,.55)'; g.beginPath(); g.arc(XX(p[0]), YY(p[1]), 2.6, 0, 6.3); g.fill(); });
+    g.setLineDash([5, 3]); g.lineWidth = 1.3; g.font = 'bold 10px sans-serif';
+    if (slv) { g.strokeStyle = '#ff5d5d'; g.beginPath(); g.moveTo(XX(slv), 6); g.lineTo(XX(slv), H - B); g.stroke(); g.fillStyle = '#ff5d5d'; g.textAlign = 'left'; g.fillText('SL ' + slv + '%', XX(slv) + 3, 16); }
+    if (tpv) { g.strokeStyle = '#26c281'; g.beginPath(); g.moveTo(L, YY(tpv)); g.lineTo(W - 6, YY(tpv)); g.stroke(); g.fillStyle = '#26c281'; g.textAlign = 'right'; g.fillText('TP ' + tpv + '%', W - 8, YY(tpv) - 3); }
+    g.setLineDash([]);
+  };
+  SCAT_REDRAW = draw; setTimeout(draw, 0);
   /* হিটম্যাপ: দিন × সময় */
   const slots = [...new Set(V.heat_slot.map(x => x.slot))].sort(), dows = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'];
   const hm = {}; let m1 = 1; V.heat_slot.forEach(x => { hm[x.dow + x.slot] = x.net; m1 = Math.max(m1, Math.abs(x.net)); });
@@ -848,7 +950,13 @@ async function openChart(i) {
     h('div', {style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px'},
       [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
         .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
-    T.legs ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+    (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+  if (T.basket) {
+    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Qty</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
+      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + l.qty + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
+    ov.append(h('div', {class: 'note', style: 'margin:6px 10px', html: 'মার্জিন ≈ ' + inr(T.margin) + ' · ROM ' + (T.rom == null ? '–' : T.rom + '%') + ' · MTM সর্বোচ্চ ' + inr(T.mtm_peak) + ' / সর্বনিম্ন ' + inr(T.mtm_low) + (T.events && T.events.length ? '<br>ঘটনা: ' + T.events.join(' · ') : '')}));
+    return;
+  }
   const loading = h('div', {class: 'note', style: 'margin:10px'}, 'চার্ট লোড হচ্ছে...'); ov.append(loading);
   let d;
   try { d = await api('/api/chart', {settings: JSON.parse(LASTRUN || JSON.stringify(S)), date: T.date, side: T.side, expiry: T.expiry, in: T.in, out: T.out, entry: T.entry, exit: T.exit, case: T.case, legs: T.legs, slh: T.slh, sl0: T.sl0}); } catch (e) { d = {error: String(e)}; }
@@ -1135,14 +1243,9 @@ function renderPortfolio(root) {
     const w = h('input', {type: 'number', value: PORT.w[n] || 1, min: 0.1, step: 0.5, style: 'width:62px'}); w.addEventListener('change', () => PORT.w[n] = parseFloat(w.value) || 1);
     b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, it.name), h('span', {class: 'note', style: 'margin:0'}, 'ওজন ×'), w));
   });
-  if (SELL && SELL.legs) {
-    const cb = h('input', {type: 'checkbox'}); cb.checked = PORT.sellOn; cb.addEventListener('change', () => PORT.sellOn = cb.checked);
-    b.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px;align-items:center'}, cb, h('span', {style: 'flex:1'}, '🧩 Option Selling: ' + (SELL.name || 'বর্তমান বাস্কেট'))));
-  }
   const fa = h('input', {type: 'date'}), fb = h('input', {type: 'date'});
   b.append(F('শুরু (ঐচ্ছিক)', fa), F('শেষ (ঐচ্ছিক)', fb), h('button', {class: 'btn p', on: {click: async () => {
     const items = vitems.filter(it => PORT.sel[it.id]).map(it => ({id: it.id, name: it.name, type: 'buy', weight: PORT.w[it.id] || 1}));
-    if (PORT.sellOn && SELL) items.push({name: 'Selling: ' + (SELL.name || 'বাস্কেট'), type: 'sell', weight: 1, settings: SELL});
     if (items.length < 2) { alert('কমপক্ষে ২টি বাছুন'); return; }
     const r = await runJob({kind: 'portfolio', settings: {items, from: fa.value, to: fb.value}}, 'পোর্টফোলিও'); if (r) { PORT.res = r; renderPresets(); }
   }}}, '▶ পোর্টফোলিও চালান'));
@@ -1335,82 +1438,7 @@ function drawSweepViz(box, R) {
 }
 
 /* ---------- 🧩 Option Selling Lab (Sensibull-ধাঁচ) ---------- */
-let SELL = null, SELLR = null, SELLP = null, SELLW = {spot: 0, iv: 0, day: 0};
-function sellLoad() {
-  if (SELL) return;
-  try { SELL = JSON.parse(localStorage.getItem('gb_sell') || 'null'); } catch (e) {}
-  if (!SELL || !SELL.legs) SELL = JSON.parse(JSON.stringify(META.sell.defaults));
-  for (const k of ['entry', 'exit', 'rules', 'size', 'margin', 'general']) SELL[k] = Object.assign({}, META.sell.defaults[k], SELL[k] || {});
-}
-function sellSave() { try { localStorage.setItem('gb_sell', JSON.stringify(SELL)); } catch (e) {} }
-function sNum(o, k, step, w) {
-  const i = h('input', {type: 'number', inputmode: 'decimal', step: step || 'any', value: o[k], style: w ? 'width:' + w : ''});
-  i.addEventListener('change', () => { const v = parseFloat(i.value); o[k] = isFinite(v) ? v : 0; sellSave(); }); return i;
-}
-function sTxt(o, k) { const i = h('input', {type: 'text', value: o[k]}); i.addEventListener('change', () => { o[k] = i.value; sellSave(); }); return i; }
-function sChk(o, k, lb) { const i = h('input', {type: 'checkbox'}); i.checked = !!o[k]; i.addEventListener('change', () => { o[k] = i.checked; sellSave(); }); return h('label', {class: 'f', style: 'flex-direction:row;gap:6px;align-items:center'}, i, h('span', {}, lb)); }
-function sSel(o, k, opts, cb) { const s = h('select', {}, ...opts.map(([v, t]) => h('option', {value: v}, t))); s.value = o[k]; s.addEventListener('change', () => { o[k] = (typeof opts[0][0] === 'number') ? parseInt(s.value) : s.value; sellSave(); if (cb) cb(); }); return s; }
-
-function renderSell() {
-  sellLoad();
-  const root = $('#t-sell'); root.innerHTML = '';
-  const T = META.sell.templates;
-  root.append(h('div', {class: 'h2'}, '🧩 Option Selling Lab'));
-  root.append(h('div', {class: 'note'}, 'মাল্টি-লেগ বাস্কেট (Straddle, Strangle, Iron Condor…) ব্যাকটেস্ট, Black-Scholes Greeks/IV ও Payoff। এখনকার সংস্করণ ইন্ট্রাডে (দিনের শেষে স্কোয়ার-অফ)। এটা Strategy ট্যাবের বায়িং-ইঞ্জিন থেকে আলাদা, তবে একই ডেটা ও খরচ-মডেল ব্যবহার করে।'));
-  const ts = h('select', {}, ...Object.entries(T).map(([k, v]) => h('option', {value: k}, v.name + ' — ' + v.view))); ts.value = SELL.template;
-  const tdesc = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (T[SELL.template] || {}).desc || '');
-  ts.addEventListener('change', () => { SELL.template = ts.value; SELL.legs = JSON.parse(JSON.stringify(T[ts.value].legs)); SELL.name = T[ts.value].name + ' ' + SELL.entry.time; sellSave(); SELLP = null; renderSell(); });
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('টেমপ্লেট (এক-ক্লিকে)', ts), F('নাম', sTxt(SELL, 'name')), tdesc)));
-  /* লেগ */
-  root.append(h('h3', {}, 'লেগ (প্রতিটি আলাদা SL)'));
-  const lw = h('div'); root.append(lw);
-  const drawLegs = () => {
-    lw.innerHTML = '';
-    SELL.legs.forEach((lg, i) => {
-      lw.append(h('div', {class: 'card'}, h('div', {class: 'body', style: 'gap:6px'},
-        sSel(lg, 'act', [['SELL', 'SELL'], ['BUY', 'BUY']]), sSel(lg, 'opt', [['CE', 'CE'], ['PE', 'PE']]),
-        sSel(lg.strike, 'mode', [['atm', 'ATM ± স্ট্রাইক-সংখ্যা'], ['pts', 'ATM ± পয়েন্ট'], ['prem', 'প্রিমিয়াম ≈ ₹'], ['delta', 'ডেল্টা ≈ (০.২০)']]),
-        F('মান', sNum(lg.strike, 'val', 'any', '84px')), F('লট', sNum(lg, 'lots', 1, '60px')), F('লেগ SL %', sNum(lg, 'sl', 1, '64px')), F('লেগ TP %', sNum(lg, 'tp', 1, '64px')),
-        sSel(lg, 'role', [['core', 'মূল'], ['hedge', 'হেজ']]), sSel(lg, 'exp', [[0, 'কাছের এক্সপায়ারি'], [1, 'পরের এক্সপায়ারি']]),
-        h('button', {class: 'btn s', on: {click: () => { SELL.legs.splice(i, 1); sellSave(); drawLegs(); }}}, '✕'))));
-    });
-  };
-  drawLegs();
-  root.append(h('button', {class: 'btn s', on: {click: () => { SELL.legs.push({act: 'SELL', opt: 'CE', strike: {mode: 'atm', val: 0}, lots: 1, sl: 30, tp: 0, role: 'core', exp: 0}); sellSave(); drawLegs(); }}}, '＋ লেগ যোগ'));
-  /* এন্ট্রি / এক্সিট */
-  const E = SELL.entry, X = SELL.exit, R = SELL.rules, Z = SELL.size, M = SELL.margin, G = SELL.general;
-  root.append(h('h3', {}, 'এন্ট্রি'));
-  const dw = ['সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র'].map((n, i) => { const c = h('input', {type: 'checkbox'}); c.checked = E.dows.includes(i); c.addEventListener('change', () => { E.dows = E.dows.filter(x => x !== i); if (c.checked) E.dows.push(i); sellSave(); }); return h('label', {class: 'f', style: 'flex-direction:row;gap:4px;align-items:center'}, c, h('span', {}, n)); });
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('এন্ট্রি সময় (HH:MM)', sTxt(E, 'time')), F('ন্যূনতম DTE', sNum(E, 'min_dte', 1)), F('সর্বোচ্চ DTE', sNum(E, 'max_dte', 1)),
-    F('IVP ন্যূনতম % (০=বন্ধ)', sNum(E, 'ivp_min', 1)), F('IVP সর্বোচ্চ % (১০০=বন্ধ)', sNum(E, 'ivp_max', 1)), F('গ্যাপ > % হলে বাদ (০=বন্ধ)', sNum(E, 'gap_max', 'any')),
-    h('div', {style: 'display:flex;gap:8px;flex-wrap:wrap;flex:1 1 100%'}, ...dw),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'IVP = এন্ট্রি-সময়ের ATM IV গত ≤৬০ দিনের তুলনায় কত শতাংশ ওপরে (Black-Scholes থেকে নিজে বের করা)। সেলিংয়ে IVP>৬০ ফিল্টার জনপ্রিয়।'))));
-  root.append(h('h3', {}, 'বাস্কেট এক্সিট (১ লটের জন্য ₹; লট বাড়লে গুণ হবে)'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('স্কোয়ার-অফ সময়', sTxt(X, 'time')), F('Basket SL ₹ (০=নেই)', sNum(X, 'basket_sl', 100)), F('Basket TP ₹', sNum(X, 'basket_tp', 100)),
-    F('Lock: লাভ ছুঁলে ₹', sNum(X, 'lock_at', 100)), F('Lock: এই লাভ রক্ষা ₹', sNum(X, 'lock_to', 100)), F('Trail: প্রতি +₹', sNum(X, 'trail_step', 100)), F('Trail: লক বাড়বে ₹', sNum(X, 'trail_lock', 100)))));
-  root.append(h('h3', {}, 'অ্যাডজাস্টমেন্ট ও ঝুঁকি-নিয়ম'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    sChk(R, 'sl_to_cost', 'Move SL to Cost: একদিকে SL লাগলে অন্য সেল-লেগের SL এন্ট্রি-দামে'),
-    F('রি-এন্ট্রি সর্বোচ্চ বার', sNum(R, 'reentry_max', 1)), F('রি-এন্ট্রি মোড', sSel(R, 'reentry_mode', [['asap', 'ASAP (পরের বারেই)'], ['recost', 'Re-Cost (দাম এন্ট্রিতে ফিরলে)']])),
-    sChk(R, 'adjust', 'Auto-Adjust: লাভজনক লেগ রোল-ইন'), F('প্রিমিয়াম অনুপাত ≥', sNum(R, 'adj_ratio', 0.1)), F('|Net Δ| > (০=বন্ধ)', sNum(R, 'adj_delta', 0.05)), F('সর্বোচ্চ অ্যাডজাস্ট', sNum(R, 'adj_max', 1)),
-    sChk(R, 'auto_hedge', 'Auto-Hedge: হেজ না থাকলে সস্তা OTM বাই নিজে যোগ'), F('হেজ প্রিমিয়াম ≈ ₹', sNum(R, 'hedge_prem', 1)))));
-  root.append(h('h3', {}, 'সাইজিং, মার্জিন ও সাধারণ'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    F('সাইজিং', sSel(Z, 'mode', [['fixed', 'ফিক্সড লট'], ['risk', 'মূলধনের % ঝুঁকি (Basket SL ধরে)']])), F('লট', sNum(Z, 'lots', 1)), F('ঝুঁকি % মূলধনের', sNum(Z, 'risk_pct', 0.1)),
-    F('নেকেড মার্জিন % (আনুমানিক)', sNum(M, 'pct', 0.5)), F('মূলধন ₹', sNum(G, 'capital', 10000)), F('স্লিপেজ (পয়েন্ট)', sNum(G, 'slip', 0.1)), F('ব্রোকারেজ/অর্ডার ₹', sNum(G, 'brokerage', 1)), F('চার্জ % (সেল-টার্নওভারে)', sNum(G, 'charges_pct', 0.01)),
-    F('তারিখ থেকে (YYYY-MM-DD)', sTxt(G, 'from')), F('তারিখ পর্যন্ত', sTxt(G, 'to')), F('Train %', sNum(G, 'split', 5)),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'মার্জিন একটি আনুমানিক মডেল (SPAN ঠিক নয়): নেকেড সেলিং = ' + M.pct + '% × নোশনাল, হেজড হলে স্প্রেডের সর্বোচ্চ লসে সীমাবদ্ধ। আসল মার্জিনের জন্য ব্রোকারের ক্যালকুলেটর দেখুন; ROM তারই ভিত্তিতে।'))));
-  /* অ্যাকশন */
-  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    h('button', {class: 'btn g', on: {click: async () => { const r = await runJob({kind: 'sell', settings: SELL}, 'সেলিং ব্যাকটেস্ট'); if (r) { SELLR = r; drawSellRes(); } }}}, '▶ সেলিং ব্যাকটেস্ট'),
-    h('button', {class: 'btn p', on: {click: async () => { const r = await runJob({kind: 'sellprev', settings: SELL, opts: {date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } }}}, '📉 Payoff / Greeks দেখুন'), pd)));
-  root.append(h('div', {id: 'sell_pay'}), h('div', {id: 'sell_res'}));
-  if (SELLP) drawPayoff();
-  if (SELLR) drawSellRes();
-}
-
-/* ---- JS Black-Scholes ---- */
+let SELLP = null, SELLW = {spot: 0, iv: 0, day: 0};
 function jN(x) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), p = t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429)))), c = 1 - Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI) * p; return x >= 0 ? c : 1 - c; }
 function jP(S, K, T, s, typ, r) {
   if (T <= 1e-6) return Math.max(typ === 'CE' ? S - K : K - S, 0);
@@ -1498,7 +1526,7 @@ function drawPayoff() {
   }, 0);
   const sk = h('div'); box.append(sk);
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
-    const r = await api('/api/sell/chain', {date: P.date, time: (SELL.entry && SELL.entry.time) || '09:20'}); sk.innerHTML = '';
+    const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';
     if (r.error) { sk.append(h('div', {class: 'warn'}, r.error)); return; }
     sk.append(h('h3', {}, '📈 IV স্কিউ — ' + r.time + ' · স্পট ' + Math.round(r.spot) + ' · এক্সপায়ারি ' + r.expiry));
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);
@@ -1512,34 +1540,6 @@ function drawPayoff() {
     sk.append(h('div', {class: 'note'}, 'স্ট্রাইকওয়ার্ক Black-Scholes IV (সবুজ CE, লাল PE; ড্যাশ = স্পট)। ডেটাবেসে OI নেই বলে Strike-wise OI চার্ট সম্ভব নয়।'));
   }}}, '📈 IV স্কিউ দেখুন'))));
 }
-function drawSellRes() {
-  const box = $('#sell_res'); if (!box) return; box.innerHTML = ''; const r = SELLR, A = r.stats.all, T = r.stats.train, E = r.stats.test;
-  if (!A.n) { box.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। বাদ পড়া: ' + JSON.stringify(r.meta.skipped))); return; }
-  const kp = (l, v, c) => h('div', {class: 'kpi ' + (c === 'neg' ? 'bad' : c === 'pos' ? 'good' : '')}, h('small', {}, l), h('b', {class: c || ''}, v));
-  box.append(h('h3', {}, 'ফল — ' + r.meta.from + ' → ' + r.meta.to));
-  const M = r.margin || {};
-  box.append(h('div', {class: 'kpis'}, kp('নেট P&L', inr(A.net), cls(A.net)), kp('ট্রেড-দিন', A.n), kp('Win %', A.win.toFixed(1) + '%'), kp('Profit Factor', f2(A.pf)),
-    kp('Max DD', inr(A.dd) + ' (' + A.dd_pct.toFixed(1) + '%)', 'neg'), kp('Recovery', f2(A.rec)), kp('Sharpe / Sortino', f2(r.sharpe || 0) + ' / ' + f2(r.sortino || 0)), kp('মোট খরচ', inr(A.costs)),
-    kp('গড় মার্জিন (আনু.)', inr(M.avg || 0)), kp('ROM মোট / বার্ষিক', (M.rom_total || 0).toFixed(1) + '% / ' + (M.rom_annual || 0).toFixed(1) + '%'), kp('Max DD ÷ মার্জিন', (M.dd_pct_margin || 0).toFixed(1) + '%', 'neg')));
-  if (A.n < 60) box.append(h('div', {class: 'warn'}, 'ট্রেড মাত্র ' + A.n + 'টি — সেলিংয়ে কম নমুনায় বড় ট্রেইল-লস লুকিয়ে থাকে; ফলে অতিরিক্ত ভরসা করবেন না।'));
-  box.append(h('canvas', {id: 'sell_eq', style: 'width:100%;height:170px'}));
-  if (r.meta.split_date) box.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', f2(T.pf), f2(E.pf)], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
-  const g2 = (t, a) => { box.append(h('h3', {}, t)); box.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], a.map(x => [x.k, x.n, x.win.toFixed(0) + '%', pn(x.net), f2(x.pf), pn(x.exp)]))); };
-  g2('এক্সিটের কারণ', r.by_reason); g2('সপ্তাহের দিন', r.by_dow); g2('DTE', r.by_dte);
-  box.append(h('h3', {}, 'মাস অনুযায়ী')); box.append(tbl(['মাস', 'ট্রেড', 'Win%', 'নেট ₹', 'DD'], r.monthly.map(x => [x.k, x.n, x.win.toFixed(0) + '%', pn(x.net), inr(x.dd)])));
-  box.append(h('h3', {}, 'ট্রেড তালিকা (ট্যাপ করলে লেগ-বিবরণ)'));
-  const rows = r.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.in + '→' + t.out + '</td><td>' + t.reason + '</td><td class="' + cls(t.net) + '">' + inr(t.net) + '</td><td>' + (t.rom == null ? '' : t.rom + '%') + '</td></tr>').join('');
-  const det = h('div'); const tb = h('div', {class: 'scroll', style: 'max-height:420px', html: '<table><tr><th>#</th><th>তারিখ</th><th>সময়</th><th>কারণ</th><th>নেট</th><th>ROM</th></tr>' + rows + '</table>'});
-  tb.addEventListener('click', e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const t = r.trades[+tr.dataset.i]; det.innerHTML = '';
-    det.append(h('h3', {}, t.date + ' · স্পট ' + t.spot + ' · IV ' + (t.iv == null ? '–' : t.iv + '%') + (t.ivp == null ? '' : ' (IVP ' + t.ivp + ')')));
-    det.append(tbl(['লেগ', 'স্ট্রাইক', 'Qty', 'ইন', 'আউট', 'এন্ট্রি', 'এক্সিট', 'P&L', 'কারণ'], t.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? '·H' : ''), l.strike, l.qty, l.in, l.out, l.entry, l.exit, pn(l.pnl), l.why])));
-    det.append(h('div', {class: 'note', html: 'পিক MTM ' + inr(t.mtm_peak) + ' · সর্বনিম্ন MTM ' + inr(t.mtm_low) + ' · মার্জিন ' + inr(t.margin) + (t.events.length ? '<br>' + t.events.join('<br>') : '')})); det.scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
-  box.append(tb, det);
-  setTimeout(() => drawLine('sell_eq', r.equity, '#2ee27d', true), 0);
-}
-
-/* ---------- 🧠 AI Advisor ---------- */
-
 function hbars(root, labels, vals, title) {
   const mx = Math.max(1, ...vals.map(Math.abs));
   root.append(h('div', {class: 'note', style: 'margin-bottom:2px'}, title));
@@ -1549,20 +1549,46 @@ function hbars(root, labels, vals, title) {
       '<div style="position:relative;height:9px"><div style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:#4d5a70"></div><div style="position:absolute;top:1px;height:7px;border-radius:3px;background:' + (pos ? '#ff5d5d' : '#26c281') + ';' + (pos ? 'left:50%;' : 'right:50%;') + 'width:' + w.toFixed(1) + '%"></div></div>';
   }).join('')}));
 }
+
+function drawHealth(root, A) {
+  const H = A.health, col = H.score >= 75 ? '#26c281' : H.score >= 60 ? '#f1c40f' : H.score >= 45 ? '#e5894f' : '#ff5d5d';
+  root.append(h('h3', {}, '🏥 Quant Health Scorecard (Balanced সাজেশনের)'));
+  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html:
+    '<div style="display:flex;align-items:center;gap:14px"><div style="font-size:38px;font-weight:700;color:' + col + '">' + H.score + '</div><div><b>গ্রেড ' + H.grade + '</b> / ১০০<div class="note" style="margin:0">ঐতিহাসিক বিশ্লেষণ; লাইভ লাভের নিশ্চয়তা নয়</div></div></div>' +
+    H.parts.map(p => '<div style="margin-top:7px;font-size:11.5px">' + p.k + ' <span style="color:#8b96a8">(ওজন ' + p.w + '%)</span> <b>' + p.v + '</b><div style="height:6px;border-radius:3px;background:#1c2431"><div style="height:6px;border-radius:3px;width:' + p.v + '%;background:' + (p.v >= 70 ? '#26c281' : p.v >= 45 ? '#f1c40f' : '#ff5d5d') + '"></div></div></div>').join('')}))));
+}
 function drawAI2(root, A) {
   const sg = v => (v > 0 ? '+' : '') + inr(v).replace('₹', '₹');
   const pc = v => '<span class="' + (v >= 0 ? 'pos' : 'neg') + '">' + (v >= 0 ? '+' : '−') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN') + '</span>';
   const V = A.validation, lv = {pass: '✅ টেকসই', keep: '👌 বদল দরকার নেই', warn: '⚠️ সতর্কতা', fail: '❌ যাচাইয়ে টেকেনি'}[V.level] || V.level;
-  root.append(h('h3', {}, '🔬 v2 ফল — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
+  root.append(h('h3', {}, '🔬 Advisor v3 — ' + A.case + ' (' + A.n_base + ' ট্রেড, ' + A.K + ' সময়-ভাগ, ' + A.runs + ' রান, ' + A.secs.toFixed(0) + 's)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: '<b>' + lv + '</b><br>' + V.msgs.map(m => '• ' + m).join('<br>')}))));
   const row = (n, x) => [n, x.all.n, pc(x.all.net), x.all.pf.toFixed(2), pc(x.train.net), pc(x.test.net), (x.seg_pos * 100).toFixed(0) + '%'];
+  const fmtV = v => v === null || v === undefined ? 'নেই' : Array.isArray(v) ? (v[0] === 'rr' ? 'RR ' + v[1] : v[0] === 'pct' ? 'ট্রেইল ' + v[1] + '% (চালু ' + v[2] + '%)' : v[0] === 'step' ? 'স্টেপ ' + v[1] + '% → ' + v[2] + '%' : v.join(', ')) : (typeof v === 'boolean' ? (v ? 'চালু' : 'বন্ধ') : String(v));
+  if (A.health) drawHealth(root, A);
+  if (A.diagnosis) { root.append(h('h3', {}, '🩺 Quant Doctor — বর্তমান সেটিংয়ের ডায়াগনসিস'));
+    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: A.diagnosis.map(d => '<div style="margin:7px 0"><b>' + ({good: '🟢', warn: '🟡', bad: '🔴'}[d.flag]) + ' ' + d.k + ':</b> ' + d.val + '<div class="note" style="margin:2px 0 0">' + d.txt + '</div></div>').join('')})))); }
   root.append(h('h3', {}, 'আগে বনাম পরে'));
-  root.append(tbl(['', 'ট্রেড', 'নেট', 'PF', 'TRAIN', 'TEST', 'লাভজনক সময়-ভাগ'], [row('বর্তমান', A.base), row('শুধু এক্সিট টিউন', A.exit_best), row('এক্সিট + ফিল্টার (চূড়ান্ত)', A.final)]));
+  root.append(tbl(['', 'ট্রেড', 'নেট', 'PF', 'TRAIN', 'TEST', 'লাভজনক সময়-ভাগ'], [row('বর্তমান', A.base)].concat((A.profiles || []).map(p => row(p.label, p.pack)))));
+  if (A.leakage_note) root.append(h('div', {class: 'note'}, '🔒 ' + A.leakage_note));
+  if (A.profiles) { root.append(h('h3', {}, '৩ প্রোফাইল (Pareto)'));
+    A.profiles.forEach(p => { root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
+      h('div', {style: 'flex:1 1 100%', html: '<b>' + p.label + '</b><br><span class="note">TRAIN ' + pc(p.pack.train.net) + ' · TEST ' + pc(p.pack.test.net) + ' · PF ' + p.pack.all.pf.toFixed(2) + ' · Max DD ₹' + Math.abs(Math.round(p.pack.all.dd)).toLocaleString('en-IN') + '</span>' +
+        (p.changes.length ? '<table style="margin-top:6px"><tr><th>প্যারামিটার</th><th>এখন</th><th>সাজেশন</th></tr>' + p.changes.map(c => '<tr><td>' + c.label + '</td><td>' + fmtV(c.from) + '</td><td><b>' + fmtV(c.to) + '</b></td></tr>').join('') + '</table>' : '<div class="note">কোনো পরিবর্তন নেই</div>')}),
+      p.changes.length ? h('button', {class: 'btn ' + (p.key === 'bal' ? 'p' : 's'), on: {click: () => { if (!confirm(p.label + ' Strategy ট্যাবে বসানো হবে। এগিয়ে যাবেন?')) return; p.apply.forEach(x => setp(x.path, x.value)); renderBuild(); showTab('build'); $('#status').textContent = '✓ ' + p.label + ' প্রয়োগ হয়েছে — Run দিয়ে দেখুন'; }}}, '✔ এটা প্রয়োগ করুন') : h('span'))));
+    }); }
+  if (A.perturb && A.perturb.runs) { const P = A.perturb, vd = {rock: '🪨 Rock-Solid', ok: '🟡 মোটামুটি স্থিতিশীল', fragile: '⚠️ ভঙ্গুর / ওভারফিট সন্দেহ'}[P.verdict];
+    root.append(h('h3', {}, '🧪 Parameter Perturbation Acid Test (Balanced)'));
+    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: '<b>' + vd + '</b><br>' + P.params + 'টি সংখ্যা ±১০–১৫% নেড়ে ' + P.runs + ' বার চালানো: <b>' + P.profitable_pct.toFixed(0) + '%</b> রান লাভে, <b>' + P.keep50_pct.toFixed(0) + '%</b> রানে মূল নেটের অর্ধেকের বেশি টিকেছে। মধ্যম ' + pn(P.median) + ', সবচেয়ে খারাপ ' + pn(P.worst) + '।'})))); }
   if (A.ablation.length) {
     root.append(h('h3', {}, 'রুল অ্যাব্লেশন — শর্তটি বন্ধ করলে কী হয়'));
     root.append(tbl(['শর্ত', 'ট্রেড', 'নেট Δ', 'TRAIN Δ', 'TEST Δ', 'PF'], A.ablation.map(a => [a.rule, a.n, pc(a.d_net), pc(a.d_train), pc(a.d_test), a.pf.toFixed(2)])));
     hbars(root, A.ablation.map(a => a.rule), A.ablation.map(a => a.d_net), 'শর্ত বন্ধ করলে নেট বদল (বাঁয়ে = শর্তটি লাভ বাড়াচ্ছে, ডানে = ক্ষতিকর)');
     root.append(h('div', {class: 'note'}, 'Δ ঋণাত্মক = শর্তটি লাভ বাড়াচ্ছে (রাখুন); Δ ধনাত্মক = শর্ত বন্ধ করলে ভালো হতো (শর্তটি ক্ষতিকর/অকেজো হতে পারে)।'));
+  }
+  if (A.ablation_exit && A.ablation_exit.length) {
+    root.append(h('h3', {}, 'এক্সিট-রুল অ্যাব্লেশন — সিগন্যাল-এক্সিট বন্ধ করে শুধু SL/TP/ট্রেইল রাখলে'));
+    root.append(tbl(['এক্সিট শর্ত', 'ট্রেড', 'নেট Δ', 'TRAIN Δ', 'TEST Δ', 'PF (আগে→পরে)', 'রায়'], A.ablation_exit.map(a => [a.rule, a.n, pc(a.d_net), pc(a.d_train), pc(a.d_test), a.pf_base.toFixed(2) + ' → ' + a.pf.toFixed(2), a.pick ? '✔ বন্ধ রাখা ভালো (TRAIN-এ)' : 'রাখুন'])));
   }
   if (A.filters.length) {
     root.append(h('h3', {}, 'ফিল্টার মাইনিং (আসল ইঞ্জিনে যাচাই)'));
@@ -1615,15 +1641,6 @@ function drawAI2(root, A) {
   root.append(h('h3', {}, 'রোলিং Walk-Forward (অদেখা সময়ে পরীক্ষা)'));
   root.append(tbl(['ট্রেন', 'টেস্ট', 'OOS নেট (টিউন)', 'OOS নেট (বর্তমান)', 'ট্রেড'], W.windows.map(w => [w.train, w.test, pc(w.net_oos), pc(w.net_base), w.n_oos])));
   root.append(h('div', {class: 'note', html: 'মোট OOS: <b>' + pc(W.oos.net) + '</b> (PF ' + W.oos.pf.toFixed(2) + ') বনাম বর্তমান <b>' + pc(W.base.net) + '</b> | WFE ' + (W.wfe * 100).toFixed(0) + '%'}));
-  if (A.changes.length) {
-    root.append(h('h3', {}, 'সাজেশন'));
-    root.append(tbl(['প্যারামিটার', 'এখন', 'সাজেশন'], A.changes.map(c => [c.label, JSON.stringify(c.from), '<b>' + JSON.stringify(c.to) + '</b>'])));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: () => {
-      if (!confirm('v2 সাজেশন Strategy ট্যাবে বসানো হবে। এগিয়ে যাবেন?')) return;
-      A.apply.forEach(x => setp(x.path, x.value));
-      renderBuild(); showTab('build'); $('#status').textContent = '✓ v2 সাজেশন প্রয়োগ হয়েছে — Run দিয়ে দেখুন';
-    }}}, '✔ v2 সাজেশন প্রয়োগ করুন'))));
-  }
   (A.warnings || []).forEach(w => root.append(h('div', {class: 'note'}, '⚠ ' + w)));
 }
 
@@ -1649,7 +1666,7 @@ function renderAI() {
     h('button', {class: 'btn p', on: {click: async () => {
       const r = await runJob({kind: 'advise2', settings: S, opts: {case: AIOPT.case}}, 'AI v2 গভীর বিশ্লেষণ');
       if (r) { AIR2 = r; renderAI(); }
-    }}}, '🔬 গভীর বিশ্লেষণ (v2)'),
+    }}}, '🔬 গভীর বিশ্লেষণ (Advisor v3)'),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'রুল অ্যাব্লেশন (কোন এন্ট্রি-শর্ত আসলে কাজ করছে), ফিল্টার মাইনিং, স্মার্ট সার্চ ও রোলিং Walk-Forward। কমপক্ষে ~৫০ ট্রেড দরকার।'))));
   if (AIR2) drawAI2(root, AIR2);
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
@@ -1930,11 +1947,12 @@ async function loadPaperList() {
 /* ---------- ট্যাব ---------- */
 function showTab(t) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  for (const k of ['build', 'res', 'tune', 'ai', 'sell', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
+  for (const k of ['build', 'res', 'tune', 'ai', 'paper', 'pre', 'data']) $('#t-' + k).hidden = k !== t;
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (t === 'ai' || t === 'pre' || t === 'data') ? 'none' : ''; }
   if (t === 'res') drawEq();
+  if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
   if (t === 'data') renderData();
   if (t === 'ai') renderAI();
-  if (t === 'sell') renderSell();
   if (t === 'paper') { renderPaper(); paperPoll(); }
   window.scrollTo(0, 0);
 }
@@ -1943,7 +1961,7 @@ $('#run').addEventListener('click', async () => {
   const res = await runJob({kind: 'run', settings: S}, 'ব্যাকটেস্ট');
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
 });
-window.addEventListener('resize', () => { if (!$('#t-res').hidden) drawEq(); });
+window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 
 (async function init() {
   try {
