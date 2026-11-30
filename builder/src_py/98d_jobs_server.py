@@ -126,12 +126,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path.startswith("/api/pm/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                return self._json(pm_api(u.path[len("/api/pm/"):], bd, get_current_user(self)))
             if u.path.startswith("/api/alerts/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 return self._json(alerts_api(u.path[len("/api/alerts/"):], bd, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 return self._json(mkt_api(u.path[len("/api/mkt/"):], bd, get_current_user(self)))
+            if u.path == "/api/dm/export.csv":
+                b_ = dm_export_csv().encode("utf-8")
+                self.send_response(200); self.send_header("Content-Type", "text/csv; charset=utf-8"); self.send_header("Content-Disposition", "attachment; filename=spot_export.csv")
+                self.send_header("Content-Length", str(len(b_))); self.end_headers(); self.wfile.write(b_); return
+            if u.path.startswith("/api/dm/"):
+                return self._json(dm_api(u.path[len("/api/dm/"):], {}, get_current_user(self)))
             if u.path == "/api/ticker":
                 return self._json(clean(ticker_data()))
             if u.path == "/api/chart/feeds":
@@ -234,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/dm/"):
+                return self._json(dm_api(u.path[len("/api/dm/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/pm/"):
+                return self._json(pm_api(u.path[len("/api/pm/"):], body, get_current_user(self)))
             if u.path.startswith("/api/alerts/"):
                 return self._json(alerts_api(u.path[len("/api/alerts/"):], body, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):

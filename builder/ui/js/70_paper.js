@@ -4,7 +4,7 @@ function ppRun() { return !!(PP.last && PP.last.running); }
 function paperPoll() {
   clearInterval(PP.timer);
   const tick = async () => {
-    if ($('#t-paper').hidden) { clearInterval(PP.timer); return; }
+    if ($('#t-paper').hidden || (window.PP_ROOT && !PP_ROOT.isConnected)) { clearInterval(PP.timer); return; }
     try {
       const r = await api('/api/paper/status'); PP.last = r.sess;
       const rn = ppRun();
@@ -16,7 +16,7 @@ function paperPoll() {
   PP.timer = setInterval(tick, PP.stopping ? 600 : 1500); tick();
 }
 function renderPaper() {
-  const root = $('#t-paper'); root.innerHTML = '';
+  const root = window.PP_ROOT || $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
     h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = Upstox থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),

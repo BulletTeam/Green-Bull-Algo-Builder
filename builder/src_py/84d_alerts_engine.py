@@ -166,6 +166,8 @@ def _alert_loop():
     while True:
         try:
             run_rules()
+            for r_ in _q_pm_users():
+                pm_tick(r_)
         except Exception as e:
             ALERTS["last_err"] = str(e)[:150]
         time.sleep(120)
@@ -227,3 +229,15 @@ def alerts_api(path, b, uid):
     if path == "run":
         return {"results": run_rules(uid)}
     raise ValueError("অজানা API: alerts/" + path)
+
+
+def _q_pm_users():
+    try:
+        return [r["user_id"] for r in _q_pm("SELECT user_id FROM mp_account")]
+    except Exception:
+        return []
+
+
+def _q_pm(q):
+    with PM["lock"]:
+        return [dict(r) for r in PM["db"].execute(q)]

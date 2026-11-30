@@ -22,6 +22,20 @@ const PAGES = [
   ['settings', 'Settings', 'System', 'gear', 'renderSettings', 1],
 ];
 let CUR_TAB = 'home';
+const PGHEAD = {
+  build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
+  res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
+  tune: ['Strategy Optimizer', 'প্যারামিটার সুইপ, স্ক্যাটার ও Walk-Forward — সেরা প্রোফাইল খুঁজুন', 'tune'],
+  ai: ['AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
+  paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
+  pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
+  data: ['Data Manager', 'ডেটাসেট, কভারেজ ও গুণমান', 'data'],
+};
+function pgHead(t) {
+  const e = $('#pghead'), d = PGHEAD[t]; if (!e) return;
+  if (!d) { e.hidden = true; return; }
+  e.hidden = false; e.innerHTML = ''; e.append(h('span', {class: 'pgic', html: (typeof ic === 'function' ? ic(d[2]) : '')}), h('div', {}, h('h2', {}, d[0]), h('p', {}, d[1])));
+}
 function showTab(t) {
   const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
@@ -30,8 +44,9 @@ function showTab(t) {
   // চার্ট-স্ট্রিম/টাইমার থাকা পেজ ছাড়ার সময় খালি করা হয় (স্ট্রিম বন্ধ হয়)
   ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e) e.innerHTML = ''; } });
   if (t === 'res') { drawEq(); setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0); }
-  if (t === 'paper') { renderPaper(); paperPoll(); }
+  if (t === 'paper') renderPaperPage();
   else if (pg[4] && typeof window[pg[4]] === 'function') window[pg[4]]();
+  pgHead(t);
   shellClose();
   window.scrollTo(0, 0);
   try { location.hash = t; } catch (e) {}

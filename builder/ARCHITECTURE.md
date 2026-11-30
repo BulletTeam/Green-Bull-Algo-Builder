@@ -37,3 +37,8 @@
 - `ui/js/75_tabs.js` — `PAGES` রেজিস্ট্রি (১৯ পেজ) + `showTab`। নতুন পেজ = রেজিস্ট্রিতে এক লাইন + `renderXxx` ফাংশন + `index.html`-এ `<section id="t-xxx">`।
 - `ui/js/76_shell.js` — সাইডবার/ড্রয়ার/বটম-নেভ/সার্চ/বেল। কমন কম্পোনেন্ট: `52_mkt_common.js`।
 - নতুন পেজ: `89_alerts` (+ ব্যাকএন্ড `84d_alerts_engine.py`, `gb_alerts.db`), `91_settings`, `92_profilepage`, `93_stock`, `62_portana` (Portfolio + Analytics)।
+
+## Paper Trading ও Data Manager ওয়ার্কস্পেস
+- `84e_paper_manual.py` (`/api/pm/*`) + UI `72_paper_page.js`: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট (MARKET/LIMIT/SL/SL-M, MIS/CNC, পজিশন-সাইজ, জার্নাল, অ্যানালিটিক্স); স্ট্র্যাটেজি রিপ্লে/লাইভ আলাদা ট্যাবে (`70_paper.js`, `PP_ROOT`)।
+- `84f_datamgr.py` (`/api/dm/*`) + UI `47a_data_manager.js`: ডেটা-গুণমান, প্রোভাইডার স্ট্যাটাস, স্টোরেজ, CSV যাচাই/এক্সপোর্ট, লগ।
+- `31_results_tabs.js`: Backtest Results-কে ৬ ট্যাবে গ্রুপ করে (রেন্ডার-পরবর্তী)।

@@ -1,5 +1,5 @@
-function renderData() {
-  const root = $('#t-data'); root.innerHTML = '';
+function renderDataDatasets(root) {
+  root.innerHTML = '';
   if (!META) return;
   const i = META.info;
   if (META.datasets) {
