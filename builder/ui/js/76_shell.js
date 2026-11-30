@@ -6,6 +6,7 @@ function buildShell() {
   const groups = [...new Set(PAGES.map(p => p[2]))];
   const fill = box => groups.forEach(g => { box.append(h('div', {class: 'ngrp'}, g)); PAGES.filter(p => p[2] === g).forEach(p => box.append(navBtn(p, 'ni'))); });
   fill(side);
+  side.append(h('div', {class: 'pro'}, h('b', {html: ic('shield') + ' Local Workspace'}), h('span', {}, 'সব ফিচার চালু · ডেটা আপনার ডিভাইসে'), h('button', {class: 'btn p', on: {click: () => showTab('profile')}}, 'Profile খুলুন')));
   dr.append(h('div', {class: 'dhead'}, h('b', {}, 'Green Bull'), h('button', {class: 'ibtn', id: 'dclose', html: ic('close')})));
   fill(dr);
   const bn = $('#bnav'); bn.innerHTML = '';

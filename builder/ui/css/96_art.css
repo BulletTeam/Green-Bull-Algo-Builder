@@ -1,0 +1,63 @@
+/* ============ গ্রাফিক্স + মসৃণতা (ডেমো-ডিজাইনের আর্ট) ============ */
+/* লোগো */
+.logo{width:48px;height:48px;border-radius:12px;background:#02100a var(--art-logo) center/cover no-repeat;box-shadow:0 0 0 1px var(--ln2),0 0 22px #19e56f55}
+.logo svg{display:none}
+/* হেডার হিরো (দুই ষাঁড়) — চওড়া স্ক্রিনে ব্র্যান্ডের পাশে ইন-ফ্লো */
+.tagl{display:none}
+@media(min-width:1180px){
+  .tagl{display:flex;align-items:center;flex:0 0 auto;height:62px;margin:-6px 0 -6px 0}
+  .tagl::before{content:"";width:240px;height:62px;background:var(--art-hero) center/cover no-repeat;mix-blend-mode:screen;
+    -webkit-mask-image:linear-gradient(90deg,transparent,#000 24%,#000 76%,transparent);mask-image:linear-gradient(90deg,transparent,#000 24%,#000 76%,transparent)}
+  .tagl b,.tagl small{display:none}
+}
+@media(min-width:1580px){.tagl b,.tagl small{display:block}.tagl>*{margin-left:0}.tagl b{font-size:15px;white-space:nowrap}.tagl em{font-style:normal;color:var(--neon)}.tagl small{color:var(--mut);font-size:11px}
+  .tagl{gap:8px}.tagl b+small{margin-left:-8px}}
+/* অ্যাম্বিয়েন্ট নিয়ন রেখা (ডেমোর কোণার আলো) — fixed নয়, তাই মোবাইলে লেগ নেই */
+body{background-attachment:scroll}
+main{position:relative}
+main::before{content:"";position:absolute;right:0;top:0;width:340px;height:300px;pointer-events:none;opacity:.55;z-index:0;
+  background:linear-gradient(115deg,transparent 44%,#19e56f55 49%,transparent 52%),linear-gradient(115deg,transparent 56%,#19e56f33 60%,transparent 63%),linear-gradient(115deg,transparent 66%,#39ff8a44 69%,transparent 71%)}
+main>*{position:relative;z-index:1}
+/* KPI কার্ড: বড় রঙিন আইকন-টাইল */
+.st{padding:14px 16px;gap:14px;position:relative;overflow:hidden}
+.st .ic{width:54px;height:54px;border-radius:14px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+  background:radial-gradient(circle at 30% 25%,#1f7a47,#0a2a19);box-shadow:inset 0 0 0 1px #39ff8a55,0 0 20px -4px #19e56f88;color:#7dffb0}
+.st .ic svg{width:30px;height:30px;stroke-width:1.5;filter:drop-shadow(0 0 5px currentColor)}
+.st.p .ic{background:radial-gradient(circle at 30% 25%,#5b3fc4,#1b1240);box-shadow:inset 0 0 0 1px #8f7bff66,0 0 20px -4px #7a5cff99;color:#c3b6ff}
+.st.y .ic{background:radial-gradient(circle at 30% 25%,#a8780c,#3a2905);box-shadow:inset 0 0 0 1px #f4c03e66,0 0 20px -4px #f4c03e88;color:#ffe08a}
+.st.r .ic{background:radial-gradient(circle at 30% 25%,#a8283a,#3a0d14);box-shadow:inset 0 0 0 1px #ff5b6b66,0 0 20px -4px #ff5b6b88;color:#ffa3ad}
+.st small{font-size:12px;color:var(--tx2)}.st b{font-size:24px;letter-spacing:.2px}
+.st:after{content:"";position:absolute;right:-30px;top:-30px;width:120px;height:120px;border-radius:50%;background:radial-gradient(circle,#19e56f1f,transparent 70%);pointer-events:none}
+/* AI অ্যাসিস্ট্যান্ট */
+.airow{display:flex;gap:14px;align-items:center}
+.aiart{flex:0 0 120px;height:120px;border-radius:16px;background:var(--art-robot) center/cover no-repeat;box-shadow:0 0 0 1px #39ff8a44,0 0 26px -6px #39ff8a99}
+.aitx{flex:1;min-width:0}
+.aibar{display:flex;gap:8px;margin-top:10px;padding:4px 4px 4px 14px;border:1px solid #39ff8a66;border-radius:99px;background:#02100a;box-shadow:0 0 18px -6px #19e56f99}
+.aibar input{flex:1;background:transparent;border:0;outline:0;color:var(--tx);min-width:0;min-height:36px}
+.aibar button{width:40px;height:40px;border-radius:50%;border:0;background:linear-gradient(180deg,#2bf47f,#0fc356);color:#021508;display:flex;align-items:center;justify-content:center}
+.aibar button svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2}
+@media(max-width:560px){.aiart{flex-basis:76px;height:76px}}
+/* সাইডবার ফুটার কার্ড */
+.pro{margin:14px 6px 4px;padding:12px;border:1px solid #f4c03e55;border-radius:14px;background:linear-gradient(160deg,#2a2208,#0a0904);display:flex;flex-direction:column;gap:6px}
+.pro b{color:#ffd566;font-size:13px}.pro b svg{width:15px;height:15px;stroke:currentColor;fill:none;vertical-align:-2px}.pro span{font-size:11px;color:var(--tx2)}
+/* হিটম্যাপ টাইল: বড়, ডেমোর মতো */
+.heat{grid-template-columns:repeat(2,1fr)!important;gap:8px}
+.heat div{padding:12px 12px;text-align:left;border-radius:14px}.heat b{font-size:14px}.heat i{font-size:16px;display:block;margin-top:2px}
+@media(min-width:900px){.dgrid .heat{grid-template-columns:repeat(3,1fr)!important}.dgrid .heat div{padding:9px 10px}.dgrid .heat b{font-size:12.5px}.dgrid .heat i{font-size:14px}}
+/* চার্ট বক্স */
+.lbox{height:380px!important}
+@media(max-width:600px){.lbox{height:300px!important}}
+/* মসৃণতা: পেজ ট্রানজিশন, ভারী ইফেক্ট ছাঁটাই */
+main>section:not([hidden]){animation:pgIn .28s cubic-bezier(.2,.7,.2,1)}
+@keyframes pgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.skel{background:linear-gradient(90deg,#0b1812 25%,#12261b 37%,#0b1812 63%);background-size:400% 100%;animation:shim 1.3s ease infinite;border-radius:10px}
+@keyframes shim{0%{background-position:100% 50%}100%{background-position:0 50%}}
+.card,.st,.lcard,.kpi{transition:border-color .18s,box-shadow .18s,transform .18s}
+@media(hover:hover){.card:hover,.st:hover{border-color:var(--ln2)}}
+button,.btn,.chipb,nav button,.ni{transition:background-color .15s,border-color .15s,color .15s,transform .1s}
+button:active{transform:scale(.97)}
+@media(max-width:899px){.lcard,.card,header.top,.tick{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  .st:after{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+html{scroll-behavior:smooth;-webkit-tap-highlight-color:transparent}
+@media(max-width:600px){.st{padding:11px 12px;gap:10px}.st .ic{width:42px;height:42px;border-radius:12px}.st .ic svg{width:23px;height:23px}.st b{font-size:19px}.st small{font-size:11px}.st>div{min-width:0}}
