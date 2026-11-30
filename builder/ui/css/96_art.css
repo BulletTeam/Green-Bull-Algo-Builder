@@ -6,7 +6,7 @@
 .tagl{display:none}
 @media(min-width:1180px){
   .tagl{display:flex;align-items:center;flex:0 0 auto;height:62px;margin:-6px 0 -6px 0}
-  .tagl::before{content:"";width:240px;height:62px;background:var(--art-hero) center/cover no-repeat;mix-blend-mode:screen;
+  .tagl::before{display:none;content:"";width:240px;height:62px;background:var(--art-hero) center/cover no-repeat;mix-blend-mode:screen;
     -webkit-mask-image:linear-gradient(90deg,transparent,#000 24%,#000 76%,transparent);mask-image:linear-gradient(90deg,transparent,#000 24%,#000 76%,transparent)}
   .tagl b,.tagl small{display:none}
 }

@@ -30,11 +30,13 @@ function makeChartWrap(el, lw) {
       handleScroll: true, handleScale: true, width: el.clientWidth, height: el.clientHeight});
     const cs = chart.addCandlestickSeries({upColor: '#2ee27d', downColor: '#ff5a67', borderUpColor: '#2ee27d', borderDownColor: '#ff5a67', wickUpColor: '#2ee27d', wickDownColor: '#ff5a67'});
     const lines = new Map(); let last = 0;
-    const ro = new ResizeObserver(() => { try { chart.applyOptions({width: el.clientWidth, height: el.clientHeight}); } catch (e) {} }); ro.observe(el);
+    let fitted = false, lastW = 0;
+    const refit = () => { if (el.clientWidth > 40 && el.clientHeight > 40) { try { chart.applyOptions({width: el.clientWidth, height: el.clientHeight}); chart.timeScale().fitContent(); fitted = true; } catch (e) {} } };
+    const ro = new ResizeObserver(() => { const w = el.clientWidth; try { chart.applyOptions({width: w, height: el.clientHeight}); } catch (e) {} if (!fitted || (lastW < 40 && w >= 40)) refit(); lastW = w; }); ro.observe(el);
     const line = (id, color) => { if (!lines.has(id)) lines.set(id, chart.addLineSeries({color, lineWidth: id.startsWith('st_') ? 2 : 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false})); return lines.get(id); };
     const api_ = {
       kind: 'lw',
-      setData(bars) { BARS.clear(); bars.filter(okBar).forEach(b => BARS.set(b.time, b)); cs.setData(sorted()); last = bars.length ? bars[bars.length - 1].time : 0; chart.timeScale().fitContent(); },
+      setData(bars) { BARS.clear(); bars.filter(okBar).forEach(b => BARS.set(b.time, b)); cs.setData(sorted()); last = bars.length ? bars[bars.length - 1].time : 0; fitted = false; refit(); setTimeout(refit, 250); setTimeout(refit, 1200); },
       update(bars) { let dirty = false; bars.filter(okBar).forEach(b => { BARS.set(b.time, b); if (b.time >= last) { try { cs.update(b); last = b.time; } catch (e) { dirty = true; } } else dirty = true; });
         if (dirty) { cs.setData(sorted()); lines.forEach((s, id) => s.setData(indArr(id))); } },
       setInd(id, color, data) { IND.set(id, new Map(data.filter(d => okNum(d.value)).map(d => [d.time, d.value]))); line(id, color).setData(indArr(id)); },
@@ -42,7 +44,7 @@ function makeChartWrap(el, lw) {
         pts.forEach(p => { if (!okNum(p.value)) m.delete(p.time); else m.set(p.time, p.value); try { s.update(p.value == null ? {time: p.time} : p); } catch (e) { dirty = true; } }); if (dirty) s.setData(indArr(id)); },
       setMarkers(mk) { MK = mk; cs.setMarkers([...mk].sort((a, b) => a.time - b.time)); },
       addMarkers(mk) { MK = MK.concat(mk); cs.setMarkers([...MK].sort((a, b) => a.time - b.time)); },
-      probe() { const b = sorted(); if (!b.length) return true; const y = cs.priceToCoordinate(b[b.length - 1].close); return y != null && isFinite(y); },
+      probe() { const b = sorted(); if (!b.length) return true; const lb = b[b.length - 1], y = cs.priceToCoordinate(lb.close), x = chart.timeScale().timeToCoordinate(lb.time); return y != null && isFinite(y) && x != null && isFinite(x) && x >= 0 && x <= el.clientWidth + 4 && y >= 0 && y <= el.clientHeight; },
       dump() { return {bars: sorted(), ind: new Map([...IND].map(([k, m]) => [k, [...m.entries()].sort((a, b) => a[0] - b[0]).map(([time, value]) => ({time, value}))])), mk: MK}; },
       destroy() { try { ro.disconnect(); chart.remove(); } catch (e) {} }
     };
@@ -88,7 +90,7 @@ function liveChartCard(o) {
   const ST = {es: null, chart: null, hist: null, prevClose: null, gen: 0};
   const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
   const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
-  const sum = h('summary', {}, h('span', {}, '📈'), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
+  const sum = h('summary', {}, h('span', {html: ic('chart', 16)}), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
   const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, '');
   const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
   const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
@@ -112,7 +114,7 @@ function liveChartCard(o) {
     bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
     const es = new EventSource(url); ST.es = es; const cols = {};
     es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
-      bFeed.textContent = d.feed === 'upstox' ? '🟢 LIVE' : d.feed === 'replay' ? '▶ REPLAY' : '🗄 DB'; bTf.textContent = d.tf + 'm';
+      bFeed.textContent = d.feed === 'upstox' ? 'LIVE' : d.feed === 'replay' ? 'REPLAY' : 'DB'; bTf.textContent = d.tf + 'm';
       ST.chart.setData(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.setInd(i.id, i.color, i.data); }); showLtp(d.ltp, d.prev_close);
       if (ST.chart.kind === 'lw') setTimeout(() => { if (gen !== ST.gen || !ST.chart || ST.chart.kind !== 'lw') return; let ok = true; try { ok = ST.chart.probe(); } catch (e) { ok = false; }
         if (!ok) { const dm = ST.chart.dump(); ST.chart.destroy(); box.innerHTML = ''; ST.chart = makeChartWrap(box, false); ST.chart.setData(dm.bars); dm.ind.forEach((v, k) => ST.chart.setInd(k, cols[k] || '#2ee27d', v)); if (dm.mk.length) ST.chart.setMarkers(dm.mk); setStat('LW চার্ট আঁকতে পারেনি — ইন-বিল্ট চার্টে দেখানো হচ্ছে', true); } }, 700);

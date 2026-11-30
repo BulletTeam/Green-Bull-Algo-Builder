@@ -1,0 +1,46 @@
+/* ===== ব্র্যান্ড-আর্ট (ব্যবহারকারীর দেওয়া ছবি; assets/*.webp → --img-*) ===== */
+:root{--art-hero:var(--img-hero_bull);--art-logo:var(--img-bull_head);--art-robot:var(--img-ai_head)}
+.logo{background-color:#000;background-size:contain;background-position:center;width:50px;height:46px;border-radius:12px;box-shadow:0 0 0 1px #2cff7d55,0 0 18px -2px #19e56f88}
+/* হিরো ব্যানার (ড্যাশবোর্ড) */
+.herobn{position:relative;height:210px;border-radius:20px;overflow:hidden;margin:0 0 14px;border:1px solid var(--ln2);box-shadow:0 0 40px -14px #19e56f99;background:#000 var(--img-hero) center 12%/cover no-repeat}
+.herobn::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,#8dffb94d 48%,transparent 56%);transform:translateX(-120%);animation:sweep 6s ease-in-out infinite}
+@keyframes sweep{0%,70%{transform:translateX(-120%)}100%{transform:translateX(120%)}}
+.herobn .live{position:absolute;right:12px;top:10px;font-size:10.5px;letter-spacing:1px;color:var(--tx2);background:#000a;border:1px solid var(--ln);border-radius:99px;padding:3px 10px}
+@media(max-width:600px){.herobn{height:128px;border-radius:16px;background-position:center 10%}}
+/* পেজ-শিরোনামে বুল-আর্ট (ডেমোর মতো ডান পাশে আলো-ছড়ানো ষাঁড়) */
+.ptitle,.pghead{position:relative;overflow:hidden;min-height:78px;padding-right:0}
+.ptitle::after,.pghead::after{content:"";position:absolute;right:-10px;top:-14px;bottom:-14px;width:min(46%,430px);background:var(--img-hero_bull) right center/cover no-repeat;mix-blend-mode:screen;opacity:.8;pointer-events:none;z-index:0;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 55%);mask-image:linear-gradient(90deg,transparent,#000 55%)}
+.ptitle>*,.pghead>*{position:relative;z-index:1}
+@media(max-width:600px){.ptitle::after,.pghead::after{width:62%;opacity:.45}}
+/* AI অবতার */
+.aiart{background:#000 var(--img-ai_head) center/cover no-repeat;border-radius:50%;flex-basis:112px;height:112px;box-shadow:0 0 0 2px #39ff8a77,0 0 30px -4px #39ff8acc;animation:aiPulse 3.2s ease-in-out infinite}
+@keyframes aiPulse{0%,100%{box-shadow:0 0 0 2px #39ff8a55,0 0 22px -6px #39ff8a99}50%{box-shadow:0 0 0 2px #39ff8aaa,0 0 38px -2px #39ff8add}}
+.aihero{display:flex;align-items:center;gap:14px;margin:0 0 12px;padding:12px 14px;border:1px solid var(--ln2);border-radius:18px;background:linear-gradient(120deg,#06150d,#020806);position:relative;overflow:hidden}
+.aihero .aiart{flex:0 0 84px;height:84px}.aihero h3{margin:0;font-size:17px}.aihero p{margin:2px 0 0;font-size:12px;color:var(--mut)}
+.aihero .on{display:inline-flex;gap:6px;align-items:center;font-size:11px;color:var(--up);margin-top:4px}.aihero .on::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--up);box-shadow:0 0 8px var(--up)}
+.msg.a{position:relative;padding-left:44px}.msg.a::before{content:"";position:absolute;left:8px;top:8px;width:26px;height:26px;border-radius:50%;background:#000 var(--img-ai_head) center/cover;box-shadow:0 0 0 1px #39ff8a88}
+/* স্প্ল্যাশ */
+#splash{position:fixed;inset:0;z-index:999;background:#000;display:flex;align-items:center;justify-content:center;transition:opacity .6s ease,visibility .6s}
+#splash.out{opacity:0;visibility:hidden}
+#splash i{width:min(52vw,260px);aspect-ratio:1;background:var(--img-logo_full) center/contain no-repeat;animation:spl 1.4s ease-in-out infinite alternate}
+@keyframes spl{from{transform:scale(.94);filter:drop-shadow(0 0 10px #19e56f55)}to{transform:scale(1.02);filter:drop-shadow(0 0 28px #39ff8acc)}}
+/* মাঝারি স্ক্রিন/ফোনে ডেস্কটপ-সাইট মোড (900–1199px): আইকন-রেইল সাইডবার */
+@media(min-width:900px) and (max-width:1199px){
+  #side{width:58px;padding:6px 6px 14px}#side .ngrp,#side .pro{display:none}
+  #side .ni{justify-content:center;padding:11px 0;position:relative}#side .ni span{display:none}#side .ni svg{width:22px;height:22px;margin:0}
+  #side .ni:hover::after{content:attr(data-tab);position:absolute;left:54px;top:50%;transform:translateY(-50%);background:#06150d;border:1px solid var(--ln2);padding:3px 9px;border-radius:8px;font-size:11px;white-space:nowrap;z-index:5}
+  main{margin-left:82px}.bar{left:82px}#prog{left:82px}
+}
+#t-home .ptitle::after{display:none}
+.sg{grid-template-columns:repeat(2,minmax(0,1fr))}@media(min-width:900px){.sg{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.sg>*,.st{min-width:0}.st>div{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* নতুন পেজগুলোর হেডার (mhead) — ডেমোর মতো বড় শিরোনাম + আর্ট */
+.mhead{position:relative;overflow:hidden;min-height:74px;padding:6px 0;justify-content:flex-start}
+.mhead::after{content:"";position:absolute;right:-10px;top:-12px;bottom:-12px;width:min(46%,430px);background:var(--img-hero_bull) right center/cover no-repeat;mix-blend-mode:screen;opacity:.75;pointer-events:none;z-index:0;-webkit-mask-image:linear-gradient(90deg,transparent,#000 55%);mask-image:linear-gradient(90deg,transparent,#000 55%)}
+.mhead>*{position:relative;z-index:1}
+.mhead .h2{font-size:21px!important;text-transform:none!important;letter-spacing:.3px!important;color:var(--tx)!important;font-weight:800}
+.mhead .h2::before,.mhead .h2::after{display:none!important}
+@media(max-width:600px){.mhead::after{width:60%;opacity:.4}.mhead .h2{font-size:18px!important}}
+.dgrid{grid-template-columns:minmax(0,1fr)}@media(min-width:900px){.dgrid{grid-template-columns:repeat(12,minmax(0,1fr))}}
+.dgrid>*{min-width:0}.seg{max-width:100%}main{overflow-x:clip}main>section{min-width:0;max-width:100%}

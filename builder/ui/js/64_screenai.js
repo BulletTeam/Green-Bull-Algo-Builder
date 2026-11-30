@@ -12,7 +12,7 @@ async function renderScreenAI() {
     logBox.scrollTop = 1e9; chips.innerHTML = ''; (SAI_CHIPS[SAI.mode] || []).forEach(c => chips.append(h('button', {class: 'chipb', on: {click: () => ask(c)}}, c)));
   };
   const chips = h('div', {class: 'chips'}), inp = h('input', {placeholder: 'Ask anything…', style: 'flex:1', on: {keydown: e => { if (e.key === 'Enter' && inp.value.trim()) { ask(inp.value.trim()); inp.value = ''; } }}});
-  root.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '🤖 Screen AI')),
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'Screen AI — Green Bull Quant Copilot'), h('p', {}, 'চার্ট ব্যাখ্যা, ট্রেডিং আইডিয়া ও স্ট্র্যাটেজি ডক্টর'), h('span', {class: 'on'}, 'Online'))),
     tabs(SAI_MODES, SAI.mode, k => { SAI.mode = k; renderScreenAI(); }),
     h('div', {class: 'frow'}, h('label', {}, 'স্টক (ঐচ্ছিক)', h('select', {on: {change: e => SAI.sym = e.target.value}}, [''].concat(UNI_LIST()).map(s => h('option', {value: s, selected: s === SAI.sym}, s || 'পুরো বাজার'))))),
     h('div', {class: 'card', style: 'padding:10px'}, logBox, chips, h('div', {class: 'frow'}, inp, h('button', {class: 'btn', on: {click: () => { if (inp.value.trim()) { ask(inp.value.trim()); inp.value = ''; } }}}, '➤'))));

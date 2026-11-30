@@ -6,7 +6,9 @@ rd = lambda p: open(p, encoding="utf-8").read()
 parts = sorted(glob.glob(os.path.join(H, "src_py", "*.py")))
 tpl = "".join(rd(p) for p in parts)
 open(os.path.join(H, "algo_builder.tpl.py"), "w", encoding="utf-8").write(tpl)
-css = "".join(rd(p) for p in sorted(glob.glob(os.path.join(H, "ui", "css", "*.css"))))
+import base64
+assets = "".join(":root{--img-%s:url(data:image/webp;base64,%s)}\n" % (os.path.splitext(os.path.basename(p))[0], base64.b64encode(open(p, "rb").read()).decode()) for p in sorted(glob.glob(os.path.join(H, "ui", "assets", "*.webp"))))
+css = assets + "".join(rd(p) for p in sorted(glob.glob(os.path.join(H, "ui", "css", "*.css"))))
 js = "".join(rd(p) for p in sorted(glob.glob(os.path.join(H, "ui", "js", "*.js"))))
 html = rd(os.path.join(H, "ui", "index.html")).replace("@@CSS@@\n", css, 1).replace("@@JS@@\n", js, 1)
 open(os.path.join(H, "ui.html"), "w", encoding="utf-8").write(html)      # তুলনার জন্য জেনারেটেড একত্র UI
