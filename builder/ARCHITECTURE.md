@@ -30,3 +30,10 @@
 - `84c_mkt_api.py` — `/api/mkt/*` ডিসপ্যাচ (scan, chart, global, news, fund, portfolio, ai, source, universe)।
 - UI: `52_mkt_common.js` (সাধারণ উপাদান), `54_scanner`, `56_mchart`, `58_intel`, `60_fund`, `62_portana`, `64_screenai`; CSS `92_market.css`।
 - ডেটা আসল উৎস থেকে না এলে ডেমোতে নামে এবং UI-তে "DEMO ডেটা" ব্যাজ দেখায়।
+
+## ডিজাইন-সিস্টেম ও শেল (2050 রিডিজাইন)
+- `ui/css/95_system.css` — টোকেন (:root), হেডার, সাইডবার/ড্রয়ার/নিচের নেভ, কম্পোনেন্ট (card, badge, toggle, empty, kpi), পেজ-নির্দিষ্ট স্টাইল।
+- `ui/js/01_icons.js` — SVG আইকন সেট `ic(name)`; `deemoji()` + MutationObserver যেকোনো ইমোজিকে আইকনে বদলায়।
+- `ui/js/75_tabs.js` — `PAGES` রেজিস্ট্রি (১৯ পেজ) + `showTab`। নতুন পেজ = রেজিস্ট্রিতে এক লাইন + `renderXxx` ফাংশন + `index.html`-এ `<section id="t-xxx">`।
+- `ui/js/76_shell.js` — সাইডবার/ড্রয়ার/বটম-নেভ/সার্চ/বেল। কমন কম্পোনেন্ট: `52_mkt_common.js`।
+- নতুন পেজ: `89_alerts` (+ ব্যাকএন্ড `84d_alerts_engine.py`, `gb_alerts.db`), `91_settings`, `92_profilepage`, `93_stock`, `62_portana` (Portfolio + Analytics)।

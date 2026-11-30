@@ -3221,7 +3221,7 @@ def scan(p):
         sg = signal_of(a)
         adx = a["adx"]
         row = {"sym": s, "sector": SECTOR_OF.get(s, "—"), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
-               "vol": float(a["v"][-1]), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
+               "vol": float(a["v"][-1]), "vol_ratio": (float(a["v"][-1] / a["v"][-21:-1].mean()) if a["v"][-21:-1].mean() else None), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
                "ema20": _last(a["e20"]), "ema50": _last(a["e50"]), "signal": sg, "trend": "UP" if (a["e20"][-1] > a["e50"][-1]) else "DOWN",
                "spark": [round(float(x), 2) for x in c[-30:]]}
         rows.append(row)
@@ -3329,7 +3329,43 @@ def mkt_chart_data(sym, lang="bn", last=160):
     return {"sym": sym, "demo": demo, "error": err, "candles": candles,
             "ind": {"ema20": sl(a["e20"]), "ema50": sl(a["e50"]), "sma50": sl(sma50), "bb_u": sl(bu), "bb_l": sl(bl), "rsi": sl(a["rsi"]),
                     "macd": sl(a["macd"]), "sig": sl(a["sig"]), "hist": sl(a["hist"]), "adx": sl(a["adx"]) if a["adx"] is not None else []},
-            "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—")}
+            "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—"), "smc": smc_zones(a), "stats": stock_stats(a)}
+
+
+def smc_zones(a, keep=3):
+    """FVG (3-কান্ডেল ইমব্যালান্স, অপূর্ণ) + সুইং সাপোর্ট/রেজিস্ট্যান্স (৫-বার পিভট) — শুধু বন্ধ বার"""
+    h, l, c, n = a["h"], a["l"], a["c"], len(a["c"])
+    fv = []
+    for i in range(2, n):
+        if l[i] > h[i - 2]:
+            lo_, hi_, d = h[i - 2], l[i], "bull"
+        elif h[i] < l[i - 2]:
+            lo_, hi_, d = h[i], l[i - 2], "bear"
+        else:
+            continue
+        if (c[i + 1:] < lo_).any() if d == "bull" else (c[i + 1:] > hi_).any():     # মিটিগেটেড (পূরণ)
+            continue
+        fv.append({"dir": d, "lo": float(lo_), "hi": float(hi_), "t": int(a["t"][i])})
+    sw_h, sw_l = [], []
+    for i in range(5, n - 5):
+        if h[i] == h[i - 5:i + 6].max():
+            sw_h.append({"p": float(h[i]), "t": int(a["t"][i])})
+        if l[i] == l[i - 5:i + 6].min():
+            sw_l.append({"p": float(l[i]), "t": int(a["t"][i])})
+    px = float(c[-1])
+    res = sorted([x for x in sw_h if x["p"] > px], key=lambda x: x["p"])[:3]
+    sup = sorted([x for x in sw_l if x["p"] < px], key=lambda x: -x["p"])[:3]
+    return {"fvg": fv[-keep * 2:], "resistance": res, "support": sup}
+
+
+def stock_stats(a):
+    c, h, l, v = a["c"], a["h"], a["l"], a["v"]
+    n = len(c)
+    ret = lambda k: float((c[-1] / c[-1 - k] - 1) * 100) if n > k else None
+    atr = float(tr_calc(h, l, c)[-14:].mean())
+    return {"ltp": float(c[-1]), "hi52": float(h[-250:].max()), "lo52": float(l[-250:].min()), "atr": atr, "atr_pct": atr / float(c[-1]) * 100, "avg_vol": float(v[-20:].mean()),
+            "vol_ratio": float(v[-1] / v[-21:-1].mean()) if v[-21:-1].mean() else None, "r1w": ret(5), "r1m": ret(21), "r3m": ret(63), "r6m": ret(126),
+            "vol_ann": float(np.std(np.diff(c[-120:]) / c[-120:-1]) * np.sqrt(252) * 100)}
 # ============================================================
 # মার্কেট API: Intelligence / Fundamental / Portfolio Analytics / Screen AI + /api/mkt/* ডিসপ্যাচ
 # ============================================================
@@ -3389,13 +3425,26 @@ def mkt_portfolio_analytics(uid):
     pk = np.maximum.accumulate(series)
     dd = float(((series - pk) / pk).min() * 100)
     day = sum(r["value"] * r["day_pct"] / (100 + r["day_pct"]) for r in rows)
+    bench = None
+    try:
+        br, bdm, _be = md_daily("^NSEI")
+        bc = np.array([r[4] for r in br], dtype=float)[-n:]
+        if len(bc) == n:
+            bret = np.diff(bc) / bc[:-1]
+            var = float(np.var(bret))
+            beta = float(np.cov(ret, bret)[0, 1] / var) if var > 0 else 0.0
+            alpha = float((ret.mean() - beta * bret.mean()) * 252 * 100)
+            bench = {"curve": [round(float(x / bc[0] * series[0]), 2) for x in bc[::max(1, len(bc) // 120)]], "ret_pct": float((bc[-1] / bc[0] - 1) * 100), "beta": beta, "alpha": alpha, "demo": bool(bdm),
+                     "corr": float(np.corrcoef(ret, bret)[0, 1])}
+    except Exception:
+        bench = None
     for r in rows:
         r["weight"] = r["value"] / tot_v * 100
     return {"demo": demo, "value": tot_v, "cost": tot_c, "pnl": tot_v - tot_c, "pnl_pct": (tot_v / tot_c - 1) * 100 if tot_c else 0, "day": day,
             "cagr": cagr * 100, "sharpe": sharpe, "maxdd": dd, "win_days": float((ret > 0).mean() * 100),
             "holdings": sorted(rows, key=lambda r: -r["value"]), "alloc": [{"name": k, "value": v, "pct": v / tot_v * 100} for k, v in sorted(sec.items(), key=lambda kv: -kv[1])],
             "curve": [round(float(x), 2) for x in series[::max(1, len(series) // 120)]],
-            "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
+            "bench": bench, "vol_ann": float(ret.std() * np.sqrt(252) * 100), "total_ret_1y": float((series[-1] / series[0] - 1) * 100), "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
 
 
 def mkt_ai(b, key):
@@ -3448,6 +3497,235 @@ def mkt_api(path, b, uid):
         LLM_OPTS["model"] = (b.get("model") or "").strip() or profile_model(key)
         return mkt_ai(b, key)
     raise ValueError("অজানা API: mkt/" + path)
+# ============================================================
+# Alerts Center ইঞ্জিন: নিয়ম (rules) + ইভেন্ট-লগ (SQLite: gb_alerts.db) + ব্যাকগ্রাউন্ড মূল্যায়ক
+# * DEMO ডেটায় কখনো ট্রিগার হয় না (নকল দামে অ্যালার্ট বিপজ্জনক) — নিয়ম "paused_demo" দেখায়
+# * শর্ত ঠিক false→true হওয়ার মুহূর্তে একবার ফায়ার করে (কুলডাউনসহ), 'once' হলে ফায়ারের পর বন্ধ
+# ============================================================
+import sqlite3 as _sq3
+
+ALERTS = {"db": None, "lock": threading.Lock(), "thread": None, "last_run": None, "last_err": None}
+ALERT_KINDS = {
+    "price": "দাম", "ema_cross": "EMA ক্রসওভার", "rsi": "RSI", "macd": "MACD ক্রস", "breakout": "ব্রেকআউট/ব্রেকডাউন",
+    "volume": "ভলিউম স্পাইক", "portfolio": "পোর্টফোলিও", "sl_target": "স্টপ-লস / টার্গেট", "algo": "অ্যালগো", "data": "ডেটা সংযোগ", "system": "সিস্টেম"}
+_RULE_KINDS = ("price", "ema_cross", "rsi", "macd", "breakout", "volume", "portfolio", "sl_target")
+
+
+def init_alerts(app_dir):
+    os.makedirs(app_dir, exist_ok=True)
+    p = os.path.join(app_dir, "gb_alerts.db")
+    db = _sq3.connect(p, check_same_thread=False, timeout=15)
+    db.row_factory = _sq3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS alert_rules(id TEXT PRIMARY KEY, user_id TEXT, name TEXT, kind TEXT, symbol TEXT, tf TEXT, cond TEXT, severity TEXT,
+        enabled INTEGER, notify INTEGER, once INTEGER, created TEXT, last_fired TEXT, state TEXT, status TEXT);
+    CREATE TABLE IF NOT EXISTS alert_events(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, rule_id TEXT, ts TEXT, kind TEXT, severity TEXT, title TEXT, body TEXT, read INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS ix_ev ON alert_events(user_id, ts);
+    """)
+    db.commit()
+    try:
+        os.chmod(p, 0o600)
+    except Exception:
+        pass
+    ALERTS["db"] = db
+    if ALERTS["thread"] is None:
+        t = threading.Thread(target=_alert_loop, daemon=True)
+        ALERTS["thread"] = t
+        t.start()
+
+
+def _now():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def log_event(uid, kind, severity, title, body="", rule_id=""):
+    if not ALERTS["db"]:
+        return
+    with ALERTS["lock"]:
+        ALERTS["db"].execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read) VALUES(?,?,?,?,?,?,?,0)", (uid, rule_id, _now(), kind, severity, title, body))
+        ALERTS["db"].execute("DELETE FROM alert_events WHERE user_id=? AND id NOT IN (SELECT id FROM alert_events WHERE user_id=? ORDER BY id DESC LIMIT 1000)", (uid, uid))
+        ALERTS["db"].commit()
+
+
+def _rows(q, a=()):
+    with ALERTS["lock"]:
+        return [dict(r) for r in ALERTS["db"].execute(q, a)]
+
+
+def _weekly(rows):
+    out, cur = [], None
+    for r in rows:
+        wk = dt.datetime.fromtimestamp(r[0], dt.timezone.utc).isocalendar()[:2]
+        if cur is None or cur[0] != wk:
+            if cur:
+                out.append(cur[1])
+            cur = [wk, list(r)]
+        else:
+            b = cur[1]
+            b[2] = max(b[2], r[2]); b[3] = min(b[3], r[3]); b[4] = r[4]; b[5] += r[5]
+    if cur:
+        out.append(cur[1])
+    return out
+
+
+def _cmp(op, a, b):
+    return a > b if op == ">" else a < b if op == "<" else a >= b if op == ">=" else a <= b
+
+
+def eval_rule(rule, uid):
+    """→ (state: True/False/None, msg, demo). state=None = मूल्यায়ন সম্ভব নয়"""
+    k, c, sym = rule["kind"], rule["cond"], rule.get("symbol") or ""
+    if k == "portfolio":
+        pa = mkt_portfolio_analytics(uid)
+        if pa.get("empty"):
+            return None, "হোল্ডিং নেই", False
+        v = pa["pnl_pct"] if c.get("metric", "pnl_pct") == "pnl_pct" else (pa["day"] / pa["value"] * 100 if pa["value"] else 0)
+        return _cmp(c.get("op", "<"), v, float(c.get("value", 0))), "পোর্টফোলিও %s = %.2f%%" % ("P&L" if c.get("metric", "pnl_pct") == "pnl_pct" else "আজকের পরিবর্তন", v), pa["demo"]
+    if k == "sl_target":
+        hs = [h_ for h_ in STORE.list_holdings(uid) if (h_.get("status") or "OPEN") == "OPEN" and (not sym or h_["symbol"] == sym)]
+        for h_ in hs:
+            rr, dm, _e = md_daily(h_["symbol"])
+            ltp = rr[-1][4]
+            if h_.get("sl") and ltp <= h_["sl"]:
+                return True, "%s স্টপ-লস ছুঁয়েছে: %.2f ≤ %.2f" % (h_["symbol"], ltp, h_["sl"]), dm
+            if h_.get("target") and ltp >= h_["target"]:
+                return True, "%s টার্গেট ছুঁয়েছে: %.2f ≥ %.2f" % (h_["symbol"], ltp, h_["target"]), dm
+        return False, "SL/টার্গেট ছোঁয়নি", False
+    rr, demo, _e = md_daily(sym)
+    if rule.get("tf") == "W":
+        rr = _weekly(rr)
+    t, o, h, l, cl, v = _arr(rr)
+    if len(cl) < (30 if rule.get("tf") == "W" else 60):
+        return None, "ডেটা কম", demo
+    if k == "price":
+        return _cmp(c.get("op", ">"), cl[-1], float(c["value"])), "%s = %.2f (%s %s)" % (sym, cl[-1], c.get("op", ">"), c["value"]), demo
+    if k == "rsi":
+        r = rsi_calc(cl, int(c.get("n", 14)))[-1]
+        return _cmp(c.get("op", ">"), r, float(c["value"])), "%s RSI = %.1f" % (sym, r), demo
+    if k == "ema_cross":
+        f, s_ = _ema(cl, int(c.get("fast", 20))), _ema(cl, int(c.get("slow", 50)))
+        up = f[-2] <= s_[-2] and f[-1] > s_[-1]
+        dn = f[-2] >= s_[-2] and f[-1] < s_[-1]
+        d = c.get("dir", "up")
+        return (up if d == "up" else dn), "%s EMA%s/%s %s-ক্রস" % (sym, c.get("fast", 20), c.get("slow", 50), "ঊর্ধ্বমুখী" if d == "up" else "নিম্নমুখী"), demo
+    if k == "macd":
+        m, sg, _h = macd_calc(cl)
+        up = m[-2] <= sg[-2] and m[-1] > sg[-1]
+        dn = m[-2] >= sg[-2] and m[-1] < sg[-1]
+        d = c.get("dir", "bull")
+        return (up if d == "bull" else dn), "%s MACD %s ক্রস" % (sym, "বুলিশ" if d == "bull" else "বেয়ারিশ"), demo
+    if k == "breakout":
+        n = int(c.get("lookback", 20))
+        hi, lo = h[-n - 1:-1].max(), l[-n - 1:-1].min()
+        d = c.get("dir", "up")
+        return (cl[-1] > hi if d == "up" else cl[-1] < lo), "%s %d-দিনের %s %s" % (sym, n, "হাই" if d == "up" else "লো", "ভেঙেছে" if True else ""), demo
+    if k == "volume":
+        avg = v[-21:-1].mean()
+        return (avg > 0 and v[-1] > float(c.get("mult", 2)) * avg), "%s ভলিউম %.1f× গড়" % (sym, v[-1] / avg if avg else 0), demo
+    return None, "অজানা ধরন", demo
+
+
+def run_rules(uid=None):
+    """সব চালু নিয়ম মূল্যায়ন; ফায়ার হলে ইভেন্ট + (ঐচ্ছিক) Telegram/WhatsApp"""
+    q = "SELECT * FROM alert_rules WHERE enabled=1" + (" AND user_id=?" if uid else "")
+    res = []
+    for r in _rows(q, (uid,) if uid else ()):
+        r["cond"] = json.loads(r["cond"] or "{}")
+        try:
+            st, msg, demo = eval_rule(r, r["user_id"])
+        except Exception as e:
+            st, msg, demo = None, "ত্রুটি: %s" % str(e)[:80], False
+        status = "paused_demo" if demo else ("error" if st is None else "watching")
+        fire = False
+        if not demo and st is not None:
+            prev = r.get("state") == "1"
+            fire = bool(st) and not prev
+        with ALERTS["lock"]:
+            ALERTS["db"].execute("UPDATE alert_rules SET state=?, status=? WHERE id=?", (("1" if (st and not demo) else "0"), status, r["id"]))
+            ALERTS["db"].commit()
+        if fire:
+            title = "%s — %s" % (r["name"] or ALERT_KINDS.get(r["kind"], r["kind"]), msg)
+            log_event(r["user_id"], r["kind"], r["severity"], title, "শর্ত পূর্ণ হয়েছে (দৈনিক ডেটা)", r["id"])
+            with ALERTS["lock"]:
+                ALERTS["db"].execute("UPDATE alert_rules SET last_fired=?, enabled=? WHERE id=?", (_now(), 0 if r["once"] else 1, r["id"]))
+                ALERTS["db"].commit()
+            if r["notify"]:
+                try:
+                    send_alert(r["user_id"], "alert_rule", "🔔 " + title)
+                except Exception:
+                    pass
+        res.append({"id": r["id"], "status": status, "state": st, "msg": msg, "fired": fire})
+    ALERTS["last_run"] = _now()
+    return res
+
+
+def _alert_loop():
+    time.sleep(20)
+    while True:
+        try:
+            run_rules()
+        except Exception as e:
+            ALERTS["last_err"] = str(e)[:150]
+        time.sleep(120)
+
+
+def alerts_api(path, b, uid):
+    if not ALERTS["db"]:
+        raise ValueError("অ্যালার্ট স্টোর চালু নেই")
+    if path == "rules":
+        rs = _rows("SELECT * FROM alert_rules WHERE user_id=? ORDER BY created DESC", (uid,))
+        for r in rs:
+            r["cond"] = json.loads(r["cond"] or "{}")
+        return {"items": rs, "kinds": ALERT_KINDS, "last_run": ALERTS["last_run"], "last_err": ALERTS["last_err"], "source": mdata_status()}
+    if path == "save":
+        k = b.get("kind")
+        if k not in _RULE_KINDS:
+            raise ValueError("অজানা ধরন")
+        sym = str(b.get("symbol", "")).upper().strip()
+        if k not in ("portfolio", "sl_target") and sym not in SECTOR_OF:
+            raise ValueError("সিম্বল NIFTY-50 ইউনিভার্সে নেই")
+        c = b.get("cond") or {}
+        if k in ("price", "rsi") and c.get("value") in (None, ""):
+            raise ValueError("মান দিন")
+        rid = b.get("id") or ("al_" + uuid.uuid4().hex[:8])
+        sev = b.get("severity") if b.get("severity") in ("info", "warning", "critical") else "info"
+        with ALERTS["lock"]:
+            ex = ALERTS["db"].execute("SELECT 1 FROM alert_rules WHERE id=? AND user_id=?", (rid, uid)).fetchone()
+            vals = (b.get("name") or "", k, sym, b.get("tf") if b.get("tf") in ("D", "W") else "D", json.dumps(c), sev, 1 if b.get("enabled", True) else 0, 1 if b.get("notify") else 0, 1 if b.get("once") else 0)
+            if ex:
+                ALERTS["db"].execute("UPDATE alert_rules SET name=?,kind=?,symbol=?,tf=?,cond=?,severity=?,enabled=?,notify=?,once=?,state='0' WHERE id=? AND user_id=?", vals + (rid, uid))
+            else:
+                ALERTS["db"].execute("INSERT INTO alert_rules VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (rid, uid) + vals + (_now(), "", "0", "new"))
+            ALERTS["db"].commit()
+        return {"ok": True, "id": rid}
+    if path == "delete":
+        with ALERTS["lock"]:
+            ALERTS["db"].execute("DELETE FROM alert_rules WHERE id=? AND user_id=?", (b.get("id"), uid)); ALERTS["db"].commit()
+        return {"ok": True}
+    if path == "toggle":
+        with ALERTS["lock"]:
+            ALERTS["db"].execute("UPDATE alert_rules SET enabled=?, state='0' WHERE id=? AND user_id=?", (1 if b.get("enabled") else 0, b.get("id"), uid)); ALERTS["db"].commit()
+        return {"ok": True}
+    if path == "events":
+        lim = max(1, min(int(b.get("limit") or 50), 500))
+        q, a = "SELECT * FROM alert_events WHERE user_id=?", [uid]
+        if b.get("kind"):
+            q += " AND kind=?"; a.append(b["kind"])
+        items = _rows(q + " ORDER BY id DESC LIMIT ?", tuple(a) + (lim,))
+        un = _rows("SELECT COUNT(*) n FROM alert_events WHERE user_id=? AND read=0", (uid,))[0]["n"]
+        return {"items": items, "unread": un}
+    if path == "ack":
+        with ALERTS["lock"]:
+            ALERTS["db"].execute("UPDATE alert_events SET read=1 WHERE user_id=?", (uid,)); ALERTS["db"].commit()
+        return {"ok": True}
+    if path == "clear":
+        with ALERTS["lock"]:
+            ALERTS["db"].execute("DELETE FROM alert_events WHERE user_id=?", (uid,)); ALERTS["db"].commit()
+        return {"ok": True}
+    if path == "run":
+        return {"results": run_rules(uid)}
+    raise ValueError("অজানা API: alerts/" + path)
 # =====================================================================
 #  টিউনিং (প্যারামিটার সুইপ)
 # =====================================================================
@@ -6649,7 +6927,7 @@ def default_profile_parts():
                     "zerodha": {"api_key": "", "api_secret": "", "access_token": "", "updated_at": ""},
                     "angel": {"client_id": "", "api_key": "", "totp_secret": "", "token": "", "updated_at": ""}},
         "alerts": {"telegram": {"on": False, "token": "", "chat_id": ""}, "whatsapp": {"on": False, "phone": "", "apikey": ""},
-                   "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True}},
+                   "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True, "alert_rule": True}},
         "llm": {"provider": "auto", "gemini_key": "", "anthropic_key": "", "model": "gemini-3.5-flash-lite"},
     }
 
@@ -7827,6 +8105,11 @@ def send_alert(uid, event_type, title, body=""):
     """ইভেন্ট-টগল দেখে Telegram/WhatsApp-এ ডেমন-থ্রেডে (১২ সেকেন্ড টাইমআউট) পাঠায় — লাইভ লুপ কখনো আটকায় না"""
     if STORE is None:
         return False
+    if event_type in ALERT_EVENT_MAP:      # অ্যালগো/ডেটা ইভেন্ট Alerts Center-এর লগেও যায়
+        try:
+            log_event(uid, "data" if event_type == "FEED_ERROR" else "algo", "critical" if event_type in ("KILL", "FEED_ERROR") else "info", title, body)
+        except Exception:
+            pass
     try:
         al = STORE.get_profile_secret(uid)["alerts"]
     except Exception:
@@ -8718,6 +9001,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path.startswith("/api/alerts/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                return self._json(alerts_api(u.path[len("/api/alerts/"):], bd, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 return self._json(mkt_api(u.path[len("/api/mkt/"):], bd, get_current_user(self)))
@@ -8823,6 +9109,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/alerts/"):
+                return self._json(alerts_api(u.path[len("/api/alerts/"):], body, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):
                 return self._json(mkt_api(u.path[len("/api/mkt/"):], body, get_current_user(self)))
             if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
@@ -8882,6 +9170,7 @@ def main():
     sd = DATA.get("src") or {}
     ad = app_data_dir(sd.get("db_dir"))
     init_store(ad)
+    init_alerts(ad)
     mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
@@ -9141,28 +9430,178 @@ nav button.x{display:none}nav button.more{display:flex}
 #more .mbox svg{width:22px;height:22px;stroke:#2cff7d;fill:none;stroke-width:1.8}
 @media(min-width:900px){nav button.x{display:flex}nav button.more{display:none}.gi{grid-template-columns:repeat(4,1fr)}}
 .tbl th:not(:first-child){text-align:right}.tbl td:last-child{text-align:right}
+/* ============================================================
+   GREEN BULL 2050 — ডিজাইন সিস্টেম (টোকেন + শেল + কম্পোনেন্ট)
+   সবার শেষে লোড হয়; আগের CSS-কে এখানে এককভাবে নিয়ন্ত্রণ করা হয়।
+   ============================================================ */
+:root{
+  /* surfaces */ --bg:#030706;--s1:#07100c;--s2:#0b1812;--s3:#10231a;--glass:#08130dd9;
+  /* brand */ --em:#19e56f;--em2:#0cb356;--neon:#39ff8a;--em-d:#0a5a30;
+  /* edges */ --ln:#16372a;--ln2:#1f5a3d;--glow:#19e56f33;
+  /* text */ --tx:#e9f5ee;--tx2:#a8c0b2;--mut:#6d8678;
+  /* market */ --up:#2cf27c;--dn:#ff5b6b;--warn:#f4c03e;--info:#4aa3ff;--neu:#9fb3a8;
+  --rad:12px;--mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  --card:var(--s1);--line:var(--ln);--line2:var(--ln2);--ac:var(--em);--ac2:var(--em2);--g:var(--up);--r:var(--dn);--y:var(--warn);--b:var(--info)}
+html,body{font-feature-settings:"tnum" 1,"lnum" 1}
+body{background:
+  radial-gradient(900px 480px at 88% -120px,#0d4527aa,transparent 62%),
+  radial-gradient(640px 380px at -5% 45%,#0a2a1b77,transparent 70%),
+  radial-gradient(#19e56f0c 1px,transparent 1.2px) 0 0/22px 22px,var(--bg);background-attachment:fixed}
+/* ---------- হেডার ---------- */
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:linear-gradient(180deg,#06130c,#040b07f2);border-bottom:1px solid var(--ln2);backdrop-filter:blur(14px)}
+header.top:after{background:linear-gradient(90deg,transparent,var(--em),transparent);opacity:.7}
+.brand{display:flex;align-items:center;gap:10px;flex:0 0 auto}
+.logo{width:40px;height:40px;border-radius:11px;background:radial-gradient(circle at 50% 30%,#0d3a21,#030c07);box-shadow:0 0 0 1px var(--ln2),0 0 20px #19e56f40;color:var(--neon);display:flex;align-items:center;justify-content:center}
+.logo svg{width:30px;height:30px;filter:drop-shadow(0 0 5px var(--neon))}
+h1{font-size:17px;letter-spacing:1.4px;text-transform:uppercase;font-weight:800}
+h1 span{color:var(--neon);-webkit-text-fill-color:var(--neon);background:none;text-shadow:0 0 12px #39ff8a66}
+.sub1{font-size:10.5px;color:var(--tx2);letter-spacing:.6px;margin:0}
+.ibtn{position:relative;width:38px;height:38px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;border:1px solid var(--ln);background:var(--s1);color:var(--tx2);padding:0}
+.ibtn:hover{border-color:var(--em);color:var(--neon)}
+.ibtn svg,.ic{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-4px}
+.icw{display:inline-flex;margin:0 2px}.icw .ic{width:1.05em;height:1.05em;vertical-align:-.15em}
+.ibtn b{position:absolute;top:-4px;right:-4px;background:var(--dn);color:#fff;font-size:10px;min-width:16px;height:16px;border-radius:8px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+.sdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 4px 0 1px;background:var(--neu)}.sdot.g{background:var(--up);box-shadow:0 0 7px var(--up)}.sdot.y{background:var(--warn)}.sdot.r{background:var(--dn);box-shadow:0 0 7px var(--dn)}
+.hact{display:flex;align-items:center;gap:8px;margin-left:auto}
+.avpill{margin:0;background:var(--s1);border:1px solid var(--ln);border-radius:12px;padding:3px 10px 3px 4px;display:flex;align-items:center;gap:8px;color:var(--tx)}
+.avpill .av{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--em),#0a7a3c);color:#02150a;font-weight:800;display:flex;align-items:center;justify-content:center}
+.tick{order:5;flex:1 1 100%;display:flex;overflow-x:auto;scrollbar-width:none;border:1px solid var(--ln);border-radius:10px;background:#040c08cc;min-width:0}
+.tick::-webkit-scrollbar{display:none}
+.tk{flex:1 0 auto;padding:5px 12px;border-right:1px solid var(--ln);min-width:104px}.tk:last-child{border:0}
+.tk small{display:block;font-size:9.5px;letter-spacing:.9px;color:var(--mut);text-transform:uppercase}
+.tk b{font:700 13.5px var(--mono);white-space:nowrap}
+.tk i{font:700 11px var(--mono);margin-left:6px;font-style:normal}.tk i.up{color:var(--up)}.tk i.dn{color:var(--dn)}
+.gsearch{position:relative;flex:1 1 220px;order:4;display:none}
+.gsearch input{width:100%;padding:9px 12px 9px 36px;border-radius:10px;background:var(--s1);border:1px solid var(--ln);font-size:13px}
+.gsi{position:absolute;left:11px;top:9px;color:var(--mut)}
+#gsr{position:absolute;top:44px;left:0;right:0;background:#06120c;border:1px solid var(--ln2);border-radius:12px;z-index:70;box-shadow:0 18px 40px #000c;overflow:hidden}
+#gsr button{display:flex;gap:10px;align-items:center;width:100%;border:0;background:transparent;color:var(--tx);text-align:left;padding:9px 12px;font-size:13px}
+#gsr button:hover{background:#19e56f14}#gsr small{margin-left:auto;color:var(--mut)}
+#dinfo{order:6;width:100%}#dinfo .pl{background:var(--s1);border-color:var(--ln)}
+.ibtn.desk{display:none}.ibtn.mob{display:inline-flex}.brand .bt{min-width:0}
+/* ---------- সাইডবার / ড্রয়ার / নিচের নেভ ---------- */
+#side{display:none}
+.ngrp{font-size:9.5px;letter-spacing:1.6px;text-transform:uppercase;color:var(--mut);margin:12px 12px 4px}
+.ni{display:flex;align-items:center;gap:11px;width:100%;border:0;background:transparent;color:var(--tx2);padding:9px 12px;border-radius:9px;font-size:13px;text-align:left;position:relative;font-weight:500}
+.ni:hover{background:#19e56f10;color:var(--tx)}
+.ni.on{background:linear-gradient(90deg,#19e56f24,#19e56f05);color:var(--neon);font-weight:700}
+.ni.on:before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:3px;border-radius:2px;background:var(--neon);box-shadow:0 0 10px var(--neon)}
+.ni .ic{width:18px;height:18px}
+nav#bnav{display:flex;position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));height:58px;background:#05110bf4;border:1px solid var(--ln2);border-radius:18px;z-index:40;backdrop-filter:blur(16px);box-shadow:0 -6px 30px #000a,0 0 26px -8px #19e56f66;padding:0 4px;overflow:visible}
+#bnav button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;background:transparent;color:var(--mut);font-size:10px;padding:0;border-radius:12px;box-shadow:none}
+#bnav button.on{color:var(--neon);background:none}#bnav button.on .ic{filter:drop-shadow(0 0 5px var(--neon))}
+#bnav .ic{width:21px;height:21px}
+#bnav .bull{flex:0 0 62px;height:62px;margin-top:-24px;border-radius:50%;background:radial-gradient(circle at 50% 30%,#0f4426,#030c07);border:2px solid var(--neon);color:var(--neon);box-shadow:0 0 22px #39ff8a88,0 0 0 5px #030a06}
+#bnav .bull svg{width:38px;height:38px;filter:drop-shadow(0 0 6px var(--neon))}
+#drawer{position:fixed;inset:0;z-index:80}#drawer[hidden]{display:none}
+#drawer .dbg{position:absolute;inset:0;background:#000b}
+#drawer .dpn{position:absolute;left:0;top:0;bottom:0;width:min(300px,86vw);background:#04100a;border-right:1px solid var(--ln2);padding:10px 10px 90px;overflow:auto;animation:slin .22s ease-out}
+@keyframes slin{from{transform:translateX(-100%)}to{transform:none}}
+.dhead{display:flex;justify-content:space-between;align-items:center;padding:4px 6px 8px;color:var(--neon);letter-spacing:1.4px;text-transform:uppercase}
+#bellpn{position:fixed;top:58px;right:10px;width:min(360px,94vw);max-height:70vh;overflow:auto;background:#05110b;border:1px solid var(--ln2);border-radius:14px;z-index:75;box-shadow:0 20px 50px #000d}#bellpn[hidden]{display:none}
+.bph{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--ln)}.lnk{background:none;border:0;color:var(--neon);font-size:12px}
+.bpi{display:flex;gap:9px;padding:10px 12px;border-bottom:1px solid #16372a66}.bpi b{display:block;font-size:12.5px}.bpi small{display:block;color:var(--mut);font-size:11px}
+/* ---------- পৃষ্ঠা কাঠামো ---------- */
+main{padding:12px 10px 120px;max-width:none;margin:0 auto}
+.ptitle{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 12px}
+.ptitle h2{margin:0;font-size:20px;letter-spacing:.4px;font-weight:800}.ptitle p{margin:2px 0 0;color:var(--mut);font-size:12px}
+.h2{color:var(--em);letter-spacing:1.5px;font-size:10.5px}
+.card{background:linear-gradient(180deg,#09160f,#050d09);border:1px solid var(--ln);border-radius:var(--rad);box-shadow:inset 0 1px 0 #ffffff06,0 12px 30px -20px #000;position:relative}
+.card:before,.card:after{content:"";position:absolute;width:9px;height:9px;pointer-events:none;border:1px solid var(--em);opacity:.55}
+.card:before{left:-1px;top:-1px;border-right:0;border-bottom:0;border-top-left-radius:var(--rad)}
+.card:after{right:-1px;bottom:-1px;border-left:0;border-top:0;border-bottom-right-radius:var(--rad)}
+.btn{border-radius:10px;border:1px solid var(--ln2);background:var(--s2);color:var(--tx);font-weight:600}
+.btn:hover{border-color:var(--em)}
+.btn.p,.btn.g{background:linear-gradient(180deg,#2bf47f,#0fc356);color:#021508;border-color:#7dffb0;box-shadow:0 0 18px -4px #19e56f99}
+.btn.ghost{background:transparent}.btn.danger{border-color:#7a2630;color:#ff8d98}
+input,select,textarea{background:#040c08;border:1px solid var(--ln);border-radius:9px;color:var(--tx)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 3px #19e56f1f}
+.num,.tbl td,.tk b,.st b{font-family:var(--mono)}
+.up{color:var(--up)}.dn{color:var(--dn)}
+.seg{border-radius:10px;background:#040c08;border-color:var(--ln)}.seg button.on{background:linear-gradient(180deg,#2bf47f,#0fc356)}
+.st{border-radius:var(--rad);border-color:var(--ln2);background:linear-gradient(135deg,#0a2417,#06110b)}
+.st b{font-size:18px}
+.tbl th{font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mut);background:#050e09}
+.tbl td{border-color:#16372a55}
+.pill-s{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln2);border-radius:99px;padding:2px 10px;font-size:11px;color:var(--tx2)}
+.badge{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.6px;border-radius:6px;padding:2px 7px;border:1px solid}
+.badge.ok{color:var(--up);border-color:#2cf27c66;background:#2cf27c14}.badge.warn{color:var(--warn);border-color:#f4c03e66;background:#f4c03e14}.badge.bad{color:var(--dn);border-color:#ff5b6b66;background:#ff5b6b14}.badge.info{color:var(--info);border-color:#4aa3ff66;background:#4aa3ff14}.badge.off{color:var(--mut);border-color:var(--ln)}
+.empty{padding:28px 12px;text-align:center;color:var(--mut)}.empty .ic{width:34px;height:34px;opacity:.6;display:block;margin:0 auto 8px}
+.skel{height:14px;border-radius:6px;background:linear-gradient(90deg,#0c1f15,#13301f,#0c1f15);background-size:200% 100%;animation:sk 1.2s infinite}@keyframes sk{to{background-position:-200% 0}}
+.tgl{position:relative;width:40px;height:22px;border-radius:99px;background:#0c1f15;border:1px solid var(--ln2);display:inline-block;vertical-align:middle;cursor:pointer;flex:0 0 auto}
+.tgl:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--mut);transition:.15s}
+.tgl.on{background:#19e56f33;border-color:var(--em)}.tgl.on:after{left:20px;background:var(--neon);box-shadow:0 0 8px var(--neon)}
+.kv{display:grid;grid-template-columns:1fr auto;gap:6px 14px;font-size:13px}.kv span:nth-child(odd){color:var(--tx2)}.kv span:nth-child(even){font-family:var(--mono);text-align:right}
+.grid2{display:grid;grid-template-columns:1fr;gap:12px}.grid3{display:grid;grid-template-columns:1fr;gap:12px}
+.bar{left:8px;right:8px;bottom:calc(74px + env(safe-area-inset-bottom));background:#05110bf4;border-color:var(--ln2)}
+#prog{bottom:122px}
+/* ---------- ডেস্কটপ ---------- */
+@media(min-width:900px){
+  header.top{flex-wrap:nowrap;padding:8px 18px;gap:14px;height:62px}
+  .tick{order:0;flex:1 1 360px;max-width:640px}.gsearch{display:block;order:0;flex:0 1 260px}.hact{margin-left:0}
+  #dinfo{display:none}.ibtn.mob{display:none}.ibtn.desk{display:inline-flex}.sub1{display:block}
+  #side{display:block;position:fixed;left:12px;top:74px;bottom:12px;width:224px;overflow:auto;padding:6px 8px 20px;background:linear-gradient(180deg,#06120b,#040b07);border:1px solid var(--ln);border-radius:16px;z-index:20}
+  nav#bnav{display:none}
+  main{margin-left:252px;padding:16px 22px 110px}
+  .bar{left:252px;right:22px;bottom:14px;max-width:none}#prog{left:252px;bottom:62px}
+  .grid2{grid-template-columns:1fr 1fr}.grid3{grid-template-columns:repeat(3,1fr)}
+  .sg{grid-template-columns:repeat(4,1fr)}.hgrid{grid-template-columns:1.7fr 1fr}
+}
+@media(min-width:1500px){.grid4{grid-template-columns:repeat(4,1fr)}}
+
+/* ---------- পেজ-নির্দিষ্ট ---------- */
+.setwrap{display:grid;grid-template-columns:1fr;gap:12px}.setnav{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}.setnav .ni{width:auto;flex:0 0 auto;white-space:nowrap;border:1px solid var(--ln)}
+.setpane>*{margin-bottom:12px}.srow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #16372a55}.srow:last-child{border:0}.srow small{display:block;color:var(--mut);font-size:11px;max-width:420px}.srow select,.srow input{width:auto;min-width:130px}
+@media(min-width:900px){.setwrap{grid-template-columns:210px 1fr}.setnav{flex-direction:column;overflow:visible;position:sticky;top:84px;align-self:start}.setnav .ni{width:100%}}
+.prof-hero{display:flex;gap:16px;align-items:center;padding:16px;margin-bottom:12px}.bigav{width:72px;height:72px;border-radius:18px;background:linear-gradient(135deg,var(--em),#0a7a3c);color:#02150a;font-size:32px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 0 28px #19e56f55;flex:0 0 auto}
+.prof-hero h3{margin:0;font-size:20px}.prof-hero small{color:var(--mut)}
+.shead{display:grid;grid-template-columns:1fr;gap:14px;padding:14px;margin-bottom:12px;align-items:center}
+@media(min-width:900px){.shead{grid-template-columns:1.2fr auto 1fr}}
+.sig-big{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.sig-big .sig{font-size:15px;padding:5px 18px}
+.rbar{height:6px;border-radius:3px;background:linear-gradient(90deg,#ff5b6b55,#f4c03e55,#2cf27c55);position:relative;margin:8px 0 4px}.rbar i{position:absolute;top:-4px;width:3px;height:14px;background:var(--neon);box-shadow:0 0 8px var(--neon);border-radius:2px}
+.rlab{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--tx2)}
+.bar2{display:grid;grid-template-columns:90px 1fr 70px;gap:8px;align-items:center;padding:4px 0;font-size:12.5px}.bar2 .bt{height:8px;background:#0c1f15;border-radius:4px;overflow:hidden}.bar2 .bt i{display:block;height:100%;background:linear-gradient(90deg,var(--em2),var(--neon));border-radius:4px}.bar2 .bt i.neg{background:linear-gradient(90deg,#a02030,var(--dn))}.bar2 b{text-align:right;font:12px var(--mono)}
+.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--tx2);margin:0 0 8px}
+.guide{font-size:11.5px;color:var(--mut)}
+/* থিম/ঘনত্ব */
+:root[data-theme=cyan]{--em:#22d3ee;--em2:#0891b2;--neon:#67e8f9;--ln2:#155e75}
+:root[data-theme=amber]{--em:#f4c03e;--em2:#d99a06;--neon:#ffd76a;--ln2:#6b4e0e}
+:root[data-density=compact] main{padding-top:6px}:root[data-density=compact] .tbl td{padding:4px 8px}:root[data-density=compact] .card{margin-bottom:8px}
+/* ---------- সংশোধন ---------- */
+.ibtn b[hidden]{display:none}
+.ptitle .frow select{width:auto;min-width:150px}.ptitle .frow{flex-wrap:wrap}
+.ni{padding:7px 12px}.ngrp{margin:9px 12px 3px}
+@media(max-width:899px){
+  .avpill .nm{display:none}.avpill{padding:3px}.sub1{display:none}h1{font-size:15px}.logo{width:34px;height:34px}.logo svg{width:26px;height:26px}
+  header.top{flex-wrap:wrap}.brand{flex:1 1 auto}.hact{margin-left:0}
+  #dinfo{display:none}
+  .ptitle h2{font-size:18px}
+}
+/* ড্যাশবোর্ড */
+.dgrid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:900px){.dgrid{grid-template-columns:repeat(12,1fr)}.dgrid>.c4{grid-column:span 4}.dgrid>.c5{grid-column:span 5}.dgrid>.c6{grid-column:span 6}.dgrid>.c7{grid-column:span 7}.dgrid>.c8{grid-column:span 8}.dgrid>.c12{grid-column:span 12}}
+.idx{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}@media(min-width:900px){.idx{grid-template-columns:repeat(4,1fr)}}
+.icard{padding:10px 12px;margin:0}.icard small{display:block;color:var(--mut);font-size:10.5px;letter-spacing:.9px;text-transform:uppercase}.icard b{font:700 18px var(--mono);display:block}.icard i{font:700 12px var(--mono);font-style:normal}.icard canvas{width:100%;height:30px;display:block;margin-top:4px}
+.list2 .rowl{cursor:pointer}.list2 .rowl:hover{background:#19e56f0d}
+.aibox{padding:12px 14px;border-color:#39ff8a55;background:linear-gradient(135deg,#0a2a18,#06110b)}.aibox ul{margin:6px 0 0 16px;padding:0;font-size:13px;color:var(--tx2)}
+.ev{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid #16372a55;font-size:12.5px}.ev:last-child{border:0}.ev small{display:block;color:var(--mut);font-size:11px}
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="bull" viewBox="0 0 64 64"><path d="M5 7c0 14 8 23 19 25M59 7c0 14-8 23-19 25" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M24 32l-4 9 6 14h12l6-14-4-9c-5-3-11-3-16 0z" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/><path d="M25 39l5 2M39 39l-5 2M28 50q4 3 8 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol></svg>
-<header class="top"><div class="brand"><div class="logo" style="color:#2cff7d"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div><div><h1>Green <span>Bull</span></h1><div class="sub1">The Quant Analysis Lab</div><div class="tag">Trade Smarter. Not Harder.</div></div></div><div class="tick" id="tick"><div class="tk"><small>মার্কেট</small><b>লোড হচ্ছে…</b></div></div><div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div><button class="avpill" id="avatar" title="প্রোফাইল হাব"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></header>
-<nav>
-  <button data-tab="build"><svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Strategy</button>
-  <button data-tab="res"><svg viewBox="0 0 24 24"><path d="M5 20V11M11 20V4M17 20v-6M3 20h18"/></svg>Results</button>
-  <button data-tab="tune"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>Optimize</button>
-  <button data-tab="home" class="home" style="color:#2cff7d"><svg viewBox="0 0 64 64"><use href="#bull"/></svg><span>Home</span></button>
-  <button data-tab="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
-  <button data-tab="paper"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Paper</button>
-  <button data-tab="pre" class="x"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Library</button>
-  <button data-tab="data" class="x"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>Data</button>
-  <button data-tab="scan" class="x"><svg viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-5-5"/></svg>Scanner</button>
-  <button data-tab="mchart" class="x"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 16l5-5 4 3 6-8"/></svg>Charts</button>
-  <button data-tab="intel" class="x"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Intel</button>
-  <button data-tab="fund" class="x"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h4"/></svg>Fundamental</button>
-  <button data-tab="pf" class="x"><svg viewBox="0 0 24 24"><path d="M3 8h18v12H3zM8 8V5h8v3"/></svg>Portfolio</button>
-  <button data-tab="sai" class="x"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>Screen AI</button>
-  <button class="more" id="morebtn"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
-</nav>
+<header class="top">
+  <button class="ibtn mob" id="menubtn" aria-label="Menu"></button>
+  <div class="brand"><div class="logo"><svg viewBox="0 0 64 64"><use href="#bull"/></svg></div><div class="bt"><h1>Green <span>Bull</span></h1><div class="sub1">The Quant Analysis Lab</div></div></div>
+  <div class="tick" id="tick"><div class="tk"><small>মার্কেট</small><b>লোড হচ্ছে…</b></div></div>
+  <div class="gsearch"><span class="gsi"></span><input id="gs" type="search" placeholder="স্টক বা পেজ খুঁজুন  ( / )" autocomplete="off"><div id="gsr" hidden></div></div>
+  <div class="hact"><button class="ibtn" id="bellbtn" aria-label="Alerts"><b id="bellc" hidden>0</b></button><button class="ibtn desk" id="fsbtn" aria-label="Fullscreen"></button>
+  <button class="avpill" id="avatar" title="প্রোফাইল"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></div>
+  <div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div>
+</header>
+<aside id="side"></aside>
+<nav id="bnav"></nav>
+<div id="drawer" hidden><div class="dbg"></div><div class="dpn"></div></div>
+<div id="bellpn" hidden></div>
 <main>
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
@@ -9178,7 +9617,11 @@ nav button.x{display:none}nav button.more{display:flex}
   <section id="t-fund" hidden></section>
   <section id="t-pf" hidden></section>
   <section id="t-sai" hidden></section>
-  <div id="more" hidden><div class="mbox"></div></div>
+  <section id="t-stock" hidden></section>
+  <section id="t-pfa" hidden></section>
+  <section id="t-alerts" hidden></section>
+  <section id="t-profile" hidden></section>
+  <section id="t-settings" hidden></section>
 </main>
 <div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>
 <div id="prog"></div>
@@ -9257,6 +9700,92 @@ const F = (label, ctl) => h('label', {class: 'f'}, h('span', {}, label), ctl);
 const FC = (label, ctl) => h('label', {class: 'f chk'}, ctl, h('span', {style: 'font-size:13px;color:var(--tx)'}, label));
 
 
+/* ---------- Green Bull আইকন সেট (লাইন-আইকন, ২৪ গ্রিড) + ইমোজি→আইকন রূপান্তর ---------- */
+const ICO = {
+  home: 'M4 11l8-7 8 7M6 10v10h12V10M10 20v-6h4v6',
+  scan: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-5-5M8 11h6M11 8v6',
+  stock: 'M4 20h16M6 20V10M11 20V5M16 20v-7M21 20V8',
+  chart: 'M4 4v16h16M7 15l4-5 3 3 5-7',
+  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+  ai: 'M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z',
+  fund: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3',
+  wallet: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l2-3h12M16 14h2',
+  analytics: 'M12 12m-8 0a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 12V4M12 12l6 5',
+  build: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  flask: 'M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.4 2h11.2a1.5 1.5 0 0 0 1.4-2l-5-10V3M8 15h8',
+  tune: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1',
+  paper: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5',
+  library: 'M6 3h12v18l-6-4-6 4z',
+  data: 'M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6',
+  bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
+  user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c0-4 3.6-6 8-6s8 2 8 6',
+  gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-5-5',
+  expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  close: 'M6 6l12 12M18 6L6 18',
+  bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+  warn: 'M12 3l10 18H2zM12 10v5M12 18v.5',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  checkc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12.5l3 3 5-6',
+  xc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
+  stop: 'M8 3h8l5 5v8l-5 5H8l-5-5V8zM9 9l6 6M15 9l-6 6',
+  plus: 'M12 5v14M5 12h14',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+  save: 'M5 3h12l3 3v15H5zM8 3v6h8V3M8 21v-7h8v7',
+  refresh: 'M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
+  calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
+  flame: 'M12 3c1 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-4-1-6 1-10z',
+  bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10c1 1 1 2 1 3h6c0-1 0-2 1-3a6 6 0 0 0-4-10z',
+  folder: 'M3 6h6l2 2h10v11H3z',
+  lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4M12 15v2',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  download: 'M12 4v11M7 11l5 5 5-5M4 20h16',
+  upload: 'M12 16V5M7 9l5-5 5 5M4 20h16',
+  send: 'M21 3L3 11l7 3 3 7zM10 14l4-4',
+  chat: 'M4 5h16v11H9l-5 4z',
+  news: 'M4 4h13v16H6a2 2 0 0 1-2-2zM17 8h3v10a2 2 0 0 1-2 2M8 8h5M8 12h5M8 16h3',
+  coin: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2 0 0 1 5 0c0 2-5 1.5-5 4a2.5 2 0 0 0 5 0M12 7v10',
+  building: 'M4 21V6l8-3 8 3v15M9 21v-5h6v5M8 9h2M14 9h2M8 13h2M14 13h2',
+  pin: 'M9 3h6l-1 6 3 3H7l3-3zM12 12v9',
+  star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z',
+  trophy: 'M7 4h10v5a5 5 0 0 1-10 0zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 21h8M10 18h4',
+  scale: 'M12 3v18M6 21h12M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19',
+  plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
+  ruler: 'M3 17L17 3l4 4L7 21zM8 10l2 2M11 7l2 2M5 13l2 2',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  dots: 'M5 12h.01M12 12h.01M19 12h.01',
+  pulse: 'M3 12h4l2-6 4 12 2-6h6',
+  bull: null
+};
+const ic = (n, s) => { const p = ICO[n]; return p ? '<svg class="ic" viewBox="0 0 24 24"' + (s ? ' width="' + s + '" height="' + s + '"' : '') + '><path d="' + p + '"/></svg>' : ''; };
+const icEl = (n, s) => { const w = document.createElement('span'); w.className = 'icw'; w.innerHTML = ic(n, s); return w; };
+const EMO = {'📈': 'chart', '📉': 'chart', '💹': 'chart', '📊': 'analytics', '✅': 'checkc', '🟢': '.g', '🟩': '.g', '🟡': '.y', '🔴': '.r', '⛔': 'stop', '🛑': 'stop', '🎯': 'target', '❌': 'xc', '🤖': 'ai', '🧠': 'ai', '🗣': 'ai',
+  '💾': 'save', '🗑': 'trash', '🛡': 'shield', '🏥': 'shield', '🩺': 'shield', '⚖': 'scale', '📄': 'paper', '🧾': 'paper', '⬇': 'download', '⬆': 'upload', '🔁': 'refresh', '🔄': 'refresh', '👤': 'user', '🔌': 'plug', '🔗': 'link',
+  '📂': 'folder', '📁': 'folder', '🗂': 'folder', '🌐': 'globe', '🌦': 'globe', '💼': 'wallet', '🏆': 'trophy', '⭐': 'star', '🧩': 'build', '📐': 'ruler', '📏': 'ruler', '📌': 'pin', '⚡': 'bolt', '🚀': 'bolt', '➕': 'plus', '➤': 'send', '📨': 'send',
+  '🧪': 'flask', '🔬': 'flask', '⚙': 'gear', '👁': 'eye', '🏦': 'building', '🏢': 'building', '🔔': 'bell', '🎛': 'tune', '☀': 'sun', '🗄': 'data', '🕳': 'data', '🪨': 'data', '🌫': 'data', '🔍': 'search', '🔎': 'search', '📆': 'calendar', '📅': 'calendar',
+  '⏱': 'clock', '⏰': 'clock', '🔥': 'flame', '📚': 'library', '💰': 'coin', '👌': 'check', '🔒': 'lock', '💡': 'bulb', '💬': 'chat', '⚠': 'warn'};
+const EMO_RX = /[\u{1F000}-\u{1FAFF}⛔✅❌⚠⚖⚙☀⭐⏰⏱⬇⬆➕➤️]/gu;
+function deemoji(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), hits = [];
+  for (let n; (n = w.nextNode());) { EMO_RX.lastIndex = 0; if (EMO_RX.test(n.nodeValue)) hits.push(n); }
+  hits.forEach(n => {
+    const par = n.parentNode; if (!par) return; const tag = par.nodeName;
+    EMO_RX.lastIndex = 0; const t = n.nodeValue;
+    if (tag === 'OPTION' || tag === 'TEXTAREA' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TITLE') { n.nodeValue = t.replace(EMO_RX, '').replace(/^\s+/, ''); return; }
+    const f = document.createDocumentFragment(); let last = 0, m; EMO_RX.lastIndex = 0;
+    while ((m = EMO_RX.exec(t))) { if (m.index > last) f.append(t.slice(last, m.index)); const k = EMO[m[0]];
+      if (k && k[0] === '.') { const d = document.createElement('i'); d.className = 'sdot ' + k.slice(1); f.append(d); } else if (k) f.append(icEl(k)); last = m.index + m[0].length; }
+    f.append(t.slice(last).replace(/^️/, '')); par.replaceChild(f, n);
+  });
+}
+let DEMO_Q = 0;
+new MutationObserver(() => { if (DEMO_Q) return; DEMO_Q = requestAnimationFrame(() => { DEMO_Q = 0; deemoji(document.body); }); }).observe(document.documentElement, {childList: true, subtree: true, characterData: true});
 /* ---------- আংশিক প্রফিট বুকিং (T1/T2) ---------- */
 function lotPlan(L, tg) {
   if (L < 2) return null;
@@ -10635,6 +11164,17 @@ function gauge(val, label) {   // 0-100
   return cv;
 }
 function mhead(title, demo, err, extra) { return h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, title), demoBadge(demo, err), extra || null); }
+/* ---------- ডিজাইন-সিস্টেম কম্পোনেন্ট ---------- */
+const ptitle = (t, sub, ...act) => h('div', {class: 'ptitle'}, h('div', {}, h('h2', {}, t), sub ? h('p', {}, sub) : null), h('div', {class: 'frow', style: 'margin:0'}, act));
+const badge = (t, c) => h('span', {class: 'badge ' + (c || 'off')}, t);
+const toggle = (on, fn) => { const e = h('span', {class: 'tgl' + (on ? ' on' : ''), role: 'switch', on: {click: () => { e.classList.toggle('on'); fn(e.classList.contains('on')); }}}); return e; };
+const emptyBox = (icon, msg, sub) => h('div', {class: 'empty'}, h('span', {html: ic(icon)}), h('div', {}, msg), sub ? h('small', {}, sub) : null);
+const panel = (title, ...k) => h('div', {class: 'card', style: 'padding:12px 14px'}, title ? h('div', {class: 'h2', style: 'margin:0 0 10px'}, title) : null, ...k);
+const kpi = (icon, label, val, sub, cls) => h('div', {class: 'st ' + (cls || '')}, h('span', {class: 'ic', html: ic(icon, 24)}), h('div', {}, h('small', {}, label), h('b', {}, val), sub ? h('i', {style: 'color:var(--mut)'}, sub) : null));
+const fld = (label, el) => h('label', {class: 'f'}, h('span', {}, label), el);
+const selOpt = (opts, cur, fn) => h('select', {on: {change: e => fn(e.target.value)}}, opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', {value: v, selected: String(v) === String(cur)}, l); }));
+const sevBadge = s => badge({critical: 'CRITICAL', warning: 'WARNING', info: 'INFO'}[s] || 'INFO', {critical: 'bad', warning: 'warn', info: 'info'}[s] || 'info');
+const tsFmt = t => (t || '').replace('T', ' ').slice(0, 16);
 /* ---------- Market Scanner ---------- */
 const SC = {tab: 'pre', sector: 'All', signal: 'ALL', rsi_min: '', rsi_max: '', adx_min: '', above_ema: 0, q: '', data: null, sort: 'pct', dir: -1};
 const SC_TABS = [['pre', 'Predefined'], ['cus', 'Custom'], ['ai', 'AI'], ['sec', 'Sector']];
@@ -11043,7 +11583,7 @@ async function renderPortAna() {
   const root = $('#t-pf'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
   const draw = async () => {
     body.innerHTML = ''; body.append(h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, '💼 Portfolio'), h('button', {class: 'btn', on: {click: () => openProfile && openProfile()}}, '＋ হোল্ডিং যোগ')),
-      tabs([['ov', 'Overview'], ['hold', 'Holdings'], ['alloc', 'Allocation'], ['ana', 'Analytics']], PF.tab, k => { PF.tab = k; draw(); }));
+      tabs([['ov', 'Overview'], ['hold', 'Holdings'], ['alloc', 'Allocation']], PF.tab, k => { PF.tab = k; draw(); }));
     const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(box);
     try {
       const r = await mk('portfolio'); box.innerHTML = '';
@@ -11054,11 +11594,27 @@ async function renderPortAna() {
         h('div', {class: 'h2'}, 'ভ্যালু কার্ভ'), h('div', {class: 'card', style: 'padding:10px'}, (() => { const cv = h('canvas', {class: 'spark'}); setTimeout(() => spark(cv, r.curve.map(v => v - r.curve[0]), '#2cff7d'), 30); return cv; })(), h('div', {class: 'note', style: 'margin:4px 0 0'}, r.curve_note)));
       if (PF.tab === 'hold') box.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['স্টক', 'পরিমাণ', 'গড়', 'দাম', 'P&L', 'ওজন'].map(x => h('th', {}, x)))), h('tbody', {}, r.holdings.map(x => h('tr', {on: {click: () => openMChart(x.sym)}}, h('td', {}, h('b', {}, x.sym), h('small', {}, x.sector)), h('td', {}, x.qty), h('td', {}, fmtP(x.avg)), h('td', {}, fmtP(x.ltp)), h('td', {class: pctCls(x.pnl)}, inr(x.pnl), h('small', {}, pctTxt(x.pnl_pct))), h('td', {}, x.weight.toFixed(1) + '%')))))));
       if (PF.tab === 'alloc') { const dn = donut(r.alloc.map(a => ({v: a.value})), 170); box.append(h('div', {class: 'card', style: 'padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap'}, dn.cv, h('div', {style: 'flex:1;min-width:150px'}, r.alloc.map((a, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k % 8]}, '● ' + a.name), h('span', {}, a.pct.toFixed(1) + '%')))))); }
-      if (PF.tab === 'ana') box.append(h('div', {class: 'sg'}, tile('📊', 'CAGR (আনুমানিক)', r.cagr.toFixed(1) + '%', '১ বছরের ডেটা'), tile('⚖', 'Sharpe', r.sharpe.toFixed(2), 'rf=0', 'p'), tile('🛡', 'Max DD', r.maxdd.toFixed(1) + '%', '', 'r'), tile('🏆', 'জেতা দিন', r.win_days.toFixed(0) + '%', '', 'y')),
-        h('div', {class: 'note'}, 'Alpha/বেঞ্চমার্ক তুলনা এখনও নেই — আসল ট্রেড-ইতিহাস ও বেঞ্চমার্ক সিরিজ ছাড়া সৎভাবে দেখানো যায় না। মেট্রিক্স বর্তমান হোল্ডিং পেছনে ১ বছর ধরে রাখার অনুমানে।'));
     } catch (e) { box.innerHTML = ''; box.append(h('div', {class: 'note'}, 'ত্রুটি: ' + e)); }
   };
   draw();
+}
+
+/* ---------- Portfolio Analytics (আলাদা পেজ): ঝুঁকি, এক্সপোজার, অ্যাট্রিবিউশন, বেঞ্চমার্ক ---------- */
+async function renderPortfolioAnalytics() {
+  const root = $('#t-pfa'); root.innerHTML = ''; root.append(ptitle('Portfolio Analytics', 'ঝুঁকি, এক্সপোজার, অবদান ও বেঞ্চমার্ক (বর্তমান হোল্ডিং × ১ বছরের দৈনিক ডেটা)')); const box = h('div', {}, h('div', {class: 'skel', style: 'height:160px'})); root.append(box);
+  let r; try { r = await mk('portfolio'); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
+  box.innerHTML = ''; if (r.empty) { box.append(emptyBox('wallet', 'কোনো হোল্ডিং নেই', 'Portfolio পেজ থেকে হোল্ডিং যোগ করুন।')); return; }
+  const b = r.bench, top3 = r.holdings.slice(0, 3).reduce((a, x) => a + x.weight, 0), hhi = r.holdings.reduce((a, x) => a + (x.weight / 100) ** 2, 0);
+  box.append(demoBadge(r.demo) || '', h('div', {class: 'sg'}, kpi('analytics', 'CAGR (আনুমানিক)', r.cagr.toFixed(1) + '%', '১ বছর'), kpi('scale', 'Sharpe', r.sharpe.toFixed(2), 'rf = 0', 'p'), kpi('shield', 'Max Drawdown', r.maxdd.toFixed(1) + '%', 'ভোলাটিলিটি ' + r.vol_ann.toFixed(0) + '%', 'r'), kpi('trophy', 'জেতা দিন', r.win_days.toFixed(0) + '%', '', 'y')));
+  const cv = h('canvas', {class: 'spark', style: 'height:150px'});
+  setTimeout(() => { const g = cv.getContext('2d'), W = cv.clientWidth, H = 150, dpr = window.devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
+    const A = r.curve, B = b ? b.curve : null, all = A.concat(B || []), mn = Math.min(...all), mx = Math.max(...all), Y = v => H - 10 - (v - mn) / ((mx - mn) || 1) * (H - 20), X = (i, n) => i / (n - 1) * (W - 4) + 2;
+    [[A, '#39ff8a', 2.2], [B, '#9fb3a8', 1.5]].forEach(([s_, col, w]) => { if (!s_) return; g.strokeStyle = col; g.lineWidth = w; g.beginPath(); s_.forEach((v, i) => i ? g.lineTo(X(i, s_.length), Y(v)) : g.moveTo(X(i, s_.length), Y(v))); g.stroke(); }); }, 30);
+  box.append(h('div', {class: 'hgrid'}, panel('পোর্টফোলিও বনাম NIFTY 50 (একই শুরু-মানে)', cv, h('div', {class: 'frow'}, h('span', {class: 'pill-s'}, h('i', {class: 'sdot g'}), 'পোর্টফোলিও ' + pctTxt(r.total_ret_1y)), b ? h('span', {class: 'pill-s'}, h('i', {class: 'sdot'}), 'NIFTY ' + pctTxt(b.ret_pct)) : null, b && b.demo ? badge('বেঞ্চমার্ক DEMO', 'warn') : null), h('div', {class: 'note'}, r.curve_note)),
+    panel('বেঞ্চমার্ক মেট্রিক্স', b ? h('div', {class: 'kv'}, h('span', {}, 'Beta'), h('span', {}, b.beta.toFixed(2)), h('span', {}, 'Alpha (বার্ষিক)'), h('span', {class: b.alpha >= 0 ? 'up' : 'dn'}, pctTxt(b.alpha)), h('span', {}, 'কোরিলেশন'), h('span', {}, b.corr.toFixed(2))) : emptyBox('globe', 'বেঞ্চমার্ক ডেটা নেই'), h('div', {class: 'note'}, 'Alpha = (গড় দৈনিক রিটার্ন − Beta × বাজার) × ২৫২; ছোট নমুনায় অনির্ভরযোগ্য হতে পারে।'))));
+  const mxp = Math.max(...r.holdings.map(x => Math.abs(x.pnl)), 1);
+  box.append(h('div', {class: 'grid2'}, panel('সেক্টর এক্সপোজার', r.alloc.map(a => h('div', {class: 'bar2'}, h('span', {}, a.name), h('div', {class: 'bt'}, h('i', {style: 'width:' + a.pct + '%'})), h('b', {}, a.pct.toFixed(1) + '%'))), h('div', {class: 'kv', style: 'margin-top:10px'}, h('span', {}, 'শীর্ষ ৩ স্টকের ওজন'), h('span', {class: top3 > 60 ? 'dn' : ''}, top3.toFixed(0) + '%'), h('span', {}, 'কনসেন্ট্রেশন (HHI)'), h('span', {}, hhi.toFixed(2)))),
+    panel('P&L অবদান (অ্যাট্রিবিউশন)', r.holdings.slice().sort((a, b_) => b_.pnl - a.pnl).map(x => h('div', {class: 'bar2'}, h('span', {}, x.sym), h('div', {class: 'bt'}, h('i', {class: x.pnl < 0 ? 'neg' : '', style: 'width:' + Math.abs(x.pnl) / mxp * 100 + '%'})), h('b', {class: pctCls(x.pnl)}, inr(x.pnl))))))); 
 }
 /* ---------- Screen AI: Ask Anything / Chart Explainer / Trading Ideas / Strategy Doctor ---------- */
 const SAI = {mode: 'ask', sym: '', log: []};
@@ -11227,40 +11783,98 @@ async function loadPaperList() {
   } catch (e) {}
 }
 
-/* ---------- ট্যাব ---------- */
+/* ---------- পেজ রেজিস্ট্রি + ট্যাব বদল ---------- */
+const PAGES = [
+  // id, নাম, গ্রুপ, আইকন, রেন্ডার-ফাংশন, Run-বার লুকাবে?
+  ['home', 'Dashboard', 'Market', 'home', 'renderHome', 1],
+  ['scan', 'Market Scanner', 'Market', 'scan', 'renderScanner', 1],
+  ['stock', 'Stock Analysis', 'Market', 'stock', 'renderStock', 1],
+  ['mchart', 'Advanced Charts', 'Market', 'chart', 'renderMChart', 1],
+  ['intel', 'Market Intelligence', 'Market', 'globe', 'renderIntel', 1],
+  ['sai', 'Screen AI', 'Market', 'ai', 'renderScreenAI', 1],
+  ['fund', 'Fundamental Research', 'Market', 'fund', 'renderFund', 1],
+  ['pf', 'Portfolio', 'Portfolio', 'wallet', 'renderPortAna', 1],
+  ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
+  ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
+  ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
+  ['tune', 'Strategy Optimizer', 'Strategy', 'tune', null, 0],
+  ['ai', 'AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
+  ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
+  ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
+  ['data', 'Data Manager', 'System', 'data', 'renderData', 1],
+  ['alerts', 'Alerts Center', 'System', 'bell', 'renderAlerts', 1],
+  ['profile', 'Profile', 'System', 'user', 'renderProfilePage', 1],
+  ['settings', 'Settings', 'System', 'gear', 'renderSettings', 1],
+];
+let CUR_TAB = 'home';
 function showTab(t) {
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
-  for (const k of ['home', 'build', 'res', 'tune', 'ai', 'paper', 'pre', 'data', 'scan', 'mchart', 'intel', 'fund', 'pf', 'sai']) $('#t-' + k).hidden = k !== t;
-  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = (['home', 'ai', 'pre', 'data', 'paper', 'scan', 'mchart', 'intel', 'fund', 'pf', 'sai'].includes(t)) ? 'none' : ''; }
-  if (t === 'res') drawEq();
-  if (t === 'res') setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0);
-  if (t !== 'home') { const hm_ = $('#t-home'); if (hm_) hm_.innerHTML = ''; }   // চার্ট-স্ট্রিম বন্ধ হয়
-  if (t === 'home') renderHome();
-  if (t === 'data') renderData();
-  if (t === 'scan') renderScanner();
-  if (t === 'mchart') renderMChart();
-  if (t === 'intel') renderIntel();
-  if (t === 'fund') renderFund();
-  if (t === 'pf') renderPortAna();
-  if (t === 'sai') renderScreenAI();
-  { const mb = $('#morebtn'); if (mb) mb.classList.toggle('on', document.querySelector('nav button.x.on') != null); const mo = $('#more'); if (mo) mo.hidden = true; }
-  if (t === 'ai') renderAI();
+  const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
+  { const bar = document.querySelector('.bar'); if (bar) bar.style.display = pg[5] ? 'none' : ''; }
+  // চার্ট-স্ট্রিম/টাইমার থাকা পেজ ছাড়ার সময় খালি করা হয় (স্ট্রিম বন্ধ হয়)
+  ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e) e.innerHTML = ''; } });
+  if (t === 'res') { drawEq(); setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0); }
   if (t === 'paper') { renderPaper(); paperPoll(); }
+  else if (pg[4] && typeof window[pg[4]] === 'function') window[pg[4]]();
+  shellClose();
   window.scrollTo(0, 0);
+  try { location.hash = t; } catch (e) {}
 }
-document.querySelectorAll('nav button[data-tab]').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
-$('#morebtn').addEventListener('click', () => { const mo = $('#more'), bx = mo.querySelector('.mbox'); bx.innerHTML = '';
-  document.querySelectorAll('nav button.x').forEach(b => { const c = b.cloneNode(true); c.classList.remove('x', 'on'); c.addEventListener('click', () => showTab(b.dataset.tab)); bx.append(c); });
-  mo.hidden = !mo.hidden; });
-$('#more').addEventListener('click', e => { if (e.target.id === 'more') e.target.hidden = true; });
 $('#run').addEventListener('click', async () => {
   const res = await runJob({kind: 'run', settings: S}, 'ব্যাকটেস্ট');
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
-
-
-
+/* ---------- গ্লোবাল শেল: সাইডবার, ড্রয়ার, নিচের নেভ, সার্চ, বেল, ফুলস্ক্রিন ---------- */
+const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = Screen AI); বাকিটা "Menu" ড্রয়ারে
+function navBtn(p, cls) { const b = h('button', {'data-tab': p[0], class: cls || '', on: {click: () => showTab(p[0])}}); b.innerHTML = ic(p[3]) + '<span>' + p[1] + '</span>'; return b; }
+function buildShell() {
+  const side = $('#side'), dr = $('#drawer .dpn'); side.innerHTML = ''; dr.innerHTML = '';
+  const groups = [...new Set(PAGES.map(p => p[2]))];
+  const fill = box => groups.forEach(g => { box.append(h('div', {class: 'ngrp'}, g)); PAGES.filter(p => p[2] === g).forEach(p => box.append(navBtn(p, 'ni'))); });
+  fill(side);
+  dr.append(h('div', {class: 'dhead'}, h('b', {}, 'Green Bull'), h('button', {class: 'ibtn', id: 'dclose', html: ic('close')})));
+  fill(dr);
+  const bn = $('#bnav'); bn.innerHTML = '';
+  const mk_ = id => navBtn(PAGES.find(p => p[0] === id));
+  bn.append(mk_('home'), mk_('scan'));
+  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'Screen AI', on: {click: () => showTab('sai')}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
+  bn.append(mk_('pf'));
+  const mb = h('button', {class: 'menu', on: {click: shellOpen}}); mb.innerHTML = ic('menu') + '<span>Menu</span>'; bn.append(mb);
+  $('#menubtn').innerHTML = ic('menu'); $('#bellbtn').insertAdjacentHTML('afterbegin', ic('bell')); $('#fsbtn').innerHTML = ic('expand'); $('.gsi').innerHTML = ic('search');
+  $('#menubtn').onclick = shellOpen; $('#drawer .dbg').onclick = shellClose; const dc = $('#dclose'); if (dc) dc.onclick = shellClose;
+  $('#fsbtn').onclick = () => { try { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); } catch (e) {} };
+  $('#bellbtn').onclick = toggleBell;
+  document.addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')) { e.preventDefault(); $('#gs').focus(); } if (e.key === 'Escape') { shellClose(); $('#gsr').hidden = true; } });
+  initSearch();
+}
+function shellOpen() { $('#drawer').hidden = false; }
+function shellClose() { const d = $('#drawer'); if (d) d.hidden = true; const b = $('#bellpn'); if (b) b.hidden = true; }
+/* সার্চ: পেজের নাম + ইউনিভার্সের স্টক */
+function initSearch() {
+  const gs = $('#gs'), box = $('#gsr');
+  gs.addEventListener('input', async () => {
+    const q = gs.value.trim().toLowerCase(); box.innerHTML = ''; if (!q) { box.hidden = true; return; }
+    if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+    const pg = PAGES.filter(p => p[1].toLowerCase().includes(q)).slice(0, 4), st = (UNI_CACHE || []).filter(s => s.toLowerCase().includes(q)).slice(0, 6);
+    pg.forEach(p => box.append(h('button', {on: {click: () => { showTab(p[0]); gs.value = ''; box.hidden = true; }}}, h('span', {html: ic(p[3])}), p[1], h('small', {}, 'পেজ'))));
+    st.forEach(s => box.append(h('button', {on: {click: () => { openMChart(s); gs.value = ''; box.hidden = true; }}}, h('span', {html: ic('stock')}), s, h('small', {}, 'স্টক · চার্ট'))));
+    if (!pg.length && !st.length) box.append(h('div', {class: 'note', style: 'padding:8px 12px'}, 'কিছু মেলেনি'));
+    box.hidden = false;
+  });
+  document.addEventListener('click', e => { if (!e.target.closest('.gsearch')) box.hidden = true; if (!e.target.closest('#bellpn') && !e.target.closest('#bellbtn')) $('#bellpn').hidden = true; });
+}
+/* বেল: অ্যালার্ট ইভেন্ট (ব্যাকএন্ডে /api/alerts/events) */
+async function pollBell() {
+  try { const r = await api('/api/alerts/events?limit=8'); const c = $('#bellc'); if (!c) return; c.hidden = !r.unread; c.textContent = r.unread > 9 ? '9+' : r.unread; window.BELL = r.items || []; } catch (e) {}
+}
+function toggleBell() {
+  const pn = $('#bellpn'); if (!pn.hidden) { pn.hidden = true; return; } pn.innerHTML = ''; pn.append(h('div', {class: 'bph'}, h('b', {}, 'নোটিফিকেশন'), h('button', {class: 'lnk', on: {click: () => showTab('alerts')}}, 'সব দেখুন →')));
+  (window.BELL || []).forEach(e => pn.append(h('div', {class: 'bpi ' + (e.severity || 'info')}, h('i', {class: 'sdot ' + ({critical: 'r', warning: 'y'}[e.severity] || 'g')}), h('div', {}, h('b', {}, e.title), h('small', {}, e.body || ''), h('small', {}, (e.ts || '').replace('T', ' ').slice(0, 16))))));
+  if (!(window.BELL || []).length) pn.append(h('div', {class: 'note', style: 'padding:12px'}, 'কোনো নোটিফিকেশন নেই।'));
+  pn.hidden = false; api('/api/alerts/ack', {all: true}).then(pollBell);
+}
 /* ---------- লাইভ চার্ট (SSE + TradingView Lightweight Charts v4.2.3, CDN; ব্যর্থ হলে canvas ফলব্যাক) ---------- */
 const LW_URLS = ['https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
                  'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js'];
@@ -11395,8 +12009,11 @@ function chartCmd(text) {
 /* ---------- হোম / ড্যাশবোর্ড + টিকার ---------- */
 async function loadTicker() {
   try { const r = await api('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
+    let g = {}; try { const gr = await mk('global'); if (!gr.demo) gr.items.forEach(z => g[z.sym] = z); } catch (e) {}
+    const gm = {N50: '^NSEI', BN: '^NSEBANK', SEN: '^BSESN'};
+    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = z.ltp * z.pct / 100; x.src = 'web'; } });
     (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
-      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), x.src === 'live' ? h('u', {}, 'LIVE') : h('u', {}, 'DB')))));
+      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), h('u', {}, x.src === 'live' ? 'LIVE' : x.src === 'web' ? 'WEB' : 'DB')))));
   } catch (e) {}
 }
 function spark(cv, ys, col) {
@@ -11409,34 +12026,50 @@ function spark(cv, ys, col) {
 }
 function renderHome() {
   const root = $('#t-home'); root.innerHTML = '';
-  const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null, none = 'Run দিলে দেখা যাবে';
-  const tile = (c, ic, l, v, sub, cc) => h('div', {class: 'st ' + c}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {class: cc || ''}, v), h('i', {style: 'color:var(--mut)'}, sub || '')));
-  root.append(h('div', {class: 'sg'},
-    tile('', '📈', 'নেট P&L (শেষ রান)', A ? inr(A.net) : '—', A ? A.n + ' ট্রেড' : none, A ? cls(A.net) : ''),
-    tile('p', '🎯', 'Profit Factor', A ? f2(A.pf) : '—', A ? 'RR ' + f2(A.rr) : none),
-    tile('y', '🏆', 'Win Rate', A ? A.win.toFixed(1) + '%' : '—', A ? 'গড় লাভ ÷ গড় লস' : none),
-    tile('r', '🛡', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : none, A ? 'neg' : '')));
-  const left = h('div', {}, h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: true}));
-  const right = h('div', {});
-  const eq = h('canvas', {class: 'spark'});
-  right.append(h('div', {class: 'h2'}, '⚡ Quick Actions'), h('div', {class: 'qa'},
-    h('button', {on: {click: () => { showTab('build'); setTimeout(() => $('#run').click(), 80); }}}, h('span', {}, '▶'), 'Run Backtest'),
-    h('button', {on: {click: () => showTab('build')}}, h('span', {}, '🧩'), 'Create Strategy'),
-    h('button', {on: {click: () => showTab('paper')}}, h('span', {}, '📄'), 'Paper / Live'),
-    h('button', {on: {click: () => showTab('ai')}}, h('span', {}, '🤖'), 'AI Advisor')),
-    h('div', {class: 'h2'}, '📊 Strategy Performance'), h('div', {class: 'card', style: 'padding:10px 12px'}, eq,
-      h('div', {class: 'note', style: 'margin:4px 0 0'}, A ? 'শেষ রানের ইকুইটি কার্ভ · Sharpe ' + (LAST.an && LAST.an.sharpe != null ? Number(LAST.an.sharpe).toFixed(2) : '—') : 'এখনও কোনো রান নেই — Strategy ট্যাবে ▶ Run দিন।')));
-  const rec = h('div', {class: 'card', style: 'padding:6px 12px'}, h('div', {class: 'note'}, 'লোড হচ্ছে…'));
-  right.append(h('div', {class: 'h2'}, '🗂 সাম্প্রতিক স্ট্র্যাটেজি'), rec);
-  root.append(h('div', {class: 'hgrid'}, left, right));
-  setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#2cff7d'); }, 30);
-  Promise.all([api('/api/vault/list', {}), api('/api/paper/list')]).then(([v, p]) => { rec.innerHTML = '';
-    (v.items || []).slice(0, 4).forEach(it => rec.append(h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '📌 ' : '') + it.name), h('span', {style: 'color:var(--mut)'}, it.folder))));
-    (p.list || []).slice(0, 3).forEach(x => rec.append(h('div', {class: 'rowl'}, h('span', {}, '📄 ' + (x.name || x.id)), h('span', {class: x.net >= 0 ? 'pos' : 'neg'}, inr(x.net || 0)))));
-    if (!rec.children.length) rec.append(h('div', {class: 'note'}, 'এখনও কিছু সেভ নেই।'));
+  const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null;
+  root.append(ptitle('Dashboard', 'বাজার, পোর্টফোলিও ও অ্যালগো — এক নজরে', h('button', {class: 'btn', on: {click: () => renderHome()}}, h('span', {html: ic('refresh')}), ' রিফ্রেশ')));
+  const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
+  const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
+  const sg = h('div', {class: 'sg c12', style: 'grid-column:1/-1'}); cell('c12', sg);
+  const pv = {v: '—', sub: 'হোল্ডিং নেই', day: '—', dsub: ''};
+  const kp = () => { sg.innerHTML = ''; sg.append(kpi('wallet', 'Portfolio Value', pv.v, pv.sub), kpi('pulse', 'আজকের P&L', pv.day, pv.dsub, 'p'), kpi('trophy', 'Win Rate (শেষ রান)', A ? A.win.toFixed(1) + '%' : '—', A ? A.n + ' ট্রেড' : 'Run দিলে দেখা যাবে', 'y'), kpi('shield', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : 'Run দিলে দেখা যাবে', 'r')); };
+  kp();
+  const chartC = cell('c8', h('div', {class: 'h2'}, 'লাইভ চার্ট'), liveChartCard({open: true}));
+  const side = cell('c4'); const ai = h('div', {class: 'card aibox'}, h('div', {class: 'h2', style: 'margin:0 0 6px'}, 'Green Bull AI — বাজার সারাংশ'), h('div', {class: 'skel'}));
+  side.append(ai, h('div', {class: 'h2'}, 'Quick Actions'), h('div', {class: 'qa'},
+    h('button', {on: {click: () => { showTab('build'); setTimeout(() => $('#run').click(), 80); }}}, h('span', {html: ic('bolt', 22)}), 'Run Backtest'), h('button', {on: {click: () => showTab('build')}}, h('span', {html: ic('build', 22)}), 'Algo Builder'),
+    h('button', {on: {click: () => showTab('paper')}}, h('span', {html: ic('paper', 22)}), 'Paper Trading'), h('button', {on: {click: () => showTab('scan')}}, h('span', {html: ic('scan', 22)}), 'Scanner')));
+  const heat = cell('c6', h('div', {class: 'h2'}, 'সেক্টর হিটম্যাপ'), skel()), gl = cell('c6', h('div', {class: 'h2'}, 'টপ গেইনার / লুজার'), skel());
+  const vol = cell('c4', h('div', {class: 'h2'}, 'হাই-ভলিউম স্টক'), skel()), sig = cell('c4', h('div', {class: 'h2'}, 'সাম্প্রতিক সিগন্যাল'), skel()), wl = cell('c4', h('div', {class: 'h2'}, 'ওয়াচলিস্ট'), skel());
+  const perf = cell('c4', h('div', {class: 'h2'}, 'Strategy Performance')), algo = cell('c4', h('div', {class: 'h2'}, 'অ্যালগো স্ট্যাটাস'), skel()), evs = cell('c4', h('div', {class: 'h2'}, 'অ্যালার্ট ও ইভেন্ট'), skel());
+  const eq = h('canvas', {class: 'spark'}); perf.append(h('div', {class: 'card', style: 'padding:10px 12px'}, eq, h('div', {class: 'note', style: 'margin:4px 0 0'}, A ? 'শেষ রানের ইকুইটি কার্ভ · Sharpe ' + (LAST.an && LAST.an.sharpe != null ? Number(LAST.an.sharpe).toFixed(2) : '—') : 'এখনও কোনো রান নেই — Algo Builder-এ ▶ Run দিন।')));
+  setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#39ff8a'); }, 30);
+  const body = (el, ...k) => { while (el.children.length > 1) el.lastChild.remove(); el.append(...k); };
+  const rows = (items, f) => h('div', {class: 'card list2', style: 'padding:6px 12px'}, items.length ? items.map(f) : emptyBox('grid', 'কিছু নেই'));
+  mk('global').then(r => { const pick = ['^NSEI', '^BSESN', '^NSEBANK', '^INDIAVIX']; idx.innerHTML = '';
+    pick.forEach(k => { const x = r.items.find(z => z.sym === k); if (!x) return; const cv = miniSpark(x.spark); cv.style.width = '100%'; idx.append(h('div', {class: 'card icard'}, h('small', {}, x.name, r.demo ? demoBadge(true) : null), h('b', {}, x.ltp == null ? '—' : fmtP(x.ltp)), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), cv)); }); }).catch(() => {});
+  mk('scan', {}).then(r => {
+    const d = demoBadge(r.demo, r.errors && r.errors[0]); if (d) root.querySelector('.ptitle h2').after(d);
+    body(heat, h('div', {class: 'card', style: 'padding:10px'}, heatmap(r.sectors), h('div', {class: 'frow', style: 'margin-top:8px'}, h('span', {class: 'pill-s'}, h('i', {class: 'sdot g'}), r.breadth.adv + ' বাড়তি'), h('span', {class: 'pill-s'}, h('i', {class: 'sdot r'}), r.breadth.dec + ' কমতি'), h('span', {class: 'pill-s'}, r.breadth.buy + ' BUY / ' + r.breadth.sell + ' SELL'))));
+    const gl_ = (x, c) => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {class: c}, pctTxt(x.pct)));
+    body(gl, h('div', {class: 'card list2 grid2', style: 'padding:6px 12px;gap:0 20px'}, h('div', {}, r.gainers.map(x => gl_(x, 'up'))), h('div', {}, r.losers.map(x => gl_(x, 'dn')))));
+    const hv = r.rows.filter(x => x.vol_ratio).sort((a, b) => b.vol_ratio - a.vol_ratio).slice(0, 5);
+    body(vol, rows(hv, x => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {}, h('small', {style: 'color:var(--mut)'}, (x.vol / 1e5).toFixed(1) + 'L '), h('b', {class: x.vol_ratio > 1.5 ? 'up' : ''}, x.vol_ratio.toFixed(1) + '×')))));
+    const sg_ = r.rows.filter(x => x.signal === 'BUY' || x.signal === 'SELL').sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)).slice(0, 6);
+    body(sig, rows(sg_, x => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {}, sigPill(x.signal)))));
+    body(ai, ...[]); ai.append(h('ul', {}, r.insight.map(t => h('li', {}, t))), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn p', on: {click: () => { SAI.mode = 'ask'; showTab('sai'); }}}, h('span', {html: ic('ai')}), ' Screen AI-তে জিজ্ঞেস করুন')), h('div', {class: 'note', style: 'margin:6px 0 0'}, 'গণনা-করা সূচক থেকে নিয়ম-ভিত্তিক সারাংশ; বিনিয়োগ পরামর্শ নয়।'));
+    ai.querySelector('.skel') && ai.querySelector('.skel').remove();
+    api('/api/watchlist/list', {}).then(w => { const q = {}; r.rows.forEach(x => q[x.sym] = x); const syms = [...new Set((w.items || []).flatMap(l => l.symbols.map(s => (s.symbol || s).toUpperCase())))].slice(0, 8);
+      body(wl, syms.length ? rows(syms, s => { const x = q[s]; return h('div', {class: 'rowl', on: {click: () => openMChart(s)}}, h('span', {}, s), x ? h('span', {}, h('small', {style: 'color:var(--mut)'}, fmtP(x.ltp) + ' '), h('b', {class: pctCls(x.pct)}, pctTxt(x.pct))) : h('small', {style: 'color:var(--mut)'}, 'ইউনিভার্সের বাইরে')); }) : h('div', {class: 'card'}, emptyBox('star', 'ওয়াচলিস্ট খালি', 'Settings/Profile → Portfolio ও Watchlist থেকে যোগ করুন।'))); }).catch(() => {});
+  }).catch(e => { [heat, gl, vol, sig, ai].forEach(el => body(el, h('div', {class: 'card'}, emptyBox('warn', 'ডেটা আসেনি', String(e))))); });
+  mk('portfolio').then(r => { if (r.empty) { kp(); return; } pv.v = inr(r.value); pv.sub = pctTxt(r.pnl_pct) + ' মোট' + (r.demo ? ' · DEMO' : ''); pv.day = inr(r.day); pv.dsub = r.demo ? 'DEMO ডেটা' : ''; kp(); }).catch(() => {});
+  Promise.all([api('/api/vault/list', {}), api('/api/paper/status'), api('/api/alerts/events?limit=6'), api('/api/alerts/rules')]).then(([v, p, e, ar]) => {
+    const live = p && p.status && p.status !== 'idle';
+    body(algo, h('div', {class: 'card', style: 'padding:10px 12px'}, h('div', {class: 'kv'}, h('span', {}, 'পেপার/লাইভ সেশন'), h('span', {}, live ? badge(String(p.status).toUpperCase(), 'ok') : badge('নিষ্ক্রিয়', 'off')), h('span', {}, 'সংরক্ষিত স্ট্র্যাটেজি'), h('span', {}, (v.items || []).length), h('span', {}, 'অ্যালার্ট নিয়ম (সক্রিয়)'), h('span', {}, ar.items.filter(r => r.enabled).length)),
+      (v.items || []).slice(0, 3).map(it => h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '★ ' : '') + it.name), h('small', {style: 'color:var(--mut)'}, it.folder)))));
+    body(evs, h('div', {class: 'card', style: 'padding:4px 12px'}, e.items.length ? e.items.map(x => h('div', {class: 'ev'}, h('i', {class: 'sdot ' + ({critical: 'r', warning: 'y'}[x.severity] || 'g')}), h('div', {}, x.title.slice(0, 80), h('small', {}, tsFmt(x.ts))))) : emptyBox('bell', 'কোনো সাম্প্রতিক অ্যালার্ট নেই'), h('div', {class: 'note'}, 'অর্থনৈতিক ইভেন্ট ক্যালেন্ডারের কোনো ডেটা-উৎস নেই; এখানে শুধু আপনার অ্যালার্ট/অ্যালগো ইভেন্ট আসে।')));
   }).catch(() => {});
 }
-
 /* ---------- প্রোফাইল হাব ---------- */
 let PROF = null, PD = null;
 const BROKERS = {
@@ -11567,7 +12200,179 @@ async function openProfile() {
 }
 $('#avatar').addEventListener('click', openProfile);
 
+/* ---------- Alerts Center ---------- */
+const AL = {tab: 'active', rules: null, ev: null, kind: '', draft: null, meta: null};
+const AL_DESC = (r) => { const c = r.cond || {}; const m = {price: () => 'দাম ' + (c.op || '>') + ' ' + c.value, rsi: () => 'RSI(' + (c.n || 14) + ') ' + (c.op || '>') + ' ' + c.value, ema_cross: () => 'EMA' + (c.fast || 20) + '/' + (c.slow || 50) + (c.dir === 'down' ? ' নিচে-ক্রস' : ' উপরে-ক্রস'),
+  macd: () => 'MACD ' + (c.dir === 'bear' ? 'বেয়ারিশ' : 'বুলিশ') + ' ক্রস', breakout: () => (c.lookback || 20) + '-দিনের ' + (c.dir === 'down' ? 'লো ব্রেকডাউন' : 'হাই ব্রেকআউট'), volume: () => 'ভলিউম > ' + (c.mult || 2) + '× গড়',
+  portfolio: () => 'পোর্টফোলিও ' + (c.metric === 'day_pct' ? 'আজকের %' : 'P&L %') + ' ' + (c.op || '<') + ' ' + c.value, sl_target: () => 'হোল্ডিংয়ের SL / টার্গেট ছোঁয়া'}; return (m[r.kind] || (() => r.kind))(); };
+const AL_STATUS = {watching: ['পর্যবেক্ষণে', 'ok'], paused_demo: ['DEMO ডেটা — পজ', 'warn'], error: ['মূল্যায়ন সম্ভব নয়', 'bad'], new: ['নতুন — অপেক্ষা', 'info']};
+async function alLoad() { const [r, e] = await Promise.all([api('/api/alerts/rules'), api('/api/alerts/events?limit=300')]); AL.rules = r.items; AL.meta = r; AL.ev = e; }
+async function renderAlerts() {
+  const root = $('#t-alerts'); root.innerHTML = '';
+  const body = h('div', {}); root.append(body);
+  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+  const draw = async (reload) => {
+    if (reload || !AL.rules) { try { await alLoad(); } catch (e) { body.innerHTML = ''; body.append(emptyBox('warn', 'অ্যালার্ট স্টোর লোড হয়নি', String(e))); return; } }
+    const R = AL.rules, E = AL.ev.items, fired = E.filter(x => x.rule_id), demo = R.some(r => r.status === 'paused_demo');
+    body.innerHTML = '';
+    body.append(ptitle('Alerts Center', 'নিয়ম-ভিত্তিক অ্যালার্ট · দৈনিক ডেটায় মূল্যায়ন · প্রতি ২ মিনিটে', h('button', {class: 'btn p', on: {click: () => { AL.tab = 'new'; AL.draft = null; draw(); }}}, h('span', {html: ic('plus')}), ' নতুন অ্যালার্ট'),
+      h('button', {class: 'btn', on: {click: async () => { await api('/api/alerts/run', {}); draw(true); }}}, h('span', {html: ic('refresh')}), ' এখনই চেক')));
+    body.append(h('div', {class: 'sg'}, kpi('bell', 'সক্রিয় নিয়ম', R.filter(r => r.enabled).length + ' / ' + R.length), kpi('bolt', 'ট্রিগার হয়েছে', fired.length + ' বার', fired[0] ? tsFmt(fired[0].ts) : 'এখনও নয়', 'p'),
+      kpi('warn', 'অপঠিত', AL.ev.unread, '', 'y'), kpi('plug', 'ডেটা উৎস', AL.meta.source.pref.toUpperCase(), AL.meta.last_run ? 'শেষ চেক ' + tsFmt(AL.meta.last_run) : 'চেক হয়নি', 'b')));
+    if (demo) body.append(h('div', {class: 'card', style: 'padding:10px 14px;border-color:#f4c03e66;margin-bottom:12px'}, h('span', {html: ic('warn')}), ' বাজার-ডেটার আসল উৎস পাওয়া যাচ্ছে না (DEMO ডেটা)। নকল দামে ভুল অ্যালার্ট এড়াতে এই নিয়মগুলো পজ আছে — ইন্টারনেট/Yahoo চালু হলে নিজে থেকে সক্রিয় হবে।'));
+    body.append(tabs([['active', 'সক্রিয় (' + R.length + ')'], ['trig', 'ট্রিগার্ড (' + fired.length + ')'], ['new', 'অ্যালার্ট বিল্ডার'], ['hist', 'ইতিহাস (' + E.length + ')'], ['pref', 'নোটিফিকেশন']], AL.tab, k => { AL.tab = k; draw(); }));
+    const box = h('div', {}); body.append(box);
+    if (AL.tab === 'active') {
+      if (!R.length) box.append(emptyBox('bell', 'কোনো অ্যালার্ট নিয়ম নেই', '"নতুন অ্যালার্ট" দিয়ে দাম, RSI, EMA/MACD ক্রস, ব্রেকআউট, ভলিউম স্পাইক, পোর্টফোলিও বা SL/টার্গেট নিয়ম বানান।'));
+      else box.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['নিয়ম', 'শর্ত', 'TF', 'তীব্রতা', 'অবস্থা', 'শেষ ট্রিগার', ''].map(x => h('th', {}, x)))),
+        h('tbody', {}, R.map(r => { const st = AL_STATUS[r.status] || AL_STATUS.new; return h('tr', {}, h('td', {}, h('b', {}, r.name || AL.meta.kinds[r.kind]), h('small', {}, (r.symbol || 'পোর্টফোলিও') + ' · ' + AL.meta.kinds[r.kind])), h('td', {}, AL_DESC(r)), h('td', {}, r.tf === 'W' ? 'সাপ্তাহিক' : 'দৈনিক'),
+          h('td', {}, sevBadge(r.severity)), h('td', {}, r.enabled ? badge(st[0], st[1]) : badge('বন্ধ', 'off'), r.once ? h('small', {}, 'একবারই') : null, r.notify ? h('small', {}, 'Telegram/WhatsApp ✓') : null), h('td', {}, tsFmt(r.last_fired) || '—'),
+          h('td', {style: 'white-space:nowrap'}, toggle(!!r.enabled, async v => { await api('/api/alerts/toggle', {id: r.id, enabled: v}); draw(true); }), ' ', h('button', {class: 'ibtn', title: 'সম্পাদনা', html: ic('gear'), on: {click: () => { AL.draft = JSON.parse(JSON.stringify(r)); AL.tab = 'new'; draw(); }}}), ' ',
+            h('button', {class: 'ibtn', title: 'মুছুন', html: ic('trash'), on: {click: async () => { if (confirm('মুছবেন?')) { await api('/api/alerts/delete', {id: r.id}); draw(true); } }}}))); })))));
+    }
+    if (AL.tab === 'trig') box.append(evTable(fired));
+    if (AL.tab === 'hist') {
+      const ks = ['', ...Object.keys(AL.meta.kinds)];
+      box.append(h('div', {class: 'frow'}, selOpt(ks.map(k => [k, k ? AL.meta.kinds[k] : 'সব ধরন']), AL.kind, v => { AL.kind = v; draw(); }), h('button', {class: 'btn danger', on: {click: async () => { if (confirm('সব ইতিহাস মুছবেন?')) { await api('/api/alerts/clear', {}); draw(true); } }}}, 'ইতিহাস মুছুন')), evTable(E.filter(x => !AL.kind || x.kind === AL.kind)));
+    }
+    if (AL.tab === 'new') box.append(alBuilder(draw));
+    if (AL.tab === 'pref') {
+      await loadProf(); const A = PROF && PROF.profile.alerts;
+      box.append(h('div', {class: 'grid2'}, panel('চ্যানেল', h('div', {class: 'kv'}, h('span', {}, 'Telegram'), h('span', {}, A && A.telegram.on && A.telegram.has_token ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off')), h('span', {}, 'WhatsApp'), h('span', {}, A && A.whatsapp.on && A.whatsapp.has_apikey ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off')), h('span', {}, 'অ্যাপ-ভেতরে (বেল)'), h('span', {}, badge('সবসময় চালু', 'ok'))),
+        h('div', {style: 'margin-top:12px'}, h('button', {class: 'btn', on: {click: () => { SET.sec = 'notif'; showTab('settings'); }}}, 'Settings → Notifications'))),
+        panel('মূল্যায়ক', h('div', {class: 'kv'}, h('span', {}, 'শেষ চেক'), h('span', {}, tsFmt(AL.meta.last_run) || '—'), h('span', {}, 'ডেটা উৎস'), h('span', {}, AL.meta.source.pref), h('span', {}, 'শেষ ত্রুটি'), h('span', {}, AL.meta.last_err || 'নেই')),
+          h('div', {class: 'note'}, 'অ্যালার্ট শুধু বন্ধ-দামের (দৈনিক/সাপ্তাহিক) ডেটায় চলে — ইন্ট্রাডে টিক-ভিত্তিক নয়। শর্ত false→true হওয়ার মুহূর্তে একবার ফায়ার করে।'))));
+    }
+  };
+  draw(true);
+}
+function evTable(items) {
+  if (!items.length) return emptyBox('bell', 'কিছু নেই', 'ট্রিগার হলে এখানে সময়সহ দেখা যাবে।');
+  return h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['সময়', 'ধরন', 'তীব্রতা', 'বিবরণ'].map(x => h('th', {}, x)))), h('tbody', {}, items.map(e => h('tr', {}, h('td', {}, tsFmt(e.ts)), h('td', {}, AL.meta.kinds[e.kind] || e.kind), h('td', {}, sevBadge(e.severity)), h('td', {style: 'white-space:normal'}, h('b', {}, e.title), e.body ? h('small', {}, e.body) : null))))));
+}
+function alBuilder(redraw) {
+  const d = AL.draft = AL.draft || {kind: 'price', symbol: 'RELIANCE', tf: 'D', cond: {op: '>', value: ''}, severity: 'info', enabled: 1, notify: 0, once: 0, name: ''};
+  const form = h('div', {class: 'card', style: 'padding:14px'}), set = (o, k, v) => { o[k] = v; };
+  const defs = {price: {op: '>', value: ''}, rsi: {op: '>', value: 70, n: 14}, ema_cross: {fast: 20, slow: 50, dir: 'up'}, macd: {dir: 'bull'}, breakout: {lookback: 20, dir: 'up'}, volume: {mult: 2}, portfolio: {metric: 'pnl_pct', op: '<', value: -5}, sl_target: {}};
+  const num = (o, k) => h('input', {type: 'number', step: 'any', value: o[k] == null ? '' : o[k], on: {input: e => o[k] = e.target.value === '' ? '' : +e.target.value}});
+  const paint = () => {
+    form.innerHTML = ''; const c = d.cond, k = d.kind, g = h('div', {class: 'grid3'});
+    g.append(fld('ধরন', selOpt(Object.keys(defs).map(x => [x, AL.meta.kinds[x]]), k, v => { d.kind = v; d.cond = JSON.parse(JSON.stringify(defs[v])); paint(); })));
+    if (k !== 'portfolio') g.append(fld(k === 'sl_target' ? 'সিম্বল (ফাঁকা = সব হোল্ডিং)' : 'স্টক', selOpt((k === 'sl_target' ? [''] : []).concat(UNI_CACHE || ['RELIANCE']), d.symbol, v => d.symbol = v)));
+    if (!['portfolio', 'sl_target'].includes(k)) g.append(fld('টাইমফ্রেম', selOpt([['D', 'দৈনিক'], ['W', 'সাপ্তাহিক']], d.tf, v => d.tf = v)));
+    const ops = [['>', '> বড়'], ['<', '< ছোট']];
+    if (k === 'price') g.append(fld('শর্ত', selOpt(ops, c.op, v => c.op = v)), fld('দাম ₹', num(c, 'value')));
+    if (k === 'rsi') g.append(fld('শর্ত', selOpt(ops, c.op, v => c.op = v)), fld('RSI মান', num(c, 'value')), fld('পিরিয়ড', num(c, 'n')));
+    if (k === 'ema_cross') g.append(fld('দ্রুত EMA', num(c, 'fast')), fld('ধীর EMA', num(c, 'slow')), fld('দিক', selOpt([['up', 'উপরে-ক্রস (বুলিশ)'], ['down', 'নিচে-ক্রস (বেয়ারিশ)']], c.dir, v => c.dir = v)));
+    if (k === 'macd') g.append(fld('দিক', selOpt([['bull', 'বুলিশ ক্রস'], ['bear', 'বেয়ারিশ ক্রস']], c.dir, v => c.dir = v)));
+    if (k === 'breakout') g.append(fld('লুকব্যাক (বার)', num(c, 'lookback')), fld('দিক', selOpt([['up', 'ব্রেকআউট (হাই ভাঙা)'], ['down', 'ব্রেকডাউন (লো ভাঙা)']], c.dir, v => c.dir = v)));
+    if (k === 'volume') g.append(fld('গড়ের কত গুণ', num(c, 'mult')));
+    if (k === 'portfolio') g.append(fld('মেট্রিক', selOpt([['pnl_pct', 'মোট P&L %'], ['day_pct', 'আজকের পরিবর্তন %']], c.metric, v => c.metric = v)), fld('শর্ত', selOpt(ops, c.op, v => c.op = v)), fld('মান %', num(c, 'value')));
+    if (k === 'sl_target') g.append(h('div', {class: 'note'}, 'Portfolio-তে যে হোল্ডিংয়ে SL বা টার্গেট দেওয়া আছে, দাম সেটা ছুঁলে ট্রিগার হবে।'));
+    form.append(g, h('div', {class: 'grid3', style: 'margin-top:10px'}, fld('নাম (ঐচ্ছিক)', h('input', {value: d.name || '', on: {input: e => d.name = e.target.value}})), fld('তীব্রতা', selOpt([['info', 'Info'], ['warning', 'Warning'], ['critical', 'Critical']], d.severity, v => d.severity = v))),
+      h('div', {class: 'frow', style: 'margin-top:10px'}, h('label', {class: 'pill-s'}, toggle(!!d.notify, v => d.notify = v ? 1 : 0), ' Telegram/WhatsApp-এও পাঠান'), h('label', {class: 'pill-s'}, toggle(!!d.once, v => d.once = v ? 1 : 0), ' একবার ট্রিগার হলে বন্ধ')),
+      h('div', {class: 'frow', style: 'margin-top:12px'}, h('button', {class: 'btn p', on: {click: async () => { const r = await api('/api/alerts/save', d); if (r.error) return alert(r.error); AL.draft = null; AL.tab = 'active'; toastMsg('অ্যালার্ট সেভ হয়েছে'); redraw(true); }}}, 'সেভ করুন'), h('button', {class: 'btn ghost', on: {click: () => { AL.draft = null; AL.tab = 'active'; redraw(); }}}, 'বাতিল')));
+  };
+  paint(); return form;
+}
+/* ---------- Settings (প্রোফাইল-API + লোকাল UI পছন্দ) ---------- */
+const SET = {sec: 'general'};
+const LPK = 'gb_ui_prefs';
+const LP = (() => { let o = {}; try { o = JSON.parse(localStorage.getItem(LPK)) || {}; } catch (e) {} return Object.assign({lang: 'bn', market: 'NSE', tf: 'D', theme: 'emerald', density: 'cozy', ind: {ema20: true, ema50: true, rsi: true, macd: true}, order: {type: 'MARKET', product: 'MIS', slippage: 0.5}, risk: {max_loss_pct: 2, max_pos_pct: 20, rr_min: 1.5}}, o); })();
+function lpSave() { try { localStorage.setItem(LPK, JSON.stringify(LP)); } catch (e) {} applyLP(); }
+function applyLP() { document.documentElement.dataset.theme = LP.theme; document.documentElement.dataset.density = LP.density; MC.lang = LP.lang; }
+applyLP();
+const SET_SECS = [['general', 'General', 'gear'], ['appear', 'Theme & Language', 'sun'], ['market', 'Market & Chart', 'chart'], ['trade', 'Trading & Risk', 'scale'], ['notif', 'Notifications', 'bell'], ['broker', 'Broker', 'building'], ['api', 'API & AI', 'ai'], ['dsrc', 'Data Source', 'data'], ['sec', 'Privacy & Security', 'lock'], ['backup', 'Backup & Export', 'save'], ['about', 'About', 'bulb']];
+async function renderSettings() {
+  await loadProf(); const root = $('#t-settings'); root.innerHTML = '';
+  if (!PROF) { root.append(emptyBox('warn', 'প্রোফাইল-ডেটা লোড হয়নি', 'সার্ভার চালু আছে কি?')); return; }
+  PD = JSON.parse(JSON.stringify(PROF)); const P = PD.profile;
+  const side = h('div', {class: 'setnav'}), pane = h('div', {class: 'setpane'});
+  SET_SECS.forEach(([k, l, i]) => { const b = h('button', {class: 'ni' + (SET.sec === k ? ' on' : ''), on: {click: () => { SET.sec = k; renderSettings(); }}}); b.innerHTML = ic(i) + '<span>' + l + '</span>'; side.append(b); });
+  const save = h('button', {class: 'btn p', on: {click: () => saveProf(false)}}, h('span', {html: ic('save')}), ' সেভ করুন');
+  const lpRow = (label, el, hint) => h('div', {class: 'srow'}, h('div', {}, h('b', {}, label), hint ? h('small', {}, hint) : null), el);
+  const S_ = SET.sec; pane.append(ptitle(SET_SECS.find(x => x[0] === S_)[1], null, ['trade', 'notif', 'broker', 'api', 'general'].includes(S_) ? save : null));
+  if (S_ === 'general') pane.append(panel('প্রোফাইল-ভিত্তিক ডিফল্ট', h('div', {class: 'grid2'}, pfield(PD.user, 'name', 'নাম'), pfield(PD.user, 'email', 'ইমেইল'), pfield(PD.user, 'phone', 'ফোন'), pnum(P.prefs, 'default_capital', 'ডিফল্ট ক্যাপিটাল ₹'), pnum(P.prefs, 'default_lots', 'ডিফল্ট লট'))));
+  if (S_ === 'appear') pane.append(panel('ভাষা', lpRow('চার্ট-ডায়াগনসিস ও AI উত্তরের ভাষা', selOpt([['bn', 'বাংলা'], ['en', 'English'], ['hi', 'हिन्दी']], LP.lang, v => { LP.lang = v; lpSave(); }), 'ইন্টারফেসের লেবেল এখন বাংলা/English মিশ্র; পুরো UI অনুবাদ এখনও হয়নি।')),
+    panel('থিম ও ঘনত্ব', lpRow('অ্যাকসেন্ট', selOpt([['emerald', 'Emerald (ডিফল্ট)'], ['cyan', 'Cyan'], ['amber', 'Amber']], LP.theme, v => { LP.theme = v; lpSave(); })), lpRow('ঘনত্ব', selOpt([['cozy', 'আরামদায়ক'], ['compact', 'কমপ্যাক্ট (বেশি ডেটা)']], LP.density, v => { LP.density = v; lpSave(); }))));
+  if (S_ === 'market') pane.append(panel('ডিফল্ট', lpRow('মার্কেট', selOpt(['NSE', 'BSE'], LP.market, v => { LP.market = v; lpSave(); })), lpRow('টাইমফ্রেম', selOpt([['D', 'দৈনিক'], ['W', 'সাপ্তাহিক']], LP.tf, v => { LP.tf = v; lpSave(); }))),
+    panel('Advanced Charts-এ ডিফল্ট ইন্ডিকেটর', ...[['ema20', 'EMA 20'], ['ema50', 'EMA 50'], ['sma50', 'SMA 50'], ['bb', 'Bollinger'], ['rsi', 'RSI'], ['macd', 'MACD'], ['adx', 'ADX']].map(([k, l]) => lpRow(l, toggle(!!LP.ind[k], v => { LP.ind[k] = v; Object.assign(MC.on, LP.ind); lpSave(); })))));
+  if (S_ === 'trade') pane.append(panel('পেপার/লাইভ ডিফল্ট (প্রোফাইলে সেভ হয়)', h('div', {class: 'grid2'}, pnum(P.prefs, 'default_brokerage', 'ব্রোকারেজ ₹/অর্ডার'), pnum(P.prefs, 'default_slip', 'স্লিপেজ'), pnum(P.prefs, 'default_charges_pct', 'চার্জ %'), pnum(P.prefs, 'daily_kill_switch', 'দৈনিক Kill-Switch ₹ (0 = বন্ধ)'), pnum(P.prefs, 'feed_fail_stop', 'ফিড টানা ব্যর্থ হলে বন্ধ (বার)'))),
+    panel('অর্ডার-প্যানেল ডিফল্ট (Paper Trading UI)', lpRow('অর্ডার টাইপ', selOpt(['MARKET', 'LIMIT', 'SL', 'SL-M'], LP.order.type, v => { LP.order.type = v; lpSave(); })), lpRow('প্রোডাক্ট', selOpt(['MIS', 'CNC', 'NRML'], LP.order.product, v => { LP.order.product = v; lpSave(); }))),
+    panel('রিস্ক-নিয়ম (পজিশন-সাইজ ক্যালকুলেটরে)', lpRow('প্রতি ট্রেডে সর্বোচ্চ ঝুঁকি % (ক্যাপিটালের)', h('input', {type: 'number', step: '0.1', value: LP.risk.max_loss_pct, on: {change: e => { LP.risk.max_loss_pct = +e.target.value; lpSave(); }}})), lpRow('এক স্টকে সর্বোচ্চ % ', h('input', {type: 'number', value: LP.risk.max_pos_pct, on: {change: e => { LP.risk.max_pos_pct = +e.target.value; lpSave(); }}})), lpRow('ন্যূনতম RR', h('input', {type: 'number', step: '0.1', value: LP.risk.rr_min, on: {change: e => { LP.risk.rr_min = +e.target.value; lpSave(); }}}))));
+  if (S_ === 'notif') { const A = P.alerts, ao = h('div', {class: 'note'}); const tst = ch => h('button', {class: 'btn', on: {click: async () => { if (!await saveProf(true)) return; ao.textContent = 'পাঠানো হচ্ছে…'; const r = await api('/api/profile/test-alert', {channel: ch}); ao.textContent = r.ok ? 'পাঠানো হয়েছে ✓' : 'ব্যর্থ: ' + (r.error || ''); }}}, 'টেস্ট পাঠান');
+    const EV = {entry_exit: 'এন্ট্রি / এক্সিট', partial: 'আংশিক বুকিং', kill_switch: 'Kill-Switch', feed_error: 'ফিড ত্রুটি', eod_summary: 'দিনশেষ সারাংশ', alert_rule: 'Alerts Center-এর নিয়ম'};
+    pane.append(panel('Telegram', pchk(A.telegram, 'on', 'চালু'), pfield(A.telegram, 'token', 'Bot Token', 1), pfield(A.telegram, 'chat_id', 'Chat ID'), tst('telegram')), panel('WhatsApp (CallMeBot)', pchk(A.whatsapp, 'on', 'চালু'), pfield(A.whatsapp, 'phone', 'ফোন (+91…)'), pfield(A.whatsapp, 'apikey', 'API Key', 1), tst('whatsapp')),
+      panel('কোন ঘটনায় বার্তা', ...Object.keys(EV).map(k => pchk(A.events, k, EV[k])), ao)); }
+  if (S_ === 'broker') { const st = {today: ['আজকের টোকেন', 'ok'], old: ['পুরনো টোকেন', 'warn'], missing: ['টোকেন নেই', 'bad']}[P.upstox_token_status] || ['—', 'off'], bo = h('div', {class: 'note'});
+    pane.append(panel('সক্রিয় ব্রোকার (লাইভ ফিড)', fld('ব্রোকার', selOpt(Object.keys(BROKERS).map(k => [k, BROKERS[k][0] + (k === 'upstox' ? '' : ' (শুধু সংরক্ষণ)')]), P.brokers.active, v => P.brokers.active = v)), h('div', {class: 'frow'}, 'Upstox: ', badge(st[0], st[1]), h('button', {class: 'btn', on: {click: async () => { if (!await saveProf(true)) return; bo.textContent = 'টেস্ট চলছে…'; try { const r = await api('/api/profile/test-broker', {}); bo.textContent = JSON.stringify(r).slice(0, 300); } catch (e) { bo.textContent = String(e); } }}}, 'সংযোগ টেস্ট')), bo,
+      h('div', {class: 'note'}, 'এই অ্যাপ ব্রোকারে আসল অর্ডার পাঠায় না। ব্রোকার-কী শুধু লাইভ ডেটা/পেপার ট্রেডিংয়ের জন্য এনক্রিপ্টেড সংরক্ষিত।')),
+      ...Object.keys(BROKERS).map(k => { const [nm, fl] = BROKERS[k], b = P.brokers[k]; return h('details', {class: 'card', open: k === P.brokers.active}, h('summary', {style: 'padding:10px 14px'}, nm), h('div', {style: 'padding:0 14px 12px'}, fl.map(f => pfield(b, f[0], f[1], f[2])))); })); }
+  if (S_ === 'api') { const L = P.llm; pane.append(panel('AI / LLM কী', fld('প্রোভাইডার', selOpt([['auto', 'Auto'], ['gemini', 'Gemini'], ['anthropic', 'Anthropic']], L.provider, v => L.provider = v)), pfield(L, 'gemini_key', 'Gemini API Key', 1), pfield(L, 'anthropic_key', 'Anthropic API Key', 1), pfield(L, 'model', 'মডেল (ঐচ্ছিক)'), h('div', {class: 'note'}, 'কী সার্ভারে এনক্রিপ্টেড থাকে; ব্রাউজারে কখনো প্লেইন দেখানো হয় না।'))); }
+  if (S_ === 'dsrc') { const box = h('div', {}); pane.append(panel('বাজার-ডেটা উৎস (Scanner, Charts, Intel, Alerts)', box)); api('/api/mkt/source', {}).then(r => { box.append(fld('পছন্দের উৎস', selOpt(r.sources.map(s => [s, s === 'yahoo' ? 'Yahoo Finance (ইন্টারনেট)' : s === 'demo' ? 'DEMO (নকল, শুধু পরীক্ষা)' : s]), r.pref, async v => { await api('/api/mkt/source', {pref: v}); renderSettings(); })), h('div', {class: 'note'}, 'Yahoo ব্যর্থ হলে সিস্টেম স্বয়ংক্রিয়ভাবে DEMO-তে নামে এবং প্রতিটি পেজে "DEMO ডেটা" ব্যাজ দেখায়। শেষ ত্রুটি: ' + (Object.values(r.last_errors)[0] || 'নেই'))); }); }
+  if (S_ === 'sec') pane.append(panel('এনক্রিপশন ও অ্যাক্সেস', h('div', {class: 'kv'}, h('span', {}, 'কী/টোকেন সংরক্ষণ'), h('span', {}, badge('AES-স্টাইল স্ট্রিম + HMAC', 'ok')), h('span', {}, 'ডাটাবেস ফাইল'), h('span', {}, badge('chmod 600', 'ok')), h('span', {}, 'সার্ভার বাইন্ড'), h('span', {}, location.hostname), h('span', {}, 'টু-ফ্যাক্টর (2FA)'), h('span', {}, badge('সমর্থিত নয়', 'off'))),
+    h('div', {class: 'note'}, 'অ্যাপটি আপনার ডিভাইসে লোকাল চলে (127.0.0.1); লগইন-সিস্টেম নেই, তাই 2FA প্রযোজ্য নয়। হোস্ট বদলে নেটওয়ার্কে খুললে নিজে প্রক্সি/পাসওয়ার্ড বসান। মাস্টার-কী: GB_MASTER_KEY বা app_data/.master.key — এটা ব্যাকআপে রাখুন।')));
+  if (S_ === 'backup') { const inc = h('input', {type: 'checkbox'}), fi = h('input', {type: 'file', accept: '.json', style: 'display:none'}), ro = h('div', {class: 'note'});
+    fi.addEventListener('change', async () => { const f = fi.files[0]; if (!f) return; try { const r = await api('/api/profile/restore', {bundle: JSON.parse(await f.text()), mode: 'merge'}); ro.textContent = JSON.stringify(r).slice(0, 300); } catch (e) { ro.textContent = 'ব্যর্থ: ' + e; } });
+    pane.append(panel('প্রোফাইল ব্যাকআপ / রিস্টোর', h('label', {class: 'pill-s'}, inc, ' API Key/Token সহ (ফাইল গোপন রাখুন)'), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn', on: {click: async () => { const r = await fetch('/api/profile/backup?include_secrets=' + (inc.checked ? 1 : 0)); const bl = await r.blob(); const a = h('a', {href: URL.createObjectURL(bl), download: 'greenbull_backup.json'}); document.body.append(a); a.click(); a.remove(); }}}, h('span', {html: ic('download')}), ' ব্যাকআপ নামান'), h('button', {class: 'btn', on: {click: () => fi.click()}}, h('span', {html: ic('upload')}), ' রিস্টোর (মার্জ)'), fi), ro),
+      panel('UI সেটিংস এক্সপোর্ট', h('button', {class: 'btn', on: {click: () => { const a = h('a', {href: URL.createObjectURL(new Blob([JSON.stringify(LP, null, 2)], {type: 'application/json'})), download: 'greenbull_ui_settings.json'}); document.body.append(a); a.click(); a.remove(); }}}, 'ui-settings.json'))); }
+  if (S_ === 'about') pane.append(panel('Green Bull — The Quant Analysis Lab', h('div', {class: 'kv'}, h('span', {}, 'ডেটা-ইঞ্জিন'), h('span', {}, PD.db.engine), h('span', {}, 'স্কিমা'), h('span', {}, 'v' + PD.db.schema_ver), h('span', {}, 'ডেটা ফাইল'), h('span', {style: 'word-break:break-all'}, PD.db.path), h('span', {}, 'স্ট্র্যাটেজি / হোল্ডিং'), h('span', {}, PD.db.counts.strategies + ' / ' + PD.db.counts.holdings)), h('div', {class: 'note'}, 'আসল ব্রোকার-অর্ডার এই অ্যাপে তৈরি করা হয়নি। পেপার ট্রেডিং সম্পূর্ণ সিমুলেটেড।')));
+  root.append(h('div', {class: 'setwrap'}, side, pane));
+}
+/* ---------- Profile পেজ ---------- */
+async function renderProfilePage() {
+  await loadProf(); const root = $('#t-profile'); root.innerHTML = '';
+  if (!PROF) { root.append(emptyBox('warn', 'প্রোফাইল লোড হয়নি')); return; }
+  const U = PROF.user || {}, P = PROF.profile, C = PROF.db.counts, ev = await api('/api/alerts/events?limit=8').catch(() => ({items: []})), rl = await api('/api/alerts/rules').catch(() => ({items: []}));
+  const name = U.name || 'Local Trader', tk = {today: ['আজকের টোকেন ✓', 'ok'], old: ['পুরনো টোকেন', 'warn'], missing: ['টোকেন নেই', 'bad']}[P.upstox_token_status] || ['—', 'off'];
+  root.append(ptitle('Profile', 'অ্যাকাউন্ট, ব্যবহার ও সংযোগের সারসংক্ষেপ', h('button', {class: 'btn', on: {click: () => { SET.sec = 'general'; showTab('settings'); }}}, h('span', {html: ic('gear')}), ' Settings')));
+  root.append(h('div', {class: 'card prof-hero'}, h('div', {class: 'bigav'}, name.trim().charAt(0).toUpperCase()), h('div', {class: 'ph'}, h('h3', {}, name), h('div', {class: 'frow', style: 'margin:4px 0'}, badge('LOCAL ACCOUNT', 'ok'), badge('SELF-HOSTED', 'info'), badge(P.upstox_token_status === 'today' ? 'Upstox সংযুক্ত' : 'Upstox অসংযুক্ত', P.upstox_token_status === 'today' ? 'ok' : 'off')),
+    h('small', {}, [U.email, U.phone].filter(Boolean).join(' · ') || 'ইমেইল/ফোন দেওয়া নেই — Settings থেকে যোগ করুন'))));
+  root.append(h('div', {class: 'sg'}, kpi('library', 'স্ট্র্যাটেজি', C.strategies, 'ট্র্যাশে ' + C.trash), kpi('wallet', 'হোল্ডিং', C.holdings, C.watchlists + ' ওয়াচলিস্ট', 'p'), kpi('paper', 'পেপার সেশন', C.sessions, '', 'y'), kpi('bell', 'অ্যালার্ট নিয়ম', rl.items.length, rl.items.filter(r => r.enabled).length + ' সক্রিয়', 'b')));
+  const brk = Object.keys(BROKERS).map(k => { const b = P.brokers[k], f = BROKERS[k][1], have = f.filter(x => x[2] && b['has_' + x[0]]).length, tot = f.filter(x => x[2]).length; return h('tr', {}, h('td', {}, h('b', {}, BROKERS[k][0]), P.brokers.active === k ? h('small', {}, 'সক্রিয় ফিড') : null), h('td', {}, have ? badge(have + '/' + tot + ' কী সংরক্ষিত', k === 'upstox' ? tk[1] : 'info') : badge('খালি', 'off')), h('td', {}, b.updated_at ? tsFmt(b.updated_at) : '—')); });
+  root.append(h('div', {class: 'grid2'},
+    panel('সংযুক্ত ব্রোকার ও API', h('div', {class: 'tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['ব্রোকার', 'অবস্থা', 'শেষ বদল'].map(x => h('th', {}, x)))), h('tbody', {}, brk))), h('div', {class: 'kv', style: 'margin-top:10px'}, h('span', {}, 'Gemini'), h('span', {}, P.llm.has_gemini_key ? badge('Key আছে', 'ok') : badge('নেই', 'off')), h('span', {}, 'Anthropic'), h('span', {}, P.llm.has_anthropic_key ? badge('Key আছে', 'ok') : badge('নেই', 'off')), h('span', {}, 'Telegram'), h('span', {}, P.alerts.telegram.on && P.alerts.telegram.has_token ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off')), h('span', {}, 'WhatsApp'), h('span', {}, P.alerts.whatsapp.on && P.alerts.whatsapp.has_apikey ? badge('সংযুক্ত', 'ok') : badge('বন্ধ', 'off'))), h('div', {class: 'note'}, 'কী কখনো প্লেইন টেক্সটে দেখানো হয় না — শুধু আছে/নেই।')),
+    panel('ট্রেডিং পছন্দ', h('div', {class: 'kv'}, h('span', {}, 'ডিফল্ট ক্যাপিটাল'), h('span', {}, inr(P.prefs.default_capital)), h('span', {}, 'ডিফল্ট লট'), h('span', {}, P.prefs.default_lots), h('span', {}, 'দৈনিক Kill-Switch'), h('span', {}, P.prefs.daily_kill_switch ? inr(P.prefs.daily_kill_switch) : 'বন্ধ'), h('span', {}, 'ডিফল্ট মার্কেট'), h('span', {}, LP.market), h('span', {}, 'ডিফল্ট টাইমফ্রেম'), h('span', {}, LP.tf === 'W' ? 'সাপ্তাহিক' : 'দৈনিক'), h('span', {}, 'ভাষা'), h('span', {}, {bn: 'বাংলা', en: 'English', hi: 'हिन्दी'}[LP.lang]))),
+    panel('সাবস্ক্রিপশন', h('div', {class: 'kv'}, h('span', {}, 'প্ল্যান'), h('span', {}, 'লোকাল (বিনামূল্যে)'), h('span', {}, 'বিলিং'), h('span', {}, 'নেই'), h('span', {}, 'সীমা'), h('span', {}, 'নেই')), h('div', {class: 'note'}, 'এটি আপনার নিজের ডিভাইসে চলা সফটওয়্যার — কোনো পেইড মেম্বারশিপ সিস্টেম এতে নেই, তাই নকল "Pro" দাবি দেখানো হয়নি।')),
+    panel('নিরাপত্তা', h('div', {class: 'kv'}, h('span', {}, 'কী এনক্রিপশন'), h('span', {}, badge('চালু', 'ok')), h('span', {}, 'DB ফাইল অনুমতি'), h('span', {}, badge('600', 'ok')), h('span', {}, 'লগইন'), h('span', {}, badge('লোকাল — নেই', 'off')), h('span', {}, '2FA'), h('span', {}, badge('প্রযোজ্য নয়', 'off'))), h('div', {class: 'frow', style: 'margin-top:8px'}, h('button', {class: 'btn', on: {click: () => { SET.sec = 'sec'; showTab('settings'); }}}, 'বিস্তারিত'))),
+    panel('প্রোফাইল বদল', ...(PROF.users || []).map(u => h('div', {class: 'rowl'}, h('span', {}, u.name + ' ', h('small', {style: 'color:var(--mut)'}, '(' + u.user_id + ')')), u.user_id === PROF.active ? badge('সক্রিয়', 'ok') : h('button', {class: 'btn', on: {click: async () => { await api('/api/profile/switch', {user_id: u.user_id}); renderProfilePage(); loadProf(); }}}, 'বদলান'))),
+      h('div', {class: 'frow', style: 'margin-top:8px'}, h('button', {class: 'btn', on: {click: async () => { const n = prompt('নতুন প্রোফাইলের নাম:'); if (!n) return; const r = await api('/api/profile/create', {name: n}); if (r.error) return alert(r.error); renderProfilePage(); }}}, h('span', {html: ic('plus')}), ' নতুন প্রোফাইল'))),
+    panel('সাম্প্রতিক কার্যকলাপ', ev.items.length ? ev.items.map(e => h('div', {class: 'rowl'}, h('span', {}, h('i', {class: 'sdot ' + ({critical: 'r', warning: 'y'}[e.severity] || 'g')}), e.title.slice(0, 60)), h('small', {style: 'color:var(--mut)'}, tsFmt(e.ts)))) : emptyBox('clock', 'কোনো কার্যকলাপ নেই', 'লগইন/সেশন-ইতিহাস নেই (লোকাল অ্যাপ); অ্যালার্ট ও অ্যালগো ইভেন্ট এখানে আসে।'))));
+}
+/* ---------- Stock Analysis: টেকনিক্যাল + SMC + ফান্ডামেন্টাল + খবর এক ওয়ার্কস্পেসে ---------- */
+const SK = {sym: 'RELIANCE', tab: 'tech'};
+async function renderStock() {
+  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
+  const root = $('#t-stock'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
+  const draw = async () => {
+    body.innerHTML = ''; const sel = selOpt(UNI_LIST(), SK.sym, v => { SK.sym = v; draw(); });
+    body.append(ptitle('Stock Analysis', 'টেকনিক্যাল · SMC · ফান্ডামেন্টাল · খবর', sel, h('button', {class: 'btn', on: {click: () => openMChart(SK.sym)}}, h('span', {html: ic('chart')}), ' ফুল চার্ট'), h('button', {class: 'btn', on: {click: () => { AL.draft = {kind: 'price', symbol: SK.sym, tf: 'D', cond: {op: '>', value: ''}, severity: 'info', enabled: 1, notify: 0, once: 0, name: ''}; AL.tab = 'new'; showTab('alerts'); }}}, h('span', {html: ic('bell')}), ' অ্যালার্ট')));
+    const box = h('div', {}, h('div', {class: 'skel', style: 'height:220px'})); body.append(box);
+    let D; try { D = await mk('chart', {sym: SK.sym, lang: LP.lang}); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
+    const st = D.stats, c = D.candles, prev = c[c.length - 2].c, last = c[c.length - 1].c, pr = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
+    box.innerHTML = '';
+    box.append(h('div', {class: 'card shead'}, h('div', {}, h('div', {class: 'frow', style: 'margin:0'}, h('b', {style: 'font-size:20px'}, SK.sym), badge(D.sector, 'info'), demoBadge(D.demo, D.error)), h('div', {class: 'ltp'}, h('b', {}, fmtP(last)), h('i', {class: pctCls(last - prev)}, pctTxt((last / prev - 1) * 100)))),
+      h('div', {class: 'sig-big'}, sigPill(D.diag.signal), h('small', {}, 'EMA+RSI+MACD সিগন্যাল')),
+      h('div', {class: 'rng'}, h('small', {}, '৫২-সপ্তাহ'), h('div', {class: 'rbar'}, h('i', {style: 'left:' + Math.max(0, Math.min(100, (last - st.lo52) / (st.hi52 - st.lo52 || 1) * 100)) + '%'})), h('div', {class: 'rlab'}, h('span', {}, fmtP(st.lo52)), h('span', {}, fmtP(st.hi52))))));
+    box.append(h('div', {class: 'sg'}, kpi('pulse', '১ মাস', pr(st.r1m), '৩ মাস ' + pr(st.r3m), st.r1m >= 0 ? '' : 'r'), kpi('bolt', 'ATR (14)', fmtP(st.atr), st.atr_pct.toFixed(1) + '% দামের', 'p'), kpi('stock', 'ভলিউম', (st.avg_vol / 1e5).toFixed(1) + 'L', st.vol_ratio ? 'আজ ' + st.vol_ratio.toFixed(1) + '× গড়' : '', 'y'), kpi('scale', 'বার্ষিক ভোলাটিলিটি', st.vol_ann.toFixed(0) + '%', '১২০ দিন', 'b')));
+    box.append(tabs([['tech', 'Technical'], ['smc', 'SMC & Levels'], ['fund', 'Fundamentals'], ['news', 'News']], SK.tab, k => { SK.tab = k; draw(); }));
+    const pane = h('div', {}); box.append(pane);
+    if (SK.tab === 'tech') { const cv = h('canvas', {style: 'width:100%;display:block'}), dg = D.diag, L = dg.labels;
+      pane.append(h('div', {class: 'hgrid'}, h('div', {class: 'card', style: 'padding:6px'}, cv), h('div', {class: 'card diag'}, h('div', {class: 'dh'}, h('b', {}, L.say), sigPill(dg.signal)), h('ul', {}, dg.say.map(x => h('li', {}, x))), h('b', {class: 'up'}, '✔ ' + L.good), h('ul', {}, dg.good.length ? dg.good.map(x => h('li', {}, x)) : h('li', {}, '—')), h('b', {class: 'dn'}, '✖ ' + L.bad), h('ul', {}, dg.bad.length ? dg.bad.map(x => h('li', {}, x)) : h('li', {}, '—')))));
+      setTimeout(() => drawMChart(cv, D, null), 0); }
+    if (SK.tab === 'smc') { const z = D.smc, row = (t, a, b, c_) => h('tr', {}, h('td', {}, t), h('td', {class: 'num'}, a), h('td', {class: 'num'}, b), h('td', {}, c_ || ''));
+      pane.append(h('div', {class: 'grid2'}, panel('সাপোর্ট / রেজিস্ট্যান্স (৫-বার সুইং)', h('div', {class: 'tbl'}, h('table', {}, h('tbody', {}, z.resistance.slice().reverse().map(x => row('রেজিস্ট্যান্স', fmtP(x.p), ((x.p / last - 1) * 100).toFixed(1) + '%')), row('বর্তমান', fmtP(last), '', badge('LTP', 'info')), z.support.map(x => row('সাপোর্ট', fmtP(x.p), ((x.p / last - 1) * 100).toFixed(1) + '%')))))),
+        panel('Fair Value Gap (অপূর্ণ)', z.fvg.length ? h('div', {class: 'tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['দিক', 'নিচ', 'উপর', 'গ্যাপ %'].map(x => h('th', {}, x)))), h('tbody', {}, z.fvg.slice().reverse().map(f => h('tr', {}, h('td', {}, badge(f.dir === 'bull' ? 'BULL' : 'BEAR', f.dir === 'bull' ? 'ok' : 'bad')), h('td', {class: 'num'}, fmtP(f.lo)), h('td', {class: 'num'}, fmtP(f.hi)), h('td', {class: 'num'}, ((f.hi / f.lo - 1) * 100).toFixed(2) + '%')))))) : emptyBox('grid', 'কোনো অপূর্ণ FVG নেই')),
+        h('div', {class: 'note'}, 'FVG = ৩-কান্ডেলের ইমব্যালান্স (বন্ধ-দামে কখনো পূরণ হয়নি)। লিকুইডিটি-সুইপ/অর্ডার-ব্লক ডিটেকশন এই দৈনিক ডেটা-লেয়ারে এখনও যোগ হয়নি।')));
+    }
+    if (SK.tab === 'fund') { const r = await mk('fund', {sym: SK.sym}), i = r.info || {}, cr = v => v == null ? '—' : (v / 1e7).toLocaleString('en-IN', {maximumFractionDigits: 0}) + ' Cr', pc = v => v == null ? '—' : (v * 100).toFixed(1) + '%', n2 = v => v == null ? '—' : Number(v).toFixed(2);
+      pane.append(demoBadge(r.demo, r.error) || '', h('div', {class: 'sg'}, kpi('building', 'মার্কেট ক্যাপ', cr(i.mcap)), kpi('coin', 'P/E', n2(i.pe), 'P/B ' + n2(i.pb), 'p'), kpi('target', 'ROE', pc(i.roe), 'মার্জিন ' + pc(i.margin), 'y'), kpi('scale', 'Debt/Equity', n2(i.de), 'গ্রোথ ' + pc(i.rev_g), 'r')), h('div', {class: 'note'}, i.summary ? i.summary.slice(0, 420) : '')); }
+    if (SK.tab === 'news') { const r = await mk('news', {q: SK.sym + ' share NSE'}); pane.append(demoBadge(r.demo, r.error) || '', h('div', {class: 'card', style: 'padding:4px 12px'}, r.items.length ? r.items.map(n => h('div', {class: 'news'}, n.url ? h('a', {href: n.url, target: '_blank', rel: 'noopener'}, n.title) : h('span', {}, n.title), h('small', {}, [n.src, n.time].filter(Boolean).join(' · ')))) : emptyBox('news', 'খবর পাওয়া যায়নি'))); }
+  };
+  draw();
+}
 (async function init() {
+  buildShell(); pollBell(); setInterval(pollBell, 30000);
   try {
     META = await api('/api/meta');
     const i = META.info; setBase(i.base || 5);
@@ -11575,7 +12380,7 @@ $('#avatar').addEventListener('click', openProfile);
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    renderBuild(); renderPresets(); loadProf(); loadTicker(); setInterval(loadTicker, 20000); showTab('home');
+    renderBuild(); renderPresets(); loadProf(); loadTicker(); setInterval(loadTicker, 20000); showTab((location.hash || '').slice(1) || 'home');
   } catch (e) {
     $('#dinfo').innerHTML = '<span class="pl" style="color:#ff8a8a">ত্রুটি: ' + e.message + '</span>';
   }

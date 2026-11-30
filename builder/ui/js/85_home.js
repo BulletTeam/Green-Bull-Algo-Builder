@@ -1,8 +1,11 @@
 /* ---------- হোম / ড্যাশবোর্ড + টিকার ---------- */
 async function loadTicker() {
   try { const r = await api('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
+    let g = {}; try { const gr = await mk('global'); if (!gr.demo) gr.items.forEach(z => g[z.sym] = z); } catch (e) {}
+    const gm = {N50: '^NSEI', BN: '^NSEBANK', SEN: '^BSESN'};
+    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = z.ltp * z.pct / 100; x.src = 'web'; } });
     (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
-      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), x.src === 'live' ? h('u', {}, 'LIVE') : h('u', {}, 'DB')))));
+      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), h('u', {}, x.src === 'live' ? 'LIVE' : x.src === 'web' ? 'WEB' : 'DB')))));
   } catch (e) {}
 }
 function spark(cv, ys, col) {
@@ -15,31 +18,47 @@ function spark(cv, ys, col) {
 }
 function renderHome() {
   const root = $('#t-home'); root.innerHTML = '';
-  const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null, none = 'Run দিলে দেখা যাবে';
-  const tile = (c, ic, l, v, sub, cc) => h('div', {class: 'st ' + c}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {class: cc || ''}, v), h('i', {style: 'color:var(--mut)'}, sub || '')));
-  root.append(h('div', {class: 'sg'},
-    tile('', '📈', 'নেট P&L (শেষ রান)', A ? inr(A.net) : '—', A ? A.n + ' ট্রেড' : none, A ? cls(A.net) : ''),
-    tile('p', '🎯', 'Profit Factor', A ? f2(A.pf) : '—', A ? 'RR ' + f2(A.rr) : none),
-    tile('y', '🏆', 'Win Rate', A ? A.win.toFixed(1) + '%' : '—', A ? 'গড় লাভ ÷ গড় লস' : none),
-    tile('r', '🛡', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : none, A ? 'neg' : '')));
-  const left = h('div', {}, h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: true}));
-  const right = h('div', {});
-  const eq = h('canvas', {class: 'spark'});
-  right.append(h('div', {class: 'h2'}, '⚡ Quick Actions'), h('div', {class: 'qa'},
-    h('button', {on: {click: () => { showTab('build'); setTimeout(() => $('#run').click(), 80); }}}, h('span', {}, '▶'), 'Run Backtest'),
-    h('button', {on: {click: () => showTab('build')}}, h('span', {}, '🧩'), 'Create Strategy'),
-    h('button', {on: {click: () => showTab('paper')}}, h('span', {}, '📄'), 'Paper / Live'),
-    h('button', {on: {click: () => showTab('ai')}}, h('span', {}, '🤖'), 'AI Advisor')),
-    h('div', {class: 'h2'}, '📊 Strategy Performance'), h('div', {class: 'card', style: 'padding:10px 12px'}, eq,
-      h('div', {class: 'note', style: 'margin:4px 0 0'}, A ? 'শেষ রানের ইকুইটি কার্ভ · Sharpe ' + (LAST.an && LAST.an.sharpe != null ? Number(LAST.an.sharpe).toFixed(2) : '—') : 'এখনও কোনো রান নেই — Strategy ট্যাবে ▶ Run দিন।')));
-  const rec = h('div', {class: 'card', style: 'padding:6px 12px'}, h('div', {class: 'note'}, 'লোড হচ্ছে…'));
-  right.append(h('div', {class: 'h2'}, '🗂 সাম্প্রতিক স্ট্র্যাটেজি'), rec);
-  root.append(h('div', {class: 'hgrid'}, left, right));
-  setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#2cff7d'); }, 30);
-  Promise.all([api('/api/vault/list', {}), api('/api/paper/list')]).then(([v, p]) => { rec.innerHTML = '';
-    (v.items || []).slice(0, 4).forEach(it => rec.append(h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '📌 ' : '') + it.name), h('span', {style: 'color:var(--mut)'}, it.folder))));
-    (p.list || []).slice(0, 3).forEach(x => rec.append(h('div', {class: 'rowl'}, h('span', {}, '📄 ' + (x.name || x.id)), h('span', {class: x.net >= 0 ? 'pos' : 'neg'}, inr(x.net || 0)))));
-    if (!rec.children.length) rec.append(h('div', {class: 'note'}, 'এখনও কিছু সেভ নেই।'));
+  const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null;
+  root.append(ptitle('Dashboard', 'বাজার, পোর্টফোলিও ও অ্যালগো — এক নজরে', h('button', {class: 'btn', on: {click: () => renderHome()}}, h('span', {html: ic('refresh')}), ' রিফ্রেশ')));
+  const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
+  const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
+  const sg = h('div', {class: 'sg c12', style: 'grid-column:1/-1'}); cell('c12', sg);
+  const pv = {v: '—', sub: 'হোল্ডিং নেই', day: '—', dsub: ''};
+  const kp = () => { sg.innerHTML = ''; sg.append(kpi('wallet', 'Portfolio Value', pv.v, pv.sub), kpi('pulse', 'আজকের P&L', pv.day, pv.dsub, 'p'), kpi('trophy', 'Win Rate (শেষ রান)', A ? A.win.toFixed(1) + '%' : '—', A ? A.n + ' ট্রেড' : 'Run দিলে দেখা যাবে', 'y'), kpi('shield', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : 'Run দিলে দেখা যাবে', 'r')); };
+  kp();
+  const chartC = cell('c8', h('div', {class: 'h2'}, 'লাইভ চার্ট'), liveChartCard({open: true}));
+  const side = cell('c4'); const ai = h('div', {class: 'card aibox'}, h('div', {class: 'h2', style: 'margin:0 0 6px'}, 'Green Bull AI — বাজার সারাংশ'), h('div', {class: 'skel'}));
+  side.append(ai, h('div', {class: 'h2'}, 'Quick Actions'), h('div', {class: 'qa'},
+    h('button', {on: {click: () => { showTab('build'); setTimeout(() => $('#run').click(), 80); }}}, h('span', {html: ic('bolt', 22)}), 'Run Backtest'), h('button', {on: {click: () => showTab('build')}}, h('span', {html: ic('build', 22)}), 'Algo Builder'),
+    h('button', {on: {click: () => showTab('paper')}}, h('span', {html: ic('paper', 22)}), 'Paper Trading'), h('button', {on: {click: () => showTab('scan')}}, h('span', {html: ic('scan', 22)}), 'Scanner')));
+  const heat = cell('c6', h('div', {class: 'h2'}, 'সেক্টর হিটম্যাপ'), skel()), gl = cell('c6', h('div', {class: 'h2'}, 'টপ গেইনার / লুজার'), skel());
+  const vol = cell('c4', h('div', {class: 'h2'}, 'হাই-ভলিউম স্টক'), skel()), sig = cell('c4', h('div', {class: 'h2'}, 'সাম্প্রতিক সিগন্যাল'), skel()), wl = cell('c4', h('div', {class: 'h2'}, 'ওয়াচলিস্ট'), skel());
+  const perf = cell('c4', h('div', {class: 'h2'}, 'Strategy Performance')), algo = cell('c4', h('div', {class: 'h2'}, 'অ্যালগো স্ট্যাটাস'), skel()), evs = cell('c4', h('div', {class: 'h2'}, 'অ্যালার্ট ও ইভেন্ট'), skel());
+  const eq = h('canvas', {class: 'spark'}); perf.append(h('div', {class: 'card', style: 'padding:10px 12px'}, eq, h('div', {class: 'note', style: 'margin:4px 0 0'}, A ? 'শেষ রানের ইকুইটি কার্ভ · Sharpe ' + (LAST.an && LAST.an.sharpe != null ? Number(LAST.an.sharpe).toFixed(2) : '—') : 'এখনও কোনো রান নেই — Algo Builder-এ ▶ Run দিন।')));
+  setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#39ff8a'); }, 30);
+  const body = (el, ...k) => { while (el.children.length > 1) el.lastChild.remove(); el.append(...k); };
+  const rows = (items, f) => h('div', {class: 'card list2', style: 'padding:6px 12px'}, items.length ? items.map(f) : emptyBox('grid', 'কিছু নেই'));
+  mk('global').then(r => { const pick = ['^NSEI', '^BSESN', '^NSEBANK', '^INDIAVIX']; idx.innerHTML = '';
+    pick.forEach(k => { const x = r.items.find(z => z.sym === k); if (!x) return; const cv = miniSpark(x.spark); cv.style.width = '100%'; idx.append(h('div', {class: 'card icard'}, h('small', {}, x.name, r.demo ? demoBadge(true) : null), h('b', {}, x.ltp == null ? '—' : fmtP(x.ltp)), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), cv)); }); }).catch(() => {});
+  mk('scan', {}).then(r => {
+    const d = demoBadge(r.demo, r.errors && r.errors[0]); if (d) root.querySelector('.ptitle h2').after(d);
+    body(heat, h('div', {class: 'card', style: 'padding:10px'}, heatmap(r.sectors), h('div', {class: 'frow', style: 'margin-top:8px'}, h('span', {class: 'pill-s'}, h('i', {class: 'sdot g'}), r.breadth.adv + ' বাড়তি'), h('span', {class: 'pill-s'}, h('i', {class: 'sdot r'}), r.breadth.dec + ' কমতি'), h('span', {class: 'pill-s'}, r.breadth.buy + ' BUY / ' + r.breadth.sell + ' SELL'))));
+    const gl_ = (x, c) => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {class: c}, pctTxt(x.pct)));
+    body(gl, h('div', {class: 'card list2 grid2', style: 'padding:6px 12px;gap:0 20px'}, h('div', {}, r.gainers.map(x => gl_(x, 'up'))), h('div', {}, r.losers.map(x => gl_(x, 'dn')))));
+    const hv = r.rows.filter(x => x.vol_ratio).sort((a, b) => b.vol_ratio - a.vol_ratio).slice(0, 5);
+    body(vol, rows(hv, x => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {}, h('small', {style: 'color:var(--mut)'}, (x.vol / 1e5).toFixed(1) + 'L '), h('b', {class: x.vol_ratio > 1.5 ? 'up' : ''}, x.vol_ratio.toFixed(1) + '×')))));
+    const sg_ = r.rows.filter(x => x.signal === 'BUY' || x.signal === 'SELL').sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)).slice(0, 6);
+    body(sig, rows(sg_, x => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {}, sigPill(x.signal)))));
+    body(ai, ...[]); ai.append(h('ul', {}, r.insight.map(t => h('li', {}, t))), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn p', on: {click: () => { SAI.mode = 'ask'; showTab('sai'); }}}, h('span', {html: ic('ai')}), ' Screen AI-তে জিজ্ঞেস করুন')), h('div', {class: 'note', style: 'margin:6px 0 0'}, 'গণনা-করা সূচক থেকে নিয়ম-ভিত্তিক সারাংশ; বিনিয়োগ পরামর্শ নয়।'));
+    ai.querySelector('.skel') && ai.querySelector('.skel').remove();
+    api('/api/watchlist/list', {}).then(w => { const q = {}; r.rows.forEach(x => q[x.sym] = x); const syms = [...new Set((w.items || []).flatMap(l => l.symbols.map(s => (s.symbol || s).toUpperCase())))].slice(0, 8);
+      body(wl, syms.length ? rows(syms, s => { const x = q[s]; return h('div', {class: 'rowl', on: {click: () => openMChart(s)}}, h('span', {}, s), x ? h('span', {}, h('small', {style: 'color:var(--mut)'}, fmtP(x.ltp) + ' '), h('b', {class: pctCls(x.pct)}, pctTxt(x.pct))) : h('small', {style: 'color:var(--mut)'}, 'ইউনিভার্সের বাইরে')); }) : h('div', {class: 'card'}, emptyBox('star', 'ওয়াচলিস্ট খালি', 'Settings/Profile → Portfolio ও Watchlist থেকে যোগ করুন।'))); }).catch(() => {});
+  }).catch(e => { [heat, gl, vol, sig, ai].forEach(el => body(el, h('div', {class: 'card'}, emptyBox('warn', 'ডেটা আসেনি', String(e))))); });
+  mk('portfolio').then(r => { if (r.empty) { kp(); return; } pv.v = inr(r.value); pv.sub = pctTxt(r.pnl_pct) + ' মোট' + (r.demo ? ' · DEMO' : ''); pv.day = inr(r.day); pv.dsub = r.demo ? 'DEMO ডেটা' : ''; kp(); }).catch(() => {});
+  Promise.all([api('/api/vault/list', {}), api('/api/paper/status'), api('/api/alerts/events?limit=6'), api('/api/alerts/rules')]).then(([v, p, e, ar]) => {
+    const live = p && p.status && p.status !== 'idle';
+    body(algo, h('div', {class: 'card', style: 'padding:10px 12px'}, h('div', {class: 'kv'}, h('span', {}, 'পেপার/লাইভ সেশন'), h('span', {}, live ? badge(String(p.status).toUpperCase(), 'ok') : badge('নিষ্ক্রিয়', 'off')), h('span', {}, 'সংরক্ষিত স্ট্র্যাটেজি'), h('span', {}, (v.items || []).length), h('span', {}, 'অ্যালার্ট নিয়ম (সক্রিয়)'), h('span', {}, ar.items.filter(r => r.enabled).length)),
+      (v.items || []).slice(0, 3).map(it => h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '★ ' : '') + it.name), h('small', {style: 'color:var(--mut)'}, it.folder)))));
+    body(evs, h('div', {class: 'card', style: 'padding:4px 12px'}, e.items.length ? e.items.map(x => h('div', {class: 'ev'}, h('i', {class: 'sdot ' + ({critical: 'r', warning: 'y'}[x.severity] || 'g')}), h('div', {}, x.title.slice(0, 80), h('small', {}, tsFmt(x.ts))))) : emptyBox('bell', 'কোনো সাম্প্রতিক অ্যালার্ট নেই'), h('div', {class: 'note'}, 'অর্থনৈতিক ইভেন্ট ক্যালেন্ডারের কোনো ডেটা-উৎস নেই; এখানে শুধু আপনার অ্যালার্ট/অ্যালগো ইভেন্ট আসে।')));
   }).catch(() => {});
 }
-

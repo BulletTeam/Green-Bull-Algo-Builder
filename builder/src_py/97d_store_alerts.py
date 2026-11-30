@@ -73,6 +73,11 @@ def send_alert(uid, event_type, title, body=""):
     """ইভেন্ট-টগল দেখে Telegram/WhatsApp-এ ডেমন-থ্রেডে (১২ সেকেন্ড টাইমআউট) পাঠায় — লাইভ লুপ কখনো আটকায় না"""
     if STORE is None:
         return False
+    if event_type in ALERT_EVENT_MAP:      # অ্যালগো/ডেটা ইভেন্ট Alerts Center-এর লগেও যায়
+        try:
+            log_event(uid, "data" if event_type == "FEED_ERROR" else "algo", "critical" if event_type in ("KILL", "FEED_ERROR") else "info", title, body)
+        except Exception:
+            pass
     try:
         al = STORE.get_profile_secret(uid)["alerts"]
     except Exception:

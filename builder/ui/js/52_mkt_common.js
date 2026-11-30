@@ -36,3 +36,14 @@ function gauge(val, label) {   // 0-100
   return cv;
 }
 function mhead(title, demo, err, extra) { return h('div', {class: 'mhead'}, h('div', {class: 'h2', style: 'margin:0'}, title), demoBadge(demo, err), extra || null); }
+/* ---------- ডিজাইন-সিস্টেম কম্পোনেন্ট ---------- */
+const ptitle = (t, sub, ...act) => h('div', {class: 'ptitle'}, h('div', {}, h('h2', {}, t), sub ? h('p', {}, sub) : null), h('div', {class: 'frow', style: 'margin:0'}, act));
+const badge = (t, c) => h('span', {class: 'badge ' + (c || 'off')}, t);
+const toggle = (on, fn) => { const e = h('span', {class: 'tgl' + (on ? ' on' : ''), role: 'switch', on: {click: () => { e.classList.toggle('on'); fn(e.classList.contains('on')); }}}); return e; };
+const emptyBox = (icon, msg, sub) => h('div', {class: 'empty'}, h('span', {html: ic(icon)}), h('div', {}, msg), sub ? h('small', {}, sub) : null);
+const panel = (title, ...k) => h('div', {class: 'card', style: 'padding:12px 14px'}, title ? h('div', {class: 'h2', style: 'margin:0 0 10px'}, title) : null, ...k);
+const kpi = (icon, label, val, sub, cls) => h('div', {class: 'st ' + (cls || '')}, h('span', {class: 'ic', html: ic(icon, 24)}), h('div', {}, h('small', {}, label), h('b', {}, val), sub ? h('i', {style: 'color:var(--mut)'}, sub) : null));
+const fld = (label, el) => h('label', {class: 'f'}, h('span', {}, label), el);
+const selOpt = (opts, cur, fn) => h('select', {on: {change: e => fn(e.target.value)}}, opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', {value: v, selected: String(v) === String(cur)}, l); }));
+const sevBadge = s => badge({critical: 'CRITICAL', warning: 'WARNING', info: 'INFO'}[s] || 'INFO', {critical: 'bad', warning: 'warn', info: 'info'}[s] || 'info');
+const tsFmt = t => (t || '').replace('T', ' ').slice(0, 16);

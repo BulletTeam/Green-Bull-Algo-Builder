@@ -81,7 +81,7 @@ def default_profile_parts():
                     "zerodha": {"api_key": "", "api_secret": "", "access_token": "", "updated_at": ""},
                     "angel": {"client_id": "", "api_key": "", "totp_secret": "", "token": "", "updated_at": ""}},
         "alerts": {"telegram": {"on": False, "token": "", "chat_id": ""}, "whatsapp": {"on": False, "phone": "", "apikey": ""},
-                   "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True}},
+                   "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True, "alert_rule": True}},
         "llm": {"provider": "auto", "gemini_key": "", "anthropic_key": "", "model": "gemini-3.5-flash-lite"},
     }
 

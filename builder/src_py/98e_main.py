@@ -37,6 +37,7 @@ def main():
     sd = DATA.get("src") or {}
     ad = app_data_dir(sd.get("db_dir"))
     init_store(ad)
+    init_alerts(ad)
     mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)

@@ -57,13 +57,26 @@ def mkt_portfolio_analytics(uid):
     pk = np.maximum.accumulate(series)
     dd = float(((series - pk) / pk).min() * 100)
     day = sum(r["value"] * r["day_pct"] / (100 + r["day_pct"]) for r in rows)
+    bench = None
+    try:
+        br, bdm, _be = md_daily("^NSEI")
+        bc = np.array([r[4] for r in br], dtype=float)[-n:]
+        if len(bc) == n:
+            bret = np.diff(bc) / bc[:-1]
+            var = float(np.var(bret))
+            beta = float(np.cov(ret, bret)[0, 1] / var) if var > 0 else 0.0
+            alpha = float((ret.mean() - beta * bret.mean()) * 252 * 100)
+            bench = {"curve": [round(float(x / bc[0] * series[0]), 2) for x in bc[::max(1, len(bc) // 120)]], "ret_pct": float((bc[-1] / bc[0] - 1) * 100), "beta": beta, "alpha": alpha, "demo": bool(bdm),
+                     "corr": float(np.corrcoef(ret, bret)[0, 1])}
+    except Exception:
+        bench = None
     for r in rows:
         r["weight"] = r["value"] / tot_v * 100
     return {"demo": demo, "value": tot_v, "cost": tot_c, "pnl": tot_v - tot_c, "pnl_pct": (tot_v / tot_c - 1) * 100 if tot_c else 0, "day": day,
             "cagr": cagr * 100, "sharpe": sharpe, "maxdd": dd, "win_days": float((ret > 0).mean() * 100),
             "holdings": sorted(rows, key=lambda r: -r["value"]), "alloc": [{"name": k, "value": v, "pct": v / tot_v * 100} for k, v in sorted(sec.items(), key=lambda kv: -kv[1])],
             "curve": [round(float(x), 2) for x in series[::max(1, len(series) // 120)]],
-            "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
+            "bench": bench, "vol_ann": float(ret.std() * np.sqrt(252) * 100), "total_ret_1y": float((series[-1] / series[0] - 1) * 100), "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
 
 
 def mkt_ai(b, key):

@@ -67,7 +67,7 @@ def scan(p):
         sg = signal_of(a)
         adx = a["adx"]
         row = {"sym": s, "sector": SECTOR_OF.get(s, "—"), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
-               "vol": float(a["v"][-1]), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
+               "vol": float(a["v"][-1]), "vol_ratio": (float(a["v"][-1] / a["v"][-21:-1].mean()) if a["v"][-21:-1].mean() else None), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
                "ema20": _last(a["e20"]), "ema50": _last(a["e50"]), "signal": sg, "trend": "UP" if (a["e20"][-1] > a["e50"][-1]) else "DOWN",
                "spark": [round(float(x), 2) for x in c[-30:]]}
         rows.append(row)
@@ -175,4 +175,40 @@ def mkt_chart_data(sym, lang="bn", last=160):
     return {"sym": sym, "demo": demo, "error": err, "candles": candles,
             "ind": {"ema20": sl(a["e20"]), "ema50": sl(a["e50"]), "sma50": sl(sma50), "bb_u": sl(bu), "bb_l": sl(bl), "rsi": sl(a["rsi"]),
                     "macd": sl(a["macd"]), "sig": sl(a["sig"]), "hist": sl(a["hist"]), "adx": sl(a["adx"]) if a["adx"] is not None else []},
-            "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—")}
+            "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—"), "smc": smc_zones(a), "stats": stock_stats(a)}
+
+
+def smc_zones(a, keep=3):
+    """FVG (3-কান্ডেল ইমব্যালান্স, অপূর্ণ) + সুইং সাপোর্ট/রেজিস্ট্যান্স (৫-বার পিভট) — শুধু বন্ধ বার"""
+    h, l, c, n = a["h"], a["l"], a["c"], len(a["c"])
+    fv = []
+    for i in range(2, n):
+        if l[i] > h[i - 2]:
+            lo_, hi_, d = h[i - 2], l[i], "bull"
+        elif h[i] < l[i - 2]:
+            lo_, hi_, d = h[i], l[i - 2], "bear"
+        else:
+            continue
+        if (c[i + 1:] < lo_).any() if d == "bull" else (c[i + 1:] > hi_).any():     # মিটিগেটেড (পূরণ)
+            continue
+        fv.append({"dir": d, "lo": float(lo_), "hi": float(hi_), "t": int(a["t"][i])})
+    sw_h, sw_l = [], []
+    for i in range(5, n - 5):
+        if h[i] == h[i - 5:i + 6].max():
+            sw_h.append({"p": float(h[i]), "t": int(a["t"][i])})
+        if l[i] == l[i - 5:i + 6].min():
+            sw_l.append({"p": float(l[i]), "t": int(a["t"][i])})
+    px = float(c[-1])
+    res = sorted([x for x in sw_h if x["p"] > px], key=lambda x: x["p"])[:3]
+    sup = sorted([x for x in sw_l if x["p"] < px], key=lambda x: -x["p"])[:3]
+    return {"fvg": fv[-keep * 2:], "resistance": res, "support": sup}
+
+
+def stock_stats(a):
+    c, h, l, v = a["c"], a["h"], a["l"], a["v"]
+    n = len(c)
+    ret = lambda k: float((c[-1] / c[-1 - k] - 1) * 100) if n > k else None
+    atr = float(tr_calc(h, l, c)[-14:].mean())
+    return {"ltp": float(c[-1]), "hi52": float(h[-250:].max()), "lo52": float(l[-250:].min()), "atr": atr, "atr_pct": atr / float(c[-1]) * 100, "avg_vol": float(v[-20:].mean()),
+            "vol_ratio": float(v[-1] / v[-21:-1].mean()) if v[-21:-1].mean() else None, "r1w": ret(5), "r1m": ret(21), "r3m": ret(63), "r6m": ret(126),
+            "vol_ann": float(np.std(np.diff(c[-120:]) / c[-120:-1]) * np.sqrt(252) * 100)}

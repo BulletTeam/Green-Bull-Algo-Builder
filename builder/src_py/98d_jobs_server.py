@@ -126,6 +126,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
+            if u.path.startswith("/api/alerts/"):
+                bd = {k: v[0] for k, v in parse_qs(u.query).items()}
+                return self._json(alerts_api(u.path[len("/api/alerts/"):], bd, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 return self._json(mkt_api(u.path[len("/api/mkt/"):], bd, get_current_user(self)))
@@ -231,6 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
+            if u.path.startswith("/api/alerts/"):
+                return self._json(alerts_api(u.path[len("/api/alerts/"):], body, get_current_user(self)))
             if u.path.startswith("/api/mkt/"):
                 return self._json(mkt_api(u.path[len("/api/mkt/"):], body, get_current_user(self)))
             if u.path.startswith("/api/portfolio/") or u.path.startswith("/api/watchlist/"):
