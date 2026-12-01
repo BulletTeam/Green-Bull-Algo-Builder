@@ -1,10 +1,14 @@
-# Integration candidate - not a production release
+# Integration release gate
 
-The source trees of GB-QAI V4 and the market data/PostgreSQL branch have been
-combined. The checked-in generated builder is still the previous main version.
-Rebuild with python builder/make.py, run the complete test suite, and commit
-the rebuilt builder before promoting to main.
+The GB-QAI V4 and market data/PostgreSQL source trees are combined. The generated
+builder must be rebuilt from the merged sources and match the committed file.
+
+The integration-only CI job records a rebuilt builder on the integration branch
+only after both Python test matrices pass and the artifacts match byte-for-byte.
+No workflow here publishes to main; promotion requires reviewing the exact
+tested commit. Other branches require the checked-in builder to be current.
 
 Legacy global user and LLM state remains. PostgreSQL-backed authenticated AI
-memory, user isolation and live order execution are not certified by this merge.
-Do not expose the legacy application to multiple traders or production traffic.
+memory, full user isolation and live order execution are not certified by this
+merge. Do not expose the legacy application to multiple traders or production
+traffic. Offline smoke fixtures do not represent live financial data.

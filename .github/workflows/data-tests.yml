@@ -13,10 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.11', '3.13']
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -37,10 +40,50 @@ jobs:
           python -m unittest discover -s backend -p 'test_*.py' -v
           node backend/test_data_center_ui.js
           node backend/test_broker_settings_ui.js
+      - name: Integrated AI smoke checks
+        run: python backend/ai_v4_smoke.py
       - name: Rebuilt application artifact
         uses: actions/upload-artifact@v4
         with:
           name: rebuilt-builder-${{ matrix.python-version }}
           path: builder/algo_builder.py
-      - name: Verify committed builder is current
+      - name: Verify committed builder is current outside integration
+        if: github.ref != 'refs/heads/integration/gb-ai-v4'
         run: git diff --exit-code -- builder/algo_builder.py
+  record-tested-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/integration/gb-ai-v4'
+    needs: offline-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: rebuilt-builder-3.11
+          path: ${{ runner.temp }}/gb311
+      - uses: actions/download-artifact@v4
+        with:
+          name: rebuilt-builder-3.13
+          path: ${{ runner.temp }}/gb313
+      - name: Commit only the identical tested generated builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmp "$RUNNER_TEMP/gb311/algo_builder.py" "$RUNNER_TEMP/gb313/algo_builder.py"
+          cp "$RUNNER_TEMP/gb311/algo_builder.py" builder/algo_builder.py
+          if git diff --quiet -- builder/algo_builder.py; then
+            echo 'Generated builder already current'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- builder/algo_builder.py
+          test "$(git diff --cached --name-only)" = 'builder/algo_builder.py'
+          git commit -m "Record identical tested GB V4 generated builder"
+          git push origin HEAD:refs/heads/integration/gb-ai-v4
+          git rev-parse HEAD
+          git hash-object builder/algo_builder.py
