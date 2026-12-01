@@ -1,0 +1,123 @@
+"""Bounded Termux orchestration; a successful exit does not certify coverage."""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+ROOT = Path(__file__).resolve().parent
+HOME = Path(os.environ.get('GB_HOME', str(Path.home() / 'greenbull-data')))
+
+
+def plan(home, env, day):
+    # name, argv, repeat seconds, maximum run seconds, prerequisite
+    jobs = [('universe', ['equity_ingest.py', 'universe'], 86400, 180, None)]
+    if env.get('DHAN_ACCESS_TOKEN'):
+        start = day - dt.timedelta(days=365 * 5 - 2)
+        jobs += [('manifest', ['dhan_manifest.py', '--start', start.isoformat()], 86400, 300, 'universe'),
+                 ('dhan', ['dhan_ingest.py', 'sync', '--limit', '20'], 3600, 1800, 'manifest')]
+    if (home / 'upstox_token.txt').is_file():
+        jobs += [('upstox_spot', ['downloader.py'], 86400, 1800, None),
+                 ('upstox_futures', ['futures.py'], 86400, 1800, None),
+                 ('upstox_options', ['options.py'], 86400, 1800, 'upstox_spot')]
+    jobs += [('equity_prices', ['equity_batch.py', 'prices', '--limit', '100'], 900, 1800, 'universe'),
+             ('equity_fundamentals', ['equity_batch.py', 'fundamentals', '--limit', '100'], 900, 1800, 'universe'),
+             ('shareholding', ['shareholding_ingest.py', 'sync', '--limit', '30'], 3600, 1800, 'universe'),
+             ('normalize', ['normalize_data.py', 'sync'], 3600, 1800, None)]
+    if (home / 'gb_gaps.db').is_file():
+        jobs += [('audit', ['gap_recovery.py', 'audit', '--from', (day-dt.timedelta(days=30)).isoformat(), '--to', day.isoformat()], 86400, 1800, None),
+                 ('queue', ['gap_recovery.py', 'queue'], 3600, 300, 'audit')]
+    return jobs
+
+
+def eligible(job, state, stamp):
+    name, _, interval, _, dependency = job
+    if dependency and state.get(dependency, {}).get('status') != 'exited_zero':
+        return False
+    old = state.get(name, {})
+    wait = interval if old.get('status') == 'exited_zero' else 900
+    return stamp - old.get('at', 0) >= wait
+
+
+def save(path, state):
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(state, indent=2))
+    os.replace(tmp, path)
+
+
+def environment(home, environ):
+    env = dict(environ, GB_HOME=str(home))
+    token = home / 'dhan_access_token.txt'
+    if not env.get('DHAN_ACCESS_TOKEN') and token.is_file() and not token.stat().st_mode & 0o077:
+        env['DHAN_ACCESS_TOKEN'] = token.read_text().strip()
+    return env
+
+
+def guarded(args, home, env, reserve, timeout, poll=2):
+    if shutil.disk_usage(home).free < reserve:
+        return 'low_storage'
+    p = subprocess.Popen([sys.executable, *args], cwd=ROOT, env=env, start_new_session=True)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            rc = p.poll()
+            if rc is not None: return 'exited_zero' if rc == 0 else 'failed'
+            if shutil.disk_usage(home).free < reserve: return 'low_storage'
+            if time.monotonic() >= deadline: return 'timeout'
+            time.sleep(poll)
+    finally:
+        if p.poll() is None:
+            try: os.killpg(p.pid, signal.SIGINT)
+            except ProcessLookupError: pass
+            try: p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                p.wait()
+
+
+def cycle(jobs, state, path, runner, clock=time.time):
+    for job in jobs:
+        name, args, _, timeout, dependency = job
+        if not eligible(job, state, clock()): continue
+        try: result = runner(args, timeout)
+        except OSError: result = 'failed'
+        state[name] = {'at': int(clock()), 'status': result}
+        save(path, state)
+        print(name, result, flush=True)
+        if result == 'low_storage': break
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('command', choices=['sync', 'status', 'loop'])
+    p.add_argument('--min-free-gb', type=float, default=5)
+    a = p.parse_args()
+    if not 1 <= a.min_free_gb <= 100: p.error('invalid reserve')
+    HOME.mkdir(parents=True, exist_ok=True)
+    path = HOME / 'central_sync_state.json'
+    if a.command == 'status':
+        print(path.read_text() if path.exists() else '{}')
+        return
+    with open(HOME / '.central_sync.lock', 'a') as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('Central sync already running')
+            return
+        state = json.loads(path.read_text()) if path.exists() else {}
+        while True:
+            env = environment(HOME, os.environ)
+            day = dt.datetime.now(IST).date()
+            cycle(plan(HOME, env, day), state, path,
+                  lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout))
+            if a.command == 'sync': break
+            time.sleep(900)
+
+if __name__ == '__main__': main()
