@@ -18,6 +18,38 @@ class Tests(unittest.TestCase):
         plan(self.c,self.manifest,self.end)
         plan(self.c,self.manifest,dt.date(2025,1,3))
         self.assertEqual(self.c.execute('select start,end from jobs order by start').fetchall(),[('2025-01-01','2025-01-02'),('2025-01-02','2025-01-03')])
+    def test_planner_fills_internal_hole(self):
+        key=self.c.execute('select id from series').fetchone()[0]
+        self.c.execute('insert into jobs(series_id,start,end) values (?,?,?)',(key,'2025-01-05','2025-01-07'))
+        plan(self.c,self.manifest,dt.date(2025,1,9))
+        self.assertEqual(self.c.execute('select start,end from jobs order by start').fetchall(),[('2025-01-01','2025-01-02'),('2025-01-02','2025-01-05'),('2025-01-05','2025-01-07'),('2025-01-07','2025-01-09')])
+    def test_earlier_start_no_overlap(self):
+        self.manifest[0]['start']='2024-12-01'
+        plan(self.c,self.manifest,self.end)
+        jobs=self.c.execute('select start,end from jobs order by start').fetchall()
+        self.assertEqual(jobs[0][0],'2024-12-01')
+        self.assertEqual(jobs[-1][1],'2025-01-02')
+        self.assertTrue(all(a[1]==b[0] for a,b in zip(jobs,jobs[1:])))
+    def test_invalid_window(self):
+        with self.assertRaises(ValueError): list(windows(dt.date(2025,1,1),self.end,0))
+    def test_active_futures_priority(self):
+        spec={'securityId':'999','exchangeSegment':'NSE_FNO','instrument':'FUTIDX','interval':'1','oi':True}
+        plan(self.c,[{'endpoint':'intraday','spec':spec,'start':'2025-01-01'}],self.end)
+        called=[]
+        def request(endpoint,spec,lo,hi):
+            called.append(spec['instrument']); return {'timestamp':[]}
+        run(self.c,limit=1,requester=request,delay=0)
+        self.assertEqual(called,['FUTIDX'])
+    def test_backfill_not_starved_by_futures(self):
+        for sid in ('999','998'):
+            spec={'securityId':sid,'exchangeSegment':'NSE_FNO','instrument':'FUTIDX','interval':'1','oi':True}
+            plan(self.c,[{'endpoint':'intraday','spec':spec,'start':'2025-01-01'}],self.end)
+        called=[]
+        def request(endpoint,spec,lo,hi):
+            called.append(spec['instrument'])
+            return self.payload if endpoint=='rollingoption' else {'timestamp':[]}
+        run(self.c,limit=2,requester=request,delay=0)
+        self.assertEqual(called,['FUTIDX','OPTIDX'])
     def test_success_idempotent(self):
         run(self.c,requester=lambda *a:self.payload,delay=0)
         run(self.c,requester=lambda *a:self.fail('completed job called again'),delay=0)

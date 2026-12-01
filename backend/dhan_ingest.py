@@ -33,6 +33,7 @@ def connect(path):
 
 
 def windows(start, end, days):
+    if days <= 0: raise ValueError('window size must be positive')
     while start < end:
         stop = min(start + dt.timedelta(days=days), end)
         yield start.isoformat(), stop.isoformat()
@@ -56,17 +57,20 @@ def plan(c, manifest, end):
         key = hashlib.sha256((endpoint+raw).encode()).hexdigest()
         start = dt.date.fromisoformat(item['start'])
         stop = min(end,dt.date.fromisoformat(item['end'])) if item.get('end') else end
-        # Stable closed windows; only the current tail changes. Daily jobs are
-        # used for the latest days so repeated planning is idempotent.
+        # Subtract all previously planned intervals, including recovery jobs.
+        # A later job must never hide a hole earlier in the same window.
         days = {'rollingoption':30,'intraday':90,'historical':365}[endpoint]
         with c:
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
-            for lo,hi in windows(start,stop,days):
-                # Do not create overlapping tail jobs after a previous tail was queued.
-                prev = c.execute('SELECT max(end) FROM jobs WHERE series_id=? AND start>=? AND end<=?',(key,lo,hi)).fetchone()[0]
-                lo = max(lo,prev) if prev else lo
-                if lo < hi:
-                    c.execute('INSERT OR IGNORE INTO jobs(series_id,start,end) VALUES (?,?,?)',(key,lo,hi))
+            cursor, finish = start.isoformat(), stop.isoformat()
+            existing = c.execute('SELECT start,end FROM jobs WHERE series_id=? AND end>? AND start<? ORDER BY start,end',
+                                 (key,cursor,finish)).fetchall()
+            for lo,hi in existing + [(finish,finish)]:
+                if cursor < lo:
+                    for a,b in windows(dt.date.fromisoformat(cursor),dt.date.fromisoformat(min(lo,finish)),days):
+                        c.execute('INSERT OR IGNORE INTO jobs(series_id,start,end) VALUES (?,?,?)',(key,a,b))
+                cursor = max(cursor,hi)
+                if cursor >= finish: break
 
 
 def decode(payload, endpoint, spec, lo, hi):
@@ -127,10 +131,15 @@ def fetch(endpoint,spec,lo,hi):
 
 
 def run(c, limit=100, requester=fetch, delay=1):
-    jobs = c.execute('''SELECT j.series_id,j.start,j.end,j.attempts,s.endpoint,s.spec
+    # Reserve capacity for contracts that will expire, without starving old spot/options.
+    jobs = c.execute('''WITH ready AS (
+        SELECT j.series_id,j.start,j.end,j.attempts,s.endpoint,s.spec,
+        CASE WHEN s.endpoint='intraday' AND json_extract(s.spec,'$.instrument') IN ('FUTIDX','FUTSTK') THEN 0 ELSE 1 END AS kind
         FROM jobs j JOIN series s ON s.id=j.series_id
-        WHERE j.status!='received' AND j.next_try<=? ORDER BY j.end DESC,j.attempts,j.series_id LIMIT ?''',
-        (int(time.time()),limit)).fetchall()
+        WHERE j.status!='received' AND j.next_try<=?), ranked AS (
+        SELECT *,row_number() OVER (PARTITION BY kind ORDER BY attempts,end,series_id,start) AS rn FROM ready)
+        SELECT series_id,start,end,attempts,endpoint,spec FROM ranked
+        ORDER BY rn,kind LIMIT ?''', (int(time.time()),limit)).fetchall()
     for key,lo,hi,attempts,endpoint,raw in jobs:
         try:
             spec=json.loads(raw)
