@@ -3625,9 +3625,13 @@ def mkt_global():
         try:
             rr, dm, er = md_daily(x[0])
             c = [r[4] for r in rr]
-            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": dm}
+            if dm or len(c)<2 or not all(math.isfinite(v) and v>0 for v in c[-30:]):
+                raise ValueError('No verified price')
+            date = (dt.datetime(1970,1,1)+dt.timedelta(seconds=int(rr[-1][0]))).date().isoformat()
+            source = 'db' if x[0] in ('^NSEI','^NSEBANK','^BSESN') else 'web'
+            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": False, "asof":date, "source":source}
         except Exception as e:
-            return {"sym": x[0], "name": x[1], "ltp": None, "pct": 0, "spark": [], "demo": True}
+            return {"sym": x[0], "name": x[1], "ltp": None, "pct": None, "spark": [], "demo": False, "error":"Price unavailable"}
     with ThreadPoolExecutor(5) as ex:
         out = list(ex.map(one, GLOBAL_IDX))
     demo = any(o["demo"] for o in out)
@@ -10447,6 +10451,9 @@ def vault_api(op, b):
 # =====================================================================
 import select
 import socket
+import sqlite3 as _chart_sql
+from pathlib import Path as _ChartPath
+from contextlib import closing as _chart_close
 
 CHART_FEEDS = {}
 CHART_CFG = {}                      # cfg-id -> settings (UI-র বর্তমান স্ট্র্যাটেজি; সিগন্যাল/ইন্ডিকেটরের জন্য)
@@ -10489,6 +10496,45 @@ def _d_rows(D, lo_day, hi_day):
     return list(zip(D.t[m].tolist(), D.o[m].tolist(), D.h[m].tolist(), D.l[m].tolist(), D.c[m].tolist(), D.v[m].tolist()))
 
 
+def _chart_clock(now=None):
+    return now or dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+
+
+def _chart_session(now=None):
+    now = _chart_clock(now)
+    m = now.hour * 60 + now.minute
+    return now.weekday() < 5 and 555 <= m < 930
+
+
+def _chart_meta(source, ts, tf, now=None):
+    now = _chart_clock(now)
+    epoch = dt.datetime(1970, 1, 1)
+    latest = epoch + dt.timedelta(minutes=int(ts[-1])) if ts else None
+    age = (now.replace(tzinfo=None) - latest).total_seconds() / 60 if latest else None
+    return {"source": source, "asof": latest.strftime("%Y-%m-%d %H:%M") if latest else None,
+            "market_status": "REGULAR HOURS (calendar unverified)" if _chart_session(now) else "MARKET CLOSED (regular hours)",
+            "stale": age is None or age < 0 or (_chart_session(now) and age > max(15, tf * 3)) or age > 1440 * 4}
+
+
+def _chart_db_rows(symbol, days):
+    src = DATA.get("src") or {}
+    if src.get("mode") != "db" or not src.get("db_dir"):
+        return None
+    inst = _symbol_inst(symbol)
+    if inst not in ("BN", "N50", "FIN", "SEN"):
+        return []
+    path = _ChartPath(src["db_dir"]).resolve() / "gb.db"
+    with _chart_close(_chart_sql.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as c:
+        hi = c.execute("SELECT max(t) FROM bars WHERE instr=?", (inst,)).fetchone()[0]
+        if hi is None:
+            return []
+        lo = (hi // 1440 - max(10, days * 2 + 10)) * 1440
+        rows = c.execute("SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? ORDER BY t", (inst,lo)).fetchall()
+    rows = [r for r in rows if 555 <= r[0] % 1440 < 930]
+    keep = set(sorted({r[0] // 1440 for r in rows})[-days:])
+    return [r for r in rows if r[0] // 1440 in keep]
+
+
 class DBChartFeed(ChartFeed):
     name = "db"
 
@@ -10503,11 +10549,20 @@ class DBChartFeed(ChartFeed):
         return du[-max(1, n):]
 
     def history(self, days):
+        try:
+            rows = _chart_db_rows(self.symbol, days)
+            if rows is not None:
+                if not rows:
+                    self.note = "No stored candles for this index"
+                return rows
+        except (_chart_sql.Error, OSError, ValueError):
+            self.note = "Local chart database unavailable"
+            return []
         if not self._ok():
-            self.note = "এই সিম্বলের ইতিহাস ডেটাবেসে নেই (লোড করা: %s)" % (DATA.get("src") or {}).get("inst")
+            self.note = "No stored candles for this index"
             return []
         ds = self._last_days(days)
-        return _d_rows(DATA["D"], ds[0], ds[-1])
+        return _d_rows(DATA["D"], ds[0], ds[-1]) if ds else []
 
 
 class ReplayChartFeed(DBChartFeed):
@@ -10551,12 +10606,7 @@ class UpstoxChartFeed(DBChartFeed):
             raise ValueError("লাইভের জন্য সিম্বল অজানা: %s (BN, N50, FIN, SEN)" % symbol)
 
     def history(self, days):
-        if not self._ok():
-            return []
-        ds = self._last_days(days)
-        today = day_int(dt.datetime.now().date().isoformat())
-        hi = ds[-1] if ds[-1] < today else (ds[-2] if len(ds) > 1 else ds[-1])
-        return _d_rows(DATA["D"], ds[0], hi)
+        return super().history(days)
 
     def poll(self):
         try:
@@ -10591,6 +10641,10 @@ def _agg(rows, tf, into=None):
     """বেস-সারি → tf-মিনিটের বার; ফেরত: {bucket: [o,h,l,c,v]}"""
     out = {} if into is None else into
     for t, o, h_, l, c, v in rows:
+        if any(x is None or not math.isfinite(x) or x <= 0 for x in (o,h_,l,c)) or h_ < max(o,l,c) or l > min(o,c):
+            continue
+        if v is None or not math.isfinite(v) or v < 0:
+            v = None  # Missing index volume must not discard a valid price candle.
         b = _bucket(t, tf)
         x = out.get(b)
         if x is None:
@@ -10599,7 +10653,7 @@ def _agg(rows, tf, into=None):
             x[1] = max(x[1], h_)
             x[2] = min(x[2], l)
             x[3] = c
-            x[4] += v
+            x[4] = x[4] + v if x[4] is not None and v is not None else None
     return out
 
 
@@ -10728,11 +10782,11 @@ def _peer_closed(conn):
 def _pick_feed(name):
     if name in ("", "auto", None):
         try:
-            if profile_token(get_current_user(), "upstox"):
+            if _chart_session() and profile_token(get_current_user(), "upstox"):
                 return "upstox"
         except Exception:
             pass
-        return "replay"
+        return "db"
     return name
 
 
@@ -10796,7 +10850,8 @@ def chart_stream(h, q):
         _sse(wf, "history", {"symbol": symbol, "tf": tf, "feed": feed.name, "feeds": list(CHART_FEEDS), "note": feed.note,
                              "bars": [{"time": _ist_sec(t), "open": bars[t][0], "high": bars[t][1], "low": bars[t][2], "close": bars[t][3], "volume": bars[t][4]} for t in ts],
                              "ind": [{"id": i, "color": col, "data": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if v is not None]} for i, col, dd in inds],
-                             "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST"})
+                             "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST",
+                             **_chart_meta('replay' if feed.name == 'replay' else 'db', ts, tf)})
         prev_snap = {t: tuple(bars[t]) for t in bars}
         lo_day, hi_day = (ts[0] // 1440, ts[-1] // 1440) if ts else (0, 0)
         want_sig = g("signals", "1") != "0"
@@ -10841,7 +10896,7 @@ def chart_stream(h, q):
                         cset = set(chg)
                         _sse(wf, "bar", {"bars": [{"time": _ist_sec(b), "open": bars[b][0], "high": bars[b][1], "low": bars[b][2], "close": bars[b][3], "volume": bars[b][4]} for b in chg],
                                          "ind": [{"id": i, "color": col, "points": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if t in cset]} for i, col, dd in inds],
-                                         "ltp": c_[-1], "prev_close": prev_close(ts, c_)})
+                                         "ltp": c_[-1], "prev_close": prev_close(ts, c_), **_chart_meta(feed.name, ts, tf)})
                         for b in chg:
                             prev_snap[b] = tuple(bars[b])
                 if feed.note != last_note:
@@ -10890,14 +10945,24 @@ def ticker_data():
     items, live_n = [], 0
     for k, nm in TICK_NAMES:
         it = {"sym": k, "name": nm, "ltp": None, "chg": None, "pct": None, "src": None}
-        if tok and k in LIVE_KEYS:
+        if tok and k in LIVE_KEYS and _chart_session():
             try:
                 st, rows = make_feed("upstox").spot_today(LIVE_KEYS[k])
                 if st == 200 and rows:
                     ltp, ref = rows[-1][4], rows[0][1]
-                    it.update(ltp=ltp, chg=ltp - ref, pct=(ltp - ref) / ref * 100 if ref else 0, src="live")
+                    it.update(ltp=ltp, chg=None, pct=None, src="upstox", **_chart_meta('upstox',[rows[-1][0]],1))
                     live_n += 1
             except Exception:
+                pass
+        if it['ltp'] is None:
+            try:
+                rows = DBChartFeed(k,{}).history(2)
+                if rows:
+                    last = rows[-1]; old = next((r for r in reversed(rows) if r[0]//1440 < last[0]//1440), None)
+                    pc = old[4] if old else None
+                    if last[4] is not None and math.isfinite(last[4]) and last[4] > 0:
+                        it.update(ltp=last[4],chg=last[4]-pc if pc else None,pct=(last[4]/pc-1)*100 if pc else None,src='db',**_chart_meta('db',[last[0]],1))
+            except (ValueError, OSError, _chart_sql.Error):
                 pass
         if it["ltp"] is None and D is not None and ((inst or "BN") == k):
             days = np.unique(D.day)
@@ -14174,6 +14239,15 @@ table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}t
 @media(max-width:600px){.mhead::after{width:60%;opacity:.4}.mhead .h2{font-size:18px!important}}
 .dgrid{grid-template-columns:minmax(0,1fr)}@media(min-width:900px){.dgrid{grid-template-columns:repeat(12,minmax(0,1fr))}}
 .dgrid>*{min-width:0}.seg{max-width:100%}main{overflow-x:clip}main>section{min-width:0;max-width:100%}
+
+/* Dashboard chart owns its canvas; generic canvas / table styles must not distort it. */
+.lbox canvas{border:0!important;border-radius:0!important;background:transparent!important}
+.lbox table{border-collapse:separate;width:auto}
+.chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;color:var(--mut);z-index:3;pointer-events:none}
+.chart-empty[hidden]{display:none}
+.chart-asof{font-size:11px;overflow-wrap:anywhere}
+.dashboard-coverage{overflow-wrap:anywhere;margin:6px 0 12px}
+@media(max-width:600px){.herobn{background-position:center;background-size:contain;height:clamp(110px,31vw,180px)}.lbox{height:300px!important}.lcard .lchg{white-space:normal}}
 /* ============================================================
    GREEN BULL — PRO LAYER (98_pro.css)
    সবার শেষে লোড হয় (make.py নাম অনুযায়ী সাজায়)।
@@ -15930,7 +16004,7 @@ function drawPayoff() {
 const mk = (p, b) => api('/api/mkt/' + p, b || {});
 const demoBadge = (d, err) => d ? h('span', {class: 'demo', title: err || 'আসল সোর্স থেকে ডেটা আসেনি'}, 'DEMO ডেটা') : null;
 const pctCls = v => v > 0 ? 'up' : v < 0 ? 'dn' : '';
-const pctTxt = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const pctTxt = v => typeof v !== 'number' || !Number.isFinite(v) ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
 const sigPill = s => h('span', {class: 'sig ' + (s || '').toLowerCase()}, s === 'NEUTRAL' ? 'HOLD' : s);
 function tabs(items, cur, on) {
   const box = h('div', {class: 'seg'});
@@ -16435,12 +16509,13 @@ async function renderPortAna() {
       tabs([['ov', 'Overview'], ['hold', 'Holdings'], ['alloc', 'Allocation']], PF.tab, k => { PF.tab = k; draw(); }));
     const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(box);
     try {
-      const r = await mk('portfolio'); box.innerHTML = '';
+      const r = await homeRequest('/api/mkt/portfolio', {}); box.innerHTML = '';
+      if (!r.empty && (r.demo || !Number.isFinite(r.value) || !Number.isFinite(r.day))) throw new Error('Verified portfolio valuation unavailable');
       if (r.empty) { box.append(h('div', {class: 'card', style: 'padding:14px'}, h('b', {}, 'কোনো হোল্ডিং নেই'), h('div', {class: 'note'}, 'প্রোফাইল (👤) → Portfolio থেকে স্টক, পরিমাণ ও গড় দাম যোগ করুন।'))); return; }
       box.append(demoBadge(r.demo) || '');
       if (PF.tab === 'ov') box.append(aiPortShield());
       const tile = (ic, l, v, sub, c) => h('div', {class: 'st ' + (c || '')}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {}, v), h('i', {class: sub && sub[0] === '-' ? 'dn' : 'up'}, sub || '')));
-      if (PF.tab === 'ov') box.append(h('div', {class: 'sg'}, tile('💼', 'Portfolio Value', inr(r.value), 'বিনিয়োগ ' + inr(r.cost)), tile('📈', 'মোট P&L', inr(r.pnl), pctTxt(r.pnl_pct), 'p'), tile('☀', 'আজকের P&L', inr(r.day), '', 'y'), tile('🛡', 'Max Drawdown', r.maxdd.toFixed(1) + '%', '১ বছর', 'r')),
+      if (PF.tab === 'ov') box.append(h('div', {class: 'sg'}, tile('💼', 'Portfolio Value', inr(r.value), 'বিনিয়োগ ' + inr(r.cost)), tile('📈', 'মোট P&L', inr(r.pnl), pctTxt(r.pnl_pct), 'p'), tile('☀', 'Last stored session P&L', inr(r.day), '', 'y'), tile('🛡', 'Max Drawdown', r.maxdd.toFixed(1) + '%', '১ বছর', 'r')),
         h('div', {class: 'h2'}, 'ভ্যালু কার্ভ'), h('div', {class: 'card', style: 'padding:10px'}, (() => { const cv = h('canvas', {class: 'spark'}); setTimeout(() => spark(cv, r.curve.map(v => v - r.curve[0]), '#2cff7d'), 30); return cv; })(), h('div', {class: 'note', style: 'margin:4px 0 0'}, r.curve_note)));
       if (PF.tab === 'hold') box.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['স্টক', 'পরিমাণ', 'গড়', 'দাম', 'P&L', 'ওজন'].map(x => h('th', {}, x)))), h('tbody', {}, r.holdings.map(x => h('tr', {on: {click: () => openMChart(x.sym)}}, h('td', {}, h('b', {}, x.sym), h('small', {}, x.sector)), h('td', {}, x.qty), h('td', {}, fmtP(x.avg)), h('td', {}, fmtP(x.ltp)), h('td', {class: pctCls(x.pnl)}, inr(x.pnl), h('small', {}, pctTxt(x.pnl_pct))), h('td', {}, x.weight.toFixed(1) + '%')))))));
       if (PF.tab === 'alloc') { const dn = donut(r.alloc.map(a => ({v: a.value})), 170); box.append(h('div', {class: 'card', style: 'padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap'}, dn.cv, h('div', {style: 'flex:1;min-width:150px'}, r.alloc.map((a, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k % 8]}, '● ' + a.name), h('span', {}, a.pct.toFixed(1) + '%')))))); }
@@ -16452,8 +16527,9 @@ async function renderPortAna() {
 /* ---------- Portfolio Analytics (আলাদা পেজ): ঝুঁকি, এক্সপোজার, অ্যাট্রিবিউশন, বেঞ্চমার্ক ---------- */
 async function renderPortfolioAnalytics() {
   const root = $('#t-pfa'); root.innerHTML = ''; root.append(ptitle('Portfolio Analytics', 'ঝুঁকি, এক্সপোজার, অবদান ও বেঞ্চমার্ক (বর্তমান হোল্ডিং × ১ বছরের দৈনিক ডেটা)')); const box = h('div', {}, h('div', {class: 'skel', style: 'height:160px'})); root.append(box);
-  let r; try { r = await mk('portfolio'); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
+  let r; try { r = await homeRequest('/api/mkt/portfolio', {}); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
   box.innerHTML = ''; if (r.empty) { box.append(emptyBox('wallet', 'কোনো হোল্ডিং নেই', 'Portfolio পেজ থেকে হোল্ডিং যোগ করুন।')); return; }
+  if (r.demo || !Array.isArray(r.holdings) || !Number.isFinite(r.value)) {box.append(emptyBox('warn','Portfolio data unavailable','Verified stored prices required'));return;}
   const b = r.bench, top3 = r.holdings.slice(0, 3).reduce((a, x) => a + x.weight, 0), hhi = r.holdings.reduce((a, x) => a + (x.weight / 100) ** 2, 0);
   box.append(demoBadge(r.demo) || '', h('div', {class: 'sg'}, kpi('analytics', 'CAGR (আনুমানিক)', r.cagr.toFixed(1) + '%', '১ বছর'), kpi('scale', 'Sharpe', r.sharpe.toFixed(2), 'rf = 0', 'p'), kpi('shield', 'Max Drawdown', r.maxdd.toFixed(1) + '%', 'ভোলাটিলিটি ' + r.vol_ann.toFixed(0) + '%', 'r'), kpi('trophy', 'জেতা দিন', r.win_days.toFixed(0) + '%', '', 'y')));
   const cv = h('canvas', {class: 'spark', style: 'height:150px'});
@@ -17009,10 +17085,10 @@ function loadLW() {
   });
   return LW_P;
 }
-function fmtP(x) { return x == null ? '—' : Number(x).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+function fmtP(x) { return typeof x !== 'number' || !Number.isFinite(x) ? '—' : x.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 /* অভিন্ন চার্ট-র‍্যাপার: LW বা canvas — দুটোর ইন্টারফেস একই */
 const okNum = v => typeof v === 'number' && isFinite(v);
-const okBar = b => b && okNum(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.high >= b.low;
+const okBar = b => b && okNum(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.low > 0 && b.high >= Math.max(b.open,b.close,b.low) && b.low <= Math.min(b.open,b.close);
 function makeChartWrap(el, lw) {
   const BARS = new Map(), IND = new Map(); let MK = [];
   const sorted = () => [...BARS.values()].sort((a, b) => a.time - b.time);
@@ -17051,8 +17127,9 @@ function makeChartWrap(el, lw) {
   const draw = () => {
     const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
     const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
-    const all = sorted(); if (!all.length) return;
-    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 56, cw = (W - PW) / Math.max(bars.length, 1);
+    const all = sorted(); if (!all.length || W < 90 || H < 50) return;
+    off = Math.min(Math.max(0,off),Math.max(0,all.length-1));
+    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 68, cw = (W - PW) / Math.max(bars.length, 1);
     let lo = Math.min(...bars.map(b => b.low)), hi = Math.max(...bars.map(b => b.high)); const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
     const y = v => 6 + (hi - v) / (hi - lo) * (H - 28), t0 = bars[0].time, idx = new Map(bars.map((b, i) => [b.time, i]));
     g.strokeStyle = 'rgba(46,226,125,.08)'; g.fillStyle = '#7f948a'; g.font = '10px sans-serif';
@@ -17065,7 +17142,7 @@ function makeChartWrap(el, lw) {
       if (m.shape === 'arrowUp') { const yy = y(b.low) + 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy + 9); g.lineTo(x + 5, yy + 9); g.fill(); }
       else if (m.shape === 'arrowDown') { const yy = y(b.high) - 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy - 9); g.lineTo(x + 5, yy - 9); g.fill(); }
       else { g.beginPath(); g.arc(x, y((b.high + b.low) / 2), 3, 0, 7); g.fill(); } });
-    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCDate()).padStart(2,'0')+'/'+String(d.getUTCMonth()+1).padStart(2,'0')+' '+String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0'); };
     [0, .5, 1].forEach(f => { const b = bars[Math.min(bars.length - 1, Math.floor(f * (bars.length - 1)))]; g.fillText(fm(b.time), Math.max(0, f * (W - PW) - 12), H - 4); });
   };
   const LINE_COL = {}; let dr = 0; const sched = () => { cancelAnimationFrame(dr); dr = requestAnimationFrame(draw); };
@@ -17074,7 +17151,7 @@ function makeChartWrap(el, lw) {
   cv.addEventListener('wheel', e => { e.preventDefault(); view = Math.max(20, Math.min(400, view + (e.deltaY > 0 ? 10 : -10))); sched(); }, {passive: false});
   const ro = new ResizeObserver(sched); ro.observe(el);
   return {kind: 'canvas',
-    setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.forEach(b => BARS.set(b.time, b)); sched(); },
+    setData(bars) { BARS.clear(); off=0; bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); },
     setInd(id, color, data) { LINE_COL[id] = color; IND.set(id, new Map(data.map(d => [d.time, d.value]))); sched(); },
     updInd(id, color, pts) { LINE_COL[id] = color; const m = IND.get(id) || new Map(); IND.set(id, m); pts.forEach(p => p.value == null ? m.delete(p.time) : m.set(p.time, p.value)); sched(); },
     setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, destroy() { ro.disconnect(); cv.remove(); }};
@@ -17086,43 +17163,52 @@ function liveChartCard(o) {
   const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
   const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
   const sum = h('summary', {}, h('span', {html: ic('chart', 16)}), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
-  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, '');
+  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, ''), empty = h('div',{class:'chart-empty'},'Loading candles…');
+  const asof = h('div',{class:'note chart-asof'},'Awaiting price timestamp');
+  let lastMeta=null;
   const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
   const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
   const selF = h('select', {}, [['auto', 'Auto'], ['upstox', 'Upstox লাইভ'], ['replay', 'রিপ্লে (ডেমো)'], ['db', 'শুধু ডেটাবেস']].map(([v, t]) => h('option', {value: v, selected: v === o.feed}, t)));
   const ovs = {ema20: ['EMA 20', true], ema50: ['EMA 50', true], st: ['Supertrend', true]};
   const ovc = Object.entries(ovs).map(([k, [t, on]]) => { const c = h('input', {type: 'checkbox', checked: on}); c.dataset.k = k; c.addEventListener('change', start); return h('label', {}, c, t); });
   const ctl = h('div', {class: 'lctl'}, selS, selT, selF, ovc, h('button', {class: 'btn s', on: {click: start}}, '↻'));
-  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, stat));
+  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, asof, stat));
   const setStat = (t, on) => { stat.innerHTML = ''; stat.append(h('span', {class: 'lst-dot' + (on ? ' on' : '')}), t || ''); };
   const stop = () => { ST.gen++; if (ST.es) { ST.es.close(); ST.es = null; } };
-  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); if (pc && v != null) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
+  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); chg.textContent=''; if (Number.isFinite(pc) && pc>0 && Number.isFinite(v)) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
   async function start() {
     stop(); const gen = ST.gen;
-    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.innerHTML = '';
+    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.replaceChildren();
+    lastMeta=null; bFeed.textContent='LOADING'; showLtp(null,null); asof.textContent='Awaiting price timestamp';
+    empty.textContent='Loading candles…'; empty.hidden=false; box.append(empty);
     setStat('চার্ট লোড হচ্ছে…', false);
-    const lw = await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
-    ST.chart = makeChartWrap(box, lw);
+    const lw = o.renderer === 'canvas' ? false : await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
+    try { ST.chart = makeChartWrap(box, lw); } catch(e) {box.replaceChildren(empty);ST.chart=makeChartWrap(box,false);}
+    box.append(empty);
     let cfg = ''; try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}
     const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
-    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '');
+    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '') + (o.signals===false?'&signals=0':'');
     bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
     const es = new EventSource(url); ST.es = es; const cols = {};
+    const showMeta = d => {lastMeta=d; bFeed.textContent=d.source==='replay'?'REPLAY':d.source==='upstox'?'UPSTOX':'DB';
+      asof.textContent=(d.asof?'As of '+d.asof+' IST':'No verified candle timestamp')+' · '+(d.market_status||'Market status unavailable')+(d.stale?' · STALE':'');};
+    const failChart = msg => {setStat(msg,false); if(!lastMeta){empty.hidden=false;empty.textContent=msg; bFeed.textContent='UNAVAILABLE';}};
     es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
-      bFeed.textContent = d.feed === 'upstox' ? 'LIVE' : d.feed === 'replay' ? 'REPLAY' : 'DB'; bTf.textContent = d.tf + 'm';
-      ST.chart.setData(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.setInd(i.id, i.color, i.data); }); showLtp(d.ltp, d.prev_close);
+      showMeta(d); bTf.textContent = d.tf + 'm';
+      const bars=(d.bars||[]).filter(okBar); ST.chart.setData(bars); (d.ind||[]).forEach(i=>{cols[i.id]=i.color;ST.chart.setInd(i.id,i.color,i.data||[]);});
+      empty.hidden=bars.length>0; empty.textContent=d.note||'No verified candles — select DB or open Data Center'; showLtp(bars.length?bars[bars.length-1].close:null,d.prev_close);
       if (ST.chart.kind === 'lw') setTimeout(() => { if (gen !== ST.gen || !ST.chart || ST.chart.kind !== 'lw') return; let ok = true; try { ok = ST.chart.probe(); } catch (e) { ok = false; }
         if (!ok) { const dm = ST.chart.dump(); ST.chart.destroy(); box.innerHTML = ''; ST.chart = makeChartWrap(box, false); ST.chart.setData(dm.bars); dm.ind.forEach((v, k) => ST.chart.setInd(k, cols[k] || '#2ee27d', v)); if (dm.mk.length) ST.chart.setMarkers(dm.mk); setStat('LW চার্ট আঁকতে পারেনি — ইন-বিল্ট চার্টে দেখানো হচ্ছে', true); } }, 700);
-      setStat(d.note || (d.bars.length + ' বার · লাইভ আপডেট চলছে'), d.feed !== 'db'); if (!d.bars.length) setStat(d.note || 'কোনো ডেটা নেই', false); });
-    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.chart.update(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points); }); showLtp(d.ltp, d.prev_close || ST.prevClose); });
+      setStat(d.note || (bars.length ? bars.length+' verified-format candles · '+(d.feed==='upstox'?'Upstox polling':'Stored history') : 'No verified candles'), bars.length>0 && !d.stale); });
+    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data), bars=(d.bars||[]).filter(okBar); if(!bars.length)return; ST.chart.update(bars); (d.ind||[]).forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points||[]); }); empty.hidden=true;showMeta(d);showLtp(d.ltp, d.prev_close || ST.prevClose);setStat(d.stale?'Last available candle is stale':'Candles received',!d.stale); });
     es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
-    es.addEventListener('status', e => { if (gen !== ST.gen) return; setStat(JSON.parse(e.data).msg, true); });
-    es.onerror = () => { if (gen === ST.gen) setStat('সংযোগ ছিন্ন — আবার চেষ্টা চলছে…', false); };
+    es.addEventListener('status', e => { if (gen !== ST.gen) return; const msg=JSON.parse(e.data).msg; if(msg)failChart(msg); });
+    es.onerror = () => { if (gen === ST.gen) failChart('Chart connection interrupted — retry / select DB'); };
   }
   const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
-  card.addEventListener('toggle', () => { if (card.open) start(); else stop(); });
+  card.addEventListener('toggle', () => { if (card.open && !ST.es && !ST.chart) start(); else if(!card.open){stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}} });
   selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
-  card.start = start; card.stop = stop; if (o.open) setTimeout(start, 50);
+  card.start = start; card.stop = stop; if (o.open) setTimeout(()=>{if(!ST.es && !ST.chart)start();}, 50);
   return card;
 }
 function chartCmd(text) {
@@ -17133,13 +17219,34 @@ function chartCmd(text) {
 
 
 /* ---------- হোম / ড্যাশবোর্ড + টিকার ---------- */
+async function homeRequest(path, body, timeout=60000) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const opt = {cache:'no-store', signal:ctl.signal};
+    if (body !== undefined) Object.assign(opt, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const r = await fetch(path, opt), data = await r.json();
+    if (!r.ok || !data || data.error || data.ok === false) throw new Error(data && data.error || 'HTTP ' + r.status);
+    return data;
+  } catch(e) {
+    if (e.name === 'AbortError') throw new Error('Data request timed out — retry');
+    throw e;
+  } finally {clearTimeout(timer);}
+}
+function homePortfolio(r) {
+  if (!r || r.error || r.ok === false || r.demo) return {v:'—',day:'—',sub:r && r.demo ? 'DEMO blocked' : 'Portfolio price unavailable',dsub:'No verified valuation'};
+  if (r.empty) return {v:'—',day:'—',sub:'No holdings',dsub:'No positions to value'};
+  const ok = n => typeof n === 'number' && Number.isFinite(n);
+  return {v:ok(r.value)?inr(r.value):'—',day:ok(r.day)?inr(r.day):'—',
+    sub:ok(r.value)?(ok(r.pnl_pct)?pctTxt(r.pnl_pct)+' total · ':'')+'Last stored close':'Portfolio price unavailable',
+    dsub:ok(r.day)?'Last stored session · not live':'No verified session P&L'};
+}
 async function loadTicker() {
-  try { const r = await api('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
-    let g = {}; try { const gr = await mk('global'); if (!gr.demo) gr.items.forEach(z => g[z.sym] = z); } catch (e) {}
+  try { const r = await homeRequest('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
+    let g = {}; try { const gr = await homeRequest('/api/mkt/global', {}); (gr.items || []).filter(z => !z.demo && Number.isFinite(z.ltp)).forEach(z => g[z.sym] = z); } catch (e) {}
     const gm = {N50: '^NSEI', BN: '^NSEBANK', SEN: '^BSESN'};
-    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = z.ltp * z.pct / 100; x.src = 'web'; } });
+    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = Number.isFinite(z.pct) ? z.ltp - z.ltp / (1 + z.pct / 100) : null; x.src = z.source || 'web'; } });
     (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
-      x.ltp == null ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: x.chg >= 0 ? 'up' : 'dn'}, (x.chg >= 0 ? '▲ ' : '▼ ') + (x.pct >= 0 ? '+' : '') + x.pct.toFixed(2) + '%'), h('u', {}, x.src === 'live' ? 'LIVE' : x.src === 'web' ? 'WEB' : 'DB')))));
+      !Number.isFinite(x.ltp) ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), h('u', {}, x.src === 'live' || x.src === 'upstox' ? 'UPSTOX' : x.src === 'web' ? 'WEB' : 'DB')))));
   } catch (e) {}
 }
 function spark(cv, ys, col) {
@@ -17158,10 +17265,10 @@ function renderHome() {
   const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
   const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
   const sg = h('div', {class: 'sg c12', style: 'grid-column:1/-1'}); cell('c12', sg);
-  const pv = {v: '—', sub: 'হোল্ডিং নেই', day: '—', dsub: ''};
-  const kp = () => { sg.innerHTML = ''; sg.append(kpi('wallet', 'Portfolio Value', pv.v, pv.sub), kpi('pulse', 'আজকের P&L', pv.day, pv.dsub, 'p'), kpi('trophy', 'Win Rate (শেষ রান)', A ? A.win.toFixed(1) + '%' : '—', A ? A.n + ' ট্রেড' : 'Run দিলে দেখা যাবে', 'y'), kpi('shield', 'Max Drawdown', A ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : 'Run দিলে দেখা যাবে', 'r')); };
+  const pv = {v: '—', sub: 'Loading portfolio…', day: '—', dsub: 'Checking stored prices…'};
+  const kp = () => { sg.innerHTML = ''; sg.append(kpi('wallet', 'Portfolio Value', pv.v, pv.sub), kpi('pulse', 'Session P&L', pv.day, pv.dsub, 'p'), kpi('trophy', 'Win Rate (শেষ রান)', A && Number.isFinite(A.win) ? A.win.toFixed(1) + '%' : '—', A ? A.n + ' ট্রেড' : 'Run দিলে দেখা যাবে', 'y'), kpi('shield', 'Max Drawdown', A && Number.isFinite(A.dd_pct) ? A.dd_pct.toFixed(1) + '%' : '—', A ? inr(A.dd) : 'Run দিলে দেখা যাবে', 'r')); };
   kp();
-  const chartC = cell('c8', h('div', {class: 'h2'}, 'লাইভ চার্ট'), liveChartCard({open: true}));
+  const chartC = cell('c8', h('div', {class: 'h2'}, 'লাইভ চার্ট'), liveChartCard({open: true, renderer: 'canvas', signals: false}));
   const heat = cell('c4', h('div', {class: 'h2'}, 'মার্কেট হিটম্যাপ'), skel());
   const gain = cell('c4', h('div', {class: 'h2'}, 'Top Gainers'), skel()), lose = cell('c4', h('div', {class: 'h2'}, 'Top Losers'), skel());
   const perf = cell('c4', h('div', {class: 'h2'}, 'Strategy Performance'));
@@ -17176,11 +17283,29 @@ function renderHome() {
   setTimeout(() => { if (LAST && LAST.equity) spark(eq, LAST.equity, '#39ff8a'); }, 30);
   const body = (el, ...k) => { while (el.children.length > 1) el.lastChild.remove(); el.append(...k); };
   const rows = (items, f) => h('div', {class: 'card list2', style: 'padding:6px 12px'}, items.length ? items.map(f) : emptyBox('grid', 'কিছু নেই'));
-  mk('global').then(r => { const pick = ['^NSEI', '^BSESN', '^NSEBANK', '^INDIAVIX']; idx.innerHTML = '';
-    pick.forEach(k => { const x = r.items.find(z => z.sym === k); if (!x) return; const cv = miniSpark(x.spark); cv.style.width = '100%'; idx.append(h('div', {class: 'card icard'}, h('small', {}, x.name), h('b', {}, x.ltp == null ? '—' : fmtP(x.ltp)), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), cv)); }); }).catch(() => {});
-  mk('scan', {}).then(r => {
+  const indexNames = {'^NSEI':'NIFTY 50','^BSESN':'SENSEX','^NSEBANK':'BANK NIFTY','^INDIAVIX':'India VIX'};
+  const drawIndices = (items, message) => {idx.replaceChildren(); Object.entries(indexNames).forEach(([key,name]) => {
+    const x = items.find(z=>z.sym===key), valid=x && !x.demo && Number.isFinite(x.ltp);
+    const cv = valid && Array.isArray(x.spark) && x.spark.length>1 ? miniSpark(x.spark) : null;
+    if(cv) cv.style.width='100%';
+    idx.append(h('div',{class:'card icard'},h('small',{},name),h('b',{},valid?fmtP(x.ltp):'—'),
+      h('i',{class:valid?pctCls(x.pct):''},valid?pctTxt(x.pct):'Data unavailable'),
+      h('small',{},valid?((x.source||'Stored / web')+' · '+(x.asof||'date unavailable')):message),cv));
+  });};
+  drawIndices([], 'Loading…');
+  homeRequest('/api/mkt/global', {}).then(r=>drawIndices(r.items||[], 'No verified price')).catch(()=>drawIndices([], 'Index request failed'));
+  const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
+  idx.after(coverage);
+  const goData=()=>{DMS.tab='dc';showTab('data');};
+  homeRequest('/api/data-center/status', undefined, 20000).then(r=>{
+    const m=r.metrics||{}, f=n=>Number.isFinite(n)?n.toLocaleString('en-IN'):'unavailable';
+    coverage.replaceChildren('Local equity coverage: '+f(m.stocks_with_prices)+' / '+f(m.active_stocks)+' · Daily candles: '+f(m.equity_candles)+' · '+(r.running?'Sync running':'Sync idle')+' ',
+      h('button',{class:'btn s',on:{click:goData}},'Data Center'));
+  }).catch(()=>coverage.replaceChildren('Data coverage could not be verified. ',h('button',{class:'btn s',on:{click:goData}},'Data Center')));
+  homeRequest('/api/mkt/scan', {}).then(r => {
+    if (!r.total || r.demo || !Array.isArray(r.rows)) throw new Error((r.errors||[])[0] || 'No verified local stock history — open Data Center');
     const d = demoBadge(r.demo, r.errors && r.errors[0]); if (d) root.querySelector('.ptitle h2').after(d);
-    body(heat, h('div', {class: 'card', style: 'padding:10px'}, heatmap(r.sectors), h('div', {class: 'frow', style: 'margin-top:8px'}, h('span', {class: 'pill-s'}, h('i', {class: 'sdot g'}), r.breadth.adv + ' বাড়তি'), h('span', {class: 'pill-s'}, h('i', {class: 'sdot r'}), r.breadth.dec + ' কমতি'), h('span', {class: 'pill-s'}, r.breadth.buy + ' BUY / ' + r.breadth.sell + ' SELL'))));
+    body(heat, h('div', {class: 'card', style: 'padding:10px'}, heatmap(r.sectors), h('div', {class: 'frow', style: 'margin-top:8px'}, h('span', {class: 'pill-s'}, h('i', {class: 'sdot g'}), r.breadth.adv + ' বাড়তি'), h('span', {class: 'pill-s'}, h('i', {class: 'sdot r'}), r.breadth.dec + ' কমতি'), h('span', {class: 'pill-s'}, r.breadth.buy + ' BUY / ' + r.breadth.sell + ' SELL')), h('div',{class:'note'},'Stored daily analysis · '+r.total+' / '+(r.universe_total??'—')+' covered')));
     const gl_ = (x, c) => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {class: c}, pctTxt(x.pct)));
     body(gain, h('div', {class: 'card list2', style: 'padding:6px 12px'}, r.gainers.map(x => gl_(x, 'up')))); body(lose, h('div', {class: 'card list2', style: 'padding:6px 12px'}, r.losers.map(x => gl_(x, 'dn'))));
     const hv = r.rows.filter(x => x.vol_ratio).sort((a, b) => b.vol_ratio - a.vol_ratio).slice(0, 5);
@@ -17191,16 +17316,20 @@ function renderHome() {
     { const q = h('input', {placeholder: 'Ask anything about markets, strategies or analysis…'}), go = () => { if (q.value.trim()) { SAI.mode = 'ask'; SAI.log = SAI.log || []; showTab('sai'); setTimeout(() => { const i2 = $('#t-sai input[placeholder]'); if (i2) { i2.value = q.value; i2.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); } }, 700); } };
       q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); aitx.append(h('div', {class: 'aibar'}, q, h('button', {on: {click: go}, 'aria-label': 'Send'}, h('span', {html: ic('send') || '➤'})))); }
     ai.querySelector('.skel') && ai.querySelector('.skel').remove();
-    api('/api/watchlist/list', {}).then(w => { const q = {}; r.rows.forEach(x => q[x.sym] = x); const syms = [...new Set((w.items || []).flatMap(l => l.symbols.map(s => (s.symbol || s).toUpperCase())))].slice(0, 8);
-      body(wl, syms.length ? rows(syms, s => { const x = q[s]; return h('div', {class: 'rowl', on: {click: () => openMChart(s)}}, h('span', {}, s), x ? h('span', {}, h('small', {style: 'color:var(--mut)'}, fmtP(x.ltp) + ' '), h('b', {class: pctCls(x.pct)}, pctTxt(x.pct))) : h('small', {style: 'color:var(--mut)'}, 'ইউনিভার্সের বাইরে')); }) : h('div', {class: 'card'}, emptyBox('star', 'ওয়াচলিস্ট খালি', 'Settings/Profile → Portfolio ও Watchlist থেকে যোগ করুন।'))); }).catch(() => {});
-  }).catch(e => { [heat, gain, lose, vol, sig].forEach(el => body(el, h('div', {class: 'card'}, emptyBox('warn', 'ডেটা আসেনি', String(e))))); });
-  mk('portfolio').then(r => { if (r.empty) { kp(); return; } pv.v = inr(r.value); pv.sub = pctTxt(r.pnl_pct) + ' মোট' + (r.demo ? ' · DEMO' : ''); pv.day = inr(r.day); pv.dsub = r.demo ? 'DEMO ডেটা' : ''; kp(); }).catch(() => {});
-  Promise.all([api('/api/vault/list', {}), api('/api/paper/status'), api('/api/alerts/events?limit=6'), api('/api/alerts/rules')]).then(([v, p, e, ar]) => {
+    homeRequest('/api/watchlist/list', {}).then(w => { const q = {}; r.rows.forEach(x => q[x.sym] = x); const syms = [...new Set((w.items || []).flatMap(l => l.symbols.map(s => (s.symbol || s).toUpperCase())))].slice(0, 8);
+      body(wl, syms.length ? rows(syms, s => { const x = q[s]; return h('div', {class: 'rowl', on: {click: () => openMChart(s)}}, h('span', {}, s), x ? h('span', {}, h('small', {style: 'color:var(--mut)'}, fmtP(x.ltp) + ' '), h('b', {class: pctCls(x.pct)}, pctTxt(x.pct))) : h('small', {style: 'color:var(--mut)'}, 'ইউনিভার্সের বাইরে')); }) : h('div', {class: 'card'}, emptyBox('star', 'ওয়াচলিস্ট খালি', 'Settings/Profile → Portfolio ও Watchlist থেকে যোগ করুন।'))); }).catch(()=>body(wl,h('div',{class:'card'},emptyBox('warn','Watchlist unavailable','Refresh to retry'))));
+  }).catch(e => { [heat,gain,lose,vol,sig].forEach(el=>body(el,h('div',{class:'card'},emptyBox('warn','Data unavailable',String(e)))));
+    const sk=ai.querySelector('.skel'); if(sk) sk.remove();
+    aitx.append(h('div',{class:'note'},'Market analysis unavailable: '+e.message),h('button',{class:'btn',on:{click:()=>showTab('sai')}},'Open AI'));
+    body(wl,h('div',{class:'card'},emptyBox('warn','Watchlist quotes unavailable','Market history required')));
+  });
+  homeRequest('/api/mkt/portfolio', {}).then(r=>{Object.assign(pv,homePortfolio(r));kp();}).catch(e=>{Object.assign(pv,homePortfolio(null),{sub:e.message});kp();});
+  Promise.all([homeRequest('/api/vault/list', {}), homeRequest('/api/paper/status'), homeRequest('/api/alerts/events?limit=6'), homeRequest('/api/alerts/rules')]).then(([v, p, e, ar]) => {
     const live = p && p.status && p.status !== 'idle';
     body(algo, h('div', {class: 'card', style: 'padding:10px 12px'}, h('div', {class: 'kv'}, h('span', {}, 'পেপার/লাইভ সেশন'), h('span', {}, live ? badge(String(p.status).toUpperCase(), 'ok') : badge('নিষ্ক্রিয়', 'off')), h('span', {}, 'সংরক্ষিত স্ট্র্যাটেজি'), h('span', {}, (v.items || []).length), h('span', {}, 'অ্যালার্ট নিয়ম (সক্রিয়)'), h('span', {}, ar.items.filter(r => r.enabled).length)),
       (v.items || []).slice(0, 3).map(it => h('div', {class: 'rowl'}, h('span', {}, (it.pinned ? '★ ' : '') + it.name), h('small', {style: 'color:var(--mut)'}, it.folder)))));
     body(evs, h('div', {class: 'card', style: 'padding:4px 12px'}, e.items.length ? e.items.map(x => h('div', {class: 'ev'}, h('i', {class: 'sdot ' + ({critical: 'r', warning: 'y'}[x.severity] || 'g')}), h('div', {}, x.title.slice(0, 80), h('small', {}, tsFmt(x.ts))))) : emptyBox('bell', 'কোনো সাম্প্রতিক অ্যালার্ট নেই'), h('div', {class: 'note'}, 'অর্থনৈতিক ইভেন্ট ক্যালেন্ডারের কোনো ডেটা-উৎস নেই; এখানে শুধু আপনার অ্যালার্ট/অ্যালগো ইভেন্ট আসে।')));
-  }).catch(() => {});
+  }).catch(e => { [algo,evs].forEach(el=>body(el,h('div',{class:'card'},emptyBox('warn','Status unavailable',e.message)))); });
 }
 /* ---------- প্রোফাইল হাব ---------- */
 let PROF = null, PD = null;
