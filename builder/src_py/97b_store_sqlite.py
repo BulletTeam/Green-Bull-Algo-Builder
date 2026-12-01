@@ -67,6 +67,12 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS trade_sessions (session_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 strategy_id TEXT, name TEXT, mode TEXT, inst TEXT, status TEXT, capital REAL, pnl REAL, from_date TEXT, to_date TEXT, trades_json TEXT,
                 events_json TEXT, settings_json TEXT, started_at TEXT, ended_at TEXT, PRIMARY KEY (user_id, session_id));
+            CREATE TABLE IF NOT EXISTS ai_memory (mem_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, kind TEXT, symbol TEXT,
+                regime_tag TEXT, summary_json TEXT, keywords TEXT, created_at TEXT);
+            CREATE TABLE IF NOT EXISTS ai_chat_log (msg_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, thread_key TEXT, tab TEXT,
+                role TEXT, content TEXT, meta_json TEXT, created_at TEXT);
+            CREATE INDEX IF NOT EXISTS ix_mem_u ON ai_memory(user_id, created_at);
+            CREATE INDEX IF NOT EXISTS ix_chat_u ON ai_chat_log(user_id, thread_key, created_at);
             CREATE INDEX IF NOT EXISTS ix_folders_u ON folders(user_id);
             CREATE INDEX IF NOT EXISTS ix_strat_u ON strategies(user_id, deleted_at);
             CREATE INDEX IF NOT EXISTS ix_port_u ON portfolios(user_id);
@@ -427,7 +433,7 @@ class SQLiteStore(StoreCommon, AppStore):
 
     def _wipe_user_data(self, uid):
         with self.lock:
-            for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+            for t in ("strategies", "portfolios", "watchlists", "trade_sessions", "ai_memory", "ai_chat_log"):
                 self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
             self.db.commit()
 
@@ -437,7 +443,39 @@ class SQLiteStore(StoreCommon, AppStore):
             g = lambda sql, *a: self.db.execute(sql, a).fetchone()[0]
             return {"strategies": g("SELECT COUNT(*) FROM strategies WHERE user_id=? AND deleted_at IS NULL", uid), "trash": g("SELECT COUNT(*) FROM strategies WHERE user_id=? AND deleted_at IS NOT NULL", uid),
                     "holdings": g("SELECT COUNT(*) FROM portfolios WHERE user_id=?", uid), "watchlists": g("SELECT COUNT(*) FROM watchlists WHERE user_id=?", uid),
-                    "sessions": g("SELECT COUNT(*) FROM trade_sessions WHERE user_id=?", uid)}
+                    "sessions": g("SELECT COUNT(*) FROM trade_sessions WHERE user_id=?", uid), "ai_memory": g("SELECT COUNT(*) FROM ai_memory WHERE user_id=?", uid)}
+
+    # ---- AI মেমরি/চ্যাট primitive ----
+    def _mem_insert(self, r):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (r["mem_id"], r["user_id"], r["kind"], r["symbol"], r["regime_tag"], r["summary_json"], r["keywords"], r["created_at"]))
+            self.db.commit()
+
+    def _mem_fetch(self, uid, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM ai_memory WHERE user_id=? ORDER BY created_at DESC LIMIT ?", (uid, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def _chat_insert(self, r):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (r["msg_id"], r["user_id"], r["thread_key"], r["tab"], r["role"], r["content"], r["meta_json"], r["created_at"]))
+            self.db.commit()
+
+    def _chat_fetch(self, uid, thread, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM ai_chat_log WHERE user_id=? AND thread_key=? ORDER BY created_at DESC, rowid DESC LIMIT ?", (uid, thread, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def clear_ai_chat(self, uid, thread_key=None):
+        with self.lock:
+            if thread_key:
+                cur = self.db.execute("DELETE FROM ai_chat_log WHERE user_id=? AND thread_key=?", (uid, thread_key))
+            else:
+                cur = self.db.execute("DELETE FROM ai_chat_log WHERE user_id=?", (uid,))
+            self.db.commit()
+            return cur.rowcount
 
     def info(self, uid=None):
         try:

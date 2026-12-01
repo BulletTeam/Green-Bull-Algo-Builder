@@ -1,7 +1,7 @@
 # =====================================================================
 #  পোর্টফোলিও ব্যাকটেস্টার: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ম্যাট্রিক্স
 # =====================================================================
-def portfolio_run(D, payload, progress=None):
+def portfolio_run(D, payload, progress=None, keep_trades=False):
     items = payload.get("items") or []
     if len(items) < 2:
         raise ValueError("পোর্টফোলিওতে কমপক্ষে ২টি স্ট্র্যাটেজি দিন")
@@ -74,6 +74,8 @@ def portfolio_run(D, payload, progress=None):
                         "calmar": float(comb.sum() / yrs / abs(cdd)) if cdd < 0 else 0.0, "sum_dd": sum_dd,
                         "dd_benefit_pct": float(100 * (1 - cdd / sum_dd)) if sum_dd < 0 else 0.0, "cap": cap},
            "note": "ওজন = লট-গুণক ধরে নেট রৈখিকভাবে বাড়ানো (আনুমানিক)। কোরিলেশন দৈনিক P&L-এর পিয়ার্সন।"}
+    if keep_trades:                                    # AI পোর্টফোলিও-বিশ্লেষণের জন্য (JSON রুটে যায় না)
+        out["_merged"], out["_daily"] = merged, M
     return out
 
 

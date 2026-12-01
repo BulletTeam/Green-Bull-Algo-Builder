@@ -6,7 +6,7 @@
 #   * সিক্রেট (ব্রোকার/অ্যালার্ট/LLM) SecretBox-এ এনক্রিপ্ট করা (stdlib; PBKDF2 + SHA256-CTR + HMAC)
 #   * MongoDB: পরের ধাপ (GB_MONGO_URI দিলে স্পষ্ট বার্তা দিয়ে SQLite-এ ফিরে আসে)
 # =====================================================================
-import sqlite3, hashlib, hmac, base64, secrets
+import sqlite3, hashlib, hmac, base64, secrets, re
 STORE_SCHEMA = 1
 STORE_GENERAL = "সাধারণ"
 STORE_LEGACY = "পুরনো প্রিসেট"
@@ -17,6 +17,11 @@ MASK = "••••"
 
 def _now_iso():
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _now_us():
+    """মাইক্রোসেকেন্ড-নির্ভুল UTC সময় (একই সেকেন্ডের বার্তার ক্রম ঠিক রাখতে)"""
+    return dt.datetime.utcnow().isoformat(timespec="microseconds")
 
 
 def mask_secret(v):
@@ -93,11 +98,107 @@ class AppStore:
                "get_profile", "get_profile_secret", "save_profile", "list_folders", "create_folder", "rename_folder", "delete_folder",
                "save_strategy", "import_strategy_raw", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
                "list_holdings", "save_holding", "delete_holding", "list_watchlists", "save_watchlist", "delete_watchlist",
-               "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle")
+               "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle",
+               "save_ai_memory", "search_ai_memory", "append_ai_chat", "list_ai_chat", "clear_ai_chat")
+
+
+_MEM_TOK = re.compile(r"[A-Za-z0-9_\u0980-\u09FF]+")
+
+
+def _mem_tokens(text):
+    """বাংলা/English টোকেন (ছোট হরফ, দৈর্ঘ্য ≥ 2)"""
+    return [t.lower() for t in _MEM_TOK.findall(str(text or "")) if len(t) >= 2]
 
 
 class StoreCommon:
     """AppStore-এর সব ব্যাকএন্ডের সাধারণ লজিক — শুধু ছোট primitive (_profile_row/_profile_write/_wipe_user_data…) ব্যাকএন্ড দেয়"""
+    # ---- AI এপিসোডিক মেমরি: primitive _mem_insert/_mem_fetch (ব্যাকএন্ড) + এখানে রেঙ্কিং ----
+    MEM_KINDS = ("postmortem", "advisor", "lesson", "note", "trade", "portfolio")
+
+    def save_ai_memory(self, uid, kind, symbol, regime_tag, summary_dict, keywords=""):
+        """স্মৃতি সংরক্ষণ। summary_dict JSON-যোগ্য হতে হবে। ফেরত: mem_id"""
+        kind = str(kind or "note")
+        if kind not in self.MEM_KINDS:
+            raise ValueError("অজানা মেমরি-ধরন: %s" % kind)
+        row = {"mem_id": "m" + secrets.token_hex(8), "user_id": uid, "kind": kind, "symbol": str(symbol or "").upper(),
+               "regime_tag": str(regime_tag or ""), "summary_json": json.dumps(clean(summary_dict or {}), ensure_ascii=False),
+               "keywords": str(keywords or "")[:400], "created_at": _now_us()}
+        self._mem_insert(row)
+        return row["mem_id"]
+
+    def search_ai_memory(self, uid, symbol="", regime_tag="", query="", limit=6):
+        """রেঙ্কিং = সিম্বল-মিল(3) + রেজিম-মিল(2) + TF-IDF কোসাইন(4) + সাম্প্রতিকতা(১ → ৩০-দিনে অর্ধেক)। কোনো ফিল্টার না দিলে সাম্প্রতিকতমগুলো"""
+        rows = self._mem_fetch(uid, 400)
+        if not rows:
+            return []
+        symbol = str(symbol or "").upper()
+        qt = _mem_tokens(query)
+        docs = [_mem_tokens(r["keywords"] + " " + r["summary_json"] + " " + r["kind"] + " " + r["symbol"]) for r in rows]
+        df = {}
+        for d in docs:
+            for t in set(d):
+                df[t] = df.get(t, 0) + 1
+        N = len(rows)
+        idf = lambda t: math.log((N + 1.0) / (df.get(t, 0) + 1.0)) + 1.0
+        qv = {}
+        for t in qt:
+            qv[t] = qv.get(t, 0) + 1
+        qn = math.sqrt(sum((c * idf(t)) ** 2 for t, c in qv.items())) or 1.0
+        now = dt.datetime.utcnow()
+        res = []
+        for r, d in zip(rows, docs):
+            sc = 0.0
+            if symbol and r["symbol"] == symbol:
+                sc += 3.0
+            if regime_tag and r["regime_tag"] == regime_tag:
+                sc += 2.0
+            cos = 0.0
+            if qv and d:
+                dv = {}
+                for t in d:
+                    dv[t] = dv.get(t, 0) + 1
+                dn = math.sqrt(sum((c * idf(t)) ** 2 for t, c in dv.items())) or 1.0
+                cos = sum(c * idf(t) * dv.get(t, 0) * idf(t) for t, c in qv.items()) / (qn * dn)
+            sc += 4.0 * cos
+            try:
+                age = max(0.0, (now - dt.datetime.fromisoformat(r["created_at"].replace("Z", ""))).total_seconds() / 86400.0)
+            except ValueError:
+                age = 365.0
+            rec = 0.5 ** (age / 30.0)
+            filt = bool(symbol or regime_tag or qv)
+            if filt and sc <= 0:
+                continue
+            res.append((sc + rec, r))
+        res.sort(key=lambda x: -x[0])
+        out = []
+        for sc, r in res[:max(1, int(limit))]:
+            try:
+                sm = json.loads(r["summary_json"] or "{}")
+            except ValueError:
+                sm = {}
+            out.append({"mem_id": r["mem_id"], "kind": r["kind"], "symbol": r["symbol"], "regime_tag": r["regime_tag"], "summary": sm,
+                        "keywords": r["keywords"], "created_at": r["created_at"], "score": round(sc, 3)})
+        return out
+
+    def append_ai_chat(self, uid, thread_key, tab, role, content, meta=None):
+        if role not in ("user", "assistant", "system"):
+            raise ValueError("অবৈধ রোল")
+        row = {"msg_id": "c" + secrets.token_hex(8), "user_id": uid, "thread_key": str(thread_key or "global"), "tab": str(tab or ""), "role": role,
+               "content": str(content or "")[:12000], "meta_json": json.dumps(clean(meta or {}), ensure_ascii=False)[:60000], "created_at": _now_us()}
+        self._chat_insert(row)
+        return row["msg_id"]
+
+    def list_ai_chat(self, uid, thread_key="global", limit=24):
+        rows = self._chat_fetch(uid, str(thread_key or "global"), int(limit))
+        out = []
+        for r in rows:
+            try:
+                mt = json.loads(r["meta_json"] or "{}")
+            except ValueError:
+                mt = {}
+            out.append({"msg_id": r["msg_id"], "thread_key": r["thread_key"], "tab": r["tab"], "role": r["role"], "content": r["content"], "meta": mt, "created_at": r["created_at"]})
+        return out
+
 
     def get_profile_secret(self, uid):
         r = self._profile_row(uid)
@@ -205,12 +306,13 @@ class StoreCommon:
                 strats.append(full)
         return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
                 "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
-                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
+                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)],
+                "ai_memory": self._mem_fetch(uid, 5000)}
 
     def import_user_bundle(self, uid, bundle, mode="merge"):
         if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
             raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
-        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
+        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0, "ai_memory": 0}
         if mode == "replace":
             self._wipe_user_data(uid)
         prof = bundle.get("profile") or {}
@@ -251,6 +353,12 @@ class StoreCommon:
                 w["list_id"] = None
                 self.save_watchlist(uid, w)
                 n["watchlists"] += 1
+        have_m = {r["mem_id"] for r in self._mem_fetch(uid, 100000)}
+        for m in bundle.get("ai_memory") or []:
+            if isinstance(m, dict) and m.get("mem_id") and m["mem_id"] not in have_m and m.get("kind") in self.MEM_KINDS:
+                self._mem_insert({"mem_id": m["mem_id"], "user_id": uid, "kind": m["kind"], "symbol": m.get("symbol", ""), "regime_tag": m.get("regime_tag", ""),
+                                  "summary_json": m.get("summary_json") or "{}", "keywords": m.get("keywords", ""), "created_at": m.get("created_at") or _now_iso()})
+                n["ai_memory"] += 1
         for s in bundle.get("sessions") or []:
             if s and not self.get_session(uid, s["id"]):
                 self.save_session(uid, dict(s, started=s.get("started")))

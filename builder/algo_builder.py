@@ -3130,7 +3130,7 @@ def copilot_explain(payload, key, caller=None):
 # =====================================================================
 #  পোর্টফোলিও ব্যাকটেস্টার: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ম্যাট্রিক্স
 # =====================================================================
-def portfolio_run(D, payload, progress=None):
+def portfolio_run(D, payload, progress=None, keep_trades=False):
     items = payload.get("items") or []
     if len(items) < 2:
         raise ValueError("পোর্টফোলিওতে কমপক্ষে ২টি স্ট্র্যাটেজি দিন")
@@ -3203,6 +3203,8 @@ def portfolio_run(D, payload, progress=None):
                         "calmar": float(comb.sum() / yrs / abs(cdd)) if cdd < 0 else 0.0, "sum_dd": sum_dd,
                         "dd_benefit_pct": float(100 * (1 - cdd / sum_dd)) if sum_dd < 0 else 0.0, "cap": cap},
            "note": "ওজন = লট-গুণক ধরে নেট রৈখিকভাবে বাড়ানো (আনুমানিক)। কোরিলেশন দৈনিক P&L-এর পিয়ার্সন।"}
+    if keep_trades:                                    # AI পোর্টফোলিও-বিশ্লেষণের জন্য (JSON রুটে যায় না)
+        out["_merged"], out["_daily"] = merged, M
     return out
 
 
@@ -8082,6 +8084,625 @@ def advise_v4(D, raw, opts, progress=None):
     A["engine"] = "GB-QAI v4"
     return {k: v for k, v in A.items() if not k.startswith("_")}
 # =====================================================================
+#  GB-QAI v4 · পোর্টফোলিও কোয়ান্ট
+#  ইকুইটি: HHI/কার্যকর-বেট, covariance MCTR, ডাউনসাইড টেইল-কোরিলেশন, inverse-downside-vol রিব্যালান্স,
+#  বাজার-শক স্ট্রেস, হোল্ডিং-ভিত্তিক অ্যাকশন, থিসিস-অডিট, নিষ্ক্রিয় মূলধন।
+#  অ্যালগো: টেইল-কোরিলেশন, শীর্ষ-মার্জিন ওভারল্যাপ, inverse-CVaR ওজন, যৌথ DSR/CVaR।
+#  ডেমো ডেটায় সব রায় বন্ধ।
+# =====================================================================
+
+def _ai_hhi(ws):
+    w = np.asarray([x for x in ws if x > 0], float)
+    if not len(w):
+        return {"hhi": None, "effective_bets": None}
+    w = w / w.sum()
+    h = float((w ** 2).sum())
+    return {"hhi": _f(h, 4), "effective_bets": _f(1.0 / h, 2)}
+
+
+def _ai_align_matrix(series):
+    """{sym: rows} → (dates, closes matrix T×n) তারিখ-ছেদে; ফেরত None যদি ছেদ < 30"""
+    maps = {}
+    for s, rows in series.items():
+        maps[s] = {int(r[0]) // 86400: float(r[4]) for r in rows if r[4]}
+    common = None
+    for m in maps.values():
+        common = set(m) if common is None else common & set(m)
+    common = sorted(common or [])
+    if len(common) < 30:
+        return None, None
+    syms = list(series)
+    return common, np.array([[maps[s][d] for s in syms] for d in common], float)
+
+
+def _ai_cap_weights(raw, sectors, cap_stock=0.15, cap_sector=0.30):
+    """অনুপাতিক ওজনে স্টক ≤ cap_stock, সেক্টর ≤ cap_sector; উদ্বৃত্ত বাকিদের মধ্যে পুনর্বণ্টন। অসম্ভব হলে অবণ্টিত অংশ cash"""
+    n = len(raw)
+    w = np.zeros(n)
+    free = set(range(n))
+    rem = 1.0
+    r = np.asarray(raw, float)
+    for _ in range(60):
+        if not free or rem <= 1e-9:
+            break
+        tot = sum(r[i] for i in free)
+        if tot <= 0:
+            break
+        trial = {i: w[i] + rem * r[i] / tot for i in free}
+        viol = False
+        for i in list(free):
+            if trial[i] > cap_stock + 1e-12:
+                rem -= (cap_stock - w[i])
+                w[i] = cap_stock
+                free.discard(i)
+                viol = True
+        if viol:
+            continue
+        sec_tot = {}
+        for i in range(n):
+            sec_tot[sectors[i]] = sec_tot.get(sectors[i], 0.0) + (trial[i] if i in free else w[i])
+        bad = [sc for sc, v in sec_tot.items() if v > cap_sector + 1e-12]
+        if bad:
+            sc = bad[0]
+            mem = [i for i in range(n) if sectors[i] == sc]
+            fm = [i for i in mem if i in free]
+            fixed = sum(w[i] for i in mem if i not in free)
+            room = max(cap_sector - fixed, 0.0)
+            ts = sum(r[i] for i in fm) or 1.0
+            for i in fm:
+                add = room * r[i] / ts
+                rem -= (add - w[i])
+                w[i] = add
+                free.discard(i)
+            continue
+        for i in free:
+            w[i] = trial[i]
+        rem = 0.0
+        break
+    return w, max(rem, 0.0)
+
+
+def _ai_thesis_audit(h, row):
+    """থিসিসের কীওয়ার্ড বনাম আসল তথ্য। ফেরত: [{claim,status,evidence}]"""
+    th = str(h.get("thesis") or "").lower()
+    if not th.strip():
+        return []
+    out = []
+    sc, info = row.get("scorecard") or {}, row.get("fundamentals") or {}
+    checks = (
+        (("momentum", "trend", "মোমেন্টাম", "ট্রেন্ড", "breakout", "ব্রেকআউট"), "মোমেন্টাম/ট্রেন্ড",
+         lambda: ((sc.get("res_mom") or 0) > 0 and (sc.get("smoothness") or 0) > 0, "রেসিডুয়াল মোমেন্টাম %s, স্মুথনেস %s" % (sc.get("res_mom"), sc.get("smoothness")), sc.get("res_mom") is None)),
+        (("growth", "গ্রোথ", "বৃদ্ধি", "revenue"), "প্রবৃদ্ধি",
+         lambda: ((info.get("rev_g") or 0) > 0, "রাজস্ব-বৃদ্ধি %s" % info.get("rev_g"), info.get("rev_g") is None)),
+        (("value", "cheap", "undervalued", "ভ্যালু", "সস্তা"), "মূল্যায়ন",
+         lambda: ((info.get("pe") or 1e9) < 25, "P/E %s" % info.get("pe"), info.get("pe") is None)),
+        (("quality", "roe", "কোয়ালিটি"), "মান (ROE)",
+         lambda: ((info.get("roe") or 0) >= 0.12, "ROE %s" % info.get("roe"), info.get("roe") is None)),
+        (("safe", "defensive", "stable", "নিরাপদ"), "স্থিতিশীলতা",
+         lambda: ((sc.get("downside_dev_pct") or 99) < 25, "ডাউনসাইড-ডেভ %s%%" % sc.get("downside_dev_pct"), sc.get("downside_dev_pct") is None)),
+    )
+    for keys, claim, fn in checks:
+        if any(k in th for k in keys):
+            ok, ev, missing = fn()
+            out.append({"claim": claim, "status": "UNVERIFIED" if missing else ("SUPPORTED" if ok else "WEAKENED"), "evidence": ev if not missing else "যাচাইয়ের তথ্য নেই"})
+    if not out:
+        out.append({"claim": "থিসিস (মুক্ত-লেখা)", "status": "UNVERIFIED", "evidence": "যাচাইযোগ্য কীওয়ার্ড (মোমেন্টাম/গ্রোথ/ভ্যালু/কোয়ালিটি/নিরাপদ) পাওয়া যায়নি"})
+    return out
+
+
+def analyze_equity_portfolio_quant(uid, capital=None, data_override=None, holdings=None):
+    """ইকুইটি-হোল্ডিংয়ের পূর্ণ কোয়ান্ট-পরীক্ষা। data_override/holdings শুধু পরীক্ষার জন্য।"""
+    hs = holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0 and (h.get("asset_type") or "EQ") == "EQ"]
+    out = {"ok": True, "demo_blocked": False, "disclaimer": AI_DISCLAIMER}
+    if not hs:
+        return {"ok": True, "empty": True, "demo_blocked": False, "message": "ইকুইটি-হোল্ডিং নেই"}
+    syms = sorted({h["symbol"] for h in hs})
+    bench = _ai_get(AI_BENCH, data_override)
+    data = {s: _ai_get(s, data_override) for s in syms} if data_override is not None else {k: v for k, v in md_daily_many(syms).items()}
+    if bench[1] or any(data[s][1] for s in syms):
+        out.update({"demo_blocked": True, "message": AI_DEMO_MSG})
+        return out
+    ok_syms = [s for s in syms if data[s][0] and len(data[s][0]) >= 60]
+    if not ok_syms:
+        return {"ok": False, "demo_blocked": False, "error": "হোল্ডিংয়ের পর্যাপ্ত দৈনিক ডেটা নেই"}
+    ltp = {s: float(data[s][0][-1][4]) for s in ok_syms}
+    hs = [h for h in hs if h["symbol"] in ltp]
+    val = {}
+    for h in hs:
+        val[h["symbol"]] = val.get(h["symbol"], 0.0) + ltp[h["symbol"]] * float(h["qty"])
+    tot = sum(val.values())
+    cap = float(capital) if capital and capital > 0 else tot
+    ws = {s: val[s] / tot for s in val}
+    sec_w = {}
+    for s, w in ws.items():
+        sec_w[SECTOR_OF.get(s, "অন্যান্য")] = sec_w.get(SECTOR_OF.get(s, "অন্যান্য"), 0.0) + w
+    out["concentration"] = {"stock": _ai_hhi(list(ws.values())), "sector": _ai_hhi(list(sec_w.values())), "top_stock": max(ws, key=ws.get), "top_stock_pct": _f(100 * max(ws.values()), 1),
+                            "top_sector": max(sec_w, key=sec_w.get), "top_sector_pct": _f(100 * max(sec_w.values()), 1), "n_holdings": len(ws)}
+    # ---- রিটার্ন ম্যাট্রিক্স ----
+    ser = {s: data[s][0] for s in ws}
+    ser["__B__"] = bench[0]
+    dates, P = _ai_align_matrix(ser)
+    out["as_of"] = _ai_dt.date.fromtimestamp(float(bench[0][-1][0])).isoformat()
+    if P is None:
+        out["risk"] = {"available": False, "reason": "সাধারণ ট্রেডিং-তারিখ ৩০টির কম"}
+        out["holdings_action"] = _ai_holding_actions(hs, capital, data_override, ltp)
+        return out
+    names = list(ws)
+    R = np.diff(np.log(P), axis=0)
+    Rs, rb = R[:, :-1], R[:, -1]
+    w = np.array([ws[s] for s in names])
+    n = len(names)
+    cov = np.cov(Rs.T) if n > 1 else np.array([[float(np.var(Rs[:, 0], ddof=1))]])
+    cov = np.atleast_2d(cov)
+    pv = float(w @ cov @ w)
+    sp = math.sqrt(pv) if pv > 0 else 0.0
+    mctr = (cov @ w) / sp if sp > 0 else np.zeros(n)
+    pct_rc = (w * mctr) / sp * 100 if sp > 0 else np.zeros(n)
+    risk = {"available": True, "vol_ann_pct": _f(sp * math.sqrt(252) * 100, 2), "n_days": int(len(R)),
+            "contrib": [{"sym": names[i], "weight_pct": _f(100 * w[i], 1), "risk_pct": _f(pct_rc[i], 1), "mctr": _f(mctr[i] * 100, 4), "flag": bool(pct_rc[i] > 30)} for i in range(n)]}
+    risk["contrib"].sort(key=lambda x: -x["risk_pct"])
+    risk["flags"] = ["%s পোর্টফোলিও-ঝুঁকির %.0f%% দিচ্ছে (মূলধনের %.0f%%): ৩০%% সীমার বেশি" % (c["sym"], c["risk_pct"], c["weight_pct"]) for c in risk["contrib"] if c["flag"]]
+    out["risk"] = risk
+    # ---- টেইল-কোরিলেশন ----
+    tail = {"available": False}
+    if n >= 2 and len(rb) >= 60:
+        k = max(10, int(round(0.10 * len(rb))))
+        idx = np.argsort(rb)[:k]
+        def avgcorr(M):
+            c = np.corrcoef(M.T)
+            c = np.nan_to_num(c, nan=0.0)
+            iu = np.triu_indices(n, 1)
+            return float(c[iu].mean())
+        full, tl = avgcorr(Rs), avgcorr(Rs[idx])
+        tail = {"available": True, "tail_days": int(k), "avg_corr_full": _f(full, 3), "avg_corr_tail": _f(tl, 3), "delta": _f(tl - full, 3), "false_diversification": bool(tl - full >= 0.25),
+                "note": "বাজারের সবচেয়ে খারাপ ১০%% দিনে সম্পর্ক %s: %s" % ("বেড়েছে" if tl > full else "কমেছে", "ডাইভারসিফিকেশন কঠিন সময়ে ভেঙে পড়ে" if tl - full >= 0.25 else "ডাইভারসিফিকেশন মোটামুটি টিকছে")}
+    out["tail_correlation"] = tail
+    # ---- বিটা ও স্ট্রেস ----
+    vb = float(np.var(rb, ddof=1))
+    betas, dbetas = {}, {}
+    dn = rb < 0
+    for i, s in enumerate(names):
+        betas[s] = float(np.cov(Rs[:, i], rb)[0, 1] / vb) if vb > 0 else 1.0
+        vd = float(np.var(rb[dn], ddof=1)) if dn.sum() > 10 else 0.0
+        dbetas[s] = float(np.cov(Rs[dn, i], rb[dn])[0, 1] / vd) if vd > 0 else betas[s]
+    stress = []
+    for sh_ in (-3.0, -5.0):
+        loss = sum(ws[s] * tot * max(dbetas[s], betas[s]) * sh_ / 100.0 for s in names)
+        stress.append({"market_shock_pct": sh_, "portfolio_pnl": _f(loss, 0), "portfolio_pct": _f(100 * loss / tot, 2), "pct_of_capital": _f(100 * loss / cap, 2),
+                       "by_stock": sorted([{"sym": s, "pnl": _f(ws[s] * tot * max(dbetas[s], betas[s]) * sh_ / 100.0, 0), "beta_used": _f(max(dbetas[s], betas[s]), 2)} for s in names], key=lambda x: x["pnl"])[:5]})
+    out["stress"] = {"scenarios": stress, "portfolio_beta": _f(sum(ws[s] * betas[s] for s in names), 2), "portfolio_downside_beta": _f(sum(ws[s] * dbetas[s] for s in names), 2),
+                     "method": "লক্ষ্য-বিটা = max(সাধারণ β, ডাউনসাইড β), ইতিহাস থেকে; পূর্বাভাস নয়"}
+    # ---- inverse-downside-vol রিব্যালান্স ----
+    dsd = np.array([downside_semidev(P[:, i], 120) or 0.0 for i in range(n)], float)
+    inv = np.where(dsd > 0, 1.0 / np.where(dsd > 0, dsd, 1.0), 0.0)
+    if inv.sum() > 0:
+        secs = [SECTOR_OF.get(s, "অন্যান্য") for s in names]
+        tw, unalloc = _ai_cap_weights(inv, secs, 0.15, 0.30)
+        out["rebalance"] = {"method": "ওজন ∝ 1/ডাউনসাইড-ডেভ; স্টক ≤ 15%, সেক্টর ≤ 30%", "unallocated_pct": _f(100 * unalloc, 1),
+                            "rows": sorted([{"sym": names[i], "now_pct": _f(100 * w[i], 1), "target_pct": _f(100 * tw[i], 1), "delta_amount": _f((tw[i] - w[i]) * tot, 0),
+                                             "downside_dev_pct": _f(dsd[i], 2)} for i in range(n)], key=lambda x: x["delta_amount"])}
+    out["value"] = _f(tot, 0)
+    out["capital_used"] = _f(cap, 0)
+    out["holdings_action"] = _ai_holding_actions(hs, capital, data_override, ltp)
+    return out
+
+
+def _ai_holding_actions(hs, capital, data_override, ltp):
+    """প্রতি হোল্ডিংয়ে analyze_equity_full(holding=…) + থিসিস-অডিট + নিষ্ক্রিয় মূলধন + SL/টার্গেট-অনুপস্থিতি"""
+    rows, dead, missing = [], [], []
+    today = _ai_dt.date.today()
+    for h in hs:
+        sym = h["symbol"]
+        try:
+            age = (today - _ai_dt.date.fromisoformat(str(h.get("buy_date") or "")[:10])).days if h.get("buy_date") else None
+        except ValueError:
+            age = None
+        hz = "longterm" if ((age or 0) > 90 or "longterm" in (h.get("tags") or [])) else "swing"
+        A = analyze_equity_full(sym, hz, capital or 500000, 1.0, holding={"avg_price": h.get("avg_price"), "qty": h.get("qty"), "sl": h.get("sl"), "target": h.get("target"), "buy_date": h.get("buy_date")},
+                                data_override=data_override)
+        if not A.get("ok") or A.get("demo_blocked"):
+            rows.append({"sym": sym, "action": None, "error": A.get("error") or A.get("message")})
+            continue
+        pos = A["plans"][hz].get("position") or {}
+        v = {"TRAIL_SL": "TRAIL_SL_TO", "EXIT_NOW": "EXIT_SL_BREACHED"}.get(pos.get("verdict"), pos.get("verdict"))
+        ret = (ltp[sym] / float(h["avg_price"]) - 1) * 100 if h.get("avg_price") else None
+        row = {"sym": sym, "horizon": hz, "action": v, "reason": pos.get("reason"), "ltp": _f(ltp[sym], 2), "avg_price": _f(h.get("avg_price"), 2), "return_pct": _f(ret, 2),
+               "r_multiple": pos.get("r_multiple"), "new_sl": pos.get("new_sl"), "days_held": age, "thesis_audit": _ai_thesis_audit(h, {"scorecard": A.get("scorecard"), "fundamentals": A.get("fundamentals")}),
+               "alerts": pos.get("alerts") or []}
+        rows.append(row)
+        if age is not None and age > 120 and ret is not None and ret < 3.0:
+            dead.append({"sym": sym, "days_held": age, "return_pct": _f(ret, 2), "locked_amount": _f(ltp[sym] * float(h["qty"]), 0)})
+        if not h.get("sl") or float(h.get("sl") or 0) <= 0 or not h.get("target") or float(h.get("target") or 0) <= 0:
+            missing.append({"sym": sym, "missing": [k for k, v_ in (("SL", h.get("sl")), ("টার্গেট", h.get("target"))) if not v_ or float(v_) <= 0]})
+    return {"rows": rows, "dead_capital": dead, "missing_levels": missing}
+
+
+def analyze_algo_portfolio_quant(D, payload):
+    """portfolio_run-এর ওপর কোয়ান্ট স্তর: টেইল-কোরিলেশন, শীর্ষ-মার্জিন ওভারল্যাপ, inverse-CVaR ওজন, যৌথ DSR/CVaR95, dd_benefit"""
+    base = portfolio_run(D, payload, keep_trades=True)
+    M = base.pop("_daily")
+    merged = base.pop("_merged")
+    names = base["names"]
+    cap = float(base["combined"]["cap"])
+    n, T = M.shape
+    comb = M.sum(axis=0)
+    out = {"ok": True, "base": base, "names": names}
+    # টেইল-কোরিলেশন (যৌথ P&L-এর সবচেয়ে খারাপ ১০% দিন)
+    k = max(5, int(round(0.10 * T)))
+    idx = np.argsort(comb)[:k]
+    def cm(X):
+        if X.shape[1] < 3:
+            return np.zeros((n, n))
+        c = np.corrcoef(X)
+        return np.nan_to_num(c, nan=0.0)
+    ct = cm(M[:, idx])
+    out["tail_corr"] = {"tail_days": int(k), "matrix": [[_f(v, 3) for v in row] for row in ct],
+                        "avg_tail": _f(float(ct[np.triu_indices(n, 1)].mean()), 3) if n > 1 else None,
+                        "avg_full": _f(float(np.array(base["corr"])[np.triu_indices(n, 1)].mean()), 3) if n > 1 else None}
+    # শীর্ষ মার্জিন ওভারল্যাপ
+    by_day = {}
+    for t in merged:
+        mg = float(t.get("margin") or t.get("deployed") or 0.0)
+        if mg <= 0:
+            continue
+        a, b = hm(t["in"]), hm(t["out"])
+        by_day.setdefault(t["date"], []).append((a, b, mg * 1.0))
+    peak, peak_day = 0.0, None
+    for d, lst in by_day.items():
+        ev = sorted([(a, 1, m) for a, b, m in lst] + [(b, 0, m) for a, b, m in lst])
+        cur = 0.0
+        for tm, kind, m in ev:
+            cur += m if kind else -m
+            if cur > peak:
+                peak, peak_day = cur, d
+    out["margin_overlap"] = {"peak_margin": _f(peak, 0), "peak_day": peak_day, "capital": _f(cap, 0), "peak_pct_of_capital": _f(100 * peak / cap, 1) if cap else None,
+                             "over_capital": bool(cap and peak > cap), "note": "প্রতিটি ট্রেডের নিজস্ব মার্জিন ধরে একই দিনের সমান্তরাল পজিশনের সর্বোচ্চ যোগফল"}
+    # inverse-CVaR ওজন
+    cv = []
+    for a in range(n):
+        tl = tail_risk_stats(M[a], cap)
+        cv.append(float(tl.get("cvar95") or 0.0))
+    cv = np.array(cv)
+    if (cv > 0).all():
+        inv = 1.0 / cv
+        wn = inv / inv.sum()
+        out["inverse_cvar_weights"] = [{"name": names[i], "weight_pct": _f(100 * wn[i], 1), "cvar95_daily": _f(cv[i], 0)} for i in range(n)]
+    else:
+        out["inverse_cvar_weights"] = None
+    out["combined_quant"] = {"tail": tail_risk_stats(comb, cap), "dsr": deflated_sharpe_ratio(comb, max(1, n), capital=cap), "dd_benefit_pct": _f(base["combined"]["dd_benefit_pct"], 1)}
+    return out
+
+
+def check_portfolio_overlap(uid, candidate_sym, candidate_sector=None, candidate_type="EQ", candidate_value=None, holdings=None, ltp_map=None):
+    """নতুন প্রার্থী যোগ করলে সেক্টর > 30%, স্টক > 15% বা ঝুঁকি-বাজেট ভাঙে কি না"""
+    hs = holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0]
+    sym = str(candidate_sym or "").upper()
+    sec = candidate_sector or SECTOR_OF.get(sym, "অন্যান্য")
+    val, sval = {}, {}
+    for h in hs:
+        px = (ltp_map or {}).get(h["symbol"]) or float(h.get("avg_price") or 0)
+        v = px * float(h["qty"])
+        val[h["symbol"]] = val.get(h["symbol"], 0.0) + v
+        s_ = SECTOR_OF.get(h["symbol"], "অন্যান্য")
+        sval[s_] = sval.get(s_, 0.0) + v
+    tot = sum(val.values())
+    cv = float(candidate_value or 0.0)
+    ntot = tot + cv
+    res = {"ok": True, "symbol": sym, "sector": sec, "type": candidate_type, "violations": [], "current_total": _f(tot, 0)}
+    if ntot <= 0:
+        res["note"] = "পোর্টফোলিও ফাঁকা ও প্রার্থীর মূল্য অজানা: সীমা যাচাই সম্ভব নয়"
+        return res
+    sw = (sval.get(sec, 0.0) + cv) / ntot
+    tw = (val.get(sym, 0.0) + cv) / ntot
+    res.update({"stock_weight_after_pct": _f(100 * tw, 1), "sector_weight_after_pct": _f(100 * sw, 1)})
+    if candidate_type == "EQ":
+        if tw > 0.15:
+            res["violations"].append({"rule": "STOCK_15", "msg": "%s-এর ওজন %.1f%% হবে (সীমা ১৫%%)" % (sym, 100 * tw)})
+        if sw > 0.30:
+            res["violations"].append({"rule": "SECTOR_30", "msg": "%s সেক্টরের ওজন %.1f%% হবে (সীমা ৩০%%)" % (sec, 100 * sw)})
+    res["max_additional_value"] = _f(max(0.0, min(0.15 * ntot - val.get(sym, 0.0), 0.30 * ntot - sval.get(sec, 0.0))), 0) if tot > 0 else None
+    res["allowed"] = not res["violations"]
+    return res
+# =====================================================================
+#  GB-QAI v4 · ট্রেডার-মনস্তত্ত্ব ও ঝুঁকি-আচরণ বিশ্লেষণ
+#  উৎস: ম্যানুয়াল পেপার ট্রেড (mp_trades) + অ্যালগো/পেপার সেশন (STORE) + প্রোফাইল।
+#  ছয়টি ডিটেক্টর; ৫টির কম ট্রেডে "insufficient_data"। সব সংখ্যা আসল ট্রেড-রেকর্ড থেকে।
+# =====================================================================
+
+PSY_MIN_TRADES = 5
+
+
+def _psy_dt(s):
+    try:
+        return dt.datetime.fromisoformat(str(s).replace("T", " ")[:19])
+    except (ValueError, TypeError):
+        return None
+
+
+def _psy_manual_trades(uid):
+    """মনস্তাত্ত্বিক বিশ্লেষণের জন্য ম্যানুয়াল পেপার ট্রেডের সাধারণ রূপ"""
+    if not PM.get("db"):
+        return []
+    out = []
+    for r in _q("SELECT * FROM mp_trades WHERE user_id=? AND COALESCE(demo,0)=0 ORDER BY exit_ts", (uid,)):
+        a, b = _psy_dt(r["entry_ts"]), _psy_dt(r["exit_ts"])
+        if not b:
+            continue
+        a = a or b
+        out.append({"src": "manual", "sym": r["sym"], "tin": a, "tout": b, "hold_min": max((b - a).total_seconds() / 60.0, 0.0), "net": float(r["pnl"] or 0.0),
+                    "qty": float(r["qty"] or 0), "notional": float((r["entry"] or 0) * (r["qty"] or 0)), "mfe": None, "mae": None, "dte": None, "side": r["side"], "margin": None})
+    return out
+
+
+def _psy_algo_trades(uid, limit=20):
+    out = []
+    try:
+        sess = STORE.list_sessions(uid, limit)
+    except Exception:
+        return out
+    for s in sess:
+        full = STORE.get_session(uid, s["id"])
+        if not full:
+            continue
+        for t in full.get("closed") or []:
+            try:
+                d = dt.date.fromisoformat(str(t.get("date"))[:10])
+                a = dt.datetime.combine(d, dt.time(*divmod(hm(t.get("in") or "09:15"), 60)))
+                b = dt.datetime.combine(d, dt.time(*divmod(hm(t.get("out") or "15:15"), 60)))
+            except (ValueError, TypeError):
+                continue
+            out.append({"src": "algo:" + str(full.get("name") or s["id"]), "mode": full.get("mode"), "sym": full.get("inst") or "", "tin": a, "tout": b,
+                        "hold_min": max((b - a).total_seconds() / 60.0, 0.0), "net": float(t.get("net") or 0.0), "qty": float(t.get("lots") or t.get("qty") or 0),
+                        "notional": float(t.get("margin") or 0.0), "mfe": t.get("mfe"), "mae": t.get("mae"), "dte": t.get("dte"), "side": t.get("side"),
+                        "margin": float(t.get("margin") or 0.0) or None, "ret": t.get("ret")})
+    out.sort(key=lambda x: x["tout"])
+    return out
+
+
+def psy_disposition(trs):
+    """Disposition effect: লোকসানি ট্রেড বেশি সময় ধরে রাখা, লাভ আগে কেটে ফেলা"""
+    if len(trs) < PSY_MIN_TRADES:
+        return {"status": "insufficient_data", "n": len(trs)}
+    w = [t for t in trs if t["net"] > 0]
+    l = [t for t in trs if t["net"] < 0]
+    if not w or not l:
+        return {"status": "insufficient_data", "n": len(trs), "reason": "লাভ ও লোকসান উভয় ধরনের ট্রেড দরকার"}
+    hw, hl = float(np.mean([t["hold_min"] for t in w])), float(np.mean([t["hold_min"] for t in l]))
+    ratio = hl / hw if hw > 0 else None
+    cap = []
+    for t in w:
+        if t.get("mfe") and t.get("ret") is not None and float(t["mfe"]) > 0:
+            cap.append(float(t["ret"]) / float(t["mfe"]))
+    capture = float(np.median(cap)) if len(cap) >= 5 else None
+    flag = bool((ratio is not None and ratio > 1.5) or (capture is not None and capture < 0.35))
+    why = []
+    if ratio is not None and ratio > 1.5:
+        why.append("লোকসানি ট্রেড গড়ে %.0f মিনিট, লাভের ট্রেড %.0f মিনিট (%.1f গুণ)" % (hl, hw, ratio))
+    if capture is not None and capture < 0.35:
+        why.append("লাভের ট্রেডে সম্ভাব্য সর্বোচ্চ লাভের মাত্র %.0f%% ধরা হয়েছে" % (capture * 100))
+    return {"status": "flag" if flag else "ok", "n": len(trs), "hold_loss_min": _f(hl, 1), "hold_win_min": _f(hw, 1), "hold_ratio": _f(ratio, 2),
+            "mfe_capture": _f(capture, 3), "reasons": why}
+
+
+def psy_revenge(trs, now=None, uid=None, cooldown_min=10):
+    """Revenge/tilt: লোকসানের ১০ মিনিটের মধ্যে পুনঃপ্রবেশ বা লোকসানের পর সাইজ বাড়ানো"""
+    if len(trs) < PSY_MIN_TRADES:
+        return {"status": "insufficient_data", "n": len(trs)}
+    s = sorted(trs, key=lambda t: t["tin"])
+    quick, esc, losses, either = 0, 0, 0, 0
+    for a, b in zip(s[:-1], s[1:]):
+        if a["net"] < 0:
+            losses += 1
+            gap = (b["tin"] - a["tout"]).total_seconds() / 60.0
+            q_ = 0 <= gap < cooldown_min
+            e_ = a["qty"] > 0 and b["qty"] > 1.5 * a["qty"]
+            quick += int(q_)
+            esc += int(e_)
+            either += int(q_ or e_)
+    rate = either / losses if losses else 0.0
+    last = max(trs, key=lambda t: t["tout"])
+    now = now or dt.datetime.now()
+    left = 0.0
+    active = False
+    if last["net"] < 0:
+        gap = (now - last["tout"]).total_seconds() / 60.0
+        if 0 <= gap < cooldown_min:
+            active, left = True, cooldown_min - gap
+    flag = bool(losses >= 3 and rate >= 0.30)
+    res = {"status": "flag" if flag else "ok", "n": len(trs), "losses": losses, "quick_reentries": quick, "size_escalations": esc, "tilt_rate": _f(rate, 3),
+           "cooldown_active": active, "cooldown_left_min": _f(left, 1)}
+    if active and uid and ALERTS.get("db"):
+        try:
+            log_event(uid, "psychology", "warn", "কুলডাউন সক্রিয়", "শেষ ট্রেডে লোকসান; %.0f মিনিট অপেক্ষা করুন। লোকসানের পর তাড়াহুড়োর এন্ট্রির পরিসংখ্যান: %d/%d।" % (left, quick, losses), "psy_cooldown")
+            res["alert_logged"] = True
+        except Exception:
+            res["alert_logged"] = False
+    return res
+
+
+def psy_ruin(trs, capital, prefs=None):
+    """ছোট মূলধনে অতি-লিভারেজ: মূলধন বনাম cap20/P95 DD, মার্জিন-অনুপাত, Quarter-Kelly নিরাপদ লট"""
+    if len(trs) < PSY_MIN_TRADES:
+        return {"status": "insufficient_data", "n": len(trs)}
+    capital = float(capital or 0)
+    if capital <= 0:
+        return {"status": "insufficient_data", "n": len(trs), "reason": "প্রোফাইলে মূলধন নেই"}
+    recs = [{"date": t["tout"].date().isoformat(), "net": t["net"]} for t in trs]
+    mc = block_mc_fan(recs, capital)
+    if mc is None:                                     # দিন কম: ট্রেড-স্তরে সরল বুটস্ট্র্যাপ
+        x = np.array([t["net"] for t in trs], float)
+        rng = np.random.default_rng(11)
+        idx = rng.integers(0, len(x), (1000, len(x)))
+        eq = np.cumsum(x[idx], axis=1)
+        dd = (eq - np.maximum.accumulate(np.maximum(eq, 0), axis=1)).min(axis=1)
+        mc = {"dd_p95": float(np.percentile(dd, 5)), "cap20": float(abs(np.percentile(dd, 5)) / 0.20), "p_ruin": float((dd <= -0.5 * capital).mean() * 100), "basis": "trade-bootstrap"}
+    mg = [t["margin"] for t in trs if t.get("margin")]
+    max_mg = max(mg) if mg else None
+    stt = calc_stats([{"net": t["net"], "gross": t["net"], "costs": 0.0, "date": t["tout"].date().isoformat(), "ret": 0.0, "in": "09:15"} for t in trs], capital)
+    kq = float(stt.get("kelly_q") or 0.0)
+    losses = [t for t in trs if t["net"] < 0]
+    avg_loss = abs(float(np.mean([t["net"] for t in losses]))) if losses else 0.0
+    avg_q = float(np.mean([t["qty"] for t in trs if t["qty"] > 0])) if any(t["qty"] > 0 for t in trs) else 1.0
+    safe_lots = int(math.floor(kq * capital / (avg_loss / max(avg_q, 1e-9)))) if (kq > 0 and avg_loss > 0) else 0
+    under = bool(mc["cap20"] > capital)
+    over_mg = bool(max_mg and max_mg > capital)
+    flag = under or over_mg or mc.get("p_ruin", 0) >= 5
+    why = []
+    if under:
+        why.append("৯৫%% পরিস্থিতিতে ড্রডাউন ২০%%-এর মধ্যে রাখতে মূলধন ₹%s লাগে; আপনার ₹%s" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(capital)))
+    if over_mg:
+        why.append("একটি ট্রেডেই প্রয়োজনীয় মার্জিন ₹%s, মূলধনের চেয়ে বেশি" % "{:,.0f}".format(max_mg))
+    if mc.get("p_ruin", 0) >= 5:
+        why.append("মূলধনের ৫০%% ক্ষয়ের সম্ভাবনা %.1f%%" % mc["p_ruin"])
+    return {"status": "flag" if flag else "ok", "n": len(trs), "capital": _f(capital, 0), "cap20": _f(mc["cap20"], 0), "p95_drawdown": _f(mc["dd_p95"], 0), "p_ruin_pct": _f(mc.get("p_ruin"), 2),
+            "max_trade_margin": _f(max_mg, 0), "quarter_kelly_pct": _f(100 * kq, 2), "safe_lots": safe_lots, "reasons": why}
+
+
+def psy_hero_zero(trs, fno_state=None):
+    """এক্সপায়ারি-দিনে (dte=0) সস্তা অপশন কেনা: ঐতিহাসিক ফল + (রেজিম দেওয়া থাকলে) থিটা-ক্ষয় ₹/১৫ মিনিট"""
+    z = [t for t in trs if t.get("dte") == 0 and str(t.get("side") or "").upper().startswith("BUY")]
+    hist = None
+    if len(z) >= PSY_MIN_TRADES:
+        hist = {"n": len(z), "win_pct": _f(100 * float(np.mean([t["net"] > 0 for t in z])), 1), "net": _f(sum(t["net"] for t in z), 0),
+                "share_of_trades_pct": _f(100 * len(z) / max(len(trs), 1), 1)}
+    live = None
+    st = fno_state or {}
+    surf = st.get("vol_surface") or {}
+    if st.get("ok") and st.get("dte") == 0 and surf.get("available"):
+        mins = max(float(st.get("T_years") or 0) * 525600.0, 1.0)
+        prem = float(surf["straddle_prem"]) / 2.0
+        decay = prem * (1.0 - math.sqrt(max(mins - 15.0, 0.0) / mins))
+        lot = int(st.get("lot") or 0)
+        bad = st.get("regime") in ("DEAD_CHOP", "MEAN_REVERT_RANGE")
+        live = {"regime": st.get("regime"), "atm_premium": _f(prem, 2), "theta_15min_per_unit": _f(decay, 2), "theta_15min_per_lot": _f(decay * lot, 0), "unfavourable": bool(bad),
+                "basis": "ATM প্রিমিয়াম ∝ √(অবশিষ্ট সময়) ধরে আনুমানিক"}
+    if hist is None and live is None:
+        return {"status": "insufficient_data", "n": len(z)}
+    flag = bool((hist and hist["net"] < 0 and hist["win_pct"] < 40) or (live and live["unfavourable"]))
+    return {"status": "flag" if flag else "ok", "history": hist, "live": live}
+
+
+def psy_hopping(uid, trs, hist_dd=None):
+    """স্ট্র্যাটেজি-হপিং: ১৪ দিনে ভিন্ন সেশন/স্ট্র্যাটেজি সংখ্যা এবং লাইভ DD বনাম ঐতিহাসিক সর্বোচ্চ DD (১.২×)"""
+    algo = [t for t in trs if str(t["src"]).startswith("algo:")]
+    if len(algo) < PSY_MIN_TRADES:
+        return {"status": "insufficient_data", "n": len(algo)}
+    cutoff = max(t["tout"] for t in algo) - dt.timedelta(days=14)
+    names = sorted({t["src"][5:] for t in algo if t["tout"] >= cutoff})
+    live = [t for t in algo if t.get("mode") in ("paper", "live", "forward")] or algo
+    eq = np.cumsum([t["net"] for t in sorted(live, key=lambda t: t["tout"])])
+    pk = np.maximum.accumulate(np.r_[0.0, eq])[1:]
+    live_dd = float((eq - pk).min())
+    base = hist_dd
+    if base is None:
+        bt = [t for t in algo if t.get("mode") in ("backtest", "replay")]
+        if len(bt) >= PSY_MIN_TRADES:
+            e2 = np.cumsum([t["net"] for t in sorted(bt, key=lambda t: t["tout"])])
+            base = float((e2 - np.maximum.accumulate(np.r_[0.0, e2])[1:]).min())
+    hop = len(names) >= 4
+    verdict = None
+    if base is not None and base < 0:
+        verdict = "PAUSE_AND_AUDIT" if abs(live_dd) > 1.2 * abs(base) else "STAY_THE_COURSE"
+    flag = hop or verdict == "PAUSE_AND_AUDIT"
+    return {"status": "flag" if flag else "ok", "strategies_14d": names, "n_strategies": len(names), "hopping": hop, "live_drawdown": _f(live_dd, 0), "historical_max_drawdown": _f(base, 0),
+            "ratio": _f(abs(live_dd) / abs(base), 2) if base else None, "verdict": verdict or "INSUFFICIENT_BASELINE"}
+
+
+def _psy_coaching(det, score):
+    L = []
+    d = det
+    if d["disposition"]["status"] == "flag":
+        L.append("লোকসানি ট্রেড দীর্ঘক্ষণ ধরে রাখা হচ্ছে। প্রবেশের আগেই SL ও টাইম-স্টপ নির্ধারণ করে নিয়ম মানুন।")
+    if d["revenge"]["status"] == "flag":
+        L.append("লোকসানের পরপরই পুনঃপ্রবেশের প্রবণতা দেখা যাচ্ছে। প্রতিটি লোকসানের পর অন্তত ১০ মিনিট বিরতি এবং সাইজ অপরিবর্তিত রাখুন।")
+    if d["revenge"].get("cooldown_active"):
+        L.append("এই মুহূর্তে কুলডাউন চলছে (আর %s মিনিট)। নতুন অর্ডার দেওয়ার আগে অপেক্ষা করুন।" % d["revenge"]["cooldown_left_min"])
+    r = d["ruin"]
+    if r["status"] == "flag":
+        if r["safe_lots"] > 0:
+            L.append("মূলধন ঝুঁকির তুলনায় ছোট। প্রস্তাবিত সর্বোচ্চ %s লট (Quarter-Kelly), এবং ড্রডাউন ২০%%-এর মধ্যে রাখতে ₹%s মূলধন প্রয়োজন।" % (r["safe_lots"], "{:,.0f}".format(r["cap20"] or 0)))
+        else:
+            L.append("নমুনায় ধনাত্মক Kelly-এজ নেই, তাই নিরাপদ লট ০। এজ প্রমাণিত না হওয়া পর্যন্ত পেপার-ট্রেডিং চালান; ড্রডাউন ২০%%-এর মধ্যে রাখতে ₹%s মূলধন প্রয়োজন হতো।" % "{:,.0f}".format(r["cap20"] or 0))
+    if d["hero_zero"]["status"] == "flag":
+        L.append("এক্সপায়ারি-দিনে সস্তা অপশন কেনার ফল ঋণাত্মক বা রেজিম প্রতিকূল। থিটা-ক্ষয় দ্রুত; এই ধরনের এন্ট্রি এড়ান।")
+    h = d["hopping"]
+    if h["status"] == "flag":
+        L.append("স্ট্র্যাটেজি পরিবর্তনের হার বেশি বা লাইভ ড্রডাউন ঐতিহাসিকের ১.২ গুণ ছাড়িয়েছে। পরিবর্তনের আগে অডিট করুন।" if h.get("verdict") == "PAUSE_AND_AUDIT" else "১৪ দিনে একাধিক স্ট্র্যাটেজি বদলানো হয়েছে। অন্তত ২০ ট্রেডের নমুনা না পাওয়া পর্যন্ত একটিতে স্থির থাকুন।")
+    if not L:
+        L.append("বিশ্লেষিত নমুনায় উল্লেখযোগ্য আচরণগত ঝুঁকি পাওয়া যায়নি।")
+    return L
+
+
+def analyze_psychology(uid, now=None, fno_state=None, trades=None, capital=None, hist_dd=None, log_alert=True):
+    """ছয়টি ডিটেক্টর + আচরণগত স্কোর (০–১০০) + বাংলা কোচিং। trades পাস করলে (পরীক্ষা) সেটাই ব্যবহৃত হয়।"""
+    trs = trades if trades is not None else (_psy_manual_trades(uid) + _psy_algo_trades(uid))
+    trs = sorted(trs, key=lambda t: t["tout"])
+    if capital is None:
+        try:
+            capital = float(((STORE.get_profile(uid).get("prefs") or {}).get("default_capital")) or 0)
+        except Exception:
+            capital = 0.0
+    det = {"disposition": psy_disposition(trs), "revenge": psy_revenge(trs, now, uid if log_alert else None), "ruin": psy_ruin(trs, capital),
+           "hero_zero": psy_hero_zero(trs, fno_state), "hopping": psy_hopping(uid, trs, hist_dd)}
+    wt = {"disposition": 15.0, "revenge": 25.0, "ruin": 25.0, "hero_zero": 15.0, "hopping": 20.0}
+    pen, used = 0.0, 0.0
+    for k, w in wt.items():
+        st = det[k]["status"]
+        if st == "insufficient_data":
+            continue
+        used += w
+        if st == "flag":
+            pen += w
+    score = None if used == 0 else round(100.0 * (1.0 - pen / used), 0)
+    det_all = det
+    res = {"ok": True, "n_trades": len(trs), "detectors": det_all, "behavioral_score": score, "confidence": "পর্যাপ্ত" if used >= 60 else ("সীমিত" if used > 0 else "নেই"),
+           "coverage_pct": _f(100.0 * used / sum(wt.values()), 0), "cooldown_active": bool(det["revenge"].get("cooldown_active"))}
+    if len(trs) < PSY_MIN_TRADES:
+        res["status"] = "insufficient_data"
+        res["coaching"] = ["বিশ্লেষণের জন্য অন্তত %d টি সম্পন্ন ট্রেড দরকার (এখন %d)।" % (PSY_MIN_TRADES, len(trs))]
+        res["behavioral_score"] = None
+    else:
+        res["status"] = "ok"
+        res["coaching"] = _psy_coaching(det_all, score)
+    return res
+
+
+def auto_postmortem_to_memory(uid, session_or_bt, regime_tag=""):
+    """সেশন/ব্যাকটেস্ট শেষে স্বয়ংক্রিয় পোস্ট-মর্টেম → AI মেমরি। ফেরত: {mem_id, summary}"""
+    src = session_or_bt or {}
+    trs = src.get("closed") or src.get("trades") or []
+    if len(trs) < PSY_MIN_TRADES:
+        return {"ok": False, "reason": "পোস্ট-মর্টেমের জন্য অন্তত %d টি ট্রেড দরকার" % PSY_MIN_TRADES}
+    net = np.array([float(t.get("net") or 0.0) for t in trs])
+    w, l = net[net > 0], net[net < 0]
+    reasons = {}
+    for t in trs:
+        if (t.get("net") or 0) < 0:
+            r = str(t.get("reason") or "অজানা")
+            reasons[r] = reasons.get(r, 0) + 1
+    dows = {}
+    for t in trs:
+        k = str(t.get("dow") or "")
+        if k:
+            dows[k] = dows.get(k, 0.0) + float(t.get("net") or 0.0)
+    worst_dow = min(dows, key=dows.get) if dows else None
+    top_reason = max(reasons, key=reasons.get) if reasons else None
+    pf = float(w.sum() / abs(l.sum())) if len(l) and l.sum() != 0 else None
+    summ = {"n": int(len(net)), "net": _f(net.sum(), 0), "win_pct": _f(100 * float((net > 0).mean()), 1), "profit_factor": _f(pf, 2), "worst_trade": _f(net.min(), 0),
+            "top_loss_reason": top_reason, "loss_reason_counts": reasons, "worst_weekday": worst_dow, "name": src.get("name") or src.get("id") or "", "mode": src.get("mode")}
+    lesson = []
+    if top_reason:
+        lesson.append("লোকসানের প্রধান কারণ: %s (%d বার)" % (top_reason, reasons[top_reason]))
+    if worst_dow and dows[worst_dow] < 0:
+        lesson.append("সবচেয়ে দুর্বল বার: %s (₹%s)" % (worst_dow, "{:,.0f}".format(dows[worst_dow])))
+    if pf is not None and pf < 1:
+        lesson.append("প্রফিট-ফ্যাক্টর %.2f < 1: নেট ক্ষতি" % pf)
+    summ["lesson"] = "; ".join(lesson) or "উল্লেখযোগ্য পুনরাবৃত্ত ত্রুটি নেই"
+    kw = " ".join(filter(None, [top_reason, worst_dow, src.get("name"), src.get("mode"), regime_tag]))
+    sym = str(src.get("inst") or src.get("symbol") or "")
+    mid = STORE.save_ai_memory(uid, "postmortem", sym, regime_tag, summ, kw)
+    return {"ok": True, "mem_id": mid, "summary": summ}
+# =====================================================================
 #  একটি ট্রেডের চার্ট ডেটা (স্পট + প্রিমিয়াম)
 # =====================================================================
 
@@ -9262,7 +9883,7 @@ def ticker_data():
 #   * সিক্রেট (ব্রোকার/অ্যালার্ট/LLM) SecretBox-এ এনক্রিপ্ট করা (stdlib; PBKDF2 + SHA256-CTR + HMAC)
 #   * MongoDB: পরের ধাপ (GB_MONGO_URI দিলে স্পষ্ট বার্তা দিয়ে SQLite-এ ফিরে আসে)
 # =====================================================================
-import sqlite3, hashlib, hmac, base64, secrets
+import sqlite3, hashlib, hmac, base64, secrets, re
 STORE_SCHEMA = 1
 STORE_GENERAL = "সাধারণ"
 STORE_LEGACY = "পুরনো প্রিসেট"
@@ -9273,6 +9894,11 @@ MASK = "••••"
 
 def _now_iso():
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _now_us():
+    """মাইক্রোসেকেন্ড-নির্ভুল UTC সময় (একই সেকেন্ডের বার্তার ক্রম ঠিক রাখতে)"""
+    return dt.datetime.utcnow().isoformat(timespec="microseconds")
 
 
 def mask_secret(v):
@@ -9349,11 +9975,107 @@ class AppStore:
                "get_profile", "get_profile_secret", "save_profile", "list_folders", "create_folder", "rename_folder", "delete_folder",
                "save_strategy", "import_strategy_raw", "get_strategy", "list_strategies", "update_strategy", "dup_strategy", "delete_strategy", "restore_strategy",
                "list_holdings", "save_holding", "delete_holding", "list_watchlists", "save_watchlist", "delete_watchlist",
-               "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle")
+               "save_session", "get_session", "list_sessions", "export_user_bundle", "import_user_bundle",
+               "save_ai_memory", "search_ai_memory", "append_ai_chat", "list_ai_chat", "clear_ai_chat")
+
+
+_MEM_TOK = re.compile(r"[A-Za-z0-9_\u0980-\u09FF]+")
+
+
+def _mem_tokens(text):
+    """বাংলা/English টোকেন (ছোট হরফ, দৈর্ঘ্য ≥ 2)"""
+    return [t.lower() for t in _MEM_TOK.findall(str(text or "")) if len(t) >= 2]
 
 
 class StoreCommon:
     """AppStore-এর সব ব্যাকএন্ডের সাধারণ লজিক — শুধু ছোট primitive (_profile_row/_profile_write/_wipe_user_data…) ব্যাকএন্ড দেয়"""
+    # ---- AI এপিসোডিক মেমরি: primitive _mem_insert/_mem_fetch (ব্যাকএন্ড) + এখানে রেঙ্কিং ----
+    MEM_KINDS = ("postmortem", "advisor", "lesson", "note", "trade", "portfolio")
+
+    def save_ai_memory(self, uid, kind, symbol, regime_tag, summary_dict, keywords=""):
+        """স্মৃতি সংরক্ষণ। summary_dict JSON-যোগ্য হতে হবে। ফেরত: mem_id"""
+        kind = str(kind or "note")
+        if kind not in self.MEM_KINDS:
+            raise ValueError("অজানা মেমরি-ধরন: %s" % kind)
+        row = {"mem_id": "m" + secrets.token_hex(8), "user_id": uid, "kind": kind, "symbol": str(symbol or "").upper(),
+               "regime_tag": str(regime_tag or ""), "summary_json": json.dumps(clean(summary_dict or {}), ensure_ascii=False),
+               "keywords": str(keywords or "")[:400], "created_at": _now_us()}
+        self._mem_insert(row)
+        return row["mem_id"]
+
+    def search_ai_memory(self, uid, symbol="", regime_tag="", query="", limit=6):
+        """রেঙ্কিং = সিম্বল-মিল(3) + রেজিম-মিল(2) + TF-IDF কোসাইন(4) + সাম্প্রতিকতা(১ → ৩০-দিনে অর্ধেক)। কোনো ফিল্টার না দিলে সাম্প্রতিকতমগুলো"""
+        rows = self._mem_fetch(uid, 400)
+        if not rows:
+            return []
+        symbol = str(symbol or "").upper()
+        qt = _mem_tokens(query)
+        docs = [_mem_tokens(r["keywords"] + " " + r["summary_json"] + " " + r["kind"] + " " + r["symbol"]) for r in rows]
+        df = {}
+        for d in docs:
+            for t in set(d):
+                df[t] = df.get(t, 0) + 1
+        N = len(rows)
+        idf = lambda t: math.log((N + 1.0) / (df.get(t, 0) + 1.0)) + 1.0
+        qv = {}
+        for t in qt:
+            qv[t] = qv.get(t, 0) + 1
+        qn = math.sqrt(sum((c * idf(t)) ** 2 for t, c in qv.items())) or 1.0
+        now = dt.datetime.utcnow()
+        res = []
+        for r, d in zip(rows, docs):
+            sc = 0.0
+            if symbol and r["symbol"] == symbol:
+                sc += 3.0
+            if regime_tag and r["regime_tag"] == regime_tag:
+                sc += 2.0
+            cos = 0.0
+            if qv and d:
+                dv = {}
+                for t in d:
+                    dv[t] = dv.get(t, 0) + 1
+                dn = math.sqrt(sum((c * idf(t)) ** 2 for t, c in dv.items())) or 1.0
+                cos = sum(c * idf(t) * dv.get(t, 0) * idf(t) for t, c in qv.items()) / (qn * dn)
+            sc += 4.0 * cos
+            try:
+                age = max(0.0, (now - dt.datetime.fromisoformat(r["created_at"].replace("Z", ""))).total_seconds() / 86400.0)
+            except ValueError:
+                age = 365.0
+            rec = 0.5 ** (age / 30.0)
+            filt = bool(symbol or regime_tag or qv)
+            if filt and sc <= 0:
+                continue
+            res.append((sc + rec, r))
+        res.sort(key=lambda x: -x[0])
+        out = []
+        for sc, r in res[:max(1, int(limit))]:
+            try:
+                sm = json.loads(r["summary_json"] or "{}")
+            except ValueError:
+                sm = {}
+            out.append({"mem_id": r["mem_id"], "kind": r["kind"], "symbol": r["symbol"], "regime_tag": r["regime_tag"], "summary": sm,
+                        "keywords": r["keywords"], "created_at": r["created_at"], "score": round(sc, 3)})
+        return out
+
+    def append_ai_chat(self, uid, thread_key, tab, role, content, meta=None):
+        if role not in ("user", "assistant", "system"):
+            raise ValueError("অবৈধ রোল")
+        row = {"msg_id": "c" + secrets.token_hex(8), "user_id": uid, "thread_key": str(thread_key or "global"), "tab": str(tab or ""), "role": role,
+               "content": str(content or "")[:12000], "meta_json": json.dumps(clean(meta or {}), ensure_ascii=False)[:60000], "created_at": _now_us()}
+        self._chat_insert(row)
+        return row["msg_id"]
+
+    def list_ai_chat(self, uid, thread_key="global", limit=24):
+        rows = self._chat_fetch(uid, str(thread_key or "global"), int(limit))
+        out = []
+        for r in rows:
+            try:
+                mt = json.loads(r["meta_json"] or "{}")
+            except ValueError:
+                mt = {}
+            out.append({"msg_id": r["msg_id"], "thread_key": r["thread_key"], "tab": r["tab"], "role": r["role"], "content": r["content"], "meta": mt, "created_at": r["created_at"]})
+        return out
+
 
     def get_profile_secret(self, uid):
         r = self._profile_row(uid)
@@ -9461,12 +10183,13 @@ class StoreCommon:
                 strats.append(full)
         return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
                 "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
-                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)]}
+                "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)],
+                "ai_memory": self._mem_fetch(uid, 5000)}
 
     def import_user_bundle(self, uid, bundle, mode="merge"):
         if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
             raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
-        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0}
+        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0, "ai_memory": 0}
         if mode == "replace":
             self._wipe_user_data(uid)
         prof = bundle.get("profile") or {}
@@ -9507,6 +10230,12 @@ class StoreCommon:
                 w["list_id"] = None
                 self.save_watchlist(uid, w)
                 n["watchlists"] += 1
+        have_m = {r["mem_id"] for r in self._mem_fetch(uid, 100000)}
+        for m in bundle.get("ai_memory") or []:
+            if isinstance(m, dict) and m.get("mem_id") and m["mem_id"] not in have_m and m.get("kind") in self.MEM_KINDS:
+                self._mem_insert({"mem_id": m["mem_id"], "user_id": uid, "kind": m["kind"], "symbol": m.get("symbol", ""), "regime_tag": m.get("regime_tag", ""),
+                                  "summary_json": m.get("summary_json") or "{}", "keywords": m.get("keywords", ""), "created_at": m.get("created_at") or _now_iso()})
+                n["ai_memory"] += 1
         for s in bundle.get("sessions") or []:
             if s and not self.get_session(uid, s["id"]):
                 self.save_session(uid, dict(s, started=s.get("started")))
@@ -9662,6 +10391,12 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS trade_sessions (session_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 strategy_id TEXT, name TEXT, mode TEXT, inst TEXT, status TEXT, capital REAL, pnl REAL, from_date TEXT, to_date TEXT, trades_json TEXT,
                 events_json TEXT, settings_json TEXT, started_at TEXT, ended_at TEXT, PRIMARY KEY (user_id, session_id));
+            CREATE TABLE IF NOT EXISTS ai_memory (mem_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, kind TEXT, symbol TEXT,
+                regime_tag TEXT, summary_json TEXT, keywords TEXT, created_at TEXT);
+            CREATE TABLE IF NOT EXISTS ai_chat_log (msg_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, thread_key TEXT, tab TEXT,
+                role TEXT, content TEXT, meta_json TEXT, created_at TEXT);
+            CREATE INDEX IF NOT EXISTS ix_mem_u ON ai_memory(user_id, created_at);
+            CREATE INDEX IF NOT EXISTS ix_chat_u ON ai_chat_log(user_id, thread_key, created_at);
             CREATE INDEX IF NOT EXISTS ix_folders_u ON folders(user_id);
             CREATE INDEX IF NOT EXISTS ix_strat_u ON strategies(user_id, deleted_at);
             CREATE INDEX IF NOT EXISTS ix_port_u ON portfolios(user_id);
@@ -10022,7 +10757,7 @@ class SQLiteStore(StoreCommon, AppStore):
 
     def _wipe_user_data(self, uid):
         with self.lock:
-            for t in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+            for t in ("strategies", "portfolios", "watchlists", "trade_sessions", "ai_memory", "ai_chat_log"):
                 self.db.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
             self.db.commit()
 
@@ -10032,7 +10767,39 @@ class SQLiteStore(StoreCommon, AppStore):
             g = lambda sql, *a: self.db.execute(sql, a).fetchone()[0]
             return {"strategies": g("SELECT COUNT(*) FROM strategies WHERE user_id=? AND deleted_at IS NULL", uid), "trash": g("SELECT COUNT(*) FROM strategies WHERE user_id=? AND deleted_at IS NOT NULL", uid),
                     "holdings": g("SELECT COUNT(*) FROM portfolios WHERE user_id=?", uid), "watchlists": g("SELECT COUNT(*) FROM watchlists WHERE user_id=?", uid),
-                    "sessions": g("SELECT COUNT(*) FROM trade_sessions WHERE user_id=?", uid)}
+                    "sessions": g("SELECT COUNT(*) FROM trade_sessions WHERE user_id=?", uid), "ai_memory": g("SELECT COUNT(*) FROM ai_memory WHERE user_id=?", uid)}
+
+    # ---- AI মেমরি/চ্যাট primitive ----
+    def _mem_insert(self, r):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (r["mem_id"], r["user_id"], r["kind"], r["symbol"], r["regime_tag"], r["summary_json"], r["keywords"], r["created_at"]))
+            self.db.commit()
+
+    def _mem_fetch(self, uid, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM ai_memory WHERE user_id=? ORDER BY created_at DESC LIMIT ?", (uid, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def _chat_insert(self, r):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (r["msg_id"], r["user_id"], r["thread_key"], r["tab"], r["role"], r["content"], r["meta_json"], r["created_at"]))
+            self.db.commit()
+
+    def _chat_fetch(self, uid, thread, limit):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM ai_chat_log WHERE user_id=? AND thread_key=? ORDER BY created_at DESC, rowid DESC LIMIT ?", (uid, thread, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def clear_ai_chat(self, uid, thread_key=None):
+        with self.lock:
+            if thread_key:
+                cur = self.db.execute("DELETE FROM ai_chat_log WHERE user_id=? AND thread_key=?", (uid, thread_key))
+            else:
+                cur = self.db.execute("DELETE FROM ai_chat_log WHERE user_id=?", (uid,))
+            self.db.commit()
+            return cur.rowcount
 
     def info(self, uid=None):
         try:
@@ -10066,7 +10833,7 @@ class MongoStore(StoreCommon, AppStore):
             client.admin.command("ping")
         self.cli = client
         self.m = client[dbname]
-        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"])):
+        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"]), ("ai_memory", ["user_id"]), ("ai_chat_log", ["user_id"])):
             try:
                 self.m[c].create_index(keys[0])
             except Exception:
@@ -10164,7 +10931,7 @@ class MongoStore(StoreCommon, AppStore):
         self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc}})
 
     def _wipe_user_data(self, uid):
-        for c in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+        for c in ("strategies", "portfolios", "watchlists", "trade_sessions", "ai_memory", "ai_chat_log"):
             self._col(c).delete_many({"user_id": uid})
 
     # ---- folders ----
@@ -10405,7 +11172,28 @@ class MongoStore(StoreCommon, AppStore):
     def counts(self, uid):
         n = lambda c, **f: sum(1 for _ in self._col(c).find({"user_id": uid, **f}))
         st = list(self._col("strategies").find({"user_id": uid}))
-        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions")}
+        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions"), "ai_memory": n("ai_memory")}
+
+    # ---- AI মেমরি/চ্যাট primitive ----
+    def _mem_insert(self, r):
+        self._col("ai_memory").replace_one({"_id": r["mem_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
+
+    def _mem_fetch(self, uid, limit):
+        rows = sorted(self._col("ai_memory").find({"user_id": uid}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
+        return [{k: v for k, v in d.items() if k != "_id"} for d in rows]
+
+    def _chat_insert(self, r):
+        self._col("ai_chat_log").replace_one({"_id": r["msg_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
+
+    def _chat_fetch(self, uid, thread, limit):
+        rows = sorted(self._col("ai_chat_log").find({"user_id": uid, "thread_key": thread}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
+        return [{k: v for k, v in d.items() if k != "_id"} for d in reversed(rows)]
+
+    def clear_ai_chat(self, uid, thread_key=None):
+        q = {"user_id": uid}
+        if thread_key:
+            q["thread_key"] = thread_key
+        return self._col("ai_chat_log").delete_many(q).deleted_count
 
     def info(self, uid=None):
         return {"engine": "MongoDB", "path": self.path, "schema_ver": int(self._meta("schema_ver", STORE_SCHEMA)), "mongo": True, "counts": self.counts(uid or self.active_user())}

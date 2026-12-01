@@ -16,7 +16,7 @@ class MongoStore(StoreCommon, AppStore):
             client.admin.command("ping")
         self.cli = client
         self.m = client[dbname]
-        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"])):
+        for c, keys in (("folders", ["user_id"]), ("strategies", ["user_id"]), ("portfolios", ["user_id"]), ("watchlists", ["user_id"]), ("trade_sessions", ["user_id"]), ("ai_memory", ["user_id"]), ("ai_chat_log", ["user_id"])):
             try:
                 self.m[c].create_index(keys[0])
             except Exception:
@@ -114,7 +114,7 @@ class MongoStore(StoreCommon, AppStore):
         self._col("profiles").update_one({"_id": uid}, {"$set": {"brokers_enc": b_enc}})
 
     def _wipe_user_data(self, uid):
-        for c in ("strategies", "portfolios", "watchlists", "trade_sessions"):
+        for c in ("strategies", "portfolios", "watchlists", "trade_sessions", "ai_memory", "ai_chat_log"):
             self._col(c).delete_many({"user_id": uid})
 
     # ---- folders ----
@@ -355,7 +355,28 @@ class MongoStore(StoreCommon, AppStore):
     def counts(self, uid):
         n = lambda c, **f: sum(1 for _ in self._col(c).find({"user_id": uid, **f}))
         st = list(self._col("strategies").find({"user_id": uid}))
-        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions")}
+        return {"strategies": sum(1 for d in st if not d.get("deleted_at")), "trash": sum(1 for d in st if d.get("deleted_at")), "holdings": n("portfolios"), "watchlists": n("watchlists"), "sessions": n("trade_sessions"), "ai_memory": n("ai_memory")}
+
+    # ---- AI মেমরি/চ্যাট primitive ----
+    def _mem_insert(self, r):
+        self._col("ai_memory").replace_one({"_id": r["mem_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
+
+    def _mem_fetch(self, uid, limit):
+        rows = sorted(self._col("ai_memory").find({"user_id": uid}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
+        return [{k: v for k, v in d.items() if k != "_id"} for d in rows]
+
+    def _chat_insert(self, r):
+        self._col("ai_chat_log").replace_one({"_id": r["msg_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
+
+    def _chat_fetch(self, uid, thread, limit):
+        rows = sorted(self._col("ai_chat_log").find({"user_id": uid, "thread_key": thread}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
+        return [{k: v for k, v in d.items() if k != "_id"} for d in reversed(rows)]
+
+    def clear_ai_chat(self, uid, thread_key=None):
+        q = {"user_id": uid}
+        if thread_key:
+            q["thread_key"] = thread_key
+        return self._col("ai_chat_log").delete_many(q).deleted_count
 
     def info(self, uid=None):
         return {"engine": "MongoDB", "path": self.path, "schema_ver": int(self._meta("schema_ver", STORE_SCHEMA)), "mongo": True, "counts": self.counts(uid or self.active_user())}
