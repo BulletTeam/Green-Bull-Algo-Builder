@@ -171,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
                 return self._json({"id": paper_start(body)})
+            if u.path.startswith("/api/ai/"):
+                res, code = ai_api(u.path, body, get_current_user())
+                return self._json(res, code)
             if u.path == "/api/copilot":
                 key = llm_key(body.get("key"))
                 LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)

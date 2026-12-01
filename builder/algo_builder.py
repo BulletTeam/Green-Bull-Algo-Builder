@@ -8703,6 +8703,658 @@ def auto_postmortem_to_memory(uid, session_or_bt, regime_tag=""):
     mid = STORE.save_ai_memory(uid, "postmortem", sym, regime_tag, summ, kw)
     return {"ok": True, "mem_id": mid, "summary": summ}
 # =====================================================================
+#  GB-QAI v4 · অ্যাপ-ম্যানুয়াল ও UI-অ্যাকশন
+#  ১৯টি ট্যাবের কাঠামোবদ্ধ গাইড, বাংলা/English/Banglish সার্চ, এবং AI যে UI-অ্যাকশন পাঠাতে পারে তার যাচাই।
+#  ব্রোকার-অর্ডার সংক্রান্ত কোনো অ্যাকশন-ধরন এখানে নেই: AI কখনও অর্ডার পাঠায় না।
+# =====================================================================
+
+AI_TABS = ("home", "scan", "stock", "mchart", "intel", "sai", "fund", "pf", "pfa", "build", "res", "tune", "ai", "paper", "pre", "data", "alerts", "profile", "settings")
+AI_ACTION_TYPES = ("navigate", "open_stock", "apply_settings", "run_job", "load_case")
+AI_JOB_KINDS = ("run", "advise_v4", "stress", "portfolio")
+AI_PATCH_ROOTS = ("general.", "cases.", "ind.")
+
+
+def _m(id_, bn, en, grp, purpose, controls, steps, errors, kw, actions):
+    return {"id": id_, "title_bn": bn, "title_en": en, "group": grp, "purpose": purpose, "key_controls": controls, "step_by_step_workflows": steps,
+            "common_errors_and_fixes": errors, "keywords_bn_en": kw, "default_actions": actions}
+
+
+AI_MANUAL = [
+    _m("home", "ড্যাশবোর্ড", "Dashboard", "Market", "বাজারের সারসংক্ষেপ, ওয়াচলিস্ট, শীর্ষ মুভার ও সিস্টেমের অবস্থা এক পাতায়।",
+       ["মার্কেট-কার্ড (সূচক)", "ওয়াচলিস্ট", "টপ গেইনার/লুজার", "ডেটা-মোড ব্যাজ (DEMO / LIVE)"],
+       ["১. বাঁ-পাশের মেনু থেকে Dashboard খুলুন।", "২. উপরের ব্যাজে ডেটা-মোড দেখুন; DEMO হলে Data Manager-এ লাইভ উৎস চালু করুন।", "৩. কোনো স্টকে ক্লিক করে Stock Analysis-এ যান।"],
+       ["সব সংখ্যা DEMO লেবেলসহ: Yahoo উৎস চালু নেই। Data Manager > উৎস-নির্বাচন দেখুন।"],
+       "dashboard home ড্যাশবোর্ড হোম shuru start overview watchlist ওয়াচলিস্ট", [{"type": "navigate", "tab": "home", "label": "Dashboard খুলুন"}]),
+    _m("scan", "মার্কেট স্ক্যানার", "Market Scanner", "Market", "ইউনিভার্সের স্টক সিগন্যাল, সেক্টর ও কাস্টম শর্তে ছাঁকা; সাথে কোয়ান্ট স্কোর।",
+       ["Predefined / Custom / AI / Sector ট্যাব", "স্ক্যান বোতাম", "কলাম-সর্ট", "AI Quant Plan বোতাম"],
+       ["১. Market Scanner খুলুন এবং Predefined বা Custom ট্যাব বাছুন।", "২. স্ক্যান চাপুন; ফলাফল টেবিলে আসবে।", "৩. কোনো সারিতে ক্লিক করে Stock Analysis-এ যান বা AI Quant Plan চাপুন।"],
+       ["টেবিল ফাঁকা: ডেটা-উৎস DEMO বা নেটওয়ার্ক বন্ধ; Data Manager দেখুন।", "স্কোর কলাম নেই: ডেটা DEMO হলে স্কোর ইচ্ছাকৃতভাবে বন্ধ।"],
+       "scanner scan স্ক্যানার স্ক্যান screen filter ফিল্টার signal সিগন্যাল swing সুইং stock khuj", [{"type": "navigate", "tab": "scan", "label": "স্ক্যানার খুলুন"}]),
+    _m("stock", "স্টক অ্যানালাইসিস", "Stock Analysis", "Market", "একটি স্টকের টেকনিক্যাল, SMC লেভেল, ফান্ডামেন্টাল ও নিউজ।",
+       ["Technical / SMC & Levels / Fundamentals / News ট্যাব", "সিম্বল সার্চ", "এক্সিকিউশন-প্ল্যান উইজেট (Swing / Long-term)"],
+       ["১. সিম্বল সার্চে নাম লিখুন বা স্ক্যানার থেকে ক্লিক করুন।", "২. SMC & Levels-এ সাপোর্ট/রেজিস্ট্যান্স ও FVG দেখুন।", "৩. এক্সিকিউশন-প্ল্যানে Entry, SL, T1, T2 ও সাইজ পড়ুন।"],
+       ["প্ল্যান দেখাচ্ছে না: ডেমো-ডেটায় রায় বন্ধ।", "বার কম (<৬০): নতুন লিস্টেড বা ডেটা-ত্রুটি।"],
+       "stock স্টক share শেয়ার technical টেকনিক্যাল smc support সাপোর্ট resistance level লেভেল entry sl target", [{"type": "navigate", "tab": "stock", "label": "Stock Analysis খুলুন"}]),
+    _m("mchart", "অ্যাডভান্সড চার্ট", "Advanced Charts", "Market", "ইন্টারঅ্যাক্টিভ ক্যান্ডেল-চার্ট, ইন্ডিকেটর ও টাইমফ্রেম।",
+       ["সিম্বল ও টাইমফ্রেম", "ইন্ডিকেটর-চিপ", "চার্ট-টাইপ"],
+       ["১. Advanced Charts খুলুন।", "২. সিম্বল ও টাইমফ্রেম বাছুন।", "৩. ইন্ডিকেটর-চিপে চাপ দিয়ে যোগ বা বাদ দিন।"],
+       ["চার্ট ফাঁকা: চার্ট-লাইব্রেরি লোড হয়নি বা ডেটা নেই; পেজ রিফ্রেশ করুন।"],
+       "chart চার্ট candle ক্যান্ডেল indicator ইন্ডিকেটর timeframe টাইমফ্রেম", [{"type": "navigate", "tab": "mchart", "label": "চার্ট খুলুন"}]),
+    _m("intel", "মার্কেট ইন্টেলিজেন্স", "Market Intelligence", "Market", "গ্লোবাল মার্কেট, সেক্টর, নিউজ, FII/DII ও অর্থনৈতিক সূচক।",
+       ["Global Markets / Sectors / News / FII-DII & Economics ট্যাব", "নিউজ-সার্চ"],
+       ["১. Market Intelligence খুলুন।", "২. Global Markets-এ সূচকের পরিবর্তন দেখুন।", "৩. News ট্যাবে প্রাসঙ্গিক শিরোনাম খুঁজুন।"],
+       ["নিউজ খালি: নিউজ-সোর্স অনুপলব্ধ বা DEMO মোড।"],
+       "intel ইন্টেলিজেন্স news নিউজ global গ্লোবাল fii dii economy অর্থনীতি sector সেক্টর", [{"type": "navigate", "tab": "intel", "label": "Market Intelligence খুলুন"}]),
+    _m("sai", "স্ক্রিন AI", "Screen AI", "Market", "পূর্ণ-পর্দার AI কথোপকথন; যেকোনো পাতা থেকে খোলা Omni-AI এখানে বড় করা যায়।",
+       ["প্রশ্ন-বক্স", "কনটেক্সট-চিপ", "ব্যাখ্যা/প্ল্যান কার্ড"],
+       ["১. Omni-AI বুল-বোতামে চাপুন।", "২. প্রশ্ন লিখুন, প্রয়োজনে কনটেক্সট-চিপ বাছুন।", "৩. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।"],
+       ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।"],
+       "screen ai স্ক্রিন এআই chat চ্যাট প্রশ্ন question omni সহকারী", [{"type": "navigate", "tab": "sai", "label": "Screen AI খুলুন"}]),
+    _m("fund", "ফান্ডামেন্টাল রিসার্চ", "Fundamental Research", "Market", "আর্থিক অনুপাত, সেক্টর-তুলনা ও মূল্যায়ন।",
+       ["স্টক-নির্বাচন", "অনুপাত-কার্ড (ROE, D/E, P/E, রাজস্ব-বৃদ্ধি, মার্জিন)", "সেক্টর-তুলনা"],
+       ["১. Fundamental Research খুলুন।", "২. স্টক বাছুন।", "৩. সেক্টর-তুলনায় নিজের স্টকের অবস্থান দেখুন।"],
+       ["অনুপাত নেই: ডেটা-উৎস থেকে ফান্ডামেন্টাল পাওয়া যায়নি; পরে আবার চেষ্টা করুন।"],
+       "fundamental ফান্ডামেন্টাল roe pe revenue মূল্যায়ন valuation ratio অনুপাত research", [{"type": "navigate", "tab": "fund", "label": "Fundamental Research খুলুন"}]),
+    _m("pf", "পোর্টফোলিও", "Portfolio", "Portfolio", "আপনার হোল্ডিং, গড়-দাম, SL/টার্গেট ও অ্যালোকেশন।",
+       ["Overview / Holdings / Allocation ট্যাব", "হোল্ডিং যোগ/সম্পাদনা", "SL ও টার্গেট ঘর"],
+       ["১. Portfolio > Holdings-এ হোল্ডিং যোগ করুন (সিম্বল, পরিমাণ, গড়-দাম)।", "২. প্রতিটিতে SL ও টার্গেট বসান।", "৩. Allocation ট্যাবে সেক্টর-ওজন দেখুন।"],
+       ["P&L শূন্য: হোল্ডিংয়ের সিম্বল ইউনিভার্সে নেই বা ডেটা DEMO।"],
+       "portfolio পোর্টফোলিও holding হোল্ডিং allocation অ্যালোকেশন avg গড় sl target position", [{"type": "navigate", "tab": "pf", "label": "Portfolio খুলুন"}]),
+    _m("pfa", "পোর্টফোলিও অ্যানালিটিক্স", "Portfolio Analytics", "Portfolio", "ঝুঁকি-অবদান, কোরিলেশন, স্ট্রেস-টেস্ট ও রিব্যালান্স।",
+       ["ঝুঁকি-অবদান টেবিল", "টেইল-কোরিলেশন", "স্ট্রেস (−৩%/−৫%)", "AI Portfolio Shield"],
+       ["১. Portfolio Analytics খুলুন।", "২. ৩০%-এর বেশি ঝুঁকি দেওয়া স্টক ফ্ল্যাগ দেখুন।", "৩. রিব্যালান্স-প্রস্তাব (₹ পরিবর্তন) পড়ুন।"],
+       ["বিশ্লেষণ বন্ধ: ডেমো-ডেটা বা হোল্ডিং ২টির কম।"],
+       "portfolio analytics অ্যানালিটিক্স risk রিস্ক ঝুঁকি correlation কোরিলেশন stress স্ট্রেস rebalance রিব্যালান্স hhi", [{"type": "navigate", "tab": "pfa", "label": "Portfolio Analytics খুলুন"}]),
+    _m("build", "অ্যালগো বিল্ডার", "Algo Builder", "Strategy", "এন্ট্রি/এক্সিট শর্ত, অপশন-লেগ, SL/টার্গেট/ট্রেইল ও বাস্কেট-নিয়ম দিয়ে স্ট্র্যাটেজি বানানো।",
+       ["Case তালিকা", "এন্ট্রি/এক্সিট শর্ত-স্লট", "লেগ-টেবিল", "বাস্কেট (MTM SL/TP, lock, trail, adjust, auto-hedge)", "Quick Template", "Run বোতাম"],
+       ["১. Algo Builder-এ Case বাছুন বা Quick Template থেকে শুরু করুন।", "২. এন্ট্রি/এক্সিট শর্ত ও লেগ ঠিক করুন।", "৩. SL, টার্গেট ও বাস্কেট-নিয়ম দিন।", "৪. Run চাপুন; ফলাফল Backtest Results-এ খুলবে।"],
+       ["Run ব্যর্থ: ডেটা লোড হয়নি; Data Manager-এ ডেটাসেট লোড করুন।", "ট্রেড ০: শর্ত অতি-কঠোর বা তারিখ-সীমা ভুল।"],
+       "build বিল্ডার algo অ্যালগো strategy স্ট্র্যাটেজি entry এন্ট্রি exit এক্সিট leg লেগ stoploss স্টপলস condor কন্ডর strangle straddle template বানাও banabo", [{"type": "navigate", "tab": "build", "label": "Algo Builder খুলুন"}]),
+    _m("res", "ব্যাকটেস্ট রেজাল্ট", "Backtest Results", "Strategy", "ইকুইটি-কার্ভ, পরিসংখ্যান, ব্রেকডাউন, রিস্ক-ল্যাব, হিটম্যাপ ও ট্রেড-তালিকা।",
+       ["Overview / Statistics / Breakdown / Risk Lab / Heatmaps / Trades ট্যাব", "CSV ডাউনলোড", "স্ট্রেস-টেস্ট"],
+       ["১. Run শেষ হলে Backtest Results খুলবে।", "২. Overview-এ নেট, ড্রডাউন ও স্বাস্থ্য-স্কোর দেখুন।", "৩. Risk Lab-এ Monte-Carlo ও স্ট্রেস চালান।", "৪. Trades-এ প্রতিটি ট্রেড বিশ্লেষণ করুন।"],
+       ["রেজাল্ট ফাঁকা: আগে Algo Builder-এ Run করুন।"],
+       "result রেজাল্ট backtest ব্যাকটেস্ট equity ইকুইটি drawdown ড্রডাউন statistics risk lab trades monte carlo heatmap", [{"type": "navigate", "tab": "res", "label": "Backtest Results খুলুন"}]),
+    _m("tune", "স্ট্র্যাটেজি অপটিমাইজার", "Strategy Optimizer", "Strategy", "প্যারামিটার-সুইপ, স্ক্যাটার ও Walk-Forward দিয়ে সেরা মান খোঁজা।",
+       ["প্যারামিটার-পরিসর", "টিউনিং চালান", "সব ইনডেক্সে চালান", "স্ক্যাটার/হিটম্যাপ"],
+       ["১. Strategy Optimizer-এ প্যারামিটার ও পরিসর বাছুন।", "২. টিউনিং চালান চাপুন।", "৩. স্থিতিশীল (চারপাশের মানও ভালো) অঞ্চল বাছুন; একক সর্বোচ্চ বিন্দু নয়।"],
+       ["ফল অস্থির: নমুনা কম বা অতি-সূক্ষ্ম গ্রিড; পরিসর সরল করুন।"],
+       "tune optimizer অপটিমাইজার sweep সুইপ parameter প্যারামিটার walk forward optimize টিউন", [{"type": "navigate", "tab": "tune", "label": "Optimizer খুলুন"}]),
+    _m("ai", "এআই অ্যাডভাইজার", "AI Advisor", "Strategy", "TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo ও প্রমোশন-গেট।",
+       ["AI বিশ্লেষণ চালান", "শর্ত-বক্স (ড্রডাউন সীমা, স্থির/বন্ধ নিয়ম)", "Promotion Gate", "প্রোফাইল (Safe / Balanced / Aggressive)", "সুপারিশ প্রয়োগ"],
+       ["১. আগে Algo Builder-এ একটি Case ঠিক করুন।", "২. AI Advisor-এ শর্ত লিখুন (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত)।", "৩. বিশ্লেষণ চালান এবং Promotion Gate দেখুন।", "৪. VERIFIED/SANDBOX হলে প্রোফাইল প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।"],
+       ["স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
+       "ai advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ", [{"type": "navigate", "tab": "ai", "label": "AI Advisor খুলুন"}]),
+    _m("paper", "পেপার ট্রেডিং", "Paper Trading", "Strategy", "ভার্চুয়াল ট্রেডিং (ম্যানুয়াল ও অ্যালগো)। আসল ব্রোকার-অর্ডার কখনও যায় না।",
+       ["অর্ডার-টিকেট", "পজিশন ও P&L", "জার্নাল", "রিস্ক-সেটিং", "সাইকোলজি/টিল্ট স্ট্রিপ"],
+       ["১. Paper Trading খুলে মূলধন নির্ধারণ করুন।", "২. অর্ডার-টিকেটে সিম্বল, পরিমাণ, SL ও টার্গেট দিন।", "৩. জার্নালে প্রতিটি ট্রেডের কারণ লিখুন।", "৪. টিল্ট স্ট্রিপের কুলডাউন-সতর্কতা মানুন।"],
+       ["অর্ডার REJECTED: মার্জিন অপর্যাপ্ত বা ডেমো-কোটে ট্রেড বন্ধ।", "ডেমো-কোট: Data Manager-এ লাইভ উৎস চালু করুন।"],
+       "paper পেপার virtual ভার্চুয়াল order অর্ডার position পজিশন journal জার্নাল practice প্র্যাকটিস tilt psychology মনস্তত্ত্ব", [{"type": "navigate", "tab": "paper", "label": "Paper Trading খুলুন"}]),
+    _m("pre", "স্ট্র্যাটেজি লাইব্রেরি", "Strategy Library", "Strategy", "সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজির তালিকা, লোড ও ফোল্ডার।",
+       ["স্ট্র্যাটেজি-কার্ড", "ফোল্ডার", "লোড/ডুপ্লিকেট/ট্র্যাশ"],
+       ["১. Strategy Library খুলুন।", "২. কার্ডে লোড চাপলে সেটিং Algo Builder-এ বসে।", "৩. নিজের স্ট্র্যাটেজি Algo Builder থেকে সংরক্ষণ করুন।"],
+       ["লোড করার পর ফল ভিন্ন: তারিখ-সীমা বা ডেটাসেট আলাদা।"],
+       "library লাইব্রেরি preset প্রিসেট save সেভ saved সংরক্ষিত folder ফোল্ডার template load", [{"type": "navigate", "tab": "pre", "label": "Strategy Library খুলুন"}]),
+    _m("data", "ডেটা ম্যানেজার", "Data Manager", "System", "ডেটাসেট, কভারেজ, গুণমান ও মার্কেট-ডেটা উৎস (Yahoo/ডেমো)।",
+       ["ডেটাসেট তালিকা ও লোড", "ডেটা আপডেট", "উৎস-নির্বাচন", "কভারেজ/গুণমান রিপোর্ট"],
+       ["১. Data Manager খুলুন।", "২. ডেটাসেট বাছুন এবং লোড করুন।", "৩. মার্কেট-ডেটা উৎস লাইভ (Yahoo) করুন; DEMO থাকলে AI রায় দেয় না।"],
+       ["DEMO ব্যাজ: লাইভ উৎস বন্ধ বা নেটওয়ার্ক-ত্রুটি।", "লোড ব্যর্থ: ডেটাবেস-ফোল্ডার পথ ভুল।"],
+       "data ডেটা dataset ডেটাসেট load লোড update আপডেট demo ডেমো live লাইভ source উৎস coverage yahoo", [{"type": "navigate", "tab": "data", "label": "Data Manager খুলুন"}]),
+    _m("alerts", "অ্যালার্ট সেন্টার", "Alerts Center", "System", "দাম/সূচক-শর্তের অ্যালার্ট, ট্রিগার-ইতিহাস ও নোটিফিকেশন-পছন্দ।",
+       ["সক্রিয়/ট্রিগার্ড/অ্যালার্ট বিল্ডার/ইতিহাস/নোটিফিকেশন ট্যাব", "Telegram/WhatsApp সেটিং"],
+       ["১. অ্যালার্ট বিল্ডার ট্যাবে শর্ত দিন।", "২. নোটিফিকেশন ট্যাবে চ্যানেল চালু করুন।", "৩. ট্রিগার্ড ট্যাবে ফলাফল দেখুন।"],
+       ["নোটিফিকেশন আসছে না: Profile-এ চ্যানেল Key ফাঁকা বা চালু করা নেই।"],
+       "alert অ্যালার্ট notification নোটিফিকেশন telegram whatsapp trigger ট্রিগার সতর্কতা", [{"type": "navigate", "tab": "alerts", "label": "Alerts Center খুলুন"}]),
+    _m("profile", "প্রোফাইল", "Profile", "System", "ব্যবহারকারী-প্রোফাইল, ব্রোকার/LLM Key, ডিফল্ট মূলধন ও ব্যাকআপ।",
+       ["প্রোফাইল-নির্বাচন", "ডিফল্ট মূলধন/লট/কিল-সুইচ", "LLM Key", "ব্যাকআপ এক্সপোর্ট/ইমপোর্ট"],
+       ["১. Profile খুলুন।", "২. ডিফল্ট মূলধন ও কিল-সুইচ ঠিক করুন; AI সাইজিং এগুলোই ধরে।", "৩. LLM Key (ঐচ্ছিক) দিন।", "৪. নিয়মিত ব্যাকআপ এক্সপোর্ট করুন।"],
+       ["Key সংরক্ষিত হচ্ছে না: ফাইল-লেখার অনুমতি নেই; Data ফোল্ডার পরীক্ষা করুন।"],
+       "profile প্রোফাইল key কী api llm gemini anthropic capital মূলধন backup ব্যাকআপ account অ্যাকাউন্ট", [{"type": "navigate", "tab": "profile", "label": "Profile খুলুন"}]),
+    _m("settings", "সেটিংস", "Settings", "System", "ভাষা, থিম, চার্ট-ইন্ডিকেটর ও LLM-প্রোভাইডার পছন্দ।",
+       ["ভাষা/থিম", "ইন্ডিকেটর-ডিফল্ট", "LLM-প্রোভাইডার (Auto/Gemini/Anthropic)"],
+       ["১. Settings খুলুন।", "২. ভাষা, থিম ও ডিফল্ট ইন্ডিকেটর বাছুন।", "৩. LLM-প্রোভাইডার নির্বাচন করুন।"],
+       ["পরিবর্তন দেখা যাচ্ছে না: ব্রাউজার ক্যাশ; পেজ রিফ্রেশ করুন।"],
+       "settings সেটিংস theme থিম language ভাষা config কনফিগ preference পছন্দ", [{"type": "navigate", "tab": "settings", "label": "Settings খুলুন"}]),
+]
+
+_AI_MAN_IDX = None
+
+
+def _man_tokens(s):
+    return _mem_tokens(s)
+
+
+def _man_index():
+    """প্রতিটি এন্ট্রির ওজনযুক্ত টোকেন-মানচিত্র + IDF (একবার তৈরি)"""
+    global _AI_MAN_IDX
+    if _AI_MAN_IDX is not None:
+        return _AI_MAN_IDX
+    docs = []
+    for e in AI_MANUAL:
+        w = {}
+        def add(text, wt):
+            for t in _man_tokens(text):
+                w[t] = max(w.get(t, 0.0), wt) if wt >= 3 else w.get(t, 0.0) + wt
+        add(e["title_bn"] + " " + e["title_en"] + " " + e["id"], 4.0)
+        add(e["keywords_bn_en"], 3.0)
+        add(e["purpose"], 1.5)
+        add(" ".join(e["key_controls"]), 1.0)
+        add(" ".join(e["step_by_step_workflows"]), 0.6)
+        add(" ".join(e["common_errors_and_fixes"]), 0.8)
+        docs.append(w)
+    df = {}
+    for w in docs:
+        for t in w:
+            df[t] = df.get(t, 0) + 1
+    N = len(docs)
+    _AI_MAN_IDX = (docs, {t: math.log((N + 1.0) / (c + 0.5)) + 0.2 for t, c in df.items()})
+    return _AI_MAN_IDX
+
+
+def search_manual(query, active_tab=None, top_k=3):
+    """ম্যানুয়াল-সার্চ: বাংলা/English/Banglish টোকেনের ওজনযুক্ত মিল + সক্রিয় ট্যাবের বুস্ট। ফেরত: স্কোর-অনুযায়ী এন্ট্রি"""
+    docs, idf = _man_index()
+    qt = _man_tokens(query)
+    res = []
+    for e, w in zip(AI_MANUAL, docs):
+        sc = 0.0
+        for t in qt:
+            if t in w:
+                sc += w[t] * idf.get(t, 0.2)
+            else:                                           # উপসর্গ-মিল (যেমন "backtest" ~ "backtesting", বাংলা বিভক্তি)
+                for dt_ in w:
+                    if len(t) >= 4 and (dt_.startswith(t) or (len(dt_) >= 4 and t.startswith(dt_))):
+                        sc += 0.5 * w[dt_] * idf.get(dt_, 0.2)
+                        break
+        if active_tab and e["id"] == active_tab:
+            sc += 3.0 if qt else 1.0
+        if sc > 0:
+            res.append((sc, e))
+    res.sort(key=lambda x: -x[0])
+    out = []
+    for sc, e in res[:max(1, int(top_k))]:
+        d = dict(e)
+        d["score"] = round(sc, 3)
+        out.append(d)
+    return out
+
+
+def _ai_patch_ok(p):
+    if not isinstance(p, dict) or not isinstance(p.get("path"), str):
+        return False
+    path = p["path"]
+    if not any(path.startswith(r) for r in AI_PATCH_ROOTS) or len(path) > 120:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_.\[\]-]+", path):
+        return False
+    v = p.get("value")
+    return isinstance(v, (int, float, str, bool)) or v is None
+
+
+def build_ui_actions(intent, active_tab, payload=None):
+    """AI-র অনুরোধ → যাচাই-করা UI-অ্যাকশন তালিকা। শুধু navigate/open_stock/apply_settings/run_job/load_case। অর্ডার-সম্পর্কিত কিছু নেই।
+    intent: 'navigate:<tab>' | 'open_stock' | 'apply_settings' | 'run_job' | 'load_case' | 'guide' (active_tab-এর default_actions)"""
+    payload = payload or {}
+    intent = str(intent or "")
+    kind, _, arg = intent.partition(":")
+    out = []
+    if kind in ("navigate", "guide"):
+        tab = arg or payload.get("tab") or active_tab
+        if tab in AI_TABS:
+            e = next(x for x in AI_MANUAL if x["id"] == tab)
+            out.append({"type": "navigate", "tab": tab, "highlight": payload.get("highlight") or "", "label": payload.get("label") or "%s খুলুন" % e["title_en"]})
+    elif kind == "open_stock":
+        sym = str(arg or payload.get("sym") or "").upper().strip()
+        if re.fullmatch(r"[A-Z0-9&^.\-]{1,20}", sym):
+            out.append({"type": "open_stock", "sym": sym, "label": "%s বিশ্লেষণ খুলুন" % sym})
+    elif kind == "apply_settings":
+        ps = [p for p in (payload.get("patches") or []) if _ai_patch_ok(p)]
+        if ps:
+            out.append({"type": "apply_settings", "patches": [{"path": p["path"], "value": p.get("value")} for p in ps[:12]], "label": payload.get("label") or "প্রস্তাবিত সেটিং প্রয়োগ করুন"})
+    elif kind == "run_job":
+        k = arg or payload.get("kind")
+        if k in AI_JOB_KINDS:
+            out.append({"type": "run_job", "kind": k, "label": payload.get("label") or {"run": "ব্যাকটেস্ট চালান", "advise_v4": "AI Advisor চালান", "stress": "স্ট্রেস-টেস্ট চালান", "portfolio": "পোর্টফোলিও চালান"}[k]})
+    elif kind == "load_case":
+        c = payload.get("case")
+        if isinstance(c, dict):
+            try:
+                c = norm_settings({"cases": [c]})["cases"][0]
+                out.append({"type": "load_case", "case": c, "label": payload.get("label") or "Case Algo Builder-এ লোড করুন"})
+            except Exception:
+                pass
+    if kind == "guide" and not out:
+        e = next((x for x in AI_MANUAL if x["id"] == active_tab), None)
+        if e:
+            out = [dict(a, highlight="") for a in e["default_actions"]]
+    return out
+# =====================================================================
+#  GB-QAI v4 · UnifiedGreenBullAI — একীভূত ইন্টেন্ট-রাউটার ও দ্বি-স্তর আউটপুট
+#  Layer 1: রায় + বাংলা সারাংশ + এক্সিকিউশন-প্ল্যান | Layer 2: Quant X-Ray (কাঁচা সংখ্যা)
+#  নিয়ম: সব সংখ্যা ইঞ্জিন থেকে; LLM (থাকলে) শুধু সারাংশের ভাষা বদলায় এবং নতুন সংখ্যা আনলে বাতিল।
+#  ডেমো ডেটায় সব রায় বন্ধ (demo_blocked)। AI কখনও ব্রোকার-অর্ডার পাঠায় না।
+# =====================================================================
+AI_LENSES = ("APP_GUIDE", "EQUITY_QUANT", "FNO_QUANT", "STRATEGY_ARCHITECT", "PORTFOLIO_MANAGER", "PSYCHOLOGY_COACH")
+AI_VERDICTS = ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK", "HOLD", "TRAIL", "BOOK_PARTIAL", "EXIT", "AVOID", "NO_TRADE", "GUIDE", "AUDIT")
+
+_AI_KW = {
+    "APP_GUIDE": "কিভাবে কীভাবে কোথায় কোথা কি করে ম্যানুয়াল গাইড শেখাও বুঝিয়ে দেখাও খুলব খুলবো how where guide manual tutorial help kothay kivabe kibhabe kemon korbo ট্যাব tab বোতাম button",
+    "EQUITY_QUANT": "স্টক শেয়ার কিনব কিনবো কিনি বিক্রি swing সুইং longterm লং এন্ট্রি টার্গেট stock share buy sell entry target equity invest বিনিয়োগ kinbo",
+    "FNO_QUANT": "অপশন ফিউচার নিফটি ব্যাংকনিফটি expiry এক্সপায়ারি option options fno f&o nifty banknifty sensex straddle strangle ce pe ওপশন",
+    "STRATEGY_ARCHITECT": "স্ট্র্যাটেজি কৌশল বানাও বানিয়ে ব্যাকটেস্ট ড্রডাউন অপটিমাইজ উন্নত condor কন্ডর strategy backtest drawdown optimize improve sl stoploss template iron",
+    "PORTFOLIO_MANAGER": "পোর্টফোলিও হোল্ডিং রিব্যালান্স ঝুঁকি-অবদান ওভারল্যাপ portfolio holding holdings rebalance allocation overlap exposure",
+    "PSYCHOLOGY_COACH": "টিল্ট রিভেঞ্জ মনস্তত্ত্ব মানসিক আবেগ ভয় লোভ হারছি লস-পরে psychology tilt revenge emotion fear greed fomo discipline বারবার",
+}
+_AI_TAB_LENS = {"scan": "EQUITY_QUANT", "stock": "EQUITY_QUANT", "mchart": "EQUITY_QUANT", "fund": "EQUITY_QUANT", "pf": "PORTFOLIO_MANAGER", "pfa": "PORTFOLIO_MANAGER",
+                "build": "STRATEGY_ARCHITECT", "res": "STRATEGY_ARCHITECT", "tune": "STRATEGY_ARCHITECT", "ai": "STRATEGY_ARCHITECT", "paper": "PSYCHOLOGY_COACH"}
+_AI_KWSET = None
+_AI_VERDICT_MAP = {"BUY_NOW": "BUY_NOW", "SELL_NOW": "SELL_NOW", "BUY_ON_PULLBACK": "BUY_ON_PULLBACK", "BUY_ON_BREAKOUT": "BUY_ON_PULLBACK", "WAIT_BETTER_PRICE": "BUY_ON_PULLBACK",
+                   "HOLD": "HOLD", "TRAIL": "TRAIL", "TRAIL_SL": "TRAIL", "MOVE_SL_TO_BE": "TRAIL", "BOOK_PARTIAL": "BOOK_PARTIAL", "EXIT_NOW": "EXIT", "EXIT_SL_BREACHED": "EXIT",
+                   "EXIT_THESIS_BROKEN": "EXIT", "TIME_EXIT": "EXIT", "AVOID": "AVOID", "NO_TRADE": "NO_TRADE"}
+_AI_VERDICT_BN = {"BUY_NOW": "এখনই এন্ট্রি-যোগ্য", "SELL_NOW": "এখনই বিক্রয়-কাঠামো এন্ট্রি-যোগ্য", "BUY_ON_PULLBACK": "পুলব্যাক/ব্রেকআউটে এন্ট্রি", "HOLD": "হোল্ড", "TRAIL": "ট্রেইল-SL সক্রিয়", "BOOK_PARTIAL": "আংশিক মুনাফা বুক",
+                  "EXIT": "প্রস্থান", "AVOID": "এড়িয়ে চলুন", "NO_TRADE": "ট্রেড নয়", "GUIDE": "নির্দেশিকা", "AUDIT": "নিরীক্ষা"}
+
+
+def _ai_kwset():
+    global _AI_KWSET
+    if _AI_KWSET is None:
+        _AI_KWSET = {k: set(_mem_tokens(v)) for k, v in _AI_KW.items()}
+    return _AI_KWSET
+
+
+def _ai_sym_from(msg):
+    syms = {s for s, _ in UNIVERSE}
+    for t in re.findall(r"[A-Za-z&^.\-]{2,20}", str(msg or "")):
+        if t.upper() in syms:
+            return t.upper()
+    return None
+
+
+def route_intent(message, ui_context=None):
+    """বার্তা + UI-কনটেক্সট → লেন্স-তালিকা (একাধিক হতে পারে), সিম্বল, হরাইজন, স্টাইল।"""
+    ctx = ui_context or {}
+    msg = str(message or "")
+    toks = set(_mem_tokens(msg))
+    low = msg.lower()
+    ks = _ai_kwset()
+    score = {k: len(toks & v) for k, v in ks.items()}
+    for k, ws in (("FNO_QUANT", ("f&o", "bank nifty", "bank-nifty")), ("EQUITY_QUANT", ("long term", "long-term", "লং টার্ম", "দীর্ঘমেয়াদ")), ("PSYCHOLOGY_COACH", ("লস হয়ে", "revenge trade"))):
+        if any(w in low for w in ws):
+            score[k] += 2
+    sym = _ai_sym_from(msg) or (str(ctx.get("symbol") or "").upper() or None)
+    explicit_sym = _ai_sym_from(msg)
+    if explicit_sym:
+        score["EQUITY_QUANT"] += 2
+    it = str(ctx.get("instrument_type") or "").upper()
+    if it in ("FNO", "OPTION", "OPTIONS", "INDEX") and score["FNO_QUANT"] == 0 and not explicit_sym:
+        score["FNO_QUANT"] += 1
+    lenses = [k for k, v in sorted(score.items(), key=lambda x: -x[1]) if v > 0]
+    if "APP_GUIDE" in lenses and len(lenses) > 1 and score["APP_GUIDE"] < max(score.values()):
+        lenses.remove("APP_GUIDE")                          # "কিভাবে" একা থাকলে গাইড; কোয়ান্ট-শব্দ বেশি হলে কোয়ান্ট প্রাধান্য
+    if not lenses:
+        lenses = [_AI_TAB_LENS.get(ctx.get("active_tab"), "APP_GUIDE")]
+    horizon = "longterm" if (("long" in toks and "term" in toks) or "longterm" in toks or "লং" in toks or "দীর্ঘমেয়াদ" in low or "long-term" in low) else ("swing" if ("swing" in toks or "সুইং" in toks) else "both")
+    style = "buy" if (toks & {"buy", "কিনব", "কিনবো"} and "FNO_QUANT" in lenses) else ("sell" if (toks & {"sell", "straddle", "strangle", "condor", "কন্ডর"} and "FNO_QUANT" in lenses) else "auto")
+    return {"lenses": lenses[:3], "primary": lenses[0], "symbol": sym, "horizon": horizon, "style": style, "scores": {k: v for k, v in score.items() if v}}
+
+
+def _ai_demo_flag():
+    src = DATA.get("src") or {}
+    return bool(src.get("demo"))
+
+
+def _ai_pick(d, *ks):
+    for k in ks:
+        if isinstance(d, dict) and d.get(k) is not None:
+            return d[k]
+    return None
+
+
+def _ai_flat_plan(plan):
+    """equity/F&O প্ল্যান → UI-গ্রিডের সমতল এক্সিকিউশন-প্ল্যান (নেই এমন ক্ষেত্র null)"""
+    if not isinstance(plan, dict) or not plan.get("ok", True) or plan.get("entry") is None:
+        return None
+    def lv(x):
+        if isinstance(x, dict):
+            return x.get("credit_remaining") if x.get("credit_remaining") is not None else x.get("trigger")
+        return x
+    sl = plan.get("sl")
+    if isinstance(sl, dict):
+        sl = plan.get("basket_mtm_sl")
+    sz = plan.get("sizing") or {}
+    be = plan.get("breakeven") or {}
+    tr = plan.get("trail") or {}
+    ts = plan.get("time_stop_rule") or (("%s ট্রেডিং-দিন" % plan["time_stop_days"]) if plan.get("time_stop_days") else None)
+    zone = plan.get("entry_zone")
+    return {"entry": plan.get("entry"), "entry_zone": zone, "sl": sl, "t1": lv(plan.get("t1")), "t2": lv(plan.get("t2")), "tg": lv(plan.get("tg")) if plan.get("tg") is not None else plan.get("tg_ref"),
+            "tg_rule": plan.get("tg_rule"), "be_trigger": be.get("trigger"), "be_rule": be.get("rule"), "trail_rule": tr.get("rule"), "trail_level": tr.get("trail_sl"),
+            "time_stop": ts, "hold_conditions": plan.get("hold_conditions") or [], "exit_triggers": plan.get("exit_triggers") or [],
+            "qty": sz.get("qty"), "lots": sz.get("lots"), "risk_amount": sz.get("risk_amount"), "position_value": sz.get("position_value"),
+            "rr_t1": plan.get("rr_t1"), "rr_t2": plan.get("rr_t2"), "strategy": plan.get("strategy"), "horizon": plan.get("horizon"), "notes": plan.get("notes") or [],
+            "disclaimer": plan.get("disclaimer") or AI_DISCLAIMER}
+
+
+def _ai_mem_recall(uid, sym, regime, query):
+    try:
+        rows = STORE.search_ai_memory(uid, symbol=sym or "", regime_tag=regime or "", query=query or "", limit=4)
+    except Exception:
+        return []
+    out = []
+    for r in rows or []:
+        sj = r.get("summary") if isinstance(r.get("summary"), dict) else None
+        if sj is None:
+            try:
+                sj = json.loads(r.get("summary_json") or "{}")
+            except (ValueError, TypeError):
+                sj = {}
+        out.append({"kind": r.get("kind"), "symbol": r.get("symbol"), "regime_tag": r.get("regime_tag"), "created_at": r.get("created_at"),
+                    "text": str(sj.get("text") or sj.get("summary") or sj.get("lesson") or "")[:200], "mem_id": r.get("mem_id")})
+    return out
+
+
+def _ai_behavior(uid, trading):
+    """আচরণগত শিল্ড: ফ্ল্যাগ হলে নোট; ক্লিন/অপর্যাপ্ত হলে None। এখানে অ্যালার্ট-লগ হয় না।"""
+    try:
+        p = analyze_psychology(uid, log_alert=False)
+    except Exception:
+        return None, None
+    if p.get("status") != "ok":
+        return None, p
+    flagged = [k for k, v in (p.get("detectors") or {}).items() if v.get("status") == "flag"]
+    if not flagged and not p.get("cooldown_active"):
+        return None, p
+    names = {"disposition": "ডিসপোজিশন ইফেক্ট", "revenge": "রিভেঞ্জ-ট্রেডিং", "ruin": "ঝুঁকি-সীমা লঙ্ঘন", "hero_zero": "হিরো-জিরো আচরণ", "hopping": "স্ট্র্যাটেজি-হপিং"}
+    note = "আচরণগত সতর্কতা (স্কোর %s/১০০): %s শনাক্ত।" % (int(p["behavioral_score"]), ", ".join(names.get(k, k) for k in flagged))
+    if p.get("cooldown_active"):
+        note += " কুলডাউন সক্রিয়: নতুন এন্ট্রির আগে বিরতি নিন।"
+    if p.get("coaching"):
+        note += " " + str(p["coaching"][0])
+    return note, p
+
+
+def _ai_reg(A):
+    r = A.get("regime")
+    return (r.get("regime") or r.get("label")) if isinstance(r, dict) else r
+
+
+def _ai_summary_equity(sym, A, dsel):
+    v = A.get("verdict")
+    p = (A.get("plans") or {}).get(A.get("best_horizon") or dsel) or {}
+    if not p:
+        return "%s: বিশ্লেষণযোগ্য প্ল্যান তৈরি হয়নি।" % sym
+    lab = "সুইং" if p.get("horizon") == "swing" else "দীর্ঘমেয়াদ"
+    s = "%s (%s): রায় %s। এন্ট্রি ₹%s, SL ₹%s, T1 ₹%s, T2 ₹%s" % (sym, lab, _AI_VERDICT_BN.get(_AI_VERDICT_MAP.get(p.get("verdict"), "AVOID"), p.get("verdict")), p.get("entry"), p.get("sl"), p.get("t1"), p.get("t2"))
+    sz = (p.get("sizing") or {}).get("qty")
+    if sz is not None:
+        s += "; প্রস্তাবিত পরিমাণ %s শেয়ার" % sz
+    s += "। রেজিম: %s।" % _ai_reg(A)
+    return s
+
+
+def _ai_summary_fno(inst, P):
+    v = P.get("verdict")
+    if v in ("NO_TRADE", "AVOID") or P.get("entry") is None:
+        return "%s: %s। রেজিম %s।" % (inst, P.get("reason") or "বর্তমানে প্রান্তিক সুবিধা নেই", P.get("regime"))
+    sz = P.get("sizing") or {}
+    return "%s (%s): %s। নেট এন্ট্রি ₹%s, T1/T2 ও SL নিচের প্ল্যানে; প্রস্তাবিত %s লট। রেজিম %s, DTE %s।" % (
+        inst, P.get("strategy"), "বিক্রয়-কাঠামো" if P.get("style") == "sell" else "ক্রয়-কাঠামো", P.get("entry"), sz.get("lots", "—"), P.get("regime"), P.get("dte"))
+
+
+def _ai_numbers(s):
+    return set(re.findall(r"\d+(?:\.\d+)?", str(s)))
+
+
+def _ai_polish(summary, facts, key, caller):
+    """LLM শুধু ভাষা মার্জিত করে; তথ্যে নেই এমন কোনো সংখ্যা এলে বাতিল। ফেরত: (text, used)"""
+    if not key and caller is None:
+        return summary, False
+    system = ("তুমি পেশাদার পরিমাণগত বিশ্লেষক। নিচের সারাংশটি সংক্ষিপ্ত, নিরপেক্ষ, আর্থিক পরিভাষায় বাংলায় পুনর্লিখন করো। "
+              "কোনো ইমোজি বা সম্বোধন নয়। শুধু প্রদত্ত তথ্যের সংখ্যাই ব্যবহার করো; নতুন সংখ্যা, ভবিষ্যদ্বাণী বা নিশ্চয়তা যোগ করবে না। ২–৪ বাক্য।")
+    user = "সারাংশ:\n%s\n\nতথ্য:\n%s" % (summary, json.dumps(clean(facts), ensure_ascii=False)[:3500])
+    try:
+        txt = caller(system, user, key) if caller is not None else llm_chat(system, [{"role": "user", "content": user}], key, max_tokens=500)
+    except Exception:
+        return summary, False
+    txt = str(txt or "").strip()
+    allowed = _ai_numbers(summary) | _ai_numbers(json.dumps(clean(facts), ensure_ascii=False))
+    if not txt or len(txt) > 900 or not _ai_numbers(txt) <= allowed:
+        return summary, False
+    return txt, True
+
+
+def _ai_blank(lens, lenses):
+    return {"ok": True, "lens": lens, "lenses": lenses, "verdict": None, "demo_blocked": False, "summary_bn": "", "execution_plan": None, "quant_xray": {},
+            "behavioral_note": None, "memory_recall": [], "ui_actions": [], "llm_used": False, "disclaimer": AI_DISCLAIMER}
+
+
+class UnifiedGreenBullAI:
+    """একক প্রবেশদ্বার: run(message, ui_context) → মান্ডেটরি দ্বি-স্তর JSON"""
+
+    def __init__(self, uid=None):
+        self.uid = uid or get_current_user()
+
+    def route_intent(self, message, ui_context=None):
+        return route_intent(message, ui_context)
+
+    def _capital(self, ctx):
+        try:
+            c = float(ctx.get("capital") or 0)
+        except (TypeError, ValueError):
+            c = 0.0
+        if c > 0:
+            return c
+        try:
+            return float(((STORE.get_profile(self.uid).get("prefs") or {}).get("default_capital")) or 0) or 500000.0
+        except Exception:
+            return 500000.0
+
+    def run(self, message, ui_context=None, key=None, caller=None, data_override=None, remember=True):
+        ctx = dict(ui_context or {})
+        message = str(message or "")[:2000]
+        R = route_intent(message, ctx)
+        lenses = R["lenses"]
+        out = _ai_blank(R["primary"], lenses)
+        tab = ctx.get("active_tab") if ctx.get("active_tab") in AI_TABS else None
+        capital = self._capital(ctx)
+        facts = {}
+        summary = []
+        verdicts = []
+        xr = {}
+        actions = []
+        regime = None
+        sym = R["symbol"]
+        demo = False
+
+        for lens in lenses:
+            try:
+                if lens == "APP_GUIDE":
+                    hits = search_manual(message, tab, 3)
+                    xr["manual_hits"] = [{"id": h["id"], "title": h["title_bn"], "score": h["score"]} for h in hits]
+                    if hits:
+                        h = hits[0]
+                        summary.append("%s (%s): %s প্রধান নিয়ন্ত্রণ: %s। ধাপ: %s" % (h["title_bn"], h["title_en"], h["purpose"], "; ".join(h["key_controls"][:4]), " ".join(h["step_by_step_workflows"][:3])))
+                        if h.get("common_errors_and_fixes"):
+                            xr["common_errors_and_fixes"] = h["common_errors_and_fixes"]
+                        actions += build_ui_actions("navigate:" + h["id"], tab)
+                        verdicts.append("GUIDE")
+                    else:
+                        summary.append("প্রশ্নটির সাথে মেলে এমন পাতা পাওয়া যায়নি। বিষয়/পাতার নাম দিয়ে আবার জিজ্ঞাসা করুন।")
+                        verdicts.append("GUIDE")
+                elif lens == "EQUITY_QUANT":
+                    if not sym:
+                        summary.append("ইকুইটি-বিশ্লেষণের জন্য সিম্বল প্রয়োজন (যেমন RELIANCE)। স্ক্যানার বা Stock Analysis থেকে সিম্বল বাছুন।")
+                        verdicts.append("GUIDE")
+                        actions += build_ui_actions("navigate:scan", tab)
+                        continue
+                    hold = ctx.get("holding") if isinstance(ctx.get("holding"), dict) else None
+                    A = analyze_equity_full(sym, R["horizon"], capital, float(ctx.get("risk_pct") or 1.0), hold, data_override)
+                    if A.get("demo_blocked"):
+                        demo = True
+                        continue
+                    if not A.get("ok"):
+                        summary.append("%s: %s" % (sym, A.get("error") or "বিশ্লেষণ ব্যর্থ"))
+                        continue
+                    best = A.get("best_horizon") or ("swing" if R["horizon"] == "both" else R["horizon"])
+                    p = (A.get("plans") or {}).get(best) or {}
+                    regime = _ai_reg(A)
+                    pv = (p.get("position") or {}).get("verdict") if hold else None
+                    verdicts.append(_AI_VERDICT_MAP.get(pv or p.get("verdict") or A.get("verdict"), "AVOID"))
+                    out["execution_plan"] = out["execution_plan"] or _ai_flat_plan(p)
+                    out["execution_plans"] = {h_: _ai_flat_plan(pl) for h_, pl in (A.get("plans") or {}).items()}
+                    xr["equity"] = {k: A.get(k) for k in ("scorecard", "regime", "ou", "vcp", "residual_momentum", "smc", "fundamentals", "bars", "ltp") if A.get(k) is not None}
+                    summary.append(_ai_summary_equity(sym, A, best))
+                    facts["equity"] = {"verdict": A.get("verdict"), "plan": out["execution_plan"], "scorecard": (A.get("scorecard") or {})}
+                    actions += build_ui_actions("open_stock:" + sym, tab)
+                    if A.get("verdict") not in ("AVOID", None):
+                        pass
+                elif lens == "FNO_QUANT":
+                    D = DATA.get("D")
+                    if _ai_demo_flag():
+                        demo = True
+                        continue
+                    if D is None:
+                        summary.append("F&O বিশ্লেষণের জন্য ডেটাসেট লোড নেই। Data Manager থেকে ডেটাসেট লোড করুন।")
+                        actions += build_ui_actions("navigate:data", tab)
+                        verdicts.append("NO_TRADE")
+                        continue
+                    st = analyze_fno_state(D, int(ctx.get("timeframe") or 5), ctx.get("date"), ctx.get("time"), ctx.get("oi_chain"), capital, ctx.get("bt_diag"), ctx.get("open_pos"), R["style"])
+                    inst = (DATA.get("src") or {}).get("inst") or ctx.get("instrument") or "INDEX"
+                    P = build_fno_plan(inst, st, capital, float(ctx.get("risk_pct") or 1.0), R["style"], ctx.get("bt_diag"), ctx.get("open_pos"))
+                    regime = P.get("regime") or st.get("regime")
+                    pv = (P.get("position") or {}).get("verdict") if ctx.get("open_pos") else None
+                    verdicts.append(_AI_VERDICT_MAP.get(pv or P.get("verdict"), "NO_TRADE"))
+                    out["execution_plan"] = out["execution_plan"] or _ai_flat_plan(P)
+                    xr["fno"] = {"state": {k: st.get(k) for k in ("regime", "direction", "spot", "dte", "vol_surface", "features", "data_tier") if st.get(k) is not None}, "plan_meta": {k: P.get(k) for k in ("strategy", "legs", "leg", "breakevens", "max_loss_per_lot", "price_basis", "position") if P.get(k) is not None}}
+                    summary.append(_ai_summary_fno(inst, P))
+                    facts["fno"] = {"verdict": P.get("verdict"), "plan": out["execution_plan"], "regime": regime}
+                elif lens == "STRATEGY_ARCHITECT":
+                    cp = copilot_parse_constraints(message, None)
+                    xr["constraints"] = cp.get("constraints")
+                    tpl = None
+                    low = message.lower()
+                    for k, nm in (("iron_condor", "condor"), ("iron_condor", "কন্ডর"), ("iron_fly", "iron fly"), ("short_strangle", "strangle"), ("short_straddle", "straddle"), ("bull_put", "bull put"), ("bear_call", "bear call")):
+                        if nm in low:
+                            tpl = k
+                            break
+                    if tpl:
+                        c = default_case(1)
+                        c.update(case_templates()[tpl])
+                        a = build_ui_actions("load_case", tab, {"case": c, "label": "%s Case Algo Builder-এ লোড করুন" % c.get("name", tpl)})
+                        actions += a
+                        actions += build_ui_actions("navigate:build", tab)
+                        summary.append("%s টেমপ্লেট প্রস্তুত। লোড করে এন্ট্রি/এক্সিট শর্ত ও SL নির্ধারণ করুন; এরপর AI Advisor দিয়ে TRAIN/TEST যাচাই চালান।" % c.get("name", tpl))
+                    else:
+                        und = cp.get("understood") or []
+                        summary.append("শর্ত শনাক্ত: %s। AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
+                    actions += build_ui_actions("run_job:advise_v4", tab)
+                    actions += build_ui_actions("navigate:ai", tab)
+                    lr = ctx.get("last_backtest")
+                    if isinstance(lr, dict) and lr:
+                        xr["last_backtest"] = {k: lr.get(k) for k in ("net", "dd", "pf", "win", "trades", "sharpe") if lr.get(k) is not None}
+                    verdicts.append("AUDIT")
+                elif lens == "PORTFOLIO_MANAGER":
+                    PQ = analyze_equity_portfolio_quant(self.uid, capital, data_override)
+                    if PQ.get("demo_blocked"):
+                        demo = True
+                        continue
+                    if PQ.get("empty") or not PQ.get("ok"):
+                        summary.append(PQ.get("message") or PQ.get("error") or "পোর্টফোলিও বিশ্লেষণ অনুপলব্ধ।")
+                        actions += build_ui_actions("navigate:pf", tab)
+                        verdicts.append("GUIDE")
+                        continue
+                    xr["portfolio"] = {k: PQ.get(k) for k in PQ if k not in ("disclaimer", "ok", "demo_blocked")}
+                    ha = (PQ.get("holdings_action") or {})
+                    rows_ = [x for x in (ha.get("rows") or []) if x.get("action")]
+                    nx = sum(1 for x in rows_ if _AI_VERDICT_MAP.get(x.get("action")) == "EXIT")
+                    ml, dc = len(ha.get("missing_levels") or []), len(ha.get("dead_capital") or [])
+                    summary.append("পোর্টফোলিও: %d হোল্ডিং পরীক্ষিত; প্রস্থান-সংকেত %d, SL/টার্গেট অনুপস্থিত %d, নিষ্ক্রিয় মূলধন %d। ঝুঁকি-অবদান ও টেইল-কোরিলেশন Quant X-Ray-তে।" % (len(rows_), nx, ml, dc))
+                    ha = rows_
+                    facts["portfolio"] = {"n": len(ha), "exit": nx, "missing_levels": ml, "dead_capital": dc}
+                    verdicts.append("AUDIT")
+                    actions += build_ui_actions("navigate:pfa", tab)
+                elif lens == "PSYCHOLOGY_COACH":
+                    P = analyze_psychology(self.uid, log_alert=False)
+                    xr["psychology"] = {k: P.get(k) for k in ("status", "behavioral_score", "detectors", "confidence", "coverage_pct", "cooldown_active", "n_trades")}
+                    if P.get("status") == "ok":
+                        summary.append("আচরণগত স্কোর %s/১০০ (নির্ভরযোগ্যতা: %s)। %s" % (int(P["behavioral_score"]), P.get("confidence"), " ".join(P.get("coaching") or [])))
+                    else:
+                        summary.append(" ".join(P.get("coaching") or ["পর্যাপ্ত ট্রেড-ডেটা নেই।"]))
+                    verdicts.append("AUDIT")
+                    actions += build_ui_actions("navigate:paper", tab)
+            except Exception as e:
+                xr.setdefault("errors", []).append({"lens": lens, "error": str(e)[:160]})
+                summary.append("%s লেন্সে অভ্যন্তরীণ ত্রুটি: %s" % (lens, str(e)[:120]))
+
+        if demo:                                            # কঠোর ডেমো-ব্লক: কোনো রায়/প্ল্যান নয়
+            out.update({"demo_blocked": True, "verdict": None, "execution_plan": None, "execution_plans": None, "summary_bn": AI_DEMO_MSG, "ui_actions": build_ui_actions("navigate:data", tab, {"label": "Data Manager খুলুন"}),
+                        "quant_xray": {"guide": xr.get("manual_hits")} if xr.get("manual_hits") else {}})
+            if remember:
+                self._save_chat(ctx, message, out)
+            return out
+
+        trading = {"EQUITY_QUANT", "FNO_QUANT"} & set(lenses)
+        note, psy = _ai_behavior(self.uid, trading) if trading else (None, None)
+        pri = [v for v in verdicts if v not in ("GUIDE", "AUDIT")]
+        verdict = pri[0] if pri else (verdicts[0] if verdicts else "GUIDE")
+        if note and verdict in ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK") and psy and psy.get("cooldown_active"):
+            verdict = "NO_TRADE"
+            note += " এন্ট্রি-রায় কুলডাউনের কারণে স্থগিত।"
+        base_sum = " ".join(summary) or "উত্তর তৈরি করা যায়নি।"
+        text, used = _ai_polish(base_sum, facts or xr, key if key is not None else None, caller) if (facts and lenses and lenses[0] != "APP_GUIDE") else (base_sum, False)
+        out.update({"verdict": verdict, "summary_bn": text, "quant_xray": clean(xr), "behavioral_note": note, "ui_actions": actions[:8], "llm_used": used,
+                    "memory_recall": _ai_mem_recall(self.uid, sym, regime, message) if (trading or "STRATEGY_ARCHITECT" in lenses) else []})
+        if out.get("execution_plan") is not None:
+            out["execution_plan"] = clean(out["execution_plan"])
+        if remember:
+            self._save_chat(ctx, message, out)
+        return out
+
+    def _save_chat(self, ctx, message, out):
+        try:
+            tk = "global"
+            tab = ctx.get("active_tab") or ""
+            STORE.append_ai_chat(self.uid, tk, tab, "user", message)
+            STORE.append_ai_chat(self.uid, tk, tab, "assistant", out.get("summary_bn") or "", {"lens": out.get("lens"), "verdict": out.get("verdict"), "demo_blocked": out.get("demo_blocked")})
+        except Exception:
+            pass
+
+
+def ai_analyze(body, uid=None, key=None):
+    """/api/ai/analyze: kind ∈ equity | scan | fno | portfolio"""
+    kind = str(body.get("kind") or "equity")
+    uid = uid or get_current_user()
+    cap = float(body.get("capital") or 0) or None
+    if kind == "scan":
+        syms = [str(s).upper() for s in (body.get("symbols") or [])][:60] or None
+        return score_universe_quant(syms, include_fundamentals=bool(body.get("fundamentals", False)))
+    if kind == "portfolio":
+        return analyze_equity_portfolio_quant(uid, cap)
+    if kind == "fno":
+        ctx = {"instrument_type": "FNO", "capital": cap, "style": body.get("style")}
+        return UnifiedGreenBullAI(uid).run(body.get("message") or "nifty option plan", ctx, key=key, remember=False)
+    sym = str(body.get("symbol") or "").upper()
+    return analyze_equity_full(sym, body.get("horizon") or "both", cap or 500000.0, float(body.get("risk_pct") or 1.0), body.get("holding") if isinstance(body.get("holding"), dict) else None)
+
+
+def ai_api(path, body, uid):
+    """/api/ai/{chat,analyze,psychology,manual} — ফেরত (json, http_code); ব্যর্থতায় ({error}, 400/500)"""
+    try:
+        key = llm_key(body.get("key"))
+        if key:
+            LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
+        if path == "/api/ai/chat":
+            return UnifiedGreenBullAI(uid).run(body.get("message", ""), body.get("ui_context") or {}, key=key or None), 200
+        if path == "/api/ai/analyze":
+            return clean(ai_analyze(body, uid, key or None)), 200
+        if path == "/api/ai/psychology":
+            return clean(analyze_psychology(uid, log_alert=bool(body.get("log_alert", False)))), 200
+        if path == "/api/ai/manual":
+            return {"results": search_manual(body.get("query", ""), body.get("active_tab"), int(body.get("top_k") or 3)),
+                    "tabs": [{"id": e["id"], "title_bn": e["title_bn"], "title_en": e["title_en"], "group": e["group"]} for e in AI_MANUAL]}, 200
+        return {"error": "অজানা AI রুট"}, 404
+    except Exception as e:
+        return {"error": str(e)[:200]}, 500
+# =====================================================================
 #  একটি ট্রেডের চার্ট ডেটা (স্পট + প্রিমিয়াম)
 # =====================================================================
 
@@ -12244,6 +12896,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
                 return self._json({"id": paper_start(body)})
+            if u.path.startswith("/api/ai/"):
+                res, code = ai_api(u.path, body, get_current_user())
+                return self._json(res, code)
             if u.path == "/api/copilot":
                 key = llm_key(body.get("key"))
                 LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
