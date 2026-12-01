@@ -407,6 +407,8 @@ def chart_stream(h, q):
                              "ind": [{"id": i, "color": col, "data": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if v is not None]} for i, col, dd in inds],
                              "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST",
                              **_chart_meta('replay' if feed.name == 'replay' else 'db', ts, tf)})
+        if feed.name == "db" and g("signals", "1") == "0":
+            return  # Stored history is a finite snapshot, not an idle stream.
         prev_snap = {t: tuple(bars[t]) for t in bars}
         lo_day, hi_day = (ts[0] // 1440, ts[-1] // 1440) if ts else (0, 0)
         want_sig = g("signals", "1") != "0"
@@ -482,19 +484,51 @@ def chart_stream(h, q):
 
 
 # ---------------- হেডার-টিকার (/api/ticker) ----------------
-TICK_CACHE = {"t": 0.0, "v": None}
+TICK_CACHE = {"t": 0.0, "v": None, "key": None}
+_TICK_LOCK = threading.Lock()
 TICK_NAMES = [("N50", "NIFTY 50"), ("BN", "BANK NIFTY"), ("FIN", "FIN NIFTY"), ("SEN", "SENSEX")]
 
 
+def _ticker_db_items():
+    src=DATA.get("src") or {}
+    if src.get("mode")!="db" or not src.get("db_dir"):
+        return {}
+    path=_ChartPath(src["db_dir"]).resolve()/"gb.db"
+    out={}
+    with _chart_close(_chart_sql.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as c:
+        deadline=time.monotonic()+5
+        c.set_progress_handler(lambda: int(time.monotonic()>deadline),1000)
+        for k,nm in TICK_NAMES:
+            last=c.execute("SELECT t,c FROM bars WHERE instr=? AND t%1440 BETWEEN 555 AND 929 AND c>0 ORDER BY t DESC LIMIT 1",(k,)).fetchone()
+            if not last or not math.isfinite(last[1]):
+                continue
+            prev=c.execute("SELECT c FROM bars WHERE instr=? AND t<? AND t%1440 BETWEEN 555 AND 929 AND c>0 ORDER BY t DESC LIMIT 1",(k,last[0]//1440*1440)).fetchone()
+            pc=prev[0] if prev and math.isfinite(prev[0]) else None
+            out[k]={"ltp":last[1],"chg":last[1]-pc if pc else None,"pct":(last[1]/pc-1)*100 if pc else None,"src":"db",**_chart_meta("db",[last[0]],1)}
+    return out
+
+
 def ticker_data():
+    src=DATA.get("src") or {}
+    key=(src.get("db_dir"),src.get("inst"),src.get("market_only"))
+    with _TICK_LOCK:
+        if TICK_CACHE.get("key")==key and TICK_CACHE["v"] is not None and time.monotonic()-TICK_CACHE["t"]<15:
+            return TICK_CACHE["v"]
+        result=_ticker_uncached()
+        TICK_CACHE.update(t=time.monotonic(),v=result,key=key)
+        return result
+
+
+def _ticker_uncached():
     """Upstox টোকেন থাকলে লাইভ (আজকের ওপেনের তুলনায়), না থাকলে ডেটাবেসের শেষ ক্লোজ (আগের দিনের ক্লোজের তুলনায়) — শুধু লোড করা সিম্বলের জন্য। ১৫ সেকেন্ড ক্যাশ"""
-    now = time.time()
-    if TICK_CACHE["v"] is not None and now - TICK_CACHE["t"] < 15:
-        return TICK_CACHE["v"]
+    try:
+        local=_ticker_db_items()
+    except (_chart_sql.Error, OSError, ValueError):
+        local={}
     D = DATA.get("D")
     inst = (DATA.get("src") or {}).get("inst")
     try:
-        tok = profile_token(get_current_user(), "upstox")
+        tok = profile_token(get_current_user(), "upstox") if _chart_session() and not (DATA.get("src") or {}).get("market_only") else ""
     except Exception:
         tok = ""
     items, live_n = [], 0
@@ -509,16 +543,8 @@ def ticker_data():
                     live_n += 1
             except Exception:
                 pass
-        if it['ltp'] is None:
-            try:
-                rows = DBChartFeed(k,{}).history(2)
-                if rows:
-                    last = rows[-1]; old = next((r for r in reversed(rows) if r[0]//1440 < last[0]//1440), None)
-                    pc = old[4] if old else None
-                    if last[4] is not None and math.isfinite(last[4]) and last[4] > 0:
-                        it.update(ltp=last[4],chg=last[4]-pc if pc else None,pct=(last[4]/pc-1)*100 if pc else None,src='db',**_chart_meta('db',[last[0]],1))
-            except (ValueError, OSError, _chart_sql.Error):
-                pass
+        if it['ltp'] is None and k in local:
+            it.update(local[k])
         if it["ltp"] is None and D is not None and ((inst or "BN") == k):
             days = np.unique(D.day)
             if len(days) >= 2:
@@ -528,5 +554,4 @@ def ticker_data():
                 it.update(ltp=ltp, chg=ltp - pc, pct=(ltp - pc) / pc * 100 if pc else 0, src="db")
         items.append(it)
     out = {"items": items, "live": live_n > 0, "t": dt.datetime.now().strftime("%H:%M:%S")}
-    TICK_CACHE.update(t=now, v=out)
     return out

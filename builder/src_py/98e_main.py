@@ -8,6 +8,7 @@ def main():
     ap.add_argument("--backend", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"),
                     help="downloader.py ইত্যাদির ফোল্ডার (ডেটা আপডেট বোতামের জন্য)")
     ap.add_argument("--to", dest="d_to", default="", help="শেষ তারিখ YYYY-MM-DD")
+    ap.add_argument("--market-only", action="store_true", help="Browse market data without loading option history or running backtests; default spot window 30 days (requires --db)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
@@ -17,16 +18,20 @@ def main():
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
         print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
         return
+    if a.market_only and not a.db:
+        ap.error("--market-only requires --db")
     print("ডেটা লোড হচ্ছে...")
     if a.db:
         db_dir = os.path.abspath(os.path.expanduser(a.db))
         inst = a.inst.upper()
-        DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None)
+        DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None, spot_only=a.market_only)
         D = DATA["D"]
         DATA["backend"] = os.path.abspath(os.path.expanduser(a.backend))
-        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "name": INSTR_NAMES.get(inst, inst),
+        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "name": INSTR_NAMES.get(inst, inst),
                        "from": day_str(D.du[0]), "to": day_str(D.du[-1])}
-        if not D.expiries:
+        if a.market_only:
+            print("MARKET ONLY: option candles not loaded; backtest and paper start disabled.")
+        elif not D.expiries:
             print("সতর্কতা: %s-এর অপশন ডেটা এখনো নেই। অন্য ইনডেক্স বা সময় বেছে নিন (Data ট্যাব)।" % inst)
     else:
         if not os.path.exists(a.spot):

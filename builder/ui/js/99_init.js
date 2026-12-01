@@ -1,15 +1,19 @@
 (async function init() {
-  buildShell(); pollBell(); setInterval(pollBell, 30000);
+  buildShell();
   try {
-    META = await api('/api/meta');
+    META = await homeRequest('/api/meta',undefined,20000);
     const i = META.info; setBase(i.base || 5);
     setHeader(i);
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    renderBuild(); renderPresets(); loadProf(); loadTicker(); setInterval(loadTicker, 20000); showTab((location.hash || '').slice(1) || 'home');
+    showTab((location.hash || '').slice(1) || 'home');
+    loadProf(); loadTicker(); pollBell();
+    setInterval(()=>{if(!document.hidden)loadTicker();},30000);
+    setInterval(()=>{if(!document.hidden)pollBell();},60000);
   } catch (e) {
-    $('#dinfo').innerHTML = '<span class="pl" style="color:#ff8a8a">ত্রুটি: ' + e.message + '</span>';
+    $('#dinfo').replaceChildren(h('span',{class:'pl'},'Startup error: '+e.message));
+    const root=$('#t-home'); if(root){root.hidden=false;root.replaceChildren(h('div',{class:'note'},'Startup failed: '+e.message),h('button',{class:'btn',on:{click:()=>location.reload()}},'Retry startup'));}
   }
 })();
 

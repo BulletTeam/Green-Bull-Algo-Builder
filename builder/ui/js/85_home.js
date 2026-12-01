@@ -20,14 +20,19 @@ function homePortfolio(r) {
     sub:ok(r.value)?(ok(r.pnl_pct)?pctTxt(r.pnl_pct)+' total · ':'')+'Last stored close':'Portfolio price unavailable',
     dsub:ok(r.day)?'Last stored session · not live':'No verified session P&L'};
 }
+let tickerPending=null;
+function tickerRequest() {
+  if (!tickerPending) tickerPending=homeRequest('/api/ticker',undefined,15000).finally(()=>{tickerPending=null;});
+  return tickerPending;
+}
 async function loadTicker() {
-  try { const r = await homeRequest('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
-    let g = {}; try { const gr = await homeRequest('/api/mkt/global', {}); (gr.items || []).filter(z => !z.demo && Number.isFinite(z.ltp)).forEach(z => g[z.sym] = z); } catch (e) {}
-    const gm = {N50: '^NSEI', BN: '^NSEBANK', SEN: '^BSESN'};
-    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = Number.isFinite(z.pct) ? z.ltp - z.ltp / (1 + z.pct / 100) : null; x.src = z.source || 'web'; } });
-    (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
-      !Number.isFinite(x.ltp) ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), h('u', {}, x.src === 'live' || x.src === 'upstox' ? 'UPSTOX' : x.src === 'web' ? 'WEB' : 'DB')))));
-  } catch (e) {}
+  if(document.hidden)return;
+  const box=$('#tick'); if(!box)return;
+  try {
+    const r=await tickerRequest(); box.replaceChildren();
+    (r.items||[]).forEach(x=>box.append(h('div',{class:'tk'},h('small',{},x.name),
+      !Number.isFinite(x.ltp)?h('b',{},'—'):h('b',{},fmtP(x.ltp),h('i',{class:pctCls(x.pct)},pctTxt(x.pct)),h('u',{},x.src==='upstox'?'UPSTOX':'DB')))));
+  } catch(e){if(!box.children.length)box.append(h('div',{class:'tk'},'Ticker unavailable'));}
 }
 function spark(cv, ys, col) {
   const W = cv.clientWidth || 300, H = cv.clientHeight || 92, dpr = window.devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr;
@@ -41,6 +46,7 @@ function renderHome() {
   const root = $('#t-home'); root.innerHTML = '';
   const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null;
   root.append(ptitle('Dashboard', 'বাজার, পোর্টফোলিও ও অ্যালগো — এক নজরে', h('button', {class: 'btn', on: {click: () => renderHome()}}, h('span', {html: ic('refresh')}), ' রিফ্রেশ')));
+  if(META && META.info && META.info.market_only)root.append(h('div',{class:'note'},'MARKET ONLY · Option history not loaded · Backtest disabled'));
   root.append(h('div', {class: 'herobn'}));
   const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
   const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
@@ -74,19 +80,13 @@ function renderHome() {
   });};
   const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
   drawIndices([], 'Loading…');
-  homeRequest('/api/ticker',undefined,15000).then(r=>{
+  tickerRequest().then(r=>{
     for(const x of r.items||[]) {
       const key=indexAliases[x.sym];
       if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
     }
-    if(indexData.size)drawIndices([...indexData.values()],'Loading other indices…');
-  }).catch(()=>{});
-  homeRequest('/api/mkt/global', {}).then(r=>{
-    for(const x of r.items||[]) {
-      if(!x.demo&&Number.isFinite(x.ltp)&&!indexData.has(x.sym)) indexData.set(x.sym,x);
-    }
-    drawIndices([...indexData.values()],'No verified price');
-  }).catch(()=>drawIndices([...indexData.values()],'Index request failed'));
+    drawIndices([...indexData.values()],'Not in stored ticker · Market Intelligence');
+  }).catch(()=>drawIndices([],'Ticker unavailable'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};

@@ -24,16 +24,37 @@ def main():
         # Real SQLite history, explicitly test-only data; chart endpoint is production code.
         day = (dt.date(2026, 11, 30)-dt.date(1970,1,1)).days*1440
         with sqlite3.connect(Path(home)/'gb.db') as c:
-            c.execute('CREATE TABLE bars(instr,t,o,h,l,c,v)')
+            c.execute('CREATE TABLE bars(instr,t,o,h,l,c,v,PRIMARY KEY(instr,t)) WITHOUT ROWID')
             for inst in ('N50','BN'):
                 c.executemany('INSERT INTO bars VALUES(?,?,?,?,?,?,?)',
                     [(inst,day+555+i,100+i,103+i,99+i,102+i if i%2 else 100+i,1000)
                      for i in range(75)])
-        gb.DATA.update(D=object(),src={'mode':'db','db_dir':home,'inst':'N50'})
+        # A deliberately invalid options file proves the market-only loader never opens it.
+        option_path=Path(home)/'gb_opt.db'
+        option_path.write_bytes(b'not a database')
+        loaded=gb.load_db(home,'N50',spot_only=True)
+        assert len(loaded.t)==75 and not loaded.opt and not loaded.expiries
+        assert option_path.read_bytes()==b'not a database'
+        option_path.unlink()
+        gb.DATA.update(D=loaded,src={'mode':'db','db_dir':home,'inst':'N50','name':'NIFTY 50','market_only':True})
         gb.BASE_TF=5
+        gb.init_store(gb.app_data_dir(home))
+        gb.init_alerts(gb.app_data_dir(home))
+        gb.init_manual_paper(gb.app_data_dir(home))
         gb.profile_token=lambda *args:''
         gb.CHART_MAX_SECS=3
         gb.PAPER={'sess':None}
+        gb._chart_clock=lambda now=None:now or dt.datetime(2026,12,1,1,55,tzinfo=dt.timezone(dt.timedelta(hours=5,minutes=30)))
+        tick=gb.ticker_data()
+        assert len([i for i in tick['items'] if i['ltp'] is not None])==2
+        class Disconnect:
+            def send_response(self,*a):pass
+            def send_header(self,*a):pass
+            def end_headers(self):raise BrokenPipeError()
+        req=Disconnect()
+        gb.Handler._send(req,200,'test')
+        assert req.close_connection
+        print('MOBILE RUNTIME PASS: option DB untouched, local ticker, broken pipe handled',flush=True)
         gb._chart_clock=lambda now=None:now or dt.datetime(2026,12,1,1,55,tzinfo=dt.timezone(dt.timedelta(hours=5,minutes=30)))
         assert gb._pick_feed('auto')=='db'
         assert len(gb.DBChartFeed('BN',{}).history(5))==75
@@ -77,10 +98,10 @@ def main():
             def do_GET(self):
                 path=urlparse(self.path).path
                 if path=='/':return self._send(200,gb.HTML,'text/html')
-                if path=='/api/meta':return self._json(meta)
+                if path=='/api/meta':return super().do_GET()
                 if path=='/api/chart/stream':return gb.chart_stream(self,parse_qs(urlparse(self.path).query))
                 if path=='/api/data-center/status':return self._json({'metrics':{'stocks_with_prices':0,'active_stocks':1,'equity_candles':0},'running':False})
-                if path=='/api/ticker':return self._json({'items':[]})
+                if path=='/api/ticker':return super().do_GET()
                 if path=='/api/paper/status':return self._json({'status':'idle'})
                 return self._json({'items':[]})
             def do_POST(self):
@@ -108,6 +129,7 @@ def main():
                 page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
                 page.goto('http://127.0.0.1:%d/'%srv.server_port,wait_until='domcontentloaded')
                 home=page.locator('#t-home')
+                expect(home.get_by_text('MARKET ONLY · Option history not loaded · Backtest disabled',exact=True)).to_be_visible(timeout=20000)
                 expect(home.get_by_text('Portfolio price unavailable: TEST',exact=True)).to_be_visible(timeout=20000)
                 expect(home.get_by_text('No verified local stock history',exact=False).first).to_be_visible()
                 expect(home.locator('.chart-asof')).to_contain_text('2026-11-30')

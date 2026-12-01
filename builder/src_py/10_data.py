@@ -129,7 +129,7 @@ def load_data(spot_csv, opt_dir, log=print):
 INSTR_NAMES = {"BN": "BankNifty", "N50": "Nifty 50", "FIN": "FinNifty", "SEN": "Sensex"}
 
 
-def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
+def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     """নতুন SQLite ডেটা (gb.db স্পট + gb_opt.db অপশন) থেকে D বানায়। d0/d1 = 'YYYY-MM-DD' (ঐচ্ছিক)।
     ফাঁকা থাকলে সব ডেটা (সময় ও মেমোরি বেশি লাগে; দরকারে তারিখ সীমা দিন)।"""
     import sqlite3
@@ -146,7 +146,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
         if last is None:
             raise ValueError("%s-এর স্পট ডেটা gb.db-তে নেই" % inst)
         day1 = day_int(d1) if d1 else int(last // 1440)
-        day0 = day_int(d0) if d0 else int(first // 1440)
+        day0 = day_int(d0) if d0 else (max(int(first // 1440), day1-29) if spot_only else int(first // 1440))
         rows = con.execute("SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t",
                            (inst, day0 * 1440, (day1 + 1) * 1440)).fetchall()
         try:
@@ -176,7 +176,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
     D.exp_lot = {}
     D.exp_range = {}
     D.expiries = []
-    if os.path.exists(op_path):
+    if not spot_only and os.path.exists(op_path):
         oc = sqlite3.connect(op_path, timeout=30)
         try:
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
@@ -205,8 +205,10 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
     return D
 
 
-def load_db(db_dir, inst, d0=None, d1=None, log=print):
+def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     """SQLite থেকে লোড; প্রথমবারের পর ডিস্ক-ক্যাশ (pickle) থেকে কয়েক সেকেন্ডে। ডেটাবেস বদলালে (আপডেট) ক্যাশ নিজে বাতিল।"""
+    if spot_only:
+        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=True)
     import pickle, hashlib
     global BASE_TF
     try:

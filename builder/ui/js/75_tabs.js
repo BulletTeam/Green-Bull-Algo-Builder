@@ -42,10 +42,17 @@ function showTab(t) {
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
   { const bar = document.querySelector('.bar'); if (bar) bar.style.display = pg[5] ? 'none' : ''; }
   // চার্ট-স্ট্রিম/টাইমার থাকা পেজ ছাড়ার সময় খালি করা হয় (স্ট্রিম বন্ধ হয়)
-  ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e) e.innerHTML = ''; } });
-  if (t === 'res') { drawEq(); setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0); }
-  if (t === 'paper') renderPaperPage();
-  else if (pg[4] && typeof window[pg[4]] === 'function') window[pg[4]]();
+  ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e){e.querySelectorAll('.lcard').forEach(c=>{if(c.stop)c.stop();});e.innerHTML='';} } });
+  const fail=e=>{if(CUR_TAB!==t)return;const root=$('#t-'+t);if(root)root.replaceChildren(h('div',{class:'note'},'Page failed: '+e.message),h('button',{class:'btn',on:{click:()=>showTab(t)}},'Retry'));};
+  try {
+    if(!META && !['profile','settings'].includes(t))throw new Error('Startup metadata unavailable — reload');
+    let task;
+    if(t==='build')renderBuild();
+    else if(t==='pre')renderPresets();
+    else if(t==='res'){drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
+    else if(pg[4] && typeof window[pg[4]]==='function')task=window[pg[4]]();
+    Promise.resolve(task).catch(fail);
+  } catch(e){fail(e);}
   pgHead(t);
   shellClose();
   window.scrollTo(0, 0);

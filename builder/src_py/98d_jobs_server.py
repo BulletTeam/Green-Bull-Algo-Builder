@@ -87,7 +87,7 @@ def data_info():
     return {"spot_from": day_str(D.du[0]), "spot_to": day_str(D.du[-1]), "spot_days": int(len(D.du)),
             "expiries": ex, "contracts": len(D.opt), "base": BASE_TF,
             "name": src.get("name", "BankNifty"), "inst": src.get("inst", ""), "mode": src.get("mode", "csv"),
-            "from": src.get("from", ""), "to": src.get("to", ""),
+            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")),
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
@@ -97,12 +97,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype="application/json"):
         b = body if isinstance(body, (bytes, bytearray)) else body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(clean(obj), ensure_ascii=False))
@@ -170,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
                     CHART_CFG.pop(next(iter(CHART_CFG)))
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
+                if (DATA.get("src") or {}).get("market_only"):
+                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": paper_start(body)})
             if u.path.startswith("/api/ai/"):
                 res, code = ai_api(u.path, body, get_current_user())
@@ -215,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
                 PAPER["sess"]["open"] = None
                 return self._json({"ok": True})
             if u.path == "/api/start":
+                if (DATA.get("src") or {}).get("market_only"):
+                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": start_job(body["kind"], body)})
             if u.path == "/api/update":
                 src = DATA.get("src")
@@ -234,11 +241,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "এই মোড CSV-র। SQLite ডেটার জন্য --db দিয়ে চালান"}, 400)
                 inst = str(body.get("inst", "")).upper()
                 with RUN_LOCK:
-                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None)
+                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
                     d = DATA["D"]
                     src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
                 info = data_info()
-                if not info["expiries"]:
+                if src.get("market_only"):
+                    info["warn"] = "Market-only: option history not loaded; backtest disabled."
+                elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
             if u.path == "/api/sell/chain":
