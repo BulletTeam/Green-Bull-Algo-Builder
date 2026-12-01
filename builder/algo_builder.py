@@ -171,7 +171,7 @@ def load_data(spot_csv, opt_dir, log=print):
 INSTR_NAMES = {"BN": "BankNifty", "N50": "Nifty 50", "FIN": "FinNifty", "SEN": "Sensex"}
 
 
-def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
+def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     """নতুন SQLite ডেটা (gb.db স্পট + gb_opt.db অপশন) থেকে D বানায়। d0/d1 = 'YYYY-MM-DD' (ঐচ্ছিক)।
     ফাঁকা থাকলে সব ডেটা (সময় ও মেমোরি বেশি লাগে; দরকারে তারিখ সীমা দিন)।"""
     import sqlite3
@@ -188,7 +188,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
         if last is None:
             raise ValueError("%s-এর স্পট ডেটা gb.db-তে নেই" % inst)
         day1 = day_int(d1) if d1 else int(last // 1440)
-        day0 = day_int(d0) if d0 else int(first // 1440)
+        day0 = day_int(d0) if d0 else (max(int(first // 1440), day1-29) if spot_only else int(first // 1440))
         rows = con.execute("SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t",
                            (inst, day0 * 1440, (day1 + 1) * 1440)).fetchall()
         try:
@@ -218,7 +218,7 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
     D.exp_lot = {}
     D.exp_range = {}
     D.expiries = []
-    if os.path.exists(op_path):
+    if not spot_only and os.path.exists(op_path):
         oc = sqlite3.connect(op_path, timeout=30)
         try:
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
@@ -247,8 +247,10 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print):
     return D
 
 
-def load_db(db_dir, inst, d0=None, d1=None, log=print):
+def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     """SQLite থেকে লোড; প্রথমবারের পর ডিস্ক-ক্যাশ (pickle) থেকে কয়েক সেকেন্ডে। ডেটাবেস বদলালে (আপডেট) ক্যাশ নিজে বাতিল।"""
+    if spot_only:
+        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=True)
     import pickle, hashlib
     global BASE_TF
     try:
@@ -10920,6 +10922,8 @@ def chart_stream(h, q):
                              "ind": [{"id": i, "color": col, "data": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if v is not None]} for i, col, dd in inds],
                              "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST",
                              **_chart_meta('replay' if feed.name == 'replay' else 'db', ts, tf)})
+        if feed.name == "db" and g("signals", "1") == "0":
+            return  # Stored history is a finite snapshot, not an idle stream.
         prev_snap = {t: tuple(bars[t]) for t in bars}
         lo_day, hi_day = (ts[0] // 1440, ts[-1] // 1440) if ts else (0, 0)
         want_sig = g("signals", "1") != "0"
@@ -10995,19 +10999,51 @@ def chart_stream(h, q):
 
 
 # ---------------- হেডার-টিকার (/api/ticker) ----------------
-TICK_CACHE = {"t": 0.0, "v": None}
+TICK_CACHE = {"t": 0.0, "v": None, "key": None}
+_TICK_LOCK = threading.Lock()
 TICK_NAMES = [("N50", "NIFTY 50"), ("BN", "BANK NIFTY"), ("FIN", "FIN NIFTY"), ("SEN", "SENSEX")]
 
 
+def _ticker_db_items():
+    src=DATA.get("src") or {}
+    if src.get("mode")!="db" or not src.get("db_dir"):
+        return {}
+    path=_ChartPath(src["db_dir"]).resolve()/"gb.db"
+    out={}
+    with _chart_close(_chart_sql.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)) as c:
+        deadline=time.monotonic()+5
+        c.set_progress_handler(lambda: int(time.monotonic()>deadline),1000)
+        for k,nm in TICK_NAMES:
+            last=c.execute("SELECT t,c FROM bars WHERE instr=? AND t%1440 BETWEEN 555 AND 929 AND c>0 ORDER BY t DESC LIMIT 1",(k,)).fetchone()
+            if not last or not math.isfinite(last[1]):
+                continue
+            prev=c.execute("SELECT c FROM bars WHERE instr=? AND t<? AND t%1440 BETWEEN 555 AND 929 AND c>0 ORDER BY t DESC LIMIT 1",(k,last[0]//1440*1440)).fetchone()
+            pc=prev[0] if prev and math.isfinite(prev[0]) else None
+            out[k]={"ltp":last[1],"chg":last[1]-pc if pc else None,"pct":(last[1]/pc-1)*100 if pc else None,"src":"db",**_chart_meta("db",[last[0]],1)}
+    return out
+
+
 def ticker_data():
+    src=DATA.get("src") or {}
+    key=(src.get("db_dir"),src.get("inst"),src.get("market_only"))
+    with _TICK_LOCK:
+        if TICK_CACHE.get("key")==key and TICK_CACHE["v"] is not None and time.monotonic()-TICK_CACHE["t"]<15:
+            return TICK_CACHE["v"]
+        result=_ticker_uncached()
+        TICK_CACHE.update(t=time.monotonic(),v=result,key=key)
+        return result
+
+
+def _ticker_uncached():
     """Upstox টোকেন থাকলে লাইভ (আজকের ওপেনের তুলনায়), না থাকলে ডেটাবেসের শেষ ক্লোজ (আগের দিনের ক্লোজের তুলনায়) — শুধু লোড করা সিম্বলের জন্য। ১৫ সেকেন্ড ক্যাশ"""
-    now = time.time()
-    if TICK_CACHE["v"] is not None and now - TICK_CACHE["t"] < 15:
-        return TICK_CACHE["v"]
+    try:
+        local=_ticker_db_items()
+    except (_chart_sql.Error, OSError, ValueError):
+        local={}
     D = DATA.get("D")
     inst = (DATA.get("src") or {}).get("inst")
     try:
-        tok = profile_token(get_current_user(), "upstox")
+        tok = profile_token(get_current_user(), "upstox") if _chart_session() and not (DATA.get("src") or {}).get("market_only") else ""
     except Exception:
         tok = ""
     items, live_n = [], 0
@@ -11022,16 +11058,8 @@ def ticker_data():
                     live_n += 1
             except Exception:
                 pass
-        if it['ltp'] is None:
-            try:
-                rows = DBChartFeed(k,{}).history(2)
-                if rows:
-                    last = rows[-1]; old = next((r for r in reversed(rows) if r[0]//1440 < last[0]//1440), None)
-                    pc = old[4] if old else None
-                    if last[4] is not None and math.isfinite(last[4]) and last[4] > 0:
-                        it.update(ltp=last[4],chg=last[4]-pc if pc else None,pct=(last[4]/pc-1)*100 if pc else None,src='db',**_chart_meta('db',[last[0]],1))
-            except (ValueError, OSError, _chart_sql.Error):
-                pass
+        if it['ltp'] is None and k in local:
+            it.update(local[k])
         if it["ltp"] is None and D is not None and ((inst or "BN") == k):
             days = np.unique(D.day)
             if len(days) >= 2:
@@ -11041,7 +11069,6 @@ def ticker_data():
                 it.update(ltp=ltp, chg=ltp - pc, pct=(ltp - pc) / pc * 100 if pc else 0, src="db")
         items.append(it)
     out = {"items": items, "live": live_n > 0, "t": dt.datetime.now().strftime("%H:%M:%S")}
-    TICK_CACHE.update(t=now, v=out)
     return out
 # =====================================================================
 #  AppStore — কেন্দ্রীয়, আপডেট-নিরাপদ, মাল্টি-ইউজার-প্রস্তুত ইউজার-ডেটা স্তর
@@ -13425,7 +13452,7 @@ def data_info():
     return {"spot_from": day_str(D.du[0]), "spot_to": day_str(D.du[-1]), "spot_days": int(len(D.du)),
             "expiries": ex, "contracts": len(D.opt), "base": BASE_TF,
             "name": src.get("name", "BankNifty"), "inst": src.get("inst", ""), "mode": src.get("mode", "csv"),
-            "from": src.get("from", ""), "to": src.get("to", ""),
+            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")),
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
@@ -13435,12 +13462,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype="application/json"):
         b = body if isinstance(body, (bytes, bytearray)) else body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(b)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(clean(obj), ensure_ascii=False))
@@ -13508,6 +13538,8 @@ class Handler(BaseHTTPRequestHandler):
                     CHART_CFG.pop(next(iter(CHART_CFG)))
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
+                if (DATA.get("src") or {}).get("market_only"):
+                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": paper_start(body)})
             if u.path.startswith("/api/ai/"):
                 res, code = ai_api(u.path, body, get_current_user())
@@ -13553,6 +13585,8 @@ class Handler(BaseHTTPRequestHandler):
                 PAPER["sess"]["open"] = None
                 return self._json({"ok": True})
             if u.path == "/api/start":
+                if (DATA.get("src") or {}).get("market_only"):
+                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": start_job(body["kind"], body)})
             if u.path == "/api/update":
                 src = DATA.get("src")
@@ -13572,11 +13606,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "এই মোড CSV-র। SQLite ডেটার জন্য --db দিয়ে চালান"}, 400)
                 inst = str(body.get("inst", "")).upper()
                 with RUN_LOCK:
-                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None)
+                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
                     d = DATA["D"]
                     src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
                 info = data_info()
-                if not info["expiries"]:
+                if src.get("market_only"):
+                    info["warn"] = "Market-only: option history not loaded; backtest disabled."
+                elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
             if u.path == "/api/sell/chain":
@@ -13679,6 +13715,7 @@ def main():
     ap.add_argument("--backend", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"),
                     help="downloader.py ইত্যাদির ফোল্ডার (ডেটা আপডেট বোতামের জন্য)")
     ap.add_argument("--to", dest="d_to", default="", help="শেষ তারিখ YYYY-MM-DD")
+    ap.add_argument("--market-only", action="store_true", help="Browse market data without loading option history or running backtests; default spot window 30 days (requires --db)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
@@ -13688,16 +13725,20 @@ def main():
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
         print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
         return
+    if a.market_only and not a.db:
+        ap.error("--market-only requires --db")
     print("ডেটা লোড হচ্ছে...")
     if a.db:
         db_dir = os.path.abspath(os.path.expanduser(a.db))
         inst = a.inst.upper()
-        DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None)
+        DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None, spot_only=a.market_only)
         D = DATA["D"]
         DATA["backend"] = os.path.abspath(os.path.expanduser(a.backend))
-        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "name": INSTR_NAMES.get(inst, inst),
+        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "name": INSTR_NAMES.get(inst, inst),
                        "from": day_str(D.du[0]), "to": day_str(D.du[-1])}
-        if not D.expiries:
+        if a.market_only:
+            print("MARKET ONLY: option candles not loaded; backtest and paper start disabled.")
+        elif not D.expiries:
             print("সতর্কতা: %s-এর অপশন ডেটা এখনো নেই। অন্য ইনডেক্স বা সময় বেছে নিন (Data ট্যাব)।" % inst)
     else:
         if not os.path.exists(a.spot):
@@ -17088,10 +17129,17 @@ function showTab(t) {
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
   { const bar = document.querySelector('.bar'); if (bar) bar.style.display = pg[5] ? 'none' : ''; }
   // চার্ট-স্ট্রিম/টাইমার থাকা পেজ ছাড়ার সময় খালি করা হয় (স্ট্রিম বন্ধ হয়)
-  ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e) e.innerHTML = ''; } });
-  if (t === 'res') { drawEq(); setTimeout(() => (SCAT_REDRAW || (() => 0))(), 0); }
-  if (t === 'paper') renderPaperPage();
-  else if (pg[4] && typeof window[pg[4]] === 'function') window[pg[4]]();
+  ['home', 'mchart', 'stock'].forEach(k => { if (k !== t) { const e = $('#t-' + k); if (e){e.querySelectorAll('.lcard').forEach(c=>{if(c.stop)c.stop();});e.innerHTML='';} } });
+  const fail=e=>{if(CUR_TAB!==t)return;const root=$('#t-'+t);if(root)root.replaceChildren(h('div',{class:'note'},'Page failed: '+e.message),h('button',{class:'btn',on:{click:()=>showTab(t)}},'Retry'));};
+  try {
+    if(!META && !['profile','settings'].includes(t))throw new Error('Startup metadata unavailable — reload');
+    let task;
+    if(t==='build')renderBuild();
+    else if(t==='pre')renderPresets();
+    else if(t==='res'){drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
+    else if(pg[4] && typeof window[pg[4]]==='function')task=window[pg[4]]();
+    Promise.resolve(task).catch(fail);
+  } catch(e){fail(e);}
   pgHead(t);
   shellClose();
   window.scrollTo(0, 0);
@@ -17268,7 +17316,8 @@ function liveChartCard(o) {
     const lw = o.renderer === 'canvas' ? false : await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
     try { ST.chart = makeChartWrap(box, lw); } catch(e) {box.replaceChildren(empty);ST.chart=makeChartWrap(box,false);}
     box.append(empty);
-    let cfg = ''; try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}
+    let cfg = ''; if(o.signals!==false){try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}}
+    if(gen!==ST.gen || !card.isConnected || !card.open)return;
     const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
     const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '') + (o.signals===false?'&signals=0':'');
     bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
@@ -17282,7 +17331,8 @@ function liveChartCard(o) {
       empty.hidden=bars.length>0; empty.textContent=d.note||'No verified candles — select DB or open Data Center'; showLtp(bars.length?bars[bars.length-1].close:null,d.prev_close);
       if (ST.chart.kind === 'lw') setTimeout(() => { if (gen !== ST.gen || !ST.chart || ST.chart.kind !== 'lw') return; let ok = true; try { ok = ST.chart.probe(); } catch (e) { ok = false; }
         if (!ok) { const dm = ST.chart.dump(); ST.chart.destroy(); box.innerHTML = ''; ST.chart = makeChartWrap(box, false); ST.chart.setData(dm.bars); dm.ind.forEach((v, k) => ST.chart.setInd(k, cols[k] || '#2ee27d', v)); if (dm.mk.length) ST.chart.setMarkers(dm.mk); setStat('LW চার্ট আঁকতে পারেনি — ইন-বিল্ট চার্টে দেখানো হচ্ছে', true); } }, 700);
-      setStat(d.note || (bars.length ? bars.length+' verified-format candles · '+(d.feed==='upstox'?'Upstox polling':'Stored history') : 'No verified candles'), bars.length>0 && !d.stale); });
+      setStat(d.note || (bars.length ? bars.length+' verified-format candles · '+(d.feed==='upstox'?'Upstox polling':'Stored history') : 'No verified candles'), bars.length>0 && !d.stale);
+      if(d.feed==='db' && o.signals===false){es.close(); if(ST.es===es)ST.es=null;} });
     es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data), bars=(d.bars||[]).filter(okBar); if(!bars.length)return; ST.chart.update(bars); (d.ind||[]).forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points||[]); }); empty.hidden=true;showMeta(d);showLtp(d.ltp, d.prev_close || ST.prevClose);setStat(d.stale?'Last available candle is stale':'Candles received',!d.stale); });
     es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
     es.addEventListener('status', e => { if (gen !== ST.gen) return; const msg=JSON.parse(e.data).msg; if(msg)failChart(msg); });
@@ -17291,7 +17341,7 @@ function liveChartCard(o) {
   const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
   card.addEventListener('toggle', () => { if (card.open && !ST.es && !ST.chart) start(); else if(!card.open){stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}} });
   selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
-  card.start = start; card.stop = stop; if (o.open) setTimeout(()=>{if(!ST.es && !ST.chart)start();}, 50);
+  card.start = start; card.stop = () => {stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}}; if (o.open) setTimeout(()=>{if(!ST.es && !ST.chart)start();}, 50);
   return card;
 }
 function chartCmd(text) {
@@ -17323,14 +17373,19 @@ function homePortfolio(r) {
     sub:ok(r.value)?(ok(r.pnl_pct)?pctTxt(r.pnl_pct)+' total · ':'')+'Last stored close':'Portfolio price unavailable',
     dsub:ok(r.day)?'Last stored session · not live':'No verified session P&L'};
 }
+let tickerPending=null;
+function tickerRequest() {
+  if (!tickerPending) tickerPending=homeRequest('/api/ticker',undefined,15000).finally(()=>{tickerPending=null;});
+  return tickerPending;
+}
 async function loadTicker() {
-  try { const r = await homeRequest('/api/ticker'); const box = $('#tick'); if (!box) return; box.innerHTML = '';
-    let g = {}; try { const gr = await homeRequest('/api/mkt/global', {}); (gr.items || []).filter(z => !z.demo && Number.isFinite(z.ltp)).forEach(z => g[z.sym] = z); } catch (e) {}
-    const gm = {N50: '^NSEI', BN: '^NSEBANK', SEN: '^BSESN'};
-    (r.items || []).forEach(x => { const z = x.ltp == null ? g[gm[x.key || x.sym || '']] : null; if (z) { x.ltp = z.ltp; x.pct = z.pct; x.chg = Number.isFinite(z.pct) ? z.ltp - z.ltp / (1 + z.pct / 100) : null; x.src = z.source || 'web'; } });
-    (r.items || []).forEach(x => box.append(h('div', {class: 'tk'}, h('small', {}, x.name),
-      !Number.isFinite(x.ltp) ? h('b', {style: 'color:var(--mut)'}, '—') : h('b', {}, fmtP(x.ltp), h('i', {class: pctCls(x.pct)}, pctTxt(x.pct)), h('u', {}, x.src === 'live' || x.src === 'upstox' ? 'UPSTOX' : x.src === 'web' ? 'WEB' : 'DB')))));
-  } catch (e) {}
+  if(document.hidden)return;
+  const box=$('#tick'); if(!box)return;
+  try {
+    const r=await tickerRequest(); box.replaceChildren();
+    (r.items||[]).forEach(x=>box.append(h('div',{class:'tk'},h('small',{},x.name),
+      !Number.isFinite(x.ltp)?h('b',{},'—'):h('b',{},fmtP(x.ltp),h('i',{class:pctCls(x.pct)},pctTxt(x.pct)),h('u',{},x.src==='upstox'?'UPSTOX':'DB')))));
+  } catch(e){if(!box.children.length)box.append(h('div',{class:'tk'},'Ticker unavailable'));}
 }
 function spark(cv, ys, col) {
   const W = cv.clientWidth || 300, H = cv.clientHeight || 92, dpr = window.devicePixelRatio || 1; cv.width = W * dpr; cv.height = H * dpr;
@@ -17344,6 +17399,7 @@ function renderHome() {
   const root = $('#t-home'); root.innerHTML = '';
   const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null;
   root.append(ptitle('Dashboard', 'বাজার, পোর্টফোলিও ও অ্যালগো — এক নজরে', h('button', {class: 'btn', on: {click: () => renderHome()}}, h('span', {html: ic('refresh')}), ' রিফ্রেশ')));
+  if(META && META.info && META.info.market_only)root.append(h('div',{class:'note'},'MARKET ONLY · Option history not loaded · Backtest disabled'));
   root.append(h('div', {class: 'herobn'}));
   const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
   const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
@@ -17377,19 +17433,13 @@ function renderHome() {
   });};
   const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
   drawIndices([], 'Loading…');
-  homeRequest('/api/ticker',undefined,15000).then(r=>{
+  tickerRequest().then(r=>{
     for(const x of r.items||[]) {
       const key=indexAliases[x.sym];
       if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
     }
-    if(indexData.size)drawIndices([...indexData.values()],'Loading other indices…');
-  }).catch(()=>{});
-  homeRequest('/api/mkt/global', {}).then(r=>{
-    for(const x of r.items||[]) {
-      if(!x.demo&&Number.isFinite(x.ltp)&&!indexData.has(x.sym)) indexData.set(x.sym,x);
-    }
-    drawIndices([...indexData.values()],'No verified price');
-  }).catch(()=>drawIndices([...indexData.values()],'Index request failed'));
+    drawIndices([...indexData.values()],'Not in stored ticker · Market Intelligence');
+  }).catch(()=>drawIndices([],'Ticker unavailable'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};
@@ -17767,17 +17817,21 @@ async function renderStock() {
   draw();
 }
 (async function init() {
-  buildShell(); pollBell(); setInterval(pollBell, 30000);
+  buildShell();
   try {
-    META = await api('/api/meta');
+    META = await homeRequest('/api/meta',undefined,20000);
     const i = META.info; setBase(i.base || 5);
     setHeader(i);
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
-    renderBuild(); renderPresets(); loadProf(); loadTicker(); setInterval(loadTicker, 20000); showTab((location.hash || '').slice(1) || 'home');
+    showTab((location.hash || '').slice(1) || 'home');
+    loadProf(); loadTicker(); pollBell();
+    setInterval(()=>{if(!document.hidden)loadTicker();},30000);
+    setInterval(()=>{if(!document.hidden)pollBell();},60000);
   } catch (e) {
-    $('#dinfo').innerHTML = '<span class="pl" style="color:#ff8a8a">ত্রুটি: ' + e.message + '</span>';
+    $('#dinfo').replaceChildren(h('span',{class:'pl'},'Startup error: '+e.message));
+    const root=$('#t-home'); if(root){root.hidden=false;root.replaceChildren(h('div',{class:'note'},'Startup failed: '+e.message),h('button',{class:'btn',on:{click:()=>location.reload()}},'Retry startup'));}
   }
 })();
 
