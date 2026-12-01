@@ -71,6 +71,10 @@ def db_market_daily(home,sym,today=None):
             isin=db_market_isin(c,sym)
             rows=c.execute('''SELECT day,open,high,low,close,volume FROM daily_bars
                  WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day''',(isin,first,today.isoformat())).fetchall()
+    return db_validate_daily(rows,today)
+
+
+def db_validate_daily(rows,today):
     out=[]
     for day,o,h,l,cl,v in rows:
         if any(x is None or not _db_math.isfinite(x) or x<=0 for x in (o,h,l,cl)) or h<max(o,l,cl) or l>min(o,cl): continue
@@ -141,12 +145,73 @@ def md_get(kind,key,fn_name,*args):
         return empty,False,err
 
 
+
+def db_scan_entries(c, today, coverage):
+    # One read-only connection and one snapshot; the (isin,day,source) PK
+    # provides indexed history ranges. Never open a connection per missing symbol.
+    first=(today-_db_dt.timedelta(days=740)).isoformat()
+    end=today.isoformat()
+    universe=c.execute("SELECT symbol, min(isin), count(*) FROM universe WHERE active=1 GROUP BY symbol ORDER BY symbol").fetchall()
+    coverage['universe_total']=sum(n for _,_,n in universe)
+    coverage['ambiguous_symbols']=sum(n for _,_,n in universe if n!=1)
+    candidates=c.execute("""SELECT u.symbol,u.isin,
+         (SELECT s.payload FROM snapshots s WHERE s.isin=u.isin AND dataset='info' AND source='yahoo'
+           ORDER BY observed_on DESC LIMIT 1)
+         FROM universe u WHERE u.active=1 AND EXISTS (
+          SELECT 1 FROM daily_bars b WHERE b.isin=u.isin AND b.day>=? AND b.day<? AND b.source='yahoo')
+         ORDER BY u.symbol""",(first,end)).fetchall()
+    unique={sym:isin for sym,isin,n in universe if n==1}
+    coverage['history_symbols']=len(candidates)
+    coverage['eligible_symbols']=0
+    coverage['excluded_symbols']=0
+    coverage['asof']=None
+    for sym,isin,raw in candidates:
+        if unique.get(sym)!=isin:
+            coverage['excluded_symbols']+=1
+            continue
+        try:
+            sector=_db_json.loads(raw or '{}').get('sector')
+        except (ValueError,AttributeError):
+            sector=None
+        sector=sector if isinstance(sector,str) and sector else 'Unknown'
+        rows=c.execute("""SELECT day,open,high,low,close,volume FROM daily_bars
+             WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day""",(isin,first,end))
+        try:
+            daily=db_validate_daily(rows,today)
+        except (ValueError,TypeError,OverflowError):
+            coverage['excluded_symbols']+=1
+            continue
+        if len(daily)<60:
+            coverage['excluded_symbols']+=1
+            continue
+        coverage['eligible_symbols']+=1
+        asof=(_db_dt.date(1970,1,1)+_db_dt.timedelta(days=daily[-1][0]//86400)).isoformat()
+        coverage['asof']=max(coverage['asof'] or asof,asof)
+        yield sym,sector,daily,False,None
+
+
 def scan(p):
-    total=db_refresh_universe()
-    result=_DB_ORIGINAL_SCAN(p)
-    result['universe_total']=total
+    started=time.monotonic()
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    error=None
+    if MD_SRC.get('pref')=='demo':
+        result=_DB_ORIGINAL_SCAN(p, entries=())
+        result['demo']=True
+        error='DEMO analytics disabled'
+    else:
+        try:
+            with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
+                c.execute('BEGIN')
+                result=_DB_ORIGINAL_SCAN(p, entries=db_scan_entries(c,db_market_today(),coverage))
+        except (OSError,_db_sql.Error) as exc:
+            result=_DB_ORIGINAL_SCAN(p, entries=())
+            error='Local equity database unavailable: '+type(exc).__name__
+        if error is None and not coverage['eligible_symbols']:
+            error='No verified recent stock history with at least 60 valid daily candles'
+    result.update(coverage)
     result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
-    if not total: result['errors']=['NSE universe unavailable; run Data Center sync']
+    result['elapsed_ms']=round((time.monotonic()-started)*1000)
+    if error: result['errors']=[error]
     return result
 
 

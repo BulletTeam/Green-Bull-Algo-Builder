@@ -72,8 +72,21 @@ function renderHome() {
       h('i',{class:valid?pctCls(x.pct):''},valid?pctTxt(x.pct):'Data unavailable'),
       h('small',{},valid?((x.source||'Stored / web')+' · '+(x.asof||'date unavailable')):message),cv));
   });};
+  const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
   drawIndices([], 'Loading…');
-  homeRequest('/api/mkt/global', {}).then(r=>drawIndices(r.items||[], 'No verified price')).catch(()=>drawIndices([], 'Index request failed'));
+  homeRequest('/api/ticker',undefined,15000).then(r=>{
+    for(const x of r.items||[]) {
+      const key=indexAliases[x.sym];
+      if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
+    }
+    if(indexData.size)drawIndices([...indexData.values()],'Loading other indices…');
+  }).catch(()=>{});
+  homeRequest('/api/mkt/global', {}).then(r=>{
+    for(const x of r.items||[]) {
+      if(!x.demo&&Number.isFinite(x.ltp)&&!indexData.has(x.sym)) indexData.set(x.sym,x);
+    }
+    drawIndices([...indexData.values()],'No verified price');
+  }).catch(()=>drawIndices([...indexData.values()],'Index request failed'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};

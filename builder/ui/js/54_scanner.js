@@ -5,6 +5,7 @@ const SC_PRE = {pre: [['সব', {signal: 'ALL'}], ['BUY সিগন্যা�
 async function renderScanner() {
   const root = $('#t-scan'); root.innerHTML = '';
   const body = h('div', {}); root.append(body);
+  let generation=0, failure=null;
   const draw = () => {
     body.innerHTML = '';
     const d = SC.data;
@@ -26,7 +27,12 @@ async function renderScanner() {
       fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
     }
     body.append(fl);
-    if (!d) { body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…')); return; }
+    if (failure) {body.append(emptyBox('warn','Scanner request failed',failure),h('button',{class:'btn',on:{click:run}},'Retry'));return;}
+    if (!d) { body.append(h('div', {class: 'note'}, 'Loading stored stock prices…')); return; }
+    body.append(h('div',{class:'note'},'Scanned '+d.total+' · Eligible '+(d.eligible_symbols??'—')+' / '+(d.universe_total??'—')+' · History '+(d.history_symbols??'—')+' · '+(d.asof||'No verified date')+' · '+(d.elapsed_ms??'—')+' ms'));
+    if (d.demo || !d.total && !d.eligible_symbols) {
+      body.append(emptyBox('warn','No verified scanner data',(d.errors||[])[0]||'Recent daily history required'),h('button',{class:'btn',on:{click:run}},'Retry'));return;
+    }
     body.append(h('div', {class: 'sg'},
       h('div', {class: 'st'}, h('div', {}, h('small', {}, 'বাড়তি / কমতি'), h('b', {}, d.breadth.adv + ' / ' + d.breadth.dec))),
       h('div', {class: 'st'}, h('div', {}, h('small', {}, 'BUY / SELL'), h('b', {}, d.breadth.buy + ' / ' + d.breadth.sell)))));
@@ -45,6 +51,15 @@ async function renderScanner() {
     body.append(aiScanCard(rows.map(r => r.sym)));
     body.append(h('div', {class: 'note'}, 'সিগন্যাল নিয়ম: BUY = EMA20>EMA50 ও RSI>50 ও MACD হিস্টো>0; SELL = তিনটিই উল্টো; নইলে HOLD। দৈনিক বন্ধ-দামে গণনা। এটি বিনিয়োগ পরামর্শ নয়।'));
   };
-  const run = async () => { SC.data = null; draw(); try { SC.data = await mk('scan', {sector: SC.sector, signal: SC.signal, rsi_min: SC.rsi_min, rsi_max: SC.rsi_max, adx_min: SC.adx_min, above_ema: SC.above_ema, q: SC.q}); } catch (e) { SC.data = {rows: [], sectors: [], gainers: [], losers: [], breadth: {adv: 0, dec: 0, buy: 0, sell: 0}, insight: [], demo: true, errors: [String(e)]}; } draw(); };
+  const run = async () => {
+    const gen=++generation; SC.data=null; failure=null; draw();
+    try {
+      const d=await homeRequest('/api/mkt/scan',{sector:SC.sector,signal:SC.signal,rsi_min:SC.rsi_min,rsi_max:SC.rsi_max,adx_min:SC.adx_min,above_ema:SC.above_ema,q:SC.q});
+      if(!Array.isArray(d.rows)||!d.breadth) throw new Error('Invalid scanner response');
+      if(gen!==generation||!body.isConnected)return;
+      SC.data=d;
+    } catch(e) {if(gen!==generation||!body.isConnected)return;failure=e.message;}
+    draw();
+  };
   draw(); run();
 }

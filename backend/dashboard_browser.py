@@ -42,7 +42,31 @@ def main():
         assert 'MARKET CLOSED' in gb._chart_meta('db',[day+555],5)['market_status']
         assert gb._agg([(day+555,100,110,99,float('nan'),0)],5)=={}
         assert list(gb._agg([(day+555,100,110,99,105,None)],5).values())[0]==[100,110,99,105,None]
-        state={'portfolio':'error'}
+        state={'portfolio':'error','scan':'empty'}
+        gb.db_market_today=lambda:dt.date(2026,12,1)
+        with sqlite3.connect(Path(home)/'gb_equity.db') as c:
+            c.executescript("CREATE TABLE universe(isin TEXT PRIMARY KEY,symbol TEXT,active INTEGER); CREATE TABLE snapshots(isin,dataset,source,observed_on,payload); CREATE TABLE daily_bars(isin TEXT,day TEXT,source TEXT,open REAL,high REAL,low REAL,close REAL,volume REAL,PRIMARY KEY(isin,day,source)) WITHOUT ROWID;")
+            c.executemany("INSERT INTO universe VALUES(?,?,1)",[(str(i),'TEST%04d'%i) for i in range(2640)])
+            dates=[dt.date(2026,11,30)-dt.timedelta(days=i) for i in range(2200)]
+            dates=[d.isoformat() for d in dates if d.weekday()<5]
+            c.executemany("INSERT INTO daily_bars VALUES(?,?,?,?,?,?,?,?)",
+                ((str(i),d,'yahoo',100+i+j*.01,102+i+j*.01,99+i+j*.01,101+i+j*.01,1000)
+                 for i in range(100) for j,d in enumerate(dates)))
+        import time
+        started=time.monotonic()
+        original=gb.db_market_open
+        opens=[]
+        def counted(*a):
+            opens.append(a[1])
+            return original(*a)
+        gb.db_market_open=counted
+        result=gb.scan({})
+        elapsed=time.monotonic()-started
+        assert result['universe_total']==2640 and result['history_symbols']==100 and result['eligible_symbols']==100 and result['total']==100, result
+        assert opens==['gb_equity.db'], opens
+        assert elapsed<15, elapsed
+        gb.db_market_open=original
+        print('SCANNER LARGE UNIVERSE PASS: 2640 symbols, 100 histories, one DB connection, %.3f seconds'%elapsed,flush=True)
         meta={'sources':gb.SOURCES,'ops':gb.OPS,'defaults':gb.default_settings(),
               'case':gb.default_case(1),'slot':gb.slot(),'case_templates':gb.case_templates(),
               'info':{'base':5,'name':'NIFTY 50','inst':'N50','spot_from':'2026-11-30','spot_to':'2026-11-30','spot_days':1,'expiries':[],'contracts':0},
@@ -69,6 +93,8 @@ def main():
                 if path=='/api/mkt/global':
                     return self._json({'items':[{'sym':'^NSEI','ltp':123.0,'pct':1.0,'spark':[120,123],'source':'db','asof':'2026-11-30','demo':False}]})
                 if path=='/api/mkt/scan':
+                    if state['scan']=='real':
+                        return self._json(gb.mkt_api('scan',{},'fixture'))
                     return self._json({'total':0,'universe_total':1,'errors':['No verified local stock history'], 'rows':[]})
                 return self._json({'items':[],'cfg':'fixture'})
         srv=gb.ThreadingHTTPServer(('127.0.0.1',0),Fixture)
@@ -105,6 +131,11 @@ def main():
                 page.evaluate('renderHome()')
                 expect(home.get_by_text('No holdings',exact=True)).to_be_visible()
                 assert '₹NaN' not in home.inner_text()
+                state['scan']='real'
+                page.evaluate("showTab('scan')")
+                scanner=page.locator('#t-scan')
+                expect(scanner.get_by_text('Scanned 100 · Eligible 100 / 2640',exact=False)).to_be_visible(timeout=20000)
+                expect(scanner.locator('tbody tr')).to_have_count(100)
                 assert not errors, errors
                 page.screenshot(path=str(ROOT/'dashboard-browser-test.png'),full_page=True)
                 browser.close()

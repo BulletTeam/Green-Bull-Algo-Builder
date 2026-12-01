@@ -50,13 +50,16 @@ def signal_of(a):
     return "NEUTRAL"
 
 
-def scan(p):
+def scan(p, entries=None):
     """p: {syms?, sector?, signal?, rsi_min, rsi_max, adx_min, above_ema(0/20/50), q?}"""
-    syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
-    data = md_daily_many(syms)
+    if entries is None:
+        syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
+        data = md_daily_many(syms)
+        entries = ((s, SECTOR_OF.get(s, "Unknown"), *data[s]) for s in syms)
     rows, demo, errs = [], False, []
-    for s in syms:
-        rr, dm, er = data[s]
+    for s, sector, rr, dm, er in entries:
+        if p.get("sector") not in (None, "", "All", sector):
+            continue
         demo = demo or dm
         if er:
             errs.append(er)
@@ -66,7 +69,7 @@ def scan(p):
         c = a["c"]
         sg = signal_of(a)
         adx = a["adx"]
-        row = {"sym": s, "sector": SECTOR_OF.get(s, "—"), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
+        row = {"sym": s, "sector": sector, "asof": (_db_dt.date(1970,1,1)+_db_dt.timedelta(days=int(rr[-1][0])//86400)).isoformat(), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
                "vol": float(a["v"][-1]), "vol_ratio": (float(a["v"][-1] / a["v"][-21:-1].mean()) if a["v"][-21:-1].mean() else None), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
                "ema20": _last(a["e20"]), "ema50": _last(a["e50"]), "signal": sg, "trend": "UP" if (a["e20"][-1] > a["e50"][-1]) else "DOWN",
                "spark": [round(float(x), 2) for x in c[-30:]]}
@@ -97,7 +100,7 @@ def scan(p):
     ns = sum(1 for r in rows if r["signal"] == "SELL")
     return {"rows": res, "total": len(rows), "demo": demo, "errors": errs[:3],
             "sectors": [{"name": k, "pct": float(np.mean(v)), "n": len(v)} for k, v in sorted(sec.items(), key=lambda kv: -np.mean(kv[1]))],
-            "gainers": srt[::-1][:5], "losers": srt[:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
+            "gainers": [r for r in reversed(srt) if r["pct"]>0][:5], "losers": [r for r in srt if r["pct"]<0][:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
             "insight": scan_insight(rows, nb, ns)}
 
 
@@ -107,7 +110,7 @@ def scan_insight(rows, nb, ns):
     n = len(rows)
     out = []
     up = sum(1 for r in rows if r["pct"] > 0)
-    out.append("%d/%d স্টকে আজ বাড়তি (%.0f%%)" % (up, n, up * 100.0 / n))
+    out.append("%d/%d স্টকে শেষ সংরক্ষিত সেশনে বাড়তি (%.0f%%)" % (up, n, up * 100.0 / n))
     out.append("BUY সিগন্যাল %d টি, SELL %d টি (EMA20/50 + RSI + MACD)" % (nb, ns))
     ob = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] > 70]
     os_ = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] < 30]

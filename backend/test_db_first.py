@@ -17,7 +17,7 @@ class Tests(unittest.TestCase):
         self.c.executescript("create table universe(isin,symbol,active); create table snapshots(isin,dataset,source,observed_on,payload,fetched_at); create table daily_bars(isin,source,day,open,high,low,close,volume); insert into universe values('I','ABC',1),('J','OLD',0),('K','XYZ',1); insert into snapshots values('I','info','yahoo','2026-11-30','{\"sector\":\"Technology\",\"trailingPE\":12}','2026-11-30'); insert into daily_bars values('I','yahoo','2026-11-27',10,12,9,11,100),('I','yahoo','2026-11-30',11,13,10,12,200),('I','yahoo','2026-12-01',12,14,11,13,300);")
         self.c.commit()
         def forbidden(*args): raise AssertionError('provider called')
-        self.ns=dict(DATA={'src':{'db_dir':str(self.home)}},UNIVERSE=[('OLD','old')],SECTOR_OF={'OLD':'old'},threading=threading,time=time,MD_SRC={'pref':'yahoo','fail':{}},MDATA={'demo':None,'yahoo':None},MD_LOCK=threading.Lock(),MD_CACHE={},MD_TTL={},_AI_UNI_LOCK=threading.Lock(),_AI_UNI_CACHE={},scan=lambda p:{'total':0},mkt_api=lambda p,b,u:{},mkt_ai=forbidden,mkt_portfolio_analytics=forbidden,score_universe_quant=forbidden,analyze_equity_full=forbidden,analyze_equity_portfolio_quant=forbidden)
+        self.ns=dict(DATA={'src':{'db_dir':str(self.home)}},UNIVERSE=[('OLD','old')],SECTOR_OF={'OLD':'old'},threading=threading,time=time,MD_SRC={'pref':'yahoo','fail':{}},MDATA={'demo':None,'yahoo':None},MD_LOCK=threading.Lock(),MD_CACHE={},MD_TTL={},_AI_UNI_LOCK=threading.Lock(),_AI_UNI_CACHE={},scan=lambda p,entries=None:{'total':len(list(entries or ())), 'errors':[]},mkt_api=lambda p,b,u:{},mkt_ai=forbidden,mkt_portfolio_analytics=forbidden,score_universe_quant=forbidden,analyze_equity_full=forbidden,analyze_equity_portfolio_quant=forbidden)
         exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
         self.ns['db_market_today']=lambda:dt.date(2026,12,1)
         self.ns['md_daily']=lambda s:self.ns['md_get']('daily',s,'daily',s)
@@ -65,6 +65,23 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'dates differ'):
             self.ns['db_require_aligned']({'ABC':rows,'XYZ':rows[1:]})
     def test_scan_coverage(self):
-        self.assertEqual(self.ns['scan']({})['universe_total'],2)
+        result=self.ns['scan']({})
+        self.assertEqual(result['universe_total'],2)
+        self.assertEqual(result['history_symbols'],1)
+        self.assertEqual(result['eligible_symbols'],0)
+        self.assertEqual(result['excluded_symbols'],1)
+        self.assertTrue(result['errors'])
+    def test_scan_missing_db_no_creation(self):
+        self.c.close()
+        (self.home/'gb_equity.db').unlink()
+        result=self.ns['scan']({})
+        self.assertIsNone(result['universe_total'])
+        self.assertTrue(result['errors'])
+        self.assertFalse((self.home/'gb_equity.db').exists())
+    def test_scan_demo_block(self):
+        self.ns['MD_SRC']['pref']='demo'
+        result=self.ns['scan']({})
+        self.assertTrue(result['demo'])
+        self.assertEqual(result['total'],0)
 
 if __name__=='__main__': unittest.main()
