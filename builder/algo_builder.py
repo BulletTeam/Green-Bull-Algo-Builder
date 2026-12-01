@@ -4374,6 +4374,160 @@ def dm_api(path, b, uid):
     if path == "logs":
         return {"update": UPD["log"][-80:], "market": mdata_status()["last_errors"]}
     raise ValueError("অজানা API: dm/" + path)
+# Data Center: bounded read-only database statistics and local sync controls.
+import fcntl as _dc_fcntl
+from contextlib import closing as _dc_closing
+import ipaddress as _dc_ip
+import json as _dc_json
+import os as _dc_os
+import shutil as _dc_shutil
+import sqlite3 as _dc_sql
+import subprocess as _dc_sub
+import sys as _dc_sys
+import threading as _dc_thread
+import time as _dc_time
+from pathlib import Path as _DCPath
+from urllib.parse import urlsplit as _dc_urlsplit
+
+_DC_LOCK = _dc_thread.Lock()
+_DC_CHILD = None
+_DC_QUERIES = {
+    'gb_equity.db': {'active_stocks': 'SELECT count(*) FROM universe WHERE active=1',
+        'equity_candles': 'SELECT count(*) FROM daily_bars',
+        'stocks_with_prices': "SELECT count(*) FROM universe u WHERE active=1 AND EXISTS (SELECT 1 FROM daily_bars b WHERE b.isin=u.isin AND source='yahoo')",
+        'financial_snapshots': 'SELECT count(*) FROM snapshots'},
+    'gb_dhan.db': {'dhan_series': 'SELECT count(*) FROM series', 'dhan_candles': 'SELECT count(*) FROM bars'},
+    'gb_shareholding.db': {'shareholding_filings': 'SELECT count(*) FROM shp_filings',
+        'stored_xbrl': "SELECT count(*) FROM shp_filings WHERE status='stored'"},
+    'gb_normalized.db': {'normalized_facts': 'SELECT count(*) FROM facts'},
+    'gb_gaps.db': {'calendar_days': 'SELECT count(DISTINCT day) FROM sessions',
+        'gap_candidates': "SELECT count(*) FROM gaps WHERE status='candidate'"},
+    'gb.db': {'upstox_spot_candles': 'SELECT count(*) FROM bars', 'upstox_futures_candles': 'SELECT count(*) FROM fvol'},
+    'gb_exchange.db': {'exchange_eod_rows': 'SELECT count(*) FROM eod', 'delivery_rows': 'SELECT count(*) FROM delivery'},
+    'gb_actions.db': {'corporate_action_events': 'SELECT count(*) FROM action_events'},
+    'gb_opt.db': {'upstox_contracts': 'SELECT count(*) FROM contracts', 'upstox_option_candles': 'SELECT count(*) FROM obars'},
+}
+_DC_GROUPS = {'gb_exchange.db': ('exchange_jobs', 'SELECT status,count(*) FROM report_jobs GROUP BY status'),
+              'gb_dhan.db': ('dhan_jobs', 'SELECT status,count(*) FROM jobs GROUP BY status'),
+              'gb_equity.db': ('equity_tasks', 'SELECT status,count(*) FROM sync_state GROUP BY status'),
+              'gb_shareholding.db': ('filing_jobs', 'SELECT status,count(*) FROM shp_filings GROUP BY status')}
+
+
+def dc_home():
+    source = DATA.get('src') or {}
+    return _DCPath(source.get('db_dir') or _dc_os.environ.get('GB_HOME') or _DCPath.home()/'greenbull-data').expanduser().resolve()
+
+
+def dc_locked(path):
+    if not path.exists():
+        return False
+    try:
+        with path.open('rb') as f:
+            try:
+                _dc_fcntl.flock(f, _dc_fcntl.LOCK_EX | _dc_fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return None
+
+
+def dc_summary(home):
+    home = _DCPath(home).resolve()
+    out = {'metrics': {}, 'groups': {}, 'files': [], 'stages': {}, 'errors': [],
+           'running': dc_locked(home/'.central_sync.lock'), 'pause_requested': (home/'.central_sync.pause').exists(),
+           'tokens': {'dhan': bool(_dc_os.environ.get('DHAN_ACCESS_TOKEN')) or (home/'dhan_access_token.txt').is_file(),
+                      'upstox': (home/'upstox_token.txt').is_file()}, 'free_bytes': None}
+    try:
+        out['free_bytes'] = _dc_shutil.disk_usage(home).free
+    except OSError:
+        pass
+    for name, queries in _DC_QUERIES.items():
+        path = home/name
+        out['metrics'].update({key: None for key in queries})
+        group = _DC_GROUPS.get(name)
+        if group:
+            out['groups'][group[0]] = None
+        if not path.is_file():
+            continue
+        size = 0
+        for suffix in ('', '-wal', '-shm'):
+            try:
+                size += _DCPath(str(path)+suffix).stat().st_size
+            except OSError:
+                pass
+        out['files'].append({'name': name, 'bytes': size})
+        try:
+            with _dc_closing(_dc_sql.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.1)) as c:
+                for key, query in queries.items():
+                    try:
+                        deadline = _dc_time.monotonic()+.15
+                        c.set_progress_handler(lambda: int(_dc_time.monotonic()>deadline), 1000)
+                        out['metrics'][key] = c.execute(query).fetchone()[0]
+                    except _dc_sql.Error:
+                        out['errors'].append(key)
+                if group:
+                    try:
+                        deadline = _dc_time.monotonic()+.15
+                        c.set_progress_handler(lambda: int(_dc_time.monotonic()>deadline), 1000)
+                        out['groups'][group[0]] = dict(c.execute(group[1]))
+                    except _dc_sql.Error:
+                        out['errors'].append(group[0])
+        except _dc_sql.Error:
+            out['errors'].append(name)
+    try:
+        state = _dc_json.loads((home/'central_sync_state.json').read_text())
+        if isinstance(state, dict):
+            for k, v in state.items():
+                if isinstance(v, dict) and isinstance(v.get('at'), int) and v.get('status') in ('exited_zero','failed','timeout','low_storage'):
+                    out['stages'][k] = {'at': v['at'], 'status': v['status']}
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def dc_local_request(peer, host, origin=None, mutation=False):
+    try:
+        if not _dc_ip.ip_address(peer).is_loopback:
+            return False
+        u = _dc_urlsplit('http://'+host)
+        if u.hostname not in ('127.0.0.1','localhost','::1') or u.username or u.password or u.path or u.query or u.fragment:
+            return False
+        if u.port is not None and not 1 <= u.port <= 65535:
+            return False
+        return not mutation or origin == 'http://'+host
+    except (ValueError, TypeError):
+        return False
+
+
+def dc_control(home, backend, action):
+    global _DC_CHILD
+    home = _DCPath(home).resolve()
+    script = _DCPath(backend).resolve()/'central_sync.py'
+    if action not in ('start','pause','resume'):
+        raise ValueError('unknown action')
+    if not script.is_file():
+        raise ValueError('central_sync.py not found; configure backend path')
+    with _DC_LOCK:
+        home.mkdir(parents=True, exist_ok=True)
+        flag = home/'.central_sync.pause'
+        if action == 'pause':
+            flag.touch(exist_ok=True)
+            return {'ok': True, 'state': 'pause_requested'}
+        if _dc_shutil.disk_usage(home).free < 5_000_000_000:
+            raise ValueError('less than 5 GB free')
+        if dc_locked(home/'.market_sync.lock') is not False or globals().get('UPD', {}).get('running'):
+            raise ValueError('legacy updater running or lock unavailable')
+        locked = dc_locked(home/'.central_sync.lock')
+        if locked is None:
+            raise ValueError('central lock unavailable')
+        flag.unlink(missing_ok=True)
+        if locked or (_DC_CHILD is not None and _DC_CHILD.poll() is None):
+            return {'ok': True, 'state': 'resume_requested'}
+        env = dict(_dc_os.environ, GB_HOME=str(home))
+        _DC_CHILD = _dc_sub.Popen([_dc_sys.executable, str(script), 'loop'], cwd=str(script.parent), env=env,
+                                  stdout=_dc_sub.DEVNULL, stderr=_dc_sub.STDOUT, start_new_session=True)
+        return {'ok': True, 'state': 'start_requested'}
 # =====================================================================
 #  টিউনিং (প্যারামিটার সুইপ)
 # =====================================================================
@@ -9356,6 +9510,233 @@ def ai_api(path, body, uid):
         return {"error": "অজানা AI রুট"}, 404
     except Exception as e:
         return {"error": str(e)[:200]}, 500
+# Local equity data adapter. This fragment is concatenated by builder/make.py.
+import datetime as _db_dt
+import json as _db_json
+import math as _db_math
+import os as _db_os
+import sqlite3 as _db_sql
+from contextlib import closing as _db_closing
+from pathlib import Path as _DBPath
+
+_DB_INDEX = {'^NSEI':'N50','^NSEBANK':'BN','^BSESN':'SEN'}
+_DB_INFO = {'name':'longName','sector':'sector','summary':'longBusinessSummary',
+            'mcap':'marketCap','pe':'trailingPE','pb':'priceToBook','roe':'returnOnEquity',
+            'de':'debtToEquity','rev_g':'revenueGrowth','margin':'profitMargins',
+            'div_y':'dividendYield','revenue':'totalRevenue','eps':'trailingEps',
+            'hi52':'fiftyTwoWeekHigh','lo52':'fiftyTwoWeekLow',
+            'inst_pct':'heldPercentInstitutions','insider_pct':'heldPercentInsiders'}
+
+
+def db_market_home():
+    return _DBPath((DATA.get('src') or {}).get('db_dir') or _db_os.environ.get('GB_HOME') or _DBPath.home()/'greenbull-data').expanduser().resolve()
+
+
+def db_market_open(home, name):
+    path = _DBPath(home).resolve()/name
+    return _db_sql.connect(path.as_uri()+'?mode=ro', uri=True, timeout=2)
+
+
+def db_market_today():
+    return _db_dt.datetime.now(_db_dt.timezone(_db_dt.timedelta(hours=5,minutes=30))).date()
+
+
+def db_market_universe(home):
+    with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+        rows=c.execute('''SELECT u.symbol, (SELECT s.payload FROM snapshots s
+            WHERE s.isin=u.isin AND dataset='info' AND source='yahoo'
+            ORDER BY observed_on DESC LIMIT 1) FROM universe u WHERE active=1 ORDER BY symbol''').fetchall()
+    result=[]
+    for sym,raw in rows:
+        try: sector=_db_json.loads(raw or '{}').get('sector')
+        except (ValueError,AttributeError): sector=None
+        result.append((sym,sector if isinstance(sector,str) and sector else 'Unknown'))
+    return result
+
+
+def db_market_isin(c,sym):
+    rows=c.execute('SELECT isin FROM universe WHERE symbol=? AND active=1',(sym,)).fetchall()
+    if len(rows)!=1: raise ValueError('symbol absent or ambiguous in NSE universe')
+    return rows[0][0]
+
+
+def db_market_daily(home,sym,today=None):
+    today=today or db_market_today()
+    first=(today-_db_dt.timedelta(days=740)).isoformat()
+    if sym in _DB_INDEX:
+        # Legacy Upstox uses naive IST epoch minutes, not Unix UTC seconds.
+        epoch=_db_dt.date(1970,1,1)
+        lo=(_db_dt.date.fromisoformat(first)-epoch).days*1440
+        hi=(today-epoch).days*1440
+        with _db_closing(db_market_open(home,'gb.db')) as c:
+            raw=c.execute('''SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t''',(_DB_INDEX[sym],lo,hi))
+            grouped={}
+            for t,o,h,l,cl,v in raw:
+                d=(epoch+_db_dt.timedelta(days=t//1440)).isoformat()
+                if not all(x is not None and _db_math.isfinite(x) for x in (o,h,l,cl)): continue
+                if not 555 <= t%1440 < 930: continue
+                if d not in grouped: grouped[d]=[o,h,l,cl,0.0,0]
+                r=grouped[d]; r[1]=max(r[1],h); r[2]=min(r[2],l); r[3]=cl; r[4]+=v or 0; r[5]+=1
+            rows=[(d,*r[:5]) for d,r in grouped.items() if r[5]==375]
+    else:
+        with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+            isin=db_market_isin(c,sym)
+            rows=c.execute('''SELECT day,open,high,low,close,volume FROM daily_bars
+                 WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day''',(isin,first,today.isoformat())).fetchall()
+    out=[]
+    for day,o,h,l,cl,v in rows:
+        if any(x is None or not _db_math.isfinite(x) or x<=0 for x in (o,h,l,cl)) or h<max(o,l,cl) or l>min(o,cl): continue
+        if v is None or not _db_math.isfinite(v) or v<0: continue
+        d=_db_dt.date.fromisoformat(day)
+        t=(d-_db_dt.date(1970,1,1)).days*86400+9*3600+15*60
+        out.append((t,o,h,l,cl,v))
+    if len(out)<2: raise ValueError('insufficient completed local price history')
+    last=_db_dt.date(1970,1,1)+_db_dt.timedelta(days=out[-1][0]//86400)
+    if (today-last).days>7: raise ValueError('local price history is stale (>7 calendar days)')
+    return out
+
+
+def db_market_info(home,sym):
+    with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+        isin=db_market_isin(c,sym)
+        row=c.execute("SELECT payload,fetched_at FROM snapshots WHERE isin=? AND dataset='info' AND source='yahoo' ORDER BY observed_on DESC LIMIT 1",(isin,)).fetchone()
+    if not row: raise ValueError('fundamentals not downloaded')
+    raw=_db_json.loads(row[0]); info={k:raw.get(v) for k,v in _DB_INFO.items()}
+    info['name']=info['name'] or sym
+    info['observed_at']=row[1]; info['source']='yahoo_local'
+    return info
+
+
+_DB_REFRESH_LOCK=threading.Lock()
+_DB_ORIGINAL_SCAN=scan
+_DB_ORIGINAL_API=mkt_api
+_DB_ORIGINAL_AI=mkt_ai
+_DB_ORIGINAL_PORT=mkt_portfolio_analytics
+_DB_ORIGINAL_SCORE=score_universe_quant
+_DB_ORIGINAL_EQ=analyze_equity_full
+_DB_ORIGINAL_QPORT=analyze_equity_portfolio_quant
+
+
+def db_refresh_universe():
+    with _DB_REFRESH_LOCK:
+        try: rows=db_market_universe(db_market_home())
+        except (OSError,ValueError,_db_sql.Error): rows=[]
+        if rows!=UNIVERSE:
+            UNIVERSE[:]=rows
+            SECTOR_OF.clear(); SECTOR_OF.update(rows)
+            with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
+        return len(rows)
+
+
+def md_get(kind,key,fn_name,*args):
+    # Explicit DEMO is disabled for this market analytics path, not substituted on failure.
+    empty={} if kind=='info' else []
+    if MD_SRC.get('pref')=='demo': return empty,True,'DEMO analytics disabled'
+    try:
+        if kind=='daily' and (not str(key).startswith('^') or key in _DB_INDEX):
+            return db_market_daily(db_market_home(),key),False,None
+        if kind=='info' and not str(key).startswith('^'):
+            return db_market_info(db_market_home(),key),False,None
+        # Global indices and news have no local archive yet; allow real online data only.
+        ck=(kind,key,'db_first_online'); now=time.time()
+        with MD_LOCK:
+            hit=MD_CACHE.get(ck)
+            if hit and now-hit[0]<MD_TTL.get(kind,600): return hit[1],False,None
+        val=getattr(MDATA['yahoo'],fn_name)(*args)
+        with MD_LOCK:
+            MD_CACHE[ck]=(now,val,False,None)
+            if len(MD_CACHE)>600: MD_CACHE.pop(next(iter(MD_CACHE)))
+        return val,False,None
+    except Exception as exc:
+        err='Data unavailable: '+str(exc)[:100]
+        with MD_LOCK: MD_SRC['fail'][kind]=err
+        return empty,False,err
+
+
+def scan(p):
+    total=db_refresh_universe()
+    result=_DB_ORIGINAL_SCAN(p)
+    result['universe_total']=total
+    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
+    if not total: result['errors']=['NSE universe unavailable; run Data Center sync']
+    return result
+
+
+def score_universe_quant(*args,**kwargs):
+    db_refresh_universe()
+    if MD_SRC.get('pref')=='demo' and kwargs.get('data_override') is None:
+        return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
+    return _DB_ORIGINAL_SCORE(*args,**kwargs)
+
+
+def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=None,data_override=None,include_fundamentals=True):
+    db_refresh_universe()
+    if data_override is None:
+        rows,demo,err=md_daily('^NSEI')
+        if demo or len(rows)<130:
+            return {'ok':False,'symbol':sym,'demo_blocked':demo,'error':'Verified benchmark history insufficient','verdict':None}
+    return _DB_ORIGINAL_EQ(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
+
+
+def db_require_portfolio(hs,minimum=2):
+    data={}
+    for sym in {h['symbol'] for h in hs}:
+        rows,demo,err=md_daily(sym)
+        if demo or len(rows)<minimum: raise ValueError('Portfolio price unavailable: '+sym)
+        data[sym]=rows
+    return data
+
+
+def db_require_aligned(data):
+    # Legacy analytics sums arrays positionally. Reject mismatched dates until it is replaced.
+    dates=[tuple(r[0]//86400 for r in rows[-250:]) for rows in data.values()]
+    if dates and any(d!=dates[0] for d in dates[1:]):
+        raise ValueError('Portfolio history dates differ; aligned analysis required')
+    return dates[0] if dates else ()
+
+
+def mkt_portfolio_analytics(uid):
+    db_refresh_universe()
+    hs=[h for h in STORE.list_holdings(uid) if (h.get('status') or 'OPEN')=='OPEN' and (h.get('qty') or 0)>0]
+    dates=db_require_aligned(db_require_portfolio(hs))
+    if dates:
+        benchmark,demo,err=md_daily('^NSEI')
+        if len(benchmark)>=len(dates) and tuple(r[0]//86400 for r in benchmark[-len(dates):])!=dates:
+            raise ValueError('Portfolio benchmark dates differ; aligned analysis required')
+    return _DB_ORIGINAL_PORT(uid)
+
+
+def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=None):
+    db_refresh_universe()
+    if data_override is None:
+        hs=holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get('status') or 'OPEN')=='OPEN' and (h.get('qty') or 0)>0 and (h.get('asset_type') or 'EQ')=='EQ']
+        try:
+            db_require_portfolio(hs,60)
+            if hs:
+                bench,demo,err=md_daily('^NSEI')
+                if demo or len(bench)<130: raise ValueError('Verified benchmark history insufficient')
+        except ValueError as exc: return {'ok':False,'demo_blocked':MD_SRC.get('pref')=='demo','error':str(exc)}
+    return _DB_ORIGINAL_QPORT(uid,capital,data_override,holdings)
+
+
+def mkt_ai(b,key):
+    if MD_SRC.get('pref')=='demo': return {'text':'DEMO analytics disabled','rule_based':True}
+    sym=str(b.get('sym') or '').upper()
+    if sym:
+        rows,demo,err=md_daily(sym)
+        if len(rows)<60: return {'text':'Verified local history insufficient: '+sym,'rule_based':True}
+    elif not scan({}).get('total'):
+        return {'text':'Verified local universe history unavailable','rule_based':True}
+    return _DB_ORIGINAL_AI(b,key)
+
+
+def mkt_api(path,b,uid):
+    if path=='universe': db_refresh_universe()
+    if path=='source' and b.get('pref'):
+        with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
+    result=_DB_ORIGINAL_API(path,b,uid)
+    if path=='source': result['database_first']=True
+    return result
 # =====================================================================
 #  একটি ট্রেডের চার্ট ডেটা (স্পট + প্রিমিয়াম)
 # =====================================================================
@@ -12086,6 +12467,103 @@ def list_api(path, b, uid):
         if op == "delete":
             S.delete_watchlist(uid, b.get("list_id")); return {"ok": True}
     raise ValueError("অজানা API: " + path)
+# Extend the existing Profile Hub; no second credential store.
+import tempfile as _bc_temp
+import os as _bc_os
+from pathlib import Path as _BCPath
+
+SECRET_FIELDS.update({'analytics_token','session_token','refresh_token','feed_token','session_id'})
+_bc_defaults = default_profile_parts
+_bc_profile_api = profile_api
+_BC_LOCK = threading.RLock()
+_BC_BROKERS = ('upstox','dhan','angel','kotak','fyers','breeze','shoonya')
+_BC_FIELDS = {'upstox':'analytics_token','dhan':'access_token'}
+
+
+def default_profile_parts():
+    p = _bc_defaults()
+    b = p['brokers']
+    b['upstox']['analytics_token'] = ''
+    b['angel'].update(refresh_token='',feed_token='')
+    b['kotak']['session_id'] = ''
+    b['fyers'] = dict(app_id='',api_secret='',access_token='',refresh_token='',updated_at='')
+    b['breeze'] = dict(api_key='',api_secret='',session_token='',updated_at='')
+    b['shoonya'] = dict(user_id='',vendor_code='',api_key='',token='',updated_at='')
+    return p
+
+
+def bc_token_write(home, broker, token):
+    if broker not in _BC_FIELDS: raise ValueError('Unsupported data adapter')
+    home = _BCPath(home).resolve()
+    home.mkdir(parents=True, exist_ok=True)
+    path = home/(broker+'_token.txt' if broker=='upstox' else 'dhan_access_token.txt')
+    if not token:
+        path.unlink(missing_ok=True)
+        return
+    if not isinstance(token,str) or len(token)>16384 or any(ord(c)<32 or ord(c)==127 for c in token):
+        raise ValueError('Invalid token format')
+    fd,tmp = _bc_temp.mkstemp(prefix='.broker-token-',dir=home)
+    try:
+        with _bc_os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write(token); f.flush(); _bc_os.fsync(f.fileno())
+        _bc_os.replace(tmp,path)
+    finally:
+        _BCPath(tmp).unlink(missing_ok=True)
+
+
+def sync_token_file(token):
+    # Existing Upstox save path now writes atomically with private permissions.
+    try:
+        bc_token_write(dc_home(),'upstox',token)
+        return True
+    except (OSError,ValueError):
+        raise ValueError('Profile saved; data token sync failed. Retry Use for Data Engine.') from None
+
+
+def bc_activate(uid, broker):
+    if broker not in _BC_FIELDS: return {'ok':False,'status':'adapter_pending'}
+    p = STORE.get_profile_secret(uid)['brokers'].get(broker,{})
+    token = (p.get(_BC_FIELDS[broker]) or p.get('access_token') or '').strip()
+    if not token: return {'ok':False,'status':'token_missing'}
+    bc_token_write(dc_home(),broker,token)
+    return {'ok':True,'status':'saved_for_data_engine'}
+
+
+def bc_test(uid, broker):
+    if broker not in _BC_FIELDS: return {'ok':False,'status':'adapter_pending'}
+    p = STORE.get_profile_secret(uid)['brokers'].get(broker,{})
+    token = (p.get(_BC_FIELDS[broker]) or p.get('access_token') or '').strip()
+    if not token: return {'ok':False,'status':'token_missing'}
+    # Pass the token via stdin, never argv, logs, or response. Fixed script and endpoint.
+    script = _BCPath(DATA.get('backend') or _BCPath(__file__).resolve().parent.parent/'backend')/'broker_profile_probe.py'
+    if not script.is_file(): return {'ok':False,'status':'probe_unavailable'}
+    try:
+        r = _dc_sub.run([_dc_sys.executable,str(script),broker],input=token,text=True,
+                        stdout=_dc_sub.PIPE,stderr=_dc_sub.DEVNULL,timeout=45,check=False)
+        status = r.stdout.strip()
+        if status.startswith('ok:') and status[3:].isdigit() and len(status)<20:
+            return {'ok':True,'status':status}
+        if status.startswith('http_') and len(status)==8 and status[5:].isdigit():
+            return {'ok':False,'status':status}
+        return {'ok':False,'status':status if status in ('empty','invalid_response','probe_failed') else 'probe_failed'}
+    except (OSError,_dc_sub.TimeoutExpired): return {'ok':False,'status':'probe_failed'}
+
+
+def profile_api(path,body,uid):
+    if path in ('data-broker-activate','data-broker-test','data-broker-disable'):
+        broker=body.get('broker')
+        if not isinstance(broker,str) or broker not in _BC_BROKERS: raise ValueError('Unknown broker')
+        if path=='data-broker-test': return bc_test(uid,broker)
+        with _BC_LOCK:
+            if path=='data-broker-disable':
+                if broker not in _BC_FIELDS: return {'ok':False,'status':'adapter_pending'}
+                bc_token_write(dc_home(),broker,'')
+                return {'ok':True,'status':'local_data_token_removed'}
+            return bc_activate(uid,broker)
+    if path=='save':
+        with _BC_LOCK:
+            return _bc_profile_api(path,body,uid)
+    return _bc_profile_api(path,body,uid)
 # =====================================================================
 #  পেপার ট্রেডিং (রিপ্লে + লাইভ)
 #  নীতি: কোনো আলাদা "লাইভ লজিক" নেই। প্রতি টিকে ব্যাকটেস্ট ইঞ্জিনকেই আজকের দিনের জন্য, "এখন পর্যন্ত জানা ডেটা"
@@ -13006,6 +13484,58 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, 500)
 
 
+# Restrict the market-data control surface to the local browser, and POST only.
+class Handler(Handler):
+    def do_GET(self):
+        if self.path != '/api/data-center/status':
+            return super().do_GET()
+        if not dc_local_request(self.client_address[0], self.headers.get('Host', '')):
+            return self._json({'error': 'localhost only'}, 403)
+        return self._json(dc_summary(dc_home()))
+
+    def do_POST(self):
+        if self.path != '/api/data-center/control':
+            return super().do_POST()
+        if not dc_local_request(self.client_address[0], self.headers.get('Host', ''), self.headers.get('Origin'), True):
+            return self._json({'error': 'same-origin localhost only'}, 403)
+        try:
+            size = int(self.headers.get('Content-Length', 0))
+            if not 0 < size <= 256 or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                return self._json({'error': 'invalid request'}, 400)
+            body = _dc_json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError('invalid body')
+            result = dc_control(dc_home(), DATA.get('backend') or _DCPath(__file__).resolve().parent.parent/'backend', body.get('action'))
+            return self._json(result)
+        except (ValueError, OSError) as exc:
+            return self._json({'error': str(exc)[:200]}, 400)
+# The existing Profile Hub has no login. Keep credentials on the local origin.
+class Handler(Handler):
+    def do_GET(self):
+        path=_dc_urlsplit(self.path).path
+        if path.startswith('/api/profile/'):
+            if not dc_local_request(self.client_address[0],self.headers.get('Host','')):
+                return self._json({'error':'localhost only'},403)
+            if path not in ('/api/profile/get','/api/profile/list','/api/profile/backup'):
+                return self._json({'error':'POST required'},405)
+        return super().do_GET()
+
+    def do_POST(self):
+        path=_dc_urlsplit(self.path).path
+        if path.startswith('/api/profile/'):
+            if not dc_local_request(self.client_address[0],self.headers.get('Host',''),self.headers.get('Origin'),True):
+                return self._json({'error':'same-origin localhost only'},403)
+        if path not in ('/api/profile/data-broker-activate','/api/profile/data-broker-test','/api/profile/data-broker-disable'):
+            return super().do_POST()
+        try:
+            size=int(self.headers.get('Content-Length',0))
+            if not 0<size<=256 or self.headers.get('Content-Type','').split(';')[0]!='application/json':
+                return self._json({'error':'invalid request'},400)
+            body=_dc_json.loads(self.rfile.read(size))
+            if not isinstance(body,dict): raise ValueError('invalid request')
+            return self._json(profile_api(path.rsplit('/',1)[-1],body,get_current_user(self)))
+        except Exception:
+            return self._json({'error':'Broker operation failed; check profile and local storage'},400)
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--spot", default="banknifty_5min.csv")
@@ -13644,6 +14174,103 @@ table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}t
 @media(max-width:600px){.mhead::after{width:60%;opacity:.4}.mhead .h2{font-size:18px!important}}
 .dgrid{grid-template-columns:minmax(0,1fr)}@media(min-width:900px){.dgrid{grid-template-columns:repeat(12,minmax(0,1fr))}}
 .dgrid>*{min-width:0}.seg{max-width:100%}main{overflow-x:clip}main>section{min-width:0;max-width:100%}
+/* ============================================================
+   GREEN BULL — PRO LAYER (98_pro.css)
+   সবার শেষে লোড হয় (make.py নাম অনুযায়ী সাজায়)।
+   শুধু ভিজ্যুয়াল পলিশ: রঙের স্বচ্ছতা, গভীরতা, টাইপোগ্রাফি, মোশন, ফোকাস।
+   লেআউট বদলায় না; রঙ সব থিম-টোকেন থেকে, তাই cyan/amber থিমেও চলে।
+   ============================================================ */
+:root{
+  /* পাঠযোগ্যতা: আগের --mut ছিল সীমারেখার কাছাকাছি (≈4.4:1); এখন ≥5.5:1 */
+  --mut:#7f988a;--tx2:#b4cbbd;
+  --pro-ease:cubic-bezier(.2,.7,.2,1);
+  --pro-glow:#19e56f2e;--pro-glow2:#19e56f14;
+  --elev1:0 1px 0 #ffffff08 inset,0 10px 26px -18px #000;
+  --elev2:0 1px 0 #ffffff0d inset,0 18px 40px -22px #000,0 0 0 1px #19e56f10}
+@supports(color:color-mix(in srgb,red,blue)){
+  :root{--pro-glow:color-mix(in srgb,var(--em) 18%,transparent);--pro-glow2:color-mix(in srgb,var(--em) 8%,transparent)}}
+
+/* ---------- ভিত্তি ---------- */
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+::selection{background:var(--pro-glow);color:var(--tx)}
+*{scrollbar-width:thin;scrollbar-color:var(--ln2) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:var(--ln2);border-radius:8px}
+::-webkit-scrollbar-track{background:transparent}
+:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none}
+
+/* ---------- টাইপোগ্রাফি ---------- */
+.num,.st b,.kpi b,.icard b,.tk b,.tbl td,.kv span:nth-child(even),.chk em,.bar2 b{font-variant-numeric:tabular-nums slashed-zero}
+@supports(-webkit-background-clip:text){
+  .ptitle h2,.pghead h2{background:linear-gradient(180deg,#ffffff,var(--tx2));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}}
+
+/* ---------- কার্ড ও গভীরতা ---------- */
+.card{box-shadow:var(--elev1);transition:border-color .2s var(--pro-ease),box-shadow .2s var(--pro-ease)}
+.card:hover{border-color:var(--ln2);box-shadow:var(--elev2)}
+.card .h2{display:flex;align-items:center;gap:8px}
+.card .h2:before{content:"";flex:0 0 6px;height:6px;border-radius:2px;background:var(--neon);box-shadow:0 0 8px var(--neon)}
+.st,.kpi{box-shadow:inset 3px 0 0 var(--em),var(--elev1);transition:transform .18s var(--pro-ease),border-color .18s,box-shadow .18s}
+.st:hover,.kpi:hover,.icard:hover{transform:translateY(-1px);border-color:var(--em)}
+.st:hover,.kpi:hover{box-shadow:inset 3px 0 0 var(--neon),0 12px 28px -16px var(--em)}
+.icard{transition:transform .18s var(--pro-ease),border-color .18s}
+.chk,.prov,.jr{transition:border-color .18s,background .18s}
+.chk:hover,.prov:hover,.jr:hover{border-color:var(--ln2);background:var(--s2)}
+
+/* ---------- বোতাম ---------- */
+.btn{transition:transform .12s var(--pro-ease),box-shadow .2s,border-color .2s,filter .2s}
+.btn:not(.sm){min-height:40px}
+.btn:active{transform:translateY(1px) scale(.99)}
+.btn.p,.btn.g{box-shadow:0 0 0 1px #ffffff22 inset,0 8px 22px -8px var(--em)}
+.btn.p:hover,.btn.g:hover{filter:brightness(1.08)}
+.btn:disabled,.btn[disabled]{opacity:.45;cursor:not-allowed;filter:grayscale(.4);box-shadow:none;transform:none}
+
+/* ---------- ট্যাব ও সেগমেন্ট ---------- */
+.seg button,.rtabs button,.setnav .ni{transition:background .18s,color .18s,box-shadow .18s,border-color .18s}
+.seg button.on,.rtabs button.on{box-shadow:0 0 18px -6px var(--em);font-weight:700}
+.rtabs button:not(.on):hover,.seg button:not(.on):hover{color:var(--tx)}
+
+/* ---------- ইনপুট ---------- */
+input,select,textarea{transition:border-color .15s,box-shadow .15s}
+input:hover,select:hover,textarea:hover{border-color:var(--ln2)}
+input::placeholder,textarea::placeholder{color:var(--mut)}
+select{cursor:pointer}
+
+/* ---------- টেবিল ---------- */
+.tbl{border-collapse:separate;border-spacing:0}
+.tbl th{position:sticky;top:0;z-index:1}
+.tbl tbody tr{transition:background .12s}
+.tbl tbody tr:nth-child(even){background:#ffffff04}
+.tbl tbody tr:hover{background:var(--pro-glow2)}
+
+/* ---------- হেডার, টিকার, নেভ ---------- */
+header.top{box-shadow:0 12px 32px -22px #000}
+.logo{transition:box-shadow .3s var(--pro-ease)}
+.logo:hover{box-shadow:0 0 0 1px var(--em),0 0 28px var(--pro-glow)}
+.ibtn{transition:border-color .18s,color .18s,box-shadow .18s}
+.ibtn:hover{box-shadow:0 0 16px -4px var(--em)}
+.avpill{transition:border-color .2s}
+.avpill:hover{border-color:var(--em)}
+.tick{box-shadow:inset 0 0 28px -18px var(--em)}
+.tk i{padding:1px 6px;border-radius:5px}
+.tk i.up{background:#2cf27c14}
+.tk i.dn{background:#ff5b6b14}
+#side{box-shadow:0 24px 60px -34px #000,inset 0 0 44px -34px var(--em)}
+.ni{transition:background .15s,color .15s}
+.ni.on{box-shadow:inset 0 0 0 1px var(--pro-glow)}
+
+/* ---------- মোশন ---------- */
+@keyframes gbIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+main section[id^="t-"]:not([hidden]){animation:gbIn .24s var(--pro-ease) both}
+@media(prefers-reduced-motion:reduce){
+  *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* ---------- মোবাইল ---------- */
+@media(max-width:899px){
+  #bnav button{position:relative;min-height:48px}
+  #bnav button.on:not(.bull):after{content:"";position:absolute;bottom:5px;width:4px;height:4px;border-radius:50%;background:var(--neon);box-shadow:0 0 8px var(--neon)}
+  .card:hover,.st:hover,.kpi:hover,.icard:hover{transform:none}}
 </style>
 </head>
 <body>
@@ -15104,6 +15731,56 @@ async function renderData() {
         h('div', {class: 'h2'}, 'সিম্বল ইউনিভার্স (' + u.items.length + ')'), h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['Symbol', 'সেক্টর', 'Yahoo টিকার', 'এক্সচেঞ্জ'].map(x => h('th', {}, x)))), h('tbody', {}, u.items.map(x => h('tr', {}, h('td', {}, h('b', {}, x.sym)), h('td', {}, x.sector), h('td', {}, x.sym.replace('&', '%26') + '.NS'), h('td', {}, 'NSE')))))));
     }
   } catch (e) { body.append(emptyState('ডেটা পাওয়া যায়নি', String(e))); }
+}
+/* Data Center tab, extending the existing Data Manager without replacing its pages. */
+DMT.unshift(['dc', 'Data Center', 'data']);
+const dcPreviousRender = renderData;
+let dcRequestId = 0;
+renderData = async function () {
+  const request = ++dcRequestId;
+  const active = DMS.tab === 'dc';
+  await dcPreviousRender();
+  if (active && request === dcRequestId && DMS.tab === 'dc') {
+    const root = $('#t-data');
+    if (root && root.lastElementChild) await dcRender(root.lastElementChild);
+  }
+};
+async function dcFetch(path, action) {
+  const opts = action ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action})} : {};
+  const res = await fetch('/api/data-center/' + path, {...opts, cache:'no-store'});
+  const data = await res.json();
+  if (!res.ok || data.error) throw new Error(data.error || 'HTTP ' + res.status);
+  return data;
+}
+async function dcRender(body) {
+  const format = n => n == null ? '—' : Number(n).toLocaleString('en-IN');
+  body.replaceChildren(h('div', {class:'note'}, 'Data Center loading…'));
+  try {
+    const r = await dcFetch('status');
+    if (!body.isConnected) return;
+    const state = r.pause_requested ? 'Pause requested / paused' : r.running === true ? 'Scheduler lock active' : r.running === false ? 'Not running' : 'Unknown';
+    const msg = h('div', {class:'note'}, 'Pause stops new batches after the active batch finishes. Exit status is not proof of data coverage.');
+    const controls = ['start','pause','resume'].map(action => h('button', {class:'btn', on:{click:async e=>{
+      e.currentTarget.disabled = true;
+      try { const x = await dcFetch('control',action); msg.textContent = x.state; }
+      catch(err) { msg.textContent = String(err); }
+      finally { setTimeout(()=>{if(body.isConnected) dcRender(body);},1000); }
+    }}}, action[0].toUpperCase()+action.slice(1)));
+    controls.push(h('button',{class:'btn',on:{click:()=>dcRender(body)}},'Refresh'));
+    const kpi = (label,value) => h('div',{class:'kpi'},h('small',{},label),h('b',{},value));
+    const table = (headers,rows) => h('div',{class:'card tbl'},h('table',{},h('thead',{},h('tr',{},headers.map(v=>h('th',{},v)))),h('tbody',{},rows.map(row=>h('tr',{},row.map(v=>h('td',{},v)))))));
+    const countLabels = {exchange_eod_rows:'Exchange EOD records',delivery_rows:'NSE delivery records',corporate_action_events:'Corporate action events',active_stocks:'NSE active stocks',stocks_with_prices:'Stocks with Yahoo prices',equity_candles:'Equity daily candles',financial_snapshots:'Financial snapshots',dhan_series:'Dhan series',dhan_candles:'Dhan candles',shareholding_filings:'Shareholding filings',stored_xbrl:'Stored XBRL',normalized_facts:'Normalized facts',calendar_days:'Calendar days',gap_candidates:'Gap candidates',upstox_spot_candles:'Upstox spot candles',upstox_futures_candles:'Upstox futures candles',upstox_contracts:'Upstox option contracts',upstox_option_candles:'Upstox option candles'};
+    const universe = r.metrics.active_stocks, covered = r.metrics.stocks_with_prices;
+    const coverage = universe > 0 && covered != null ? (100*covered/universe).toFixed(1)+'% (any price history)' : '—';
+    body.replaceChildren(h('div',{class:'h2'},'GREEN BULL DATA CENTER'),h('div',{class:'card',style:'padding:12px'},h('b',{},state),h('div',{class:'frow'},controls),msg),
+      h('div',{class:'kpirow'},kpi('Free storage',r.free_bytes==null?'—':fmtB(r.free_bytes)),kpi('Universe coverage',coverage),kpi('Database files',format(r.files.length))),
+      h('div',{class:'note'},'Dhan credential: '+(r.tokens.dhan?'present (not verified)':'missing')+' · Upstox credential: '+(r.tokens.upstox?'present (not verified)':'missing')),
+      h('div',{class:'h2'},'Stored data'),table(['Dataset','Records'],Object.entries(countLabels).map(([k,label])=>[label,format(r.metrics[k])])),
+      h('div',{class:'h2'},'Database storage'),table(['Database','Size incl. WAL'],r.files.map(f=>[f.name,fmtB(f.bytes)])),
+      h('div',{class:'h2'},'Job status'),table(['Source','Status','Count'],Object.entries(r.groups).flatMap(([k,v])=>v?Object.entries(v).map(([s,n])=>[k,s,format(n)]):[[k,'unknown','—']])),
+      h('div',{class:'h2'},'Last scheduler stages'),table(['Stage','Last result','Time'],Object.entries(r.stages).map(([k,v])=>[k,v.status,new Date(v.at*1000).toLocaleString()])),
+      h('div',{class:'note'},r.errors.length?'Some counts unavailable or timed out: '+r.errors.join(', '):'— means no verified count; no synthetic statistics.'));
+  } catch(e) { if(body.isConnected) body.replaceChildren(h('div',{class:'note'},String(e)),h('button',{class:'btn',on:{click:()=>dcRender(body)}},'Retry')); }
 }
 /* ---------- Optimize: 2D Heatmap ও 1D স্টেবিলিটি কার্ভ ---------- */
 let HMM = 'net';
@@ -16655,6 +17332,13 @@ async function openProfile() {
 }
 $('#avatar').addEventListener('click', openProfile);
 
+/* Extend existing Profile Hub broker fields. No separate credential screen. */
+BROKERS.upstox[1].push(['analytics_token','Analytics Token (read-only, optional)',1]);
+BROKERS.angel[1].push(['refresh_token','Refresh Token (optional)',1],['feed_token','Feed Token (optional)',1]);
+BROKERS.kotak[1].push(['session_id','Session ID (optional)',1]);
+BROKERS.fyers=['FYERS',[['app_id','App ID'],['api_secret','App Secret',1],['access_token','Access Token',1],['refresh_token','Refresh Token (optional)',1]]];
+BROKERS.breeze=['ICICI Breeze',[['api_key','API Key',1],['api_secret','API Secret',1],['session_token','API Session Token',1]]];
+BROKERS.shoonya=['Shoonya',[['user_id','User ID'],['vendor_code','Vendor Code'],['api_key','API Key',1],['token','Session Token',1]]];
 /* ---------- Alerts Center ---------- */
 const AL = {tab: 'active', rules: null, ev: null, kind: '', draft: null, meta: null};
 const AL_DESC = (r) => { const c = r.cond || {}; const m = {price: () => 'দাম ' + (c.op || '>') + ' ' + c.value, rsi: () => 'RSI(' + (c.n || 14) + ') ' + (c.op || '>') + ' ' + c.value, ema_cross: () => 'EMA' + (c.fast || 20) + '/' + (c.slow || 50) + (c.dir === 'down' ? ' নিচে-ক্রস' : ' উপরে-ক্রস'),
@@ -16774,6 +17458,36 @@ async function renderSettings() {
   if (S_ === 'about') pane.append(panel('Green Bull — The Quant Analysis Lab', h('div', {class: 'kv'}, h('span', {}, 'ডেটা-ইঞ্জিন'), h('span', {}, PD.db.engine), h('span', {}, 'স্কিমা'), h('span', {}, 'v' + PD.db.schema_ver), h('span', {}, 'ডেটা ফাইল'), h('span', {style: 'word-break:break-all'}, PD.db.path), h('span', {}, 'স্ট্র্যাটেজি / হোল্ডিং'), h('span', {}, PD.db.counts.strategies + ' / ' + PD.db.counts.holdings)), h('div', {class: 'note'}, 'আসল ব্রোকার-অর্ডার এই অ্যাপে তৈরি করা হয়নি। পেপার ট্রেডিং সম্পূর্ণ সিমুলেটেড।')));
   root.append(h('div', {class: 'setwrap'}, side, pane));
 }
+/* Add Data Engine actions to the existing Settings > Broker pane. */
+const bcOldSettings=renderSettings;
+renderSettings=async function(){
+  await bcOldSettings();
+  if(SET.sec!=='broker'||!PROF) return;
+  const pane=$('#t-settings .setpane'); if(!pane) return;
+  const names=['upstox','dhan','angel','kotak','fyers','breeze','shoonya'];
+  const run=async (action,k,msg,button)=>{
+    button.disabled=true;
+    try {
+      if(action!=='disable' && !await saveProf(true)){msg.textContent='Save failed';return;}
+      const res=await api('/api/profile/data-broker-'+action,{broker:k});
+      msg.textContent=res.status||res.error||'Unknown result';
+      // saveProf replaces PD; rerender to avoid stale form objects on later edits.
+      await renderSettings();
+      const target=$('#bc-result-'+k); if(target) target.textContent=msg.textContent;
+    } catch(e){msg.textContent='Broker operation failed';}
+    finally{button.disabled=false;}
+  };
+  pane.append(panel('Market Data Engine — Broker connections',
+    h('div',{class:'note'},'Save credentials above. Upstox prefers Analytics Token for data when present. Use for Data Engine writes a private local token file; it does not place orders. Test checks only a historical sample. Removing the local token does not revoke it at the broker; stop active sync first.'),
+    names.map(k=>{
+      const supported=k==='upstox'||k==='dhan';
+      const msg=h('div',{class:'note',id:'bc-result-'+k},supported?'Not tested in this session':'Credentials can be saved; data adapter pending');
+      return h('div',{class:'card',style:'padding:12px'},h('b',{},BROKERS[k][0]),msg,supported?h('div',{class:'frow'},
+        h('button',{class:'btn',on:{click:e=>run('test',k,msg,e.currentTarget)}},'Save & Test'),
+        h('button',{class:'btn p',on:{click:e=>run('activate',k,msg,e.currentTarget)}},'Save & Use for Data Engine'),
+        h('button',{class:'btn',on:{click:e=>{if(confirm('Remove the local data token? Unsaved edits will be discarded.')) run('disable',k,msg,e.currentTarget);}}},'Remove Data Token')):null);
+    })));
+};
 /* ---------- Profile পেজ ---------- */
 async function renderProfilePage() {
   await loadProf(); const root = $('#t-profile'); root.innerHTML = '';
