@@ -283,6 +283,48 @@ def vrp_history_and_zscore(D, te_m=560, lookback=60, upto_day=None):
     return out
 
 
+def vrp_series_all(D, te_m=840, lookback=60):
+    """প্রতিটি দিনের VRP z (IV দিনের te_m মিনিটে − YZ(আগের দিন পর্যন্ত)); z-এর গড়/σ শুধু আগের দিনগুলো থেকে।
+    ক্যাশ: D._vrpz। ব্যবহার: compute_sources 'vrpz' (আগের দিনের মান বসে, তাই জিরো-লিকেজ)।"""
+    cache = D.__dict__.setdefault("_vrpz", {})
+    ck = (int(te_m), int(lookback))
+    if ck in cache:
+        return cache[ck]
+    out = {}
+    if not D.opt or not D.expiries or len(D.du) < 25:
+        cache[ck] = out
+        return out
+    yz = yang_zhang_vol(D.dO, D.dH, D.dL, D.dC, 20)
+    raw = []
+    for i, d in enumerate(D.du.tolist()):
+        d = int(d)
+        if i < 1 or not np.isfinite(yz[i - 1]):
+            continue
+        ex = _ai_pick_expiry(D, d, 1)
+        if ex is None:
+            continue
+        j = int(np.searchsorted(D.t, d * 1440 + int(te_m)))
+        if j >= len(D.t) or D.t[j] >= (d + 1) * 1440:
+            continue
+        te = int(D.t[j])
+        sp = _spot_at(D, te)
+        q = _ai_atm_quote(D, ex, te, sp) if sp is not None else None
+        if q is None:
+            continue
+        T = _T_years(ex, te)
+        v = [x for x in (float(bs_iv(q[1], sp, q[0], T, "CE")), float(bs_iv(q[2], sp, q[0], T, "PE"))) if math.isfinite(x)]
+        if v:
+            raw.append((d, float(np.mean(v)) - float(yz[i - 1])))
+    for k in range(len(raw)):
+        prev = np.array([x[1] for x in raw[max(0, k - int(lookback)):k]], float)
+        if len(prev) < 15:
+            continue
+        sd = float(np.std(prev, ddof=1))
+        out[raw[k][0]] = float((raw[k][1] - prev.mean()) / sd) if sd > 1e-9 else 0.0
+    cache[ck] = out
+    return out
+
+
 def fno_live_oi_layer(oi_chain=None):
     """Tier-2: লাইভ OI চেইন। ইনপুট {"spot":..,"rows":[{strike,ce_oi,pe_oi,ce_oi_chg,pe_oi_chg,ce_ltp_chg,pe_ltp_chg}]}
     OHLC-ভিত্তিক Tier-1 সবসময় সক্রিয়; OI না থাকলে Tier-2 নিষ্ক্রিয়।"""

@@ -57,6 +57,8 @@ def start_job(kind, payload):
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
                     res = stress_test(D, payload["settings"])
+                elif kind == "advise_v4":
+                    res = advise_v4(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise2":
                     res = advise3(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise":
@@ -172,6 +174,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/copilot":
                 key = llm_key(body.get("key"))
                 LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
+                if body.get("mode") == "constraints":               # কী ছাড়াও চলে (নিয়ম-ভিত্তিক ফলব্যাক)
+                    try:
+                        return self._json(copilot_parse_constraints(body.get("text", ""), key or None))
+                    except Exception as e:
+                        return self._json({"error": str(e)})
                 if not key:
                     return self._json({"error": "API Key দেওয়া নেই (এটি ঐচ্ছিক ফিচার; অফলাইন অ্যাডভাইজার Key ছাড়াই চলে)"})
                 try:

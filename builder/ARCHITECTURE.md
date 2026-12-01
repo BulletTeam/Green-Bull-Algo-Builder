@@ -51,3 +51,11 @@
 ## ব্র্যান্ড-গ্রাফিক্স
 - `ui/assets/*.webp` (bull_head, logo_full, ai_head, hero, hero_bull) — `make.py` এগুলোকে `--img-<নাম>` CSS ভ্যারিয়েবলে (data URI) এমবেড করে; `97_art_img.css` ব্যবহার করে (হিরো ব্যানার, পেজ-শিরোনাম আর্ট, AI অবতার, স্প্ল্যাশ, আইকন-রেইল)।
 - ছবি বদলাতে চাইলে শুধু `ui/assets/` ফাইল বদলে `python make.py`।
+
+
+## GB-QAI v4 (AI কোর)
+- `90a_ai_exec_plan.py` — ইকুইটি/F&O এক্সিকিউশন-প্ল্যান (Entry/SL/T1/T2/TG/Trail/Time-Stop/Sizing)
+- `90b_ai_fno_quant.py` — Yang-Zhang, VR, ER, ভোল-সারফেস, VRP z, OI Tier-2, রেজিম
+- `90c_ai_equity_quant.py` — রেসিডুয়াল মোমেন্টাম, OU, VCP, স্কোর, ডেমো-ব্লক
+- `90d_ai_advisor.py` — আগের 90/92/93 advisor একত্র + `advise_v4` (Q-স্কোর, DSR, block MC, promotion gate)
+- `80_copilot.py` — `llm_chat`, মাল্টি-লেগ আইডিয়া, `copilot_parse_constraints`

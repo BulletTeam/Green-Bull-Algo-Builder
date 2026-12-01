@@ -17,7 +17,8 @@ def default_case(i=1):
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
         "trigger": "cond", "entry_time": "09:20",
-        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0},
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
+                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
         "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
@@ -171,6 +172,18 @@ def norm_settings(inp):
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
         bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
+            try:
+                bk[_k] = max(0.0, float(bk.get(_k) or 0))
+            except (TypeError, ValueError):
+                bk[_k] = 0.0
+        try:
+            bk["adj_ratio"] = max(1.1, float(bk.get("adj_ratio") or 2.0))
+            bk["hedge_prem"] = max(0.5, float(bk.get("hedge_prem") or 10))
+            bk["adj_max"] = max(0, min(5, int(float(bk.get("adj_max") if bk.get("adj_max") is not None else 2))))
+        except (TypeError, ValueError):
+            bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
+        bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]

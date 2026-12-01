@@ -305,39 +305,65 @@ def unified_to_sell_cfg(st, cs):
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
                      "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
     bk = cs["basket"]
+
+    def _bk(k, d):
+        try:
+            v = bk.get(k, d)
+            return d if v is None else (type(d)(v) if not isinstance(d, bool) else v)
+        except (TypeError, ValueError):
+            return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
             "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
-            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
+            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
+                     "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
-                      "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+                      "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
+                      "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
             "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
+
+
+def _iv_hist_all(D, te_m, min_dte=0):
+    """প্রতিটি ট্রেডিং-দিনের (এন্ট্রি-ফিল্টারে বাদ পড়া দিনসহ) এন্ট্রি-সময়ের ATM IV — IVP-র ৬০-দিনের লুকব্যাকের জন্য।
+    ক্যাশ: D._ivh[(te_m, min_dte)]। শুধু d-র নিজের ও আগের বার ব্যবহৃত, তাই লিকেজ নেই।"""
+    ck = (int(te_m), int(min_dte))
+    cache = D.__dict__.setdefault("_ivh", {})
+    if ck in cache:
+        return cache[ck]
+    ivh = {}
+    for d in D.du.tolist():
+        d = int(d)
+        k = bisect.bisect_left(D.expiries, d + int(min_dte))
+        if k >= len(D.expiries):
+            continue
+        ex = D.expiries[k]
+        te = d * 1440 + int(te_m)
+        spot = _spot_at(D, te)
+        stk = D.strikes.get((ex, "CE"))
+        if spot is None or stk is None or not len(stk):
+            continue
+        s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
+        r = _find_ct(D, ex, "CE", s_, te)
+        rp = _find_ct(D, ex, "PE", s_, te)
+        if r is None:
+            continue
+        T = _T_years(ex, te)
+        v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
+        if rp is not None:
+            v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
+            v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
+        if np.isfinite(v):
+            ivh[d] = float(v)
+    cache[ck] = ivh
+    return ivh
 
 
 def day_filters(D, eligible, G, te_m):
     """IVP ও গ্যাপ ফিল্টার (একক-লেগ পথের জন্য)। ফেরত: অনুমোদিত দিনের সেট ও বাদের কারণ"""
     ok, skipped = set(), {}
     need_iv = G["ivp_min"] > 0 or G["ivp_max"] < 100
-    ivh = {}
-    if need_iv:
-        for d, ex in eligible:
-            te = d * 1440 + te_m
-            spot = _spot_at(D, te)
-            stk = D.strikes.get((ex, "CE"))
-            if spot is None or stk is None:
-                continue
-            s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
-            r, rp = _find_ct(D, ex, "CE", s_, te), _find_ct(D, ex, "PE", s_, te)
-            if r is None:
-                continue
-            T = _T_years(ex, te)
-            v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
-            if rp is not None:
-                v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
-                v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
-            if np.isfinite(v):
-                ivh[d] = float(v)
+    ivh = _iv_hist_all(D, te_m, G.get("min_dte", 0)) if need_iv else {}
     ivd = sorted(ivh)
     for d, ex in eligible:
         if need_iv:
@@ -387,26 +413,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         eligible = [x for x in eligible if x[0] == only_day]
     if etimes is not None:
         eligible = [x for x in eligible if x[0] in etimes]
-    # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): প্রতিদিন এন্ট্রি-সময়ে ATM IV
-    ivh = {}
-    for d, ex in eligible:
-        te = d * 1440 + te_m
-        spot = _spot_at(D, te)
-        stk = D.strikes.get((ex, "CE"))
-        if spot is None or stk is None:
-            continue
-        s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
-        r = _find_ct(D, ex, "CE", s_, te)
-        rp = _find_ct(D, ex, "PE", s_, te)
-        if r is None:
-            continue
-        T = _T_years(ex, te)
-        v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
-        if rp is not None:
-            v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
-            v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
-        if np.isfinite(v):
-            ivh[d] = float(v)
+    # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): সব ট্রেডিং-দিনে এন্ট্রি-সময়ের ATM IV (ফিল্টারে বাদ পড়া দিনসহ)
+    ivh = _iv_hist_all(D, te_m, E["min_dte"])
     ivd = sorted(ivh)
     trades = []
     skipped = {}

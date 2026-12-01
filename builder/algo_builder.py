@@ -527,6 +527,7 @@ SOURCES = [
     ("fvgb", "বুলিশ FVG সাইজ % (এই বারে)", "প্রাইস অ্যাকশন / SMC"), ("fvgs", "বেয়ারিশ FVG সাইজ % (এই বারে)", "প্রাইস অ্যাকশন / SMC"),
     ("insb", "Inside Bar (1/0)", "প্রাইস অ্যাকশন / SMC"), ("nr7", "NR7 — ৭ বারের সবচেয়ে ছোট রেঞ্জ (1/0)", "প্রাইস অ্যাকশন / SMC"),
     ("rvol", "Relative Volume (Volume ÷ Vol SMA)", "প্রাইস অ্যাকশন / SMC"),
+    ("vrpz", "VRP z-স্কোর (আগের দিনের ATM IV − Yang-Zhang ভোল, ৬০-দিনের z)", "ভোলাটিলিটি (অপশন ডেটা লাগে)"),
 ]
 SRC_IDS = {s[0] for s in SOURCES}
 OPS = [("cross_above", "Crosses Above"), ("cross_below", "Crosses Below"), ("above", "Is Above"),
@@ -690,6 +691,12 @@ def compute_sources(D, tf, ind):
     S["swh"], S["swl"], S["bos"], S["choch"], S["fvgb"], S["fvgs"], S["insb"], S["nr7"] = swh, swl, bos, choch, fvgb, fvgs, insb, nr7
     with np.errstate(all="ignore"):
         S["rvol"] = B.v / S["volsma"]
+    try:                                   # আগের ট্রেডিং-দিনের VRP z (শুধু অতীত — লিকেজ নেই); অপশন ডেটা না থাকলে nan
+        vz = vrp_series_all(D)
+        arr = np.array([vz.get(int(D.du[i - 1]), np.nan) if i > 0 else np.nan for i in range(len(D.du))], float)
+        S["vrpz"] = arr[dpos]
+    except Exception:
+        S["vrpz"] = np.full(n, np.nan)
 
     if len(D._cache) >= 6:
         D._cache.pop(next(iter(D._cache)))
@@ -766,7 +773,8 @@ def default_case(i=1):
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
         "trigger": "cond", "entry_time": "09:20",
-        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0},
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
+                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
         "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
@@ -920,6 +928,18 @@ def norm_settings(inp):
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
         bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
+            try:
+                bk[_k] = max(0.0, float(bk.get(_k) or 0))
+            except (TypeError, ValueError):
+                bk[_k] = 0.0
+        try:
+            bk["adj_ratio"] = max(1.1, float(bk.get("adj_ratio") or 2.0))
+            bk["hedge_prem"] = max(0.5, float(bk.get("hedge_prem") or 10))
+            bk["adj_max"] = max(0, min(5, int(float(bk.get("adj_max") if bk.get("adj_max") is not None else 2))))
+        except (TypeError, ValueError):
+            bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
+        bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
@@ -2352,39 +2372,65 @@ def unified_to_sell_cfg(st, cs):
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
                      "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
     bk = cs["basket"]
+
+    def _bk(k, d):
+        try:
+            v = bk.get(k, d)
+            return d if v is None else (type(d)(v) if not isinstance(d, bool) else v)
+        except (TypeError, ValueError):
+            return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
             "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
-            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
+            "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
+                     "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
-                      "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+                      "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
+                      "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
             "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
+
+
+def _iv_hist_all(D, te_m, min_dte=0):
+    """প্রতিটি ট্রেডিং-দিনের (এন্ট্রি-ফিল্টারে বাদ পড়া দিনসহ) এন্ট্রি-সময়ের ATM IV — IVP-র ৬০-দিনের লুকব্যাকের জন্য।
+    ক্যাশ: D._ivh[(te_m, min_dte)]। শুধু d-র নিজের ও আগের বার ব্যবহৃত, তাই লিকেজ নেই।"""
+    ck = (int(te_m), int(min_dte))
+    cache = D.__dict__.setdefault("_ivh", {})
+    if ck in cache:
+        return cache[ck]
+    ivh = {}
+    for d in D.du.tolist():
+        d = int(d)
+        k = bisect.bisect_left(D.expiries, d + int(min_dte))
+        if k >= len(D.expiries):
+            continue
+        ex = D.expiries[k]
+        te = d * 1440 + int(te_m)
+        spot = _spot_at(D, te)
+        stk = D.strikes.get((ex, "CE"))
+        if spot is None or stk is None or not len(stk):
+            continue
+        s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
+        r = _find_ct(D, ex, "CE", s_, te)
+        rp = _find_ct(D, ex, "PE", s_, te)
+        if r is None:
+            continue
+        T = _T_years(ex, te)
+        v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
+        if rp is not None:
+            v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
+            v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
+        if np.isfinite(v):
+            ivh[d] = float(v)
+    cache[ck] = ivh
+    return ivh
 
 
 def day_filters(D, eligible, G, te_m):
     """IVP ও গ্যাপ ফিল্টার (একক-লেগ পথের জন্য)। ফেরত: অনুমোদিত দিনের সেট ও বাদের কারণ"""
     ok, skipped = set(), {}
     need_iv = G["ivp_min"] > 0 or G["ivp_max"] < 100
-    ivh = {}
-    if need_iv:
-        for d, ex in eligible:
-            te = d * 1440 + te_m
-            spot = _spot_at(D, te)
-            stk = D.strikes.get((ex, "CE"))
-            if spot is None or stk is None:
-                continue
-            s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
-            r, rp = _find_ct(D, ex, "CE", s_, te), _find_ct(D, ex, "PE", s_, te)
-            if r is None:
-                continue
-            T = _T_years(ex, te)
-            v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
-            if rp is not None:
-                v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
-                v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
-            if np.isfinite(v):
-                ivh[d] = float(v)
+    ivh = _iv_hist_all(D, te_m, G.get("min_dte", 0)) if need_iv else {}
     ivd = sorted(ivh)
     for d, ex in eligible:
         if need_iv:
@@ -2434,26 +2480,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         eligible = [x for x in eligible if x[0] == only_day]
     if etimes is not None:
         eligible = [x for x in eligible if x[0] in etimes]
-    # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): প্রতিদিন এন্ট্রি-সময়ে ATM IV
-    ivh = {}
-    for d, ex in eligible:
-        te = d * 1440 + te_m
-        spot = _spot_at(D, te)
-        stk = D.strikes.get((ex, "CE"))
-        if spot is None or stk is None:
-            continue
-        s_ = float(stk[int(np.argmin(np.abs(stk - spot)))])
-        r = _find_ct(D, ex, "CE", s_, te)
-        rp = _find_ct(D, ex, "PE", s_, te)
-        if r is None:
-            continue
-        T = _T_years(ex, te)
-        v = bs_iv(float(r[0][1][r[1]]), spot, s_, T, "CE")
-        if rp is not None:
-            v2 = bs_iv(float(rp[0][1][rp[1]]), spot, s_, T, "PE")
-            v = np.nanmean([v, v2]) if np.isfinite(v2) or np.isfinite(v) else v
-        if np.isfinite(v):
-            ivh[d] = float(v)
+    # IV ইতিহাস (IVP ফিল্টার ও রিপোর্টের জন্য): সব ট্রেডিং-দিনে এন্ট্রি-সময়ের ATM IV (ফিল্টারে বাদ পড়া দিনসহ)
+    ivh = _iv_hist_all(D, te_m, E["min_dte"])
     ivd = sorted(ivh)
     trades = []
     skipped = {}
@@ -2906,34 +2934,62 @@ def llm_provider(key):
     raise ValueError("API Key চেনা যায়নি — Gemini Key 'AIza' দিয়ে, Anthropic Key 'sk-ant-' দিয়ে শুরু হয়")
 
 
-def llm_call(system, user, key, max_tokens=1600):
-    import requests
-    prov = llm_provider(key)
-    model = (LLM_OPTS.get("model") or "").strip()
+def _llm_merge(messages):
+    """ধারাবাহিক একই-রোলের বার্তা জুড়ে দেয়; শুধু user/assistant, খালি বাদ"""
+    out = []
+    for m in messages or []:
+        role = "assistant" if m.get("role") in ("assistant", "model") else "user"
+        txt = str(m.get("content", "")).strip()
+        if not txt:
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += "\n" + txt
+        else:
+            out.append({"role": role, "content": txt})
+    if not out or out[0]["role"] != "user":
+        out.insert(0, {"role": "user", "content": "(কথোপকথন শুরু)"})
+    return out
+
+
+def _llm_request(prov, system, messages, key, max_tokens, json_mode, model):
+    """(url, headers, body) — শুধু আর্গুমেন্ট থেকে; কোনো গ্লোবাল স্টেট নয় (থ্রেড-নিরাপদ)"""
+    msgs = _llm_merge(messages)
     if prov == "gemini":
         model = model or GEMINI_DEFAULT
-        gc = {"maxOutputTokens": max_tokens}
-        if LLM_OPTS.get("json"):
+        gc = {"maxOutputTokens": int(max_tokens)}
+        if json_mode:
             gc["responseMimeType"] = "application/json"
-        r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
-                          headers={"x-goog-api-key": key, "content-type": "application/json"},
-                          json={"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}],
-                                "generationConfig": gc}, timeout=60)
-        if r.status_code != 200:
-            raise ValueError("Gemini ত্রুটি %d: %s" % (r.status_code, r.text[:160]))
-        j = r.json()
+        body = {"systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]} for m in msgs],
+                "generationConfig": gc}
+        return ("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
+                {"x-goog-api-key": key, "content-type": "application/json"}, body)
+    body = {"model": model or LLM_MODEL, "max_tokens": int(max_tokens), "system": system, "messages": msgs}
+    return ("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}, body)
+
+
+def llm_chat(system, messages, key, max_tokens=1600, json_mode=False, model=None):
+    """বহু-বার্তার কথোপকথন (Gemini contents / Anthropic messages)। json_mode ও model আর্গুমেন্টে — গ্লোবাল LLM_OPTS["json"] নয়।"""
+    import requests
+    prov = llm_provider(key)
+    mdl = (model or LLM_OPTS.get("model") or "").strip() or None
+    url, hdr, body = _llm_request(prov, system, messages, key, max_tokens, json_mode, mdl)
+    r = requests.post(url, headers=hdr, json=body, timeout=60)
+    if r.status_code != 200:
+        raise ValueError("%s ত্রুটি %d: %s" % ("Gemini" if prov == "gemini" else "Anthropic", r.status_code, r.text[:160]))
+    j = r.json()
+    if prov == "gemini":
         parts = (((j.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
         txt = "".join(p.get("text", "") for p in parts if not p.get("thought"))
         if not txt:
             raise ValueError("Gemini খালি উত্তর দিয়েছে")
         return txt
-    r = requests.post("https://api.anthropic.com/v1/messages",
-                      headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                      json={"model": model or LLM_MODEL, "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]}, timeout=60)
-    if r.status_code != 200:
-        raise ValueError("Anthropic ত্রুটি %d: %s" % (r.status_code, r.text[:160]))
-    j = r.json()
     return "".join(b.get("text", "") for b in j.get("content", []))
+
+
+def llm_call(system, user, key, max_tokens=1600):
+    """একক-বার্তা মোড়ক (পুরোনো কলারদের জন্য)"""
+    return llm_chat(system, [{"role": "user", "content": user}], key, max_tokens, json_mode=bool(LLM_OPTS.get("json")))
 
 
 def _extract_json(txt):
@@ -2951,20 +3007,30 @@ def _extract_json(txt):
     raise ValueError("LLM-এর JSON অসম্পূর্ণ")
 
 
+_BK_KEYS = ("mtm_sl", "mtm_tp", "on_leg_sl", "reentry", "lock_at", "lock_to", "trail_step", "trail_lock", "adjust", "adj_ratio", "adj_delta", "adj_max", "auto_hedge", "hedge_prem")
+
+
+def _json_caller(caller, system, text, key):
+    """কাস্টম caller (পরীক্ষা) থাকলে সেটি; নইলে json_mode-সহ llm_chat"""
+    if caller is not None:
+        return caller(system, text, key)
+    return llm_chat(system, [{"role": "user", "content": text}], key, json_mode=True)
+
+
 def copilot_idea(text, key, caller=None):
-    caller = caller or llm_call
+    """ট্রেডিং-আইডিয়া → একক বা মাল্টি-লেগ Case। LLM শুধু কাঠামো দেয়; প্রতিটি ক্ষেত্র whitelist ও norm_settings-এ যাচাই।"""
     src = ", ".join(sorted(SRC_IDS - {"number"}))
     ops = ", ".join(o[0] for o in OPS)
     system = ("তুমি Green Bull Algo Builder-এর জন্য ট্রেডিং-আইডিয়াকে সেটিংস JSON-এ রূপান্তর করো। শুধু একটি JSON অবজেক্ট ফেরত দাও, অন্য কিছু নয়।\n"
-              "স্কিমা: {\"name\":str,\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"strike\":{\"mode\":\"offset\",\"off\":int}, "
+              "একক-লেগ: {\"name\":str,\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"strike\":{\"mode\":\"offset\",\"off\":int}, "
               "\"entry\":[{\"l\":src,\"op\":op,\"r\":src|\"number\",\"num\":float,\"join\":\"AND\"|\"OR\"}], \"exit\":[same],"
               "\"sl\":{\"mode\":\"pct\"|\"pts\"|\"none\",\"val\":float},\"tp\":{...},\"trail\":{\"mode\":\"none\"|\"pct\",\"val\":float,\"act\":float},\"time_stop\":int}\n"
+              "মাল্টি-লেগ (স্ট্র্যাঙ্গল/কন্ডর/স্প্রেড): ওপরের সাথে যোগ করো \"legs\":[{\"action\":\"BUY\"|\"SELL\",\"opt\":\"CE\"|\"PE\",\"role\":\"main\"|\"hedge\",\"exp\":\"near\"|\"next\",\"lots\":int,"
+              "\"strike\":{\"mode\":\"offset\"|\"prem\"|\"delta\",\"off\":int,\"prem\":float,\"delta\":float},\"sl\":{\"mode\":\"pct\"|\"none\",\"val\":float},\"tp\":{...}}], "
+              "\"basket\":{\"mtm_sl\":float,\"mtm_tp\":float,\"on_leg_sl\":\"none\"|\"cost\"|\"exit_all\",\"reentry\":int,\"lock_at\":float,\"lock_to\":float,\"adjust\":bool,\"auto_hedge\":bool}, "
+              "\"trigger\":\"cond\"|\"time\"|\"both\",\"entry_time\":\"HH:MM\",\"tg\":{\"on\":bool,\"t1\":{\"val\":float,\"qty\":float},\"t2\":{\"on\":bool,\"val\":float,\"qty\":float}}\n"
               "অনুমোদিত src: %s\nঅনুমোদিত op: %s\nঅজানা কিছু বানাবে না; আইডিয়া বোঝা না গেলে {\"error\":\"কারণ\"} দাও। কোনো গাণিতিক ফলাফল দাবি করবে না।" % (src, ops))
-    LLM_OPTS["json"] = True
-    try:
-        out = _extract_json(caller(system, text, key))
-    finally:
-        LLM_OPTS["json"] = False
+    out = _extract_json(_json_caller(caller, system, text, key))
     if out.get("error"):
         raise ValueError("আইডিয়া বোঝা যায়নি: %s" % out["error"])
     c = default_case(1)
@@ -2989,8 +3055,68 @@ def copilot_idea(text, key, caller=None):
             c[k].update({a: b for a, b in out[k].items() if a in c[k]})
     if out.get("time_stop") is not None:
         c["time_stop"] = int(float(out["time_stop"]))
+    raw_legs = out.get("legs")
+    if isinstance(raw_legs, list) and raw_legs:
+        if len(raw_legs) > 6:
+            raise ValueError("LLM ৬টির বেশি লেগ দিয়েছে")
+        legs = []
+        for lg in raw_legs:
+            if not isinstance(lg, dict):
+                raise ValueError("LLM-এর লেগ অবৈধ")
+            allowed = {k: v for k, v in lg.items() if k in ("action", "opt", "role", "exp", "lots", "strike", "sl", "tp", "trail", "be")}
+            legs.append(allowed)
+        c["legs"] = legs
+        if not out.get("name"):
+            c["name"] = "AI মাল্টি-লেগ"
+    if isinstance(out.get("basket"), dict):
+        c["basket"] = {k: v for k, v in out["basket"].items() if k in _BK_KEYS}
+    if out.get("trigger") in ("cond", "time", "both"):
+        c["trigger"] = out["trigger"]
+    if isinstance(out.get("entry_time"), str) and hm(out["entry_time"]) is not None:
+        c["entry_time"] = out["entry_time"]
+    if isinstance(out.get("tg"), dict):
+        tg = out["tg"]
+        c["tg"]["on"] = bool(tg.get("on", True))
+        for t_ in ("t1", "t2"):
+            if isinstance(tg.get(t_), dict):
+                c["tg"][t_].update({a: b for a, b in tg[t_].items() if a in c["tg"][t_]})
     chk = norm_settings({"cases": [c]})            # অবৈধ হলে এখানেই ValueError
     return chk["cases"][0]
+
+
+def copilot_parse_constraints(text, key=None, caller=None):
+    """ব্যবহারকারীর ভাষায় শর্ত → কাঠামোবদ্ধ constraints (advise_v4-এর জন্য)। কী না থাকলে/LLM ব্যর্থ হলে নিয়ম-ভিত্তিক parse_request।
+    ফেরত: {constraints, source, understood[]}"""
+    text = str(text or "")[:1200]
+    R = parse_request(text)
+    base = {"goal": R["goal"], "dd_cap_pct": R.get("dd_cap_pct"), "dd_cap_abs": R.get("dd_cap_abs"), "freeze": sorted(R["freeze"]), "disable": sorted(R["disable"]),
+            "sl_max": R.get("sl_max"), "sl_min": R.get("sl_min"), "keep_trades": R.get("keep_trades")}
+    if not key and caller is None:
+        return {"constraints": base, "source": "rules", "understood": R["understood"], "ignored": R["ignored"]}
+    system = ("তুমি ট্রেডিং-সেটিংস অপটিমাইজারের শর্ত-পার্সার। ব্যবহারকারীর অনুরোধ (বাংলা/English/Banglish) থেকে শুধু একটি JSON অবজেক্ট দাও:\n"
+              "{\"goal\":\"balanced\"|\"dd\"|\"profit\"|\"win\"|\"pf\",\"dd_cap_pct\":number|null,\"dd_cap_abs\":number|null,"
+              "\"freeze\":[\"sl\"|\"tp\"|\"trail\"|\"be\"|\"strike\"|\"ts\"],\"disable\":[same],\"sl_max\":number|null,\"sl_min\":number|null,\"keep_trades\":number|null}\n"
+              "freeze = যেমন আছে তেমন থাকবে; disable = ব্যবহারই হবে না। অনুরোধে যা নেই তা null/খালি রাখো; অনুমান করবে না।")
+    try:
+        o = _extract_json(_json_caller(caller, system, text, key))
+    except Exception as e:
+        return {"constraints": base, "source": "rules", "understood": R["understood"], "ignored": R["ignored"], "llm_error": str(e)[:120]}
+    ok = ("sl", "tp", "trail", "be", "strike", "ts")
+    cons = {"goal": o.get("goal") if o.get("goal") in ("balanced", "dd", "profit", "win", "pf") else base["goal"]}
+    for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
+        try:
+            v = o.get(k)
+            cons[k] = float(v) if v is not None and float(v) > 0 else base.get(k)
+        except (TypeError, ValueError):
+            cons[k] = base.get(k)
+    for k in ("freeze", "disable"):
+        cons[k] = sorted({x for x in (o.get(k) or []) if x in ok} | set(base[k]))
+    lines = list(R["understood"])
+    if cons["goal"] != "balanced":
+        lines.append("লক্ষ্য: %s" % cons["goal"])
+    if cons.get("dd_cap_pct"):
+        lines.append("সর্বোচ্চ ড্রডাউন %.4g%% মূলধন" % cons["dd_cap_pct"])
+    return {"constraints": cons, "source": "llm", "understood": lines, "ignored": []}
 
 
 def copilot_explain(payload, key, caller=None):
@@ -4281,618 +4407,6 @@ def run_sweep(D, base, params, progress=None):
 
 
 # =====================================================================
-#  AI Advisor — গণিত-ভিত্তিক সাজেশন ইঞ্জিন
-#  কোনো অনুমান-সূত্র নয়: প্রতিটি প্রার্থী মান আসল ব্যাকটেস্ট ইঞ্জিনে চালিয়ে মাপা হয় (ট্রেইলিং, ব্রেকইভেন,
-#  আংশিক বুকিং, খরচ, স্লিপেজ সহ)। বাছাই হয় শুধু TRAIN অংশে, TEST অংশ আলাদা রেখে যাচাই হয়।
-# =====================================================================
-
-def inr_(x):
-    return "₹{:,}".format(int(round(x)))
-
-
-def _canon(o):
-    """৩.০ ও ৩ একই ধরতে: পূর্ণসংখ্যার মতো ফ্লোট → int (তুলনার চাবির জন্য)"""
-    if isinstance(o, dict):
-        return {k: _canon(v) for k, v in o.items()}
-    if isinstance(o, list):
-        return [_canon(v) for v in o]
-    if isinstance(o, float) and o == int(o):
-        return int(o)
-    return o
-
-
-def _ck(s):
-    return json.dumps(_canon(s), sort_keys=True)
-
-
-_BN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-
-
-def parse_request(text):
-    """ইউজারের লেখা অনুরোধ (বাংলা/English/Banglish) → লক্ষ্য ও শর্ত। কীওয়ার্ড-নিয়মভিত্তিক, কোনো LLM নয়।
-    ফেরত: dict(goal, cut, dd_cap_pct, dd_cap_abs, freeze, disable, sl_max, sl_min, strike_rule, keep_trades,
-              understood[], ignored[])"""
-    import re
-    R = {"goal": "balanced", "cut": None, "dd_cap_pct": None, "dd_cap_abs": None, "freeze": set(), "disable": set(),
-         "sl_max": None, "sl_min": None, "strike_rule": None, "keep_trades": None, "understood": [], "ignored": []}
-    raw = (text or "").translate(_BN).lower()
-    clauses = [c.strip() for c in re.split(r"[।\.\n;]+|\s+আর\s+|\s+and\s+|,", raw) if c.strip()]
-    P = {"sl": ["stop loss", "stoploss", " sl", "sl ", "এসএল", "স্টপ"], "tp": ["target", "টার্গেট", " tp", "ফাইনাল"],
-         "trail": ["trail", "ট্রেইল", "ট্রেল", "ট্রেলিং"], "be": ["breakeven", "break even", "ব্রেকইভেন", "ব্রেক ইভেন"],
-         "tg": ["t1", "t2", "tg", "partial", "আংশিক", "প্রফিট বুক"], "strike": ["strike", "স্ট্রাইক"],
-         "ts": ["time stop", "timestop", "টাইম স্টপ", "টাইম-স্টপ", "টাইমস্টপ"],
-         "window": ["entry time", "এন্ট্রি সময়", "এন্ট্রির সময়", "window", "উইন্ডো"],
-         "mt": ["max trade", "দিনে ট্রেড", "ডেইলি ট্রেড"]}
-    NAME = {"sl": "SL", "tp": "টার্গেট", "trail": "ট্রেইলিং", "be": "ব্রেকইভেন", "tg": "T1/T2", "strike": "স্ট্রাইক",
-            "ts": "টাইম-স্টপ", "window": "এন্ট্রি সময়", "mt": "দিনে ট্রেড-সংখ্যা"}
-    NEG = ["বদলিও না", "বদলাবি না", "বদলাবে না", "বদলাস না", "ছুঁস না", "ছুঁয়ো না", "ছুয়ো না", "বদল করো না", "বদল করিস না", "ফিক্সড",
-           "fixed", "যেমন আছে", "don't change", "dont change", "do not change", "unchanged", "keep as", "থাকুক", "লক"]
-    OFF = ["চাই না", "চাই-না", "লাগবে না", "লাগবেনা", "বাদ", "নেই", "বন্ধ", "off", "remove", "disable", "without", "ছাড়া"]
-    DDW = ["drawdown", "ড্রডাউন", "ড্র-ডাউন", "dd", "ঝুঁকি", "risk", "লস কম", "ক্ষতি কম"]
-    LESS = ["কম", "reduce", "lower", "less", "ছোট", "নামা", "কমা", "কমিয়ে", "decrease", "minimi"]
-    for c in clauses:
-        hit = False
-        num = re.findall(r"(\d+(?:\.\d+)?)\s*(%|শতাংশ|percent|টাকা|rs|₹)?", c)
-        nums = [(float(a), b) for a, b in num]
-        # --- ট্রেড সংখ্যা কমিও না ---
-        if ("ট্রেড" in c or "trade" in c) and any(k in c for k in ["কমিও না", "কমাস না", "কমাবি না", "কমাবে না", "কম করো না", "কম করিস না", "don't reduce", "not reduce", "same number"]):
-            R["keep_trades"] = 0.9
-            R["understood"].append("ট্রেড সংখ্যা প্রায় একই রাখা (অন্তত ৯০%)")
-            continue
-        # --- লক্ষ্য ---
-        if any(k in c for k in DDW) and any(k in c for k in LESS + ["মধ্যে", "within", "under", "limit", "সীমা", "max", "বেশি না", "নিচে"]):
-            R["goal"] = "dd"
-            capw = any(k in c for k in ["মধ্যে", "within", "under", "limit", "সীমা", "max", "বেশি না", "নিচে", "এর বেশি", "cap"])
-            if nums:
-                v, u = nums[0]
-                if u in ("টাকা", "rs", "₹") or v > 100:
-                    R["dd_cap_abs"] = v
-                    R["understood"].append("ড্রডাউন ₹%d-এর মধ্যে রাখার চেষ্টা" % v)
-                elif capw:
-                    R["dd_cap_pct"] = v
-                    R["understood"].append("ড্রডাউন মূলধনের %g%%-এর মধ্যে রাখার চেষ্টা" % v)
-                else:
-                    R["cut"] = min(v, 90.0)
-                    R["understood"].append("ড্রডাউন প্রায় %g%% কমানো" % R["cut"])
-            else:
-                R["cut"] = 15.0 if any(k in c for k in ["একটু", "slightly", "little", "bit"]) else 40.0 if any(k in c for k in ["অনেক", "much", "significant", "বেশ"]) else 25.0
-                R["understood"].append("ড্রডাউন কমানো (প্রায় %g%%, আপনি সংখ্যা দেননি)" % R["cut"])
-            hit = True
-        elif any(k in c for k in ["win rate", "winrate", "উইন রেট", "জেতার হার", "win%", "win %", "উইনরেট", "জেতা ট্রেড"]):
-            R["goal"] = "win"; R["understood"].append("Win% বাড়ানো (প্রফিট-ফ্যাক্টর ১-এর ওপরে রেখে)"); hit = True
-        elif any(k in c for k in ["profit factor", "প্রফিট ফ্যাক্টর", " pf", "pf "]):
-            R["goal"] = "pf"; R["understood"].append("Profit Factor বাড়ানো"); hit = True
-        elif any(k in c for k in ["লাভ বাড়", "profit বাড়", "বেশি লাভ", "more profit", "increase profit", "maximize", "মুনাফা", "net বাড়", "রিটার্ন বাড়", "return", "বেশি আয়"]):
-            R["goal"] = "profit"; R["understood"].append("নেট লাভ বাড়ানো (ড্রডাউন বর্তমানের ~১.৩ গুণের মধ্যে রেখে)"); hit = True
-        # --- SL সীমা ---
-        if any(k in c for k in P["sl"]) and nums and not any(k in c for k in P["tp"]):
-            v = nums[0][0]
-            if any(k in c for k in ["বেশি না", "বেশি হবে না", "এর নিচে", "max", "maximum", "সর্বোচ্চ", "মধ্যে", "within", "under", "above না"]):
-                R["sl_max"] = v; R["understood"].append("SL ≤ %g%%" % v); hit = True
-            elif any(k in c for k in ["কম না", "কম হবে না", "min", "minimum", "অন্তত", "কমপক্ষে", "at least"]):
-                R["sl_min"] = v; R["understood"].append("SL ≥ %g%%" % v); hit = True
-        # --- স্ট্রাইক নিয়ম ---
-        if any(k in c for k in P["strike"]) or "itm" in c or "otm" in c or "atm" in c:
-            if "itm" in c and any(k in c for k in OFF):
-                R["strike_rule"] = "no_itm"; R["understood"].append("ITM স্ট্রাইক বাদ"); hit = True
-            elif "otm" in c and any(k in c for k in OFF):
-                R["strike_rule"] = "no_otm"; R["understood"].append("OTM স্ট্রাইক বাদ"); hit = True
-            elif ("atm" in c and any(k in c for k in ["only", "শুধু", "ই রাখ", "fixed", "ফিক্সড"])):
-                R["strike_rule"] = "atm"; R["understood"].append("স্ট্রাইক শুধু ATM"); hit = True
-        # --- বদলিও না / চাই না (প্যারামিটার ধরে) ---
-        _hw = lambda w, t: (re.search(r"(?<![a-z0-9])" + re.escape(w.strip()) + r"(?![a-z0-9])", t) is not None) if (w.strip().isascii() and len(w.strip()) <= 3) else (w in t)
-        for k, words in P.items():
-            if any(_hw(w, c) for w in words):
-                if any(n in c for n in NEG) and k not in R["freeze"]:
-                    R["freeze"].add(k); R["understood"].append("%s যেমন আছে তেমনই থাকবে" % NAME[k]); hit = True
-                elif any(o in c for o in OFF) and k in ("trail", "tp", "be", "tg", "ts"):
-                    R["disable"].add(k); R["freeze"].add(k); R["understood"].append("%s ব্যবহার হবে না" % NAME[k]); hit = True
-        if not hit:
-            R["ignored"].append(c)
-    return R
-
-
-def _goal_score(R, a, cap, min_n, base_dd, base_win):
-    """লক্ষ্য অনুযায়ী স্কোর। ড্রডাউন লক্ষ্য/সীমা থাকলে সীমা ছাড়ালে শাস্তি।"""
-    if a["n"] < min_n:
-        return None
-    dd = abs(a["dd"])
-    net = a["net"]
-    g = R["goal"]
-    if g == "dd":
-        sc = net / (dd * 3.0 + 0.02 * cap)
-    elif g == "profit":
-        sc = net / (dd * 0.5 + 0.02 * cap)
-    elif g == "win":
-        sc = (net / (dd + 0.02 * cap)) * (a["win"] / 50.0) if a["pf"] >= 1 else (net / (dd + 0.02 * cap)) - 1
-    elif g == "pf":
-        sc = (a["pf"] - 1.0) * math.sqrt(a["n"]) / 10.0
-    else:
-        sc = net / (dd + 0.02 * cap)
-    lim = None
-    if R.get("dd_cap_abs"):
-        lim = R["dd_cap_abs"]
-    elif R.get("dd_cap_pct"):
-        lim = cap * R["dd_cap_pct"] / 100.0
-    elif g == "dd" and R.get("cut") and base_dd:
-        lim = base_dd * (1 - R["cut"] / 100.0)
-    elif g == "profit" and base_dd:
-        lim = base_dd * 1.3
-    if lim and dd > lim:
-        f = (lim / dd) ** 2
-        sc = sc * f if sc > 0 else sc / f
-    return float(sc)
-
-
-def _tr(a):
-    return {k: float(a[k]) for k in ("n", "net", "pf", "dd", "win", "exp", "rec")}
-
-
-def _score(a, cap, min_n):
-    """লাভ ÷ (সর্বোচ্চ ড্রডাউন + ২% মূলধন)। ট্রেড খুব কম হলে বাতিল।"""
-    if a["n"] < min_n:
-        return None
-    return float(a["net"] / (abs(a["dd"]) + 0.02 * cap))
-
-
-def _smooth(sc):
-    out = []
-    for i, x in enumerate(sc):
-        if x is None:
-            out.append(None)
-            continue
-        l = sc[i - 1] if i > 0 and sc[i - 1] is not None else x
-        r = sc[i + 1] if i + 1 < len(sc) and sc[i + 1] is not None else x
-        out.append((l + 2 * x + r) / 4.0)
-    return out
-
-
-def _boot(nets, cap, seed=7):
-    n = len(nets)
-    if n < 8:
-        return None
-    rng = np.random.default_rng(seed)
-    N = int(max(300, min(3000, 4_000_000 // n)))
-    idx = rng.integers(0, n, (N, n))
-    M = nets[idx]
-    exp = M.mean(axis=1)
-    tot = M.sum(axis=1)
-    eq = np.cumsum(M, axis=1)
-    pk = np.maximum.accumulate(np.maximum(eq, 0.0), axis=1)
-    dd = (eq - pk).min(axis=1)
-    sd = float(nets.std(ddof=1)) if n > 1 else 0.0
-    return {"n": n, "N": N, "exp": float(nets.mean()), "exp_lo": float(np.percentile(exp, 2.5)),
-            "exp_hi": float(np.percentile(exp, 97.5)), "p_pos": float((exp > 0).mean() * 100),
-            "tot_lo": float(np.percentile(tot, 2.5)), "tot_hi": float(np.percentile(tot, 97.5)),
-            "dd_p50": float(np.percentile(dd, 50)), "dd_p95": float(np.percentile(dd, 5)),
-            "dd_worst": float(dd.min()), "t": float(nets.mean() / (sd / math.sqrt(n))) if sd > 0 else 0.0,
-            "cap20": float(abs(np.percentile(dd, 5)) / 0.20)}
-
-
-def _bucket_diag(trades):
-    """সময়/দিন/DTE ভেদে ট্রেডের গড়-নেটের t-স্ট্যাট। শুধু জানানো হয়, নিজে থেকে প্রয়োগ হয় না।"""
-    out = []
-    def mins(t):
-        return int(t["in"][:2]) * 60 + int(t["in"][3:5])
-    groups = {
-        "এন্ট্রির সময় (৩০ মিনিট)": lambda t: "%s-%s" % (hm_str(mins(t) // 30 * 30), hm_str(mins(t) // 30 * 30 + 30)),
-        "সপ্তাহের দিন": lambda t: t["dow"],
-        "DTE (এক্সপায়ারি পর্যন্ত দিন)": lambda t: ("০-১" if t["dte"] <= 1 else "২-৩" if t["dte"] <= 3 else "৪-৭" if t["dte"] <= 7 else "৮+"),
-        "CE/PE": lambda t: t["side"].split()[1],
-    }
-    for gname, fn in groups.items():
-        g = {}
-        for t in trades:
-            g.setdefault(fn(t), []).append(t["net"])
-        for k, v in sorted(g.items()):
-            v = np.array(v, float)
-            if len(v) < 20:
-                continue
-            sd = float(v.std(ddof=1))
-            tt = float(v.mean() / (sd / math.sqrt(len(v)))) if sd > 0 else 0.0
-            out.append({"g": gname, "k": k, "n": int(len(v)), "net": float(v.sum()), "avg": float(v.mean()), "t": tt,
-                        "win": float(100 * (v > 0).mean())})
-    return out
-
-
-def advise(D, raw, opts, progress=None):
-    t0 = time.time()
-    base = norm_settings(raw)
-    G = base["general"]
-    quick = (opts or {}).get("mode") == "quick"
-    on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
-    if not on_cases:
-        raise ValueError("কোনো Case চালু নেই")
-    ci = int((opts or {}).get("case", on_cases[0]))
-    if ci not in on_cases:
-        ci = on_cases[0]
-    cp = "cases.%d." % ci
-    cap = G["capital"]
-    if G["split"] <= 0:
-        G["split"] = 70
-    max_runs = 70 if quick else 170
-    est = 38 if quick else 110
-    runs = [0]
-    R = parse_request((opts or {}).get("req", ""))
-    _chk = (opts or {}).get("last") or (opts or {}).get("req", "")
-    if _chk.strip() and not parse_request(_chk)["understood"]:
-        raise ValueError("অনুরোধটা বুঝতে পারিনি: \"%s\"। যেমন লিখতে পারেন: \"ড্রডাউন ৩০%% কমাও\", \"লাভ বাড়াও\", \"win rate বাড়াও, SL ২৫%% এর বেশি না\", \"ট্রেইল চাই না\", \"স্ট্রাইক বদলিও না\", \"ITM চাই না\", \"ড্রডাউন ১০%% এর মধ্যে রাখো\"।" % _chk.strip()[:80])
-    if ADV_CACHE.get("D") is not D:
-        ADV_CACHE.clear()
-        ADV_CACHE["D"] = D
-    cache = ADV_CACHE.setdefault("c", {})
-    if len(cache) > 3000:
-        cache.clear()
-
-    def ev(s):
-        k = _ck(s)
-        if k not in cache:
-            cache[k] = backtest(D, s, light=True)
-            runs[0] += 1
-            if progress:
-                progress(min(0.96, runs[0] / est))
-        return cache[k]["stats"]
-
-    b_st = ev(base)
-    if b_st["train"]["n"] < 10:
-        raise ValueError("TRAIN অংশে ট্রেড মাত্র %d টি — অ্যাডভাইজারের জন্য অন্তত ১০০+ ট্রেড দরকার। তারিখ-সীমা বাড়ান বা এন্ট্রি শিথিল করুন।" % b_st["train"]["n"])
-    min_n = max(15, int((R["keep_trades"] or 0.5) * b_st["train"]["n"]))
-    meta0 = cache[_ck(base)]["meta"]
-    bdd, bwin = abs(b_st["train"]["dd"]), b_st["train"]["win"]
-    scoref = lambda a, mn: _goal_score(R, a, cap, mn, bdd, bwin)
-    cur = copy.deepcopy(base)
-    changes, stages = [], []
-    fz = set(R["freeze"])
-    ALIAS = {"t1": "tg", "t2": "tg", "a1": "tg", "wf": "window", "wt": "window"}
-
-    # অনুরোধে "চাই না" বলা প্যারামিটার আগে বন্ধ করা (পরিবর্তন হিসেবে দেখানো হবে)
-    def force(key, label, muts, frm, to):
-        nonlocal cur
-        before = ev(cur)
-        nxt = copy.deepcopy(cur)
-        for pth, v in muts:
-            set_path(nxt, pth, v)
-        if _ck(nxt) == _ck(cur):
-            return
-        after = ev(nxt)
-        changes.append({"key": key, "label": label, "from": frm, "to": to, "muts": muts,
-                        "d_train": float(after["train"]["net"] - before["train"]["net"]),
-                        "d_test": float(after["test"]["net"] - before["test"]["net"]), "plateau": "আপনার অনুরোধে",
-                        "dd_from": float(before["train"]["dd"]), "dd_to": float(after["train"]["dd"])})
-        cur = nxt
-    cpf = "cases.%d." % ci
-    c0 = base["cases"][ci]
-    if "trail" in R["disable"] and c0["trail"]["mode"] != "none":
-        force("trail", "ট্রেইলিং SL", [(cpf + "trail.mode", "none")], c0["trail"]["mode"], "বন্ধ")
-    if "tp" in R["disable"] and c0["tp"]["mode"] != "none":
-        force("tp", "ফাইনাল টার্গেট", [(cpf + "tp.mode", "none")], "%s %s" % (c0["tp"]["mode"], c0["tp"]["val"]), "নেই")
-    if "be" in R["disable"] and c0["be"]["on"]:
-        force("be", "ব্রেকইভেন", [(cpf + "be.on", False)], "চালু", "বন্ধ")
-    if "tg" in R["disable"] and c0["tg"]["on"]:
-        force("tg", "T1/T2 বুকিং", [(cpf + "tg.on", False)], "চালু", "বন্ধ")
-    if "ts" in R["disable"] and c0.get("time_stop"):
-        force("ts", "টাইম-স্টপ", [(cpf + "time_stop", 0)], str(c0.get("time_stop")), "বন্ধ")
-    if R["strike_rule"] == "atm" and c0["strike"]["mode"] == "offset":
-        force("strike", "স্ট্রাইক", [(cpf + "strike.off", 0)], "%+d" % int(float(c0["strike"]["off"])), "ATM")
-        fz.add("strike")
-
-    def get(path, s=None):
-        o = s if s is not None else cur
-        for k in path.split("."):
-            o = o[int(k)] if isinstance(o, list) else o[k]
-        return o
-
-    def run_stage(key, label, cands, note=None, state=None, lots_override=None):
-        """cands: [(disp, [(path, val)...], ordered)]। state: যে সেটিংসের ওপর চালাবে (default cur)"""
-        nonlocal cur
-        basis = state if state is not None else cur
-        rows, ckey = [], _ck(basis)
-        if runs[0] >= max_runs:
-            return None
-        if ALIAS.get(key, key) in fz:
-            return basis if state is not None else None
-        seen = set()
-        for disp, muts, ordd in cands:
-            s = copy.deepcopy(basis)
-            for p, v in muts:
-                set_path(s, p, v)
-            kk = _ck(s)
-            if kk in seen:
-                continue
-            seen.add(kk)
-            st = ev(s)
-            rows.append({"v": disp, "ord": ordd, "cur": kk == ckey, "muts": muts, "st": st})
-        if not any(r["cur"] for r in rows):
-            rows.insert(0, {"v": "বর্তমান", "ord": False, "cur": True, "muts": [], "st": ev(basis)})
-        for r in rows:
-            r["sc"] = scoref(r["st"]["train"], min_n)
-            r["sc_te"] = scoref(r["st"]["test"], 3) if r["st"]["test"]["n"] else None
-        ords = [r for r in rows if r["ord"]]
-        sm = _smooth([r["sc"] for r in ords])
-        for r, v in zip(ords, sm):
-            r["sm"] = v
-        for r in rows:
-            r.setdefault("sm", r["sc"])
-        cr = next(r for r in rows if r["cur"])
-        valid = [r for r in rows if r["sm"] is not None]
-        best = max(valid, key=lambda r: r["sm"]) if valid else cr
-        cs_ = cr["sm"] if cr["sm"] is not None else -1e9
-        picked = False
-        if best is not cr and best["sm"] is not None and best["sm"] - cs_ >= max(0.03, 0.05 * abs(cs_)) and best["muts"]:
-            picked = True
-        plateau = "–"
-        if picked and best["ord"]:
-            i = ords.index(best)
-            nb = [ords[j]["sc"] for j in (i - 1, i + 1) if 0 <= j < len(ords)]
-            if len(nb) < 2:
-                plateau = "প্রান্তে (রেঞ্জের বাইরেও ভালো হতে পারে)"
-            elif best["sc"] and best["sc"] > 0 and all(x is not None and x >= 0.6 * best["sc"] for x in nb):
-                plateau = "স্থিতিশীল ✓"
-            else:
-                plateau = "স্পাইক ⚠ (আশপাশের মান খারাপ — ওভারফিট ঝুঁকি)"
-        out = {"key": key, "label": label, "note": note, "picked": picked, "plateau": plateau,
-               "rows": [{"v": r["v"], "cur": r["cur"], "pick": bool(picked and r is best),
-                         "sc": r["sc"], "tr": _tr(r["st"]["train"]), "te": _tr(r["st"]["test"])} for r in rows]}
-        stages.append(out)
-        if picked:
-            gain = best["st"]["train"]["net"] - cr["st"]["train"]["net"]
-            gain_te = best["st"]["test"]["net"] - cr["st"]["test"]["net"]
-            changes.append({"key": key, "label": label, "from": cr["v"], "to": best["v"], "muts": best["muts"],
-                            "d_train": float(gain), "d_test": float(gain_te), "plateau": plateau,
-                            "dd_from": float(cr["st"]["train"]["dd"]), "dd_to": float(best["st"]["train"]["dd"])})
-            nxt = copy.deepcopy(basis)
-            for p, v in best["muts"]:
-                set_path(nxt, p, v)
-            if state is None:
-                cur = nxt
-            return nxt
-        return basis if state is not None else None
-
-    mode_s = cur["cases"][ci]["strike"]["mode"]
-    # ---- স্ট্রাইক ----
-    if mode_s == "offset":
-        rng_ = (-2, -1, 0, 1, 2) if quick else (-3, -2, -1, 0, 1, 2, 3)
-        if R["strike_rule"] == "no_itm":
-            rng_ = tuple(v for v in rng_ if v >= 0)
-        elif R["strike_rule"] == "no_otm":
-            rng_ = tuple(v for v in rng_ if v <= 0)
-        run_stage("strike", "স্ট্রাইক (ATM থেকে ধাপ; − = ITM, + = OTM)",
-                  [("%+d" % v if v else "ATM", [(cp + "strike.off", v)], True) for v in rng_])
-    else:
-        run_stage("strike", "স্ট্রাইক (লক্ষ্য প্রিমিয়াম ₹)",
-                  [("₹%d" % v, [(cp + "strike.prem", v)], True) for v in (100, 150, 200, 300, 400, 500)])
-
-    def sl_stage():
-        vals = (10, 15, 20, 25, 30, 40) if quick else (8, 10, 12, 15, 18, 20, 25, 30, 35, 40, 50)
-        if R["sl_max"]:
-            vals = tuple(v for v in vals if v <= R["sl_max"])
-        if R["sl_min"]:
-            vals = tuple(v for v in vals if v >= R["sl_min"])
-        c = [("%d%%" % v, [(cp + "sl.mode", "pct"), (cp + "sl.val", float(v))], True) for v in vals]
-        if not (R["sl_max"] or R["sl_min"]):
-            c.append(("SL নেই", [(cp + "sl.mode", "none")], False))
-        run_stage("sl", "স্টপ লস (এন্ট্রি প্রিমিয়ামের %)", c)
-
-    def tp_stage():
-        vals = (30, 50, 80, 120) if quick else (20, 30, 40, 50, 60, 80, 100, 150)
-        c = [("%d%%" % v, [(cp + "tp.mode", "pct"), (cp + "tp.val", float(v))], True) for v in vals]
-        c.append(("টার্গেট নেই", [(cp + "tp.mode", "none")], False))
-        if cur["cases"][ci]["sl"]["mode"] != "none" and not quick:
-            c += [("RR %.1f×" % v, [(cp + "tp.mode", "rr"), (cp + "tp.val", v)], False) for v in (1.5, 2.0, 3.0)]
-        run_stage("tp", "ফাইনাল টার্গেট", c)
-
-    def trail_stage():
-        c = [("ট্রেইল নেই", [(cp + "trail.mode", "none")], False)]
-        vs, acts = ((10, 15, 20), (0, 10)) if quick else ((8, 10, 15, 20, 25), (0, 10, 20))
-        for v in vs:
-            for a in acts:
-                c.append(("পিক থেকে %d%% পিছনে (চালু +%d%% থেকে)" % (v, a),
-                          [(cp + "trail.mode", "pct"), (cp + "trail.val", float(v)), (cp + "trail.act", float(a))], False))
-        for tg_, mv in ((10, 5), (15, 10), (20, 10), (30, 15)):
-            c.append(("স্টেপ: +%d%% সরলে SL +%d%%" % (tg_, mv),
-                      [(cp + "trail.mode", "step"), (cp + "trail.unit", "pct"), (cp + "trail.trig", float(tg_)),
-                       (cp + "trail.move", float(mv))], False))
-        run_stage("trail", "ট্রেইলিং SL", c)
-
-    def be_stage():
-        c = [("ব্রেকইভেন বন্ধ", [(cp + "be.on", False)], False)]
-        for v in (10, 15, 20, 30):
-            c.append(("+%d%% হলে SL = এন্ট্রি" % v, [(cp + "be.on", True), (cp + "be.val", float(v))], False))
-        run_stage("be", "ব্রেকইভেন", c)
-
-    sl_stage()
-    tp_stage()
-    trail_stage()
-    be_stage()
-
-    # ---- আংশিক বুকিং T1/T2 ----
-    tg_block = None
-    if not quick and "tg" not in fz:
-        L0 = cur["general"]["lots"]
-        lots_eff = L0 if L0 >= 2 else 4
-        st_t = copy.deepcopy(cur)
-        st_t["general"]["lots"] = lots_eff
-        state0 = copy.deepcopy(st_t)
-        pre_n = len(changes)
-        pre_st = len(stages)
-        stT = copy.deepcopy(state0)
-        cands = [("T1 বন্ধ", [(cp + "tg.on", False)], False)]
-        for v in (15, 20, 25, 30, 40, 50):
-            for q in (33, 50):
-                cands.append(("T1 +%d%%-এ %d%% বুক" % (v, q),
-                              [(cp + "tg.on", True), (cp + "tg.unit", "pct"), (cp + "tg.t1.val", float(v)),
-                               (cp + "tg.t1.qty", float(q)), (cp + "tg.t2.on", False)], False))
-        s1 = run_stage("t1", "Target 1 (আংশিক বুকিং)", cands, "লট ≥ ২ লাগে; এখানে %d লটে মাপা" % lots_eff, state=stT)
-        s2 = s1
-        if s1 is not None and s1["cases"][ci]["tg"]["on"]:
-            t1v = s1["cases"][ci]["tg"]["t1"]["val"]
-            c2 = [("T2 বন্ধ", [(cp + "tg.t2.on", False)], False)]
-            for m_ in (1.5, 2.0, 3.0):
-                for q in (25, 50):
-                    c2.append(("T2 +%d%%-এ %d%% বুক" % (round(t1v * m_), q),
-                               [(cp + "tg.t2.on", True), (cp + "tg.t2.val", float(round(t1v * m_))),
-                                (cp + "tg.t2.qty", float(q)), (cp + "tg.a2.mode", "t1")], False))
-            s2 = run_stage("t2", "Target 2 (আংশিক বুকিং)", c2, state=s1) or s1
-            c3 = [("T1-এর পর SL সরবে না", [(cp + "tg.a1.mode", "none")], False),
-                  ("T1-এর পর SL = এন্ট্রি", [(cp + "tg.a1.mode", "be")], False),
-                  ("T1-এর পর SL = এন্ট্রি +৫% লক", [(cp + "tg.a1.mode", "lock"), (cp + "tg.a1.val", 5.0)], False)]
-            s3 = run_stage("a1", "T1-এর পর SL কোথায়", c3, state=s2) or s2
-            tg_final = s3
-        else:
-            tg_final = s1
-        t_changes = changes[pre_n:]
-        if L0 >= 2:
-            cur = tg_final if tg_final is not None else cur
-        else:
-            cur_tg = cur   # লট ১ হলে মূল সাজেশনে T-সেটিং ঢোকে না
-        tg_block = {"lots_used": lots_eff, "applied_in_main": L0 >= 2,
-                    "changes": [c["label"] + ": " + str(c["to"]) for c in t_changes],
-                    "d_train": float(sum(c["d_train"] for c in t_changes)),
-                    "d_test": float(sum(c["d_test"] for c in t_changes)),
-                    "settings": {k: tg_final["cases"][ci]["tg"][k] for k in ("on", "unit", "t1", "t2", "a1", "a2")} if tg_final else None,
-                    "base_test": _tr(ev(state0)["test"]), "base_train": _tr(ev(state0)["train"]),
-                    "new_test": _tr(ev(tg_final)["test"]) if tg_final else None,
-                    "new_train": _tr(ev(tg_final)["train"]) if tg_final else None}
-        if L0 < 2:
-            # মূল সাজেশনের changes থেকে T-ধাপ সরানো (লট ১-এ প্রযোজ্য নয়), আলাদা ব্লকে দেখানো হবে
-            del changes[pre_n:]
-        for st_ in stages[pre_st:]:
-            st_["sub"] = True
-
-    # ---- সময়, ট্রেড-সংখ্যা ----
-    if not quick:
-        w1 = ("09:20", "09:30", "09:45", "10:00", "10:30")
-        w2 = ("11:00", "12:00", "13:00", "14:00", "14:30")
-        run_stage("ts", "টাইম-স্টপ (মিনিট, ০ = বন্ধ)",
-                  [("বন্ধ" if v == 0 else "%d মিনিট" % v, [(cp + "time_stop", v)], False) for v in (0, 15, 30, 45, 60, 90)])
-        run_stage("wf", "এন্ট্রি শুরু", [(v, [("general.win_from", v)], True) for v in w1])
-        run_stage("wt", "এন্ট্রি শেষ", [(v, [("general.win_to", v)], True) for v in w2])
-        run_stage("mt", "দিনে সর্বোচ্চ ট্রেড", [(str(v), [("general.max_trades", v)], True) for v in (1, 2, 3, 4, 5)])
-        # দ্বিতীয় পাস: বদলানো ভিত্তিতে SL/TP/ট্রেইল আবার (পরস্পরের প্রভাব)
-        if changes:
-            p2 = len(stages)
-            sl_stage(); tp_stage(); trail_stage()
-            for st_ in stages[p2:]:
-                st_["label"] += " — ২য় পাস (বদলানো ভিত্তিতে)"
-
-    # ---- একই প্যারামিটার দুই পাসে বদলালে একত্র করা ----
-    merged = {}
-    for c in changes:
-        m = merged.get(c["key"])
-        if m is None:
-            merged[c["key"]] = dict(c)
-        else:
-            m["to"], m["muts"], m["plateau"] = c["to"], c["muts"], c["plateau"]
-            m["d_train"] += c["d_train"]
-            m["d_test"] += c["d_test"]
-            m["dd_to"] = c["dd_to"]
-    changes[:] = [c for c in merged.values() if not (c["from"] == c["to"])]
-
-    # ---- যাচাই ----
-    fin = ev(cur)
-    f_tr, f_te, f_all = fin["train"], fin["test"], fin["all"]
-    b_tr, b_te, b_all = b_st["train"], b_st["test"], b_st["all"]
-    msgs, level = [], "pass"
-    sb_tr, sf_tr = scoref(b_tr, 1), scoref(f_tr, 1)
-    sb_te, sf_te = scoref(b_te, 1), scoref(f_te, 1)
-    if not changes:
-        level = "keep"
-        msgs.append("বর্তমান সেটিং ইতিমধ্যেই এই ডেটায় প্রায় সেরা — বদলানোর মতো স্পষ্ট উন্নতি পাওয়া যায়নি।")
-    else:
-        if f_te["n"] < 10:
-            level = "warn"
-            msgs.append("TEST অংশে ট্রেড মাত্র %d টি — যাচাই দুর্বল।" % f_te["n"])
-        elif f_te["net"] <= 0:
-            level = "fail"
-            msgs.append("TEST অংশে সাজেশনের নেট ঋণাত্মক (%s ₹) — সম্ভবত ওভারফিট।" % round(f_te["net"]))
-        elif sb_te is not None and sf_te is not None and sb_te > 0 and sf_te < 0.8 * sb_te:
-            level = "fail"
-            msgs.append("TEST-এ সাজেশন বর্তমানের চেয়ে খারাপ (স্কোর %.2f বনাম %.2f) — ওভারফিট সম্ভাবনা।" % (sf_te, sb_te))
-        elif f_te["net"] < b_te["net"] and R["goal"] in ("balanced", "profit"):
-            level = "warn"
-            msgs.append("TEST-এ নেট কিছুটা কমেছে (%s → %s ₹) কিন্তু ড্রডাউন/স্কোর মিলিয়ে দেখুন।" % (round(b_te["net"]), round(f_te["net"])))
-        else:
-            msgs.append("TEST অংশে (যেখানে বাছাই করা হয়নি) সাজেশন বর্তমানের চেয়ে ভালো বা সমান — ইতিবাচক লক্ষণ।")
-        bad = [c["label"] for c in changes if c["d_test"] < 0]
-        for c in changes:
-            c["test_ok"] = bool(c["d_test"] >= 0)
-        if bad:
-            level = "warn" if level == "pass" else level
-            msgs.append("এই পরিবর্তনগুলো TEST অংশে উল্টো ফল দিয়েছে (শুধু TRAIN-এ ভালো): %s — এগুলো প্রয়োগে সতর্ক থাকুন, বা বাদ দিন।" % "; ".join(bad))
-        if any("স্পাইক" in c["plateau"] for c in changes):
-            level = "warn" if level == "pass" else level
-            msgs.append("কিছু সাজেশন 'স্পাইক' — আশপাশের মান খারাপ, তাই ওই মান ভাগ্যের ফল হতে পারে।")
-
-    # ---- অনুরোধ অনুযায়ী ফলাফলের রিপোর্ট (সৎভাবে: লক্ষ্য পূরণ হলো কি না) ----
-    def pc(a, b):
-        return (100.0 * (a - b) / abs(b)) if b else 0.0
-    goal_rep = None
-    if R["goal"] != "balanced" or R["understood"]:
-        d_tr = pc(abs(f_tr["dd"]), abs(b_tr["dd"]))
-        d_te = pc(abs(f_te["dd"]), abs(b_te["dd"])) if b_te["n"] and f_te["n"] else None
-        goal_rep = {"goal": R["goal"], "dd_change_train": d_tr, "dd_change_test": d_te,
-                    "net_change_train": pc(f_tr["net"], b_tr["net"]),
-                    "net_change_test": pc(f_te["net"], b_te["net"]) if b_te["n"] else None,
-                    "win_from": b_all["win"], "win_to": f_all["win"], "pf_from": b_all["pf"], "pf_to": f_all["pf"],
-                    "trades_from": b_all["n"], "trades_to": f_all["n"]}
-        if R["goal"] == "dd":
-            tgt = None
-            if R.get("dd_cap_abs"):
-                tgt = R["dd_cap_abs"]
-            elif R.get("dd_cap_pct"):
-                tgt = cap * R["dd_cap_pct"] / 100.0
-            elif R.get("cut"):
-                tgt = abs(b_tr["dd"]) * (1 - R["cut"] / 100.0)
-            if tgt is not None:
-                ok_ = abs(f_tr["dd"]) <= tgt * 1.001
-                goal_rep["target"] = float(tgt)
-                goal_rep["target_met"] = bool(ok_)
-                msgs.append(("✓ ড্রডাউন লক্ষ্য (%s) পূরণ হয়েছে (TRAIN: %s)।" if ok_ else
-                             "✗ ড্রডাউন লক্ষ্য (%s) পূরণ করা গেল না — এই স্ট্র্যাটেজি ও পরীক্ষিত মানের মধ্যে সবচেয়ে কাছেরটা দেওয়া হলো (TRAIN: %s)।") % (inr_(tgt), inr_(abs(f_tr["dd"]))))
-            if d_te is not None and d_te > 0:
-                level = "warn" if level in ("pass", "keep") else level
-                msgs.append("TEST অংশে ড্রডাউন কমেনি, বরং %.0f%% বেড়েছে — কমানোটা শুধু TRAIN-এ কাজ করেছে।" % d_te)
-    res_fin = backtest(D, cur, light=False)
-    res_base = backtest(D, base, light=False)
-    tf_, tb_ = res_fin["trades"], res_base["trades"]
-    mc_f = _boot(np.array([t["net"] for t in tf_], float), cap)
-    mc_b = _boot(np.array([t["net"] for t in tb_], float), cap)
-    an = res_fin.get("an", {})
-    ex_ = an.get("exc", {})
-    reach = {}
-    if tf_:
-        mf = np.array([t["mfe"] for t in tf_], float)
-        reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
-    warns = []
-    if f_all["n"] < 100:
-        warns.append("মোট ট্রেড %d — ১০০-র কম সংখ্যায় যেকোনো সাজেশন ভরসাযোগ্য নয়।" % f_all["n"])
-    nwin = int(round(f_all["n"] * f_all["win"] / 100.0))
-    if nwin < 40:
-        warns.append("জেতা ট্রেড মাত্র ~%d টি — লাভের গড়/ট্রেইল-টার্গেটের হিসাব অস্থির হবে।" % nwin)
-    warns.append("সবকিছু ঐতিহাসিক ডেটার ওপর; লট সাইজ বদল, স্লিপেজ, লাইভ ফিল আর বাজার-চরিত্র বদলে ফল আলাদা হতে পারে। চালু করার আগে পেপার ট্রেড করুন।")
-    if meta0.get("split_date"):
-        warns.append("TRAIN/TEST ভাগ: %s তারিখের আগে TRAIN (বাছাই), পরে TEST (যাচাই)।" % meta0["split_date"])
-    secs = time.time() - t0
-    return {"case": cur["cases"][ci]["name"], "case_idx": ci, "quick": quick, "runs": runs[0], "secs": secs,
-            "split_date": meta0.get("split_date"), "split": G["split"],
-            "base": {"train": _tr(b_tr), "test": _tr(b_te), "all": _tr(b_all)},
-            "final": {"train": _tr(f_tr), "test": _tr(f_te), "all": _tr(f_all)},
-            "changes": changes, "stages": stages, "tg": tg_block,
-            "req": {"text": (opts or {}).get("req", ""), "goal": R["goal"], "understood": R["understood"],
-                    "ignored": R["ignored"]},
-            "goal_rep": goal_rep,
-            "validation": {"level": level, "msgs": msgs},
-            "mc": {"final": mc_f, "base": mc_b},
-            "diag": {"buckets": _bucket_diag(tf_), "reach": reach,
-                     "mae_w": ex_.get("mae_w"), "mfe_w": ex_.get("mfe_w"), "give_med": ex_.get("give_med"),
-                     "by_reason": an.get("by_reason", [])},
-            "warnings": warns,
-            "apply": [{"path": p, "value": v} for c in changes for p, v in c["muts"]],
-            "score_note": "স্কোর = নেট লাভ ÷ (সর্বোচ্চ ড্রডাউন + ২% মূলধন); বাছাইয়ে পাশের মানের সাথে মসৃণ করা হয় যাতে একক 'ভাগ্যবান' মান না জেতে।"}
-
-
-
-# =====================================================================
 #  GB-QAI v4 · এক্সিকিউশন-প্ল্যান ইঞ্জিন
 #  ইকুইটি (swing / longterm) ও F&O (buy / sell) — Entry, SL, T1, T2, TG, Breakeven,
 #  Trail, Hold, Time-Stop, Exit-trigger ও ঝুঁকি-ভিত্তিক সাইজ। সব সংখ্যা আসল বার/ভোল-সারফেস থেকে।
@@ -5730,6 +5244,48 @@ def vrp_history_and_zscore(D, te_m=560, lookback=60, upto_day=None):
     return out
 
 
+def vrp_series_all(D, te_m=840, lookback=60):
+    """প্রতিটি দিনের VRP z (IV দিনের te_m মিনিটে − YZ(আগের দিন পর্যন্ত)); z-এর গড়/σ শুধু আগের দিনগুলো থেকে।
+    ক্যাশ: D._vrpz। ব্যবহার: compute_sources 'vrpz' (আগের দিনের মান বসে, তাই জিরো-লিকেজ)।"""
+    cache = D.__dict__.setdefault("_vrpz", {})
+    ck = (int(te_m), int(lookback))
+    if ck in cache:
+        return cache[ck]
+    out = {}
+    if not D.opt or not D.expiries or len(D.du) < 25:
+        cache[ck] = out
+        return out
+    yz = yang_zhang_vol(D.dO, D.dH, D.dL, D.dC, 20)
+    raw = []
+    for i, d in enumerate(D.du.tolist()):
+        d = int(d)
+        if i < 1 or not np.isfinite(yz[i - 1]):
+            continue
+        ex = _ai_pick_expiry(D, d, 1)
+        if ex is None:
+            continue
+        j = int(np.searchsorted(D.t, d * 1440 + int(te_m)))
+        if j >= len(D.t) or D.t[j] >= (d + 1) * 1440:
+            continue
+        te = int(D.t[j])
+        sp = _spot_at(D, te)
+        q = _ai_atm_quote(D, ex, te, sp) if sp is not None else None
+        if q is None:
+            continue
+        T = _T_years(ex, te)
+        v = [x for x in (float(bs_iv(q[1], sp, q[0], T, "CE")), float(bs_iv(q[2], sp, q[0], T, "PE"))) if math.isfinite(x)]
+        if v:
+            raw.append((d, float(np.mean(v)) - float(yz[i - 1])))
+    for k in range(len(raw)):
+        prev = np.array([x[1] for x in raw[max(0, k - int(lookback)):k]], float)
+        if len(prev) < 15:
+            continue
+        sd = float(np.std(prev, ddof=1))
+        out[raw[k][0]] = float((raw[k][1] - prev.mean()) / sd) if sd > 1e-9 else 0.0
+    cache[ck] = out
+    return out
+
+
 def fno_live_oi_layer(oi_chain=None):
     """Tier-2: লাইভ OI চেইন। ইনপুট {"spot":..,"rows":[{strike,ce_oi,pe_oi,ce_oi_chg,pe_oi_chg,ce_ltp_chg,pe_ltp_chg}]}
     OHLC-ভিত্তিক Tier-1 সবসময় সক্রিয়; OI না থাকলে Tier-2 নিষ্ক্রিয়।"""
@@ -6347,6 +5903,620 @@ def analyze_equity_full(sym, horizon="both", capital=500000, risk_pct=1.0, holdi
     })
     return out
 # =====================================================================
+#  AI Advisor — গণিত-ভিত্তিক সাজেশন ইঞ্জিন
+#  কোনো অনুমান-সূত্র নয়: প্রতিটি প্রার্থী মান আসল ব্যাকটেস্ট ইঞ্জিনে চালিয়ে মাপা হয় (ট্রেইলিং, ব্রেকইভেন,
+#  আংশিক বুকিং, খরচ, স্লিপেজ সহ)। বাছাই হয় শুধু TRAIN অংশে, TEST অংশ আলাদা রেখে যাচাই হয়।
+# =====================================================================
+
+def inr_(x):
+    return "₹{:,}".format(int(round(x)))
+
+
+def _canon(o):
+    """৩.০ ও ৩ একই ধরতে: পূর্ণসংখ্যার মতো ফ্লোট → int (তুলনার চাবির জন্য)"""
+    if isinstance(o, dict):
+        return {k: _canon(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_canon(v) for v in o]
+    if isinstance(o, float) and o == int(o):
+        return int(o)
+    return o
+
+
+def _ck(s):
+    return json.dumps(_canon(s), sort_keys=True)
+
+
+_BN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+
+def parse_request(text):
+    """ইউজারের লেখা অনুরোধ (বাংলা/English/Banglish) → লক্ষ্য ও শর্ত। কীওয়ার্ড-নিয়মভিত্তিক, কোনো LLM নয়।
+    ফেরত: dict(goal, cut, dd_cap_pct, dd_cap_abs, freeze, disable, sl_max, sl_min, strike_rule, keep_trades,
+              understood[], ignored[])"""
+    import re
+    R = {"goal": "balanced", "cut": None, "dd_cap_pct": None, "dd_cap_abs": None, "freeze": set(), "disable": set(),
+         "sl_max": None, "sl_min": None, "strike_rule": None, "keep_trades": None, "understood": [], "ignored": []}
+    raw = (text or "").translate(_BN).lower()
+    clauses = [c.strip() for c in re.split(r"[।\.\n;]+|\s+আর\s+|\s+and\s+|,", raw) if c.strip()]
+    P = {"sl": ["stop loss", "stoploss", " sl", "sl ", "এসএল", "স্টপ"], "tp": ["target", "টার্গেট", " tp", "ফাইনাল"],
+         "trail": ["trail", "ট্রেইল", "ট্রেল", "ট্রেলিং"], "be": ["breakeven", "break even", "ব্রেকইভেন", "ব্রেক ইভেন"],
+         "tg": ["t1", "t2", "tg", "partial", "আংশিক", "প্রফিট বুক"], "strike": ["strike", "স্ট্রাইক"],
+         "ts": ["time stop", "timestop", "টাইম স্টপ", "টাইম-স্টপ", "টাইমস্টপ"],
+         "window": ["entry time", "এন্ট্রি সময়", "এন্ট্রির সময়", "window", "উইন্ডো"],
+         "mt": ["max trade", "দিনে ট্রেড", "ডেইলি ট্রেড"]}
+    NAME = {"sl": "SL", "tp": "টার্গেট", "trail": "ট্রেইলিং", "be": "ব্রেকইভেন", "tg": "T1/T2", "strike": "স্ট্রাইক",
+            "ts": "টাইম-স্টপ", "window": "এন্ট্রি সময়", "mt": "দিনে ট্রেড-সংখ্যা"}
+    NEG = ["বদলিও না", "বদলাবি না", "বদলাবে না", "বদলাস না", "ছুঁস না", "ছুঁয়ো না", "ছুয়ো না", "বদল করো না", "বদল করিস না", "ফিক্সড",
+           "fixed", "যেমন আছে", "don't change", "dont change", "do not change", "unchanged", "keep as", "থাকুক", "লক"]
+    OFF = ["চাই না", "চাই-না", "লাগবে না", "লাগবেনা", "বাদ", "নেই", "বন্ধ", "off", "remove", "disable", "without", "ছাড়া"]
+    DDW = ["drawdown", "ড্রডাউন", "ড্র-ডাউন", "dd", "ঝুঁকি", "risk", "লস কম", "ক্ষতি কম"]
+    LESS = ["কম", "reduce", "lower", "less", "ছোট", "নামা", "কমা", "কমিয়ে", "decrease", "minimi"]
+    for c in clauses:
+        hit = False
+        num = re.findall(r"(\d+(?:\.\d+)?)\s*(%|শতাংশ|percent|টাকা|rs|₹)?", c)
+        nums = [(float(a), b) for a, b in num]
+        # --- ট্রেড সংখ্যা কমিও না ---
+        if ("ট্রেড" in c or "trade" in c) and any(k in c for k in ["কমিও না", "কমাস না", "কমাবি না", "কমাবে না", "কম করো না", "কম করিস না", "don't reduce", "not reduce", "same number"]):
+            R["keep_trades"] = 0.9
+            R["understood"].append("ট্রেড সংখ্যা প্রায় একই রাখা (অন্তত ৯০%)")
+            continue
+        # --- লক্ষ্য ---
+        if any(k in c for k in DDW) and any(k in c for k in LESS + ["মধ্যে", "within", "under", "limit", "সীমা", "max", "বেশি না", "নিচে"]):
+            R["goal"] = "dd"
+            capw = any(k in c for k in ["মধ্যে", "within", "under", "limit", "সীমা", "max", "বেশি না", "নিচে", "এর বেশি", "cap"])
+            if nums:
+                v, u = nums[0]
+                if u in ("টাকা", "rs", "₹") or v > 100:
+                    R["dd_cap_abs"] = v
+                    R["understood"].append("ড্রডাউন ₹%d-এর মধ্যে রাখার চেষ্টা" % v)
+                elif capw:
+                    R["dd_cap_pct"] = v
+                    R["understood"].append("ড্রডাউন মূলধনের %g%%-এর মধ্যে রাখার চেষ্টা" % v)
+                else:
+                    R["cut"] = min(v, 90.0)
+                    R["understood"].append("ড্রডাউন প্রায় %g%% কমানো" % R["cut"])
+            else:
+                R["cut"] = 15.0 if any(k in c for k in ["একটু", "slightly", "little", "bit"]) else 40.0 if any(k in c for k in ["অনেক", "much", "significant", "বেশ"]) else 25.0
+                R["understood"].append("ড্রডাউন কমানো (প্রায় %g%%, আপনি সংখ্যা দেননি)" % R["cut"])
+            hit = True
+        elif any(k in c for k in ["win rate", "winrate", "উইন রেট", "জেতার হার", "win%", "win %", "উইনরেট", "জেতা ট্রেড"]):
+            R["goal"] = "win"; R["understood"].append("Win% বাড়ানো (প্রফিট-ফ্যাক্টর ১-এর ওপরে রেখে)"); hit = True
+        elif any(k in c for k in ["profit factor", "প্রফিট ফ্যাক্টর", " pf", "pf "]):
+            R["goal"] = "pf"; R["understood"].append("Profit Factor বাড়ানো"); hit = True
+        elif any(k in c for k in ["লাভ বাড়", "profit বাড়", "বেশি লাভ", "more profit", "increase profit", "maximize", "মুনাফা", "net বাড়", "রিটার্ন বাড়", "return", "বেশি আয়"]):
+            R["goal"] = "profit"; R["understood"].append("নেট লাভ বাড়ানো (ড্রডাউন বর্তমানের ~১.৩ গুণের মধ্যে রেখে)"); hit = True
+        # --- SL সীমা ---
+        if any(k in c for k in P["sl"]) and nums and not any(k in c for k in P["tp"]):
+            v = nums[0][0]
+            if any(k in c for k in ["বেশি না", "বেশি হবে না", "এর নিচে", "max", "maximum", "সর্বোচ্চ", "মধ্যে", "within", "under", "above না"]):
+                R["sl_max"] = v; R["understood"].append("SL ≤ %g%%" % v); hit = True
+            elif any(k in c for k in ["কম না", "কম হবে না", "min", "minimum", "অন্তত", "কমপক্ষে", "at least"]):
+                R["sl_min"] = v; R["understood"].append("SL ≥ %g%%" % v); hit = True
+        # --- স্ট্রাইক নিয়ম ---
+        if any(k in c for k in P["strike"]) or "itm" in c or "otm" in c or "atm" in c:
+            if "itm" in c and any(k in c for k in OFF):
+                R["strike_rule"] = "no_itm"; R["understood"].append("ITM স্ট্রাইক বাদ"); hit = True
+            elif "otm" in c and any(k in c for k in OFF):
+                R["strike_rule"] = "no_otm"; R["understood"].append("OTM স্ট্রাইক বাদ"); hit = True
+            elif ("atm" in c and any(k in c for k in ["only", "শুধু", "ই রাখ", "fixed", "ফিক্সড"])):
+                R["strike_rule"] = "atm"; R["understood"].append("স্ট্রাইক শুধু ATM"); hit = True
+        # --- বদলিও না / চাই না (প্যারামিটার ধরে) ---
+        _hw = lambda w, t: (re.search(r"(?<![a-z0-9])" + re.escape(w.strip()) + r"(?![a-z0-9])", t) is not None) if (w.strip().isascii() and len(w.strip()) <= 3) else (w in t)
+        for k, words in P.items():
+            if any(_hw(w, c) for w in words):
+                if any(n in c for n in NEG) and k not in R["freeze"]:
+                    R["freeze"].add(k); R["understood"].append("%s যেমন আছে তেমনই থাকবে" % NAME[k]); hit = True
+                elif any(o in c for o in OFF) and k in ("trail", "tp", "be", "tg", "ts"):
+                    R["disable"].add(k); R["freeze"].add(k); R["understood"].append("%s ব্যবহার হবে না" % NAME[k]); hit = True
+        if not hit:
+            R["ignored"].append(c)
+    return R
+
+
+def _goal_score(R, a, cap, min_n, base_dd, base_win):
+    """লক্ষ্য অনুযায়ী স্কোর। ড্রডাউন লক্ষ্য/সীমা থাকলে সীমা ছাড়ালে শাস্তি।"""
+    if a["n"] < min_n:
+        return None
+    dd = abs(a["dd"])
+    net = a["net"]
+    g = R["goal"]
+    if g == "dd":
+        sc = net / (dd * 3.0 + 0.02 * cap)
+    elif g == "profit":
+        sc = net / (dd * 0.5 + 0.02 * cap)
+    elif g == "win":
+        sc = (net / (dd + 0.02 * cap)) * (a["win"] / 50.0) if a["pf"] >= 1 else (net / (dd + 0.02 * cap)) - 1
+    elif g == "pf":
+        sc = (a["pf"] - 1.0) * math.sqrt(a["n"]) / 10.0
+    else:
+        sc = net / (dd + 0.02 * cap)
+    lim = None
+    if R.get("dd_cap_abs"):
+        lim = R["dd_cap_abs"]
+    elif R.get("dd_cap_pct"):
+        lim = cap * R["dd_cap_pct"] / 100.0
+    elif g == "dd" and R.get("cut") and base_dd:
+        lim = base_dd * (1 - R["cut"] / 100.0)
+    elif g == "profit" and base_dd:
+        lim = base_dd * 1.3
+    if lim and dd > lim:
+        f = (lim / dd) ** 2
+        sc = sc * f if sc > 0 else sc / f
+    return float(sc)
+
+
+def _tr(a):
+    return {k: float(a[k]) for k in ("n", "net", "pf", "dd", "win", "exp", "rec")}
+
+
+def _score(a, cap, min_n):
+    """লাভ ÷ (সর্বোচ্চ ড্রডাউন + ২% মূলধন)। ট্রেড খুব কম হলে বাতিল।"""
+    if a["n"] < min_n:
+        return None
+    return float(a["net"] / (abs(a["dd"]) + 0.02 * cap))
+
+
+def _smooth(sc):
+    out = []
+    for i, x in enumerate(sc):
+        if x is None:
+            out.append(None)
+            continue
+        l = sc[i - 1] if i > 0 and sc[i - 1] is not None else x
+        r = sc[i + 1] if i + 1 < len(sc) and sc[i + 1] is not None else x
+        out.append((l + 2 * x + r) / 4.0)
+    return out
+
+
+def _boot(nets, cap, seed=7):
+    n = len(nets)
+    if n < 8:
+        return None
+    rng = np.random.default_rng(seed)
+    N = int(max(300, min(3000, 4_000_000 // n)))
+    idx = rng.integers(0, n, (N, n))
+    M = nets[idx]
+    exp = M.mean(axis=1)
+    tot = M.sum(axis=1)
+    eq = np.cumsum(M, axis=1)
+    pk = np.maximum.accumulate(np.maximum(eq, 0.0), axis=1)
+    dd = (eq - pk).min(axis=1)
+    sd = float(nets.std(ddof=1)) if n > 1 else 0.0
+    return {"n": n, "N": N, "exp": float(nets.mean()), "exp_lo": float(np.percentile(exp, 2.5)),
+            "exp_hi": float(np.percentile(exp, 97.5)), "p_pos": float((exp > 0).mean() * 100),
+            "tot_lo": float(np.percentile(tot, 2.5)), "tot_hi": float(np.percentile(tot, 97.5)),
+            "dd_p50": float(np.percentile(dd, 50)), "dd_p95": float(np.percentile(dd, 5)),
+            "dd_worst": float(dd.min()), "t": float(nets.mean() / (sd / math.sqrt(n))) if sd > 0 else 0.0,
+            "cap20": float(abs(np.percentile(dd, 5)) / 0.20)}
+
+
+def _bucket_diag(trades):
+    """সময়/দিন/DTE ভেদে ট্রেডের গড়-নেটের t-স্ট্যাট। শুধু জানানো হয়, নিজে থেকে প্রয়োগ হয় না।"""
+    out = []
+    def mins(t):
+        return int(t["in"][:2]) * 60 + int(t["in"][3:5])
+    groups = {
+        "এন্ট্রির সময় (৩০ মিনিট)": lambda t: "%s-%s" % (hm_str(mins(t) // 30 * 30), hm_str(mins(t) // 30 * 30 + 30)),
+        "সপ্তাহের দিন": lambda t: t["dow"],
+        "DTE (এক্সপায়ারি পর্যন্ত দিন)": lambda t: ("০-১" if t["dte"] <= 1 else "২-৩" if t["dte"] <= 3 else "৪-৭" if t["dte"] <= 7 else "৮+"),
+        "CE/PE": lambda t: t["side"].split()[1],
+    }
+    for gname, fn in groups.items():
+        g = {}
+        for t in trades:
+            g.setdefault(fn(t), []).append(t["net"])
+        for k, v in sorted(g.items()):
+            v = np.array(v, float)
+            if len(v) < 20:
+                continue
+            sd = float(v.std(ddof=1))
+            tt = float(v.mean() / (sd / math.sqrt(len(v)))) if sd > 0 else 0.0
+            out.append({"g": gname, "k": k, "n": int(len(v)), "net": float(v.sum()), "avg": float(v.mean()), "t": tt,
+                        "win": float(100 * (v > 0).mean())})
+    return out
+
+
+def advise(D, raw, opts, progress=None):
+    t0 = time.time()
+    base = norm_settings(raw)
+    G = base["general"]
+    quick = (opts or {}).get("mode") == "quick"
+    on_cases = [i for i, c in enumerate(base["cases"]) if c["on"]]
+    if not on_cases:
+        raise ValueError("কোনো Case চালু নেই")
+    ci = int((opts or {}).get("case", on_cases[0]))
+    if ci not in on_cases:
+        ci = on_cases[0]
+    cp = "cases.%d." % ci
+    cap = G["capital"]
+    if G["split"] <= 0:
+        G["split"] = 70
+    max_runs = 70 if quick else 170
+    est = 38 if quick else 110
+    runs = [0]
+    R = parse_request((opts or {}).get("req", ""))
+    _chk = (opts or {}).get("last") or (opts or {}).get("req", "")
+    if _chk.strip() and not parse_request(_chk)["understood"]:
+        raise ValueError("অনুরোধটা বুঝতে পারিনি: \"%s\"। যেমন লিখতে পারেন: \"ড্রডাউন ৩০%% কমাও\", \"লাভ বাড়াও\", \"win rate বাড়াও, SL ২৫%% এর বেশি না\", \"ট্রেইল চাই না\", \"স্ট্রাইক বদলিও না\", \"ITM চাই না\", \"ড্রডাউন ১০%% এর মধ্যে রাখো\"।" % _chk.strip()[:80])
+    if ADV_CACHE.get("D") is not D:
+        ADV_CACHE.clear()
+        ADV_CACHE["D"] = D
+    cache = ADV_CACHE.setdefault("c", {})
+    if len(cache) > 3000:
+        cache.clear()
+
+    def ev(s):
+        k = _ck(s)
+        if k not in cache:
+            cache[k] = backtest(D, s, light=True)
+            runs[0] += 1
+            if progress:
+                progress(min(0.96, runs[0] / est))
+        return cache[k]["stats"]
+
+    b_st = ev(base)
+    if b_st["train"]["n"] < 10:
+        raise ValueError("TRAIN অংশে ট্রেড মাত্র %d টি — অ্যাডভাইজারের জন্য অন্তত ১০০+ ট্রেড দরকার। তারিখ-সীমা বাড়ান বা এন্ট্রি শিথিল করুন।" % b_st["train"]["n"])
+    min_n = max(15, int((R["keep_trades"] or 0.5) * b_st["train"]["n"]))
+    meta0 = cache[_ck(base)]["meta"]
+    bdd, bwin = abs(b_st["train"]["dd"]), b_st["train"]["win"]
+    scoref = lambda a, mn: _goal_score(R, a, cap, mn, bdd, bwin)
+    cur = copy.deepcopy(base)
+    changes, stages = [], []
+    fz = set(R["freeze"])
+    ALIAS = {"t1": "tg", "t2": "tg", "a1": "tg", "wf": "window", "wt": "window"}
+
+    # অনুরোধে "চাই না" বলা প্যারামিটার আগে বন্ধ করা (পরিবর্তন হিসেবে দেখানো হবে)
+    def force(key, label, muts, frm, to):
+        nonlocal cur
+        before = ev(cur)
+        nxt = copy.deepcopy(cur)
+        for pth, v in muts:
+            set_path(nxt, pth, v)
+        if _ck(nxt) == _ck(cur):
+            return
+        after = ev(nxt)
+        changes.append({"key": key, "label": label, "from": frm, "to": to, "muts": muts,
+                        "d_train": float(after["train"]["net"] - before["train"]["net"]),
+                        "d_test": float(after["test"]["net"] - before["test"]["net"]), "plateau": "আপনার অনুরোধে",
+                        "dd_from": float(before["train"]["dd"]), "dd_to": float(after["train"]["dd"])})
+        cur = nxt
+    cpf = "cases.%d." % ci
+    c0 = base["cases"][ci]
+    if "trail" in R["disable"] and c0["trail"]["mode"] != "none":
+        force("trail", "ট্রেইলিং SL", [(cpf + "trail.mode", "none")], c0["trail"]["mode"], "বন্ধ")
+    if "tp" in R["disable"] and c0["tp"]["mode"] != "none":
+        force("tp", "ফাইনাল টার্গেট", [(cpf + "tp.mode", "none")], "%s %s" % (c0["tp"]["mode"], c0["tp"]["val"]), "নেই")
+    if "be" in R["disable"] and c0["be"]["on"]:
+        force("be", "ব্রেকইভেন", [(cpf + "be.on", False)], "চালু", "বন্ধ")
+    if "tg" in R["disable"] and c0["tg"]["on"]:
+        force("tg", "T1/T2 বুকিং", [(cpf + "tg.on", False)], "চালু", "বন্ধ")
+    if "ts" in R["disable"] and c0.get("time_stop"):
+        force("ts", "টাইম-স্টপ", [(cpf + "time_stop", 0)], str(c0.get("time_stop")), "বন্ধ")
+    if R["strike_rule"] == "atm" and c0["strike"]["mode"] == "offset":
+        force("strike", "স্ট্রাইক", [(cpf + "strike.off", 0)], "%+d" % int(float(c0["strike"]["off"])), "ATM")
+        fz.add("strike")
+
+    def get(path, s=None):
+        o = s if s is not None else cur
+        for k in path.split("."):
+            o = o[int(k)] if isinstance(o, list) else o[k]
+        return o
+
+    def run_stage(key, label, cands, note=None, state=None, lots_override=None):
+        """cands: [(disp, [(path, val)...], ordered)]। state: যে সেটিংসের ওপর চালাবে (default cur)"""
+        nonlocal cur
+        basis = state if state is not None else cur
+        rows, ckey = [], _ck(basis)
+        if runs[0] >= max_runs:
+            return None
+        if ALIAS.get(key, key) in fz:
+            return basis if state is not None else None
+        seen = set()
+        for disp, muts, ordd in cands:
+            s = copy.deepcopy(basis)
+            for p, v in muts:
+                set_path(s, p, v)
+            kk = _ck(s)
+            if kk in seen:
+                continue
+            seen.add(kk)
+            st = ev(s)
+            rows.append({"v": disp, "ord": ordd, "cur": kk == ckey, "muts": muts, "st": st})
+        if not any(r["cur"] for r in rows):
+            rows.insert(0, {"v": "বর্তমান", "ord": False, "cur": True, "muts": [], "st": ev(basis)})
+        for r in rows:
+            r["sc"] = scoref(r["st"]["train"], min_n)
+            r["sc_te"] = scoref(r["st"]["test"], 3) if r["st"]["test"]["n"] else None
+        ords = [r for r in rows if r["ord"]]
+        sm = _smooth([r["sc"] for r in ords])
+        for r, v in zip(ords, sm):
+            r["sm"] = v
+        for r in rows:
+            r.setdefault("sm", r["sc"])
+        cr = next(r for r in rows if r["cur"])
+        valid = [r for r in rows if r["sm"] is not None]
+        best = max(valid, key=lambda r: r["sm"]) if valid else cr
+        cs_ = cr["sm"] if cr["sm"] is not None else -1e9
+        picked = False
+        if best is not cr and best["sm"] is not None and best["sm"] - cs_ >= max(0.03, 0.05 * abs(cs_)) and best["muts"]:
+            picked = True
+        plateau = "–"
+        if picked and best["ord"]:
+            i = ords.index(best)
+            nb = [ords[j]["sc"] for j in (i - 1, i + 1) if 0 <= j < len(ords)]
+            if len(nb) < 2:
+                plateau = "প্রান্তে (রেঞ্জের বাইরেও ভালো হতে পারে)"
+            elif best["sc"] and best["sc"] > 0 and all(x is not None and x >= 0.6 * best["sc"] for x in nb):
+                plateau = "স্থিতিশীল ✓"
+            else:
+                plateau = "স্পাইক ⚠ (আশপাশের মান খারাপ — ওভারফিট ঝুঁকি)"
+        out = {"key": key, "label": label, "note": note, "picked": picked, "plateau": plateau,
+               "rows": [{"v": r["v"], "cur": r["cur"], "pick": bool(picked and r is best),
+                         "sc": r["sc"], "tr": _tr(r["st"]["train"]), "te": _tr(r["st"]["test"])} for r in rows]}
+        stages.append(out)
+        if picked:
+            gain = best["st"]["train"]["net"] - cr["st"]["train"]["net"]
+            gain_te = best["st"]["test"]["net"] - cr["st"]["test"]["net"]
+            changes.append({"key": key, "label": label, "from": cr["v"], "to": best["v"], "muts": best["muts"],
+                            "d_train": float(gain), "d_test": float(gain_te), "plateau": plateau,
+                            "dd_from": float(cr["st"]["train"]["dd"]), "dd_to": float(best["st"]["train"]["dd"])})
+            nxt = copy.deepcopy(basis)
+            for p, v in best["muts"]:
+                set_path(nxt, p, v)
+            if state is None:
+                cur = nxt
+            return nxt
+        return basis if state is not None else None
+
+    mode_s = cur["cases"][ci]["strike"]["mode"]
+    # ---- স্ট্রাইক ----
+    if mode_s == "offset":
+        rng_ = (-2, -1, 0, 1, 2) if quick else (-3, -2, -1, 0, 1, 2, 3)
+        if R["strike_rule"] == "no_itm":
+            rng_ = tuple(v for v in rng_ if v >= 0)
+        elif R["strike_rule"] == "no_otm":
+            rng_ = tuple(v for v in rng_ if v <= 0)
+        run_stage("strike", "স্ট্রাইক (ATM থেকে ধাপ; − = ITM, + = OTM)",
+                  [("%+d" % v if v else "ATM", [(cp + "strike.off", v)], True) for v in rng_])
+    else:
+        run_stage("strike", "স্ট্রাইক (লক্ষ্য প্রিমিয়াম ₹)",
+                  [("₹%d" % v, [(cp + "strike.prem", v)], True) for v in (100, 150, 200, 300, 400, 500)])
+
+    def sl_stage():
+        vals = (10, 15, 20, 25, 30, 40) if quick else (8, 10, 12, 15, 18, 20, 25, 30, 35, 40, 50)
+        if R["sl_max"]:
+            vals = tuple(v for v in vals if v <= R["sl_max"])
+        if R["sl_min"]:
+            vals = tuple(v for v in vals if v >= R["sl_min"])
+        c = [("%d%%" % v, [(cp + "sl.mode", "pct"), (cp + "sl.val", float(v))], True) for v in vals]
+        if not (R["sl_max"] or R["sl_min"]):
+            c.append(("SL নেই", [(cp + "sl.mode", "none")], False))
+        run_stage("sl", "স্টপ লস (এন্ট্রি প্রিমিয়ামের %)", c)
+
+    def tp_stage():
+        vals = (30, 50, 80, 120) if quick else (20, 30, 40, 50, 60, 80, 100, 150)
+        c = [("%d%%" % v, [(cp + "tp.mode", "pct"), (cp + "tp.val", float(v))], True) for v in vals]
+        c.append(("টার্গেট নেই", [(cp + "tp.mode", "none")], False))
+        if cur["cases"][ci]["sl"]["mode"] != "none" and not quick:
+            c += [("RR %.1f×" % v, [(cp + "tp.mode", "rr"), (cp + "tp.val", v)], False) for v in (1.5, 2.0, 3.0)]
+        run_stage("tp", "ফাইনাল টার্গেট", c)
+
+    def trail_stage():
+        c = [("ট্রেইল নেই", [(cp + "trail.mode", "none")], False)]
+        vs, acts = ((10, 15, 20), (0, 10)) if quick else ((8, 10, 15, 20, 25), (0, 10, 20))
+        for v in vs:
+            for a in acts:
+                c.append(("পিক থেকে %d%% পিছনে (চালু +%d%% থেকে)" % (v, a),
+                          [(cp + "trail.mode", "pct"), (cp + "trail.val", float(v)), (cp + "trail.act", float(a))], False))
+        for tg_, mv in ((10, 5), (15, 10), (20, 10), (30, 15)):
+            c.append(("স্টেপ: +%d%% সরলে SL +%d%%" % (tg_, mv),
+                      [(cp + "trail.mode", "step"), (cp + "trail.unit", "pct"), (cp + "trail.trig", float(tg_)),
+                       (cp + "trail.move", float(mv))], False))
+        run_stage("trail", "ট্রেইলিং SL", c)
+
+    def be_stage():
+        c = [("ব্রেকইভেন বন্ধ", [(cp + "be.on", False)], False)]
+        for v in (10, 15, 20, 30):
+            c.append(("+%d%% হলে SL = এন্ট্রি" % v, [(cp + "be.on", True), (cp + "be.val", float(v))], False))
+        run_stage("be", "ব্রেকইভেন", c)
+
+    sl_stage()
+    tp_stage()
+    trail_stage()
+    be_stage()
+
+    # ---- আংশিক বুকিং T1/T2 ----
+    tg_block = None
+    if not quick and "tg" not in fz:
+        L0 = cur["general"]["lots"]
+        lots_eff = L0 if L0 >= 2 else 4
+        st_t = copy.deepcopy(cur)
+        st_t["general"]["lots"] = lots_eff
+        state0 = copy.deepcopy(st_t)
+        pre_n = len(changes)
+        pre_st = len(stages)
+        stT = copy.deepcopy(state0)
+        cands = [("T1 বন্ধ", [(cp + "tg.on", False)], False)]
+        for v in (15, 20, 25, 30, 40, 50):
+            for q in (33, 50):
+                cands.append(("T1 +%d%%-এ %d%% বুক" % (v, q),
+                              [(cp + "tg.on", True), (cp + "tg.unit", "pct"), (cp + "tg.t1.val", float(v)),
+                               (cp + "tg.t1.qty", float(q)), (cp + "tg.t2.on", False)], False))
+        s1 = run_stage("t1", "Target 1 (আংশিক বুকিং)", cands, "লট ≥ ২ লাগে; এখানে %d লটে মাপা" % lots_eff, state=stT)
+        s2 = s1
+        if s1 is not None and s1["cases"][ci]["tg"]["on"]:
+            t1v = s1["cases"][ci]["tg"]["t1"]["val"]
+            c2 = [("T2 বন্ধ", [(cp + "tg.t2.on", False)], False)]
+            for m_ in (1.5, 2.0, 3.0):
+                for q in (25, 50):
+                    c2.append(("T2 +%d%%-এ %d%% বুক" % (round(t1v * m_), q),
+                               [(cp + "tg.t2.on", True), (cp + "tg.t2.val", float(round(t1v * m_))),
+                                (cp + "tg.t2.qty", float(q)), (cp + "tg.a2.mode", "t1")], False))
+            s2 = run_stage("t2", "Target 2 (আংশিক বুকিং)", c2, state=s1) or s1
+            c3 = [("T1-এর পর SL সরবে না", [(cp + "tg.a1.mode", "none")], False),
+                  ("T1-এর পর SL = এন্ট্রি", [(cp + "tg.a1.mode", "be")], False),
+                  ("T1-এর পর SL = এন্ট্রি +৫% লক", [(cp + "tg.a1.mode", "lock"), (cp + "tg.a1.val", 5.0)], False)]
+            s3 = run_stage("a1", "T1-এর পর SL কোথায়", c3, state=s2) or s2
+            tg_final = s3
+        else:
+            tg_final = s1
+        t_changes = changes[pre_n:]
+        if L0 >= 2:
+            cur = tg_final if tg_final is not None else cur
+        else:
+            cur_tg = cur   # লট ১ হলে মূল সাজেশনে T-সেটিং ঢোকে না
+        tg_block = {"lots_used": lots_eff, "applied_in_main": L0 >= 2,
+                    "changes": [c["label"] + ": " + str(c["to"]) for c in t_changes],
+                    "d_train": float(sum(c["d_train"] for c in t_changes)),
+                    "d_test": float(sum(c["d_test"] for c in t_changes)),
+                    "settings": {k: tg_final["cases"][ci]["tg"][k] for k in ("on", "unit", "t1", "t2", "a1", "a2")} if tg_final else None,
+                    "base_test": _tr(ev(state0)["test"]), "base_train": _tr(ev(state0)["train"]),
+                    "new_test": _tr(ev(tg_final)["test"]) if tg_final else None,
+                    "new_train": _tr(ev(tg_final)["train"]) if tg_final else None}
+        if L0 < 2:
+            # মূল সাজেশনের changes থেকে T-ধাপ সরানো (লট ১-এ প্রযোজ্য নয়), আলাদা ব্লকে দেখানো হবে
+            del changes[pre_n:]
+        for st_ in stages[pre_st:]:
+            st_["sub"] = True
+
+    # ---- সময়, ট্রেড-সংখ্যা ----
+    if not quick:
+        w1 = ("09:20", "09:30", "09:45", "10:00", "10:30")
+        w2 = ("11:00", "12:00", "13:00", "14:00", "14:30")
+        run_stage("ts", "টাইম-স্টপ (মিনিট, ০ = বন্ধ)",
+                  [("বন্ধ" if v == 0 else "%d মিনিট" % v, [(cp + "time_stop", v)], False) for v in (0, 15, 30, 45, 60, 90)])
+        run_stage("wf", "এন্ট্রি শুরু", [(v, [("general.win_from", v)], True) for v in w1])
+        run_stage("wt", "এন্ট্রি শেষ", [(v, [("general.win_to", v)], True) for v in w2])
+        run_stage("mt", "দিনে সর্বোচ্চ ট্রেড", [(str(v), [("general.max_trades", v)], True) for v in (1, 2, 3, 4, 5)])
+        # দ্বিতীয় পাস: বদলানো ভিত্তিতে SL/TP/ট্রেইল আবার (পরস্পরের প্রভাব)
+        if changes:
+            p2 = len(stages)
+            sl_stage(); tp_stage(); trail_stage()
+            for st_ in stages[p2:]:
+                st_["label"] += " — ২য় পাস (বদলানো ভিত্তিতে)"
+
+    # ---- একই প্যারামিটার দুই পাসে বদলালে একত্র করা ----
+    merged = {}
+    for c in changes:
+        m = merged.get(c["key"])
+        if m is None:
+            merged[c["key"]] = dict(c)
+        else:
+            m["to"], m["muts"], m["plateau"] = c["to"], c["muts"], c["plateau"]
+            m["d_train"] += c["d_train"]
+            m["d_test"] += c["d_test"]
+            m["dd_to"] = c["dd_to"]
+    changes[:] = [c for c in merged.values() if not (c["from"] == c["to"])]
+
+    # ---- যাচাই ----
+    fin = ev(cur)
+    f_tr, f_te, f_all = fin["train"], fin["test"], fin["all"]
+    b_tr, b_te, b_all = b_st["train"], b_st["test"], b_st["all"]
+    msgs, level = [], "pass"
+    sb_tr, sf_tr = scoref(b_tr, 1), scoref(f_tr, 1)
+    sb_te, sf_te = scoref(b_te, 1), scoref(f_te, 1)
+    if not changes:
+        level = "keep"
+        msgs.append("বর্তমান সেটিং ইতিমধ্যেই এই ডেটায় প্রায় সেরা — বদলানোর মতো স্পষ্ট উন্নতি পাওয়া যায়নি।")
+    else:
+        if f_te["n"] < 10:
+            level = "warn"
+            msgs.append("TEST অংশে ট্রেড মাত্র %d টি — যাচাই দুর্বল।" % f_te["n"])
+        elif f_te["net"] <= 0:
+            level = "fail"
+            msgs.append("TEST অংশে সাজেশনের নেট ঋণাত্মক (%s ₹) — সম্ভবত ওভারফিট।" % round(f_te["net"]))
+        elif sb_te is not None and sf_te is not None and sb_te > 0 and sf_te < 0.8 * sb_te:
+            level = "fail"
+            msgs.append("TEST-এ সাজেশন বর্তমানের চেয়ে খারাপ (স্কোর %.2f বনাম %.2f) — ওভারফিট সম্ভাবনা।" % (sf_te, sb_te))
+        elif f_te["net"] < b_te["net"] and R["goal"] in ("balanced", "profit"):
+            level = "warn"
+            msgs.append("TEST-এ নেট কিছুটা কমেছে (%s → %s ₹) কিন্তু ড্রডাউন/স্কোর মিলিয়ে দেখুন।" % (round(b_te["net"]), round(f_te["net"])))
+        else:
+            msgs.append("TEST অংশে (যেখানে বাছাই করা হয়নি) সাজেশন বর্তমানের চেয়ে ভালো বা সমান — ইতিবাচক লক্ষণ।")
+        bad = [c["label"] for c in changes if c["d_test"] < 0]
+        for c in changes:
+            c["test_ok"] = bool(c["d_test"] >= 0)
+        if bad:
+            level = "warn" if level == "pass" else level
+            msgs.append("এই পরিবর্তনগুলো TEST অংশে উল্টো ফল দিয়েছে (শুধু TRAIN-এ ভালো): %s — এগুলো প্রয়োগে সতর্ক থাকুন, বা বাদ দিন।" % "; ".join(bad))
+        if any("স্পাইক" in c["plateau"] for c in changes):
+            level = "warn" if level == "pass" else level
+            msgs.append("কিছু সাজেশন 'স্পাইক' — আশপাশের মান খারাপ, তাই ওই মান ভাগ্যের ফল হতে পারে।")
+
+    # ---- অনুরোধ অনুযায়ী ফলাফলের রিপোর্ট (সৎভাবে: লক্ষ্য পূরণ হলো কি না) ----
+    def pc(a, b):
+        return (100.0 * (a - b) / abs(b)) if b else 0.0
+    goal_rep = None
+    if R["goal"] != "balanced" or R["understood"]:
+        d_tr = pc(abs(f_tr["dd"]), abs(b_tr["dd"]))
+        d_te = pc(abs(f_te["dd"]), abs(b_te["dd"])) if b_te["n"] and f_te["n"] else None
+        goal_rep = {"goal": R["goal"], "dd_change_train": d_tr, "dd_change_test": d_te,
+                    "net_change_train": pc(f_tr["net"], b_tr["net"]),
+                    "net_change_test": pc(f_te["net"], b_te["net"]) if b_te["n"] else None,
+                    "win_from": b_all["win"], "win_to": f_all["win"], "pf_from": b_all["pf"], "pf_to": f_all["pf"],
+                    "trades_from": b_all["n"], "trades_to": f_all["n"]}
+        if R["goal"] == "dd":
+            tgt = None
+            if R.get("dd_cap_abs"):
+                tgt = R["dd_cap_abs"]
+            elif R.get("dd_cap_pct"):
+                tgt = cap * R["dd_cap_pct"] / 100.0
+            elif R.get("cut"):
+                tgt = abs(b_tr["dd"]) * (1 - R["cut"] / 100.0)
+            if tgt is not None:
+                ok_ = abs(f_tr["dd"]) <= tgt * 1.001
+                goal_rep["target"] = float(tgt)
+                goal_rep["target_met"] = bool(ok_)
+                msgs.append(("✓ ড্রডাউন লক্ষ্য (%s) পূরণ হয়েছে (TRAIN: %s)।" if ok_ else
+                             "✗ ড্রডাউন লক্ষ্য (%s) পূরণ করা গেল না — এই স্ট্র্যাটেজি ও পরীক্ষিত মানের মধ্যে সবচেয়ে কাছেরটা দেওয়া হলো (TRAIN: %s)।") % (inr_(tgt), inr_(abs(f_tr["dd"]))))
+            if d_te is not None and d_te > 0:
+                level = "warn" if level in ("pass", "keep") else level
+                msgs.append("TEST অংশে ড্রডাউন কমেনি, বরং %.0f%% বেড়েছে — কমানোটা শুধু TRAIN-এ কাজ করেছে।" % d_te)
+    res_fin = backtest(D, cur, light=False)
+    res_base = backtest(D, base, light=False)
+    tf_, tb_ = res_fin["trades"], res_base["trades"]
+    mc_f = _boot(np.array([t["net"] for t in tf_], float), cap)
+    mc_b = _boot(np.array([t["net"] for t in tb_], float), cap)
+    an = res_fin.get("an", {})
+    ex_ = an.get("exc", {})
+    reach = {}
+    if tf_:
+        mf = np.array([t["mfe"] for t in tf_], float)
+        reach = {str(x): float(100 * np.mean(mf >= x)) for x in (10, 15, 20, 30, 40, 50, 75, 100)}
+    warns = []
+    if f_all["n"] < 100:
+        warns.append("মোট ট্রেড %d — ১০০-র কম সংখ্যায় যেকোনো সাজেশন ভরসাযোগ্য নয়।" % f_all["n"])
+    nwin = int(round(f_all["n"] * f_all["win"] / 100.0))
+    if nwin < 40:
+        warns.append("জেতা ট্রেড মাত্র ~%d টি — লাভের গড়/ট্রেইল-টার্গেটের হিসাব অস্থির হবে।" % nwin)
+    warns.append("সবকিছু ঐতিহাসিক ডেটার ওপর; লট সাইজ বদল, স্লিপেজ, লাইভ ফিল আর বাজার-চরিত্র বদলে ফল আলাদা হতে পারে। চালু করার আগে পেপার ট্রেড করুন।")
+    if meta0.get("split_date"):
+        warns.append("TRAIN/TEST ভাগ: %s তারিখের আগে TRAIN (বাছাই), পরে TEST (যাচাই)।" % meta0["split_date"])
+    secs = time.time() - t0
+    return {"case": cur["cases"][ci]["name"], "case_idx": ci, "quick": quick, "runs": runs[0], "secs": secs,
+            "split_date": meta0.get("split_date"), "split": G["split"],
+            "base": {"train": _tr(b_tr), "test": _tr(b_te), "all": _tr(b_all)},
+            "final": {"train": _tr(f_tr), "test": _tr(f_te), "all": _tr(f_all)},
+            "changes": changes, "stages": stages, "tg": tg_block,
+            "req": {"text": (opts or {}).get("req", ""), "goal": R["goal"], "understood": R["understood"],
+                    "ignored": R["ignored"]},
+            "goal_rep": goal_rep,
+            "validation": {"level": level, "msgs": msgs},
+            "mc": {"final": mc_f, "base": mc_b},
+            "diag": {"buckets": _bucket_diag(tf_), "reach": reach,
+                     "mae_w": ex_.get("mae_w"), "mfe_w": ex_.get("mfe_w"), "give_med": ex_.get("give_med"),
+                     "by_reason": an.get("by_reason", [])},
+            "warnings": warns,
+            "apply": [{"path": p, "value": v} for c in changes for p, v in c["muts"]],
+            "score_note": "স্কোর = নেট লাভ ÷ (সর্বোচ্চ ড্রডাউন + ২% মূলধন); বাছাইয়ে পাশের মানের সাথে মসৃণ করা হয় যাতে একক 'ভাগ্যবান' মান না জেতে।"}
+
+
+
+
+
+# =====================================================================
 #  Advisor v2 — রুল অ্যাব্লেশন, ফিল্টার মাইনিং, স্মার্ট সার্চ, রোলিং Walk-Forward
 # =====================================================================
 def _seg_edges(dates, k):
@@ -6882,6 +7052,8 @@ def advise2(D, raw, opts, progress=None):
     return out
 
 
+
+
 # =====================================================================
 #  Advisor v3 — জিরো-লিকেজ কোয়ান্ট বিশেষজ্ঞ (BUY/SELL সচেতন)
 #   * সব বাছাই/র‍্যাংকিং শুধু TRAIN-এ; TEST কেবল শেষে রিপোর্টে
@@ -6907,8 +7079,10 @@ def _fmt_leg_val(v):
     return "%g" % v if isinstance(v, (int, float)) else str(v)
 
 
-def advise3(D, raw, opts, progress=None):
+def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
+    opts = opts or {}
+    REQ = _merge_constraints(parse_request(opts.get("req") or opts.get("request") or ""), opts.get("constraints"))
     base = norm_settings(raw)
     G = base["general"]
     cap = float(G["capital"])
@@ -6979,13 +7153,15 @@ def advise3(D, raw, opts, progress=None):
                 pos += 1
         return pos / float(K)
 
+    cap_eff = _cap_eff(bt_tr, cap)
+    base_dd_tr = abs(calc_stats(bt_tr, cap)["dd"])
+
     def tscore(trs):
-        """শুধু TRAIN-ভিত্তিক স্কোর: নেট÷(DD+২%মূলধন) × (০.৫+০.৫×ট্রেন-সাব-সেগমেন্টে লাভের হার)"""
+        """শুধু TRAIN-ভিত্তিক Q-স্কোর: Net ÷ (CVaR95·√Nd + 0.5|DD| + 0.02·Cap_eff) × (0.5+0.5·SegPos) × Φ_skew; লক্ষ্য/DD-সীমা অনুযায়ী ওজনযুক্ত"""
         tr = TR(trs)
         if len(tr) < max(10, int(0.55 * len(bt_tr))):
             return None
-        st = calc_stats(tr, cap)
-        return float(st["net"] / (abs(st["dd"]) + 0.02 * cap)) * (0.5 + 0.5 * seg_pos_tr(tr))
+        return _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
 
     st_b = lambda trs: calc_stats(trs, cap)
     base_ts = tscore(bt)
@@ -7101,6 +7277,7 @@ def advise3(D, raw, opts, progress=None):
         s["cases"][ci]["time_stop"] = int(v)
     knob("ts", "টাইম-স্টপ (মিনিট)", [0, 15, 30, 45, 60, 90, 120], s_ts, lambda s: int(s["cases"][ci].get("time_stop", 0) or 0))
 
+    knobs, cnotes = apply_constraints_to_knobs(knobs, REQ, base)
     order = [k["key"] for k in knobs]
     kmap = {k["key"]: k for k in knobs}
 
@@ -7222,15 +7399,19 @@ def advise3(D, raw, opts, progress=None):
                 return None
             return None if v is None or not np.isfinite(v) else float(v)
         per_feat = {}
-        for f in ("adx", "rsi", "bodyatr", "cprw", "gap", "bbw", "minsopen", "atr"):
+        for f in ("adx", "rsi", "bodyatr", "cprw", "gap", "bbw", "minsopen", "atr", "rvol", "nr7", "fvgb", "vrpz"):
             vals = np.array([val(f, t) if val(f, t) is not None else np.nan for t in tr_b], float)
             ok = np.isfinite(vals)
             if ok.sum() < 30:
                 continue
             lst = []
+            seen_thr = set()
             for q in (20, 30, 40, 50, 60, 70, 80):
                 thr = float(np.round(np.percentile(vals[ok], q), 2))
                 for op in ("above", "below"):
+                    if (op, thr) in seen_thr:
+                        continue
+                    seen_thr.add((op, thr))
                     keep = ok & ((vals > thr) if op == "above" else (vals < thr))
                     if keep.sum() < max(20, 0.4 * len(tr_b)):
                         continue
@@ -7396,6 +7577,44 @@ def advise3(D, raw, opts, progress=None):
                 k["set"](s, k["vals"][j])
         return s
 
+    # ---- এন্ট্রি–এক্সিট যুগ্ম পরিমার্জন: এন্ট্রি বদলালে এক্সিট-নবের সেরা মান বদলাতে পারে (শুধু TRAIN স্কোর) ----
+    coupling = {"applied": False, "rounds": 0, "gain_pct": 0.0, "runs": 0}
+    if (entry_final_s["cases"][ci]["entry"] != base["cases"][ci]["entry"] or entry_final_s["cases"][ci]["exit"] != base["cases"][ci]["exit"]
+            or entry_final_s["ind"] != base["ind"]):
+        cur_ix_b = dict(bal["ix"])
+        cur_sc_b = tscore(run(apply_entry_to(cur_ix_b))["trades"])
+        sc0_b = cur_sc_b
+        budget = 18 if lite else 40
+        used = 0
+        for rnd in range(2):
+            moved = False
+            for k in order:
+                for dl in (-1, 1):
+                    if used >= budget:
+                        break
+                    j = (cur_ix_b[k] if cur_ix_b[k] is not None else 0) + dl
+                    if not (0 <= j < len(kmap[k]["vals"])):
+                        continue
+                    ni = dict(cur_ix_b)
+                    ni[k] = j
+                    used += 1
+                    try:
+                        sc_n = tscore(run(apply_entry_to(ni))["trades"])
+                    except Exception:
+                        continue
+                    if sc_n is not None and cur_sc_b is not None and sc_n > cur_sc_b * 1.02:
+                        cur_ix_b, cur_sc_b, moved = ni, sc_n, True
+            coupling["rounds"] = rnd + 1
+            if not moved:
+                break
+        coupling["runs"] = used
+        if cur_ix_b != bal["ix"] and sc0_b is not None and cur_sc_b is not None:
+            bal = dict(bal)
+            bal["ix"] = cur_ix_b
+            coupling["applied"] = True
+            coupling["gain_pct"] = float(100.0 * (cur_sc_b / sc0_b - 1.0)) if sc0_b > 0 else 0.0
+    out["coupling"] = coupling
+
     def pack(trs):
         a, b2 = TR(trs), TE(trs)
         return {"all": _tr(calc_stats(trs, cap)), "train": _tr(calc_stats(a, cap)), "test": _tr(calc_stats(b2, cap)), "seg_pos": seg_pos_all(trs), "sc": tscore(trs)}
@@ -7557,7 +7776,7 @@ def advise3(D, raw, opts, progress=None):
     pr_rows, rng2 = [], np.random.default_rng(23)
     fin_net = float(sum(t["net"] for t in P_bal["_tr"]))
     if num_paths:
-        for _ in range(8 if lite else 14):
+        for _ in range(((16 if lite else 30) if v4 else (8 if lite else 14))):
             s = copy.deepcopy(s_fin)
             for pth in num_paths:
                 o_ = s
@@ -7606,11 +7825,21 @@ def advise3(D, raw, opts, progress=None):
     nf = np.array(sorted([t["net"] for t in P_bal["_tr"]], reverse=True), float)
     kf = max(1, int(round(0.05 * len(nf))))
     c_out = cl(100.0 * float(nf[kf:].sum()) / fin_net) if fin_net > 0 else 0.0
+    out["slip2x_net"] = n2f
+    tail = tail_risk_stats(dpa, cap)
+    dsr_ = deflated_sharpe_ratio(dpa, max(1, runs[0]), capital=cap)
+    st_fin_all = calc_stats(P_bal["_tr"], cap)
+    out["quant"] = {"tail": tail, "dsr": dsr_, "n_trials": int(runs[0]), "skew": float(st_fin_all.get("skew", 0.0)), "cvar95_trade": float(st_fin_all.get("cvar95_trade", 0.0)),
+                    "kelly_q": float(st_fin_all.get("kelly_q", 0.0))}
     comps = [("নমুনার আকার", c_sample, 15), ("OOS / Walk-Forward টিকে থাকা", c_oos, 25), ("ঝুঁকি-সমন্বিত রিটার্ন (Sharpe)", c_risk, 20),
              ("প্যারামিটার স্থিতিশীলতা", c_pert, 20), ("খরচ-সহনশীলতা (২× স্লিপেজ)", c_cost, 10), ("আউটলায়ার-মুক্ততা", c_out, 10)]
     score = sum(v * w for _, v, w in comps) / 100.0
+    dsr_warn = None
+    if dsr_.get("dsr") is not None and dsr_["dsr"] < 0.90:
+        dsr_warn = "Deflated Sharpe %.2f < 0.90: %d বার সেটিং চেষ্টা ধরলে এই Sharpe ভাগ্যের ফলও হতে পারে; স্কোর সর্বোচ্চ ৬৫-তে সীমিত।" % (dsr_["dsr"], int(runs[0]))
+        score = min(score, 65.0)
     out["health"] = {"score": round(score, 1), "grade": "A" if score >= 75 else "B" if score >= 60 else "C" if score >= 45 else "D",
-                     "parts": [{"k": k, "v": round(v, 0), "w": w} for k, v, w in comps]}
+                     "parts": [{"k": k, "v": round(v, 0), "w": w} for k, v, w in comps], "dsr_warning": dsr_warn}
 
     # ============ ১১) রায় ============
     msgs, level = [], "pass"
@@ -7635,7 +7864,13 @@ def advise3(D, raw, opts, progress=None):
     if not P_bal["changes"]:
         level = "keep"
         msgs.append("বর্তমান সেটিংই TRAIN-এ সেরা — বদলানোর স্পষ্ট কারণ পাওয়া যায়নি।")
+    if dsr_warn:
+        level = "warn" if level == "pass" else level
+        msgs.append(dsr_warn)
     out["validation"] = {"level": level, "msgs": msgs}
+    out["constraints"] = {"goal": REQ["goal"], "dd_cap_pct": REQ.get("dd_cap_pct"), "dd_cap_abs": REQ.get("dd_cap_abs"), "frozen": sorted(REQ["freeze"]),
+                          "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
+    out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
     out["runs"] = runs[0]
     out["secs"] = time.time() - t0
@@ -7645,6 +7880,207 @@ def advise3(D, raw, opts, progress=None):
                        "সার্চে ~%d সেটিং-সংযোগ চালানো হয়েছে; বেশি চেষ্টা = বেশি ভাগ্যের ঝুঁকি — রায় Walk-Forward, TEST ও পারটারবেশন দেখে নিন।" % len(pool)]
     return out
 
+
+
+
+# =====================================================================
+#  GB-QAI v4 — সীমাবদ্ধতা, Q-স্কোর, ব্লক-বুটস্ট্র্যাপ MC, প্রমোশন-গেট, advise_v4
+# =====================================================================
+def _merge_constraints(R, extra):
+    """parse_request-এর ফল + কাঠামোবদ্ধ constraints dict ({goal, dd_cap_pct, dd_cap_abs, freeze[], disable[], sl_max, sl_min, keep_trades})"""
+    if not isinstance(extra, dict):
+        return R
+    if extra.get("goal") in ("balanced", "dd", "profit", "win", "pf"):
+        R["goal"] = extra["goal"]
+    for k in ("dd_cap_pct", "dd_cap_abs", "sl_max", "sl_min", "keep_trades"):
+        try:
+            v = extra.get(k)
+            if v is not None and float(v) > 0:
+                R[k] = float(v)
+        except (TypeError, ValueError):
+            pass
+    for k in ("freeze", "disable"):
+        for x in (extra.get(k) or []):
+            if x in ("sl", "tp", "trail", "be", "strike", "ts", "ols", "msl", "mtp"):
+                R[k].add(x)
+                R["understood"].append("%s: %s" % ("স্থির" if k == "freeze" else "বন্ধ", x))
+    return R
+
+
+def apply_constraints_to_knobs(knobs, R, base=None):
+    """ব্যবহারকারীর শর্ত নবে প্রয়োগ। freeze → বর্তমান মানই একমাত্র বিকল্প (base দিলে); disable → বন্ধ-মান; sl_min/sl_max → SL-গ্রিড ছাঁটাই।
+    ফেরত: (knobs, notes[])"""
+    notes = []
+    off_val = {"ts": [0], "msl": [0], "mtp": [0], "ols": ["none"]}
+    for k in knobs:
+        key = k["key"]
+        if key in R.get("disable", ()):
+            k["vals"] = off_val.get(key, [None])
+            notes.append("%s বন্ধ রাখা হয়েছে" % k["label"])
+            continue
+        if key in R.get("freeze", ()) and base is not None:
+            try:
+                k["vals"] = [k["get"](base)]
+                notes.append("%s স্থির (পরিবর্তনযোগ্য নয়)" % k["label"])
+            except Exception:
+                pass
+            continue
+        if key == "sl" and (R.get("sl_max") or R.get("sl_min")):
+            lo, hi = R.get("sl_min") or 0.0, R.get("sl_max") or 1e9
+            keep = [v for v in k["vals"] if isinstance(v, (int, float)) and lo <= v <= hi]
+            if keep:
+                k["vals"] = keep
+                notes.append("SL সীমা %s–%s%%" % ("%g" % lo if lo else "০", "%g" % hi if hi < 1e9 else "∞"))
+    return knobs, notes
+
+
+def _cap_eff(trades, cap):
+    """কার্যকর মূলধন: ট্রেডে মার্জিন/আউটলে থাকলে তার P90, নইলে নিজস্ব মূলধন"""
+    m = [float(t.get("margin") or 0.0) for t in trades if t.get("margin")]
+    if len(m) >= 10:
+        return float(max(0.25 * cap, min(cap, np.percentile(m, 90))))
+    return float(cap)
+
+
+def _qscore_train(tr, cap, cap_eff, days, segpos, R, base_dd):
+    """Q = Net ÷ (CVaR95_দৈনিক·√Nd + 0.5·|DD| + 0.02·Cap_eff) × (0.5+0.5·SegPos) × Φ_skew
+    Φ_skew = max(0.45, 1 + 0.15·min(0, skew)); লক্ষ্য-ভেদে DD/টেইল ওজন বদলায়; DD-সীমা ছাড়ালে বর্গ-শাস্তি।"""
+    st = calc_stats(tr, cap)
+    dp = {}
+    for t in tr:
+        dp[t["date"]] = dp.get(t["date"], 0.0) + t["net"]
+    dv = np.array([dp.get(d, 0.0) for d in days], float) if days else np.array([x for x in dp.values()], float)
+    nd = max(len(dv), 1)
+    tl = tail_risk_stats(dv, cap)
+    cvar = float(tl.get("cvar95") or 0.0)
+    dd = abs(float(st["dd"]))
+    g = R.get("goal", "balanced")
+    ddw = {"dd": 1.5, "profit": 0.15}.get(g, 0.5)
+    den = cvar * math.sqrt(nd) + ddw * dd + 0.02 * cap_eff
+    if den <= 0:
+        return None
+    phi = max(0.45, 1.0 + 0.15 * min(0.0, float(tl.get("skew") or 0.0)))
+    q = float(st["net"]) / den * (0.5 + 0.5 * float(segpos)) * phi
+    if g == "win" and st["pf"] >= 1:
+        q *= float(st["win"]) / 50.0
+    elif g == "pf":
+        q = (float(st["pf"]) - 1.0) * math.sqrt(max(st["n"], 1)) / 10.0 * (0.5 + 0.5 * float(segpos)) * phi
+    lim = None
+    if R.get("dd_cap_abs"):
+        lim = float(R["dd_cap_abs"])
+    elif R.get("dd_cap_pct"):
+        lim = cap * float(R["dd_cap_pct"]) / 100.0
+    elif g == "dd" and R.get("cut") and base_dd:
+        lim = base_dd * (1 - float(R["cut"]) / 100.0)
+    if lim and dd > lim:
+        f = (lim / dd) ** 2
+        q = q * f if q > 0 else q / f
+    return float(q)
+
+
+def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
+    """দিন-ব্লক বুটস্ট্র্যাপ MC: দৈনিক P&L-কে ৫-দিনের ব্লকে পুনর্নমুনা (ক্রমিক-সম্পর্ক বজায় থাকে)।
+    ফেরত: P5/25/50/75/95 ইক্যুইটি-পথ, dd_p50, dd_p95, p_profit, p_ruin (মূলধনের ৫০% ক্ষয়), cap20"""
+    dp = {}
+    for t in trades:
+        dp[t["date"]] = dp.get(t["date"], 0.0) + t["net"]
+    days = sorted(dp)
+    if len(days) < 2 * block_days + 2:
+        return None
+    x = np.array([dp[d] for d in days], float)
+    nd = len(x)
+    nb = int(math.ceil(nd / float(block_days)))
+    rng = np.random.default_rng(seed)
+    N = int(max(300, min(int(n), 2_000_000 // max(nd, 1))))
+    st = rng.integers(0, nd - block_days + 1, (N, nb))
+    idx = (st[:, :, None] + np.arange(block_days)[None, None, :]).reshape(N, -1)[:, :nd]
+    M = x[idx]
+    eq = np.cumsum(M, axis=1)
+    pk = np.maximum.accumulate(np.maximum(eq, 0.0), axis=1)
+    dd = (eq - pk).min(axis=1)
+    fin = eq[:, -1]
+    q = np.percentile(eq, [5, 25, 50, 75, 95], axis=0)
+    step = max(1, nd // 60)
+    sel = list(range(0, nd, step))
+    if sel[-1] != nd - 1:
+        sel.append(nd - 1)
+    return {"N": N, "block_days": block_days, "n_days": nd, "dates": [days[i] for i in sel],
+            "paths": {"p5": [float(q[0][i]) for i in sel], "p25": [float(q[1][i]) for i in sel], "p50": [float(q[2][i]) for i in sel],
+                      "p75": [float(q[3][i]) for i in sel], "p95": [float(q[4][i]) for i in sel]},
+            "final": {"p5": float(q[0][-1]), "p50": float(q[2][-1]), "p95": float(q[4][-1])},
+            "dd_p50": float(np.percentile(dd, 50)), "dd_p95": float(np.percentile(dd, 5)),
+            "p_profit": float((fin > 0).mean() * 100), "p_ruin": float((dd <= -0.5 * cap).mean() * 100),
+            "cap20": float(abs(np.percentile(dd, 5)) / 0.20)}
+
+
+def promotion_gate(A):
+    """VERIFIED / SANDBOX / REJECTED। VERIFIED শর্ত: health≥70, DSR≥0.90, WFO-OOS নেট>0, ২×স্লিপেজ নেট>0, পারটারবেশন লাভজনক≥৭৫%, ট্রেড≥১০০ (সুইং ৫০)"""
+    n_tr = int(A.get("n_base", 0))
+    need_n = 50 if A.get("swing") else 100
+    q = A.get("quant", {})
+    dsr = (q.get("dsr") or {}).get("dsr")
+    checks = [
+        ("health", "হেলথ স্কোর ≥ 70", A["health"]["score"] >= 70, "%.0f" % A["health"]["score"]),
+        ("dsr", "Deflated Sharpe ≥ 0.90", dsr is not None and dsr >= 0.90, "—" if dsr is None else "%.2f" % dsr),
+        ("wfo", "Walk-Forward OOS নেট > 0", A["wfo"]["oos"]["net"] > 0, "₹%s" % "{:,.0f}".format(A["wfo"]["oos"]["net"])),
+        ("slip2x", "২× স্লিপেজে নেট > 0", A.get("slip2x_net", 0.0) > 0, "₹%s" % "{:,.0f}".format(A.get("slip2x_net", 0.0))),
+        ("perturb", "প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%", A["perturb"]["runs"] > 0 and A["perturb"]["profitable_pct"] >= 75, "%.0f%%" % A["perturb"]["profitable_pct"]),
+        ("trades", "ট্রেড সংখ্যা ≥ %d" % need_n, n_tr >= need_n, str(n_tr)),
+    ]
+    failed = [{"id": c[0], "rule": c[1], "value": c[3]} for c in checks if not c[2]]
+    hard = {"wfo", "slip2x", "dsr"}
+    if not failed:
+        status = "VERIFIED"
+    elif any(f["id"] in hard for f in failed) and (A["wfo"]["oos"]["net"] <= 0 or A.get("slip2x_net", 0.0) <= 0):
+        status = "REJECTED"
+    else:
+        status = "SANDBOX"
+    msg = {"VERIFIED": "সব গেট পাস: পেপার-ট্রেডিং ও সীমিত মূলধনে প্রয়োগযোগ্য।",
+           "SANDBOX": "কিছু গেট ব্যর্থ: শুধু পেপার-ট্রেডিংয়ে যাচাই করুন, আসল মূলধন নয়।",
+           "REJECTED": "মূল গেট (OOS বা খরচ-সহনশীলতা) ব্যর্থ: এই সেটিং ব্যবহারযোগ্য নয়।"}[status]
+    return {"status": status, "message": msg, "checks": [{"id": c[0], "rule": c[1], "ok": bool(c[2]), "value": c[3]} for c in checks], "failed": failed}
+
+
+def recommended_plan(A, mc, cap):
+    """গেটের রায় ও ঝুঁকি-সংখ্যা থেকে প্রয়োগযোগ্য সুপারিশ (সংখ্যাসহ)"""
+    g = A["promotion_gate"]["status"]
+    kq = (A.get("quant") or {}).get("kelly_q") or 0.0
+    plan = {"status": g, "profile": "bal", "apply_count": len(A.get("apply", [])), "min_capital_for_20pct_dd": None, "p95_drawdown": None, "quarter_kelly_pct": _f(100 * kq, 2),
+            "steps": []}
+    if mc:
+        plan["min_capital_for_20pct_dd"] = _f(mc["cap20"], 0)
+        plan["p95_drawdown"] = _f(mc["dd_p95"], 0)
+        plan["p_ruin_pct"] = _f(mc["p_ruin"], 2)
+        plan["p_profit_pct"] = _f(mc["p_profit"], 1)
+    if g == "VERIFIED":
+        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "আসল মূলধন ব্যবহারে ১ লট দিয়ে শুরু; Quarter-Kelly সীমার বেশি নয়"]
+    elif g == "SANDBOX":
+        plan["steps"] = ["ব্যর্থ গেটগুলো ঠিক করার চেষ্টা করুন (ডেটা-পরিসর বাড়ান বা শর্ত সরল করুন)", "শুধু পেপার-ট্রেডিংয়ে চালান", "পুনরায় যাচাই না করে আসল মূলধনে যাবেন না"]
+    else:
+        plan["steps"] = ["এই সেটিং ব্যবহার করবেন না", "বর্তমান স্ট্র্যাটেজির এন্ট্রি-এজ পুনর্বিবেচনা করুন (Quant Doctor দেখুন)", "ভিন্ন সময়-পরিসর বা ইন্ডিকেটরে নতুন করে যাচাই করুন"]
+    if mc and cap and mc["cap20"] > cap:
+        plan["steps"].append("মূলধন ₹%s হলে P95 ড্রডাউন ২০%%-এর মধ্যে থাকবে; বর্তমান ₹%s-এ লট কমান" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(cap)))
+    return plan
+
+
+def advise3(D, raw, opts, progress=None):
+    """সামঞ্জস্য-মোড়ক: 60_ai.js-এর প্রত্যাশিত সব কী আগের মতোই; সাথে v4-র অতিরিক্ত কী (promotion_gate, block_mc, quant …)"""
+    return advise_v4(D, raw, opts, progress)
+
+
+def advise_v4(D, raw, opts, progress=None):
+    """GB-QAI v4: advise3-এর সব কিছু + Q-স্কোর (CVaR/skew), DSR, ব্লক-বুটস্ট্র্যাপ MC, ৩০-রান অ্যাসিড টেস্ট, প্রমোশন-গেট, সুপারিশ।
+    opts: case, req (বাংলা/English অনুরোধ), constraints{goal,dd_cap_pct,dd_cap_abs,freeze[],disable[],sl_max,sl_min}"""
+    o = dict(opts or {})
+    o["acid_n"] = 30
+    A = _advise_core(D, raw, o, progress, v4=True)
+    cap = float(norm_settings(raw)["general"]["capital"])
+    mc = block_mc_fan(A["_bal_tr"], cap)
+    A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap)}
+    A["promotion_gate"] = promotion_gate(A)
+    A["recommended_plan"] = recommended_plan(A, mc, cap)
+    A["engine"] = "GB-QAI v4"
+    return {k: v for k, v in A.items() if not k.startswith("_")}
 # =====================================================================
 #  একটি ট্রেডের চার্ট ডেটা (স্পট + প্রিমিয়াম)
 # =====================================================================
@@ -10906,6 +11342,8 @@ def start_job(kind, payload):
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
                     res = stress_test(D, payload["settings"])
+                elif kind == "advise_v4":
+                    res = advise_v4(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise2":
                     res = advise3(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise":
@@ -11021,6 +11459,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/copilot":
                 key = llm_key(body.get("key"))
                 LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
+                if body.get("mode") == "constraints":               # কী ছাড়াও চলে (নিয়ম-ভিত্তিক ফলব্যাক)
+                    try:
+                        return self._json(copilot_parse_constraints(body.get("text", ""), key or None))
+                    except Exception as e:
+                        return self._json({"error": str(e)})
                 if not key:
                     return self._json({"error": "API Key দেওয়া নেই (এটি ঐচ্ছিক ফিচার; অফলাইন অ্যাডভাইজার Key ছাড়াই চলে)"})
                 try:
