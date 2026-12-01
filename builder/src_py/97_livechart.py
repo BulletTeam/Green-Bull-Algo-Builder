@@ -6,6 +6,9 @@
 # =====================================================================
 import select
 import socket
+import sqlite3 as _chart_sql
+from pathlib import Path as _ChartPath
+from contextlib import closing as _chart_close
 
 CHART_FEEDS = {}
 CHART_CFG = {}                      # cfg-id -> settings (UI-র বর্তমান স্ট্র্যাটেজি; সিগন্যাল/ইন্ডিকেটরের জন্য)
@@ -48,6 +51,45 @@ def _d_rows(D, lo_day, hi_day):
     return list(zip(D.t[m].tolist(), D.o[m].tolist(), D.h[m].tolist(), D.l[m].tolist(), D.c[m].tolist(), D.v[m].tolist()))
 
 
+def _chart_clock(now=None):
+    return now or dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+
+
+def _chart_session(now=None):
+    now = _chart_clock(now)
+    m = now.hour * 60 + now.minute
+    return now.weekday() < 5 and 555 <= m < 930
+
+
+def _chart_meta(source, ts, tf, now=None):
+    now = _chart_clock(now)
+    epoch = dt.datetime(1970, 1, 1)
+    latest = epoch + dt.timedelta(minutes=int(ts[-1])) if ts else None
+    age = (now.replace(tzinfo=None) - latest).total_seconds() / 60 if latest else None
+    return {"source": source, "asof": latest.strftime("%Y-%m-%d %H:%M") if latest else None,
+            "market_status": "REGULAR HOURS (calendar unverified)" if _chart_session(now) else "MARKET CLOSED (regular hours)",
+            "stale": age is None or age < 0 or (_chart_session(now) and age > max(15, tf * 3)) or age > 1440 * 4}
+
+
+def _chart_db_rows(symbol, days):
+    src = DATA.get("src") or {}
+    if src.get("mode") != "db" or not src.get("db_dir"):
+        return None
+    inst = _symbol_inst(symbol)
+    if inst not in ("BN", "N50", "FIN", "SEN"):
+        return []
+    path = _ChartPath(src["db_dir"]).resolve() / "gb.db"
+    with _chart_close(_chart_sql.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)) as c:
+        hi = c.execute("SELECT max(t) FROM bars WHERE instr=?", (inst,)).fetchone()[0]
+        if hi is None:
+            return []
+        lo = (hi // 1440 - max(10, days * 2 + 10)) * 1440
+        rows = c.execute("SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? ORDER BY t", (inst,lo)).fetchall()
+    rows = [r for r in rows if 555 <= r[0] % 1440 < 930]
+    keep = set(sorted({r[0] // 1440 for r in rows})[-days:])
+    return [r for r in rows if r[0] // 1440 in keep]
+
+
 class DBChartFeed(ChartFeed):
     name = "db"
 
@@ -62,11 +104,20 @@ class DBChartFeed(ChartFeed):
         return du[-max(1, n):]
 
     def history(self, days):
+        try:
+            rows = _chart_db_rows(self.symbol, days)
+            if rows is not None:
+                if not rows:
+                    self.note = "No stored candles for this index"
+                return rows
+        except (_chart_sql.Error, OSError, ValueError):
+            self.note = "Local chart database unavailable"
+            return []
         if not self._ok():
-            self.note = "এই সিম্বলের ইতিহাস ডেটাবেসে নেই (লোড করা: %s)" % (DATA.get("src") or {}).get("inst")
+            self.note = "No stored candles for this index"
             return []
         ds = self._last_days(days)
-        return _d_rows(DATA["D"], ds[0], ds[-1])
+        return _d_rows(DATA["D"], ds[0], ds[-1]) if ds else []
 
 
 class ReplayChartFeed(DBChartFeed):
@@ -110,12 +161,7 @@ class UpstoxChartFeed(DBChartFeed):
             raise ValueError("লাইভের জন্য সিম্বল অজানা: %s (BN, N50, FIN, SEN)" % symbol)
 
     def history(self, days):
-        if not self._ok():
-            return []
-        ds = self._last_days(days)
-        today = day_int(dt.datetime.now().date().isoformat())
-        hi = ds[-1] if ds[-1] < today else (ds[-2] if len(ds) > 1 else ds[-1])
-        return _d_rows(DATA["D"], ds[0], hi)
+        return super().history(days)
 
     def poll(self):
         try:
@@ -150,6 +196,10 @@ def _agg(rows, tf, into=None):
     """বেস-সারি → tf-মিনিটের বার; ফেরত: {bucket: [o,h,l,c,v]}"""
     out = {} if into is None else into
     for t, o, h_, l, c, v in rows:
+        if any(x is None or not math.isfinite(x) or x <= 0 for x in (o,h_,l,c)) or h_ < max(o,l,c) or l > min(o,c):
+            continue
+        if v is None or not math.isfinite(v) or v < 0:
+            continue
         b = _bucket(t, tf)
         x = out.get(b)
         if x is None:
@@ -287,11 +337,11 @@ def _peer_closed(conn):
 def _pick_feed(name):
     if name in ("", "auto", None):
         try:
-            if profile_token(get_current_user(), "upstox"):
+            if _chart_session() and profile_token(get_current_user(), "upstox"):
                 return "upstox"
         except Exception:
             pass
-        return "replay"
+        return "db"
     return name
 
 
@@ -355,7 +405,8 @@ def chart_stream(h, q):
         _sse(wf, "history", {"symbol": symbol, "tf": tf, "feed": feed.name, "feeds": list(CHART_FEEDS), "note": feed.note,
                              "bars": [{"time": _ist_sec(t), "open": bars[t][0], "high": bars[t][1], "low": bars[t][2], "close": bars[t][3], "volume": bars[t][4]} for t in ts],
                              "ind": [{"id": i, "color": col, "data": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if v is not None]} for i, col, dd in inds],
-                             "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST"})
+                             "ltp": c_[-1] if c_ else None, "prev_close": pc, "tz": "IST",
+                             **_chart_meta('replay' if feed.name == 'replay' else 'db', ts, tf)})
         prev_snap = {t: tuple(bars[t]) for t in bars}
         lo_day, hi_day = (ts[0] // 1440, ts[-1] // 1440) if ts else (0, 0)
         want_sig = g("signals", "1") != "0"
@@ -400,7 +451,7 @@ def chart_stream(h, q):
                         cset = set(chg)
                         _sse(wf, "bar", {"bars": [{"time": _ist_sec(b), "open": bars[b][0], "high": bars[b][1], "low": bars[b][2], "close": bars[b][3], "volume": bars[b][4]} for b in chg],
                                          "ind": [{"id": i, "color": col, "points": [{"time": _ist_sec(t), "value": v} for t, v in dd.items() if t in cset]} for i, col, dd in inds],
-                                         "ltp": c_[-1], "prev_close": prev_close(ts, c_)})
+                                         "ltp": c_[-1], "prev_close": prev_close(ts, c_), **_chart_meta(feed.name, ts, tf)})
                         for b in chg:
                             prev_snap[b] = tuple(bars[b])
                 if feed.note != last_note:
@@ -449,14 +500,24 @@ def ticker_data():
     items, live_n = [], 0
     for k, nm in TICK_NAMES:
         it = {"sym": k, "name": nm, "ltp": None, "chg": None, "pct": None, "src": None}
-        if tok and k in LIVE_KEYS:
+        if tok and k in LIVE_KEYS and _chart_session():
             try:
                 st, rows = make_feed("upstox").spot_today(LIVE_KEYS[k])
                 if st == 200 and rows:
                     ltp, ref = rows[-1][4], rows[0][1]
-                    it.update(ltp=ltp, chg=ltp - ref, pct=(ltp - ref) / ref * 100 if ref else 0, src="live")
+                    it.update(ltp=ltp, chg=None, pct=None, src="upstox", **_chart_meta('upstox',[rows[-1][0]],1))
                     live_n += 1
             except Exception:
+                pass
+        if it['ltp'] is None:
+            try:
+                rows = DBChartFeed(k,{}).history(2)
+                if rows:
+                    last = rows[-1]; old = next((r for r in reversed(rows) if r[0]//1440 < last[0]//1440), None)
+                    pc = old[4] if old else None
+                    if last[4] is not None and math.isfinite(last[4]) and last[4] > 0:
+                        it.update(ltp=last[4],chg=last[4]-pc if pc else None,pct=(last[4]/pc-1)*100 if pc else None,src='db',**_chart_meta('db',[last[0]],1))
+            except (ValueError, OSError, _chart_sql.Error):
                 pass
         if it["ltp"] is None and D is not None and ((inst or "BN") == k):
             days = np.unique(D.day)

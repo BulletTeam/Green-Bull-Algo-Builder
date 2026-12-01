@@ -44,3 +44,12 @@
 @media(max-width:600px){.mhead::after{width:60%;opacity:.4}.mhead .h2{font-size:18px!important}}
 .dgrid{grid-template-columns:minmax(0,1fr)}@media(min-width:900px){.dgrid{grid-template-columns:repeat(12,minmax(0,1fr))}}
 .dgrid>*{min-width:0}.seg{max-width:100%}main{overflow-x:clip}main>section{min-width:0;max-width:100%}
+
+/* Dashboard chart owns its canvas; generic canvas / table styles must not distort it. */
+.lbox canvas{border:0!important;border-radius:0!important;background:transparent!important}
+.lbox table{border-collapse:separate;width:auto}
+.chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;color:var(--mut);z-index:3;pointer-events:none}
+.chart-empty[hidden]{display:none}
+.chart-asof{font-size:11px;overflow-wrap:anywhere}
+.dashboard-coverage{overflow-wrap:anywhere;margin:6px 0 12px}
+@media(max-width:600px){.herobn{background-position:center;background-size:contain;height:clamp(110px,31vw,180px)}.lbox{height:300px!important}.lcard .lchg{white-space:normal}}

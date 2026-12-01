@@ -2,7 +2,7 @@
 const mk = (p, b) => api('/api/mkt/' + p, b || {});
 const demoBadge = (d, err) => d ? h('span', {class: 'demo', title: err || 'আসল সোর্স থেকে ডেটা আসেনি'}, 'DEMO ডেটা') : null;
 const pctCls = v => v > 0 ? 'up' : v < 0 ? 'dn' : '';
-const pctTxt = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const pctTxt = v => typeof v !== 'number' || !Number.isFinite(v) ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
 const sigPill = s => h('span', {class: 'sig ' + (s || '').toLowerCase()}, s === 'NEUTRAL' ? 'HOLD' : s);
 function tabs(items, cur, on) {
   const box = h('div', {class: 'seg'});

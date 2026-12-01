@@ -7,12 +7,13 @@ async function renderPortAna() {
       tabs([['ov', 'Overview'], ['hold', 'Holdings'], ['alloc', 'Allocation']], PF.tab, k => { PF.tab = k; draw(); }));
     const box = h('div', {}, h('div', {class: 'note'}, 'লোড হচ্ছে…')); body.append(box);
     try {
-      const r = await mk('portfolio'); box.innerHTML = '';
+      const r = await homeRequest('/api/mkt/portfolio', {}); box.innerHTML = '';
+      if (!r.empty && (r.demo || !Number.isFinite(r.value) || !Number.isFinite(r.day))) throw new Error('Verified portfolio valuation unavailable');
       if (r.empty) { box.append(h('div', {class: 'card', style: 'padding:14px'}, h('b', {}, 'কোনো হোল্ডিং নেই'), h('div', {class: 'note'}, 'প্রোফাইল (👤) → Portfolio থেকে স্টক, পরিমাণ ও গড় দাম যোগ করুন।'))); return; }
       box.append(demoBadge(r.demo) || '');
       if (PF.tab === 'ov') box.append(aiPortShield());
       const tile = (ic, l, v, sub, c) => h('div', {class: 'st ' + (c || '')}, h('span', {class: 'ic'}, ic), h('div', {}, h('small', {}, l), h('b', {}, v), h('i', {class: sub && sub[0] === '-' ? 'dn' : 'up'}, sub || '')));
-      if (PF.tab === 'ov') box.append(h('div', {class: 'sg'}, tile('💼', 'Portfolio Value', inr(r.value), 'বিনিয়োগ ' + inr(r.cost)), tile('📈', 'মোট P&L', inr(r.pnl), pctTxt(r.pnl_pct), 'p'), tile('☀', 'আজকের P&L', inr(r.day), '', 'y'), tile('🛡', 'Max Drawdown', r.maxdd.toFixed(1) + '%', '১ বছর', 'r')),
+      if (PF.tab === 'ov') box.append(h('div', {class: 'sg'}, tile('💼', 'Portfolio Value', inr(r.value), 'বিনিয়োগ ' + inr(r.cost)), tile('📈', 'মোট P&L', inr(r.pnl), pctTxt(r.pnl_pct), 'p'), tile('☀', 'Last stored session P&L', inr(r.day), '', 'y'), tile('🛡', 'Max Drawdown', r.maxdd.toFixed(1) + '%', '১ বছর', 'r')),
         h('div', {class: 'h2'}, 'ভ্যালু কার্ভ'), h('div', {class: 'card', style: 'padding:10px'}, (() => { const cv = h('canvas', {class: 'spark'}); setTimeout(() => spark(cv, r.curve.map(v => v - r.curve[0]), '#2cff7d'), 30); return cv; })(), h('div', {class: 'note', style: 'margin:4px 0 0'}, r.curve_note)));
       if (PF.tab === 'hold') box.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['স্টক', 'পরিমাণ', 'গড়', 'দাম', 'P&L', 'ওজন'].map(x => h('th', {}, x)))), h('tbody', {}, r.holdings.map(x => h('tr', {on: {click: () => openMChart(x.sym)}}, h('td', {}, h('b', {}, x.sym), h('small', {}, x.sector)), h('td', {}, x.qty), h('td', {}, fmtP(x.avg)), h('td', {}, fmtP(x.ltp)), h('td', {class: pctCls(x.pnl)}, inr(x.pnl), h('small', {}, pctTxt(x.pnl_pct))), h('td', {}, x.weight.toFixed(1) + '%')))))));
       if (PF.tab === 'alloc') { const dn = donut(r.alloc.map(a => ({v: a.value})), 170); box.append(h('div', {class: 'card', style: 'padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap'}, dn.cv, h('div', {style: 'flex:1;min-width:150px'}, r.alloc.map((a, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k % 8]}, '● ' + a.name), h('span', {}, a.pct.toFixed(1) + '%')))))); }
@@ -24,8 +25,9 @@ async function renderPortAna() {
 /* ---------- Portfolio Analytics (আলাদা পেজ): ঝুঁকি, এক্সপোজার, অ্যাট্রিবিউশন, বেঞ্চমার্ক ---------- */
 async function renderPortfolioAnalytics() {
   const root = $('#t-pfa'); root.innerHTML = ''; root.append(ptitle('Portfolio Analytics', 'ঝুঁকি, এক্সপোজার, অবদান ও বেঞ্চমার্ক (বর্তমান হোল্ডিং × ১ বছরের দৈনিক ডেটা)')); const box = h('div', {}, h('div', {class: 'skel', style: 'height:160px'})); root.append(box);
-  let r; try { r = await mk('portfolio'); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
+  let r; try { r = await homeRequest('/api/mkt/portfolio', {}); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
   box.innerHTML = ''; if (r.empty) { box.append(emptyBox('wallet', 'কোনো হোল্ডিং নেই', 'Portfolio পেজ থেকে হোল্ডিং যোগ করুন।')); return; }
+  if (r.demo || !Array.isArray(r.holdings) || !Number.isFinite(r.value)) {box.append(emptyBox('warn','Portfolio data unavailable','Verified stored prices required'));return;}
   const b = r.bench, top3 = r.holdings.slice(0, 3).reduce((a, x) => a + x.weight, 0), hhi = r.holdings.reduce((a, x) => a + (x.weight / 100) ** 2, 0);
   box.append(demoBadge(r.demo) || '', h('div', {class: 'sg'}, kpi('analytics', 'CAGR (আনুমানিক)', r.cagr.toFixed(1) + '%', '১ বছর'), kpi('scale', 'Sharpe', r.sharpe.toFixed(2), 'rf = 0', 'p'), kpi('shield', 'Max Drawdown', r.maxdd.toFixed(1) + '%', 'ভোলাটিলিটি ' + r.vol_ann.toFixed(0) + '%', 'r'), kpi('trophy', 'জেতা দিন', r.win_days.toFixed(0) + '%', '', 'y')));
   const cv = h('canvas', {class: 'spark', style: 'height:150px'});

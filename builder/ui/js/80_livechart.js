@@ -14,10 +14,10 @@ function loadLW() {
   });
   return LW_P;
 }
-function fmtP(x) { return x == null ? '—' : Number(x).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+function fmtP(x) { return typeof x !== 'number' || !Number.isFinite(x) ? '—' : x.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 /* অভিন্ন চার্ট-র‍্যাপার: LW বা canvas — দুটোর ইন্টারফেস একই */
 const okNum = v => typeof v === 'number' && isFinite(v);
-const okBar = b => b && okNum(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.high >= b.low;
+const okBar = b => b && okNum(b.time) && okNum(b.open) && okNum(b.high) && okNum(b.low) && okNum(b.close) && b.low > 0 && b.high >= Math.max(b.open,b.close,b.low) && b.low <= Math.min(b.open,b.close);
 function makeChartWrap(el, lw) {
   const BARS = new Map(), IND = new Map(); let MK = [];
   const sorted = () => [...BARS.values()].sort((a, b) => a.time - b.time);
@@ -56,8 +56,9 @@ function makeChartWrap(el, lw) {
   const draw = () => {
     const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
     const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
-    const all = sorted(); if (!all.length) return;
-    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 56, cw = (W - PW) / Math.max(bars.length, 1);
+    const all = sorted(); if (!all.length || W < 90 || H < 50) return;
+    off = Math.min(Math.max(0,off),Math.max(0,all.length-1));
+    const end = all.length - off, bars = all.slice(Math.max(0, end - view), end), PW = 68, cw = (W - PW) / Math.max(bars.length, 1);
     let lo = Math.min(...bars.map(b => b.low)), hi = Math.max(...bars.map(b => b.high)); const pad = (hi - lo) * .06 || 1; lo -= pad; hi += pad;
     const y = v => 6 + (hi - v) / (hi - lo) * (H - 28), t0 = bars[0].time, idx = new Map(bars.map((b, i) => [b.time, i]));
     g.strokeStyle = 'rgba(46,226,125,.08)'; g.fillStyle = '#7f948a'; g.font = '10px sans-serif';
@@ -70,7 +71,7 @@ function makeChartWrap(el, lw) {
       if (m.shape === 'arrowUp') { const yy = y(b.low) + 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy + 9); g.lineTo(x + 5, yy + 9); g.fill(); }
       else if (m.shape === 'arrowDown') { const yy = y(b.high) - 4; g.beginPath(); g.moveTo(x, yy); g.lineTo(x - 5, yy - 9); g.lineTo(x + 5, yy - 9); g.fill(); }
       else { g.beginPath(); g.arc(x, y((b.high + b.low) / 2), 3, 0, 7); g.fill(); } });
-    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+    g.fillStyle = '#7f948a'; const fm = t => { const d = new Date(t * 1000); return String(d.getUTCDate()).padStart(2,'0')+'/'+String(d.getUTCMonth()+1).padStart(2,'0')+' '+String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0'); };
     [0, .5, 1].forEach(f => { const b = bars[Math.min(bars.length - 1, Math.floor(f * (bars.length - 1)))]; g.fillText(fm(b.time), Math.max(0, f * (W - PW) - 12), H - 4); });
   };
   const LINE_COL = {}; let dr = 0; const sched = () => { cancelAnimationFrame(dr); dr = requestAnimationFrame(draw); };
@@ -79,7 +80,7 @@ function makeChartWrap(el, lw) {
   cv.addEventListener('wheel', e => { e.preventDefault(); view = Math.max(20, Math.min(400, view + (e.deltaY > 0 ? 10 : -10))); sched(); }, {passive: false});
   const ro = new ResizeObserver(sched); ro.observe(el);
   return {kind: 'canvas',
-    setData(bars) { BARS.clear(); bars.forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.forEach(b => BARS.set(b.time, b)); sched(); },
+    setData(bars) { BARS.clear(); off=0; bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); }, update(bars) { bars.filter(okBar).forEach(b => BARS.set(b.time, b)); sched(); },
     setInd(id, color, data) { LINE_COL[id] = color; IND.set(id, new Map(data.map(d => [d.time, d.value]))); sched(); },
     updInd(id, color, pts) { LINE_COL[id] = color; const m = IND.get(id) || new Map(); IND.set(id, m); pts.forEach(p => p.value == null ? m.delete(p.time) : m.set(p.time, p.value)); sched(); },
     setMarkers(mk) { MK = mk; sched(); }, addMarkers(mk) { MK = MK.concat(mk); sched(); }, destroy() { ro.disconnect(); cv.remove(); }};
@@ -91,43 +92,52 @@ function liveChartCard(o) {
   const bSym = h('span', {class: 'lbadge'}, o.symbol), bTf = h('span', {class: 'lbadge'}, o.tf + 'm'), bFeed = h('span', {class: 'lbadge'}, '…');
   const ltp = h('span', {class: 'lltp'}, '—'), chg = h('span', {class: 'lchg'}, '');
   const sum = h('summary', {}, h('span', {html: ic('chart', 16)}), bSym, bTf, bFeed, h('span', {style: 'font-size:10px;color:var(--mut)'}, 'IST'), ltp, chg);
-  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, '');
+  const box = h('div', {class: 'lbox'}), stat = h('div', {class: 'lstat'}, ''), empty = h('div',{class:'chart-empty'},'Loading candles…');
+  const asof = h('div',{class:'note chart-asof'},'Awaiting price timestamp');
+  let lastMeta=null;
   const selS = h('select', {}, ['BN', 'N50', 'FIN', 'SEN'].map(x => h('option', {value: x, selected: x === o.symbol}, x)));
   const selT = h('select', {}, tfs.map(x => h('option', {value: x, selected: x === +o.tf}, x + ' মিনিট')));
   const selF = h('select', {}, [['auto', 'Auto'], ['upstox', 'Upstox লাইভ'], ['replay', 'রিপ্লে (ডেমো)'], ['db', 'শুধু ডেটাবেস']].map(([v, t]) => h('option', {value: v, selected: v === o.feed}, t)));
   const ovs = {ema20: ['EMA 20', true], ema50: ['EMA 50', true], st: ['Supertrend', true]};
   const ovc = Object.entries(ovs).map(([k, [t, on]]) => { const c = h('input', {type: 'checkbox', checked: on}); c.dataset.k = k; c.addEventListener('change', start); return h('label', {}, c, t); });
   const ctl = h('div', {class: 'lctl'}, selS, selT, selF, ovc, h('button', {class: 'btn s', on: {click: start}}, '↻'));
-  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, stat));
+  const card = h('details', {class: 'lcard', open: o.open}, sum, h('div', {class: 'lbody'}, ctl, box, asof, stat));
   const setStat = (t, on) => { stat.innerHTML = ''; stat.append(h('span', {class: 'lst-dot' + (on ? ' on' : '')}), t || ''); };
   const stop = () => { ST.gen++; if (ST.es) { ST.es.close(); ST.es = null; } };
-  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); if (pc && v != null) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
+  const showLtp = (v, pc) => { ltp.textContent = fmtP(v); chg.textContent=''; if (Number.isFinite(pc) && pc>0 && Number.isFinite(v)) { const d = v - pc, p = d / pc * 100; chg.textContent = (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(2) + ' (' + (d >= 0 ? '+' : '') + p.toFixed(2) + '%)'; chg.className = 'lchg ' + (d >= 0 ? 'up' : 'dn'); } };
   async function start() {
     stop(); const gen = ST.gen;
-    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.innerHTML = '';
+    if (ST.chart) { ST.chart.destroy(); ST.chart = null; } box.replaceChildren();
+    lastMeta=null; bFeed.textContent='LOADING'; showLtp(null,null); asof.textContent='Awaiting price timestamp';
+    empty.textContent='Loading candles…'; empty.hidden=false; box.append(empty);
     setStat('চার্ট লোড হচ্ছে…', false);
-    const lw = await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
-    ST.chart = makeChartWrap(box, lw);
+    const lw = o.renderer === 'canvas' ? false : await loadLW(); if (gen !== ST.gen || !card.isConnected) return;
+    try { ST.chart = makeChartWrap(box, lw); } catch(e) {box.replaceChildren(empty);ST.chart=makeChartWrap(box,false);}
+    box.append(empty);
     let cfg = ''; try { cfg = (await api('/api/chart/cfg', {settings: S})).cfg; } catch (e) {}
     const ov = ['ema:20', 'ema:50', 'st:10:3'].filter((x, i) => ovc[i].querySelector('input').checked).join(',');
-    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '');
+    const url = '/api/chart/stream?symbol=' + selS.value + '&tf=' + selT.value + '&feed=' + selF.value + '&days=' + o.days + '&ov=' + encodeURIComponent(ov) + (cfg ? '&cfg=' + cfg : '') + (o.signals===false?'&signals=0':'');
     bSym.textContent = selS.value; bTf.textContent = selT.value + 'm';
     const es = new EventSource(url); ST.es = es; const cols = {};
+    const showMeta = d => {lastMeta=d; bFeed.textContent=d.source==='replay'?'REPLAY':d.source==='upstox'?'UPSTOX':'DB';
+      asof.textContent=(d.asof?'As of '+d.asof+' IST':'No verified candle timestamp')+' · '+(d.market_status||'Market status unavailable')+(d.stale?' · STALE':'');};
+    const failChart = msg => {setStat(msg,false); if(!lastMeta){empty.hidden=false;empty.textContent=msg; bFeed.textContent='UNAVAILABLE';}};
     es.addEventListener('history', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.prevClose = d.prev_close;
-      bFeed.textContent = d.feed === 'upstox' ? 'LIVE' : d.feed === 'replay' ? 'REPLAY' : 'DB'; bTf.textContent = d.tf + 'm';
-      ST.chart.setData(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.setInd(i.id, i.color, i.data); }); showLtp(d.ltp, d.prev_close);
+      showMeta(d); bTf.textContent = d.tf + 'm';
+      const bars=(d.bars||[]).filter(okBar); ST.chart.setData(bars); (d.ind||[]).forEach(i=>{cols[i.id]=i.color;ST.chart.setInd(i.id,i.color,i.data||[]);});
+      empty.hidden=bars.length>0; empty.textContent=d.note||'No verified candles — select DB or open Data Center'; showLtp(bars.length?bars[bars.length-1].close:null,d.prev_close);
       if (ST.chart.kind === 'lw') setTimeout(() => { if (gen !== ST.gen || !ST.chart || ST.chart.kind !== 'lw') return; let ok = true; try { ok = ST.chart.probe(); } catch (e) { ok = false; }
         if (!ok) { const dm = ST.chart.dump(); ST.chart.destroy(); box.innerHTML = ''; ST.chart = makeChartWrap(box, false); ST.chart.setData(dm.bars); dm.ind.forEach((v, k) => ST.chart.setInd(k, cols[k] || '#2ee27d', v)); if (dm.mk.length) ST.chart.setMarkers(dm.mk); setStat('LW চার্ট আঁকতে পারেনি — ইন-বিল্ট চার্টে দেখানো হচ্ছে', true); } }, 700);
-      setStat(d.note || (d.bars.length + ' বার · লাইভ আপডেট চলছে'), d.feed !== 'db'); if (!d.bars.length) setStat(d.note || 'কোনো ডেটা নেই', false); });
-    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); ST.chart.update(d.bars); d.ind.forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points); }); showLtp(d.ltp, d.prev_close || ST.prevClose); });
+      setStat(d.note || (bars.length ? bars.length+' verified-format candles · '+(d.feed==='upstox'?'Upstox polling':'Stored history') : 'No verified candles'), bars.length>0 && !d.stale); });
+    es.addEventListener('bar', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data), bars=(d.bars||[]).filter(okBar); if(!bars.length)return; ST.chart.update(bars); (d.ind||[]).forEach(i => { cols[i.id] = i.color; ST.chart.updInd(i.id, i.color, i.points||[]); }); empty.hidden=true;showMeta(d);showLtp(d.ltp, d.prev_close || ST.prevClose);setStat(d.stale?'Last available candle is stale':'Candles received',!d.stale); });
     es.addEventListener('signals', e => { if (gen !== ST.gen) return; const d = JSON.parse(e.data); d.append ? ST.chart.addMarkers(d.markers) : ST.chart.setMarkers(d.markers); });
-    es.addEventListener('status', e => { if (gen !== ST.gen) return; setStat(JSON.parse(e.data).msg, true); });
-    es.onerror = () => { if (gen === ST.gen) setStat('সংযোগ ছিন্ন — আবার চেষ্টা চলছে…', false); };
+    es.addEventListener('status', e => { if (gen !== ST.gen) return; const msg=JSON.parse(e.data).msg; if(msg)failChart(msg); });
+    es.onerror = () => { if (gen === ST.gen) failChart('Chart connection interrupted — retry / select DB'); };
   }
   const watch = setInterval(() => { if (!card.isConnected) { stop(); if (ST.chart) { ST.chart.destroy(); ST.chart = null; } clearInterval(watch); } }, 3000);
-  card.addEventListener('toggle', () => { if (card.open) start(); else stop(); });
+  card.addEventListener('toggle', () => { if (card.open && !ST.es && !ST.chart) start(); else if(!card.open){stop();if(ST.chart){ST.chart.destroy();ST.chart=null;}} });
   selS.addEventListener('change', start); selT.addEventListener('change', start); selF.addEventListener('change', start);
-  card.start = start; card.stop = stop; if (o.open) setTimeout(start, 50);
+  card.start = start; card.stop = stop; if (o.open) setTimeout(()=>{if(!ST.es && !ST.chart)start();}, 50);
   return card;
 }
 function chartCmd(text) {

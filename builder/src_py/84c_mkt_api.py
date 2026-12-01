@@ -7,9 +7,13 @@ def mkt_global():
         try:
             rr, dm, er = md_daily(x[0])
             c = [r[4] for r in rr]
-            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": dm}
+            if dm or len(c)<2 or not all(math.isfinite(v) and v>0 for v in c[-30:]):
+                raise ValueError('No verified price')
+            date = (dt.datetime(1970,1,1)+dt.timedelta(seconds=int(rr[-1][0]))).date().isoformat()
+            source = 'db' if x[0] in ('^NSEI','^NSEBANK','^BSESN') else 'web'
+            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": False, "asof":date, "source":source}
         except Exception as e:
-            return {"sym": x[0], "name": x[1], "ltp": None, "pct": 0, "spark": [], "demo": True}
+            return {"sym": x[0], "name": x[1], "ltp": None, "pct": None, "spark": [], "demo": False, "error":"Price unavailable"}
     with ThreadPoolExecutor(5) as ex:
         out = list(ex.map(one, GLOBAL_IDX))
     demo = any(o["demo"] for o in out)
