@@ -11,7 +11,7 @@
 | 40_settings, 50_stats | সেটিংস স্কিমা ও মাইগ্রেশন; পরিসংখ্যান |
 | 60_engine, 70_selling | BUY ইঞ্জিন; SELL/মাল্টি-লেগ ইঞ্জিন |
 | 80_copilot, 82_portfolio, 85_tuning | LLM কো-পাইলট; পোর্টফোলিও ব্যাকটেস্ট; স্টেপ/স্ইপ |
-| 90/92/93_advisor* | Advisor v1–v3 |
+| 90a–90h_ai_* | GB-QAI v4 AI কোর (নিচে বিস্তারিত) |
 | 94_charts, 95_presets, 96_server, 96_vault | চার্ট-ডেটা; প্রিসেট; HTTP-হেল্পার; ফাইল-ভল্ট (পুরনো) |
 | 97_livechart | লাইভ-চার্ট ফিড-অ্যাডাপ্টার + SSE + টিকার |
 | 97a–97d_store_* | AppStore: কোর/SecretBox · SQLite · MongoDB · অ্যালার্ট+প্রোফাইল API |
@@ -19,7 +19,7 @@
 | 98d_jobs_server, 98e_main | জব-রানার ও HTTP হ্যান্ডলার; `main()` + HTML স্লট |
 
 ## UI — `ui/`
-`index.html` (শেল) · `css/10_base, 90_theme` · `js/`: 00_core (হেল্পার) · 10_build · 20_jobs · 30_results · 32_analytics · 34_tradechart · 40_tune · 45_library · 47_data · 48_tune_viz · 50_sell_lab · 60_ai · 70_paper · 75_tabs · 80_livechart · 85_home · 88_profile · 99_init
+`index.html` (শেল) · `css/10_base, 90_theme` · `js/`: 00_core (হেল্পার) · 10_build · 20_jobs · 30_results · 32_analytics · 34_tradechart · 40_tune · 45_library · 47_data · 48_tune_viz · 50_sell_lab · 60_ai · 61_ai_v4 · 64_screenai · 65_ai_inline · 70_paper · 75_tabs · 80_livechart · 85_home · 88_profile · 99_init
 
 ## নতুন স্ক্রিন যোগ করতে
 ১) `ui/js/NN_নাম.js` (renderXxx) ২) `75_tabs.js`-এ ট্যাব-নাম ৩) দরকারে `src_py/` নতুন মডিউল ও `98d`-এ রুট ৪) `python make.py`।
@@ -28,7 +28,7 @@
 - `84a_mdata_core.py` — ইউনিভার্স, অ্যাডাপ্টার (Yahoo, DEMO), ক্যাশ + সার্কিট-ব্রেকার। নতুন উৎস: `register_mdata(name, obj)`।
 - `84b_scanner.py` — ইন্ডিকেটর, স্ক্যান, সিগন্যাল, নিয়ম-ভিত্তিক ডায়াগনসিস (bn/en/hi)।
 - `84c_mkt_api.py` — `/api/mkt/*` ডিসপ্যাচ (scan, chart, global, news, fund, portfolio, ai, source, universe)।
-- UI: `52_mkt_common.js` (সাধারণ উপাদান), `54_scanner`, `56_mchart`, `58_intel`, `60_fund`, `62_portana`, `64_screenai`; CSS `92_market.css`।
+- UI: `52_mkt_common.js` (সাধারণ উপাদান), `54_scanner`, `56_mchart`, `58_intel`, `60_fund`, `62_portana`, `64_screenai` (এখন Omni-AI); CSS `92_market.css`।
 - ডেটা আসল উৎস থেকে না এলে ডেমোতে নামে এবং UI-তে "DEMO ডেটা" ব্যাজ দেখায়।
 
 ## ডিজাইন-সিস্টেম ও শেল (2050 রিডিজাইন)
@@ -54,8 +54,25 @@
 
 
 ## GB-QAI v4 (AI কোর)
-- `90a_ai_exec_plan.py` — ইকুইটি/F&O এক্সিকিউশন-প্ল্যান (Entry/SL/T1/T2/TG/Trail/Time-Stop/Sizing)
-- `90b_ai_fno_quant.py` — Yang-Zhang, VR, ER, ভোল-সারফেস, VRP z, OI Tier-2, রেজিম
-- `90c_ai_equity_quant.py` — রেসিডুয়াল মোমেন্টাম, OU, VCP, স্কোর, ডেমো-ব্লক
-- `90d_ai_advisor.py` — আগের 90/92/93 advisor একত্র + `advise_v4` (Q-স্কোর, DSR, block MC, promotion gate)
-- `80_copilot.py` — `llm_chat`, মাল্টি-লেগ আইডিয়া, `copilot_parse_constraints`
+**নীতি:** সব সংখ্যা ইঞ্জিনের; LLM (ঐচ্ছিক) শুধু সারাংশের ভাষা মার্জিত করে এবং ইঞ্জিন-তথ্যে নেই এমন সংখ্যা আনলে তার উত্তর বাতিল হয়। বাছাই শুধু TRAIN-ডেটায়। মার্কেট-ডেটা `demo` হলে সব রায় বন্ধ (`demo_blocked: true`)। AI কখনও ব্রোকার-অর্ডার পাঠায় না।
+
+| ফাইল | কাজ |
+|---|---|
+| `90a_ai_exec_plan.py` | ইকুইটি/F&O এক্সিকিউশন-প্ল্যান: Entry, SL, T1, T2, TG, ব্রেকইভেন, ট্রেইল, হোল্ড-শর্ত, টাইম-স্টপ, প্রস্থান-ট্রিগার, ঝুঁকি-ভিত্তিক সাইজ; পজিশন-রায় |
+| `90b_ai_fno_quant.py` | Yang-Zhang ভোল, Variance Ratio, Kaufman ER, ফিউচার-ভলিউম ফ্লো, ভোল-সারফেস, VRP z, OI Tier-2, রেজিম (`analyze_fno_state`) |
+| `90c_ai_equity_quant.py` | রেসিডুয়াল মোমেন্টাম, OU হাফ-লাইফ, VCP, ৩-অবস্থার রেজিম, সুইং/দীর্ঘমেয়াদি স্কোর (`score_universe_quant`, `analyze_equity_full`) |
+| `90d_ai_advisor.py` | Advisor v1–v3 একত্র + `advise_v4`: Q-স্কোর, DSR, ব্লক-বুটস্ট্র্যাপ MC, ৩০-রান অ্যাসিড টেস্ট, Promotion Gate (VERIFIED/SANDBOX/REJECTED) |
+| `90e_ai_portfolio.py` | ইকুইটি-পোর্টফোলিও কোয়ান্ট (ঝুঁকি-অবদান, টেইল-কোরিলেশন, স্ট্রেস, রিব্যালান্স, হোল্ডিং-সিদ্ধান্ত), অ্যালগো-পোর্টফোলিও ও ওভারল্যাপ-যাচাই |
+| `90f_ai_psychology.py` | ছয়টি আচরণ-ডিটেক্টর, আচরণগত স্কোর, কুলডাউন, অটো-পোস্টমর্টেম → মেমরি |
+| `90g_ai_manual.py` | ১৯টি ট্যাবের কাঠামোবদ্ধ ম্যানুয়াল (`AI_MANUAL`), বাংলা/English/Banglish `search_manual`, যাচাই-করা `build_ui_actions` (navigate, open_stock, apply_settings, run_job, load_case; অর্ডার-অ্যাকশন নেই) |
+| `90h_ai_core.py` | `UnifiedGreenBullAI`: `route_intent` (ছয় লেন্স: APP_GUIDE, EQUITY_QUANT, FNO_QUANT, STRATEGY_ARCHITECT, PORTFOLIO_MANAGER, PSYCHOLOGY_COACH), দ্বি-স্তর JSON আউটপুট, ডেমো-ব্লক, মেমরি-রিকল, `ai_api` |
+| `97a_store_core.py` | `save_ai_memory` / `search_ai_memory` (এপিসোডিক মেমরি), `append_ai_chat` / `list_ai_chat` |
+| `80_copilot.py` | `llm_chat`, মাল্টি-লেগ আইডিয়া, `copilot_parse_constraints` (কী ছাড়াও নিয়ম-ভিত্তিক ফলব্যাক) |
+
+**আউটপুট (Layer 1 + Layer 2):** `lens, lenses, verdict, demo_blocked, summary_bn, execution_plan, quant_xray, behavioral_note, memory_recall, ui_actions, llm_used`। রায়: `BUY_NOW, SELL_NOW, BUY_ON_PULLBACK, HOLD, TRAIL, BOOK_PARTIAL, EXIT, AVOID, NO_TRADE, GUIDE, AUDIT`।
+
+**রুট (`98d_jobs_server.py`):** `POST /api/ai/chat` · `/api/ai/analyze` (`kind`: equity | scan | fno | portfolio) · `/api/ai/psychology` · `/api/ai/manual`; জব-কাইন্ড `advise_v4`; `/api/copilot` `mode:"constraints"`।
+
+**UI:** `64_screenai.js` (Omni-AI ড্রয়ার, `collectAIContext`, `renderAIMessage`, পূর্ণ-পর্দা `sai`; `76_shell.js` একবার মাউন্ট করে, মোবাইল বুল-বোতাম খোলে) · `61_ai_v4.js` (Advisor v4: গেট, DSR/CVaR/Kelly, MC ফ্যান, অ্যাসিড টেস্ট; `60_ai.js` থেকে `advV4Card`) · `65_ai_inline.js` (স্ক্যানার স্কোর, স্টক/ফান্ড প্ল্যান-উইজেট, Portfolio Shield, পেপার আচরণ-স্ট্রিপ) · CSS `96_art.css` (ড্রয়ার/কার্ড)।
+
+**সীমাবদ্ধতা:** F&O প্রিমিয়াম ATM IV-ভিত্তিক BS-মডেল অনুমান ও মার্জিন নোশনালের প্রায় ১৩% (প্ল্যানে লেবেলসহ); ইকুইটি-স্কোর নিয়ম-ভিত্তিক র‍্যাংকিং, পূর্বাভাস নয়।
