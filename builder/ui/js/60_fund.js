@@ -16,6 +16,7 @@ async function renderFund() {
         h('div', {class: 'hgrid'}, h('div', {class: 'card tbl'}, h('table', {}, h('tbody', {}, [['P/E', n2(i.pe)], ['P/B', n2(i.pb)], ['EPS', n2(i.eps)], ['ডিভিডেন্ড ইল্ড', pc(i.div_y)], ['৫২-সপ্তাহ হাই', n2(i.hi52)], ['৫২-সপ্তাহ লো', n2(i.lo52)]].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', {style: 'text-align:right'}, b)))))),
           h('div', {class: 'card', style: 'padding:10px;display:flex;gap:12px;align-items:center'}, dn ? [dn.cv, h('div', {}, hold.map((x, k) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[k]}, '● ' + x.n), h('span', {}, (x.v * 100).toFixed(1) + '%'))))] : h('div', {class: 'note'}, 'শেয়ারহোল্ডিং তথ্য নেই'))),
         h('div', {class: 'note'}, 'Balance Sheet / P&L / Peer তুলনার জন্য ধারাবাহিক বিনামূল্যের উৎস নেই; এখানে শুধু Yahoo-র সারাংশ সূচক দেখানো হচ্ছে (কুকি/ক্রাম্ব পদ্ধতি — ভাঙতে পারে)।'));
+      box.append(aiPlanWidget(FD.sym));
     } catch (e) { box.innerHTML = ''; box.append(h('div', {class: 'note'}, 'ত্রুটি: ' + e)); }
   };
   draw();

@@ -61,3 +61,36 @@ button:active{transform:scale(.97)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 html{scroll-behavior:smooth;-webkit-tap-highlight-color:transparent}
 @media(max-width:600px){.st{padding:11px 12px;gap:10px}.st .ic{width:42px;height:42px;border-radius:12px}.st .ic svg{width:23px;height:23px}.st b{font-size:19px}.st small{font-size:11px}.st>div{min-width:0}}
+/* ---------- Omni-AI ড্রয়ার ও বার্তা-কার্ড ---------- */
+#omni{position:fixed;inset:0;z-index:900}#omni[hidden]{display:none}
+#omni .obg{position:absolute;inset:0;background:#02060470}
+#omni .opn{position:absolute;right:0;top:0;bottom:0;width:min(440px,100%);display:flex;flex-direction:column;background:linear-gradient(180deg,#071410f2,#030906f7);border-left:1px solid var(--ln2);box-shadow:-18px 0 50px #000a;animation:omin .22s ease-out}
+@keyframes omin{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+@media(min-width:900px){#omni .opn{backdrop-filter:blur(14px)}}
+@media(max-width:700px){#omni .opn{width:100%;border-left:0;animation:none}}
+#omni .ohd{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--ln)}
+#omni .ohd>div{flex:1;min-width:0}#omni .ohd b{display:block;font-size:14px;letter-spacing:.3px}#omni .ohd small{color:var(--mut);font-size:11px}
+#omni .obull{width:34px;height:34px;border-radius:50%;border:1px solid var(--em);display:flex;align-items:center;justify-content:center;color:var(--neon)}#omni .obull svg{width:22px;height:22px}
+#omni .omni-wrap{flex:1;display:flex;flex-direction:column;min-height:0;padding:10px 12px}
+.omni-wrap .omni-log{flex:1;overflow-y:auto;min-height:160px;display:flex;flex-direction:column;gap:10px;padding-right:2px}
+#t-sai .omni-wrap .omni-log{max-height:62vh}
+.omni-wrap .omni-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.omni-wrap .omni-input{display:flex;gap:8px;margin:0}.omni-wrap .omni-in{flex:1}
+.omsg{border:1px solid var(--ln);border-radius:var(--rad);background:var(--s2);padding:10px 12px}
+.omsg .ohead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.omsg .olens{font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mut)}
+.vpill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid currentColor}
+.vpill.up{color:var(--up)}.vpill.dn{color:var(--dn)}.vpill.warn{color:var(--warn)}.vpill.info{color:var(--info)}.vpill.neu{color:var(--neu)}
+.osum{margin:4px 0 8px;line-height:1.6;font-size:13.5px}
+.obanner{border-radius:10px;padding:9px 12px;margin:6px 0;border:1px solid}.obanner p{margin:4px 0 8px;font-size:12.5px;line-height:1.55}
+.obanner.dn{border-color:#ff5b6b88;background:#2a0d12}.obanner.warn{border-color:#f4c03e77;background:#241d09}
+.plangrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px;margin:6px 0}
+.pcell{border:1px solid var(--ln);border-radius:9px;padding:6px 8px;background:var(--s1)}.pcell small{display:block;color:var(--mut);font-size:10.5px}.pcell b{font-family:var(--mono);font-size:13px;word-break:break-word}
+.pcell.up b{color:var(--up)}.pcell.dn b{color:var(--dn)}
+.plist{margin:6px 0;font-size:12.5px}.plist ul{margin:3px 0 0;padding-left:18px;color:var(--tx2)}
+.note.dis{opacity:.8;font-size:11px}
+.mchips{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:6px 0}.mchip{font-size:11px;border:1px solid var(--ln2);border-radius:999px;padding:2px 9px;color:var(--tx2)}
+details.xr{margin:8px 0;border:1px solid var(--ln);border-radius:9px;padding:4px 8px}details.xr summary{cursor:pointer;font-size:12.5px;color:var(--tx2)}
+table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}table.xray td{padding:3px 4px;border-top:1px solid var(--ln);vertical-align:top;word-break:break-word}table.xray td:first-child{color:var(--mut);width:46%}
+.oacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.omet{font-size:10.5px;color:var(--mut);margin-top:6px}
+.aihl{outline:2px solid var(--neon);outline-offset:3px;border-radius:8px;transition:outline-color .3s}

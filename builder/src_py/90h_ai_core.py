@@ -55,9 +55,6 @@ def route_intent(message, ui_context=None):
     explicit_sym = _ai_sym_from(msg)
     if explicit_sym:
         score["EQUITY_QUANT"] += 2
-    it = str(ctx.get("instrument_type") or "").upper()
-    if it in ("FNO", "OPTION", "OPTIONS", "INDEX") and score["FNO_QUANT"] == 0 and not explicit_sym:
-        score["FNO_QUANT"] += 1
     lenses = [k for k, v in sorted(score.items(), key=lambda x: -x[1]) if v > 0]
     if "APP_GUIDE" in lenses and len(lenses) > 1 and score["APP_GUIDE"] < max(score.values()):
         lenses.remove("APP_GUIDE")                          # "কিভাবে" একা থাকলে গাইড; কোয়ান্ট-শব্দ বেশি হলে কোয়ান্ট প্রাধান্য
@@ -316,11 +313,16 @@ class UnifiedGreenBullAI:
                     else:
                         und = cp.get("understood") or []
                         summary.append("শর্ত শনাক্ত: %s। AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
+                    adv = ctx.get("advisor")
+                    if isinstance(adv, dict) and adv.get("status"):
+                        fl = [str(x.get("rule")) + " (" + str(x.get("value")) + ")" for x in (adv.get("failed") or []) if isinstance(x, dict)]
+                        summary.append("Advisor রায়: %s। %s %s" % (adv["status"], ("ব্যর্থ গেট: " + "; ".join(fl) + "।") if fl else "সব গেট পাস।", ("পরবর্তী ধাপ: " + "; ".join(str(x) for x in (adv.get("steps") or [])[:3]) + "।") if adv.get("steps") else ""))
+                        xr["advisor"] = {"status": adv["status"], "dsr": adv.get("dsr"), "failed": adv.get("failed")}
                     actions += build_ui_actions("run_job:advise_v4", tab)
                     actions += build_ui_actions("navigate:ai", tab)
                     lr = ctx.get("last_backtest")
                     if isinstance(lr, dict) and lr:
-                        xr["last_backtest"] = {k: lr.get(k) for k in ("net", "dd", "pf", "win", "trades", "sharpe") if lr.get(k) is not None}
+                        xr["last_backtest"] = {k: lr.get(k) for k in ("n", "net", "dd", "dd_pct", "pf", "win") if lr.get(k) is not None}
                     verdicts.append("AUDIT")
                 elif lens == "PORTFOLIO_MANAGER":
                     PQ = analyze_equity_portfolio_quant(self.uid, capital, data_override)

@@ -21,7 +21,7 @@ async function renderScanner() {
         h('button', {class: 'btn', on: {click: run}}, 'স্ক্যান')));
     } else if (SC.tab === 'ai') {
       fl.append(h('div', {class: 'note'}, 'বাজারের নিয়ম-ভিত্তিক সারাংশ (গণনা-করা সংখ্যা থেকে):'), h('ul', {class: 'ins'}, ((d && d.insight) || []).map(x => h('li', {}, x))),
-        h('button', {class: 'btn', on: {click: () => { showTab('sai'); }}}, '🤖 Screen AI-তে জিজ্ঞেস করুন'));
+        h('button', {class: 'btn', on: {click: () => openOmniAI()}}, 'Omni-AI-তে জিজ্ঞাসা করুন'));
     } else {
       fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
     }
@@ -42,6 +42,7 @@ async function renderScanner() {
         d.gainers.map(r => h('div', {class: 'rowl', on: {click: () => openMChart(r.sym)}}, h('span', {}, r.sym), h('span', {class: 'up'}, pctTxt(r.pct)))),
         h('hr', {style: 'border:0;border-top:1px solid #1fff7222;margin:4px 0'}),
         d.losers.map(r => h('div', {class: 'rowl', on: {click: () => openMChart(r.sym)}}, h('span', {}, r.sym), h('span', {class: 'dn'}, pctTxt(r.pct))))))));
+    body.append(aiScanCard(rows.map(r => r.sym)));
     body.append(h('div', {class: 'note'}, 'সিগন্যাল নিয়ম: BUY = EMA20>EMA50 ও RSI>50 ও MACD হিস্টো>0; SELL = তিনটিই উল্টো; নইলে HOLD। দৈনিক বন্ধ-দামে গণনা। এটি বিনিয়োগ পরামর্শ নয়।'));
   };
   const run = async () => { SC.data = null; draw(); try { SC.data = await mk('scan', {sector: SC.sector, signal: SC.signal, rsi_min: SC.rsi_min, rsi_max: SC.rsi_max, adx_min: SC.adx_min, above_ema: SC.above_ema, q: SC.q}); } catch (e) { SC.data = {rows: [], sectors: [], gainers: [], losers: [], breadth: {adv: 0, dec: 0, buy: 0, sell: 0}, insight: [], demo: true, errors: [String(e)]}; } draw(); };

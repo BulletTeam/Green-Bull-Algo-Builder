@@ -111,6 +111,7 @@ function renderAI() {
   const on = S.cases.map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
   if (!on.length) { root.append(h('div', {class: 'note'}, 'কোনো Case চালু নেই।')); return; }
   if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
+  advV4Card(root);
   const cs = h('select'); on.forEach(([i, n]) => cs.append(h('option', {value: i}, n))); cs.value = AIOPT.case; cs.addEventListener('change', () => AIOPT.case = parseInt(cs.value));
   const ms = h('select', {}, h('option', {value: 'quick'}, 'দ্রুত (SL, টার্গেট, ট্রেইল, স্ট্রাইক)'), h('option', {value: 'full'}, 'পূর্ণ (T1/T2, সময়, ট্রেড-সংখ্যা সহ)'));
   ms.value = AIOPT.mode; ms.addEventListener('change', () => AIOPT.mode = ms.value);

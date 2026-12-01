@@ -12,15 +12,15 @@ function buildShell() {
   const bn = $('#bnav'); bn.innerHTML = '';
   const mk_ = id => navBtn(PAGES.find(p => p[0] === id));
   bn.append(mk_('home'), mk_('scan'));
-  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'Screen AI', on: {click: () => showTab('sai')}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
+  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'Omni-AI', on: {click: () => openOmniAI()}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
   bn.append(mk_('pf'));
   const mb = h('button', {class: 'menu', on: {click: shellOpen}}); mb.innerHTML = ic('menu') + '<span>Menu</span>'; bn.append(mb);
   $('#menubtn').innerHTML = ic('menu'); $('#bellbtn').insertAdjacentHTML('afterbegin', ic('bell')); $('#fsbtn').innerHTML = ic('expand'); $('.gsi').innerHTML = ic('search');
   $('#menubtn').onclick = shellOpen; $('#drawer .dbg').onclick = shellClose; const dc = $('#dclose'); if (dc) dc.onclick = shellClose;
   $('#fsbtn').onclick = () => { try { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); } catch (e) {} };
   $('#bellbtn').onclick = toggleBell;
-  document.addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')) { e.preventDefault(); $('#gs').focus(); } if (e.key === 'Escape') { shellClose(); $('#gsr').hidden = true; } });
-  initSearch();
+  document.addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')) { e.preventDefault(); $('#gs').focus(); } if (e.key === 'Escape') { shellClose(); closeOmniAI(); $('#gsr').hidden = true; } });
+  initSearch(); mountOmniAI();
 }
 function shellOpen() { $('#drawer').hidden = false; }
 function shellClose() { const d = $('#drawer'); if (d) d.hidden = true; const b = $('#bellpn'); if (b) b.hidden = true; }
