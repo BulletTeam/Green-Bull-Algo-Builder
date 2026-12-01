@@ -3454,13 +3454,16 @@ def signal_of(a):
     return "NEUTRAL"
 
 
-def scan(p):
+def scan(p, entries=None):
     """p: {syms?, sector?, signal?, rsi_min, rsi_max, adx_min, above_ema(0/20/50), q?}"""
-    syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
-    data = md_daily_many(syms)
+    if entries is None:
+        syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
+        data = md_daily_many(syms)
+        entries = ((s, SECTOR_OF.get(s, "Unknown"), *data[s]) for s in syms)
     rows, demo, errs = [], False, []
-    for s in syms:
-        rr, dm, er = data[s]
+    for s, sector, rr, dm, er in entries:
+        if p.get("sector") not in (None, "", "All", sector):
+            continue
         demo = demo or dm
         if er:
             errs.append(er)
@@ -3470,7 +3473,7 @@ def scan(p):
         c = a["c"]
         sg = signal_of(a)
         adx = a["adx"]
-        row = {"sym": s, "sector": SECTOR_OF.get(s, "—"), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
+        row = {"sym": s, "sector": sector, "asof": (_db_dt.date(1970,1,1)+_db_dt.timedelta(days=int(rr[-1][0])//86400)).isoformat(), "ltp": float(c[-1]), "chg": float(c[-1] - c[-2]), "pct": float((c[-1] / c[-2] - 1) * 100),
                "vol": float(a["v"][-1]), "vol_ratio": (float(a["v"][-1] / a["v"][-21:-1].mean()) if a["v"][-21:-1].mean() else None), "rsi": _last(a["rsi"]), "macd_h": _last(a["hist"]), "adx": _last(adx) if adx is not None else None,
                "ema20": _last(a["e20"]), "ema50": _last(a["e50"]), "signal": sg, "trend": "UP" if (a["e20"][-1] > a["e50"][-1]) else "DOWN",
                "spark": [round(float(x), 2) for x in c[-30:]]}
@@ -3501,7 +3504,7 @@ def scan(p):
     ns = sum(1 for r in rows if r["signal"] == "SELL")
     return {"rows": res, "total": len(rows), "demo": demo, "errors": errs[:3],
             "sectors": [{"name": k, "pct": float(np.mean(v)), "n": len(v)} for k, v in sorted(sec.items(), key=lambda kv: -np.mean(kv[1]))],
-            "gainers": srt[::-1][:5], "losers": srt[:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
+            "gainers": [r for r in reversed(srt) if r["pct"]>0][:5], "losers": [r for r in srt if r["pct"]<0][:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
             "insight": scan_insight(rows, nb, ns)}
 
 
@@ -3511,7 +3514,7 @@ def scan_insight(rows, nb, ns):
     n = len(rows)
     out = []
     up = sum(1 for r in rows if r["pct"] > 0)
-    out.append("%d/%d স্টকে আজ বাড়তি (%.0f%%)" % (up, n, up * 100.0 / n))
+    out.append("%d/%d স্টকে শেষ সংরক্ষিত সেশনে বাড়তি (%.0f%%)" % (up, n, up * 100.0 / n))
     out.append("BUY সিগন্যাল %d টি, SELL %d টি (EMA20/50 + RSI + MACD)" % (nb, ns))
     ob = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] > 70]
     os_ = [r["sym"] for r in rows if r["rsi"] is not None and r["rsi"] < 30]
@@ -9587,6 +9590,10 @@ def db_market_daily(home,sym,today=None):
             isin=db_market_isin(c,sym)
             rows=c.execute('''SELECT day,open,high,low,close,volume FROM daily_bars
                  WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day''',(isin,first,today.isoformat())).fetchall()
+    return db_validate_daily(rows,today)
+
+
+def db_validate_daily(rows,today):
     out=[]
     for day,o,h,l,cl,v in rows:
         if any(x is None or not _db_math.isfinite(x) or x<=0 for x in (o,h,l,cl)) or h<max(o,l,cl) or l>min(o,cl): continue
@@ -9657,12 +9664,73 @@ def md_get(kind,key,fn_name,*args):
         return empty,False,err
 
 
+
+def db_scan_entries(c, today, coverage):
+    # One read-only connection and one snapshot; the (isin,day,source) PK
+    # provides indexed history ranges. Never open a connection per missing symbol.
+    first=(today-_db_dt.timedelta(days=740)).isoformat()
+    end=today.isoformat()
+    universe=c.execute("SELECT symbol, min(isin), count(*) FROM universe WHERE active=1 GROUP BY symbol ORDER BY symbol").fetchall()
+    coverage['universe_total']=sum(n for _,_,n in universe)
+    coverage['ambiguous_symbols']=sum(n for _,_,n in universe if n!=1)
+    candidates=c.execute("""SELECT u.symbol,u.isin,
+         (SELECT s.payload FROM snapshots s WHERE s.isin=u.isin AND dataset='info' AND source='yahoo'
+           ORDER BY observed_on DESC LIMIT 1)
+         FROM universe u WHERE u.active=1 AND EXISTS (
+          SELECT 1 FROM daily_bars b WHERE b.isin=u.isin AND b.day>=? AND b.day<? AND b.source='yahoo')
+         ORDER BY u.symbol""",(first,end)).fetchall()
+    unique={sym:isin for sym,isin,n in universe if n==1}
+    coverage['history_symbols']=len(candidates)
+    coverage['eligible_symbols']=0
+    coverage['excluded_symbols']=0
+    coverage['asof']=None
+    for sym,isin,raw in candidates:
+        if unique.get(sym)!=isin:
+            coverage['excluded_symbols']+=1
+            continue
+        try:
+            sector=_db_json.loads(raw or '{}').get('sector')
+        except (ValueError,AttributeError):
+            sector=None
+        sector=sector if isinstance(sector,str) and sector else 'Unknown'
+        rows=c.execute("""SELECT day,open,high,low,close,volume FROM daily_bars
+             WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day""",(isin,first,end))
+        try:
+            daily=db_validate_daily(rows,today)
+        except (ValueError,TypeError,OverflowError):
+            coverage['excluded_symbols']+=1
+            continue
+        if len(daily)<60:
+            coverage['excluded_symbols']+=1
+            continue
+        coverage['eligible_symbols']+=1
+        asof=(_db_dt.date(1970,1,1)+_db_dt.timedelta(days=daily[-1][0]//86400)).isoformat()
+        coverage['asof']=max(coverage['asof'] or asof,asof)
+        yield sym,sector,daily,False,None
+
+
 def scan(p):
-    total=db_refresh_universe()
-    result=_DB_ORIGINAL_SCAN(p)
-    result['universe_total']=total
+    started=time.monotonic()
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    error=None
+    if MD_SRC.get('pref')=='demo':
+        result=_DB_ORIGINAL_SCAN(p, entries=())
+        result['demo']=True
+        error='DEMO analytics disabled'
+    else:
+        try:
+            with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
+                c.execute('BEGIN')
+                result=_DB_ORIGINAL_SCAN(p, entries=db_scan_entries(c,db_market_today(),coverage))
+        except (OSError,_db_sql.Error) as exc:
+            result=_DB_ORIGINAL_SCAN(p, entries=())
+            error='Local equity database unavailable: '+type(exc).__name__
+        if error is None and not coverage['eligible_symbols']:
+            error='No verified recent stock history with at least 60 valid daily candles'
+    result.update(coverage)
     result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
-    if not total: result['errors']=['NSE universe unavailable; run Data Center sync']
+    result['elapsed_ms']=round((time.monotonic()-started)*1000)
+    if error: result['errors']=[error]
     return result
 
 
@@ -16056,6 +16124,7 @@ const SC_PRE = {pre: [['সব', {signal: 'ALL'}], ['BUY সিগন্যা�
 async function renderScanner() {
   const root = $('#t-scan'); root.innerHTML = '';
   const body = h('div', {}); root.append(body);
+  let generation=0, failure=null;
   const draw = () => {
     body.innerHTML = '';
     const d = SC.data;
@@ -16077,7 +16146,12 @@ async function renderScanner() {
       fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
     }
     body.append(fl);
-    if (!d) { body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…')); return; }
+    if (failure) {body.append(emptyBox('warn','Scanner request failed',failure),h('button',{class:'btn',on:{click:run}},'Retry'));return;}
+    if (!d) { body.append(h('div', {class: 'note'}, 'Loading stored stock prices…')); return; }
+    body.append(h('div',{class:'note'},'Scanned '+d.total+' · Eligible '+(d.eligible_symbols??'—')+' / '+(d.universe_total??'—')+' · History '+(d.history_symbols??'—')+' · '+(d.asof||'No verified date')+' · '+(d.elapsed_ms??'—')+' ms'));
+    if (d.demo || !d.total && !d.eligible_symbols) {
+      body.append(emptyBox('warn','No verified scanner data',(d.errors||[])[0]||'Recent daily history required'),h('button',{class:'btn',on:{click:run}},'Retry'));return;
+    }
     body.append(h('div', {class: 'sg'},
       h('div', {class: 'st'}, h('div', {}, h('small', {}, 'বাড়তি / কমতি'), h('b', {}, d.breadth.adv + ' / ' + d.breadth.dec))),
       h('div', {class: 'st'}, h('div', {}, h('small', {}, 'BUY / SELL'), h('b', {}, d.breadth.buy + ' / ' + d.breadth.sell)))));
@@ -16096,7 +16170,16 @@ async function renderScanner() {
     body.append(aiScanCard(rows.map(r => r.sym)));
     body.append(h('div', {class: 'note'}, 'সিগন্যাল নিয়ম: BUY = EMA20>EMA50 ও RSI>50 ও MACD হিস্টো>0; SELL = তিনটিই উল্টো; নইলে HOLD। দৈনিক বন্ধ-দামে গণনা। এটি বিনিয়োগ পরামর্শ নয়।'));
   };
-  const run = async () => { SC.data = null; draw(); try { SC.data = await mk('scan', {sector: SC.sector, signal: SC.signal, rsi_min: SC.rsi_min, rsi_max: SC.rsi_max, adx_min: SC.adx_min, above_ema: SC.above_ema, q: SC.q}); } catch (e) { SC.data = {rows: [], sectors: [], gainers: [], losers: [], breadth: {adv: 0, dec: 0, buy: 0, sell: 0}, insight: [], demo: true, errors: [String(e)]}; } draw(); };
+  const run = async () => {
+    const gen=++generation; SC.data=null; failure=null; draw();
+    try {
+      const d=await homeRequest('/api/mkt/scan',{sector:SC.sector,signal:SC.signal,rsi_min:SC.rsi_min,rsi_max:SC.rsi_max,adx_min:SC.adx_min,above_ema:SC.above_ema,q:SC.q});
+      if(!Array.isArray(d.rows)||!d.breadth) throw new Error('Invalid scanner response');
+      if(gen!==generation||!body.isConnected)return;
+      SC.data=d;
+    } catch(e) {if(gen!==generation||!body.isConnected)return;failure=e.message;}
+    draw();
+  };
   draw(); run();
 }
 /* ---------- Advanced Charts: ক্যানভাস মাল্টি-পেন (দাম + RSI + MACD), ইন্ডিকেটর টগল, ডায়াগনসিস ---------- */
@@ -17292,8 +17375,21 @@ function renderHome() {
       h('i',{class:valid?pctCls(x.pct):''},valid?pctTxt(x.pct):'Data unavailable'),
       h('small',{},valid?((x.source||'Stored / web')+' · '+(x.asof||'date unavailable')):message),cv));
   });};
+  const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
   drawIndices([], 'Loading…');
-  homeRequest('/api/mkt/global', {}).then(r=>drawIndices(r.items||[], 'No verified price')).catch(()=>drawIndices([], 'Index request failed'));
+  homeRequest('/api/ticker',undefined,15000).then(r=>{
+    for(const x of r.items||[]) {
+      const key=indexAliases[x.sym];
+      if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
+    }
+    if(indexData.size)drawIndices([...indexData.values()],'Loading other indices…');
+  }).catch(()=>{});
+  homeRequest('/api/mkt/global', {}).then(r=>{
+    for(const x of r.items||[]) {
+      if(!x.demo&&Number.isFinite(x.ltp)&&!indexData.has(x.sym)) indexData.set(x.sym,x);
+    }
+    drawIndices([...indexData.values()],'No verified price');
+  }).catch(()=>drawIndices([...indexData.values()],'Index request failed'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};
