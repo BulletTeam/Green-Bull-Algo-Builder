@@ -83,8 +83,9 @@ def guarded(args, home, env, reserve, timeout, poll=2):
                 p.wait()
 
 
-def cycle(jobs, state, path, runner, clock=time.time):
+def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False):
     for job in jobs:
+        if paused(): break
         name, args, _, timeout, dependency = job
         if not eligible(job, state, clock()): continue
         try: result = runner(args, timeout)
@@ -116,7 +117,8 @@ def main():
             env = environment(HOME, os.environ)
             day = dt.datetime.now(IST).date()
             cycle(plan(HOME, env, day), state, path,
-                  lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout))
+                  lambda args, timeout: guarded(args, HOME, env, int(a.min_free_gb*1e9), timeout),
+                  paused=lambda: (HOME / '.central_sync.pause').exists())
             if a.command == 'sync': break
             time.sleep(900)
 
