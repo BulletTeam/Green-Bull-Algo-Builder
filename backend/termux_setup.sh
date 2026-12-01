@@ -7,7 +7,9 @@ export GB_HOME="${GB_HOME:-$HOME/greenbull-data}"
 case "${1:-prepare}" in
   prepare)
     command -v pkg >/dev/null || { echo 'Run inside Termux'; exit 1; }
-    pkg install -y python python-pip python-numpy python-pandas
+    # Use Termux native lxml, avoiding a PyPI source build on Android.
+    pkg install -y python python-pip python-numpy python-pandas python-lxml
+    python -c "from lxml import etree"
     python -m pip install -r backend/requirements-data.txt
     python backend/deploy_check.py
     python -m unittest discover -s backend -p 'test_*.py' -v
