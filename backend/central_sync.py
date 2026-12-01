@@ -31,6 +31,8 @@ def plan(home, env, day):
              ('equity_fundamentals', ['equity_batch.py', 'fundamentals', '--limit', '100'], 900, 1800, 'universe'),
              ('shareholding', ['shareholding_ingest.py', 'sync', '--limit', '30'], 3600, 1800, 'universe'),
              ('normalize', ['normalize_data.py', 'sync'], 3600, 1800, None)]
+    if (home / 'exchange_sync.enabled').is_file():
+        jobs += [('exchange_reports', ['exchange_sync.py', 'sync', '--from', (day-dt.timedelta(days=30)).isoformat(), '--to', day.isoformat(), '--limit', '20'], 3600, 900, None)]
     if (home / 'gb_gaps.db').is_file():
         jobs += [('audit', ['gap_recovery.py', 'audit', '--from', (day-dt.timedelta(days=30)).isoformat(), '--to', day.isoformat()], 86400, 1800, None),
                  ('queue', ['gap_recovery.py', 'queue'], 3600, 300, 'audit')]

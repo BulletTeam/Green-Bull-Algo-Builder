@@ -27,9 +27,12 @@ _DC_QUERIES = {
     'gb_gaps.db': {'calendar_days': 'SELECT count(DISTINCT day) FROM sessions',
         'gap_candidates': "SELECT count(*) FROM gaps WHERE status='candidate'"},
     'gb.db': {'upstox_spot_candles': 'SELECT count(*) FROM bars', 'upstox_futures_candles': 'SELECT count(*) FROM fvol'},
+    'gb_exchange.db': {'exchange_eod_rows': 'SELECT count(*) FROM eod', 'delivery_rows': 'SELECT count(*) FROM delivery'},
+    'gb_actions.db': {'corporate_action_events': 'SELECT count(*) FROM action_events'},
     'gb_opt.db': {'upstox_contracts': 'SELECT count(*) FROM contracts', 'upstox_option_candles': 'SELECT count(*) FROM obars'},
 }
-_DC_GROUPS = {'gb_dhan.db': ('dhan_jobs', 'SELECT status,count(*) FROM jobs GROUP BY status'),
+_DC_GROUPS = {'gb_exchange.db': ('exchange_jobs', 'SELECT status,count(*) FROM report_jobs GROUP BY status'),
+              'gb_dhan.db': ('dhan_jobs', 'SELECT status,count(*) FROM jobs GROUP BY status'),
               'gb_equity.db': ('equity_tasks', 'SELECT status,count(*) FROM sync_state GROUP BY status'),
               'gb_shareholding.db': ('filing_jobs', 'SELECT status,count(*) FROM shp_filings GROUP BY status')}
 
