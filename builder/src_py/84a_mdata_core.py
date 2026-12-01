@@ -46,7 +46,7 @@ class YahooData:
         self._crumb = None
         self._op = None
 
-    def daily(self, sym, rng="1y"):
+    def daily(self, sym, rng="2y"):
         t = _http("https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (_ysym(sym), rng))
         j = json.loads(t)["chart"]["result"][0]
         q = j["indicators"]["quote"][0]
@@ -101,10 +101,10 @@ class DemoData:
     name = "demo"
     demo = True
 
-    def daily(self, sym, rng="1y"):
+    def daily(self, sym, rng="2y"):
         seed = sum(ord(c) * (i + 3) for i, c in enumerate(sym)) % 100000
         rs = np.random.RandomState(seed)
-        n = 260
+        n = 520
         base = 100 + seed % 2400
         drift = (rs.rand() - 0.45) * 0.0012
         r = rs.randn(n) * 0.014 + drift

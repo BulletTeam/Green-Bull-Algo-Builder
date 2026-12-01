@@ -6,7 +6,7 @@ def calc_stats(trs, capital):
     n = len(trs)
     z = dict(n=0, win=0.0, net=0.0, gross=0.0, costs=0.0, pf=0.0, exp=0.0, avg_w=0.0, avg_l=0.0,
              dd=0.0, dd_pct=0.0, mcl=0, mcw=0, best=0.0, worst=0.0, rr=0.0, rec=0.0, hold=0.0,
-             avg_r=None, pm=0.0, nm=0, dd_len=0)
+             avg_r=None, pm=0.0, nm=0, dd_len=0, skew=0.0, cvar95_trade=0.0, kelly_q=0.0)
     if n == 0:
         return z
     pn = np.array([t["net"] for t in trs], float)
@@ -41,7 +41,9 @@ def calc_stats(trs, capital):
                 best=float(pn.max()), worst=float(pn.min()),
                 rr=float(aw / abs(al)) if al < 0 else 0.0, rec=float(net / abs(dd)) if dd < 0 else 0.0,
                 hold=float(np.mean([t.get("hold", 0) for t in trs])),
-                avg_r=float(np.mean(rs)) if rs else None, pm=float(pm), nm=len(mon), dd_len=int(best_dl))
+                avg_r=float(np.mean(rs)) if rs else None, pm=float(pm), nm=len(mon), dd_len=int(best_dl),
+                skew=_skew(pn), cvar95_trade=_cvar_pos(pn, 0.05),
+                kelly_q=quarter_kelly(float(100 * (pn > 0).mean()), aw, al))
 
 
 def _pctl(a, q):
@@ -136,4 +138,124 @@ def analyze(trades, cap, base):
         "nw": int(w.sum()), "nl": int((~w).sum())}
     return out
 
+
+# ============================================================
+# প্রাতিষ্ঠানিক ঝুঁকি ও ওভারফিটিং-বিরোধী গণিত (শুধু math/numpy — scipy ছাড়া)
+# ============================================================
+def _std_ncdf(x):
+    return 0.5 * math.erfc(-float(x) / math.sqrt(2.0))
+
+
+_ACK_A = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+_ACK_B = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
+_ACK_C = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+_ACK_D = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+
+
+def _ppf1(p):
+    p = min(max(float(p), 1e-12), 1.0 - 1e-12)
+    a, b, c, d = _ACK_A, _ACK_B, _ACK_C, _ACK_D
+    if p < 0.02425:
+        q = math.sqrt(-2.0 * math.log(p))
+        x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    elif p > 1.0 - 0.02425:
+        q = math.sqrt(-2.0 * math.log(1.0 - p))
+        x = -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    else:
+        q = p - 0.5
+        r = q * q
+        x = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
+    e = _std_ncdf(x) - p                      # একটি Halley ধাপ — নির্ভুলতা ~1e-9 থেকে ~1e-15
+    u = e * math.sqrt(2.0 * math.pi) * math.exp(x * x / 2.0)
+    return x - u / (1.0 + x * u / 2.0)
+
+
+def norm_ppf(p):
+    """স্ট্যান্ডার্ড নরমালের ইনভার্স CDF (Acklam + Halley); স্কেলার ও অ্যারে — p কে [1e-12, 1-1e-12]-এ ক্ল্যাম্প"""
+    if np.ndim(p) == 0:
+        return _ppf1(p)
+    return np.vectorize(_ppf1, otypes=[float])(np.asarray(p, float))
+
+
+def _skew(x):
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+    if len(x) < 3:
+        return 0.0
+    s = x.std()
+    return float(((x - x.mean()) ** 3).mean() / s ** 3) if s > 1e-12 else 0.0
+
+
+def _kurt_raw(x):
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+    if len(x) < 4:
+        return 3.0
+    s = x.std()
+    return float(((x - x.mean()) ** 4).mean() / s ** 4) if s > 1e-12 else 3.0
+
+
+def _cvar_pos(x, q=0.05):
+    """সবচেয়ে খারাপ q অংশের গড় — ধনাত্মক ক্ষতির পরিমাণ (লাভ হলে 0)"""
+    x = np.sort(np.asarray(x, float)[np.isfinite(np.asarray(x, float))])
+    if len(x) == 0:
+        return 0.0
+    k = max(1, int(math.ceil(q * len(x))))
+    return float(max(0.0, -x[:k].mean()))
+
+
+def tail_risk_stats(daily_pnl, capital, rf=0.07):
+    x = np.asarray(daily_pnl, float)
+    x = x[np.isfinite(x)]
+    z = dict(n=int(len(x)), sharpe_rf=0.0, skew=0.0, kurt=0.0, kurt_raw=3.0, var95=0.0, cvar95=0.0, ulcer_index=0.0, omega_ratio=0.0)
+    if len(x) < 5 or not capital:
+        return z
+    r = x / float(capital)
+    sd = r.std(ddof=1)
+    sh = (r.mean() - rf / 252.0) / sd * math.sqrt(252.0) if sd > 1e-12 else 0.0
+    eq = float(capital) + np.cumsum(x)
+    pk = np.maximum.accumulate(np.r_[float(capital), eq])[1:]
+    ddp = 100.0 * (eq - pk) / np.maximum(pk, 1e-9)
+    gain, loss = x[x > 0].sum(), abs(x[x < 0].sum())
+    return dict(n=int(len(x)), sharpe_rf=float(sh), skew=_skew(x), kurt=_kurt_raw(x) - 3.0, kurt_raw=_kurt_raw(x),
+                var95=float(max(0.0, -np.percentile(x, 5))), cvar95=_cvar_pos(x, 0.05), ulcer_index=float(np.sqrt((ddp ** 2).mean())),
+                omega_ratio=float(gain / loss) if loss > 1e-12 else (99.0 if gain > 0 else 0.0))
+
+
+def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
+    """Bailey & López de Prado (2014): n_trials বার চেষ্টার পর সেরা শার্পটি ভাগ্যের চেয়ে বেশি কি না।
+    sr/sr0 বার্ষিক (√252); dsr = সম্ভাব্যতা (0..1)"""
+    x = np.asarray(daily_pnl, float)
+    x = x[np.isfinite(x)]
+    n_trials = max(int(n_trials or 1), 1)
+    out = {"sr": 0.0, "sr0": 0.0, "dsr": 0.0, "p_value": 1.0, "pass": False, "n_trials": n_trials, "n_days": int(len(x))}
+    if len(x) < 10 or x.std(ddof=1) < 1e-12:
+        return out
+    T = len(x)
+    sr = float(x.mean() / x.std(ddof=1))                      # দৈনিক শার্প (স্কেল-মুক্ত)
+    g3, g4 = _skew(x), _kurt_raw(x)
+    den = 1.0 - g3 * sr + (g4 - 1.0) / 4.0 * sr * sr
+    den = max(den, 1e-9)
+    var = sr_var if sr_var is not None else den / (T - 1.0)    # শার্প-এস্টিমেটরের ভ্যারিয়েন্স
+    if n_trials > 1:
+        emc = 0.5772156649015329
+        sr0 = math.sqrt(max(var, 0.0)) * ((1.0 - emc) * norm_ppf(1.0 - 1.0 / n_trials) + emc * norm_ppf(1.0 - 1.0 / (n_trials * math.e)))
+    else:
+        sr0 = 0.0
+    dsr = _std_ncdf((sr - sr0) * math.sqrt(T - 1.0) / math.sqrt(den))
+    out.update(sr=float(sr * math.sqrt(252.0)), sr0=float(sr0 * math.sqrt(252.0)), dsr=float(dsr), p_value=float(1.0 - dsr), **{"pass": bool(dsr >= 0.90)})
+    return out
+
+
+def quarter_kelly(win_rate_pct, avg_win, avg_loss, cap_frac=0.05):
+    """0.25 × (p·b − (1−p)) / b ; [0, cap_frac]-এ ক্ল্যাম্প"""
+    try:
+        p = min(max(float(win_rate_pct) / 100.0, 0.0), 1.0)
+        b = float(avg_win) / abs(float(avg_loss)) if avg_loss and float(avg_loss) != 0 else 0.0
+        if b <= 0 or not math.isfinite(b):
+            return 0.0
+        k = 0.25 * (p * b - (1.0 - p)) / b
+        return float(min(max(k, 0.0), cap_frac))
+    except Exception:
+        return 0.0
 
