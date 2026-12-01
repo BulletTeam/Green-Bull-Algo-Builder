@@ -14,6 +14,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parent.parent
 
 def main():
+    os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH',str(Path.home()/'.cache/ms-playwright'))
     with tempfile.TemporaryDirectory() as home:
         os.environ.update(HOME=home, GB_HOME=home, GB_DATA_DIR=home)
         spec = importlib.util.spec_from_file_location('gb_browser', ROOT/'builder'/'algo_builder.py')
@@ -40,6 +41,7 @@ def main():
         assert gb._chart_meta('db',[day+555],5)['source']=='db'
         assert 'MARKET CLOSED' in gb._chart_meta('db',[day+555],5)['market_status']
         assert gb._agg([(day+555,100,110,99,float('nan'),0)],5)=={}
+        assert list(gb._agg([(day+555,100,110,99,105,None)],5).values())[0]==[100,110,99,105,None]
         state={'portfolio':'error'}
         meta={'sources':gb.SOURCES,'ops':gb.OPS,'defaults':gb.default_settings(),
               'case':gb.default_case(1),'slot':gb.slot(),'case_templates':gb.case_templates(),

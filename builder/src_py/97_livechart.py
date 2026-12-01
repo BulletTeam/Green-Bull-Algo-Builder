@@ -199,7 +199,7 @@ def _agg(rows, tf, into=None):
         if any(x is None or not math.isfinite(x) or x <= 0 for x in (o,h_,l,c)) or h_ < max(o,l,c) or l > min(o,c):
             continue
         if v is None or not math.isfinite(v) or v < 0:
-            continue
+            v = None  # Missing index volume must not discard a valid price candle.
         b = _bucket(t, tf)
         x = out.get(b)
         if x is None:
@@ -208,7 +208,7 @@ def _agg(rows, tf, into=None):
             x[1] = max(x[1], h_)
             x[2] = min(x[2], l)
             x[3] = c
-            x[4] += v
+            x[4] = x[4] + v if x[4] is not None and v is not None else None
     return out
 
 
