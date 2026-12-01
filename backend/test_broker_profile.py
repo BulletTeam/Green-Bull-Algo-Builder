@@ -1,0 +1,81 @@
+import datetime as dt
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import subprocess
+import sys
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import broker_profile_probe as probe
+
+ROOT=Path(__file__).resolve().parent
+SOURCE=ROOT/'97e_broker_settings.py'
+HANDLER=ROOT/'98de_broker_handler.py'
+DC=ROOT/'84g_data_center.py'
+if not SOURCE.exists():
+    SOURCE=ROOT.parent/'builder/src_py/97e_broker_settings.py'
+    HANDLER=ROOT.parent/'builder/src_py/98de_broker_handler.py'
+    DC=ROOT.parent/'builder/src_py/84g_data_center.py'
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.home=Path(self.tmp.name)
+        self.profiles={'upstox':{'access_token':'old','analytics_token':'new-secret'},'dhan':{'access_token':'dhan-secret'}}
+        self.ns=dict(SECRET_FIELDS={'api_key','api_secret','access_token','token'},default_profile_parts=lambda:{'brokers':{'upstox':{},'angel':{},'kotak':{},'dhan':{}}},profile_api=lambda p,b,u:{'legacy':p},threading=threading,dc_home=lambda:self.home,STORE=SimpleNamespace(get_profile_secret=lambda uid:{'brokers':self.profiles}),DATA={'backend':str(ROOT)},_dc_sub=subprocess,_dc_sys=sys)
+        exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
+    def tearDown(self): self.tmp.cleanup()
+    def test_fields(self):
+        d=self.ns['default_profile_parts']()['brokers']; self.assertIn('analytics_token',d['upstox']); self.assertTrue({'fyers','breeze','shoonya'}<=d.keys()); self.assertTrue({'analytics_token','session_token','refresh_token','feed_token','session_id'}<=self.ns['SECRET_FIELDS'])
+    def test_upstox_analytics_priority(self):
+        self.assertTrue(self.ns['bc_activate']('u','upstox')['ok']); p=self.home/'upstox_token.txt'; self.assertEqual(p.read_text(),'new-secret'); self.assertEqual(p.stat().st_mode&0o777,0o600)
+    def test_upstox_fallback(self):
+        self.profiles['upstox']['analytics_token']=''; self.ns['bc_activate']('u','upstox'); self.assertEqual((self.home/'upstox_token.txt').read_text(),'old')
+    def test_dhan(self):
+        r=self.ns['profile_api']('data-broker-activate',{'broker':'dhan'},'u'); self.assertEqual(r,{'ok':True,'status':'saved_for_data_engine'}); self.assertEqual((self.home/'dhan_access_token.txt').read_text(),'dhan-secret')
+    def test_remove(self):
+        self.ns['bc_activate']('u','dhan'); self.ns['profile_api']('data-broker-disable',{'broker':'dhan'},'u'); self.assertFalse((self.home/'dhan_access_token.txt').exists())
+    def test_legacy_secure_write(self):
+        self.ns['sync_token_file']('old'); p=self.home/'upstox_token.txt'; self.assertEqual(p.stat().st_mode&0o777,0o600); self.ns['sync_token_file'](''); self.assertFalse(p.exists())
+    def test_reject_invalid_token(self):
+        with self.assertRaises(ValueError): self.ns['bc_token_write'](self.home,'upstox','abc\nheader')
+        self.assertEqual(list(self.home.iterdir()),[])
+    def test_unsupported_and_missing(self):
+        self.assertEqual(self.ns['bc_activate']('u','fyers')['status'],'adapter_pending'); self.profiles['dhan']={}; self.assertEqual(self.ns['bc_activate']('u','dhan')['status'],'token_missing')
+    def test_probe_status_only(self):
+        with patch.object(subprocess,'run',return_value=SimpleNamespace(stdout='ok:4')) as run:
+            self.assertEqual(self.ns['bc_test']('u','upstox'),{'ok':True,'status':'ok:4'}); self.assertEqual(run.call_args.kwargs['input'],'new-secret'); self.assertNotIn('new-secret',str(run.call_args.args))
+        with patch.object(subprocess,'run',return_value=SimpleNamespace(stdout='new-secret')):
+            self.assertEqual(self.ns['bc_test']('u','upstox')['status'],'probe_failed')
+    def test_legacy_route(self): self.assertEqual(self.ns['profile_api']('get',{},'u'),{'legacy':'get'})
+    def test_probe_mock(self):
+        r=Mock(); r.get.return_value.status_code=401; self.assertEqual(probe.probe('upstox','fake',r,dt.date(2026,12,1)),'http_401'); r.get.side_effect=RuntimeError('fake-secret'); self.assertEqual(probe.probe('upstox','fake',r,dt.date(2026,12,1)),'probe_failed')
+    def test_http(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('dc_broker',DC); dc=importlib.util.module_from_spec(spec); spec.loader.exec_module(dc)
+        class Base(BaseHTTPRequestHandler):
+            def log_message(self,*a): pass
+            def _json(self,obj,code=200):
+                raw=json.dumps(obj).encode(); self.send_response(code); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
+            def do_GET(self): self._json({'legacy':True})
+            def do_POST(self): self._json({'legacy':True})
+        self.ns.update(Handler=Base,dc_local_request=dc.dc_local_request,_dc_urlsplit=dc._dc_urlsplit,_dc_json=json,get_current_user=lambda req:'u')
+        exec(compile(HANDLER.read_text(),str(HANDLER),'exec'),self.ns)
+        s=ThreadingHTTPServer(('127.0.0.1',0),self.ns['Handler']); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); host='127.0.0.1:'+str(s.server_port)
+        def req(method,path,body=None,headers=None):
+            c=http.client.HTTPConnection(host); c.request(method,path,body,headers or {}); r=c.getresponse(); out=r.status,json.loads(r.read()); c.close(); return out
+        try:
+            self.assertEqual(req('GET','/api/profile/data-broker-activate')[0],405)
+            self.assertEqual(req('GET','/api/profile/get',headers={'Host':'evil.com'})[0],403)
+            self.assertEqual(req('GET','/api/profile/get')[0],200)
+            p='/api/profile/data-broker-activate'; b='{"broker":"dhan"}'
+            self.assertEqual(req('POST',p,b,{'Origin':'http://evil.com','Content-Type':'application/json'})[0],403)
+            self.assertFalse((self.home/'dhan_access_token.txt').exists())
+            self.assertEqual(req('POST',p,b,{'Origin':'http://'+host,'Content-Type':'application/json'})[1]['status'],'saved_for_data_engine')
+        finally: s.shutdown(); s.server_close(); t.join()
+
+if __name__=='__main__': unittest.main()

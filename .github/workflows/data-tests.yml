@@ -1,0 +1,46 @@
+name: Integrated GB V4 tests
+on:
+  push:
+    branches: [main, 'feature/universal-market-data', 'integration/gb-ai-v4']
+    paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
+  pull_request:
+    paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: python -m pip install -r backend/requirements.txt httpx alembic sqlalchemy numpy pandas
+      - name: Rebuild and syntax check
+        run: |
+          python builder/make.py
+          python -m py_compile builder/algo_builder.py
+          cat builder/ui/js/*.js > /tmp/gb-ui.js
+          node --check /tmp/gb-ui.js
+          python -m compileall -q backend
+      - name: Offline unit tests
+        run: |
+          python -m unittest discover -s backend -p 'test_*.py' -v
+          node backend/test_data_center_ui.js
+          node backend/test_broker_settings_ui.js
+      - name: Rebuilt application artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebuilt-builder-${{ matrix.python-version }}
+          path: builder/algo_builder.py
+      - name: Verify committed builder is current
+        run: git diff --exit-code -- builder/algo_builder.py

@@ -1,0 +1,227 @@
+# Local equity data adapter. This fragment is concatenated by builder/make.py.
+import datetime as _db_dt
+import json as _db_json
+import math as _db_math
+import os as _db_os
+import sqlite3 as _db_sql
+from contextlib import closing as _db_closing
+from pathlib import Path as _DBPath
+
+_DB_INDEX = {'^NSEI':'N50','^NSEBANK':'BN','^BSESN':'SEN'}
+_DB_INFO = {'name':'longName','sector':'sector','summary':'longBusinessSummary',
+            'mcap':'marketCap','pe':'trailingPE','pb':'priceToBook','roe':'returnOnEquity',
+            'de':'debtToEquity','rev_g':'revenueGrowth','margin':'profitMargins',
+            'div_y':'dividendYield','revenue':'totalRevenue','eps':'trailingEps',
+            'hi52':'fiftyTwoWeekHigh','lo52':'fiftyTwoWeekLow',
+            'inst_pct':'heldPercentInstitutions','insider_pct':'heldPercentInsiders'}
+
+
+def db_market_home():
+    return _DBPath((DATA.get('src') or {}).get('db_dir') or _db_os.environ.get('GB_HOME') or _DBPath.home()/'greenbull-data').expanduser().resolve()
+
+
+def db_market_open(home, name):
+    path = _DBPath(home).resolve()/name
+    return _db_sql.connect(path.as_uri()+'?mode=ro', uri=True, timeout=2)
+
+
+def db_market_today():
+    return _db_dt.datetime.now(_db_dt.timezone(_db_dt.timedelta(hours=5,minutes=30))).date()
+
+
+def db_market_universe(home):
+    with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+        rows=c.execute('''SELECT u.symbol, (SELECT s.payload FROM snapshots s
+            WHERE s.isin=u.isin AND dataset='info' AND source='yahoo'
+            ORDER BY observed_on DESC LIMIT 1) FROM universe u WHERE active=1 ORDER BY symbol''').fetchall()
+    result=[]
+    for sym,raw in rows:
+        try: sector=_db_json.loads(raw or '{}').get('sector')
+        except (ValueError,AttributeError): sector=None
+        result.append((sym,sector if isinstance(sector,str) and sector else 'Unknown'))
+    return result
+
+
+def db_market_isin(c,sym):
+    rows=c.execute('SELECT isin FROM universe WHERE symbol=? AND active=1',(sym,)).fetchall()
+    if len(rows)!=1: raise ValueError('symbol absent or ambiguous in NSE universe')
+    return rows[0][0]
+
+
+def db_market_daily(home,sym,today=None):
+    today=today or db_market_today()
+    first=(today-_db_dt.timedelta(days=740)).isoformat()
+    if sym in _DB_INDEX:
+        # Legacy Upstox uses naive IST epoch minutes, not Unix UTC seconds.
+        epoch=_db_dt.date(1970,1,1)
+        lo=(_db_dt.date.fromisoformat(first)-epoch).days*1440
+        hi=(today-epoch).days*1440
+        with _db_closing(db_market_open(home,'gb.db')) as c:
+            raw=c.execute('''SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t''',(_DB_INDEX[sym],lo,hi))
+            grouped={}
+            for t,o,h,l,cl,v in raw:
+                d=(epoch+_db_dt.timedelta(days=t//1440)).isoformat()
+                if not all(x is not None and _db_math.isfinite(x) for x in (o,h,l,cl)): continue
+                if not 555 <= t%1440 < 930: continue
+                if d not in grouped: grouped[d]=[o,h,l,cl,0.0,0]
+                r=grouped[d]; r[1]=max(r[1],h); r[2]=min(r[2],l); r[3]=cl; r[4]+=v or 0; r[5]+=1
+            rows=[(d,*r[:5]) for d,r in grouped.items() if r[5]==375]
+    else:
+        with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+            isin=db_market_isin(c,sym)
+            rows=c.execute('''SELECT day,open,high,low,close,volume FROM daily_bars
+                 WHERE isin=? AND source='yahoo' AND day>=? AND day<? ORDER BY day''',(isin,first,today.isoformat())).fetchall()
+    out=[]
+    for day,o,h,l,cl,v in rows:
+        if any(x is None or not _db_math.isfinite(x) or x<=0 for x in (o,h,l,cl)) or h<max(o,l,cl) or l>min(o,cl): continue
+        if v is None or not _db_math.isfinite(v) or v<0: continue
+        d=_db_dt.date.fromisoformat(day)
+        t=(d-_db_dt.date(1970,1,1)).days*86400+9*3600+15*60
+        out.append((t,o,h,l,cl,v))
+    if len(out)<2: raise ValueError('insufficient completed local price history')
+    last=_db_dt.date(1970,1,1)+_db_dt.timedelta(days=out[-1][0]//86400)
+    if (today-last).days>7: raise ValueError('local price history is stale (>7 calendar days)')
+    return out
+
+
+def db_market_info(home,sym):
+    with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+        isin=db_market_isin(c,sym)
+        row=c.execute("SELECT payload,fetched_at FROM snapshots WHERE isin=? AND dataset='info' AND source='yahoo' ORDER BY observed_on DESC LIMIT 1",(isin,)).fetchone()
+    if not row: raise ValueError('fundamentals not downloaded')
+    raw=_db_json.loads(row[0]); info={k:raw.get(v) for k,v in _DB_INFO.items()}
+    info['name']=info['name'] or sym
+    info['observed_at']=row[1]; info['source']='yahoo_local'
+    return info
+
+
+_DB_REFRESH_LOCK=threading.Lock()
+_DB_ORIGINAL_SCAN=scan
+_DB_ORIGINAL_API=mkt_api
+_DB_ORIGINAL_AI=mkt_ai
+_DB_ORIGINAL_PORT=mkt_portfolio_analytics
+_DB_ORIGINAL_SCORE=score_universe_quant
+_DB_ORIGINAL_EQ=analyze_equity_full
+_DB_ORIGINAL_QPORT=analyze_equity_portfolio_quant
+
+
+def db_refresh_universe():
+    with _DB_REFRESH_LOCK:
+        try: rows=db_market_universe(db_market_home())
+        except (OSError,ValueError,_db_sql.Error): rows=[]
+        if rows!=UNIVERSE:
+            UNIVERSE[:]=rows
+            SECTOR_OF.clear(); SECTOR_OF.update(rows)
+            with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
+        return len(rows)
+
+
+def md_get(kind,key,fn_name,*args):
+    # Explicit DEMO is disabled for this market analytics path, not substituted on failure.
+    empty={} if kind=='info' else []
+    if MD_SRC.get('pref')=='demo': return empty,True,'DEMO analytics disabled'
+    try:
+        if kind=='daily' and (not str(key).startswith('^') or key in _DB_INDEX):
+            return db_market_daily(db_market_home(),key),False,None
+        if kind=='info' and not str(key).startswith('^'):
+            return db_market_info(db_market_home(),key),False,None
+        # Global indices and news have no local archive yet; allow real online data only.
+        ck=(kind,key,'db_first_online'); now=time.time()
+        with MD_LOCK:
+            hit=MD_CACHE.get(ck)
+            if hit and now-hit[0]<MD_TTL.get(kind,600): return hit[1],False,None
+        val=getattr(MDATA['yahoo'],fn_name)(*args)
+        with MD_LOCK:
+            MD_CACHE[ck]=(now,val,False,None)
+            if len(MD_CACHE)>600: MD_CACHE.pop(next(iter(MD_CACHE)))
+        return val,False,None
+    except Exception as exc:
+        err='Data unavailable: '+str(exc)[:100]
+        with MD_LOCK: MD_SRC['fail'][kind]=err
+        return empty,False,err
+
+
+def scan(p):
+    total=db_refresh_universe()
+    result=_DB_ORIGINAL_SCAN(p)
+    result['universe_total']=total
+    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
+    if not total: result['errors']=['NSE universe unavailable; run Data Center sync']
+    return result
+
+
+def score_universe_quant(*args,**kwargs):
+    db_refresh_universe()
+    if MD_SRC.get('pref')=='demo' and kwargs.get('data_override') is None:
+        return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
+    return _DB_ORIGINAL_SCORE(*args,**kwargs)
+
+
+def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=None,data_override=None,include_fundamentals=True):
+    db_refresh_universe()
+    if data_override is None:
+        rows,demo,err=md_daily('^NSEI')
+        if demo or len(rows)<130:
+            return {'ok':False,'symbol':sym,'demo_blocked':demo,'error':'Verified benchmark history insufficient','verdict':None}
+    return _DB_ORIGINAL_EQ(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
+
+
+def db_require_portfolio(hs,minimum=2):
+    data={}
+    for sym in {h['symbol'] for h in hs}:
+        rows,demo,err=md_daily(sym)
+        if demo or len(rows)<minimum: raise ValueError('Portfolio price unavailable: '+sym)
+        data[sym]=rows
+    return data
+
+
+def db_require_aligned(data):
+    # Legacy analytics sums arrays positionally. Reject mismatched dates until it is replaced.
+    dates=[tuple(r[0]//86400 for r in rows[-250:]) for rows in data.values()]
+    if dates and any(d!=dates[0] for d in dates[1:]):
+        raise ValueError('Portfolio history dates differ; aligned analysis required')
+    return dates[0] if dates else ()
+
+
+def mkt_portfolio_analytics(uid):
+    db_refresh_universe()
+    hs=[h for h in STORE.list_holdings(uid) if (h.get('status') or 'OPEN')=='OPEN' and (h.get('qty') or 0)>0]
+    dates=db_require_aligned(db_require_portfolio(hs))
+    if dates:
+        benchmark,demo,err=md_daily('^NSEI')
+        if len(benchmark)>=len(dates) and tuple(r[0]//86400 for r in benchmark[-len(dates):])!=dates:
+            raise ValueError('Portfolio benchmark dates differ; aligned analysis required')
+    return _DB_ORIGINAL_PORT(uid)
+
+
+def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=None):
+    db_refresh_universe()
+    if data_override is None:
+        hs=holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get('status') or 'OPEN')=='OPEN' and (h.get('qty') or 0)>0 and (h.get('asset_type') or 'EQ')=='EQ']
+        try:
+            db_require_portfolio(hs,60)
+            if hs:
+                bench,demo,err=md_daily('^NSEI')
+                if demo or len(bench)<130: raise ValueError('Verified benchmark history insufficient')
+        except ValueError as exc: return {'ok':False,'demo_blocked':MD_SRC.get('pref')=='demo','error':str(exc)}
+    return _DB_ORIGINAL_QPORT(uid,capital,data_override,holdings)
+
+
+def mkt_ai(b,key):
+    if MD_SRC.get('pref')=='demo': return {'text':'DEMO analytics disabled','rule_based':True}
+    sym=str(b.get('sym') or '').upper()
+    if sym:
+        rows,demo,err=md_daily(sym)
+        if len(rows)<60: return {'text':'Verified local history insufficient: '+sym,'rule_based':True}
+    elif not scan({}).get('total'):
+        return {'text':'Verified local universe history unavailable','rule_based':True}
+    return _DB_ORIGINAL_AI(b,key)
+
+
+def mkt_api(path,b,uid):
+    if path=='universe': db_refresh_universe()
+    if path=='source' and b.get('pref'):
+        with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
+    result=_DB_ORIGINAL_API(path,b,uid)
+    if path=='source': result['database_first']=True
+    return result
