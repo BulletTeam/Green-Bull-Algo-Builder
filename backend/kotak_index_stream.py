@@ -10,6 +10,7 @@ from kotak_readonly import NeoError,secret,unique,reject_constant
 from kotak_quotes import INDICES
 from kotak_scrip_packets import SEGMENTS,decode_scrips,parse_subscriptions
 from live_tick_cache import LiveTickCache
+from async_tick_writer import AsyncTickWriter, WriterError
 
 EX={1:"nse_cm",5:"bse_cm"}
 MAX_FRAME=1024*1024
@@ -72,11 +73,12 @@ def decode(frame,scales,received_at):
             "execution_eligible":False})
     return result
 
-def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False,on_authenticated=None,record_batch=None,publish_batch=None):
+def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False,on_authenticated=None,record_batch=None,publish_batch=None,check_writer=None):
     ws.send(json.dumps({"user":secret(ucc),"auth":secret(sid),"format":"native_batch",
                          "source":"NEOTRADEAPI","sdk_version":1,"sdk_date":"2026-12-02"}))
     scales=None;count=0
     while clock()<deadline:
+        if check_writer is not None:check_writer()
         ws.settimeout(min(5,max(.01,deadline-clock())))
         try:frame=ws.recv()
         except TimeoutError:continue
@@ -121,6 +123,7 @@ def main(argv=None):
     p.add_argument("--scrip",action="append",default=[],metavar="SEGMENT:TOKEN")
     p.add_argument("--depth",action="store_true")
     p.add_argument("--journal",help="New SQLite capture in existing private 0700 directory")
+    p.add_argument("--quiet",action="store_true",help="Suppress per-tick console output")
     a=p.parse_args(argv)
     if not a.confirm_read_only or not 5<=a.seconds<=120:p.error("Explicit read-only confirmation and 5–120 seconds required")
     if a.depth and not a.scrip:p.error("--depth requires --scrip")
@@ -133,8 +136,7 @@ def main(argv=None):
         import requests
         import websocket
         if a.journal:
-            from tick_journal import TickJournal
-            journal=TickJournal(a.journal)
+            journal=AsyncTickWriter(a.journal)
         consumer=getpass.getpass("Kotak Trade API token: ")
         mobile=getpass.getpass("Registered mobile (+91...): ")
         ucc=getpass.getpass("UCC: ")
@@ -157,7 +159,7 @@ def main(argv=None):
                 def emit(tick):
                     nonlocal count
                     count+=1
-                    print(json.dumps({"event":"scrip_tick" if scrips else "index_tick",**tick}),flush=True)
+                    if not a.quiet:print(json.dumps({"event":"scrip_tick" if scrips else "index_tick",**tick}),flush=True)
                 def authenticated():
                     nonlocal generation
                     generation=cache.start()
@@ -165,7 +167,8 @@ def main(argv=None):
                 run_connection(ws,ucc,sid,deadline,emit,scrips=scrips,depth=a.depth,
                                on_authenticated=authenticated,
                                publish_batch=lambda rows,received:cache.publish(generation,rows,received),
-                               record_batch=journal.ticks if journal else None)
+                               record_batch=journal.ticks if journal else None,
+                               check_writer=journal.check if journal else None)
                 break
             except (websocket.WebSocketTimeoutException,websocket.WebSocketConnectionClosedException,TimeoutError,OSError):
                 cache.disconnect(generation)
@@ -184,13 +187,14 @@ def main(argv=None):
                     try:ws.close(timeout=1)
                     except Exception:pass
                 if journal is not None:journal.lifecycle(attempts,"attempt_ended")
-        if journal is not None and attempts:journal.lifecycle(attempts,"probe_finished")
+        if journal is not None and attempts:journal.finish(attempts)
         print(json.dumps({"event":"probe_finished","ticks":count,"attempts":attempts,
                           "latency":cache.metrics(),
+                          "capture":journal.metrics() if journal else None,
                           "live_orders_enabled":False,"execution_eligible":False}))
         return 0 if count else 1
-    except NeoError as exc:
-        print(json.dumps({"error":str(exc),"live_orders_enabled":False}),file=sys.stderr)
+    except (NeoError,WriterError) as exc:
+        print(json.dumps({"error":str(exc),"capture":journal.metrics() if journal else None,"live_orders_enabled":False}),file=sys.stderr)
     except Exception:
         print(json.dumps({"error":"feed_probe_failed","live_orders_enabled":False}),file=sys.stderr)
     finally:

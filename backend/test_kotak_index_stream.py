@@ -80,3 +80,23 @@ class Tests(unittest.TestCase):
         self.assertEqual(cache.metrics()["ticks"],1)
         cache.disconnect(generations[-1])
         self.assertEqual(cache.metrics()["cached_instruments"],0)
+    def test_async_journal_probe_order(self):
+        from async_tick_writer import AsyncTickWriter
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()]
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/"ticks.db";writer=AsyncTickWriter(path)
+            try:
+                writer.lifecycle(1,"attempt_started")
+                self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,lambda row:None,lambda:next(clock),
+                    on_authenticated=lambda:writer.lifecycle(1,"authenticated"),
+                    record_batch=writer.ticks,check_writer=writer.check),1)
+                writer.lifecycle(1,"attempt_ended");writer.finish(1)
+                self.assertTrue(writer.metrics()["complete"])
+                with sqlite3.connect(path) as db:
+                    self.assertEqual([row[0] for row in db.execute("SELECT kind FROM events ORDER BY seq")],
+                        ["attempt_started","authenticated","tick","attempt_ended","probe_finished"])
+            finally:writer.close()
