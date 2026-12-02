@@ -230,7 +230,11 @@ def exercise_workspace(pools,directory):
                 assert seed.encode() not in envelope and b"654321" not in envelope
                 p="groww" if aid==UUID(ga) else "kotak"
                 assert decrypt_profile(key,u,aid,p,envelope)["totp_secret"]==seed
-        with patch("pg_workspace.groww_saved_fetch_once",side_effect=lambda *args:{**groww_report(),"complete":True}) as saved:
+        from datetime import datetime,timedelta,timezone
+        now=datetime(2026,12,2,15,0,tzinfo=timezone.utc)
+        auth.groww_sessions.clock=lambda:now
+        expiry=(now+timedelta(hours=2)).isoformat()
+        with patch("pg_workspace.groww_saved_fetch_once",side_effect=lambda *args:({**groww_report(),"complete":True},"synthetic-issued-token",expiry)) as saved:
             post(a,connect,{"id":ga},404)
             post(b,connect,{"id":ga},404)
             with client() as anonymous:post(anonymous,connect,{"id":ga},401)
@@ -239,6 +243,10 @@ def exercise_workspace(pools,directory):
             assert r["status"]=="connected_read_only" and r["account_verified"] and not r["execution_eligible"]
             assert seed not in str(r) and "groww-fixture-key" not in str(r)
             assert saved.call_args.args[1]=="GROWWFIXTURE"
+            retained=post(o,connect,{"id":ga})
+            assert retained["status"]=="session_retained" and retained["account_verified"]
+            assert "synthetic-issued-token" not in str(retained)
+            saved.assert_called_once()
         with patch("pg_workspace.totp_code",return_value="012345"),patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},{**report(),"complete":True})) as opened:
             post(a,connect,{"id":ka},404)
             r=post(o,connect,{"id":ka})

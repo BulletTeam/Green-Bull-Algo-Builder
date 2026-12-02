@@ -15,12 +15,16 @@ from groww_readonly import fetch_reports as groww_reports,client_code
 from groww_quotes import attach as attach_groww_quotes
 GROWW_FETCH_LOCK=Lock()
 
-def groww_saved_fetch_once(profile,ucc):
+def groww_saved_fetch_once(profile,ucc,cached=None):
     import requests
     with requests.Session() as session:
         session.trust_env=False
-        access=groww_exchange(session,profile["access_token"],"totp-secret",profile["totp_secret"])
-        return attach_groww_quotes(session,access,groww_reports(session,access,ucc))
+        expiry=None
+        access=cached
+        if access is None:
+            access,expiry=groww_exchange(session,profile["access_token"],"totp-secret",profile["totp_secret"],return_expiry=True)
+        report=attach_groww_quotes(session,access,groww_reports(session,access,ucc))
+        return report,access,expiry
 
 def groww_fetch_once(access_token,ucc):
     import requests
@@ -346,8 +350,18 @@ class WorkspaceMixin:
                 envelope=bytes(row["envelope"]);ucc=row["canonical_account_id"]
             try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
             except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
-            try:report=groww_saved_fetch_once(profile,ucc) if profile.get("auto_connect") else groww_fetch_once(profile["access_token"],ucc)
+            saved=profile.get("auto_connect") is True
+            access=expiry=None
+            try:
+                if saved:
+                    cached=self.groww_sessions.access(owner,mid,envelope)
+                    report,access,expiry=groww_saved_fetch_once(profile,ucc,cached)
+                else:report=groww_fetch_once(profile["access_token"],ucc)
+            except (ValueError,KeyError):
+                self.groww_sessions.discard(owner,mid)
+                raise Denied("broker_vault_unavailable") from None
             except NeoError as exc:
+                self.groww_sessions.discard(owner,mid)
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("groww_"+str(exc)) from None
             # Never expose a result unless the original owner/session/credential remain valid.
@@ -355,6 +369,10 @@ class WorkspaceMixin:
                 row=account(c,after)
                 if after!=owner or row is None or row["canonical_account_id"]!=ucc or bytes(row["envelope"])!=envelope:
                     raise Denied("stale_or_missing")
+                if saved:
+                    if report.get("account_ucc_matched") is True and report.get("complete") is True:
+                        if expiry is not None:self.groww_sessions.record(owner,mid,envelope,access,expiry)
+                    else:self.groww_sessions.discard(owner,mid)
             for item in report["reports"].values():
                 if item["ok"] and isinstance(item["data"],list):
                     item["count"]=len(item["data"])
@@ -367,8 +385,18 @@ class WorkspaceMixin:
         """One owner-scoped read-only activation; never return secrets or full reports."""
         mid=uid(b["id"])
         with self.workspace(token) as (c,u):
-            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i AND owner_id=:u",i=mid,u=u).scalar()
-            if provider is None:raise Denied("not_found")
+            row=q(c,"""SELECT a.provider,v.envelope FROM gb_private.broker_accounts a
+                LEFT JOIN gb_private.broker_credentials v ON a.account_id=v.account_id AND a.owner_id=v.owner_id
+                WHERE a.account_id=:i AND a.owner_id=:u""",i=mid,u=u).mappings().first()
+            if row is None:raise Denied("not_found")
+            provider=row["provider"]
+            if provider=="groww" and row["envelope"] is not None:
+                status=self.groww_sessions.status(u,mid,bytes(row["envelope"]))
+                if status is not None:
+                    return {"id":str(mid),"provider":provider,"status":"session_retained",
+                            "last_verified_at":status.verified_at.isoformat(),"expires_at":status.expires_at.isoformat(),
+                            "account_verified":True,"refresh_available":False,
+                            "live_orders_enabled":False,"execution_eligible":False}
         if provider=="groww":
             report=self.groww_snapshot(token,{"id":str(mid)})
             verified=report.get("account_ucc_matched") is True
@@ -395,6 +423,7 @@ class WorkspaceMixin:
             q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
               ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
         self.kotak_sessions.discard(account=mid)
+        self.groww_sessions.discard(account=mid)
         return {"configured":True,"auto_connect":True,"verified":False,"live_orders_enabled":False}
 
     def set_broker_token(self,token,b):
@@ -407,6 +436,7 @@ class WorkspaceMixin:
             q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
               ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
         self.kotak_sessions.discard(account=mid)
+        self.groww_sessions.discard(account=mid)
         return {"configured":True,"verified":False,"live_orders_enabled":False}
     def clear_broker_token(self,token,b):
         with self.workspace(token) as (c,u):
@@ -414,4 +444,5 @@ class WorkspaceMixin:
             if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar() is None:raise Denied("not_found")
             q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i",i=mid)
         self.kotak_sessions.discard(account=mid)
+        self.groww_sessions.discard(account=mid)
         return {"configured":False,"verified":False,"live_orders_enabled":False}
