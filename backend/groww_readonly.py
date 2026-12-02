@@ -173,8 +173,8 @@ def redact(report):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--confirm-read-only",action="store_true")
-    p.add_argument("--auth",choices=("access-token","approval","totp"),default="access-token",
-                   help="Manual token, API key/secret exchange, or API key/current authenticator code")
+    p.add_argument("--auth",choices=("access-token","approval","totp","totp-secret"),default="access-token",
+                   help="Manual token, approval key/secret, TOTP code, or TOTP key/secret seed")
     p.add_argument("--show-private-data",action="store_true",help="Only on a private local terminal")
     a=p.parse_args(argv)
     if not a.confirm_read_only:p.error("--confirm-read-only required")
@@ -189,8 +189,8 @@ def main(argv=None):
                 token=getpass.getpass("Groww Access Token: ").strip()
                 ucc=getpass.getpass("Groww UCC: ").strip()
             else:
-                key=getpass.getpass("Groww "+("TOTP token / API key" if a.auth=="totp" else "API key")+": ").strip()
-                proof=getpass.getpass("Current authenticator TOTP: " if a.auth=="totp" else "Groww API secret: ").strip()
+                key=getpass.getpass("Groww "+("TOTP token / API key" if a.auth in ("totp","totp-secret") else "API key")+": ").strip()
+                proof=getpass.getpass({"totp":"Current authenticator TOTP: ","totp-secret":"Groww TOTP secret: ","approval":"Groww API secret: "}[a.auth]).strip()
                 stage="token_exchange"
                 try:token=exchange(session,key,a.auth,proof)
                 finally:key=proof=None

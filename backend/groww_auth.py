@@ -1,5 +1,9 @@
 """Interactive Groww token exchange; no persistence or automatic approval."""
+import base64
+import binascii
 import hashlib
+import hmac
+import struct
 import json
 import re
 import time
@@ -39,6 +43,26 @@ def request(session,method,url,headers,**kwargs):
     except NeoError:raise
     except Exception:raise ExchangeError("token_exchange_transport_failure") from None
 
+def totp_code(seed,now):
+    """RFC 6238 SHA1, six digits, 30-second interval (Groww SDK defaults)."""
+    if not isinstance(seed,str) or not 16<=len(seed)<=256:
+        raise NeoError("invalid_totp_secret_format")
+    seed=seed.strip().upper()
+    if not re.fullmatch(r"[A-Z2-7]+={0,6}",seed):
+        raise NeoError("invalid_totp_secret_format")
+    seed=seed.rstrip("=")
+    try:
+        key=base64.b32decode(seed+"="*((-len(seed))%8))
+    except (ValueError,binascii.Error):
+        raise NeoError("invalid_totp_secret_format") from None
+    if len(key)<10:raise NeoError("invalid_totp_secret_format")
+    if type(now) not in (int,float) or not 0<=now<2**63:
+        raise NeoError("invalid_clock")
+    digest=hmac.digest(key,struct.pack(">Q",int(now)//30),"sha1")
+    offset=digest[-1]&15
+    value=(struct.unpack_from(">I",digest,offset)[0]&0x7fffffff)%1000000
+    return f"{value:06d}"
+
 def exchange(session,api_key,mode,proof,clock=time.time):
     key=secret(api_key)
     if mode=="approval":
@@ -46,7 +70,8 @@ def exchange(session,api_key,mode,proof,clock=time.time):
         if not re.fullmatch(r"[0-9]{10}",stamp):raise NeoError("invalid_clock")
         checksum=hashlib.sha256((secret(proof)+stamp).encode("utf-8")).hexdigest()
         body={"key_type":"approval","checksum":checksum,"timestamp":stamp}
-    elif mode=="totp":
+    elif mode in ("totp","totp-secret"):
+        if mode=="totp-secret":proof=totp_code(proof,clock())
         if not isinstance(proof,str) or not re.fullmatch(r"[0-9]{6}",proof):
             raise NeoError("invalid_totp_format")
         body={"key_type":"totp","totp":proof}
