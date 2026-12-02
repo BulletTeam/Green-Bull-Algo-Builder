@@ -300,3 +300,7 @@ python backend/private_builder.py --workspace "$workspace" --market-only \
 ```
 
 Open `https://alice.localhost:8443/` on the same device. The account link provides logout. Logout revokes the browser session while the server-owned paper worker continues. Stopping the server stops its worker. The Android WebView's existing HTTP workspace and the PostgreSQL private desk have separate entry points.
+
+## Multi-viewport visual review evidence
+
+The existing offline Chromium test now captures every registered Builder page at 390x844 mobile, 360x800 narrow mobile, and 1280x800 desktop (57 expected screenshot/JSON pairs if the suite completes). Fresh contexts are used for the additional sizes. Each pair records viewport/document width, horizontal overflow, visible pane bounds, visible canvas count, empty backing buffers and broken visible images. Blank/failed panes and uncaught JS exceptions fail the browser test; overflow/image/canvas diagnostics are recorded for review rather than asserted to be defects without inspection. The Python 3.11 integrated CI uploads the visual evidence even on failure. The existing dashboard candle pixel check and interaction tests remain in place. Captures use test-only data, block external networks, and are viewport screenshots, not full-page pixel baselines or real Android WebView screenshots. No rendering bug is claimed fixed by this change; CI execution, screenshot inspection, graphic/glitch fixes and physical-device verification remain pending. No generated Builder or production trading code changed.

@@ -13,6 +13,62 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Evidence from synthetic fixtures only; no real account credentials.
+VISUAL_DIR=ROOT/'visual-test-artifacts'
+
+def capture_visual(page,profile,tab):
+    """Viewport capture plus measurable layout findings for human review."""
+    VISUAL_DIR.mkdir(parents=True,exist_ok=True)
+    page.evaluate("() => document.fonts.ready")
+    metrics=page.evaluate("""(tab) => {
+        const root=document.getElementById('t-'+tab);
+        const view=document.documentElement;
+        const rect=root.getBoundingClientRect();
+        const canvases=Array.from(root.querySelectorAll('canvas')).filter(c=>{
+            const b=c.getBoundingClientRect();
+            return b.width>0 && b.height>0;
+        });
+        return {
+            viewport_width: view.clientWidth,
+            document_width: view.scrollWidth,
+            horizontal_overflow_px: Math.max(0,view.scrollWidth-view.clientWidth),
+            pane_width: Math.round(rect.width),
+            pane_height: Math.round(rect.height),
+            visible_canvases: canvases.length,
+            empty_canvas_buffers: canvases.filter(c=>!c.width||!c.height).length,
+            broken_images: Array.from(root.querySelectorAll('img')).filter(i=>i.complete&&!i.naturalWidth&&i.getBoundingClientRect().width>0).length
+        };
+    }""",tab)
+    name=profile+'-'+tab
+    page.screenshot(path=str(VISUAL_DIR/(name+'.png')),animations='disabled',timeout=10000)
+    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\\n',encoding='utf-8')
+    assert metrics['pane_width']>0 and metrics['pane_height']>0,(name,metrics)
+    print('VISUAL EVIDENCE:',name,metrics,flush=True)
+
+def additional_viewports(browser,url,pages):
+    """Fresh contexts: narrow touch phone and desktop, offline network only."""
+    for profile,width,height,mobile in (('phone360',360,800,True),('desktop1280',1280,800,False)):
+        context=browser.new_context(viewport={'width':width,'height':height},
+                                    device_scale_factor=1,is_mobile=mobile,has_touch=mobile)
+        try:
+            page=context.new_page()
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
+            page.goto(url,wait_until='domcontentloaded')
+            page.wait_for_function("META !== null && S !== null")
+            for tab in pages:
+                page.evaluate("(t)=>showTab(t)",tab)
+                pane=page.locator('#t-'+tab)
+                expect(pane).to_be_visible(timeout=10000)
+                page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
+                page.wait_for_timeout(180)
+                capture_visual(page,profile,tab)
+                assert 'Page failed:' not in pane.inner_text(),(profile,tab)
+            assert not errors,(profile,errors)
+        finally:
+            context.close()
+
 def main():
     os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH',str(Path.home()/'.cache/ms-playwright'))
     with tempfile.TemporaryDirectory() as home:
@@ -338,6 +394,7 @@ def main():
                     if tab=='paper':
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
                         expect(pane.locator('.tick2 .btn.full')).to_be_disabled()
+                    capture_visual(page,'phone390',tab)
                     print('NAVIGATION PAGE PASS:',tab,flush=True)
                 # Exercise real local HTTP order lifecycle with synthetic daily prices.
                 original_quote, original_now, original_sectors = gb.md_daily, gb._now, gb.SECTOR_OF
@@ -373,6 +430,8 @@ def main():
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
                 assert not errors,errors
                 print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                page.close()
+                additional_viewports(browser,url,pages)
                 browser.close()
         finally:
             actual.shutdown()
