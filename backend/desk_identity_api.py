@@ -49,6 +49,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'kotak_snapshot'):
         post_ops['/api/workspace/kotak/snapshot']=('kotak_snapshot',{'id','mobile','mpin','totp'})
+        post_ops['/api/workspace/kotak/start']=('kotak_session_start',{'id','mobile','mpin','totp'})
+        post_ops['/api/workspace/kotak/refresh']=('kotak_session_refresh',{'id'})
+        post_ops['/api/workspace/kotak/stop']=('kotak_session_stop',{'id'})
 
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})

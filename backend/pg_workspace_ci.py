@@ -112,6 +112,24 @@ def exercise_workspace(pools,directory):
             assert "kotak-fixture-only" not in str(r)
         with patch("pg_workspace.kotak_fetch_once",side_effect=NeoError("authentication_denied")):
             assert post(o,kp,body,400)["error"]=="kotak_authentication_denied"
+        start="/api/workspace/kotak/start"
+        refresh="/api/workspace/kotak/refresh"
+        stop="/api/workspace/kotak/stop"
+        now=[0]
+        auth.kotak_sessions.clock=lambda:now[0]
+        with patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},report())) as opened:
+            post(a,start,body,404)
+            assert post(o,start,body)["refresh_available"]
+            opened.assert_called_once()
+        with patch("pg_workspace.kotak_refresh_read_session",side_effect=lambda *args:report()) as fetch:
+            post(a,refresh,{"id":ka},404)
+            post(o,refresh,{"id":ka},429)
+            now[0]=31
+            r=post(o,refresh,{"id":ka})
+            assert r["refresh_available"] and "synthetic-session" not in str(r)
+            fetch.assert_called_once()
+            assert post(o,stop,{"id":ka})["ok"]
+            post(o,refresh,{"id":ka},400)
         def replaced(*args):
             auth.clear_broker_token(o.cookies[COOKIE],{"id":ka})
             return report()

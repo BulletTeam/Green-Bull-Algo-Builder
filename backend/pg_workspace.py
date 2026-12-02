@@ -20,6 +20,20 @@ def kotak_fetch_once(consumer,mobile,ucc,totp,mpin):
         return fetch_reports(session,base,headers)
 
 
+def kotak_open_read_session(consumer,mobile,ucc,totp,mpin):
+    import requests
+    with requests.Session() as session:
+        session.trust_env=False
+        base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
+        return base,headers,fetch_reports(session,base,headers)
+
+def kotak_refresh_read_session(base,headers):
+    import requests
+    with requests.Session() as session:
+        session.trust_env=False
+        return fetch_reports(session,base,headers)
+
+
 PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade")
 def q(c,s,/,**p):return c.execute(text(s),p)
 def uid(value):
@@ -133,7 +147,25 @@ class WorkspaceMixin:
                     "live_orders_enabled": False}
 
     def kotak_snapshot(self,token,b):
-        """Interactive owner-scoped read-only fetch; never retain a trade session."""
+        return self._kotak_snapshot(token,b,"once")
+
+    def kotak_session_start(self,token,b):
+        return self._kotak_snapshot(token,b,"start")
+
+    def kotak_session_refresh(self,token,b):
+        return self._kotak_snapshot(token,b,"refresh")
+
+    def kotak_session_stop(self,token,b):
+        mid=uid(b["id"])
+        if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                self.kotak_sessions.discard(token=token,account=mid,owner=owner)
+            return {"ok":True,"live_orders_enabled":False}
+        finally:KOTAK_FETCH_LOCK.release()
+
+    def _kotak_snapshot(self,token,b,mode):
+        """Owner-scoped read-only fetch, optional short memory-only reuse."""
         mid=uid(b["id"])
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
 
@@ -149,26 +181,45 @@ class WorkspaceMixin:
             if row is None:raise Denied("not_found")
             ucc=row["canonical_account_id"]
             envelope=bytes(row["envelope"])
-        # No database connection or transaction stays open during external I/O.
-        try:
-            consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
-            args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
-        except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
-        except NeoError as exc:raise Denied(str(exc)) from None
+        # Never hold database transactions during broker network I/O.
         if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
-            try:report=kotak_fetch_once(*args)
+            entry=None
+            if mode=="refresh":
+                entry=self.kotak_sessions.take(token,mid,owner,envelope)
+            else:
+                self.kotak_sessions.discard(token=token,account=mid)
+                try:
+                    consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
+                    args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
+                except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+                except NeoError as exc:raise Denied(str(exc)) from None
+            try:
+                if mode=="start":base,headers,report=kotak_open_read_session(*args)
+                elif mode=="refresh":report=kotak_refresh_read_session(entry.base,entry.headers)
+                else:report=kotak_fetch_once(*args)
             except NeoError as exc:
+                self.kotak_sessions.discard(token=token,account=mid)
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
-                # Broker session errors are distinct from Green Bull session expiry.
                 raise Denied("kotak_"+str(exc)) from None
-            # Reject results after workspace logout, token replacement or account change.
-            with self.workspace(token) as (c,owner_after):
-                current=account(c,owner_after)
-                if (owner_after!=owner or current is None or
-                    current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
-                    raise Denied("stale_or_missing")
-            # Bounded UI response: retain completeness metadata, explicitly mark clipped rows.
+            session_ok=not any(not item["ok"] and item.get("error") in
+                ("authentication_denied","rate_limited","transport_or_response_failure","broker_http_failure","response_timeout")
+                for item in report["reports"].values())
+            try:
+                with self.workspace(token) as (c,owner_after):
+                    current=account(c,owner_after)
+                    if (owner_after!=owner or current is None or
+                        current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                        raise Denied("stale_or_missing")
+                    if mode=="refresh" and not self.kotak_sessions.valid(token,mid,entry):
+                        raise Denied("kotak_session_required")
+                    if mode=="start" and session_ok:
+                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers)
+            except Exception:
+                self.kotak_sessions.discard(token=token,account=mid)
+                raise
+            if not session_ok:self.kotak_sessions.discard(token=token,account=mid)
+            report["refresh_available"]=mode in ("start","refresh") and session_ok
             for kind,item in report["reports"].items():
                 if item["ok"] and kind!="limits":
                     item["count"]=len(item["data"])
@@ -187,10 +238,12 @@ class WorkspaceMixin:
             envelope=encrypt_token(self.broker_key,u,mid,p,b["access_token"])
             q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
               ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
+        self.kotak_sessions.discard(account=mid)
         return {"configured":True,"verified":False,"live_orders_enabled":False}
     def clear_broker_token(self,token,b):
         with self.workspace(token) as (c,u):
             mid=uid(b["id"])
             if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar() is None:raise Denied("not_found")
             q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i",i=mid)
+        self.kotak_sessions.discard(account=mid)
         return {"configured":False,"verified":False,"live_orders_enabled":False}
