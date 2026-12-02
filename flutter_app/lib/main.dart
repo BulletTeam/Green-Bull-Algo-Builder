@@ -1,23 +1,26 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'local_api.dart';
+import 'builder_launcher.dart';
 
 void main() => runApp(const GreenBullApp());
 
 class GreenBullApp extends StatelessWidget {
-  const GreenBullApp({super.key, this.request = localRequest});
+  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder});
   final Future<Map<String, dynamic>> Function(bool) request;
+  final Future<void> Function() openBuilder;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     theme: ThemeData(colorSchemeSeed: Colors.green),
-    home: MarketStatus(request: request),
+    home: MarketStatus(request: request, openBuilder: openBuilder),
   );
 }
 
 class MarketStatus extends StatefulWidget {
-  const MarketStatus({super.key, required this.request});
+  const MarketStatus({super.key, required this.request, required this.openBuilder});
   final Future<Map<String, dynamic>> Function(bool) request;
+  final Future<void> Function() openBuilder;
 
   @override
   State<MarketStatus> createState() => _MarketStatusState();
@@ -80,6 +83,20 @@ class _MarketStatusState extends State<MarketStatus> {
             title: Text(entry.key),
             subtitle: Text('${entry.value['bars']} বার'),
           ),
+        OutlinedButton(
+          onPressed: () async {
+            try {
+              await widget.openBuilder();
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Builder খোলা যায়নি।')),
+                );
+              }
+            }
+          },
+          child: const Text('Algo Builder খুলুন'),
+        ),
         OutlinedButton(
           onPressed: busy ? null : () => refresh(false),
           child: const Text('অবস্থা দেখুন'),
