@@ -71,7 +71,7 @@ def decode(frame,scales,received_at):
             "execution_eligible":False})
     return result
 
-def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False):
+def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False,on_authenticated=None,record_batch=None):
     ws.send(json.dumps({"user":secret(ucc),"auth":secret(sid),"format":"native_batch",
                          "source":"NEOTRADEAPI","sdk_version":1,"sdk_date":"2026-12-02"}))
     scales=None;count=0
@@ -93,6 +93,7 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
                     event="subscribeIndices"
                     tokens=",".join(ex+"|"+sym for ex,sym in INDICES)
                 ws.send(json.dumps({"event":event,"inputtoken":tokens,"ack_symbol":True}))
+                if on_authenticated is not None:on_authenticated()
             elif code==1109 and data.get("error_code")!=0:raise NeoError("feed_subscription_denied")
         elif scales is not None:
             received=dt.datetime.now(dt.timezone.utc).isoformat()
@@ -100,6 +101,7 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
                 try:rows=decode_scrips(frame,scales,scrips,received,depth=depth)
                 except ValueError as e:raise NeoError(str(e)) from None
             else:rows=decode(frame,scales,received)
+            if record_batch is not None and rows:record_batch(rows)
             for tick in rows:
                 emit(tick);count+=1
     if scales is None:raise NeoError("feed_auth_timeout")
@@ -115,14 +117,19 @@ def main(argv=None):
     p.add_argument("--seconds",type=int,default=30)
     p.add_argument("--scrip",action="append",default=[],metavar="SEGMENT:TOKEN")
     p.add_argument("--depth",action="store_true")
+    p.add_argument("--journal",help="New SQLite capture in existing private 0700 directory")
     a=p.parse_args(argv)
     if not a.confirm_read_only or not 5<=a.seconds<=120:p.error("Explicit read-only confirmation and 5–120 seconds required")
     if a.depth and not a.scrip:p.error("--depth requires --scrip")
     try:scrips=parse_subscriptions(a.scrip) if a.scrip else ()
     except ValueError as e:p.error(str(e))
+    journal=None
     try:
         import requests
         import websocket
+        if a.journal:
+            from tick_journal import TickJournal
+            journal=TickJournal(a.journal)
         consumer=getpass.getpass("Kotak Trade API token: ")
         mobile=getpass.getpass("Registered mobile (+91...): ")
         ucc=getpass.getpass("UCC: ")
@@ -139,13 +146,16 @@ def main(argv=None):
         while time.monotonic()<deadline and attempts<2:
             attempts+=1
             ws=None
+            if journal is not None:journal.lifecycle(attempts,"attempt_started")
             try:
                 ws=websocket.create_connection(url,timeout=min(5,max(.01,deadline-time.monotonic())),redirect_limit=0)
                 def emit(tick):
                     nonlocal count
                     count+=1
                     print(json.dumps({"event":"scrip_tick" if scrips else "index_tick",**tick}),flush=True)
-                run_connection(ws,ucc,sid,deadline,emit,scrips=scrips,depth=a.depth)
+                run_connection(ws,ucc,sid,deadline,emit,scrips=scrips,depth=a.depth,
+                               on_authenticated=(lambda:journal.lifecycle(attempts,"authenticated")) if journal else None,
+                               record_batch=journal.ticks if journal else None)
                 break
             except (websocket.WebSocketTimeoutException,websocket.WebSocketConnectionClosedException,TimeoutError,OSError):
                 print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
@@ -160,6 +170,8 @@ def main(argv=None):
                 if ws is not None:
                     try:ws.close(timeout=1)
                     except Exception:pass
+                if journal is not None:journal.lifecycle(attempts,"attempt_ended")
+        if journal is not None and attempts:journal.lifecycle(attempts,"probe_finished")
         print(json.dumps({"event":"probe_finished","ticks":count,"attempts":attempts,
                           "live_orders_enabled":False,"execution_eligible":False}))
         return 0 if count else 1
@@ -167,6 +179,8 @@ def main(argv=None):
         print(json.dumps({"error":str(exc),"live_orders_enabled":False}),file=sys.stderr)
     except Exception:
         print(json.dumps({"error":"feed_probe_failed","live_orders_enabled":False}),file=sys.stderr)
+    finally:
+        if journal is not None:journal.close()
     return 1
 
 if __name__=="__main__":raise SystemExit(main())

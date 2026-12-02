@@ -45,3 +45,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(json.loads(ws.send.call_args_list[1].args[0]),{"event":"subscribeScripsLite","inputtoken":"nse_fo|11536","ack_symbol":True})
         self.assertEqual(ticks[0]["segment"],"nse_fo")
         self.assertFalse(ticks[0]["execution_eligible"])
+    def test_connection_journal_batch_and_auth_boundary(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tick_journal import TickJournal
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()+packet()]
+        with TemporaryDirectory() as directory, TickJournal(Path(directory)/"ticks.db") as journal:
+            journal.lifecycle(1,"attempt_started")
+            ticks=[]
+            self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,ticks.append,lambda:next(clock),
+                on_authenticated=lambda:journal.lifecycle(1,"authenticated"),record_batch=journal.ticks),2)
+            journal.lifecycle(1,"attempt_ended")
+            journal.lifecycle(1,"probe_finished")
+            records=journal.read_after()
+            self.assertEqual([r["kind"] for r in records],["attempt_started","authenticated","tick","tick","attempt_ended","probe_finished"])
+            self.assertNotIn("fixture-sid",str(records))
+            self.assertTrue(all(not r["payload"]["execution_eligible"] for r in records))
