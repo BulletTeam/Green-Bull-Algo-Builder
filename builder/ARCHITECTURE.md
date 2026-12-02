@@ -85,3 +85,6 @@
 - কোনো credential বা secret Git-এ রাখা যাবে না।
 - Pre-live backlog: বিদ্যমান Vault audit, secure login, database service accounts, PostgreSQL migration, integration tests ও app build। যাচাই শেষ না হওয়া পর্যন্ত real-order execution চালু করা যাবে না।
 - এই এন্ট্রি শুধু development policy; কোনো security implementation বা test completion দাবি করছে না।
+
+### 2026-12-02 — Credential Vault fail-closed patch
+`builder/src_py/97a_store_core.py`: `StoreCommon.get_profile_secret()` এখন decryption/JSON error বা non-object profile পেলে exception দেয়; খালি credential দিয়ে পুরনো encrypted profile overwrite করে না। বিদ্যমান encryption format অপরিবর্তিত। Source commit `701f130`। Generated builder rebuild (`cd builder && python make.py`) ও regression tests এখনও বাকি; live readiness দাবি করা হচ্ছে না।
