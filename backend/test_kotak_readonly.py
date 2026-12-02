@@ -58,3 +58,24 @@ class Tests(unittest.TestCase):
         self.s.request.side_effect=RuntimeError("private-fixture")
         with self.assertRaisesRegex(k.NeoError,"transport_or_response_failure") as e:self.auth()
         self.assertNotIn("private-fixture",str(e.exception))
+
+    def test_input_normalization(self):
+        for mobile in ("9000000000","919000000000","+91 90000-00000"):
+            self.s.request.reset_mock()
+            self.s.request.side_effect=[login("View"),login("Trade",baseUrl="https://cis.kotaksecurities.com")]
+            k.authenticate(self.s," consumer-fixture ",mobile," TEST "," 012345 "," 065432 ")
+            self.assertEqual(self.s.request.call_args_list[0].kwargs["json"],
+                             {"mobileNumber":"+919000000000","ucc":"TEST","totp":"012345"})
+            self.assertEqual(self.s.request.call_args_list[1].kwargs["json"],{"mpin":"065432"})
+    def test_field_errors_without_network_or_secret_disclosure(self):
+        values=["consumer-fixture","+919000000000","TEST","123456","654321"]
+        for index,value,error in ((0,"Bearer secret-fixture","invalid_api_token_format"),
+                                  (1,"wrong-mobile","invalid_mobile_format"),
+                                  (1,"+91900000000","invalid_mobile_format"),
+                                  (2,"","invalid_ucc_format"),
+                                  (3,"1234","invalid_totp_format"),
+                                  (4,"1234","invalid_mpin_format")):
+            args=values[:];args[index]=value
+            with self.assertRaisesRegex(k.NeoError,"^"+error+"$"):
+                k.authenticate(self.s,*args)
+            self.s.request.assert_not_called()
