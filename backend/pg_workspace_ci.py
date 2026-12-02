@@ -46,6 +46,19 @@ def exercise_workspace(pools,directory):
         assert account["verified"] is False
         post(o,assign,{**payload,"username":"bob"},400)
         mid=account["id"]
+        preview_path = "/api/workspace/orders/preview"
+        preview = dict(account_id=mid, symbol="TEST", exchange="NSE", side="buy",
+                       quantity=3, limit_price="100.125")
+        result = post(a, preview_path, preview)
+        assert result["mode"] == "preview" and result["gross_value"] == "300.375"
+        assert result["live_orders_enabled"] is False
+        assert post(a, preview_path, preview) == result
+        post(b, preview_path, preview, 404)
+        post(o, preview_path, preview, 404)
+        post(a, preview_path, dict(preview, live=True), 400)
+        post(a, preview_path, dict(preview, quantity=True), 400)
+        with client() as anonymous:
+            post(anonymous, preview_path, preview, 401)
         token="ci-fake-token-not-real"
         secret={"id":mid,"access_token":token}
         post(b,"/api/workspace/brokers/token",secret,404)

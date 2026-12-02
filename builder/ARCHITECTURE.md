@@ -109,3 +109,17 @@
 `97b_store_sqlite.py` publishes a private, fully written temporary key using an atomic hard link. Concurrent initializers open the winning file with no-follow semantics. Existing nonempty SQLite app databases require their original key or configured environment override. Read failures propagate before the store opens. `98e_main.py` omits the Mongo connection URI from migration completion output. The rebuilt single file includes these changes, session primitives and disconnected-client handling. Builder tests run alongside the backend suite in CI. The separate market service runs its SQLite status snapshot in Starlette's worker pool.
 
 SQLite memory and chat upserts check the stored owner in the conflict clause. MongoDB upsert filters match both the document ID and owner. A cross-owner ID collision fails before replacing another profile's data.
+
+### Android client boundary
+
+The Flutter app calls the separate loopback market API on port 8000. The client sends GET /status on startup and POST /update on explicit user input. Requests reject redirects. Android cleartext access is scoped to 127.0.0.1. The build script generates the Android scaffold in a temporary directory, installs the network policy, runs analysis and widget tests, and emits a debug APK. The app has no session, credential or broker-order storage.
+
+The Android status screen checks that the widget is still mounted before displaying an asynchronous response or connection error.
+
+Order previews in the private HTTPS desk resolve account ownership inside the session-scoped PostgreSQL transaction. The calculation uses decimal arithmetic and has no credential read, broker transport or ledger write. Repeating a preview has no execution side effects.
+
+The Android market service validates the HTTP Host, loopback peer and browser origin before reading status or scheduling downloads. Status bypasses browser caches. Worker startup failure resets the running flag so later requests can retry.
+
+The Android application ID is `app.greenbull.green_bull`.
+
+Paper start, stop, reset and load share a lifecycle lock. New session IDs include a random suffix. Loaded sessions acquire the owner from the scoped store lookup. Paper market-data workers capture that owner before starting and obtain only that profile's credential. File-only feeds continue to work without a profile store.

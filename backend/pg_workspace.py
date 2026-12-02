@@ -1,7 +1,7 @@
 """Manual workspace and write-only credential configuration; no orders or quotes."""
 import re
 import uuid
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from desk_auth import Denied,username
@@ -96,6 +96,29 @@ class WorkspaceMixin:
               FROM gb_private.broker_accounts a ORDER BY a.provider,a.account_id LIMIT 100""").mappings().all()
             return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
                     "vault_available":self.broker_key is not None}
+    def preview_order(self, token, body):
+        """Calculate an illustrative limit order value inside the account owner's session."""
+        with self.workspace(token) as (connection, owner):
+            account_id = uid(body["account_id"])
+            provider = q(connection, """SELECT provider FROM gb_private.broker_accounts
+                WHERE account_id=:account AND owner_id=:owner""",
+                account=account_id, owner=owner).scalar()
+            if provider is None:
+                raise Denied("not_found")
+            symbol, exchange = ticker(body["symbol"], body["exchange"])
+            side = body["side"]
+            quantity = body["quantity"]
+            if side not in ("buy", "sell") or type(quantity) is not int or not 1 <= quantity <= 999999999:
+                raise Denied("invalid_order")
+            price = positive(body["limit_price"])
+            with localcontext() as ctx:
+                ctx.prec = 32
+                gross = price * quantity
+            return {"mode": "preview", "account_id": str(account_id), "provider": provider,
+                    "symbol": symbol, "exchange": exchange, "side": side, "quantity": quantity,
+                    "limit_price": str(price), "gross_value": format(gross, "f"),
+                    "live_orders_enabled": False}
+
     def set_broker_token(self,token,b):
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         mid=uid(b["id"])

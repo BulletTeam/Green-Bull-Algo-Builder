@@ -5,7 +5,7 @@ def paper_live(sess):
     inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
     if inst not in LIVE_KEYS:
         raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
-    feed = make_feed(sess.get("feed", "upstox"))
+    feed = make_feed(sess.get("feed", "upstox"), sess["_uid"])
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     sq = hm(G["sqoff"])
     sess["msg"] = "লাইভ ফিডের অপেক্ষা…"
@@ -76,10 +76,20 @@ def paper_live(sess):
         sleeper(max(1, 60 - sec + 3))
 
 
+PAPER_CONTROL = threading.RLock()
+
+
 def paper_start(payload):
+    with PAPER_CONTROL:
+        return _paper_start(payload)
+
+
+def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
     mode = payload.get("mode", "replay")
+    if mode not in ("replay", "live"):
+        raise ValueError("Unknown paper feed mode")
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
@@ -95,7 +105,7 @@ def paper_start(payload):
         payload["kill_loss"] = pf["daily_kill_switch"]
     if not payload.get("kill_feed") and pf.get("feed_fail_stop"):
         payload["kill_feed"] = pf["feed_fail_stop"]
-    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(4)
     sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
             "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running", "msg": "",
             "settings": st, "capital": st["general"]["capital"], "closed": [], "events": [], "today": [], "open": None,
@@ -131,20 +141,43 @@ def paper_start(payload):
 
 def paper_status():
     sess = PAPER["sess"]
-    if not sess:
+    if not sess or sess.get("_uid") != get_current_user():
         return {"sess": None}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
         today_closed = [t for t in sess.get("today", []) if not t["open"]]
     allc = closed + today_closed
-    cap = sess["capital"]
+    cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
     out["running"] = bool(PAPER["thread"] is not None and PAPER["thread"].is_alive())
     return {"sess": out}
+
+
+def paper_control(action, session_id=None):
+    with PAPER_CONTROL:
+        owner = get_current_user()
+        session = PAPER["sess"]
+        running = PAPER["thread"] is not None and PAPER["thread"].is_alive()
+        if action == "load":
+            loaded = STORE.get_session(owner, session_id)
+            if not loaded:
+                return {"error": "সেশন নেই"}, 404
+            if running:
+                return {"error": "আগে চলমান সেশন থামান"}, 400
+            PAPER["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+        elif session and session.get("_uid") != owner:
+            return {"error": "সেশন নেই"}, 404
+        elif action == "stop":
+            PAPER["stop"] = True
+        elif action == "reset" and not running:
+            PAPER["sess"] = None
+        else:
+            return {"error": "আগে থামান"}, 400
+        return {"ok": True}, 200
 
 
 def paper_list():

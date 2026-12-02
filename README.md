@@ -152,3 +152,17 @@ The generated Builder now includes the account/session primitives and disconnect
 The market API reads SQLite status in a worker thread. Run `python -m unittest discover -s builder/tests` and the backend suite after rebuilding with `python builder/make.py`.
 
 AI memory and chat writes preserve ownership when two profiles use the same record ID. Same-owner updates continue to work.
+
+### Android market status app
+
+The Flutter client displays per-instrument bar counts from the local market service on port 8000 and can request a data update. Start the service on the same device. See [Android build and usage](flutter_app/README.md). The Android workflow analyzes and tests the client before packaging a debug APK.
+
+The Android status screen checks that the widget is still mounted before displaying an asynchronous response or connection error.
+
+The authenticated PostgreSQL desk accepts a limit-order preview for an assigned account at `POST /api/workspace/orders/preview`. Supply account_id, symbol, exchange, side (buy/sell), integer quantity and a decimal limit_price string. The response reports gross value before fees. It does not reserve funds or submit an order.
+
+The market API requires a same-device connection for status and updates. Use 127.0.0.1 or localhost as the host. Browser requests must use the service's own origin. Failed update workers can be retried, and status reports provider error types without exposing raw provider messages.
+
+The Android application ID is `app.greenbull.green_bull`.
+
+Local paper sessions bind status, stop/reset and live-feed credentials to their starting profile. A missing profile token stops the feed. Replays and previously saved sessions remain available through the owning profile.

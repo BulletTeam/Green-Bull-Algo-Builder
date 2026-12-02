@@ -244,24 +244,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/alert/test":
                 ok = tg_send({"token": str(body.get("token", "")).strip(), "chat": str(body.get("chat", "")).strip()}, "✅ Green Bull Algo Builder: Telegram অ্যালার্ট সংযোগ ঠিক আছে")
                 return self._json({"ok": bool(ok), "error": None if ok else "Token ও Chat ID দুটোই দিন"})
-            if u.path == "/api/paper/stop":
-                PAPER["stop"] = True
-                return self._json({"ok": True})
-            if u.path == "/api/paper/reset":
-                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
-                    return self._json({"error": "আগে থামান"}, 400)
-                PAPER["sess"] = None
-                return self._json({"ok": True})
-            if u.path == "/api/paper/load":
-                ls = STORE.get_session(get_current_user(), body.get("id"))
-                if not ls:
-                    return self._json({"error": "সেশন নেই"}, 404)
-                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
-                    return self._json({"error": "আগে চলমান সেশন থামান"}, 400)
-                PAPER["sess"] = ls
-                PAPER["sess"].setdefault("today", [])
-                PAPER["sess"]["open"] = None
-                return self._json({"ok": True})
+            if u.path in ("/api/paper/stop", "/api/paper/reset", "/api/paper/load"):
+                result, status = paper_control(u.path.rsplit("/", 1)[1], body.get("id"))
+                return self._json(result, status)
             if u.path == "/api/start":
                 src=DATA.get("src") or {}
                 if src.get("market_only"):

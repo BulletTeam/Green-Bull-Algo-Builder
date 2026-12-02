@@ -11,7 +11,7 @@ def init_store(app_data_dir):
             print("✔ MongoDB ব্যবহার হচ্ছে")
             return STORE
         except Exception as e:
-            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % e)
+            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % type(e).__name__)
     STORE = SQLiteStore(os.path.join(app_data_dir, "gb_app.db"))
     return STORE
 

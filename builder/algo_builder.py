@@ -12763,7 +12763,7 @@ def init_store(app_data_dir):
             print("✔ MongoDB ব্যবহার হচ্ছে")
             return STORE
         except Exception as e:
-            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % e)
+            print("⚠ MongoDB সংযোগ ব্যর্থ (%s) — SQLite ব্যবহার হচ্ছে।" % type(e).__name__)
     STORE = SQLiteStore(os.path.join(app_data_dir, "gb_app.db"))
     return STORE
 
@@ -13290,17 +13290,13 @@ class UpstoxFeed:
         self._tl = threading.local()
 
     def token(self):
-        """প্রথমে প্রোফাইলের টোকেন, না থাকলে upstox_token.txt"""
-        t = ""
-        try:
-            t = (self.token_fn() or "").strip() if self.token_fn else ""
-        except Exception:
-            t = ""
-        if not t:
-            if not os.path.exists(self.token_file):
-                raise ValueError("টোকেন নেই — প্রোফাইল হাবে Upstox Access Token দিন (বা %s রাখুন)" % self.token_file)
-            t = open(self.token_file, encoding="utf-8").read().strip()
-        return t
+        if self.token_fn is not None:
+            token = (self.token_fn() or "").strip()
+            if not token:
+                raise ValueError("প্রোফাইল হাবে Upstox Access Token দিন")
+            return token
+        with open(self.token_file, encoding="utf-8") as src:
+            return src.read().strip()
 
     def has_token(self):
         try:
@@ -13384,14 +13380,15 @@ class UpstoxFeed:
 LIVE_FEEDS = {"upstox": UpstoxFeed}
 
 
-def make_feed(name):
+def make_feed(name, uid=None):
     cls = LIVE_FEEDS.get(name)
     if cls is None:
         raise ValueError("এই ব্রোকারের ফিড এখনো নেই: %s" % name)
     src = DATA.get("src") or {}
-    uid = get_current_user()
+    uid = get_current_user() if uid is None else uid
     feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
-    feed.token_fn = lambda: profile_token(uid, "upstox")
+    if STORE is not None:
+        feed.token_fn = lambda: profile_token(uid, "upstox")
     return feed
 
 
@@ -13533,7 +13530,7 @@ def paper_live(sess):
     inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
     if inst not in LIVE_KEYS:
         raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
-    feed = make_feed(sess.get("feed", "upstox"))
+    feed = make_feed(sess.get("feed", "upstox"), sess["_uid"])
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     sq = hm(G["sqoff"])
     sess["msg"] = "লাইভ ফিডের অপেক্ষা…"
@@ -13604,10 +13601,20 @@ def paper_live(sess):
         sleeper(max(1, 60 - sec + 3))
 
 
+PAPER_CONTROL = threading.RLock()
+
+
 def paper_start(payload):
+    with PAPER_CONTROL:
+        return _paper_start(payload)
+
+
+def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
     mode = payload.get("mode", "replay")
+    if mode not in ("replay", "live"):
+        raise ValueError("Unknown paper feed mode")
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
@@ -13623,7 +13630,7 @@ def paper_start(payload):
         payload["kill_loss"] = pf["daily_kill_switch"]
     if not payload.get("kill_feed") and pf.get("feed_fail_stop"):
         payload["kill_feed"] = pf["feed_fail_stop"]
-    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(4)
     sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
             "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running", "msg": "",
             "settings": st, "capital": st["general"]["capital"], "closed": [], "events": [], "today": [], "open": None,
@@ -13659,20 +13666,43 @@ def paper_start(payload):
 
 def paper_status():
     sess = PAPER["sess"]
-    if not sess:
+    if not sess or sess.get("_uid") != get_current_user():
         return {"sess": None}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
         today_closed = [t for t in sess.get("today", []) if not t["open"]]
     allc = closed + today_closed
-    cap = sess["capital"]
+    cap = sess.get("capital") or (sess.get("settings") or {}).get("general", {}).get("capital", 0)
     out["stats"] = calc_stats(allc, cap)
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
     out["running"] = bool(PAPER["thread"] is not None and PAPER["thread"].is_alive())
     return {"sess": out}
+
+
+def paper_control(action, session_id=None):
+    with PAPER_CONTROL:
+        owner = get_current_user()
+        session = PAPER["sess"]
+        running = PAPER["thread"] is not None and PAPER["thread"].is_alive()
+        if action == "load":
+            loaded = STORE.get_session(owner, session_id)
+            if not loaded:
+                return {"error": "সেশন নেই"}, 404
+            if running:
+                return {"error": "আগে চলমান সেশন থামান"}, 400
+            PAPER["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+        elif session and session.get("_uid") != owner:
+            return {"error": "সেশন নেই"}, 404
+        elif action == "stop":
+            PAPER["stop"] = True
+        elif action == "reset" and not running:
+            PAPER["sess"] = None
+        else:
+            return {"error": "আগে থামান"}, 400
+        return {"ok": True}, 200
 
 
 def paper_list():
@@ -13936,24 +13966,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/alert/test":
                 ok = tg_send({"token": str(body.get("token", "")).strip(), "chat": str(body.get("chat", "")).strip()}, "✅ Green Bull Algo Builder: Telegram অ্যালার্ট সংযোগ ঠিক আছে")
                 return self._json({"ok": bool(ok), "error": None if ok else "Token ও Chat ID দুটোই দিন"})
-            if u.path == "/api/paper/stop":
-                PAPER["stop"] = True
-                return self._json({"ok": True})
-            if u.path == "/api/paper/reset":
-                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
-                    return self._json({"error": "আগে থামান"}, 400)
-                PAPER["sess"] = None
-                return self._json({"ok": True})
-            if u.path == "/api/paper/load":
-                ls = STORE.get_session(get_current_user(), body.get("id"))
-                if not ls:
-                    return self._json({"error": "সেশন নেই"}, 404)
-                if PAPER["thread"] is not None and PAPER["thread"].is_alive():
-                    return self._json({"error": "আগে চলমান সেশন থামান"}, 400)
-                PAPER["sess"] = ls
-                PAPER["sess"].setdefault("today", [])
-                PAPER["sess"]["open"] = None
-                return self._json({"ok": True})
+            if u.path in ("/api/paper/stop", "/api/paper/reset", "/api/paper/load"):
+                result, status = paper_control(u.path.rsplit("/", 1)[1], body.get("id"))
+                return self._json(result, status)
             if u.path == "/api/start":
                 src=DATA.get("src") or {}
                 if src.get("market_only"):

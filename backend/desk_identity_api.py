@@ -25,7 +25,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     operational=admin_panel and hasattr(auth,'holdings')
     get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts','/api/admin/data-center':'market_status'}
-    post_ops={'/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
+    post_ops={'/api/workspace/orders/preview':('preview_order',{'account_id','symbol','exchange','side','quantity','limit_price'}),
+              '/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
               '/api/workspace/holdings/delete':('remove_holding',{'id','revision'}),
               '/api/workspace/watchlist/add':('add_watch',{'symbol','exchange'}),
               '/api/workspace/watchlist/delete':('remove_watch',{'id'}),
