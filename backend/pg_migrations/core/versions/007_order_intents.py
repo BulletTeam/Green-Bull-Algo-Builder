@@ -14,7 +14,7 @@ def upgrade():
       quantity integer NOT NULL CHECK(quantity BETWEEN 1 AND 999999999),
       limit_price numeric(20,6) NOT NULL CHECK(limit_price>0 AND limit_price<'Infinity'::numeric),
       safety_at_record jsonb NOT NULL CHECK(jsonb_typeof(safety_at_record)='object'
-          AND safety_at_record @> '{"execution_eligible":false}'::jsonb),
+          AND COALESCE(safety_at_record->'execution_eligible' = 'false'::jsonb,false)),
       created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       PRIMARY KEY(owner_id,request_id),
       FOREIGN KEY(owner_id,account_id) REFERENCES gb_private.broker_accounts(owner_id,account_id)
