@@ -158,7 +158,7 @@ class MarketMixin:
         with self.identity.transaction() as c:
             self.principal(c,token)
         task,selection=parse_command(body["command"],body["context"])
-        data=self.instrument_research(token,selection) if task in ("research","risk") and selection else None
+        data=self.instrument_research(token,selection) if task in ("research","risk","backtest") and selection else None
         return reply(task,selection,data)
 
     def instrument_research(self,token,body):

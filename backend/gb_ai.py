@@ -1,9 +1,10 @@
 """GB AI read-only command foundation; no model, microphone or order execution."""
 import re
+from gb_ai_validation import current_rule, replay
 
 HELP = ('Hey GB', 'Hey GB help', 'Hey GB research', 'Hey GB risk',
-        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE')
-PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
+        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE')
+PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk|backtest)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
 
 
 def parse_command(command, context):
@@ -28,11 +29,12 @@ def parse_command(command, context):
 def reply(task, selection, research=None):
     result = dict(brand='GB AI', mode='deterministic_read_only', model_connected=False,
                   voice_enabled=False, live=False, execution_eligible=False, commands=list(HELP),
-                  task=task, instrument=selection, evidence=[], source=None, as_of=None)
+                  task=task, instrument=selection, evidence=[], source=None, as_of=None,
+                  research_version='v5_foundation', rule_analysis=None, validation=None)
     if task == 'unsupported':
         result['message'] = 'Unsupported command. GB AI cannot place orders or change settings.'
     elif task == 'help':
-        result['message'] = 'Hey! Use a supported research or risk command. The AI model and voice service are not connected.'
+        result['message'] = 'Hey! Use a supported research, risk or backtest command. The AI model and voice service are not connected.'
     elif selection is None:
         result['message'] = 'Select an instrument or include an exact exchange:symbol.'
     else:
@@ -42,6 +44,10 @@ def reply(task, selection, research=None):
             raise ValueError('invalid_research_scope')
         result['source'] = research['source']
         bars = research['bars']
+        if task == 'backtest':
+            result['validation'] = replay(bars)
+        if task in ('research','backtest'):
+            result['rule_analysis'] = current_rule(bars)
         if not bars:
             result['message'] = 'No usable stored history: '+research['status']+'.'
         else:
