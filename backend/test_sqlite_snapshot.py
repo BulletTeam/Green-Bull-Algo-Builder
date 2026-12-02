@@ -85,7 +85,8 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backup.rehearse(self.destination, self.destination)
         scratch = self.root / "scratch"
-        scratch.mkdir(mode=0o755)
+        scratch.mkdir()
+        scratch.chmod(0o755)
         with self.assertRaises(PermissionError):
             backup.rehearse(self.destination, scratch)
         scratch.chmod(0o700)

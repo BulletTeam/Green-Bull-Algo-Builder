@@ -159,8 +159,8 @@ def exercise_workspace(pools,directory):
         start="/api/workspace/kotak/start"
         refresh="/api/workspace/kotak/refresh"
         stop="/api/workspace/kotak/stop"
-        now=[0]
-        auth.kotak_sessions.clock=lambda:now[0]
+        kotak_seconds=[0]
+        auth.kotak_sessions.clock=lambda:kotak_seconds[0]
         with patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},report())) as opened:
             post(a,start,body,404)
             assert post(o,start,body)["refresh_available"]
@@ -168,7 +168,7 @@ def exercise_workspace(pools,directory):
         with patch("pg_workspace.kotak_refresh_read_session",side_effect=lambda *args:report()) as fetch:
             post(a,refresh,{"id":ka},404)
             post(o,refresh,{"id":ka},429)
-            now[0]=31
+            kotak_seconds[0]=31
             r=post(o,refresh,{"id":ka})
             assert r["refresh_available"] and "synthetic-session" not in str(r)
             fetch.assert_called_once()
@@ -231,9 +231,9 @@ def exercise_workspace(pools,directory):
                 p="groww" if aid==UUID(ga) else "kotak"
                 assert decrypt_profile(key,u,aid,p,envelope)["totp_secret"]==seed
         from datetime import datetime,timedelta,timezone
-        now=datetime(2026,12,2,15,0,tzinfo=timezone.utc)
-        auth.groww_sessions.clock=lambda:now
-        expiry=(now+timedelta(hours=2)).isoformat()
+        groww_time=datetime(2026,12,2,15,0,tzinfo=timezone.utc)
+        auth.groww_sessions.clock=lambda:groww_time
+        expiry=(groww_time+timedelta(hours=2)).isoformat()
         with patch("pg_workspace.groww_saved_fetch_once",side_effect=lambda *args:({**groww_report(),"complete":True},"synthetic-issued-token",expiry)) as saved:
             post(a,connect,{"id":ga},404)
             post(b,connect,{"id":ga},404)
