@@ -1,0 +1,149 @@
+"""Authenticated desk instrument navigation and non-executable order tickets."""
+INSTRUMENT_HTML = """
+<section id="instrumentHome" hidden><button id="instrumentBack" type="button">← Workspace</button>
+<div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div>
+<div class="instrument-mini"><div class="research-row"><strong>Price history</strong><button id="instrumentExpand" type="button">↗ Advanced chart</button></div><p>Instrument-to-feed mapping not verified. Live chart unavailable.</p><div id="researchMini"></div><div id="researchCrosshair" role="status"></div><div class="research-row"><button type="button" class="research-range" data-bars="20">20 obs.</button><button type="button" class="research-range" data-bars="60">60 obs.</button><button type="button" class="research-range" data-bars="120">All</button></div></div>
+<div class="research-nav"><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchPosition">Position</a></div>
+<article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>My AI · Research Lab</h3><span class="research-state">Not connected</span></div><p>Dedicated AI research workspace</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
+<article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
+<article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
+<article id="researchFundamentals" class="research-card"><h3>Fundamentals &amp; financials</h3><p>Valuation, earnings, revenue, cash flow, balance sheet, filings, shareholding and news: source not connected.</p></article>
+<article id="researchDerivatives" class="research-card"><h3>Derivatives &amp; market depth</h3><p>Option chain, Greeks, OI, IV, bid/ask and futures: verified data unavailable. No contract mapping inferred.</p></article>
+<article id="researchPosition" class="research-card"><h3>Manual holdings</h3><div id="instrumentHolding"></div><p>Broker-confirmed positions and P&amp;L not available yet.</p></article>
+<div class="trade-actions"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></section>
+<section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
+<p>Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
+<div id="advancedChartMount"></div>
+<div class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
+<section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
+<p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
+<form id="ticketForm"><label>Execution broker account<select id="ticketAccount" required></select></label>
+<label>Mode<input value="Preview only" readonly></label><label>Order type<input value="Cash limit" readonly></label>
+<label>Quantity<input id="ticketQuantity" type="number" min="1" max="999999999" step="1" required></label>
+<label>Limit price (INR)<input id="ticketPrice" inputmode="decimal" required pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<button id="ticketPreview" type="submit">Review preview</button></form>
+<div id="ticketResult" role="status"></div></section>
+"""
+INSTRUMENT_CSS = """
+.research-header h2{margin:4px 0}.research-header p{margin:6px 0;color:#a8b2c6}.research-header strong{font-size:30px;color:#e7f4ea}.research-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.research-nav{display:flex;gap:8px;overflow-x:auto;padding:12px 0}.research-nav a{white-space:nowrap;color:#adebc7;text-decoration:none;background:#20342c;border-radius:7px;padding:7px 10px;font-size:13px}.research-card{background:#171e29;border:1px solid #343e50;border-radius:10px;padding:12px;margin:12px 0}.research-card h3{margin:0 0 8px;font-size:17px}.research-card p{color:#b6c1d2;font-size:13px;line-height:1.5}.ai-research{border-color:#326f60;background:#142b29}.research-state{font-size:12px;color:#c2d2cd}.research-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.research-metric{background:#111721;border-radius:8px;padding:9px;overflow-wrap:anywhere}.research-metric span{font-size:11px;color:#a8b2c6;display:block}.research-metric strong{font-size:16px}#researchMini svg{display:block;width:100%;height:auto;touch-action:pan-y}#researchCrosshair{min-height:32px;font-size:12px;color:#b6c1d2}.research-range{font-size:12px;padding:6px 10px}#instrumentHome .trade-actions{position:sticky;bottom:0;background:#111721;padding:6px 0;border-top:1px solid #394052}
+
+.instrument-mini{border:1px solid #394052;border-radius:8px;padding:12px;background:#131722;color:#d1d4dc}
+.trade-actions{display:flex;gap:8px}.trade-actions button{flex:1;margin-right:0;color:#fff;font-weight:600}
+.sell-ticket{background:#bd3446}.buy-ticket{background:#087e69}.instrument-link{background:transparent;color:#a5e6b5;border:0;text-decoration:underline;padding:4px;margin:0;text-align:left}
+#workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
+"""
+INSTRUMENT_JS = r"""
+let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
+const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
+let researchRevision=0,researchData=null,researchRange=60;
+function clearResearch(){
+ researchRevision++;researchData=null;researchRange=60;
+ for(const id of ['researchMini','researchCrosshair','researchMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
+ $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+}
+function researchChart(){
+ const host=$('researchMini');host.replaceChildren();$('researchCrosshair').textContent='';
+ if(!researchData?.bars?.length){host.textContent='No stored price observations';return;}
+ const bars=researchData.bars.slice(-researchRange);
+ const values=bars.map(b=>Number(b.close));
+ if(values.some(v=>!Number.isFinite(v)||v<=0))return;
+ const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
+ const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
+ const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored daily close chart, observations equally spaced');
+ const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
+ for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
+ add('polyline',{points:values.map((v,i)=>x(i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none'});
+ add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},bars[0].day);
+ add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},bars.at(-1).day);
+ const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
+ const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
+ const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
+ function select(i){const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);$('researchCrosshair').textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');}
+ svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
+ host.append(svg);select(bars.length-1);
+}
+async function loadInstrumentResearch(){
+ if(!instrumentSelection||$('instrumentHome').hidden)return;
+ const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
+ researchData=null;$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+ $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
+ try{
+  const r=await api('/api/workspace/instrument/research',selection);
+  if(gen!==epoch||rev!==researchRevision)return;
+  if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid research scope');
+  researchData=r;$('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
+  $('researchAIStatus').textContent='AI not connected · '+r.bars.length+' stored observations available for research; no live analysis.';
+  $('researchDetails').append(node('p','Exchange: '+r.exchange+' · Symbol: '+r.symbol),node('p','Catalog ISIN: '+(r.instrument?.isin||'Unavailable')),node('p','Source: stored Yahoo daily OHLCV. Corporate actions, session coverage and broker token mapping not verified.'));
+  if(r.bars.length){const last=r.bars.at(-1);$('researchPrice').textContent='₹'+last.close;$('researchDate').textContent='Stored close · '+last.day+' · fetched '+last.fetched_at;}
+  const fields=[['last_observation_change_pct','Last observed change %'],['change_5_observations_pct','5-observation return %'],['change_20_observations_pct','20-observation return %'],['sma20','SMA 20'],['sma50','SMA 50'],['rsi14','RSI 14'],['range20_high','20-observation high'],['range20_low','20-observation low']];
+  for(const [key,label] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchMetrics').append(box);}
+  researchChart();
+ }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
+}
+$('researchRefresh').onclick=loadInstrumentResearch;
+for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{researchRange=Number(btn.dataset.bars);researchChart();};
+
+function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
+function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
+function resetInstrumentFlow(){
+ clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
+ for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
+}
+function updateInstrumentContext(holdings,accounts,routing){
+ instrumentHoldings=holdings.slice();instrumentAccounts=accounts.slice();instrumentRouting=routing;
+}
+function showInstrumentPage(id){
+ if(!instrumentSelection||$('workspace').hidden)return;
+ if(id!=='instrumentAdvanced')clearChart();
+ ticketRevision++;hideInstrumentPages();$(id).hidden=false;
+ $('workspace').classList.add('instrument-open');
+ if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced chart diagnostic';$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
+ else restoreChartMount();
+}
+function openInstrument(item){
+ if($('workspace').hidden)return;
+ clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};ticketSide=null;
+ $('instrumentTitle').textContent=item.symbol;$('instrumentIdentity').textContent=item.exchange+' · Unverified symbol';
+ const h=instrumentHoldings.find(x=>x.symbol===item.symbol&&x.exchange===item.exchange);
+ $('instrumentHolding').textContent=h?'Manual quantity '+h.quantity+' · Average ₹'+h.average_price:'No manual holding recorded';
+ showInstrumentPage('instrumentHome');loadInstrumentResearch();
+}
+function instrumentLink(item,generation){
+ const btn=node('button',item.exchange+' '+item.symbol);btn.type='button';btn.className='instrument-link';
+ btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
+}
+function backToWorkspace(){clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
+function openTicket(side,origin){
+ if(!instrumentSelection||!['buy','sell'].includes(side))return;
+ ticketSide=side;ticketOrigin=origin;$('ticketForm').reset();$('ticketResult').replaceChildren();
+ $('ticketTitle').textContent=(side==='buy'?'Buy':'Sell')+' · '+instrumentSelection.symbol;
+ $('ticketIdentity').textContent=instrumentSelection.exchange+' · Cash limit preview';
+ const sel=$('ticketAccount');sel.replaceChildren();const empty=node('option','Select assigned execution account');empty.value='';sel.append(empty);
+ for(const a of instrumentAccounts){const option=node('option',a.provider+' · '+a.account);option.value=a.id;sel.append(option);}
+ const preferred=instrumentRouting?.execution_account_id;
+ if(instrumentAccounts.some(a=>a.id===preferred))sel.value=preferred;
+ $('ticketPreview').disabled=!instrumentAccounts.length;
+ showInstrumentPage('orderTicket');
+}
+$('instrumentBack').onclick=backToWorkspace;
+$('instrumentExpand').onclick=()=>showInstrumentPage('instrumentAdvanced');
+$('advancedBack').onclick=()=>showInstrumentPage('instrumentHome');
+for(const [id,side,origin] of [['instrumentBuy','buy','home'],['instrumentSell','sell','home'],['advancedBuy','buy','advanced'],['advancedSell','sell','advanced']])$(id).onclick=()=>openTicket(side,origin);
+$('ticketBack').onclick=()=>{ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();showInstrumentPage(ticketOrigin==='advanced'?'instrumentAdvanced':'instrumentHome');};
+$('ticketForm').oninput=()=>{ticketRevision++;$('ticketResult').replaceChildren();$('ticketPreview').disabled=!instrumentAccounts.length;};
+$('ticketForm').onsubmit=async e=>{
+ e.preventDefault();if(!instrumentSelection||!ticketSide||$('orderTicket').hidden||$('workspace').hidden)return;
+ const gen=epoch,rev=++ticketRevision,btn=$('ticketPreview'),side=ticketSide;
+ const body={account_id:$('ticketAccount').value,symbol:instrumentSelection.symbol,exchange:instrumentSelection.exchange,side,quantity:Number($('ticketQuantity').value),limit_price:$('ticketPrice').value};
+ btn.disabled=true;$('ticketResult').textContent='Checking preview…';
+ try{
+  const result=await api('/api/workspace/orders/preview',body);
+  if(gen!==epoch||rev!==ticketRevision||$('orderTicket').hidden)return;
+  if(result.live_orders_enabled!==false||result.safety.execution_eligible!==false||result.symbol!==body.symbol||result.exchange!==body.exchange||result.side!==body.side||result.account_id!==body.account_id){throw Error('Unexpected preview response');}
+  $('ticketResult').replaceChildren(node('p','Illustrative gross value ₹'+result.gross_value),node('p',result.safety.configured_limits_pass?'Configured quantity/gross checks passed':'Configured risk checks blocked'),node('p','Policy: '+(result.safety.policy_blockers.join(', ')||'No configured-limit blocker')),node('p','Execution blocked: '+result.safety.execution_blockers.join(', ')),node('p','Not sent to broker'));
+ }catch(e){if(gen===epoch&&rev===ticketRevision)$('ticketResult').textContent=e.message;}
+ finally{if(gen===epoch&&rev===ticketRevision)btn.disabled=false;}
+};
+"""

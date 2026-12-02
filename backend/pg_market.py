@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from desk_auth import Denied
+from instrument_research import summarize,MAX_BARS
 
 IST=ZoneInfo("Asia/Kolkata")
 NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
@@ -151,6 +152,39 @@ def coverage(pool):
             "note":"Stored Yahoo observations; registered catalog is not a current exchange universe. Multiple revisions count separately; not session completeness."}
 
 class MarketMixin:
+    def instrument_research(self,token,body):
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+        symbol,exchange=body["symbol"],body["exchange"]
+        if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol) or exchange not in ("NSE","BSE"):
+            raise Denied("invalid_instrument")
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        result={"symbol":symbol,"exchange":exchange,"source":"stored_yahoo_daily",
+                "live":False,"execution_eligible":False,"broker_mapping_verified":False,
+                "session_coverage_verified":False,"corporate_actions_verified":False,
+                "ai_status":"not_connected","fundamentals_status":"unavailable",
+                "derivatives_status":"unavailable","bars":[],"instrument":None}
+        with self.market_reader.transaction() as c:
+            c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            matches=q(c,"""SELECT instrument_id,isin FROM gb_market.instruments
+                WHERE exchange=:e AND symbol=:s LIMIT 2""",e=exchange,s=symbol).mappings().all()
+            if len(matches)!=1 or matches[0]["isin"] is None:
+                result["status"]="ambiguous_catalog" if len(matches)>1 else "catalog_unavailable"
+                return result
+            match=matches[0]
+            result["instrument"]={"id":str(match["instrument_id"]),"isin":match["isin"]}
+            rows=q(c,"""SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close,volume
+                FROM gb_market.daily_observations WHERE instrument_id=:i AND provider='yahoo'
+                  AND trade_day<:today AND observed_at<=now()
+                ORDER BY trade_day DESC,observed_at DESC LIMIT :n""",
+                i=match["instrument_id"],today=dt.datetime.now(IST).date(),n=MAX_BARS).mappings().all()
+        bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
+               **{k:str(x[k]) for k in ("open","high","low","close")},
+               "volume":str(x["volume"]) if x["volume"] is not None else None}
+              for x in reversed(rows)]
+        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics=summarize(bars))
+        return result
+
     def market_status(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
