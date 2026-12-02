@@ -204,6 +204,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--confirm-read-only",action="store_true")
     p.add_argument("--show-private-data",action="store_true",help="Print financial rows on your private local terminal")
+    p.add_argument("--private-html",help="New HTML report path in an existing private directory outside the repo")
     a=p.parse_args(argv)
     if not a.confirm_read_only:p.error("Explicit --confirm-read-only required")
     try:
@@ -217,6 +218,10 @@ def main(argv=None):
             session.trust_env=False
             base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
             report=fetch_reports(session,base,headers)
+        if a.private_html:
+            from kotak_portfolio_report import save
+            save(report,a.private_html)
+            report["private_html_saved"]=True
         if not a.show_private_data:
             for kind,value in report["reports"].items():
                 if value["ok"]:
