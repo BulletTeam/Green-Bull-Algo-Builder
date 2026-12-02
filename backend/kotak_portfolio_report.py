@@ -1,0 +1,73 @@
+"""Private, standalone offline HTML rendering of normalized Kotak reports."""
+from decimal import Decimal
+from html import escape
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+COLUMNS = {
+    "holdings": ("symbol","segment","quantity","average_price","market_value"),
+    "positions": ("symbol","segment","product","quantity"),
+    "orders": ("order_id","symbol","quantity","status"),
+    "trades": ("order_id","symbol","quantity","filled_quantity"),
+}
+LIMIT_FIELDS=("Net","MarginUsed","CollateralValue")
+
+def esc(value):
+    return escape(str(value),quote=True)
+
+def render(report):
+    if report.get("provider")!="kotak" or report.get("live_orders_enabled") is not False:
+        raise ValueError("Invalid read-only report")
+    parts=['<!doctype html><html lang="en"><meta charset="utf-8">',
+           '<meta name="viewport" content="width=device-width, initial-scale=1">',
+           '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
+           '<title>Green Bull | Kotak portfolio snapshot</title>',
+           '<style>body{font:16px system-ui,sans-serif;background:#0c1911;color:#e5f4e8;margin:0;padding:18px}main{max-width:1000px;margin:auto}section{border:1px solid #405949;border-radius:12px;padding:14px;margin:16px 0}h1,h2{margin:8px 0}p{line-height:1.5}.scroll{overflow:auto}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:10px;border-bottom:1px solid #405949;white-space:nowrap}th{color:#9bc9a7}.warn{color:#ffd17d}</style>',
+           '<main><h1>Green Bull · Kotak Neo</h1><p>Private read-only portfolio snapshot · No live orders</p>',
+           '<p>Fetched at '+esc(report["observed_at"])+' (UTC). Not a live feed or atomic broker snapshot. Account identity not independently verified.</p>',
+           '<p class="warn">'+("All five reports received." if report["complete"] else "Partial fetch — unavailable reports are not empty books.")+'</p>']
+    for kind in ("holdings","limits","positions","orders","trades"):
+        parts.append("<section><h2>"+esc(kind.title())+"</h2>")
+        item=report["reports"].get(kind)
+        if not item or not item.get("ok"):
+            parts.append('<p class="warn">Unavailable'+(" · "+esc(item.get("error","unknown")) if item else " · not requested")+"</p></section>")
+            continue
+        rows=item["data"]
+        if kind=="limits":
+            for key in LIMIT_FIELDS:
+                parts.append("<p>"+esc(key)+": "+("₹"+esc(rows[key]) if key in rows else "Unavailable")+"</p>")
+        elif not rows:
+            parts.append("<p>No records returned.</p>")
+        else:
+            if kind=="holdings":
+                total=sum((Decimal(r["market_value"]) for r in rows),Decimal(0))
+                parts.append("<p>Holdings returned: "+str(len(rows))+" · Reported market value sum: ₹"+esc(format(total,"f"))+"</p>")
+            cols=COLUMNS[kind]
+            parts.append('<div class="scroll"><table><thead><tr>'+''.join("<th>"+esc(k.replace("_"," ").title())+"</th>" for k in cols)+"</tr></thead><tbody>")
+            for row in rows:
+                parts.append("<tr>"+''.join("<td>"+esc(row[k])+"</td>" for k in cols)+"</tr>")
+            parts.append("</tbody></table></div>")
+        parts.append("</section>")
+    parts.append("</main></html>")
+    return "".join(parts)
+
+def save(report,destination):
+    import stat
+    path=Path(destination).expanduser().absolute()
+    parent=path.parent
+    st=parent.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
+        raise PermissionError("Report directory must be private (0700)")
+    parent=parent.resolve()
+    if parent==ROOT or ROOT in parent.parents or path.suffix.lower()!=".html":
+        raise ValueError("Report must be an HTML file outside the repository")
+    payload=render(report).encode("utf-8")
+    path=parent/path.name
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,"wb") as out:
+            out.write(payload);out.flush();os.fsync(out.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
