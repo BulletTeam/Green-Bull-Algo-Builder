@@ -479,3 +479,40 @@ def auth_new_session_token():
 
 def auth_session_digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+class AuthSessionStore:
+    """Local SQLite session storage; not yet connected to HTTP routes."""
+    def __init__(self, path):
+        self.path = path
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS auth_sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires)")
+
+    def issue(self, user_id, ttl=3600):
+        import time
+        if not isinstance(user_id, str) or not user_id or not isinstance(ttl, int) or not 1 <= ttl <= 86400:
+            raise ValueError("Invalid session parameters")
+        token = auth_new_session_token()
+        now = int(time.time())
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM auth_sessions WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO auth_sessions VALUES (?, ?, ?)", (auth_session_digest(token), user_id, now + ttl))
+        return token
+
+    def resolve(self, token):
+        import time
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT user_id FROM auth_sessions WHERE digest = ? AND expires > ?", (auth_session_digest(token), int(time.time()))).fetchone()
+        return row[0] if row else None
+
+    def revoke(self, token):
+        if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            with sqlite3.connect(self.path) as db:
+                db.execute("DELETE FROM auth_sessions WHERE digest = ?", (auth_session_digest(token),))
+
+    def revoke_user(self, user_id):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
