@@ -516,3 +516,35 @@ class AuthSessionStore:
     def revoke_user(self, user_id):
         with sqlite3.connect(self.path) as db:
             db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+
+
+class AuthAccountStore:
+    """Credential storage for explicitly provisioned accounts; no public registration."""
+    def __init__(self, path):
+        self.path = path
+        self.sessions = AuthSessionStore(path)
+        self._dummy = auth_hash_password(secrets.token_urlsafe(32))
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS auth_accounts (user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL)")
+
+    def provision(self, user_id, password):
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+            raise ValueError("Invalid user ID")
+        encoded = auth_hash_password(password)
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO auth_accounts(user_id, password_hash) VALUES (?, ?)", (user_id, encoded))
+
+    def authenticate(self, user_id, password):
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+            return None
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT password_hash FROM auth_accounts WHERE user_id = ?", (user_id,)).fetchone()
+        valid = auth_verify_password(password, row[0] if row else self._dummy)
+        return user_id if row and valid else None
+
+    def login(self, user_id, password):
+        uid = self.authenticate(user_id, password)
+        return self.sessions.issue(uid) if uid is not None else None
+
+    def logout(self, token):
+        self.sessions.revoke(token)
