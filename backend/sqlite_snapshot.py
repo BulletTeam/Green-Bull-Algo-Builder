@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import stat
 import sys
 import time
@@ -114,6 +115,40 @@ def verify(destination):
     return actual
 
 
+def rehearse(destination, scratch_parent):
+    """Restore a verified byte-for-byte copy into a fresh disposable directory."""
+    import tempfile
+    destination = private_folder(destination)
+    scratch_parent = private_folder(scratch_parent)
+    expected = verify(destination)
+    if scratch_parent == destination or destination in scratch_parent.parents:
+        raise ValueError("Scratch folder must be outside the backup")
+    with tempfile.TemporaryDirectory(prefix="gb-restore-", dir=scratch_parent) as work:
+        target = Path(work) / "restored.db"
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as out, (destination / "snapshot.db").open("rb") as source:
+            shutil.copyfileobj(source, out, length=1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+        if target.stat().st_size != expected["bytes"] or digest(target) != expected["sha256"]:
+            raise ValueError("Restored bytes differ from verified backup")
+        check_database(target)
+        # Prove that the restored copy can open a writable transaction.
+        # Never run this probe against the source or the backup.
+        with closing(sqlite3.connect(target, timeout=5)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS temp.gb_restore_probe (value INTEGER)")
+            db.execute("INSERT INTO temp.gb_restore_probe VALUES (1)")
+            if db.execute("SELECT value FROM temp.gb_restore_probe").fetchone() != (1,):
+                raise ValueError("Restore transaction probe failed")
+            db.rollback()
+        if digest(target) != expected["sha256"]:
+            raise ValueError("Restore probe changed database bytes")
+        if verify(destination) != expected:
+            raise ValueError("Backup changed during rehearsal")
+    return {**expected, "restore_rehearsal": "passed"}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -123,10 +158,17 @@ def main(argv=None):
     p.add_argument("--timeout", type=int, default=300)
     p = commands.add_parser("verify")
     p.add_argument("--destination", required=True, type=Path)
+    p = commands.add_parser("rehearse")
+    p.add_argument("--destination", required=True, type=Path)
+    p.add_argument("--scratch-parent", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        result = (create(args.source, args.destination, args.timeout)
-                  if args.mode == "create" else verify(args.destination))
+        if args.mode == "create":
+            result = create(args.source, args.destination, args.timeout)
+        elif args.mode == "verify":
+            result = verify(args.destination)
+        else:
+            result = rehearse(args.destination, args.scratch_parent)
         print(json.dumps(result, sort_keys=True))
         return 0
     except Exception as exc:
