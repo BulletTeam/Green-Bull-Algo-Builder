@@ -51,6 +51,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/orders/intents']='order_intents'
         post_ops['/api/workspace/orders/intents']=('record_order_intent',{'request_id','account_id','symbol','exchange','side','quantity','limit_price'})
 
+    if operational and hasattr(auth,'routing_preferences'):
+        from routing_preferences import FIELDS
+        get_ops['/api/workspace/routing']='routing_preferences'
+        post_ops['/api/workspace/routing']=('save_routing_preferences',FIELDS)
+
     if operational and hasattr(auth,'safety_policies'):
         get_ops['/api/workspace/safety']='safety_policies'
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})

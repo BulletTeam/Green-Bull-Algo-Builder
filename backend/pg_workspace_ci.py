@@ -46,6 +46,25 @@ def exercise_workspace(pools,directory):
         assert account["verified"] is False
         post(o,assign,{**payload,"username":"bob"},400)
         mid=account["id"]
+        routing="/api/workspace/routing"
+        assert a.get(routing).json()["revision"]==0
+        preference=dict(data_mode="own",data_account_id=mid,backup_account_id=None,execution_account_id=mid,revision=0)
+        with client() as anonymous:post(anonymous,routing,preference,401)
+        post(b,routing,preference,404)
+        post(o,routing,preference,404)
+        saved=post(a,routing,preference)
+        assert saved["revision"]==1 and saved["routing_active"] is False
+        assert saved["execution_account_id"]==mid
+        post(a,routing,preference,400)
+        central={**preference,"data_mode":"central_groww","data_account_id":None,"revision":1}
+        saved=post(a,routing,central)
+        assert saved["revision"]==2 and saved["execution_account_id"]==mid
+        assert saved["central_provider"]=="groww" and not saved["central_feed_enabled"]
+        assert a.get(routing).json()==saved
+        assert b.get(routing).json()["revision"]==0 and o.get(routing).json()["revision"]==0
+        post(a,routing,{**central,"revision":2,"owner_id":"fake"},400)
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,u):
+            assert c.execute(text("SELECT count(*) FROM gb_private.routing_preferences")).scalar_one()==0
         preview_path = "/api/workspace/orders/preview"
         preview = dict(account_id=mid, symbol="TEST", exchange="NSE", side="buy",
                        quantity=3, limit_price="100.125")
