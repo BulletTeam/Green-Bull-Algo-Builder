@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from kotak_readonly import NeoError,secret,unique,reject_constant
 from kotak_quotes import INDICES
 from kotak_scrip_packets import SEGMENTS,decode_scrips,parse_subscriptions
+from live_tick_cache import LiveTickCache
 
 EX={1:"nse_cm",5:"bse_cm"}
 MAX_FRAME=1024*1024
@@ -71,7 +72,7 @@ def decode(frame,scales,received_at):
             "execution_eligible":False})
     return result
 
-def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False,on_authenticated=None,record_batch=None):
+def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False,on_authenticated=None,record_batch=None,publish_batch=None):
     ws.send(json.dumps({"user":secret(ucc),"auth":secret(sid),"format":"native_batch",
                          "source":"NEOTRADEAPI","sdk_version":1,"sdk_date":"2026-12-02"}))
     scales=None;count=0
@@ -79,6 +80,7 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
         ws.settimeout(min(5,max(.01,deadline-clock())))
         try:frame=ws.recv()
         except TimeoutError:continue
+        received_ns=time.monotonic_ns()
         if frame in ("",None):raise NeoError("feed_disconnected")
         if isinstance(frame,str):
             data=control(frame);code=data.get("message_code")
@@ -101,6 +103,7 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
                 try:rows=decode_scrips(frame,scales,scrips,received,depth=depth)
                 except ValueError as e:raise NeoError(str(e)) from None
             else:rows=decode(frame,scales,received)
+            if publish_batch is not None and rows:publish_batch(rows,received_ns)
             if record_batch is not None and rows:record_batch(rows)
             for tick in rows:
                 emit(tick);count+=1
@@ -124,6 +127,8 @@ def main(argv=None):
     try:scrips=parse_subscriptions(a.scrip) if a.scrip else ()
     except ValueError as e:p.error(str(e))
     journal=None
+    cache=LiveTickCache()
+    generation=None
     try:
         import requests
         import websocket
@@ -153,26 +158,35 @@ def main(argv=None):
                     nonlocal count
                     count+=1
                     print(json.dumps({"event":"scrip_tick" if scrips else "index_tick",**tick}),flush=True)
+                def authenticated():
+                    nonlocal generation
+                    generation=cache.start()
+                    if journal is not None:journal.lifecycle(attempts,"authenticated")
                 run_connection(ws,ucc,sid,deadline,emit,scrips=scrips,depth=a.depth,
-                               on_authenticated=(lambda:journal.lifecycle(attempts,"authenticated")) if journal else None,
+                               on_authenticated=authenticated,
+                               publish_batch=lambda rows,received:cache.publish(generation,rows,received),
                                record_batch=journal.ticks if journal else None)
                 break
             except (websocket.WebSocketTimeoutException,websocket.WebSocketConnectionClosedException,TimeoutError,OSError):
+                cache.disconnect(generation)
                 print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
                 if attempts<2 and time.monotonic()+2<deadline:time.sleep(2)
                 else:break
             except NeoError as exc:
+                cache.disconnect(generation)
                 if str(exc)!="feed_disconnected":raise
                 print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
                 if attempts<2 and time.monotonic()+2<deadline:time.sleep(2)
                 else:break
             finally:
+                cache.disconnect(generation)
                 if ws is not None:
                     try:ws.close(timeout=1)
                     except Exception:pass
                 if journal is not None:journal.lifecycle(attempts,"attempt_ended")
         if journal is not None and attempts:journal.lifecycle(attempts,"probe_finished")
         print(json.dumps({"event":"probe_finished","ticks":count,"attempts":attempts,
+                          "latency":cache.metrics(),
                           "live_orders_enabled":False,"execution_eligible":False}))
         return 0 if count else 1
     except NeoError as exc:

@@ -62,3 +62,21 @@ class Tests(unittest.TestCase):
             self.assertEqual([r["kind"] for r in records],["attempt_started","authenticated","tick","tick","attempt_ended","probe_finished"])
             self.assertNotIn("fixture-sid",str(records))
             self.assertTrue(all(not r["payload"]["execution_eligible"] for r in records))
+    def test_ram_publish_before_journal_and_console(self):
+        from live_tick_cache import LiveTickCache
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()]
+        cache=LiveTickCache()
+        events=[]
+        generations=[]
+        def start():
+            generations.append(cache.start())
+        def publish(rows,received):
+            cache.publish(generations[-1],rows,received)
+            events.append("ram")
+        self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,lambda row:events.append("emit"),lambda:next(clock),
+            on_authenticated=start,publish_batch=publish,record_batch=lambda rows:events.append("journal")),1)
+        self.assertEqual(events,["ram","journal","emit"])
+        self.assertEqual(cache.metrics()["ticks"],1)
+        cache.disconnect(generations[-1])
+        self.assertEqual(cache.metrics()["cached_instruments"],0)
