@@ -4038,6 +4038,8 @@ def init_manual_paper(app_dir):
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
     db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
+    db.execute("CREATE TABLE IF NOT EXISTS mp_risk(user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), daily_loss_limit REAL CHECK(daily_loss_limit>0))")
+    db.execute("CREATE INDEX IF NOT EXISTS mp_trades_risk_day ON mp_trades(user_id,exit_ts)")
     # NULL means legacy fee basis is unknown. Never invent old entry fees.
     for table in ("mp_positions","mp_trades"):
         if "entry_fee" not in {r[1] for r in db.execute("PRAGMA table_info("+table+")")}:
@@ -4065,6 +4067,24 @@ def _pm_acct(uid):
         raise ValueError("Invalid paper capital")
     _x("INSERT INTO mp_account VALUES(?,?,?,0,?)", (uid, cap, cap, _now()))
     return _pm_acct(uid)
+
+
+def _pm_risk(uid):
+    row = (_q("SELECT paused,daily_loss_limit FROM mp_risk WHERE user_id=?", (uid,)) or
+           [{"paused":0,"daily_loss_limit":None}])[0]
+    day = _now()[:10]
+    start = dt.date.fromisoformat(day)
+    end = (start + dt.timedelta(days=1)).isoformat()
+    closed = _q("SELECT pnl,entry_fee FROM mp_trades WHERE user_id=? AND exit_ts>=? AND exit_ts<?", (uid,day,end))
+    known = all(t["entry_fee"] is not None and isinstance(t["pnl"],(int,float)) and
+                math.isfinite(t["pnl"]) for t in closed)
+    net = math.fsum(t["pnl"] for t in closed) if known else None
+    limit = row["daily_loss_limit"]
+    reason = ("emergency_pause" if row["paused"] else
+              "daily_pnl_unknown" if limit is not None and net is None else
+              "daily_loss_limit" if limit is not None and net <= -limit else None)
+    return {"paused":bool(row["paused"]),"daily_loss_limit":limit,"realized_today":net,
+            "day":day,"block_new_orders":reason is not None,"reason":reason}
 
 
 def pm_last(sym):
@@ -4127,6 +4147,10 @@ def _fill(uid, o, px, demo):
     current=_q("SELECT status FROM mp_orders WHERE id=? AND user_id=?",(o["id"],uid))
     if not current or current[0]["status"]!="OPEN":
         return
+    if _pm_risk(uid)["block_new_orders"]:
+        _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=? AND user_id=?",
+           ("Paper risk guard blocks order fill",o["id"],uid))
+        return
     acct = _pm_acct(uid)
     close_qty=min(qty,abs(pos["qty"])) if pos and (pos["qty"]>0)!=(sgn>0) else 0
     opening=qty-close_qty
@@ -4168,6 +4192,10 @@ def _fill(uid, o, px, demo):
 def pm_tick(uid):
     """পেন্ডিং অর্ডার + পজিশনের SL/টার্গেট মূল্যায়ন (পরের দিনের বারের হাই/লো, নইলে শুধু LTP)"""
     for o in _q("SELECT * FROM mp_orders WHERE user_id=? AND status='OPEN'", (uid,)):
+        if _pm_risk(uid)["block_new_orders"]:
+            _x("UPDATE mp_orders SET status='CANCELLED',note=? WHERE id=? AND user_id=?",
+               ("Paper risk guard cancelled pending order",o["id"],uid))
+            continue
         try:
             L = pm_last(o["sym"])
         except Exception:
@@ -4254,7 +4282,7 @@ def pm_status(uid):
     reconciled=basis_known and abs(delta)<0.005
     return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": realized if reconciled else None, "allow_demo": bool(a["allow_demo"]),"open_entry_fees":open_fees},
             "accounting":{"complete":bool(reconciled),"legacy_fee_basis":not basis_known,"difference":delta,"simulation":"stored daily; not live"},
-            "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
+            "risk":_pm_risk(uid), "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
             "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))) if reconciled else {"n":0,"unavailable":True},
             "exposure": [] if missing else [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
 
@@ -4297,7 +4325,23 @@ def _pm_api(path, b, uid):
     if path == "status":
         return pm_status(uid)
     a = _pm_acct(uid)
+    if path == "risk":
+        if set(b)=={"paused"} and type(b["paused"]) is bool:
+            _x("INSERT INTO mp_risk(user_id,paused) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET paused=excluded.paused",(uid,int(b["paused"])))
+            if b["paused"]:
+                _x("UPDATE mp_orders SET status='CANCELLED',note=? WHERE user_id=? AND status='OPEN'",
+                   ("Emergency paper pause",uid))
+        elif set(b)=={"daily_loss_limit"}:
+            limit=b["daily_loss_limit"]
+            if limit is not None and (type(limit) not in (int,float) or not math.isfinite(limit) or not 0<limit<=1e12):
+                raise ValueError("Invalid daily realized loss limit")
+            _x("INSERT INTO mp_risk(user_id,daily_loss_limit) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET daily_loss_limit=excluded.daily_loss_limit",(uid,limit))
+        else:
+            raise ValueError("Invalid paper risk settings")
+        return {"ok":True,"risk":_pm_risk(uid)}
     if path == "order":
+        if _pm_risk(uid)["block_new_orders"]:
+            raise ValueError("Paper risk guard blocks new orders; use Close for existing positions")
         sym, side, ot, prod = str(b.get("sym", "")).upper(), b.get("side"), b.get("otype", "MARKET"), b.get("product", "MIS")
         if sym not in SECTOR_OF:
             raise ValueError("সিম্বল NIFTY-50 ইউনিভার্সে নেই")
@@ -4371,6 +4415,9 @@ def _pm_api(path, b, uid):
         _x("UPDATE mp_account SET allow_demo=? WHERE user_id=?", (1 if b.get("allow_demo") else 0, uid))
         return {"ok": True}
     if path == "reset":
+        risk=_pm_risk(uid)
+        if risk["paused"] or risk["daily_loss_limit"] is not None:
+            raise ValueError("Disable paper risk controls explicitly before resetting virtual history")
         cap = float(b.get("capital") or a["capital"])
         if not math.isfinite(cap) or cap<=0:
             raise ValueError("Invalid paper capital")
@@ -17498,6 +17545,17 @@ function pmKpis(a) {
 function pmTerm(body, st) {
   const a = st.account, F_ = PM.f, side = PM.side, tgt = h('div', {class: 'tgt'});
   body.append(pmKpis(a));
+  if(st.risk){
+    const r=st.risk;
+    const changeRisk=async payload=>{try{await pmApi('risk',payload);renderPaperPage();}catch(e){toastMsg(String(e.message||e));}};
+    body.append(h('div',{class:'card',style:'padding:12px'},h('b',{},'Manual Paper Risk Controls'),
+      h('div',{class:'note'},'Local day '+r.day+' · Closed-trade net '+pmInr(r.realized_today)+' · Limit '+(r.daily_loss_limit==null?'Not configured':pmInr(r.daily_loss_limit))),
+      r.block_new_orders?h('div',{class:'warnb'},'New tickets blocked: '+r.reason+' · Existing positions can still be closed.'):null,
+      h('div',{class:'frow'},
+        h('button',{class:'btn s',on:{click:()=>{const v=prompt('Daily realized loss limit ₹ (blank disables)',r.daily_loss_limit??'');if(v===null)return;const limit=v.trim()===''?null:Number(v);if(limit!==null&&(!Number.isFinite(limit)||limit<=0||limit>1e12)){toastMsg('Enter a valid positive loss limit');return;}changeRisk({daily_loss_limit:limit});}}},'Daily loss limit'),
+        h('button',{class:'btn danger',on:{click:()=>{if(confirm(r.paused?'Resume manual paper tickets?':'Pause manual paper tickets and cancel pending orders?'))changeRisk({paused:!r.paused});}}},r.paused?'Resume paper':'Emergency paper pause')),
+      h('div',{class:'note'},'Manual stored-daily simulation only; not a broker kill switch or mark-to-market risk limit.')));
+  }
   body.append(h('div',{class:'note'},'Stored daily simulation · Not live · Open entry fees '+pmInr(a.open_entry_fees)));
   if(st.accounting?.complete===false)body.append(h('div',{class:'warnb'},st.accounting.legacy_fee_basis?'Legacy fee basis unknown · net realized P&L withheld':'Cash reconciliation failed · net realized P&L withheld'));
   if(st.valuation_complete===false)body.append(h('div',{class:'warnb'},'Stored price unavailable: '+(st.missing_prices||[]).join(', ')+' · Total valuation withheld'));
@@ -17512,11 +17570,11 @@ function pmTerm(body, st) {
   const validQuote=()=>PM.q&&Number.isFinite(PM.q.ltp)&&PM.q.ltp>0&&(!PM.q.demo||a.allow_demo);
   const est = () => {
     const px=+F_.price||(PM.q?PM.q.ltp:0),q=+F_.qty||0,m=F_.product==='MIS'?.2:1;
-    submit.disabled=submitting||!validQuote();
+    submit.disabled=submitting||!validQuote()||!!st.risk?.block_new_orders;
     tgt.textContent=validQuote()?'Stored close '+fmtP(PM.q.ltp)+' · '+(PM.q.day||'date unavailable')+' · Not live · Margin '+pmInr(px*q*m)+(F_.sl?' · SL risk '+pmInr(Math.abs(PM.q.ltp-+F_.sl)*q):''):quoteError;
   };
   const submit=h('button',{class:'btn p full '+side.toLowerCase(),disabled:true,on:{click:async()=>{
-    if(!validQuote()||submitting)return;
+    if(!validQuote()||submitting||st.risk?.block_new_orders)return;
     submitting=true;est();
     try{
       const payload=Object.assign({side},F_);

@@ -24,6 +24,17 @@ function pmKpis(a) {
 function pmTerm(body, st) {
   const a = st.account, F_ = PM.f, side = PM.side, tgt = h('div', {class: 'tgt'});
   body.append(pmKpis(a));
+  if(st.risk){
+    const r=st.risk;
+    const changeRisk=async payload=>{try{await pmApi('risk',payload);renderPaperPage();}catch(e){toastMsg(String(e.message||e));}};
+    body.append(h('div',{class:'card',style:'padding:12px'},h('b',{},'Manual Paper Risk Controls'),
+      h('div',{class:'note'},'Local day '+r.day+' · Closed-trade net '+pmInr(r.realized_today)+' · Limit '+(r.daily_loss_limit==null?'Not configured':pmInr(r.daily_loss_limit))),
+      r.block_new_orders?h('div',{class:'warnb'},'New tickets blocked: '+r.reason+' · Existing positions can still be closed.'):null,
+      h('div',{class:'frow'},
+        h('button',{class:'btn s',on:{click:()=>{const v=prompt('Daily realized loss limit ₹ (blank disables)',r.daily_loss_limit??'');if(v===null)return;const limit=v.trim()===''?null:Number(v);if(limit!==null&&(!Number.isFinite(limit)||limit<=0||limit>1e12)){toastMsg('Enter a valid positive loss limit');return;}changeRisk({daily_loss_limit:limit});}}},'Daily loss limit'),
+        h('button',{class:'btn danger',on:{click:()=>{if(confirm(r.paused?'Resume manual paper tickets?':'Pause manual paper tickets and cancel pending orders?'))changeRisk({paused:!r.paused});}}},r.paused?'Resume paper':'Emergency paper pause')),
+      h('div',{class:'note'},'Manual stored-daily simulation only; not a broker kill switch or mark-to-market risk limit.')));
+  }
   body.append(h('div',{class:'note'},'Stored daily simulation · Not live · Open entry fees '+pmInr(a.open_entry_fees)));
   if(st.accounting?.complete===false)body.append(h('div',{class:'warnb'},st.accounting.legacy_fee_basis?'Legacy fee basis unknown · net realized P&L withheld':'Cash reconciliation failed · net realized P&L withheld'));
   if(st.valuation_complete===false)body.append(h('div',{class:'warnb'},'Stored price unavailable: '+(st.missing_prices||[]).join(', ')+' · Total valuation withheld'));
@@ -38,11 +49,11 @@ function pmTerm(body, st) {
   const validQuote=()=>PM.q&&Number.isFinite(PM.q.ltp)&&PM.q.ltp>0&&(!PM.q.demo||a.allow_demo);
   const est = () => {
     const px=+F_.price||(PM.q?PM.q.ltp:0),q=+F_.qty||0,m=F_.product==='MIS'?.2:1;
-    submit.disabled=submitting||!validQuote();
+    submit.disabled=submitting||!validQuote()||!!st.risk?.block_new_orders;
     tgt.textContent=validQuote()?'Stored close '+fmtP(PM.q.ltp)+' · '+(PM.q.day||'date unavailable')+' · Not live · Margin '+pmInr(px*q*m)+(F_.sl?' · SL risk '+pmInr(Math.abs(PM.q.ltp-+F_.sl)*q):''):quoteError;
   };
   const submit=h('button',{class:'btn p full '+side.toLowerCase(),disabled:true,on:{click:async()=>{
-    if(!validQuote()||submitting)return;
+    if(!validQuote()||submitting||st.risk?.block_new_orders)return;
     submitting=true;est();
     try{
       const payload=Object.assign({side},F_);
