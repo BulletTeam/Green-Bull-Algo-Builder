@@ -121,6 +121,46 @@ def main():
         gb.mobile_workspace_load(gb.DATA['src'],'N50','2026-11-30','2026-11-30','market')
         assert not gb.DATA['D'].opt and gb.DATA['src']['market_only']
         print('BOUNDED WORKSPACE PASS: date and row caps, failed load preserved, release to market mode',flush=True)
+        # Use production HTTP endpoints, with the isolated real SQLite fixture.
+        import urllib.request
+        import urllib.error
+        actual=gb.ThreadingHTTPServer(('127.0.0.1',0),gb.Handler)
+        threading.Thread(target=actual.serve_forever,daemon=True).start()
+        def call(path,body=None):
+            url='http://127.0.0.1:%d'%actual.server_port+path
+            req=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,
+                  headers={'Content-Type':'application/json'})
+            try:
+                with urllib.request.urlopen(req,timeout=10) as r:
+                    return r.status,json.load(r)
+            except urllib.error.HTTPError as e:
+                return e.code,json.load(e)
+        try:
+            code,r=call('/api/start',{'kind':'run','settings':gb.default_settings()})
+            assert code==409 and r.get('error'),r
+            code,r=call('/api/load',{'inst':'N50','from':'2026-11-30','to':'2026-11-30','workspace':'backtest'})
+            assert code==200 and r['info']['contracts']==1 and not r['info']['market_only'],r
+            settings=gb.default_settings()
+            settings['general']['tf']=5
+            code,r=call('/api/start',{'kind':'run','settings':settings})
+            assert code==200 and r.get('id'),r
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                code,job=call('/api/job?id='+r['id'])
+                if job.get('status') in ('done','error'):break
+                time.sleep(.05)
+            assert job.get('status')=='done' and 'stats' in job['result'],job
+            code,r=call('/api/start',{'kind':'multi','settings':settings})
+            assert code==409,r
+            # Seed the actual source cache to prove workspace release clears references.
+            gb.SRC_CACHE['D']=gb.DATA['D']
+            code,r=call('/api/load',{'inst':'N50','from':'2026-11-30','to':'2026-11-30','workspace':'market'})
+            assert code==200 and r['info']['market_only'] and r['info']['contracts']==0,r
+            assert not gb.SRC_CACHE and not gb.ADV_CACHE
+            print('BOUNDED BACKTEST HTTP PASS: actual start/job result and cache release; multi blocked',flush=True)
+        finally:
+            actual.shutdown()
+            actual.server_close()
         print('SCANNER LARGE UNIVERSE PASS: 2640 symbols, 100 histories, one DB connection, %.3f seconds'%elapsed,flush=True)
         meta={'sources':gb.SOURCES,'ops':gb.OPS,'defaults':gb.default_settings(),
               'case':gb.default_case(1),'slot':gb.slot(),'case_templates':gb.case_templates(),

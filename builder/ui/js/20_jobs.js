@@ -17,7 +17,9 @@ async function loadDS(inst, from, to, status, workspace) {
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    LAST=null; LASTRUN=null; persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
+    LAST=null; LASTRUN=null;
+    $('#t-res').replaceChildren(h('div',{class:'note'},'Dataset changed · Run a new backtest'));
+    persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
