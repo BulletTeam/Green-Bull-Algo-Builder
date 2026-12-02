@@ -173,16 +173,27 @@ def redact(report):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--confirm-read-only",action="store_true")
+    p.add_argument("--auth",choices=("access-token","approval","totp"),default="access-token",
+                   help="Manual token, API key/secret exchange, or API key/current authenticator code")
     p.add_argument("--show-private-data",action="store_true",help="Only on a private local terminal")
     a=p.parse_args(argv)
     if not a.confirm_read_only:p.error("--confirm-read-only required")
     try:
         import requests
-        token=getpass.getpass("Groww Access Token: ").strip()
-        ucc=getpass.getpass("Groww UCC: ").strip()
+        from groww_auth import exchange
+        ucc=client_code(getpass.getpass("Groww UCC: ").strip()) if a.auth!="access-token" else None
         with requests.Session() as session:
             session.trust_env=False
+            if a.auth=="access-token":
+                token=getpass.getpass("Groww Access Token: ").strip()
+                ucc=getpass.getpass("Groww UCC: ").strip()
+            else:
+                key=getpass.getpass("Groww "+("TOTP token / API key" if a.auth=="totp" else "API key")+": ").strip()
+                proof=getpass.getpass("Current authenticator TOTP: " if a.auth=="totp" else "Groww API secret: ").strip()
+                try:token=exchange(session,key,a.auth,proof)
+                finally:key=proof=None
             report=fetch_reports(session,token,ucc)
+            report["authentication_mode"]=a.auth
         print(json.dumps(report if a.show_private_data else redact(report),sort_keys=True))
         return 0 if report["complete"] else 1
     except NeoError as exc:
