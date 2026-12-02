@@ -3,6 +3,37 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:green_bull/main.dart';
 
 void main() {
+  testWidgets('Private Desk launch is separate from Builder and market requests', (tester) async {
+    var desk = 0;
+    var builder = 0;
+    final calls = <bool>[];
+    await tester.pumpWidget(GreenBullApp(
+      request: (update) async {
+        calls.add(update);
+        return {'spot': <String, dynamic>{}, 'update': {'running': false}};
+      },
+      openBuilder: () async { builder++; },
+      openDesk: () async { desk++; },
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Secure Private Desk'));
+    await tester.tap(find.text('Secure Private Desk'));
+    await tester.pumpAndSettle();
+    expect(desk, 1);
+    expect(builder, 0);
+    expect(calls, [false]);
+  });
+  testWidgets('Private Desk launch failure is visible', (tester) async {
+    await tester.pumpWidget(GreenBullApp(
+      request: (_) async => {'spot': <String, dynamic>{}, 'update': {'running': false}},
+      openDesk: () async => throw StateError('no browser'),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Secure Private Desk'));
+    await tester.tap(find.text('Secure Private Desk'));
+    await tester.pumpAndSettle();
+    expect(find.text('Private Desk খোলা যায়নি।'), findsOneWidget);
+  });
   testWidgets('Builder button opens local workspace without updating data', (tester) async {
     var launches = 0;
     final calls = <bool>[];

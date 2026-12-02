@@ -133,4 +133,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(c.get('/api/auth/me').status_code,403)
 
 
+    def test_http_ambiguous_json_rejected(self):
+        with self.client() as c:
+            for payload in ('{"username":"owner","username":"other","password":"wrong"}',
+                            '{"username":"owner","password":NaN}',
+                            '{"username":"owner","password":Infinity}',
+                            '{"username":"owner","password": {"x":1,"x":2}}',
+                            '[' * 2000 + '0' + ']' * 2000):
+                r = c.post('/api/auth/login', content=payload,
+                           headers={'Content-Type':'application/json'})
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.json(), {'error':'invalid_request'})
+                self.assertNotIn(COOKIE, c.cookies)
+            self.assertEqual(c.post('/api/auth/login',json={'username':'owner','password':PW}).status_code,200)
+
+
 if __name__=='__main__': unittest.main()
