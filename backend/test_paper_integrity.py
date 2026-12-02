@@ -189,4 +189,48 @@ class Tests(unittest.TestCase):
         self.assertEqual(s['trades'][0]['reason'],'STOP-LOSS')
         self.assertTrue(s['accounting']['complete'])
 
+    def test_emergency_pause_persists_and_allows_close(self):
+        self.assertTrue(self.order()['ok'])
+        pending=self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=100))
+        self.assertTrue(pending['ok'])
+        self.assertTrue(self.call('risk',{'paused':True})['risk']['paused'])
+        self.assertFalse(self.order()['ok'])
+        self.assertFalse(self.call('reset',{'capital':1000})['ok'])
+        self.assertTrue(self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC'),uid='other')['ok'])
+        self.ns['PM']['db'].close()
+        self.ns['init_manual_paper'](self.tmp.name)
+        s=self.call('status')
+        self.assertTrue(s['risk']['paused'])
+        self.assertEqual(next(o for o in s['orders'] if o['id']==pending['order']['id'])['status'],'CANCELLED')
+        self.assertTrue(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+        self.assertTrue(self.call('risk',{'paused':False})['ok'])
+        self.assertTrue(self.order()['ok'])
+
+    def test_realized_daily_limit_blocks_tickets_and_pending(self):
+        self.assertTrue(self.call('risk',{'daily_loss_limit':10})['ok'])
+        self.assertTrue(self.order()['ok'])
+        pending=self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=100))
+        self.price=80
+        self.assertTrue(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+        s=self.call('status')
+        self.assertEqual(s['risk']['realized_today'],-22)
+        self.assertEqual(s['risk']['reason'],'daily_loss_limit')
+        self.assertEqual(next(o for o in s['orders'] if o['id']==pending['order']['id'])['status'],'CANCELLED')
+        self.assertFalse(self.order()['ok'])
+        self.assertFalse(self.call('reset',{'capital':1000})['ok'])
+        self.ns['_now']=lambda:'2026-12-03T09:00:00'
+        self.assertTrue(self.order()['ok'])
+
+    def test_risk_invalid_and_unknown_fee_basis(self):
+        for value in (True,0,-1,float('inf'),float('nan'),'10'):
+            self.assertFalse(self.call('risk',{'daily_loss_limit':value})['ok'])
+        self.assertFalse(self.call('risk',{'paused':'false'})['ok'])
+        self.assertTrue(self.order()['ok'])
+        self.assertTrue(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+        c=self.ns['PM']['db']
+        c.execute('UPDATE mp_trades SET entry_fee=NULL');c.commit()
+        self.assertTrue(self.call('risk',{'daily_loss_limit':10})['ok'])
+        self.assertEqual(self.call('status')['risk']['reason'],'daily_pnl_unknown')
+        self.assertFalse(self.order()['ok'])
+
 if __name__=='__main__':unittest.main()
