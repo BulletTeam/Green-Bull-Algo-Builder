@@ -1,0 +1,186 @@
+"""Interactive, read-only Kotak Neo REST portfolio probe. No order mutation."""
+import argparse
+import datetime as dt
+from decimal import Decimal, InvalidOperation
+import getpass
+import json
+import re
+import sys
+import time
+from urllib.parse import urlsplit
+
+LOGIN = "https://mis.kotaksecurities.com/login/1.0/tradeApiLogin"
+VALIDATE = "https://mis.kotaksecurities.com/login/1.0/tradeApiValidate"
+PATHS = {"holdings":"/portfolio/v1/holdings", "positions":"/quick/user/positions",
+         "orders":"/quick/user/orders", "trades":"/quick/user/trades", "limits":"/quick/user/limits"}
+MAX_BYTES = 8 * 1024 * 1024
+MAX_ROWS = 10000
+
+class NeoError(Exception):
+    pass
+
+def secret(value):
+    if not isinstance(value,str) or not 1<=len(value)<=16384 or any(not 33<=ord(c)<=126 for c in value):
+        raise NeoError("invalid_credential")
+    return value
+
+def base_url(value):
+    if not isinstance(value,str):
+        raise NeoError("invalid_broker_host")
+    try:
+        p=urlsplit(value)
+        host=p.hostname
+        if (p.scheme!="https" or not host or not host.endswith(".kotaksecurities.com")
+                or p.netloc!=host or p.path not in ("","/") or p.query or p.fragment
+                or not re.fullmatch(r"[a-z0-9.-]+",host)):
+            raise NeoError("invalid_broker_host")
+        return "https://"+host
+    except ValueError:
+        raise NeoError("invalid_broker_host") from None
+
+def unique(pairs):
+    result={}
+    for k,v in pairs:
+        if k in result:raise NeoError("invalid_json")
+        result[k]=v
+    return result
+
+def reject_constant(value):
+    raise NeoError("invalid_json")
+
+def request(session,method,url,headers,**kwargs):
+    try:
+        with session.request(method,url,headers=headers,timeout=(5,15),stream=True,
+                             allow_redirects=False,**kwargs) as r:
+            if r.status_code in (401,403):raise NeoError("authentication_denied")
+            if r.status_code==429:raise NeoError("rate_limited")
+            if r.status_code!=200:raise NeoError("broker_http_failure")
+            raw=bytearray()
+            deadline=time.monotonic()+30
+            for chunk in r.iter_content(65536):
+                if time.monotonic()>deadline:raise NeoError("response_timeout")
+                if len(raw)+len(chunk)>MAX_BYTES:raise NeoError("response_too_large")
+                raw.extend(chunk)
+            data=json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+            if not isinstance(data,dict):raise NeoError("invalid_response")
+            return data
+    except NeoError:raise
+    except Exception:raise NeoError("transport_or_response_failure") from None
+
+def login_data(value,kind):
+    data=value.get("data")
+    if (not isinstance(data,dict) or data.get("status")!="success" or data.get("kType")!=kind):
+        raise NeoError("login_denied")
+    return secret(data.get("token")),secret(data.get("sid")),data
+
+def authenticate(session,consumer,mobile,ucc,totp,mpin):
+    if not all(isinstance(x,str) for x in (mobile,ucc,totp,mpin)) or not (
+        re.fullmatch(r"\+[1-9][0-9]{7,14}",mobile) and re.fullmatch(r"[A-Za-z0-9]{1,32}",ucc)
+        and re.fullmatch(r"[0-9]{6}",totp) and re.fullmatch(r"[0-9]{6}",mpin)):
+        raise NeoError("invalid_login_input")
+    headers={"Authorization":secret(consumer),"neo-fin-key":"neotradeapi","Content-Type":"application/json"}
+    view,sid,_=login_data(request(session,"POST",LOGIN,headers,json={"mobileNumber":mobile,"ucc":ucc,"totp":totp}),"View")
+    token,sid,data=login_data(request(session,"POST",VALIDATE,{**headers,"Auth":view,"sid":sid},json={"mpin":mpin}),"Trade")
+    return base_url(data.get("baseUrl")),{"Auth":token,"Sid":sid,"neo-fin-key":"neotradeapi",
+                                         "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded"}
+
+def text_field(value):
+    if not isinstance(value,str) or not 1<=len(value)<=128 or any(ord(c)<32 for c in value):
+        raise NeoError("invalid_row")
+    return value
+
+def number(value,integer=False,nonnegative=False):
+    if type(value) not in (int,float,str) or len(str(value))>48:
+        raise NeoError("invalid_number")
+    try:n=Decimal(str(value))
+    except InvalidOperation:raise NeoError("invalid_number") from None
+    if not n.is_finite() or abs(n)>Decimal("1e15") or (integer and n!=n.to_integral_value()) or (nonnegative and n<0):
+        raise NeoError("invalid_number")
+    return int(n) if integer else str(n)
+
+def read_rows(value,kind):
+    # A broker error must not be converted into an empty portfolio.
+    if value.get("stat") not in (None,"Ok") or value.get("stCode") not in (None,200):
+        raise NeoError("broker_report_unavailable")
+    if kind!="holdings" and (value.get("stat")!="Ok" or value.get("stCode")!=200):
+        raise NeoError("broker_report_unavailable")
+    data=value.get("data")
+    if not isinstance(data,list) or len(data)>MAX_ROWS or any(not isinstance(x,dict) for x in data):
+        raise NeoError("invalid_report_rows")
+    return data
+
+def normalize(value,kind):
+    if kind=="limits":
+        if value.get("stat")!="Ok" or value.get("stCode")!=200:
+            raise NeoError("broker_report_unavailable")
+        return {k:number(value[k]) for k in ("Net","MarginUsed","CollateralValue") if k in value}
+    output=[]
+    for r in read_rows(value,kind):
+        if kind=="holdings":
+            item={"symbol":text_field(r.get("symbol")),"segment":text_field(r.get("exchangeSegment")),
+                  "quantity":number(r.get("quantity"),True,True),"average_price":number(r.get("averagePrice"),nonnegative=True),
+                  "market_value":number(r.get("mktValue"),nonnegative=True)}
+        elif kind=="positions":
+            item={"symbol":text_field(r.get("trdSym")),"segment":text_field(r.get("exSeg")),
+                  "product":text_field(r.get("prod")),"quantity":number(r.get("qty"),True)}
+        else:
+            item={"order_id":text_field(r.get("nOrdNo")),"symbol":text_field(r.get("trdSym")),
+                  "quantity":number(r.get("qty"),True,True)}
+            if kind=="orders":item["status"]=text_field(r.get("ordSt"))
+            else:item["filled_quantity"]=number(r.get("fldQty"),True,True)
+        output.append(item)
+    if kind=="orders" and len({r["order_id"] for r in output})!=len(output):
+        raise NeoError("duplicate_order_id")
+    return output
+
+def fetch_reports(session,base,headers):
+    base=base_url(base)
+    reports={}
+    for kind,path in PATHS.items():
+        try:
+            if kind=="limits":
+                response=request(session,"POST",base+path,headers,data={"jData":json.dumps({"seg":"ALL","exch":"ALL","prod":"ALL"})})
+            else:response=request(session,"GET",base+path,headers)
+            data=normalize(response,kind)
+            if kind=="limits" and "Net" not in data:raise NeoError("missing_net_limit")
+            reports[kind]={"ok":True,"data":data}
+        except NeoError as e:
+            reports[kind]={"ok":False,"error":str(e)}
+            if str(e) in ("authentication_denied","rate_limited"):
+                break
+    return {"provider":"kotak","observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),
+            "complete":len(reports)==len(PATHS) and all(r["ok"] for r in reports.values()),
+            "atomic_snapshot":False,"account_independently_verified":False,
+            "live_orders_enabled":False,"reports":reports}
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--confirm-read-only",action="store_true")
+    p.add_argument("--show-private-data",action="store_true",help="Print financial rows on your private local terminal")
+    a=p.parse_args(argv)
+    if not a.confirm_read_only:p.error("Explicit --confirm-read-only required")
+    try:
+        import requests
+        consumer=getpass.getpass("Kotak Trade API token: ")
+        mobile=getpass.getpass("Registered mobile (+91...): ")
+        ucc=getpass.getpass("UCC: ")
+        mpin=getpass.getpass("MPIN: ")
+        totp=getpass.getpass("Current authenticator TOTP: ")
+        with requests.Session() as session:
+            session.trust_env=False
+            base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
+            report=fetch_reports(session,base,headers)
+        if not a.show_private_data:
+            for kind,value in report["reports"].items():
+                if value["ok"]:
+                    rows=value.pop("data")
+                    value["count" if kind!="limits" else "fields_received"]=len(rows)
+        print(json.dumps(report,sort_keys=True))
+        return 0 if report["complete"] else 1
+    except NeoError as e:
+        print(json.dumps({"provider":"kotak","error":str(e),"live_orders_enabled":False}),file=sys.stderr)
+    except Exception:
+        print("KOTAK READ-ONLY CHECK FAILED",file=sys.stderr)
+    return 1
+
+if __name__=="__main__":raise SystemExit(main())
