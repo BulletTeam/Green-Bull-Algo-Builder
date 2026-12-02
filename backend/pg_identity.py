@@ -20,7 +20,7 @@ from credential_vault import LocalVault
 
 AUTH_LOCK=573418683
 
-def query(c,s,**p):return c.execute(text(s),p)
+def query(connection,statement,/,**params):return connection.execute(text(statement),params)
 def token_digest(token):return bytes.fromhex(digest(token))
 
 def public(row):
