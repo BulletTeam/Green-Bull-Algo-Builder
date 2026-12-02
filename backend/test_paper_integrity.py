@@ -155,7 +155,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.call('cancel',{'id':'missing'})['ok'])
         self.assertEqual(self.call('cancel',{'id':oid}),{'ok':True,'status':'CANCELLED'})
         self.assertEqual(self.call('cancel',{'id':oid}),{'ok':True,'status':'CANCELLED'})
-        self.quote_day+=86400
+        self.quote_day+=2*86400
         self.assertEqual(self.call('status')['positions'],[])
         filled=self.order()['order']['id']
         self.assertFalse(self.call('cancel',{'id':filled})['ok'])
@@ -172,7 +172,7 @@ class Tests(unittest.TestCase):
     def test_pending_fill_and_stop_demo_provenance(self):
         pending=self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=100,sl=90))
         self.assertTrue(pending['ok'])
-        self.quote_day+=86400
+        self.quote_day+=2*86400
         self.demo=True
         self.assertEqual(self.call('status')['positions'],[])
         self.call('settings',{'allow_demo':True})
