@@ -1,0 +1,60 @@
+import json
+import unittest
+from unittest.mock import Mock
+import kotak_readonly as k
+
+class Response:
+    status_code=200
+    def __init__(self,data,code=200):
+        self.raw=json.dumps(data).encode();self.status_code=code
+    def __enter__(self):return self
+    def __exit__(self,*args):return False
+    def iter_content(self,size):yield self.raw
+
+def login(kind,**kwargs):
+    return Response({"data":{"status":"success","kType":kind,"token":"fixture-token","sid":"fixture-sid",**kwargs}})
+
+class Tests(unittest.TestCase):
+    def setUp(self):self.s=Mock()
+    def auth(self):
+        return k.authenticate(self.s,"consumer-fixture","+919000000000","TEST","123456","654321")
+    def test_login_and_reports(self):
+        self.s.request.side_effect=[login("View"),login("Trade",baseUrl="https://cis.kotaksecurities.com"),
+          Response({"data":[{"symbol":"TEST","exchangeSegment":"nse_cm","quantity":2,"averagePrice":10,"mktValue":24}]}),
+          Response({"stat":"Ok","stCode":200,"data":[{"trdSym":"TEST-EQ","exSeg":"nse_cm","prod":"CNC","qty":"2"}]}),
+          Response({"stat":"Ok","stCode":200,"data":[]}),Response({"stat":"Ok","stCode":200,"data":[]}),
+          Response({"stat":"Ok","stCode":200,"Net":"100","MarginUsed":"5"})]
+        base,h=self.auth();r=k.fetch_reports(self.s,base,h)
+        self.assertTrue(r["complete"]);self.assertFalse(r["live_orders_enabled"])
+        self.assertEqual(r["reports"]["holdings"]["data"][0]["quantity"],2)
+        self.assertNotIn("fixture-token",str(r));self.assertNotIn("consumer-fixture",str(r))
+        calls=self.s.request.call_args_list
+        self.assertEqual([c.args[0] for c in calls],["POST","POST","GET","GET","GET","GET","POST"])
+        self.assertEqual([c.args[1] for c in calls[2:]],[base+p for p in k.PATHS.values()])
+        self.assertTrue(all(not c.kwargs["allow_redirects"] for c in calls))
+    def test_bad_host_denied_before_fetch(self):
+        for host in ("https://evil.example","https://cis.kotaksecurities.com.evil.example","http://cis.kotaksecurities.com","https://cis.kotaksecurities.com:443","https://cis.kotaksecurities.com/path"):
+            self.s.request.reset_mock()
+            self.s.request.side_effect=[login("View"),login("Trade",baseUrl=host)]
+            with self.assertRaisesRegex(k.NeoError,"invalid_broker_host"):self.auth()
+            self.assertEqual(self.s.request.call_count,2)
+    def test_login_failure_no_second_step(self):
+        self.s.request.side_effect=[Response({"status":"error"})]
+        with self.assertRaisesRegex(k.NeoError,"login_denied"):self.auth()
+        self.assertEqual(self.s.request.call_count,1)
+    def test_error_not_empty_and_rate_limit_stops(self):
+        self.s.request.side_effect=[Response({"stat":"Not_Ok","stCode":5203}),Response({},429)]
+        r=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertFalse(r["complete"]);self.assertFalse(r["reports"]["holdings"]["ok"])
+        self.assertEqual(r["reports"]["positions"]["error"],"rate_limited")
+        self.assertEqual(self.s.request.call_count,2)
+    def test_numbers_and_duplicate_orders(self):
+        for x in (True,"NaN","Infinity","-1","1.2"):
+            with self.assertRaises(k.NeoError):k.number(x,True,True)
+        order={"nOrdNo":"one","trdSym":"TEST","qty":1,"ordSt":"open"}
+        with self.assertRaisesRegex(k.NeoError,"duplicate_order_id"):
+            k.normalize({"stat":"Ok","stCode":200,"data":[order,order]},"orders")
+    def test_transport_redacted(self):
+        self.s.request.side_effect=RuntimeError("private-fixture")
+        with self.assertRaisesRegex(k.NeoError,"transport_or_response_failure") as e:self.auth()
+        self.assertNotIn("private-fixture",str(e.exception))
