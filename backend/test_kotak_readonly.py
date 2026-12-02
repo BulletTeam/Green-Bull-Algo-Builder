@@ -79,3 +79,29 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(k.NeoError,"^"+error+"$"):
                 k.authenticate(self.s,*args)
             self.s.request.assert_not_called()
+
+    def test_documented_empty_books_and_other_errors(self):
+        empty={"stat":"Not_Ok","stCode":5203,"errMsg":"No Data","desc":"data not found"}
+        for kind in ("orders","positions","trades"):
+            self.assertEqual(k.normalize(empty,kind),[])
+            for bad in ({**empty,"stCode":5204},{**empty,"data":[{"private":"row"}]},
+                        {**empty,"error":[{"message":"error"}]}):
+                with self.assertRaises(k.NeoError):k.normalize(bad,kind)
+        for kind in ("holdings","limits"):
+            with self.assertRaises(k.NeoError):k.normalize(empty,kind)
+        self.s.request.side_effect=[Response({"data":[]}),Response(empty),Response(empty),Response(empty),
+                                     Response({"stat":"Ok","stCode":200,"Net":"100"})]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["reports"]["positions"],
+                         {"ok":True,"data":[],"state":"no_data","broker_code":5203})
+    def test_safe_broker_code_and_session_failure(self):
+        self.s.request.side_effect=[Response({"data":[]}),
+                                     Response({"stat":"Not_Ok","stCode":1003,"emsg":"private-message"})]
+        report=k.fetch_reports(self.s,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(report["reports"]["positions"],
+                         {"ok":False,"error":"authentication_denied","broker_code":1003})
+        self.assertNotIn("private-message",str(report))
+        self.assertEqual(self.s.request.call_count,2)
+    def test_lowercase_success_status(self):
+        self.assertEqual(k.normalize({"stat":"ok","stCode":200,"data":[]},"trades"),[])

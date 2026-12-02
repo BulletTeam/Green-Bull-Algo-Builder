@@ -123,11 +123,23 @@ def number(value,integer=False,nonnegative=False):
         raise NeoError("invalid_number")
     return int(n) if integer else str(n)
 
+def documented_empty(value,kind):
+    # Kotak's official smoke test treats 5203 as no orders/trades/positions.
+    # Do not accept conflicting payloads or apply this to holdings/funds.
+    return (kind in ("orders","trades","positions") and
+            value.get("stat")=="Not_Ok" and value.get("stCode")==5203 and
+            value.get("data") in (None,[]) and not value.get("error") and not value.get("Error"))
+
+
 def read_rows(value,kind):
+    if documented_empty(value,kind):
+        return []
+    if value.get("stCode")==1003:
+        raise NeoError("authentication_denied")
     # A broker error must not be converted into an empty portfolio.
-    if value.get("stat") not in (None,"Ok") or value.get("stCode") not in (None,200):
+    if value.get("stat") not in (None,"Ok","ok") or value.get("stCode") not in (None,200):
         raise NeoError("broker_report_unavailable")
-    if kind!="holdings" and (value.get("stat")!="Ok" or value.get("stCode")!=200):
+    if kind!="holdings" and (value.get("stat") not in ("Ok","ok") or value.get("stCode")!=200):
         raise NeoError("broker_report_unavailable")
     data=value.get("data")
     if not isinstance(data,list) or len(data)>MAX_ROWS or any(not isinstance(x,dict) for x in data):
@@ -136,7 +148,9 @@ def read_rows(value,kind):
 
 def normalize(value,kind):
     if kind=="limits":
-        if value.get("stat")!="Ok" or value.get("stCode")!=200:
+        if value.get("stCode")==1003:
+            raise NeoError("authentication_denied")
+        if value.get("stat") not in ("Ok","ok") or value.get("stCode")!=200:
             raise NeoError("broker_report_unavailable")
         return {k:number(value[k]) for k in ("Net","MarginUsed","CollateralValue") if k in value}
     output=[]
@@ -162,6 +176,7 @@ def fetch_reports(session,base,headers):
     base=base_url(base)
     reports={}
     for kind,path in PATHS.items():
+        response=None
         try:
             if kind=="limits":
                 response=request(session,"POST",base+path,headers,data={"jData":json.dumps({"seg":"ALL","exch":"ALL","prod":"ALL"})})
@@ -169,8 +184,15 @@ def fetch_reports(session,base,headers):
             data=normalize(response,kind)
             if kind=="limits" and "Net" not in data:raise NeoError("missing_net_limit")
             reports[kind]={"ok":True,"data":data}
+            if documented_empty(response,kind):
+                reports[kind]["broker_code"]=5203
+                reports[kind]["state"]="no_data"
         except NeoError as e:
             reports[kind]={"ok":False,"error":str(e)}
+            if isinstance(response,dict):
+                code=response.get("stCode")
+                if type(code) is int and 0<=code<=999999999:
+                    reports[kind]["broker_code"]=code
             if str(e) in ("authentication_denied","rate_limited"):
                 break
     return {"provider":"kotak","observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),
