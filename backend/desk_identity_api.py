@@ -47,6 +47,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and hasattr(auth,'order_intents'):
+        get_ops['/api/workspace/orders/intents']='order_intents'
+        post_ops['/api/workspace/orders/intents']=('record_order_intent',{'request_id','account_id','symbol','exchange','side','quantity','limit_price'})
+
     if operational and hasattr(auth,'safety_policies'):
         get_ops['/api/workspace/safety']='safety_policies'
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
