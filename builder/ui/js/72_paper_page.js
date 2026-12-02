@@ -31,7 +31,7 @@ function pmTerm(body, st) {
       h('div',{class:'note'},'Local day '+r.day+' · Closed-trade net '+pmInr(r.realized_today)+' · Limit '+(r.daily_loss_limit==null?'Not configured':pmInr(r.daily_loss_limit))),
       r.block_new_orders?h('div',{class:'warnb'},'New tickets blocked: '+r.reason+' · Existing positions can still be closed.'):null,
       h('div',{class:'frow'},
-        h('button',{class:'btn s',on:{click:()=>{const v=prompt('Daily realized loss limit ₹ (blank disables)',r.daily_loss_limit??'');if(v!==null)changeRisk({daily_loss_limit:v.trim()===''?null:Number(v)});}}},'Daily loss limit'),
+        h('button',{class:'btn s',on:{click:()=>{const v=prompt('Daily realized loss limit ₹ (blank disables)',r.daily_loss_limit??'');if(v===null)return;const limit=v.trim()===''?null:Number(v);if(limit!==null&&(!Number.isFinite(limit)||limit<=0||limit>1e12)){toastMsg('Enter a valid positive loss limit');return;}changeRisk({daily_loss_limit:limit});}}},'Daily loss limit'),
         h('button',{class:'btn danger',on:{click:()=>{if(confirm(r.paused?'Resume manual paper tickets?':'Pause manual paper tickets and cancel pending orders?'))changeRisk({paused:!r.paused});}}},r.paused?'Resume paper':'Emergency paper pause')),
       h('div',{class:'note'},'Manual stored-daily simulation only; not a broker kill switch or mark-to-market risk limit.')));
   }
