@@ -23,9 +23,39 @@ def encrypt_token(key,owner,account,provider,token):
         raise ValueError("Invalid access token")
     return seal(key,scope(owner,account,provider),{"access_token":token})
 
-def decrypt_token(key,owner,account,provider,envelope):
+def decrypt_profile(key,owner,account,provider,envelope):
     value=unseal(key,scope(owner,account,provider),bytes(envelope))
-    return value["access_token"]
+    if not isinstance(value,dict) or not isinstance(value.get("access_token"),str):
+        raise ValueError("Invalid broker profile")
+    keys=set(value)
+    if keys=={"access_token"}:return value
+    expected={"access_token","totp_secret","auto_connect"}
+    if provider=="kotak":expected|={"mobile","mpin"}
+    if provider not in ("groww","kotak") or keys!=expected or value["auto_connect"] is not True:
+        raise ValueError("Invalid broker profile")
+    if any(not isinstance(value[k],str) for k in keys-{"auto_connect"}):
+        raise ValueError("Invalid broker profile")
+    return value
+
+def decrypt_token(key,owner,account,provider,envelope):
+    return decrypt_profile(key,owner,account,provider,envelope)["access_token"]
+
+def encrypt_profile(key,owner,account,provider,access_token,totp_secret,mobile,mpin):
+    from groww_auth import totp_code
+    from kotak_readonly import login_inputs,NeoError
+    if not isinstance(access_token,str) or not 1<=len(access_token)<=4096 or any(ord(c)<33 or ord(c)>126 for c in access_token):
+        raise ValueError("Invalid access token")
+    if not all(isinstance(x,str) for x in (totp_secret,mobile,mpin)):
+        raise ValueError("Invalid broker profile")
+    try:
+        totp_code(totp_secret,0)
+        value={"access_token":access_token,"totp_secret":totp_secret,"auto_connect":True}
+        if provider=="kotak":
+            _,mobile,_,_,mpin=login_inputs(access_token,mobile,"TEST","000000",mpin)
+            value.update(mobile=mobile,mpin=mpin)
+        elif provider!="groww" or mobile or mpin:raise ValueError("Invalid broker profile")
+    except NeoError:raise ValueError("Invalid broker profile") from None
+    return seal(key,scope(owner,account,provider),value)
 
 def main():
     from pg_provision import DEFAULT_DIR

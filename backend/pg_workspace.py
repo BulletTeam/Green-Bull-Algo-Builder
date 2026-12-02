@@ -5,13 +5,22 @@ from decimal import Decimal, localcontext
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from desk_auth import Denied,username
-from broker_vault import encrypt_token,decrypt_token
+from broker_vault import encrypt_token,decrypt_token,encrypt_profile,decrypt_profile
+from groww_auth import exchange as groww_exchange,totp_code
+import time
 from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
 from groww_readonly import fetch_reports as groww_reports,client_code
 from groww_quotes import attach as attach_groww_quotes
 GROWW_FETCH_LOCK=Lock()
+
+def groww_saved_fetch_once(profile,ucc):
+    import requests
+    with requests.Session() as session:
+        session.trust_env=False
+        access=groww_exchange(session,profile["access_token"],"totp-secret",profile["totp_secret"])
+        return attach_groww_quotes(session,access,groww_reports(session,access,ucc))
 
 def groww_fetch_once(access_token,ucc):
     import requests
@@ -275,12 +284,16 @@ class WorkspaceMixin:
             else:
                 self.kotak_sessions.discard(token=token,account=mid)
                 try:
-                    consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
-                    args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
+                    profile=decrypt_profile(self.broker_key,owner,mid,"kotak",envelope)
+                    consumer=profile["access_token"]
+                    if mode=="auto":
+                        if not profile.get("auto_connect"):raise Denied("broker_setup_required")
+                        args=login_inputs(consumer,profile["mobile"],ucc,totp_code(profile["totp_secret"],time.time()),profile["mpin"])
+                    else:args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
                 except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
                 except NeoError as exc:raise Denied(str(exc)) from None
             try:
-                if mode=="start":base,headers,report=kotak_open_read_session(*args)
+                if mode in ("start","auto"):base,headers,report=kotak_open_read_session(*args)
                 elif mode=="refresh":report=kotak_refresh_read_session(entry.base,entry.headers,consumer)
                 else:report=kotak_fetch_once(*args)
             except NeoError as exc:
@@ -300,13 +313,13 @@ class WorkspaceMixin:
                         raise Denied("stale_or_missing")
                     if mode=="refresh" and not self.kotak_sessions.valid(token,mid,entry):
                         raise Denied("kotak_session_required")
-                    if mode=="start" and session_ok:
+                    if mode in ("start","auto") and session_ok:
                         self.kotak_sessions.put(token,mid,owner,envelope,base,headers)
             except Exception:
                 self.kotak_sessions.discard(token=token,account=mid)
                 raise
             if not session_ok:self.kotak_sessions.discard(token=token,account=mid)
-            report["refresh_available"]=mode in ("start","refresh") and session_ok
+            report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
             for kind,item in report["reports"].items():
                 if item["ok"] and kind!="limits":
                     item["count"]=len(item["data"])
@@ -331,9 +344,9 @@ class WorkspaceMixin:
                 row=account(c,owner)
                 if row is None:raise Denied("not_found")
                 envelope=bytes(row["envelope"]);ucc=row["canonical_account_id"]
-            try:access=decrypt_token(self.broker_key,owner,mid,"groww",envelope)
+            try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
             except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
-            try:report=groww_fetch_once(access,ucc)
+            try:report=groww_saved_fetch_once(profile,ucc) if profile.get("auto_connect") else groww_fetch_once(profile["access_token"],ucc)
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("groww_"+str(exc)) from None
@@ -349,6 +362,40 @@ class WorkspaceMixin:
                     item["data"]=item["data"][:200]
             return report
         finally:GROWW_FETCH_LOCK.release()
+
+    def connect_saved_broker(self,token,b):
+        """One owner-scoped read-only activation; never return secrets or full reports."""
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,u):
+            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i AND owner_id=:u",i=mid,u=u).scalar()
+            if provider is None:raise Denied("not_found")
+        if provider=="groww":
+            report=self.groww_snapshot(token,{"id":str(mid)})
+            verified=report.get("account_ucc_matched") is True
+            connected=verified and report.get("complete") is True
+        elif provider=="kotak":
+            report=self._kotak_snapshot(token,{"id":str(mid)},"auto")
+            verified=False
+            connected=report.get("refresh_available") is True and report.get("complete") is True
+        else:raise Denied("broker_adapter_unavailable")
+        return {"id":str(mid),"provider":provider,
+                "status":"connected_read_only" if connected else "partial_or_unavailable",
+                "account_verified":verified,"refresh_available":report.get("refresh_available") is True,
+                "live_orders_enabled":False,"execution_eligible":False}
+
+    def save_broker_profile(self,token,b):
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        mid=uid(b["id"])
+        if b["auto_connect"] is not True:raise Denied("invalid_request")
+        with self.workspace(token) as (c,u):
+            p=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i AND owner_id=:u",i=mid,u=u).scalar()
+            if p is None:raise Denied("not_found")
+            if p not in ("groww","kotak"):raise Denied("broker_adapter_unavailable")
+            envelope=encrypt_profile(self.broker_key,u,mid,p,b["access_token"],b["totp_secret"],b["mobile"],b["mpin"])
+            q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
+              ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
+        self.kotak_sessions.discard(account=mid)
+        return {"configured":True,"auto_connect":True,"verified":False,"live_orders_enabled":False}
 
     def set_broker_token(self,token,b):
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
