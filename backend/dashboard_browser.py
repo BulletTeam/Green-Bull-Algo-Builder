@@ -157,6 +157,19 @@ def main():
             code,r=call('/api/load',{'inst':'N50','from':'2026-11-30','to':'2026-11-30','workspace':'market'})
             assert code==200 and r['info']['market_only'] and r['info']['contracts']==0,r
             assert not gb.SRC_CACHE and not gb.ADV_CACHE
+            code,manifest=call('/app.webmanifest')
+            assert code==200 and manifest['display']=='standalone' and len(manifest['icons'])==2
+            code,status=call('/api/app/status')
+            assert code==200 and status['local_only'] and not status['live_orders_enabled'] and not status['live_connection_verified']
+            for n in (192,512):
+                with urllib.request.urlopen('http://127.0.0.1:%d/app-icon-%d.png'%(actual.server_port,n),timeout=10) as r:
+                    png=r.read()
+                    assert png[:8]==bytes([137,80,78,71,13,10,26,10])
+                    assert int.from_bytes(png[16:20],'big')==n and int.from_bytes(png[20:24],'big')==n
+            with urllib.request.urlopen('http://127.0.0.1:%d/app-sw.js'%actual.server_port,timeout=10) as r:
+                sw=r.read()
+                assert b'cache:' in sw and b'caches.open' not in sw and b'503' in sw
+            print('LOCAL APP HTTP PASS: manifest, icon dimensions, no-cache service worker, live orders disabled',flush=True)
             print('BOUNDED BACKTEST HTTP PASS: actual start/job result and cache release; multi blocked',flush=True)
         finally:
             actual.shutdown()
@@ -243,6 +256,47 @@ def main():
             srv.shutdown()
             srv.server_close()
         print('DASHBOARD MOBILE CHROMIUM PASS: actual canvas pixels, closed market, stale/missing/valid portfolio and coverage')
+        # Real handlers for the complete navigation pass; external news and global feed
+        # are explicitly unavailable in the offline CI fixture.
+        gb.PAPER={'sess':None,'thread':None,'stop':False}
+        gb.mkt_global=lambda:{'items':[],'demo':False,'error':'External market feed disabled in offline test'}
+        gb.mkt_news=lambda *a:{'items':[],'demo':False,'error':'External news disabled in offline test'}
+        actual=gb.ThreadingHTTPServer(('127.0.0.1',0),gb.Handler)
+        threading.Thread(target=actual.serve_forever,daemon=True).start()
+        try:
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(headless=True)
+                page=browser.new_page(viewport={'width':390,'height':844},device_scale_factor=2,is_mobile=True,has_touch=True)
+                errors=[]
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
+                url='http://127.0.0.1:%d/'%actual.server_port
+                page.goto(url,wait_until='domcontentloaded')
+                page.wait_for_function("META !== null && S !== null")
+                page.evaluate("navigator.serviceWorker.ready")
+                page.evaluate("openAppPanel()")
+                expect(page.locator('#app-panel')).to_contain_text('Real order execution: DISABLED',timeout=10000)
+                page.locator('#app-panel').get_by_role('button',name='Close',exact=True).click()
+                assert page.evaluate("caches.keys().then(k=>k.length)")==0
+                print('LOCAL APP BROWSER PASS: worker registered, no CacheStorage, status panel',flush=True)
+                pages=page.evaluate("PAGES.map(p=>p[0])")
+                assert len(pages)==19
+                for tab in pages:
+                    page.evaluate("(t)=>showTab(t)",tab)
+                    pane=page.locator('#t-'+tab)
+                    expect(pane).to_be_visible(timeout=10000)
+                    page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
+                    page.wait_for_timeout(180)
+                    assert 'Page failed:' not in pane.inner_text(),(tab,pane.inner_text()[:400])
+                    print('NAVIGATION PAGE PASS:',tab,flush=True)
+                page.evaluate("location.hash='scan'")
+                expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
+                assert not errors,errors
+                print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                browser.close()
+        finally:
+            actual.shutdown()
+            actual.server_close()
 
 if __name__=='__main__':
     main()

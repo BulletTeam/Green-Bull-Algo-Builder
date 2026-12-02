@@ -172,6 +172,8 @@ def diagnose(a, lang="bn"):
 
 def mkt_chart_data(sym, lang="bn", last=160):
     rr, demo, err = md_daily(sym)
+    if demo or len(rr)<60:
+        return {"sym":sym,"demo":demo,"error":err or "At least 60 verified daily candles required","candles":[]}
     a = analyze_rows(rr)
     bu, bm, bl = bb_calc(a["c"])
     n = len(a["c"])
@@ -180,6 +182,8 @@ def mkt_chart_data(sym, lang="bn", last=160):
     sma50 = pd.Series(a["c"]).rolling(50).mean().to_numpy()
     candles = [{"t": int(a["t"][i]), "o": float(a["o"][i]), "h": float(a["h"][i]), "l": float(a["l"][i]), "c": float(a["c"][i]), "v": float(a["v"][i])} for i in range(s0, n)]
     return {"sym": sym, "demo": demo, "error": err, "candles": candles,
+            "source":"yahoo_local" if not sym.startswith("^") else "index_db",
+            "asof":(_db_dt.date(1970,1,1)+_db_dt.timedelta(days=int(rr[-1][0])//86400)).isoformat(),
             "ind": {"ema20": sl(a["e20"]), "ema50": sl(a["e50"]), "sma50": sl(sma50), "bb_u": sl(bu), "bb_l": sl(bl), "rsi": sl(a["rsi"]),
                     "macd": sl(a["macd"]), "sig": sl(a["sig"]), "hist": sl(a["hist"]), "adx": sl(a["adx"]) if a["adx"] is not None else []},
             "diag": diagnose(a, lang), "sector": SECTOR_OF.get(sym, "—"), "smc": smc_zones(a), "stats": stock_stats(a)}

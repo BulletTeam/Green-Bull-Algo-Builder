@@ -31,9 +31,26 @@ async function renderMChart() {
   const root = $('#t-mchart'); root.innerHTML = '';
   const head = h('div', {}), cvw = h('div', {class: 'card', style: 'padding:6px'}), diag = h('div', {});
   const cv = h('canvas', {style: 'width:100%;display:block'}); cvw.append(cv);
-  const load = async () => { MC.data = null; paint(); try { MC.data = await mk('chart', {sym: MC.sym, lang: MC.lang}); } catch (e) { MC.data = {error: String(e), candles: [], ind: {}, diag: {say: [], good: [], bad: [], labels: {}}, demo: true}; }
-    MC.cmp = null; if (MC.cmpSym) { try { const c = await mk('chart', {sym: MC.cmpSym, lang: MC.lang}); const a = c.candles.map(x => x.c), b = MC.data.candles.map(x => x.c), k = b[0] / a[0]; MC.cmp = a.map(v => v * k); } catch (e) {} }
-    paint(); };
+  let requestId=0;
+  const load = async () => {
+    const id=++requestId, sym=MC.sym, cmp=MC.cmpSym;
+    MC.data=null;MC.cmp=null;paint();
+    let d;
+    try {
+      d=await homeRequest('/api/mkt/chart',{sym,lang:MC.lang},20000);
+      if(d.demo||!Array.isArray(d.candles)||d.candles.length<2)throw new Error('Verified daily history unavailable');
+    } catch(e){d={error:e.message,candles:[]};}
+    if(id!==requestId||!head.isConnected||CUR_TAB!=='mchart')return;
+    MC.data=d;paint();
+    if(cmp&&d.candles.length>=2){try{
+      const other=await homeRequest('/api/mkt/chart',{sym:cmp,lang:MC.lang},20000);
+      if(id!==requestId||!head.isConnected||CUR_TAB!=='mchart')return;
+      const prices=new Map((other.candles||[]).map(x=>[x.t,x.c]));
+      const a=d.candles.map(x=>prices.get(x.t));
+      if(!other.demo&&a.every(x=>Number.isFinite(x)&&x>0)){const k=d.candles[0].c/a[0];MC.cmp=a.map(v=>v*k);paint();}
+      else diag.append(h('div',{class:'note'},'Comparison unavailable: verified dates do not align'));
+    }catch(e){if(id===requestId&&head.isConnected)diag.append(h('div',{class:'note'},'Comparison unavailable: '+e.message));}}
+  };
   const paint = () => {
     const D = MC.data; head.innerHTML = '';
     const sel = h('select', {on: {change: e => { MC.sym = e.target.value; load(); }}}, UNI_LIST().map(s => h('option', {value: s, selected: s === MC.sym}, s)));
@@ -43,13 +60,17 @@ async function renderMChart() {
       last ? h('div', {class: 'ltp'}, h('b', {}, fmtP(last.c)), h('i', {class: pctCls(last.c - prev.c)}, pctTxt((last.c / prev.c - 1) * 100)), h('small', {}, ' ' + MC.sym + ' · দৈনিক')) : null,
       h('div', {class: 'chips'}, [['ema20', 'EMA 20'], ['ema50', 'EMA 50'], ['sma50', 'SMA 50'], ['bb', 'Bollinger'], ['rsi', 'RSI'], ['macd', 'MACD'], ['adx', 'ADX']].map(([k, l]) => h('button', {class: 'chipb' + (MC.on[k] ? ' on' : ''), on: {click: () => { MC.on[k] = !MC.on[k]; paint(); }}}, l))));
     diag.innerHTML = '';
+    if(D&&D.error)diag.append(emptyBox('warn','Chart data unavailable',D.error));
     if (D && D.candles.length) { const dg = D.diag, L = dg.labels || {};
       diag.append(h('div', {class: 'card diag'}, h('div', {class: 'dh'}, h('b', {}, L.say || ''), sigPill(dg.signal)), h('ul', {}, dg.say.map(x => h('li', {}, x))),
         h('div', {class: 'dg'}, h('div', {}, h('b', {class: 'up'}, '✔ ' + (L.good || '')), h('ul', {}, dg.good.length ? dg.good.map(x => h('li', {}, x)) : h('li', {}, '—'))), h('div', {}, h('b', {class: 'dn'}, '✕ ' + (L.bad || '')), h('ul', {}, dg.bad.length ? dg.bad.map(x => h('li', {}, x)) : h('li', {}, '—')))),
         h('div', {class: 'note', style: 'margin:4px 0 0'}, 'নিয়ম-ভিত্তিক ব্যাখ্যা; বিনিয়োগ পরামর্শ নয়।')));
       setTimeout(() => drawMChart(cv, D, MC.cmp), 0); } else { const c2 = cv.getContext('2d'); c2.clearRect(0, 0, cv.width, cv.height); }
   };
-  root.append(head, cvw, diag); window.addEventListener('resize', () => { if (MC.data && $('#t-mchart') && !$('#t-mchart').hidden) drawMChart(cv, MC.data, MC.cmp); }); paint(); load();
+  root.append(head, cvw, diag);
+  if(MC.resize)window.removeEventListener('resize',MC.resize);
+  MC.resize=()=>{if(cv.isConnected&&CUR_TAB==='mchart'&&MC.data?.candles?.length)drawMChart(cv,MC.data,MC.cmp);};
+  window.addEventListener('resize',MC.resize);paint();return load();
 }
 let UNI_CACHE = null;
 function UNI_LIST() { if (UNI_CACHE) return UNI_CACHE; return ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'SBIN', 'ITC', 'LT']; }

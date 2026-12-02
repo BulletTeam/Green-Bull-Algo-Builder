@@ -9,6 +9,8 @@ function buildShell() {
   side.append(h('div', {class: 'pro'}, h('b', {html: ic('shield') + ' Local Workspace'}), h('span', {}, 'সব ফিচার চালু · ডেটা আপনার ডিভাইসে'), h('button', {class: 'btn p', on: {click: () => showTab('profile')}}, 'Profile খুলুন')));
   dr.append(h('div', {class: 'dhead'}, h('b', {}, 'Green Bull'), h('button', {class: 'ibtn', id: 'dclose', html: ic('close')})));
   fill(dr);
+  dr.append(h('button',{class:'ni',on:{click:()=>{shellClose();openAppPanel();}}},'Install app / Live status'));
+  side.append(h('button',{class:'ni',on:{click:openAppPanel}},'Install app / Live status'));
   const bn = $('#bnav'); bn.innerHTML = '';
   const mk_ = id => navBtn(PAGES.find(p => p[0] === id));
   bn.append(mk_('home'), mk_('scan'));

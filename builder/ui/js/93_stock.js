@@ -3,13 +3,19 @@ const SK = {sym: 'RELIANCE', tab: 'tech'};
 async function renderStock() {
   if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
   const root = $('#t-stock'); root.innerHTML = ''; const body = h('div', {}); root.append(body);
+  let requestId=0;
   const draw = async () => {
-    body.innerHTML = ''; const sel = selOpt(UNI_LIST(), SK.sym, v => { SK.sym = v; draw(); });
+    const id=++requestId, sym=SK.sym;
+    body.innerHTML = ''; const sel = selOpt(UNI_LIST(), sym, v => { SK.sym = v; draw(); });
     body.append(ptitle('Stock Analysis', 'টেকনিক্যাল · SMC · ফান্ডামেন্টাল · খবর', sel, h('button', {class: 'btn', on: {click: () => openMChart(SK.sym)}}, h('span', {html: ic('chart')}), ' ফুল চার্ট'), h('button', {class: 'btn', on: {click: () => { AL.draft = {kind: 'price', symbol: SK.sym, tf: 'D', cond: {op: '>', value: ''}, severity: 'info', enabled: 1, notify: 0, once: 0, name: ''}; AL.tab = 'new'; showTab('alerts'); }}}, h('span', {html: ic('bell')}), ' অ্যালার্ট')));
     const box = h('div', {}, h('div', {class: 'skel', style: 'height:220px'})); body.append(box);
-    let D; try { D = await mk('chart', {sym: SK.sym, lang: LP.lang}); } catch (e) { box.innerHTML = ''; box.append(emptyBox('warn', 'ডেটা আসেনি', String(e))); return; }
+    let D; try {
+      D=await homeRequest('/api/mkt/chart',{sym,lang:LP.lang},20000);
+      if(D.demo||!Array.isArray(D.candles)||D.candles.length<2||!D.stats)throw new Error('Verified daily history unavailable');
+    } catch(e){if(id===requestId&&body.isConnected)box.replaceChildren(emptyBox('warn','ডেটা আসেনি',e.message),h('button',{class:'btn',on:{click:draw}},'Retry'));return;}
+    if(id!==requestId||!body.isConnected||CUR_TAB!=='stock')return;
+    box.replaceChildren(h('div',{class:'note'},'Stored daily data · '+(D.asof||'Unknown date')+' · '+(D.source||'Unknown source')));
     const st = D.stats, c = D.candles, prev = c[c.length - 2].c, last = c[c.length - 1].c, pr = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%';
-    box.innerHTML = '';
     box.append(h('div', {class: 'card shead'}, h('div', {}, h('div', {class: 'frow', style: 'margin:0'}, h('b', {style: 'font-size:20px'}, SK.sym), badge(D.sector, 'info'), demoBadge(D.demo, D.error)), h('div', {class: 'ltp'}, h('b', {}, fmtP(last)), h('i', {class: pctCls(last - prev)}, pctTxt((last / prev - 1) * 100)))),
       h('div', {class: 'sig-big'}, sigPill(D.diag.signal), h('small', {}, 'EMA+RSI+MACD সিগন্যাল')),
       h('div', {class: 'rng'}, h('small', {}, '৫২-সপ্তাহ'), h('div', {class: 'rbar'}, h('i', {style: 'left:' + Math.max(0, Math.min(100, (last - st.lo52) / (st.hi52 - st.lo52 || 1) * 100)) + '%'})), h('div', {class: 'rlab'}, h('span', {}, fmtP(st.lo52)), h('span', {}, fmtP(st.hi52))))));
@@ -29,5 +35,5 @@ async function renderStock() {
       pane.append(demoBadge(r.demo, r.error) || '', h('div', {class: 'sg'}, kpi('building', 'মার্কেট ক্যাপ', cr(i.mcap)), kpi('coin', 'P/E', n2(i.pe), 'P/B ' + n2(i.pb), 'p'), kpi('target', 'ROE', pc(i.roe), 'মার্জিন ' + pc(i.margin), 'y'), kpi('scale', 'Debt/Equity', n2(i.de), 'গ্রোথ ' + pc(i.rev_g), 'r')), h('div', {class: 'note'}, i.summary ? i.summary.slice(0, 420) : '')); }
     if (SK.tab === 'news') { const r = await mk('news', {q: SK.sym + ' share NSE'}); pane.append(demoBadge(r.demo, r.error) || '', h('div', {class: 'card', style: 'padding:4px 12px'}, r.items.length ? r.items.map(n => h('div', {class: 'news'}, n.url ? h('a', {href: n.url, target: '_blank', rel: 'noopener'}, n.title) : h('span', {}, n.title), h('small', {}, [n.src, n.time].filter(Boolean).join(' · ')))) : emptyBox('news', 'খবর পাওয়া যায়নি'))); }
   };
-  draw();
+  return draw();
 }

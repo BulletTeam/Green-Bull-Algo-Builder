@@ -47,10 +47,11 @@ function showTab(t) {
   try {
     if(!META && !['profile','settings'].includes(t))throw new Error('Startup metadata unavailable — reload');
     let task;
-    if(t==='build')renderBuild();
+    if(t==='build'||t==='tune')renderBuild();
     else if(t==='pre')renderPresets();
     else if(t==='res'){drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
     else if(pg[4] && typeof window[pg[4]]==='function')task=window[pg[4]]();
+    else throw new Error('Page renderer not available');
     Promise.resolve(task).catch(fail);
   } catch(e){fail(e);}
   pgHead(t);
@@ -58,6 +59,7 @@ function showTab(t) {
   window.scrollTo(0, 0);
   try { location.hash = t; } catch (e) {}
 }
+window.addEventListener('hashchange',()=>{const t=location.hash.slice(1)||'home';if(META&&CUR_TAB!==t)showTab(t);});
 $('#run').addEventListener('click', async () => {
   const res = await runJob({kind: 'run', settings: S}, 'ব্যাকটেস্ট');
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
