@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS
+from research_risk import risk_metrics
 
 IST=ZoneInfo("Asia/Kolkata")
 NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
@@ -182,7 +183,7 @@ class MarketMixin:
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None}
               for x in reversed(rows)]
-        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics=summarize(bars))
+        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics={**summarize(bars),**risk_metrics(bars)})
         return result
 
     def market_status(self,token):

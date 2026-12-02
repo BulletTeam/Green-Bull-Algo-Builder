@@ -1,16 +1,17 @@
 """Authenticated desk instrument navigation and non-executable order tickets."""
 INSTRUMENT_HTML = """
-<section id="instrumentHome" hidden><button id="instrumentBack" type="button">← Workspace</button>
-<div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div>
+<section id="instrumentHome" hidden><div class="research-top"><button id="instrumentBack" type="button">← Workspace</button>
+<div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div><div class="trade-actions research-trade"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></div>
 <div class="instrument-mini"><div class="research-row"><strong>Price history</strong><button id="instrumentExpand" type="button">↗ Advanced chart</button></div><p>Instrument-to-feed mapping not verified. Live chart unavailable.</p><div id="researchMini"></div><div id="researchCrosshair" role="status"></div><div class="research-row"><button type="button" class="research-range" data-bars="20">20 obs.</button><button type="button" class="research-range" data-bars="60">60 obs.</button><button type="button" class="research-range" data-bars="120">All</button></div></div>
-<div class="research-nav"><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchPosition">Position</a></div>
+<div class="research-nav"><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
 <article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>My AI · Research Lab</h3><span class="research-state">Not connected</span></div><p>Dedicated AI research workspace</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
 <article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
-<article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
-<article id="researchFundamentals" class="research-card"><h3>Fundamentals &amp; financials</h3><p>Valuation, earnings, revenue, cash flow, balance sheet, filings, shareholding and news: source not connected.</p></article>
-<article id="researchDerivatives" class="research-card"><h3>Derivatives &amp; market depth</h3><p>Option chain, Greeks, OI, IV, bid/ask and futures: verified data unavailable. No contract mapping inferred.</p></article>
+<div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
+<article id="researchFundamentals" class="research-card"><h3>Fundamentals</h3><p>Valuation, ROE, ROCE, debt, ownership and peer comparison: source not connected.</p></article><article id="researchFinancials" class="research-card"><h3>Financials</h3><p>Revenue, earnings, cash flow and balance sheet: source not connected.</p></article>
+<article id="researchDerivatives" class="research-card"><h3>Derivatives</h3><p>Option chain, Greeks, OI, IV and futures: verified data unavailable. No contract mapping inferred.</p></article><article id="researchDepth" class="research-card"><h3>Market depth</h3><p>Verified bid/ask and order book unavailable.</p></article><article id="researchNews" class="research-card"><h3>News &amp; events</h3><p>Filings, announcements and news: source not connected.</p></article></div>
+<article id="researchRisk" class="research-card"><h3>Risk &amp; volatility</h3><div id="researchRiskMetrics" class="research-grid"></div><p>Historical sample only. Volatility per observed return, not annualized; drawdown is from stored closes, not portfolio P&amp;L. Corporate actions and missing sessions are unverified.</p></article>
 <article id="researchPosition" class="research-card"><h3>Manual holdings</h3><div id="instrumentHolding"></div><p>Broker-confirmed positions and P&amp;L not available yet.</p></article>
-<div class="trade-actions"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></section>
+</section>
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
 <p>Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
 <div id="advancedChartMount"></div>
@@ -32,13 +33,37 @@ INSTRUMENT_CSS = """
 .sell-ticket{background:#bd3446}.buy-ticket{background:#087e69}.instrument-link{background:transparent;color:#a5e6b5;border:0;text-decoration:underline;padding:4px;margin:0;text-align:left}
 #workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
 """
+INSTRUMENT_CSS += """
+.research-top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.research-top .research-header{min-width:0;flex:1}.research-top .research-header p{overflow-wrap:anywhere}.research-bottom{min-width:0}.research-top .research-trade{position:static!important;border:0!important;padding:0!important;min-width:160px}.research-bottom .research-card{min-width:0;overflow-wrap:anywhere}
+@media (min-width:1100px){
+ main:has(>#instrumentHome:not([hidden])){max-width:none;padding:8px 16px}
+ main:has(>#instrumentHome:not([hidden]))>h1,main:has(>#instrumentHome:not([hidden]))>p:not(#message){display:none}
+ #workspace.instrument-open{display:flex;align-items:center;gap:8px;padding:4px 10px;margin:0 0 6px}
+ #workspace.instrument-open>#principal{font-size:13px;margin:0 auto 0 0}
+ #workspace.instrument-open>button{font-size:12px;padding:5px 8px;margin:0}
+ #instrumentHome:not([hidden]){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"head head head" "nav nav nav" "chart ai technical" "chart risk position" "bottom bottom bottom";gap:8px;padding:10px;margin:0;align-items:stretch}
+ #instrumentHome>.research-top{grid-area:head}#instrumentHome>.research-nav{grid-area:nav;padding:0}
+ #instrumentHome>.instrument-mini{grid-area:chart;min-width:0}#researchAI{grid-area:ai}#researchTechnical{grid-area:technical}#researchRisk{grid-area:risk}#researchPosition{grid-area:position}
+ #instrumentHome>.research-bottom{grid-area:bottom;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+ #instrumentHome .research-card{margin:0;padding:9px;min-width:0}#instrumentHome .research-card h3{font-size:14px;margin:0 0 5px}#instrumentHome .research-card p{font-size:11px;line-height:1.35;margin:5px 0}
+ #instrumentHome .research-grid{gap:4px}#instrumentHome .research-metric{padding:5px}#instrumentHome .research-metric strong{font-size:13px}#instrumentHome .research-metric span{font-size:10px}
+ #instrumentHome .research-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#instrumentHome .research-header h2{font-size:19px}#instrumentHome .research-header strong{font-size:23px}
+ #instrumentHome .research-header p{font-size:11px;margin:0}#instrumentHome .research-row button{font-size:11px;padding:5px 8px;margin:0}
+ #instrumentHome #researchMini svg{max-height:290px}
+}
+@media (max-width:1099px){
+ #instrumentHome .research-top{display:block}
+ #instrumentHome .research-trade{position:fixed!important;bottom:0;left:0;right:0;z-index:10;padding:8px 16px calc(8px + env(safe-area-inset-bottom))!important;border-top:1px solid #394052!important}
+ #instrumentHome:not([hidden]){padding-bottom:86px}
+}
+"""
 INSTRUMENT_JS = r"""
 let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
 let researchRevision=0,researchData=null,researchRange=60;
 function clearResearch(){
  researchRevision++;researchData=null;researchRange=60;
- for(const id of ['researchMini','researchCrosshair','researchMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
+ for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
 function researchChart(){
@@ -66,7 +91,7 @@ function researchChart(){
 async function loadInstrumentResearch(){
  if(!instrumentSelection||$('instrumentHome').hidden)return;
  const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
- researchData=null;$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+ researchData=null;$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
  $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
  try{
   const r=await api('/api/workspace/instrument/research',selection);
@@ -78,6 +103,7 @@ async function loadInstrumentResearch(){
   if(r.bars.length){const last=r.bars.at(-1);$('researchPrice').textContent='₹'+last.close;$('researchDate').textContent='Stored close · '+last.day+' · fetched '+last.fetched_at;}
   const fields=[['last_observation_change_pct','Last observed change %'],['change_5_observations_pct','5-observation return %'],['change_20_observations_pct','20-observation return %'],['sma20','SMA 20'],['sma50','SMA 50'],['rsi14','RSI 14'],['range20_high','20-observation high'],['range20_low','20-observation low']];
   for(const [key,label] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchMetrics').append(box);}
+  for(const [key,label] of [['atr14','ATR 14'],['bollinger20_upper','BB 20 upper'],['bollinger20_mid','BB 20 middle'],['bollinger20_lower','BB 20 lower'],['return_volatility20_pct','20-return volatility %'],['sample_max_drawdown_pct','Sample max drawdown %']]){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchRiskMetrics').append(box);}
   researchChart();
  }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
 }
