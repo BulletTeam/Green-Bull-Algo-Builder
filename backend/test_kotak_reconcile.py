@@ -1,0 +1,51 @@
+import unittest
+from copy import deepcopy
+from kotak_reconcile import inspect
+from kotak_readonly import normalize
+
+def fixture():
+    def book(data):return {"ok":True,"data":data}
+    order={"order_id":"one","symbol":"TEST-EQ","segment":"nse_cm","product":"CNC","side":"B","quantity":3,"filled_quantity":3,"status":"complete"}
+    fill={"order_id":"one","symbol":"TEST-EQ","segment":"nse_cm","product":"CNC","side":"B","fill_id":"fill1","quantity":0,"filled_quantity":3}
+    pos={"symbol":"TEST-EQ","segment":"nse_cm","product":"CNC","quantity":10,"day_buy_quantity":3,"day_sell_quantity":0}
+    return {"reports":{"holdings":book([]),"limits":book({"Net":"100"}),"orders":book([order]),"trades":book([fill]),"positions":book([pos])}}
+
+class Tests(unittest.TestCase):
+    def test_consistent_cash_never_enables_live(self):
+        r=inspect(fixture())
+        self.assertEqual(r["state"],"no_detected_difference")
+        self.assertEqual(r["cash_positions_checked"],1)
+        self.assertFalse(r["execution_eligible"])
+        self.assertFalse(r["full_reconciliation"])
+    def test_partial_and_non_atomic(self):
+        f=fixture();f["reports"]["trades"]={"ok":False}
+        r=inspect(f)
+        self.assertEqual(r["state"],"incomplete")
+        self.assertEqual(r["missing_reports"],["trades"])
+        self.assertNotIn("order_trade_quantity_difference",r["issue_counts"])
+    def test_duplicate_fill_and_open_order(self):
+        f=fixture();f["reports"]["trades"]["data"]*=2
+        f["reports"]["orders"]["data"][0]["status"]="open"
+        r=inspect(f)
+        self.assertEqual(r["issue_counts"]["duplicate_fill_identity"],1)
+        self.assertEqual(r["unresolved_orders"],1)
+        self.assertEqual(r["cash_positions_checked"],0)
+        self.assertEqual(r["state"],"review_required")
+    def test_quantity_and_identity_differences(self):
+        f=fixture();t=f["reports"]["trades"]["data"][0]
+        t["symbol"]="OTHER-EQ";t["filled_quantity"]=1
+        r=inspect(f)
+        for k in ("order_trade_identity_mismatch","order_trade_quantity_difference","cash_position_trade_difference","cash_trade_position_missing"):
+            self.assertIn(k,r["issue_counts"])
+        self.assertNotIn("OTHER-EQ",str(r))
+    def test_unknown_and_derivatives_not_reconciled(self):
+        f=fixture();del f["reports"]["orders"]["data"][0]["filled_quantity"]
+        f["reports"]["positions"]["data"][0]["segment"]="nse_fo"
+        r=inspect(f)
+        self.assertIn("noncash_position_not_reconciled",r["issue_counts"])
+        self.assertIn("order_fill_quantity_missing",r["issue_counts"])
+    def test_parser_optional_metadata(self):
+        r=normalize({"stat":"Ok","stCode":200,"data":[{"nOrdNo":"one","trdSym":"TEST-EQ","qty":0,"fldQty":3,"flId":"fill1","exSeg":"nse_cm","prod":"CNC","trnsTp":"B"}]},"trades")[0]
+        self.assertEqual(r["fill_id"],"fill1")
+        self.assertEqual(r["filled_quantity"],3)
+        self.assertEqual(r["side"],"B")

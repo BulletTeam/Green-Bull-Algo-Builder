@@ -77,6 +77,14 @@ $('watch').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.
 $('brokerToken').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
 function renderKotak(r){
   $('kotakResult').replaceChildren(node('p',(r.complete?'All five reports received':'Partial fetch')+' · '+r.observed_at+' · Not live; account identity not independently verified.'));
+  if(r.reconciliation){
+   const d=r.reconciliation, section=node('article','ORDER & POSITION CONSISTENCY · '+d.state.replaceAll('_',' '));
+   section.append(node('p',d.orders_checked+' orders · '+d.trade_rows+' trade rows · '+d.cash_positions_checked+' cash positions compared · '+d.unresolved_orders+' unresolved orders'));
+   if(d.missing_reports.length)section.append(node('p','Missing: '+d.missing_reports.join(', ')));
+   for(const [k,v] of Object.entries(d.issue_counts))section.append(node('p',k.replaceAll('_',' ')+': '+v));
+   section.append(node('p','Not a full reconciliation. Live orders disabled.'));
+   $('kotakResult').append(section);
+  }
   if(r.market_quotes){
    const q=r.market_quotes, section=node('article','KOTAK INDEX QUOTES · REST snapshot');
    if(!q.ok)section.append(node('p','Unavailable · '+q.error));
