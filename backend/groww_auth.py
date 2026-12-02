@@ -79,5 +79,19 @@ def exchange(session,api_key,mode,proof,clock=time.time):
     # Official token exchange only. No redirects or credential logging.
     response=request(session,"POST",URL,{"Authorization":"Bearer "+key,
                      "Content-Type":"application/json","Accept":"application/json"},json=body)
-    if response.get("isActive") is not True:raise NeoError("token_exchange_not_active")
+    active=response.get("isActive")
+    if response.get("error") or response.get("status")=="FAILURE":
+        raise NeoError("token_exchange_not_active")
+    if active is not True:
+        # The approval response documents a boolean flag; TOTP does not
+        # document that response schema. Real TOTP returned token + expiry
+        # without a boolean true flag. Treat this as a candidate token only.
+        expiry=response.get("expiry")
+        expiry_present=(isinstance(expiry,str) and 0<len(expiry.strip())<=128
+                        or type(expiry) is int and 0<expiry<10**16)
+        if (mode not in ("totp","totp-secret") or not expiry_present or
+                not (active is None or (type(active) is str and active=="true"))):
+            raise NeoError("token_exchange_not_active")
+    # The caller must authenticate against /user/detail and match UCC before
+    # fetching portfolio data. This is not a verified session or execution grant.
     return secret(response.get("token"))
