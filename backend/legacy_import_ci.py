@@ -55,4 +55,6 @@ def exercise_import(pools,root):
         assert c.get("/api/workspace/imports/snapshot",params={"source_id":str(source)}).json()==s
     with pools["workspace"]._engine.begin() as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.legacy_imports")).scalar_one()==0
+    from legacy_history_ci import exercise_history
+    exercise_history(pools,root,path,source,a,b,o)
     print("LEGACY IMPORT PASS: exact snapshot reconciliation, retry, mapping conflict, read-only source, private archive HTTP",flush=True)

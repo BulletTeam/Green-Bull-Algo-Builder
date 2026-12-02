@@ -36,6 +36,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 if admin_panel:
                     if path=='/api/admin/users':
                         return response(await run_in_threadpool(auth.admin_users,token,request.query_params.get('after','')))
+                    if path=='/api/workspace/history':
+                        return response(await run_in_threadpool(auth.history_imports,token))
+                    if path=='/api/workspace/history/snapshot':
+                        return response(await run_in_threadpool(auth.history_snapshot,token,request.query_params.get('source_id',''),request.query_params.get('category','')))
                     if path=='/api/workspace/imports':
                         return response(await run_in_threadpool(auth.imports,token))
                     if path=='/api/workspace/imports/snapshot':
@@ -99,6 +103,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         from pg_admin_panel import panel_routes
         routes.extend([Route('/api/admin/users',dispatch,methods=['GET']),Route('/api/admin/reactivate',dispatch,methods=['POST']),
                        Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
+        routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 

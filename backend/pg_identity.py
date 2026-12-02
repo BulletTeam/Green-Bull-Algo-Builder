@@ -198,6 +198,22 @@ class PgIdentity:
             if row is None:raise Denied("not_found")
             return row
 
+    def history_imports(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT source_id,category,snapshot_hash,created_at,
+                payload->'reconciliation' AS reconciliation
+                FROM gb_private.legacy_history ORDER BY created_at DESC LIMIT 100""").mappings().all()
+            return {"items":[{**dict(r),"source_id":str(r["source_id"]),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def history_snapshot(self,token,source_id,category):
+        try:s=uuid.UUID(source_id)
+        except (TypeError,ValueError,AttributeError):raise Denied("not_found") from None
+        if category not in ("app_history","paper_history"):raise Denied("not_found")
+        with self.workspace(token) as (c,uid):
+            row=query(c,"SELECT payload FROM gb_private.legacy_history WHERE source_id=:s AND category=:k",s=s,k=category).scalar()
+            if row is None:raise Denied("not_found")
+            return row
+
     @contextmanager
     def workspace(self,token):
         # Keep the identity row/session share lock until the workspace
