@@ -88,6 +88,37 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
     def me(self,token):
         with self.identity.transaction() as c:return public(self.principal(c,token))
 
+    @staticmethod
+    def _central_data_status(row):
+        return {"provider":"groww","requested":row["requested"] if row else False,
+                "revision":row["revision"] if row else 0,"active":False,
+                "live_orders_enabled":False}
+
+    def central_data_sharing(self,token):
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT requested,revision FROM gb_identity.central_data_sharing WHERE singleton").mappings().first()
+            return self._central_data_status(row)
+
+    def save_central_data_sharing(self,token,body):
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            if (not isinstance(body,dict) or set(body)!={"requested","revision"} or
+                    type(body["requested"]) is not bool or type(body["revision"]) is not int or
+                    not 0<=body["revision"]<2147483647):
+                raise Denied("invalid_request")
+            previous=query(c,"SELECT revision FROM gb_identity.central_data_sharing WHERE singleton").scalar()
+            if (previous or 0)!=body["revision"]:raise Denied("stale_or_missing")
+            row=query(c,"""INSERT INTO gb_identity.central_data_sharing(singleton,requested,revision,updated_by)
+                VALUES(true,:requested,1,:actor)
+                ON CONFLICT(singleton) DO UPDATE SET requested=excluded.requested,
+                  revision=gb_identity.central_data_sharing.revision+1,
+                  updated_by=excluded.updated_by,updated_at=clock_timestamp()
+                RETURNING requested,revision""",
+                requested=body["requested"],actor=actor["uid"]).mappings().one()
+            return self._central_data_status(row)
+
     def invite(self,token,name,role="trader"):
         name=username(name)
         if role not in ROLES:raise Denied("invalid_role")

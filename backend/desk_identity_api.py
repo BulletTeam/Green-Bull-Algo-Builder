@@ -51,6 +51,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/orders/intents']='order_intents'
         post_ops['/api/workspace/orders/intents']=('record_order_intent',{'request_id','account_id','symbol','exchange','side','quantity','limit_price'})
 
+    if operational and hasattr(auth,'central_data_sharing'):
+        get_ops['/api/admin/data-sharing']='central_data_sharing'
+        post_ops['/api/admin/data-sharing']=('save_central_data_sharing',{'requested','revision'})
+
     if operational and hasattr(auth,'routing_preferences'):
         from routing_preferences import FIELDS
         get_ops['/api/workspace/routing']='routing_preferences'
