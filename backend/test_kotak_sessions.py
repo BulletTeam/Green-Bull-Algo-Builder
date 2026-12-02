@@ -11,8 +11,8 @@ class Tests(unittest.TestCase):
         self.account=uuid.uuid4()
         self.owner=uuid.uuid4()
         self.envelope=b"fixture-envelope"
-    def put(self):
-        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",{"Auth":"fixture"})
+    def put(self,auto=False):
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",{"Auth":"fixture"},auto=auto)
     def take(self):
         return self.s.take(self.token,self.account,self.owner,self.envelope)
     def test_cooldown_and_absolute_expiry(self):
@@ -41,3 +41,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.s.entries),CAPACITY)
         self.s.discard(token=self.token)
         self.assertFalse(self.s.entries)
+    def test_auto_survives_normal_logout_and_isolated(self):
+        self.put(auto=True)
+        self.s.discard(token=self.token)
+        self.assertEqual(self.s.auto_remaining(self.owner,self.account,self.envelope),TTL)
+        other=uuid.uuid4()
+        self.assertIsNone(self.s.auto_remaining(other,self.account,self.envelope))
+        self.now=COOLDOWN
+        with self.assertRaisesRegex(Denied,"kotak_session_required"):
+            self.s.take("b"*43,self.account,other,self.envelope)
+        entry=self.s.take("b"*43,self.account,self.owner,self.envelope)
+        self.assertTrue(self.s.valid("b"*43,self.account,entry))
+        self.s.discard(owner=self.owner)
+        self.assertFalse(self.s.valid("b"*43,self.account,entry))
+    def test_auto_rotation_expiry_and_disconnect(self):
+        self.put(auto=True)
+        self.assertIsNone(self.s.auto_remaining(self.owner,self.account,b"changed"))
+        self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
+        self.put(auto=True)
+        self.s.discard(owner=self.owner,account=self.account)
+        self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
+        self.put(auto=True)
+        self.now=TTL
+        self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
