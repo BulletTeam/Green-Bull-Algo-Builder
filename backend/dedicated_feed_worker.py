@@ -115,7 +115,8 @@ class _Worker:
         with self.lock:
             if self.state != 'receiving' or self.cancel.is_set():
                 return None
-            return self.cache.latest(segment, token, max_age_ms, index=index)
+            row=self.cache.latest(segment, token, max_age_ms, index=index)
+            return {**row,'feed_generation':self.generation} if row is not None else None
 
 
 class DedicatedFeedRegistry:

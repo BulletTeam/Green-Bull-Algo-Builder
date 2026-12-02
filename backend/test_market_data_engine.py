@@ -65,6 +65,8 @@ class Tests(unittest.TestCase):
         self.assertTrue(until(lambda:(self.chart() or {}).get('current',{}).get('close')=='105'))
         c=self.chart();self.assertEqual([b['start_ms'] for b in c['closed']],[T+1000,T+3000])
         self.assertIsNone(c['current']['volume']);self.assertFalse(c['current']['complete'])
+        self.assertEqual(c['gaps']['count'],2)
+        self.assertEqual([g['unobserved_buckets'] for g in c['gaps']['items']],[1,1])
 
     def test_owner_isolation_and_revision(self):
         other=FeedKey(uuid4(),self.key.account,'groww')
@@ -86,6 +88,8 @@ class Tests(unittest.TestCase):
         self.assertTrue(until(lambda:(self.chart() or {}).get('current',{}).get('close')=='200'))
         self.assertEqual(len(opened),2);self.assertEqual(len(closed),1)
         self.assertEqual(self.chart()['generation'],2);self.assertEqual(self.chart()['closed'],[])
+        self.assertEqual(self.chart()['gaps']['items'][0]['reason'],'reconnect')
+        self.assertEqual(self.chart()['gaps']['items'][0]['previous_generation'],1)
 
     def test_stale_or_failed_feed_not_served(self):
         self.start(Feed([(T,100),ValueError('fixture private')]))

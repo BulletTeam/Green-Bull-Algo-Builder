@@ -301,6 +301,7 @@ function drawChart(result){
  const data=result.chart;
  $('chartStatus').textContent='Chart: '+result.state+' · '+(data?'Observed OHLC only; incomplete':'No recent observation');
  if(!data||!data.current)return;
+ if(data.gaps&&data.gaps.count)$('chartStatus').textContent+=' · '+data.gaps.count+' observation gap/reconnect marker(s); not verified missing trades';
  const bars=[...data.closed,data.current].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)})).filter(b=>Object.values(b).every(Number.isFinite));
  if(!bars.length)return;
  const min=Math.min(...bars.map(b=>b.l)),max=Math.max(...bars.map(b=>b.h));
