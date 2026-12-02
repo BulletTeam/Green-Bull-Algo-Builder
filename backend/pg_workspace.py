@@ -1,0 +1,114 @@
+"""Manual workspace and write-only credential configuration; no orders or quotes."""
+import re
+import uuid
+from decimal import Decimal
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from desk_auth import Denied,username
+from broker_vault import encrypt_token
+
+PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade")
+def q(c,s,/,**p):return c.execute(text(s),p)
+def uid(value):
+    try:return uuid.UUID(value)
+    except (ValueError,TypeError,AttributeError):raise Denied("invalid_id") from None
+def ticker(symbol,exchange):
+    if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol) or exchange not in ("NSE","BSE"):
+        raise Denied("invalid_instrument")
+    return symbol,exchange
+def positive(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,6})?",value):
+        raise Denied("invalid_number")
+    n=Decimal(value)
+    if n<=0:raise Denied("invalid_number")
+    return n
+def revision(value):
+    if type(value) is not int or not 1<=value<2147483647:raise Denied("invalid_revision")
+    return value
+
+class WorkspaceMixin:
+    def holdings(self,token):
+        with self.workspace(token) as (c,u):
+            rows=q(c,"SELECT id,symbol,exchange,quantity,average_price,revision FROM gb_private.manual_holdings ORDER BY exchange,symbol LIMIT 101").mappings().all()
+            return {"source":"manual_unverified","items":[{**dict(r),"id":str(r["id"]),"quantity":str(r["quantity"]),"average_price":str(r["average_price"])} for r in rows[:100]],"truncated":len(rows)>100}
+    def save_holding(self,token,b):
+        sym,ex=ticker(b["symbol"],b["exchange"])
+        qty,px=positive(b["quantity"]),positive(b["average_price"])
+        try:
+            with self.workspace(token) as (c,u):
+                # Serialize additions per trader, so list size cannot grow without bound.
+                q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="holdings:"+str(u))
+                if "id" in b:
+                    mid=uid(b["id"]);rev=revision(b["revision"])
+                    result=q(c,"""UPDATE gb_private.manual_holdings SET symbol=:s,exchange=:e,quantity=:q,average_price=:p,
+                    revision=revision+1,updated_at=clock_timestamp() WHERE id=:i AND revision=:r""",s=sym,e=ex,q=qty,p=px,i=mid,r=rev)
+                    if result.rowcount!=1:raise Denied("stale_or_missing")
+                else:
+                    if q(c,"SELECT count(*) FROM gb_private.manual_holdings").scalar_one()>=100:raise Denied("workspace_limit")
+                    mid=uuid.uuid4()
+                    q(c,"INSERT INTO gb_private.manual_holdings(owner_id,id,symbol,exchange,quantity,average_price) VALUES(:u,:i,:s,:e,:q,:p)",u=u,i=mid,s=sym,e=ex,q=qty,p=px)
+                    rev=0
+        except IntegrityError:raise Denied("duplicate_instrument") from None
+        return {"id":str(mid),"revision":rev+1}
+    def remove_holding(self,token,b):
+        with self.workspace(token) as (c,u):
+            if q(c,"DELETE FROM gb_private.manual_holdings WHERE id=:i AND revision=:r",i=uid(b["id"]),r=revision(b["revision"])).rowcount!=1:raise Denied("stale_or_missing")
+        return {"ok":True}
+    def watchlist(self,token):
+        with self.workspace(token) as (c,u):
+            rows=q(c,"SELECT id,symbol,exchange FROM gb_private.watch_items ORDER BY exchange,symbol LIMIT 100").mappings().all()
+            return {"items":[{**dict(r),"id":str(r["id"])} for r in rows]}
+    def add_watch(self,token,b):
+        s,e=ticker(b["symbol"],b["exchange"])
+        with self.workspace(token) as (c,u):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="watch:"+str(u))
+            existing=q(c,"SELECT id FROM gb_private.watch_items WHERE symbol=:s AND exchange=:e",s=s,e=e).scalar()
+            if existing:return {"id":str(existing)}
+            if q(c,"SELECT count(*) FROM gb_private.watch_items").scalar_one()>=100:raise Denied("workspace_limit")
+            mid=uuid.uuid4()
+            q(c,"INSERT INTO gb_private.watch_items(owner_id,id,symbol,exchange) VALUES(:u,:i,:s,:e)",u=u,i=mid,s=s,e=e)
+        return {"id":str(mid)}
+    def remove_watch(self,token,b):
+        with self.workspace(token) as (c,u):
+            if q(c,"DELETE FROM gb_private.watch_items WHERE id=:i",i=uid(b["id"])).rowcount!=1:raise Denied("not_found")
+        return {"ok":True}
+    def assign_broker(self,token,b):
+        if self.accounts is None:raise Denied("account_service_unavailable")
+        name=username(b["username"]);provider=b["provider"];account=b["account"]
+        if provider not in PROVIDERS or not isinstance(account,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,127}",account):
+            raise Denied("invalid_account")
+        mid=uuid.uuid4()
+        with self.mutate() as i:
+            actor=self.principal(i,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            target=q(i,"SELECT uid FROM gb_identity.users WHERE username=:n AND active AND role IN ('owner','trader','team_lead') FOR SHARE",n=name).scalar()
+            if target is None:raise Denied("invalid_account_owner")
+            try:
+                with self.accounts.transaction() as c:
+                    q(c,"""INSERT INTO gb_private.broker_accounts(account_id,owner_id,provider,canonical_account_id,assigned_by,assigned_at)
+                      VALUES(:i,:u,:p,:a,:actor,clock_timestamp())""",i=mid,u=target,p=provider,a=account,actor=actor["uid"])
+            except IntegrityError:raise Denied("account_already_assigned") from None
+        return {"id":str(mid),"verified":False}
+    def broker_accounts(self,token):
+        with self.workspace(token) as (c,u):
+            rows=q(c,"""SELECT a.account_id,a.provider,a.canonical_account_id,a.verified_at,
+              EXISTS(SELECT 1 FROM gb_private.broker_credentials v WHERE v.account_id=a.account_id AND v.owner_id=a.owner_id) AS configured
+              FROM gb_private.broker_accounts a ORDER BY a.provider,a.account_id LIMIT 100""").mappings().all()
+            return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
+                    "vault_available":self.broker_key is not None}
+    def set_broker_token(self,token,b):
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,u):
+            p=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar()
+            if p is None:raise Denied("not_found")
+            envelope=encrypt_token(self.broker_key,u,mid,p,b["access_token"])
+            q(c,"""INSERT INTO gb_private.broker_credentials(owner_id,account_id,envelope) VALUES(:u,:i,:v)
+              ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
+        return {"configured":True,"verified":False,"live_orders_enabled":False}
+    def clear_broker_token(self,token,b):
+        with self.workspace(token) as (c,u):
+            mid=uid(b["id"])
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE account_id=:i",i=mid).scalar() is None:raise Denied("not_found")
+            q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i",i=mid)
+        return {"configured":False,"verified":False,"live_orders_enabled":False}

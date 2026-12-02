@@ -23,16 +23,29 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     private_workspace=all(hasattr(auth,k) for k in ('notes','add_note','delete_note','deactivate'))
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
+    operational=admin_panel and hasattr(auth,'holdings')
+    get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts'}
+    post_ops={'/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
+              '/api/workspace/holdings/delete':('remove_holding',{'id','revision'}),
+              '/api/workspace/watchlist/add':('add_watch',{'symbol','exchange'}),
+              '/api/workspace/watchlist/delete':('remove_watch',{'id'}),
+              '/api/admin/brokers/assign':('assign_broker',{'username','provider','account'}),
+              '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
+              '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
+
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
     async def dispatch(request):
         if request.url.scheme != 'https' or request.headers.get('host') != parsed.netloc:
             return response({'error':'https_origin_required'},403)
+        if request.headers.get('sec-fetch-site')=='cross-site' or request.headers.get('origin') not in (None,origin):
+            return response({'error':'same_origin_required'},403)
         path = request.url.path
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if operational and path in get_ops:return response(await run_in_threadpool(getattr(auth,get_ops[path]),token))
                 if admin_panel:
                     if path=='/api/admin/users':
                         return response(await run_in_threadpool(auth.admin_users,token,request.query_params.get('after','')))
@@ -75,6 +88,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if operational and path in post_ops:
+                method,keys=post_ops[path]
+                allowed=set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
+                if not allowed:return response({'error':'invalid_request'},400)
+                return response(await run_in_threadpool(getattr(auth,method),token,body))
             if admin_panel and path=='/api/admin/reactivate' and set(body)=={'username'}:
                 return response(await run_in_threadpool(auth.reactivate,token,body['username']))
             if private_workspace:
@@ -104,6 +122,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         routes.extend([Route('/api/admin/users',dispatch,methods=['GET']),Route('/api/admin/reactivate',dispatch,methods=['POST']),
                        Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
+        if operational:
+            routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
+            routes.extend(Route(p,dispatch,methods=['POST']) for p in post_ops)
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 

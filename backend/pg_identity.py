@@ -17,6 +17,8 @@ from desk_auth import Denied,ROLES,ITERATIONS,SESSION_TTL,INVITE_TTL,username,pa
 from pg_runtime import RuntimePool
 from pg_provision import DEFAULT_DIR,credentials
 from credential_vault import LocalVault
+from pg_workspace import WorkspaceMixin
+from broker_vault import load_key
 
 AUTH_LOCK=573418683
 
@@ -26,12 +28,16 @@ def token_digest(token):return bytes.fromhex(digest(token))
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
 
-class PgIdentity:
-    def __init__(self,identity,workspace):
+class PgIdentity(WorkspaceMixin):
+    def __init__(self,identity,workspace,accounts=None,broker_key=None):
         if identity.service!="identity" or workspace.service!="workspace":
             raise ValueError("Incorrect identity pools")
         self.identity=identity
         self.workspaces=workspace
+        if accounts is not None and accounts.service!='account':raise ValueError('Incorrect account pool')
+        if broker_key is not None and (not isinstance(broker_key,bytes) or len(broker_key)!=32):raise ValueError('Invalid broker key')
+        self.accounts=accounts
+        self.broker_key=broker_key
 
     @contextmanager
     def mutate(self):
@@ -249,10 +255,13 @@ class PgIdentity:
 
     def dispose(self):
         self.identity.dispose();self.workspaces.dispose()
+        if self.accounts:self.accounts.dispose()
 
 def from_vault(directory=DEFAULT_DIR,port=5433):
     pw=credentials(LocalVault(directory),port)
-    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port))
+    try:key=load_key(directory)
+    except FileNotFoundError:key=None
+    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key)
 
 def main():
     p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")

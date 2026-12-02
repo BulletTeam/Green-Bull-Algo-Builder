@@ -1,0 +1,79 @@
+"""Real PostgreSQL and HTTPS TestClient, no real broker access."""
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from starlette.testclient import TestClient
+from desk_identity_api import create_app
+from pg_identity import PgIdentity
+from broker_vault import init_key,load_key,decrypt_token
+
+def exercise_workspace(pools,directory):
+    init_key(directory)
+    key=load_key(directory)
+    try:init_key(directory);raise AssertionError("key overwritten")
+    except FileExistsError:pass
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],key)
+    origin="https://desk.example"
+    app=create_app(None,origin,auth=auth)
+    def client():return TestClient(app,base_url=origin,headers={"Origin":origin})
+    with client() as a,client() as b,client() as o:
+        for c,name in ((a,"alice"),(b,"bob"),(o,"owner")):
+            r=c.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"})
+            assert r.status_code==200,r.text
+        def post(c,path,data,status=200):
+            r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
+            return r.json()
+        h={"symbol":"TEST","exchange":"NSE","quantity":"2.5","average_price":"100.125"}
+        path="/api/workspace/holdings/save"
+        saved=post(a,path,h)
+        assert post(a,path,{**h,"quantity":"NaN"},400)["error"]
+        post(a,path,{**h,"owner_id":"fake"},400)
+        post(b,path,{**h,"id":saved["id"],"revision":1},400)
+        post(a,path,{**h,"id":saved["id"],"revision":1,"quantity":"3"})
+        post(a,path,{**h,"id":saved["id"],"revision":1},400)
+        assert a.get("/api/workspace/holdings").json()["items"][0]["quantity"]=="3.000000"
+        assert b.get("/api/workspace/holdings").json()["items"]==[]
+        assert o.get("/api/workspace/holdings").json()["items"]==[]
+        post(b,"/api/workspace/holdings/delete",{"id":saved["id"],"revision":2},400)
+        w={"symbol":"TEST","exchange":"NSE"}
+        x=post(a,"/api/workspace/watchlist/add",w)
+        assert x==post(a,"/api/workspace/watchlist/add",w)
+        assert o.get("/api/workspace/watchlist").json()=={"items":[]}
+        post(b,"/api/workspace/watchlist/delete",x,404)
+        assign="/api/admin/brokers/assign"
+        payload={"username":"alice","provider":"upstox","account":"FIXTURE123"}
+        post(a,assign,payload,403)
+        account=post(o,assign,payload)
+        assert account["verified"] is False
+        post(o,assign,{**payload,"username":"bob"},400)
+        mid=account["id"]
+        token="ci-fake-token-not-real"
+        secret={"id":mid,"access_token":token}
+        post(b,"/api/workspace/brokers/token",secret,404)
+        post(o,"/api/workspace/brokers/token",secret,404)
+        assert post(a,"/api/workspace/brokers/token",secret)=={"configured":True,"verified":False,"live_orders_enabled":False}
+        status=a.get("/api/workspace/brokers")
+        assert token not in status.text and status.json()["items"][0]["configured"]
+        assert o.get("/api/workspace/brokers").json()["items"]==[]
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            envelope=c.execute(text("SELECT envelope FROM gb_private.broker_credentials")).scalar_one()
+            assert token.encode() not in envelope
+            assert decrypt_token(key,u,mid,"upstox",envelope)==token
+            try:decrypt_token(key,u,mid,"dhan",envelope);raise AssertionError("wrong scope accepted")
+            except ValueError:pass
+        try:
+            with pools["account"].transaction() as c:c.execute(text("SELECT * FROM gb_private.broker_credentials"))
+            raise AssertionError("admin pool accessed secrets")
+        except DBAPIError:pass
+        try:
+            with pools["account"].transaction() as c:c.execute(text("UPDATE gb_private.broker_accounts SET verified_at=now()"))
+            raise AssertionError("admin marked account verified")
+        except DBAPIError:pass
+        post(b,"/api/workspace/brokers/clear",{"id":mid},404)
+        post(a,"/api/workspace/brokers/clear",{"id":mid})
+        assert not a.get("/api/workspace/brokers").json()["items"][0]["configured"]
+        assert a.get("/api/order/place").status_code==404
+        assert "Manual holdings" in a.get("/").text
+    with pools["workspace"]._engine.begin() as c:
+        for t in ("manual_holdings","watch_items","broker_credentials"):
+            assert c.execute(text("SELECT count(*) FROM gb_private."+t)).scalar_one()==0
+    print("WORKSPACE VAULT PASS: manual holdings CRUD, optimistic revision, watchlist, owner assignment, duplicate denial, encrypted scoped token, no live routes",flush=True)

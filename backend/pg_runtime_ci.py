@@ -82,6 +82,8 @@ def main():
             with pools["reader"].transaction() as c:c.execute(text("DELETE FROM gb_market.instruments"))
             raise AssertionError("Reader write accepted")
         except DBAPIError:pass
+        from pg_workspace_ci import exercise_workspace
+        exercise_workspace(pools,directory)
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()
