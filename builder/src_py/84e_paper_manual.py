@@ -4,7 +4,7 @@
 # * দাম: দৈনিক বন্ধ-দাম (Yahoo বিলম্বিত); পরের দিনের বার এলে তার হাই/লো দিয়ে পেন্ডিং অর্ডার/SL/টার্গেট ট্রিগার
 # * DEMO দামে ফিল ডিফল্টে বন্ধ — "প্র্যাকটিস মোড" চালু করলে চলে, ট্রেডে demo=1 চিহ্ন থাকে
 # ============================================================
-PM = {"db": None, "lock": threading.RLock()}
+PM = {"db": None, "lock": threading.RLock(), "worker": None, "stop": None, "last_cycle": None, "cycle_failures": 0}
 # All public paper operations are serialized in one SQLite transaction.
 PM_MARGIN = {"CNC": 1.0, "MIS": 0.2}
 
@@ -222,6 +222,56 @@ def pm_tick(uid):
             _close_part(uid, p, abs(p["qty"]), p["target"], "TARGET",demo=L["demo"])
 
 
+def pm_worker_cycle():
+    """Evaluate stored paper exposure even without any HTTP client.
+    Each owner is an independent atomic transaction, serialized with UI
+    writes. No real broker orders or dependence on the active UI profile.
+    """
+    owners=_q("""SELECT user_id FROM mp_positions
+        UNION SELECT user_id FROM mp_orders WHERE status='OPEN'
+        ORDER BY user_id""")
+    failures=0
+    for row in owners:
+        with PM["lock"]:
+            c=PM["db"]
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                pm_tick(row["user_id"])
+                c.commit()
+            except Exception:
+                c.rollback()
+                failures+=1
+    with PM["lock"]:
+        PM["last_cycle"]=_now()
+        PM["cycle_failures"]=failures
+    return {"owners":len(owners),"failures":failures}
+
+def start_paper_worker(interval=120):
+    if PM["db"] is None:raise ValueError("Paper store unavailable")
+    if type(interval) is not int or not 10<=interval<=3600:
+        raise ValueError("Invalid paper worker interval")
+    with PM["lock"]:
+        if PM["worker"] is not None and PM["worker"].is_alive():return False
+        stop=threading.Event()
+        PM["stop"]=stop
+        def run():
+            while not stop.is_set():
+                try:pm_worker_cycle()
+                except Exception:
+                    with PM["lock"]:PM["cycle_failures"]+=1
+                stop.wait(interval)
+        worker=threading.Thread(target=run,name="greenbull-paper-worker",daemon=True)
+        PM["worker"]=worker
+        worker.start()
+        return True
+
+def stop_paper_worker():
+    with PM["lock"]:
+        worker,stop=PM["worker"],PM["stop"]
+        if stop is not None:stop.set()
+    if worker is not None:worker.join(timeout=5)
+    return worker is None or not worker.is_alive()
+
 def pm_perf(trs):
     if not trs:
         return {"n": 0}
@@ -265,7 +315,7 @@ def pm_status(uid):
     reconciled=basis_known and abs(delta)<0.005
     return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": realized if reconciled else None, "allow_demo": bool(a["allow_demo"]),"open_entry_fees":open_fees},
             "accounting":{"complete":bool(reconciled),"legacy_fee_basis":not basis_known,"difference":delta,"simulation":"stored daily; not live"},
-            "risk":_pm_risk(uid), "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
+            "risk":_pm_risk(uid), "worker":{"running":bool(PM["worker"] and PM["worker"].is_alive()),"last_cycle":PM["last_cycle"]}, "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
             "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))) if reconciled else {"n":0,"unavailable":True},
             "exposure": [] if missing else [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
 

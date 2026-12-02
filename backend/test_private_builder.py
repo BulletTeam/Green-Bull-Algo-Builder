@@ -1,0 +1,122 @@
+"""Exercise real private Builder processes with synthetic, disjoint market databases."""
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.parse import urlencode
+
+from desk_auth import DeskAuth
+
+SCRIPT = Path(__file__).with_name("private_builder.py")
+
+
+class PrivateBuilderTests(unittest.TestCase):
+    def test_tls_sessions_and_workspace_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.root = Path(tmp)
+            key, cert = self.root / "key.pem", self.root / "cert.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                            "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+            self.tls = ssl.create_default_context(cafile=str(cert))
+            self.password = secrets.token_urlsafe(24)
+            alice = self.start("alice", 3, key, cert)
+            bob = self.start("bob", 7, key, cert)
+            for host in (alice, bob):
+                self.assertEqual(self.call(host, "/")[0], 303)
+                self.assertEqual(self.call(host, "/api/app/status")[0], 401)
+                self.assertEqual(self.call(host, "/api/paper/stop", body=b"{}")[0], 401)
+            form = urlencode(dict(username="alice", password=self.password)).encode()
+            self.assertEqual(self.call(bob, "/_session/login", body=form)[0], 401)
+            self.assertEqual(self.call(alice, "/_session/login", body=form, origin="https://" + bob)[0], 403)
+            cookie_a = self.login(alice, "alice")
+            cookie_b = self.login(bob, "bob")
+            self.assertEqual(self.call(bob, "/api/app/status", cookie=cookie_a)[0], 401)
+            self.assertEqual(self.call(alice, "/api/app/status", cookie=cookie_b)[0], 401)
+            self.assertIn(b'/_session', self.call(alice, "/", cookie=cookie_a)[2])
+            for host, cookie in ((alice, cookie_a), (bob, cookie_b)):
+                code, _, data = self.call(host, "/api/app/status", cookie=cookie)
+                self.assertEqual(code, 200, data)
+                self.assertIs(json.loads(data)["live_orders_enabled"], False)
+            code, _, _ = self.call(alice, "/api/watchlist/save", body=b'{"name":"alice-only","symbols":["TEST"]}', cookie=cookie_a)
+            self.assertEqual(code, 200)
+            for host, cookie, expected in ((alice, cookie_a, True), (bob, cookie_b, False)):
+                code, _, data = self.call(host, "/api/watchlist/list", body=b"{}", cookie=cookie)
+                self.assertEqual(code, 200, data)
+                self.assertEqual(b"alice-only" in data, expected)
+            self.assertEqual(self.call(alice, "/_session/logout", body=b"", cookie=cookie_a)[0], 303)
+            self.assertEqual(self.call(alice, "/api/app/status", cookie=cookie_a)[0], 401)
+            self.assertEqual(self.call(bob, "/api/app/status", cookie=cookie_b)[0], 200)
+            again = self.login(alice, "alice")
+            code, _, data = self.call(alice, "/api/pm/status", body=b"{}", cookie=again)
+            self.assertEqual(code, 200, data)
+            self.assertTrue(json.loads(data)["worker"]["running"])
+            self.assertIn(b"alice-only", self.call(alice, "/api/watchlist/list", body=b"{}", cookie=again)[2])
+
+    def start(self, name, count, key, cert):
+        workspace = self.root / name
+        market = workspace / "market"
+        workspace.mkdir(mode=0o700)
+        market.mkdir()
+        auth = DeskAuth(workspace / "auth" / "identity.db")
+        auth.bootstrap_owner(name, self.password)
+        with sqlite3.connect(market / "gb.db") as db:
+            db.execute("CREATE TABLE bars(instr,t,o,h,l,c,v,PRIMARY KEY(instr,t)) WITHOUT ROWID")
+            db.executemany("INSERT INTO bars VALUES('N50',?,100,105,99,101,500)",
+                           [((20787 * 1440 + 555) + i,) for i in range(count)])
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        host = f"{name}.localhost:{port}"
+        env = os.environ.copy()
+        env.pop("GB_MONGO_URI", None)
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--workspace", str(workspace), "--market-only",
+                                 "--cert", str(cert), "--key", str(key), "--port", str(port)],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        def stop():
+            proc.terminate()
+            proc.communicate(timeout=10)
+        self.addCleanup(stop)
+        for _ in range(150):
+            if proc.poll() is not None:
+                self.fail(proc.stderr.read().decode())
+            try:
+                if self.call(host, "/_session")[0] == 200:
+                    return host
+            except OSError:
+                pass
+            time.sleep(0.1)
+        self.fail("Private Builder did not start")
+
+    def login(self, host, username):
+        status, headers, _ = self.call(host, "/_session/login", body=urlencode(
+            dict(username=username, password=self.password)).encode())
+        self.assertEqual(status, 303)
+        cookie = headers["Set-Cookie"]
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(flag, cookie)
+        return cookie.split(";", 1)[0]
+
+    def call(self, host, path, *, body=None, cookie=None, origin=None):
+        conn = http.client.HTTPSConnection("127.0.0.1", int(host.split(":")[1]), context=self.tls, timeout=5)
+        try:
+            headers = {"Host": host}
+            if cookie:
+                headers["Cookie"] = cookie
+            if body is not None:
+                headers.update({"Origin": origin or "https://" + host,
+                                "Content-Type": "application/x-www-form-urlencoded" if path.startswith("/_session") else "application/json"})
+            conn.request("GET" if body is None else "POST", path, body, headers)
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            conn.close()

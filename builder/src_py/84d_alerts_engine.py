@@ -166,8 +166,6 @@ def _alert_loop():
     while True:
         try:
             run_rules()
-            for r_ in _q_pm_users():
-                pm_tick(r_)
         except Exception as e:
             ALERTS["last_err"] = str(e)[:150]
         time.sleep(120)
