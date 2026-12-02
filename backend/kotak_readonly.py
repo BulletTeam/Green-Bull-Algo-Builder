@@ -102,12 +102,14 @@ def login_inputs(consumer,mobile,ucc,totp,mpin):
     return consumer,mobile,ucc.strip(),totp.strip(),mpin.strip()
 
 
-def authenticate(session,consumer,mobile,ucc,totp,mpin):
+def authenticate(session,consumer,mobile,ucc,totp,mpin,*,feed=False):
     consumer,mobile,ucc,totp,mpin=login_inputs(consumer,mobile,ucc,totp,mpin)
     headers={"Authorization":secret(consumer),"neo-fin-key":"neotradeapi","Content-Type":"application/json"}
     view,sid,_=login_data(request(session,"POST",LOGIN,headers,json={"mobileNumber":mobile,"ucc":ucc,"totp":totp}),"View")
     token,sid,data=login_data(request(session,"POST",VALIDATE,{**headers,"Auth":view,"sid":sid},json={"mpin":mpin}),"Trade")
-    return base_url(data.get("baseUrl")),{"Auth":token,"Sid":sid,"neo-fin-key":"neotradeapi",
+    base=base_url(data.get("baseUrl"))
+    if feed:return data.get("feedUrl"),sid,ucc
+    return base,{"Auth":token,"Sid":sid,"neo-fin-key":"neotradeapi",
                                          "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded"}
 
 def text_field(value):
