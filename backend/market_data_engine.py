@@ -1,0 +1,158 @@
+"""Internal read-only orchestration of dedicated feeds and observation history."""
+from collections import deque
+from threading import Lock
+from time import monotonic_ns, time_ns
+from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
+from groww_stream import GrowwLtpSnapshots, SEGMENTS
+from observation_candles import ObservationCandles
+
+
+class _History:
+    def __init__(self, keys, interval, limit):
+        self.keys = frozenset(keys)
+        self.interval = interval
+        self.limit = limit
+        self.lock = Lock()
+        self.generation = None
+        self.bars = {}
+
+    def activate(self, generation):
+        with self.lock:
+            self.generation = generation
+            self.bars.clear()
+
+    def invalidate(self):
+        with self.lock:
+            self.generation = None
+            self.bars.clear()
+
+    def push(self, generation, rows):
+        with self.lock:
+            if generation != self.generation or generation is None:
+                raise FeedError('inactive candle generation')
+            for row in rows:
+                key = (row['segment'], row['token'])
+                if key not in self.keys:
+                    raise FeedError('unexpected instrument')
+                if key not in self.bars:
+                    self.bars[key] = (ObservationCandles('groww_sdk_snapshot', *key, self.interval),
+                                      deque(maxlen=self.limit))
+                acc, history = self.bars[key]
+                closed = acc.push(row)
+                if closed is not None:
+                    history.append(closed)
+
+    def snapshot(self, key):
+        with self.lock:
+            if self.generation is None or key not in self.bars:
+                return None
+            acc, history = self.bars[key]
+            return {'generation': self.generation, 'closed': [dict(x) for x in history],
+                    'current': acc.snapshot(), 'execution_eligible': False}
+
+
+class MarketDataEngine:
+    """Process-local, trusted backend only. No broker credentials or network routes.
+
+    An injected session factory must yield an already subscribed and authorized SDK
+    feed plus a cleanup callback. It must bound its own network operations.
+    """
+    def __init__(self, registry=None, *, history_limit=120):
+        if type(history_limit) is not int or not 1 <= history_limit <= 1000:
+            raise ValueError('invalid history limit')
+        self.registry = registry if registry is not None else DedicatedFeedRegistry()
+        self.history_limit = history_limit
+        self.lock = Lock()
+        self.histories = {}
+        self.closed = False
+
+    def start_groww(self, key, revision, instruments, open_feed, *,
+                    interval_seconds=1, poll_ms=100, max_age_ms=2000,
+                    attempts=2, retry_ms=1000, strategy_handlers=None,
+                    wall_clock=lambda:time_ns()//1000000):
+        if not isinstance(key, FeedKey) or key.provider != 'groww' or not callable(open_feed):
+            raise ValueError('invalid feed scope or factory')
+        if (type(poll_ms) is not int or not 50<=poll_ms<=5000 or
+                type(attempts) is not int or not 1<=attempts<=5 or
+                type(retry_ms) is not int or not 100<=retry_ms<=30000):
+            raise ValueError('invalid polling policy')
+        normalizer = GrowwLtpSnapshots(instruments, max_age_ms)
+        subscriptions = normalizer.subscriptions()
+        keys = [(SEGMENTS[(r['exchange'],r['segment'])],r['exchange_token']) for r in subscriptions]
+        ObservationCandles('groww_sdk_snapshot', *keys[0], interval_seconds)
+        history = _History(keys,interval_seconds,self.history_limit)
+
+        def runner(ctx):
+            try:
+                for attempt in range(attempts):
+                    ctx.check()
+                    gen=None
+                    cleanup=None
+                    try:
+                        adapter=GrowwLtpSnapshots(subscriptions,max_age_ms)
+                        feed,cleanup=open_feed(adapter.subscriptions())
+                        ctx.check()
+                        gen=ctx.connected()
+                        history.activate(gen)
+                        while not ctx.cancel.is_set():
+                            snapshot=feed.get_ltp()
+                            received=monotonic_ns()
+                            rows=adapter.normalize(snapshot,wall_clock())
+                            if rows:
+                                ctx.publish(gen,rows,received)
+                                history.push(gen,rows)
+                            ctx.cancel.wait(poll_ms/1000)
+                        return
+                    except (ConnectionError,TimeoutError):
+                        if attempt+1>=attempts:raise
+                    finally:
+                        history.invalidate()
+                        if gen is not None:ctx.disconnected(gen)
+                        if cleanup is not None:cleanup()
+                    if ctx.cancel.wait(retry_ms/1000):return
+            finally:
+                history.invalidate()
+
+        with self.lock:
+            if self.closed:raise FeedError('engine closed')
+            started=self.registry.start(key,revision,runner,strategy_handlers=strategy_handlers)
+            if started:
+                # Registry reaps exited workers; mirror the bounded active/terminal set.
+                for old,(old_revision,_) in list(self.histories.items()):
+                    try:status=self.registry.status(old,old_revision)
+                    except FeedError:status=None
+                    if status is None:del self.histories[old]
+                self.histories[key]=(revision,history)
+            return started
+
+    def latest(self,key,revision,segment,token,max_age_ms=500,*,index=None):
+        return self.registry.latest(key,revision,segment,token,max_age_ms,index=index)
+
+    def candles(self,key,revision,segment,token,max_age_ms=2000):
+        with self.lock:
+            entry=self.histories.get(key)
+            if entry is None:return None
+            if entry[0]!=revision:raise FeedError('credential_revision_changed')
+            # Do not expose disconnected or stale observations as active chart data.
+            if self.registry.latest(key,revision,segment,token,max_age_ms) is None:return None
+            return entry[1].snapshot((segment,token))
+
+    def status(self,key,revision):
+        return self.registry.status(key,revision)
+
+    def stop(self,key,revision,timeout=2):
+        with self.lock:
+            result=self.registry.stop(key,revision,timeout)
+            entry=self.histories.get(key)
+            if entry and entry[0]==revision:
+                entry[1].invalidate()
+                if result:del self.histories[key]
+            return result
+
+    def close(self):
+        with self.lock:
+            self.closed=True
+            for _,history in self.histories.values():history.invalidate()
+            result=self.registry.close()
+            if result:self.histories.clear()
+            return result
