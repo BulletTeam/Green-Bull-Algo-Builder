@@ -47,6 +47,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and hasattr(auth,'gb_ai_command'):
+        post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
+
     if operational and hasattr(auth,'instrument_research'):
         post_ops['/api/workspace/instrument/research']=('instrument_research',{'symbol','exchange'})
 

@@ -4,7 +4,7 @@ INSTRUMENT_HTML = """
 <div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div><div class="trade-actions research-trade"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></div>
 <div class="instrument-mini"><div class="research-row"><strong>Price history</strong><button id="instrumentExpand" type="button">↗ Advanced chart</button></div><p>Instrument-to-feed mapping not verified. Live chart unavailable.</p><div id="researchMini"></div><div id="researchCrosshair" role="status"></div><div class="research-row"><button type="button" class="research-range" data-bars="20">20 obs.</button><button type="button" class="research-range" data-bars="60">60 obs.</button><button type="button" class="research-range" data-bars="120">All</button></div></div>
 <div class="research-nav"><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
-<article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>My AI · Research Lab</h3><span class="research-state">Not connected</span></div><p>Dedicated AI research workspace</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
+<article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>GB AI · Research Lab</h3><span class="research-state">Not connected</span></div><button id="gbResearchOpen" type="button">Ask GB AI</button><p>Dedicated AI research workspace · Hey GB</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
 <article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
 <div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
 <article id="researchFundamentals" class="research-card"><h3>Fundamentals</h3><p>Valuation, ROE, ROCE, debt, ownership and peer comparison: source not connected.</p></article><article id="researchFinancials" class="research-card"><h3>Financials</h3><p>Revenue, earnings, cash flow and balance sheet: source not connected.</p></article>
@@ -113,7 +113,7 @@ for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{r
 function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
- clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
  hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
  for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
 }
@@ -130,6 +130,7 @@ function showInstrumentPage(id){
 }
 function openInstrument(item){
  if($('workspace').hidden)return;
+ resetGB();
  clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};ticketSide=null;
  $('instrumentTitle').textContent=item.symbol;$('instrumentIdentity').textContent=item.exchange+' · Unverified symbol';
  const h=instrumentHoldings.find(x=>x.symbol===item.symbol&&x.exchange===item.exchange);
@@ -140,7 +141,7 @@ function instrumentLink(item,generation){
  const btn=node('button',item.exchange+' '+item.symbol);btn.type='button';btn.className='instrument-link';
  btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
 }
-function backToWorkspace(){clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
+function backToWorkspace(){resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
 function openTicket(side,origin){
  if(!instrumentSelection||!['buy','sell'].includes(side))return;
  ticketSide=side;ticketOrigin=origin;$('ticketForm').reset();$('ticketResult').replaceChildren();
