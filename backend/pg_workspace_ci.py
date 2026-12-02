@@ -286,6 +286,57 @@ def exercise_workspace(pools,directory):
             assert retained["status"]=="session_retained" and retained["account_verified"]
             assert "synthetic-issued-token" not in str(retained)
             saved.assert_called_once()
+        # Authenticated chart routes; synthetic SDK callback only, real owner/session checks.
+        import time
+        chart_start="/api/workspace/charts/groww/start"
+        chart_read="/api/workspace/charts/groww/snapshot"
+        chart_stop="/api/workspace/charts/groww/stop"
+        chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=60)
+        class ChartFeed:
+            def subscribe_ltp(self,instruments,on_data_received):
+                self.cb=on_data_received
+            def get_ltp(self):return self.data
+            def emit(self,stamp,price):
+                self.data={"ltp":{"NSE":{"CASH":{"2885":{"tsInMillis":stamp,"ltp":price}}}}}
+                self.cb(None)
+        def chart_factory_fixture(*args,**kwargs):
+            assert args==("synthetic-issued-token","GROWWFIXTURE")
+            assert kwargs["seconds"]==120
+            def open_feed(inbox):
+                feed=ChartFeed()
+                inbox.subscribe(feed)
+                now=time.time_ns()//1000000
+                feed.emit(now-1100,100);feed.emit(now,101)
+                return lambda:None
+            return open_feed
+        with patch("pg_workspace.chart_factory",side_effect=chart_factory_fixture) as factory:
+            post(a,chart_start,chart_body,404)
+            post(a,chart_read,{"id":ga},404)
+            post(b,chart_stop,{"id":ga},404)
+            with client() as anonymous:post(anonymous,chart_start,chart_body,401)
+            post(o,chart_start,{**chart_body,'interval_seconds':1},400)
+            factory.assert_not_called()
+            assert post(o,chart_start,chart_body)["started"]
+            assert not post(o,chart_start,chart_body)["started"]
+            deadline=time.monotonic()+1.5
+            snapshot=post(o,chart_read,{"id":ga})
+            while not snapshot["chart"] and time.monotonic()<deadline:
+                time.sleep(.01);snapshot=post(o,chart_read,{"id":ga})
+            assert snapshot["chart"]["current"]["close"]=="101"
+            assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
+            assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            post(o,"/api/auth/logout",{})
+            post(o,chart_read,{"id":ga},401)
+            post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+            assert post(o,chart_read,{"id":ga})["state"]=="receiving"
+            deadline=time.monotonic()+2
+            while not post(o,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
+            assert post(o,chart_read,{"id":ga})["chart"] is None
+            assert post(o,chart_start,chart_body)["started"]
+            post(o,"/api/auth/logout-all",{})
+            post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+            assert post(o,chart_read,{"id":ga})["chart"] is None
+            assert post(o,chart_start,chart_body,400)["error"]=="connect_saved_broker_first"
         with patch("pg_workspace.totp_code",return_value="012345"),patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},{**report(),"complete":True})) as opened:
             post(a,connect,{"id":ka},404)
             r=post(o,connect,{"id":ka})

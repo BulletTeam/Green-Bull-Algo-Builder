@@ -6,6 +6,7 @@ from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
 from groww_stream import GrowwLtpSnapshots, SEGMENTS
 from groww_callback import GrowwCallbackInbox
 from observation_candles import ObservationCandles
+from observation_gaps import ObservationGaps
 
 
 class _History:
@@ -16,6 +17,7 @@ class _History:
         self.lock = Lock()
         self.generation = None
         self.bars = {}
+        self.gaps = {}
 
     def activate(self, generation):
         with self.lock:
@@ -40,6 +42,8 @@ class _History:
                                       deque(maxlen=self.limit))
                 acc, history = self.bars[key]
                 closed = acc.push(row)
+                if key not in self.gaps:self.gaps[key] = ObservationGaps(self.interval*1000,self.limit)
+                self.gaps[key].observe(generation,row['broker_time_ms'])
                 if closed is not None:
                     history.append(closed)
 
@@ -49,7 +53,7 @@ class _History:
                 return None
             acc, history = self.bars[key]
             return {'generation': self.generation, 'closed': [dict(x) for x in history],
-                    'current': acc.snapshot(), 'execution_eligible': False}
+                    'current': acc.snapshot(), 'gaps': self.gaps[key].snapshot(), 'execution_eligible': False}
 
 
 class MarketDataEngine:
@@ -152,8 +156,11 @@ class MarketDataEngine:
             if entry is None:return None
             if entry[0]!=revision:raise FeedError('credential_revision_changed')
             # Do not expose disconnected or stale observations as active chart data.
-            if self.registry.latest(key,revision,segment,token,max_age_ms) is None:return None
-            return entry[1].snapshot((segment,token))
+            observation=self.registry.latest(key,revision,segment,token,max_age_ms)
+            if observation is None:return None
+            chart=entry[1].snapshot((segment,token))
+            if chart is None or chart['generation']!=observation.get('feed_generation'):return None
+            return chart
 
     def status(self,key,revision):
         return self.registry.status(key,revision)

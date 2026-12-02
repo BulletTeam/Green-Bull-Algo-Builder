@@ -49,6 +49,33 @@ class Tests(unittest.TestCase):
         now[0]+=2000000001
         with self.assertRaisesRegex(RuntimeError,'stale_batch'):b.take(Event())
 
+    def test_reconnect_resets_history_and_stops(self):
+        engine=MarketDataEngine();self.addCleanup(engine.close)
+        key=FeedKey(uuid4(),uuid4(),'groww')
+        feeds=[];cleanups=[]
+        def factory(box):
+            sdk=SDK();box.subscribe(sdk);feeds.append((box,sdk))
+            return lambda:cleanups.append(sdk)
+        engine.start_groww(key,REV,INSTR,factory,callback_mode=True,
+            attempts=3,retry_ms=200,wall_clock=lambda:T+1000)
+        self.assertTrue(until(lambda:len(feeds)==1))
+        box,sdk=feeds[0];sdk.emit(T,100)
+        chart=lambda:engine.candles(key,REV,'nse_cm','2885',60000)
+        self.assertTrue(until(lambda:chart()))
+        first=chart()['generation']
+        box.transport_failed(retryable=True)
+        self.assertTrue(until(lambda:len(feeds)==2))
+        self.assertIsNone(chart())
+        feeds[1][1].emit(T+1000,110)
+        self.assertTrue(until(lambda:chart()))
+        self.assertNotEqual(chart()['generation'],first)
+        self.assertEqual(chart()['closed'],[])
+        self.assertEqual(chart()['current']['close'],'110')
+        self.assertEqual(len(cleanups),1)
+        self.assertTrue(engine.stop(key,REV))
+        self.assertEqual(len(cleanups),2)
+        self.assertIsNone(chart())
+
     def test_engine_pipeline(self):
         sdk=SDK();ready=Event();closed=Event();seen=[]
         engine=MarketDataEngine();self.addCleanup(engine.close)

@@ -1,0 +1,65 @@
+import unittest
+from collections import namedtuple
+from uuid import uuid4
+from chart_sessions import ChartSessions
+
+Key=namedtuple('Key','owner account provider')
+I=('NSE','CASH','2885')
+R='a'*64
+
+class Engine:
+    def __init__(self):self.workers={};self.stuck=False
+    def start_groww(self,key,revision,instruments,factory,**kwargs):
+        assert kwargs['callback_mode'] and kwargs['attempts']==3
+        self.workers[key]={'revision':revision,'state':'receiving','worker_alive':True};return True
+    def status(self,key,revision):
+        row=self.workers.get(key)
+        if row is not None:assert row['revision']==revision
+        return row
+    def candles(self,key,revision,segment,token,age):
+        assert (segment,token,age)==('nse_cm','2885',2000)
+        return {'current':{'close':'100'}} if self.workers[key]['state']=='receiving' else None
+    def stop(self,key,revision,timeout=.1):
+        assert self.workers[key]['revision']==revision
+        self.workers[key]['state']='stopping'
+        if self.stuck:return False
+        del self.workers[key];return True
+    def close(self):self.workers.clear();return True
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.engine=Engine();self.service=ChartSessions(self.engine)
+        self.a=Key(uuid4(),uuid4(),'groww');self.b=Key(uuid4(),self.a.account,'groww')
+        self.addCleanup(self.service.close)
+    def start(self,key=None,revision=R,instrument=I):
+        return self.service.start(key or self.a,revision,instrument,60,lambda _:None)
+    def test_scope_revision_and_duplicate(self):
+        self.assertTrue(self.start());self.assertFalse(self.start())
+        self.assertEqual(self.service.snapshot(self.a,R)['chart']['current']['close'],'100')
+        self.assertIsNone(self.service.snapshot(self.a,'b'*64)['chart'])
+        self.assertIsNone(self.service.snapshot(self.b,R)['chart'])
+        with self.assertRaisesRegex(ValueError,'stop_previous'):self.start(instrument=('NSE','CASH','1'))
+    def test_stop_and_restart(self):
+        self.start();self.assertTrue(self.service.stop(self.a))
+        self.assertIsNone(self.service.snapshot(self.a,R)['chart']);self.assertTrue(self.start())
+    def test_invalidate_exact_owner(self):
+        self.start();self.start(self.b);self.service.invalidate(owner=self.a.owner)
+        self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
+        self.assertIsNotNone(self.service.snapshot(self.b,R)['chart'])
+    def test_stuck_cannot_replace(self):
+        self.start();self.engine.stuck=True;self.assertFalse(self.service.stop(self.a))
+        self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
+        with self.assertRaises(ValueError):self.start(revision='b'*64)
+    def test_minimum_chart_interval(self):
+        for interval in (1,5,15,59,True,60.0,'60'):
+            with self.assertRaisesRegex(ValueError,'invalid_interval'):
+                self.service.start(self.a,R,I,interval,lambda _:None)
+        for interval in (60,300,900,3600):
+            self.assertTrue(self.service.start(self.a,R,I,interval,lambda _:None))
+            self.assertEqual(self.service.snapshot(self.a,R)['interval_seconds'],interval)
+            self.assertTrue(self.service.stop(self.a))
+    def test_closed(self):
+        self.service.close()
+        with self.assertRaises(ValueError):self.start()
+
+if __name__=='__main__':unittest.main()

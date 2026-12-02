@@ -87,6 +87,11 @@ def main():
         exercise_workspace(pools,directory)
         from pg_market_ci import exercise_market
         exercise_market(pools,Path(tmp.name))
+        # Earlier HTTP suites intentionally exercise login throttling and
+        # repeated sign-ins. The browser suite gets its own quota on this
+        # disposable cluster only; production rate limits are unchanged.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_workspace_browser import exercise_browser
         exercise_browser(pools,directory,Path(tmp.name))
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)

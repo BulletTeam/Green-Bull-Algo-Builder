@@ -60,11 +60,24 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.e.stop(self.key,REV))
         self.assertTrue(closed.is_set());self.assertIsNone(self.chart())
 
+    def test_minute_ohlc_preserves_subsecond_extremes(self):
+        from observation_candles import ObservationCandles
+        c=ObservationCandles('groww_sdk_snapshot','nse_cm','2885',60)
+        base=T//60000*60000
+        for offset,price in ((0,100),(120,108),(340,93),(990,102),(59999,104)):
+            self.assertIsNone(c.push(dict(source='groww_sdk_snapshot',segment='nse_cm',token='2885',
+                broker_time_ms=base+offset,ltp=str(price),execution_eligible=False)))
+        result=c.push(dict(source='groww_sdk_snapshot',segment='nse_cm',token='2885',
+            broker_time_ms=base+60000,ltp='105',execution_eligible=False))
+        self.assertEqual([result[k] for k in ('open','high','low','close')],['100','108','93','104'])
+        self.assertFalse(result['complete'])
     def test_history_bound_and_no_gap_fill(self):
         self.start(Feed([(T,100),(T+1000,101),(T+3000,103),(T+5000,105)]))
         self.assertTrue(until(lambda:(self.chart() or {}).get('current',{}).get('close')=='105'))
         c=self.chart();self.assertEqual([b['start_ms'] for b in c['closed']],[T+1000,T+3000])
         self.assertIsNone(c['current']['volume']);self.assertFalse(c['current']['complete'])
+        self.assertEqual(c['gaps']['count'],2)
+        self.assertEqual([g['unobserved_buckets'] for g in c['gaps']['items']],[1,1])
 
     def test_owner_isolation_and_revision(self):
         other=FeedKey(uuid4(),self.key.account,'groww')
@@ -86,6 +99,8 @@ class Tests(unittest.TestCase):
         self.assertTrue(until(lambda:(self.chart() or {}).get('current',{}).get('close')=='200'))
         self.assertEqual(len(opened),2);self.assertEqual(len(closed),1)
         self.assertEqual(self.chart()['generation'],2);self.assertEqual(self.chart()['closed'],[])
+        self.assertEqual(self.chart()['gaps']['items'][0]['reason'],'reconnect')
+        self.assertEqual(self.chart()['gaps']['items'][0]['previous_generation'],1)
 
     def test_stale_or_failed_feed_not_served(self):
         self.start(Feed([(T,100),ValueError('fixture private')]))
