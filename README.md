@@ -117,3 +117,12 @@ Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, �
 - **API:** `POST /api/ai/chat`, `/api/ai/analyze`, `/api/ai/psychology`, `/api/ai/manual`।
 
 *এটি শিক্ষামূলক পরিমাণগত বিশ্লেষণ; বিনিয়োগ পরামর্শ বা রিটার্নের নিশ্চয়তা নয়। F&O প্রিমিয়াম মডেল-অনুমান, মার্জিন আনুমানিক।*
+
+
+## Development policy — 2026-12-02
+- প্রতিটি কোড পরিবর্তনের সঙ্গে README.md ও builder/ARCHITECTURE.md আপডেট বাধ্যতামূলক।
+- পরিবর্তিত মডিউল, API, ডেটা-ফ্লো, সেটআপ, নিরাপত্তা, টেস্টের ফল ও অসম্পূর্ণ কাজ নথিভুক্ত করতে হবে।
+- Generated algo_builder.py সরাসরি সম্পাদনা নয়; source পরিবর্তন করে python make.py চালাতে হবে।
+- কোনো credential বা secret Git-এ রাখা যাবে না।
+- Pre-live backlog: বিদ্যমান Vault audit, secure login, database service accounts, PostgreSQL migration, integration tests ও app build। যাচাই শেষ না হওয়া পর্যন্ত real-order execution চালু করা যাবে না।
+- এই এন্ট্রি শুধু development policy; কোনো security implementation বা test completion দাবি করছে না।
