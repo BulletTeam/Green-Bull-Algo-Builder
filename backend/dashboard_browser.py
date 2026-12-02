@@ -339,6 +339,35 @@ def main():
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
                         expect(pane.locator('.tick2 .btn.full')).to_be_disabled()
                     print('NAVIGATION PAGE PASS:',tab,flush=True)
+                # Exercise real local HTTP order lifecycle with synthetic daily prices.
+                original_quote, original_now = gb.md_daily, gb._now
+                gb._now=lambda:'2026-12-02T09:00:00'
+                quote=[100]
+                gb.md_daily=lambda sym: ([(1796083200,quote[0],quote[0],quote[0],quote[0],100)],False,None)
+                try:
+                    def paper_post(action, body):
+                        response=page.request.post(url+'api/pm/'+action,data=body,headers={'Origin':url.rstrip('/'),'Content-Type':'application/json'})
+                        return response.json()
+                    order={'sym':'RELIANCE','side':'BUY','qty':1,'product':'CNC','otype':'LIMIT','price':100,'request_id':'browser-cancel-0001'}
+                    pending=paper_post('order',order)
+                    assert pending['ok'] and pending['order']['status']=='OPEN',pending
+                    assert paper_post('cancel',{'id':pending['order']['id']})['status']=='CANCELLED'
+                    assert paper_post('cancel',{'id':pending['order']['id']})['ok']
+                    assert not paper_post('cancel',{'id':'missing'})['ok']
+                    order.update(otype='MARKET',request_id='browser-market-0001')
+                    filled=paper_post('order',order)
+                    assert filled['ok'] and filled['order']['status']=='FILLED',filled
+                    assert paper_post('order',order)==filled
+                    assert not paper_post('cancel',{'id':filled['order']['id']})['ok']
+                    quote[0]=110
+                    assert paper_post('close',{'sym':'RELIANCE','product':'CNC'})['ok']
+                    ledger=paper_post('status',{})
+                    assert not ledger['positions'] and ledger['accounting']['complete'],ledger
+                    assert len(ledger['trades'])==1 and len(ledger['orders'])==2
+                    assert page.request.get(url+'api/pm/order').status==405
+                    print('PAPER HTTP PASS: cancel, fill, replay, close, accounting, POST-only',flush=True)
+                finally:
+                    gb.md_daily, gb._now=original_quote,original_now
                 page.evaluate("location.hash='scan'")
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
                 assert not errors,errors
