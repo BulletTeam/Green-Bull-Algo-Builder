@@ -6,21 +6,23 @@ import 'builder_launcher.dart';
 void main() => runApp(const GreenBullApp());
 
 class GreenBullApp extends StatelessWidget {
-  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder});
+  const GreenBullApp({super.key, this.request = localRequest, this.openBuilder = openLocalBuilder, this.openDesk = openPrivateDesk});
   final Future<Map<String, dynamic>> Function(bool) request;
   final Future<void> Function() openBuilder;
+  final Future<void> Function() openDesk;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     theme: ThemeData(colorSchemeSeed: Colors.green),
-    home: MarketStatus(request: request, openBuilder: openBuilder),
+    home: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk),
   );
 }
 
 class MarketStatus extends StatefulWidget {
-  const MarketStatus({super.key, required this.request, required this.openBuilder});
+  const MarketStatus({super.key, required this.request, required this.openBuilder, required this.openDesk});
   final Future<Map<String, dynamic>> Function(bool) request;
   final Future<void> Function() openBuilder;
+  final Future<void> Function() openDesk;
 
   @override
   State<MarketStatus> createState() => _MarketStatusState();
@@ -97,6 +99,21 @@ class _MarketStatusState extends State<MarketStatus> {
           },
           child: const Text('Algo Builder খুলুন'),
         ),
+        OutlinedButton(
+          onPressed: () async {
+            try {
+              await widget.openDesk();
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Private Desk খোলা যায়নি।')),
+                );
+              }
+            }
+          },
+          child: const Text('Secure Private Desk'),
+        ),
+        const Text('HTTPS Login (8443) · আলাদা ব্রাউজারে খুলবে। Local Builder এই লগইনে সুরক্ষিত নয়।'),
         OutlinedButton(
           onPressed: busy ? null : () => refresh(false),
           child: const Text('অবস্থা দেখুন'),

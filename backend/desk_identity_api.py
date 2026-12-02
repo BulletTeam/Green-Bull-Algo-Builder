@@ -15,6 +15,19 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 
 
+def unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError('Duplicate JSON key')
+        obj[key] = value
+    return obj
+
+
+def reject_json_constant(value):
+    raise ValueError('Invalid JSON constant')
+
+
 def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -70,7 +83,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 if len(raw)+len(chunk)>MAX_BODY:
                     return response({'error':'body_too_large'},413)
                 raw.extend(chunk)
-            body = json.loads(raw)
+            body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
             if not isinstance(body, dict):
                 raise ValueError('invalid body')
             if path == '/api/auth/login' and set(body)=={'username','password'}:
@@ -109,7 +122,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if code in ('invalid_token','authentication_required','invalid_credentials'):
                 return response({'error':'authentication_required'},401)
             return response({'error':code},429 if code=='rate_limited' else 403 if code=='forbidden' else 404 if code=='not_found' else 400)
-        except (ValueError,TypeError):
+        except (ValueError,TypeError,RecursionError):
             return response({'error':'invalid_request'},400)
         except Exception:
             return response({'error':'identity_service_unavailable'},503)
