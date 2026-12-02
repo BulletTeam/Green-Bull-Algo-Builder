@@ -39,6 +39,12 @@ class Tests(unittest.TestCase):
         r=replay(rows(81,lambda i:100+i if i<51 else 151-(i-50)*3))
         self.assertGreater(D(r['metrics']['endpoint_drawdown_pct']),0)
 
+    def test_replay_cost_sensitivity(self):
+        r=replay(rows(81))
+        self.assertEqual(r['cost_sensitivity'][1]['rule_return_pct'],r['metrics']['strategy_return_pct'])
+        self.assertEqual(r['cost_sensitivity'][1]['benchmark_return_pct'],r['metrics']['benchmark_return_pct'])
+        self.assertEqual(replay(rows(80))['cost_sensitivity'],[])
+
     def test_current_matches_replay(self):
         a=rows(81)
         self.assertIsNone(current_rule(a[:49]))

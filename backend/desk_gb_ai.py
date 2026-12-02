@@ -32,6 +32,8 @@ function drawGBValidation(v){
    const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',v.metrics[key]??'Unavailable'));metrics.append(box);
   }
   host.append(metrics);
+  host.append(node('h4','Transaction cost sensitivity · unchanged signals'));
+  for(const s of v.cost_sensitivity)host.append(node('p',s.cost_bps_per_side+' bps/side · Rule '+s.rule_return_pct+'% · Rolling benchmark '+s.benchmark_return_pct+'%'));
   const wrap=node('div','');wrap.className='gb-replay-scroll';const table=node('table',''),head=node('thead',''),hr=node('tr',''),body=node('tbody','');
   const cols=[['signal_day','Signal date'],['entry_day','Entry open'],['exit_day','Exit open'],['signal','Rule'],['efficiency_ratio14','ER14'],['net_return_pct','Rule net %'],['benchmark_return_pct','Benchmark %'],['strategy_index','Rule index'],['benchmark_index','Benchmark index']];
   for(const [,label] of cols)hr.append(node('th',label));head.append(hr);
@@ -71,6 +73,13 @@ $('gbForm').onsubmit=async e=>{
   if(r.fetched_at)result.append(node('p','Fetched: '+r.fetched_at));
   if(r.evidence.length){const list=node('ul','');for(const v of r.evidence)list.append(node('li',v.label+': '+(v.value??'Unavailable')));result.append(list);}
   if(r.rule_analysis)result.append(node('p','Historical rule state (not an order): '+r.rule_analysis.signal+' · ER14 '+r.rule_analysis.efficiency_ratio14+' · '+r.rule_analysis.as_of));
+  if(r.quant_features){
+   result.append(node('h3','Quant X-Ray · v4-derived features'),node('p','Observation-based historical statistics, not annualized. No statistical significance or trade recommendation implied.'));
+   const fields=[['variance_ratio5_60','5-step variance ratio (60 returns)'],['trend90_r2','Log trend R² (90 observations)'],['trend90_log_slope_pct','Log trend slope % per observation (90 observations)'],['true_range_ratio10_50','True range mean ratio 10/50'],['contracting_ranges30','Three consecutive 10-observation ranges contracting'],['downside_deviation60_pct','Downside deviation % (60 returns, zero target)']];
+   const grid=node('div','');grid.className='research-grid';
+   for(const [key,label] of fields){const box=node('div','');box.className='research-metric';const value=r.quant_features[key];box.append(node('span',label),node('strong',value===true?'Yes':value===false?'No':value??'Unavailable'));grid.append(box);}
+   result.append(grid);
+  }
   if(r.validation)drawGBValidation(r.validation);
   for(const warning of r.limitations||[])result.append(node('p',warning));
   if(r.task==='help'||r.task==='unsupported'){const list=node('ul','');for(const cmd of r.commands)list.append(node('li',cmd));result.append(list);}

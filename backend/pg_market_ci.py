@@ -68,6 +68,9 @@ def exercise_market(pools,root):
             assert bt.json()["validation"]["status"]=="insufficient_history"
             assert bt.json()["validation"]["metrics"] is None and bt.json()["rule_analysis"] is None
             assert bt.json()["validation"]["execution_eligible"] is False
+            assert bt.json()["validation"]["cost_sensitivity"]==[]
+            assert len(bt.json()["quant_features"])==6
+            assert all(v is None for v in bt.json()["quant_features"].values())
             assert c.post(command,json={"command":"Hey GB buy NSE:FIXTUREA","context":None}).json()["task"]=="unsupported"
             assert c.post(command,json={"command":"Hey GB","context":{"owner_id":"fake"}}).status_code==400
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
