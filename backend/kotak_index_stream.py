@@ -112,6 +112,38 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),dep
     if scales is None:raise NeoError("feed_auth_timeout")
     return count
 
+
+def dedicated_kotak_runner(open_session, *, subscriptions=(), depth=False, seconds=120):
+    """Internal adapter for DedicatedFeedRegistry; one bounded read-only attempt.
+
+    A trusted backend must supply an already scoped, authorized session factory
+    returning (websocket, ucc, sid). No credentials are accepted from HTTP here.
+    The factory must enforce TLS, fixed broker endpoints and bounded timeouts.
+    """
+    if not callable(open_session) or type(seconds) is not int or not 5<=seconds<=120:
+        raise ValueError("invalid dedicated runner")
+    scrips=parse_subscriptions(subscriptions) if subscriptions else ()
+    if depth and not scrips:raise ValueError("depth requires scrips")
+
+    def runner(context):
+        context.check()
+        ws,ucc,sid=open_session()
+        generation=None
+        try:
+            context.check()
+            def authenticated():
+                nonlocal generation
+                generation=context.connected()
+            run_connection(ws,ucc,sid,time.monotonic()+seconds,lambda _:None,
+                           scrips=scrips,depth=depth,on_authenticated=authenticated,
+                           publish_batch=lambda rows,received:context.publish(generation,rows,received),
+                           check_writer=context.check)
+        finally:
+            context.disconnected(generation)
+            ws.close(timeout=1)
+    return runner
+
+
 def main(argv=None):
     import argparse
     import getpass

@@ -100,3 +100,18 @@ class Tests(unittest.TestCase):
                     self.assertEqual([row[0] for row in db.execute("SELECT kind FROM events ORDER BY seq")],
                         ["attempt_started","authenticated","tick","attempt_ended","probe_finished"])
             finally:writer.close()
+    def test_dedicated_runner_callbacks_and_close(self):
+        from kotak_index_stream import dedicated_kotak_runner
+        from unittest.mock import patch
+        ws=Mock();ctx=Mock();ctx.connected.return_value=7
+        def receive(*args,**kwargs):
+            kwargs["on_authenticated"]()
+            kwargs["publish_batch"]([{"execution_eligible":False}],123)
+            kwargs["check_writer"]()
+        with patch("kotak_index_stream.run_connection",side_effect=receive) as receive_mock:
+            runner=dedicated_kotak_runner(lambda:(ws,"TEST","fixture-sid"))
+            runner(ctx)
+            self.assertEqual(receive_mock.call_count,1)
+        ctx.publish.assert_called_once_with(7,[{"execution_eligible":False}],123)
+        ctx.disconnected.assert_called_once_with(7)
+        ws.close.assert_called_once_with(timeout=1)
