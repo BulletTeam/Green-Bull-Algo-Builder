@@ -49,19 +49,18 @@ def upsert(c, instr, rows):
 
 
 def summary(c, instr):
-    n, t0, t1, days = c.execute(
-        "SELECT COUNT(*), MIN(t), MAX(t), COUNT(DISTINCT t/1440) FROM bars WHERE instr=?", (instr,)
+    """One consistent SQLite statement for candle counts and quality metrics."""
+    n, t0, t1, days, bad, short = c.execute(
+        """SELECT COALESCE(SUM(n),0), MIN(t0), MAX(t1), COUNT(*),
+                  COALESCE(SUM(bad),0), COALESCE(SUM(n < 360),0)
+           FROM (SELECT COUNT(*) n, MIN(t) t0, MAX(t) t1,
+                        SUM(CASE WHEN h < MAX(o,c) - 1e-6 OR l > MIN(o,c) + 1e-6
+                                 THEN 1 ELSE 0 END) bad
+                 FROM bars WHERE instr=? GROUP BY t/1440)""",
+        (instr,),
     ).fetchone()
     if not n:
         return {"bars": 0}
-    bad = c.execute(
-        "SELECT COUNT(*) FROM bars WHERE instr=? AND (h < MAX(o,c) - 1e-6 OR l > MIN(o,c) + 1e-6)",
-        (instr,),
-    ).fetchone()[0]
-    short = c.execute(
-        "SELECT COUNT(*) FROM (SELECT t/1440 d FROM bars WHERE instr=? GROUP BY d HAVING COUNT(*) < 360)",
-        (instr,),
-    ).fetchone()[0]
     epoch = dt.date(1970, 1, 1)
     return {
         "bars": n,
