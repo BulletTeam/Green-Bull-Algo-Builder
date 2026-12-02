@@ -6,6 +6,7 @@ trap 'rm -rf "$work"' EXIT
 flutter create --empty --no-pub --platforms=android --org app.greenbull --project-name green_bull "$work/app"
 cd "$work/app"
 cp "$src/lib/"*.dart lib/
+cp "$src/android_src/"*.kt android/app/src/main/kotlin/app/greenbull/green_bull/
 mkdir -p test android/app/src/main/res/xml
 cp "$src/test/widget_test.dart" test/widget_test.dart
 cp "$src/network_security_config.xml" android/app/src/main/res/xml/
@@ -20,6 +21,7 @@ tree.getroot().insert(0, ET.Element('uses-permission', {f'{{{uri}}}name':'androi
 app = tree.getroot().find('application')
 app.set(f'{{{uri}}}networkSecurityConfig', '@xml/network_security_config')
 app.set(f'{{{uri}}}label', 'Green Bull')
+ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
 PY
 dart "$src/tool/check_api.dart"
