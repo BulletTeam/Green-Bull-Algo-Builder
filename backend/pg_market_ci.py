@@ -40,6 +40,8 @@ def exercise_market(pools,root):
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        command="/api/workspace/gb-ai/command"
+        assert c.post(command,json={"command":"Hey GB","context":None}).status_code==401
         research="/api/workspace/instrument/research"
         assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"}).status_code==401
         assert c.get("/api/admin/data-center").status_code==401
@@ -55,6 +57,13 @@ def exercise_market(pools,root):
             assert data["live"] is False and data["ai_status"]=="not_connected"
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None
+            gb=c.post(command,json={"command":"Hey GB risk","context":{"symbol":"FIXTUREA","exchange":"NSE"}})
+            assert gb.status_code==200,gb.text
+            assert gb.json()["brand"]=="GB AI" and gb.json()["as_of"]=="2026-01-06"
+            assert gb.json()["model_connected"] is False and gb.json()["execution_eligible"] is False
+            assert gb.json()["evidence"][0]["value"] is None
+            assert c.post(command,json={"command":"Hey GB buy NSE:FIXTUREA","context":None}).json()["task"]=="unsupported"
+            assert c.post(command,json={"command":"Hey GB","context":{"owner_id":"fake"}}).status_code==400
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
             assert c.post(research,json={"symbol":"MISSING","exchange":"NSE"}).json()["status"]=="catalog_unavailable"
             assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE","owner_id":"fake"}).status_code==400

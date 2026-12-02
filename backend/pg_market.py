@@ -18,6 +18,7 @@ from sqlalchemy import text
 from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
+from gb_ai import parse_command, reply
 
 IST=ZoneInfo("Asia/Kolkata")
 NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
@@ -153,6 +154,13 @@ def coverage(pool):
             "note":"Stored Yahoo observations; registered catalog is not a current exchange universe. Multiple revisions count separately; not session completeness."}
 
 class MarketMixin:
+    def gb_ai_command(self,token,body):
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+        task,selection=parse_command(body["command"],body["context"])
+        data=self.instrument_research(token,selection) if task in ("research","risk") and selection else None
+        return reply(task,selection,data)
+
     def instrument_research(self,token,body):
         with self.identity.transaction() as c:
             self.principal(c,token)
