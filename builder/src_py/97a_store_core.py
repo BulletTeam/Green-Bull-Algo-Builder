@@ -447,3 +447,35 @@ class StoreCommon:
         return out
 
 
+
+
+# Authentication primitives; HTTP integration is a separate step.
+AUTH_ITERATIONS = 600000
+
+def auth_hash_password(password):
+    if not isinstance(password, str) or not 12 <= len(password) <= 1024:
+        raise ValueError("Password must contain 12 to 1024 characters")
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, AUTH_ITERATIONS)
+    return "pbkdf2_sha256$%d$%s$%s" % (AUTH_ITERATIONS, salt.hex(), digest.hex())
+
+def auth_verify_password(password, encoded):
+    try:
+        if not isinstance(password, str) or len(password) > 1024:
+            return False
+        scheme, rounds, salt, digest = encoded.split("$")
+        if scheme != "pbkdf2_sha256" or int(rounds) != AUTH_ITERATIONS:
+            return False
+        salt, digest = bytes.fromhex(salt), bytes.fromhex(digest)
+        if len(salt) != 16 or len(digest) != 32:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, AUTH_ITERATIONS)
+        return hmac.compare_digest(actual, digest)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+def auth_new_session_token():
+    return secrets.token_urlsafe(32)
+
+def auth_session_digest(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
