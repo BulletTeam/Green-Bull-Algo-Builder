@@ -5,3 +5,7 @@
 Termux-এ repository-র backend ফোল্ডার থেকে `uvicorn app:app --host 127.0.0.1 --port 8000` চালান। এই পোর্ট market API-র জন্য খালি রাখতে হবে।
 
 Flutter 3.50.1, Android SDK, JDK ও Python 3 সহ Linux-এ `bash flutter_app/build.sh` চালালে একটি অস্থায়ী Android project-এ widget tests, analysis ও debug APK build হয়। আউটপুট `flutter_app/build/green-bull-debug.apk`। GitHub Actions-এ একই APK সফল build-এর artifacts-এ পাওয়া যায়।
+
+## Local Android and Builder services
+
+From the repository root, run `python backend/local_start.py market` in one Termux session and `python backend/local_start.py builder` in a second. The existing Android market client remains on `127.0.0.1:8000`; open `http://127.0.0.1:8001` in the phone browser for the original Builder. Stop any old server on the corresponding port first. Both commands stay in the foreground. Builder starts in market-only mode to limit memory use; opt into option-history loading with `python backend/local_start.py builder --full-builder --from 2026-11-01` (choose dates appropriate to the available history). The launcher does not change database schemas, authentication or live-order settings; existing Builder startup behavior is unchanged. Do not expose either service publicly. Run `python -m unittest discover -s backend -p 'test_local_start.py' -v`. Four isolated launcher tests passed; they mock process launch, and do not establish real two-service operation on Android. Native Flutter Builder integration and a new APK remain pending.
