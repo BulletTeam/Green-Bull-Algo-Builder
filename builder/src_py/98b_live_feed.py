@@ -34,17 +34,13 @@ class UpstoxFeed:
         self._tl = threading.local()
 
     def token(self):
-        """প্রথমে প্রোফাইলের টোকেন, না থাকলে upstox_token.txt"""
-        t = ""
-        try:
-            t = (self.token_fn() or "").strip() if self.token_fn else ""
-        except Exception:
-            t = ""
-        if not t:
-            if not os.path.exists(self.token_file):
-                raise ValueError("টোকেন নেই — প্রোফাইল হাবে Upstox Access Token দিন (বা %s রাখুন)" % self.token_file)
-            t = open(self.token_file, encoding="utf-8").read().strip()
-        return t
+        if self.token_fn is not None:
+            token = (self.token_fn() or "").strip()
+            if not token:
+                raise ValueError("প্রোফাইল হাবে Upstox Access Token দিন")
+            return token
+        with open(self.token_file, encoding="utf-8") as src:
+            return src.read().strip()
 
     def has_token(self):
         try:
@@ -128,14 +124,15 @@ class UpstoxFeed:
 LIVE_FEEDS = {"upstox": UpstoxFeed}
 
 
-def make_feed(name):
+def make_feed(name, uid=None):
     cls = LIVE_FEEDS.get(name)
     if cls is None:
         raise ValueError("এই ব্রোকারের ফিড এখনো নেই: %s" % name)
     src = DATA.get("src") or {}
-    uid = get_current_user()
+    uid = get_current_user() if uid is None else uid
     feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
-    feed.token_fn = lambda: profile_token(uid, "upstox")
+    if STORE is not None:
+        feed.token_fn = lambda: profile_token(uid, "upstox")
     return feed
 
 

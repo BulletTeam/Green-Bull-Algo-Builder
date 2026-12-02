@@ -121,3 +121,5 @@ Order previews in the private HTTPS desk resolve account ownership inside the se
 The Android market service validates the HTTP Host, loopback peer and browser origin before reading status or scheduling downloads. Status bypasses browser caches. Worker startup failure resets the running flag so later requests can retry.
 
 The Android application ID is `app.greenbull.green_bull`.
+
+Paper start, stop, reset and load share a lifecycle lock. New session IDs include a random suffix. Loaded sessions acquire the owner from the scoped store lookup. Paper market-data workers capture that owner before starting and obtain only that profile's credential. File-only feeds continue to work without a profile store.

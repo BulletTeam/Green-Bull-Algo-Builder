@@ -164,3 +164,5 @@ The authenticated PostgreSQL desk accepts a limit-order preview for an assigned 
 The market API requires a same-device connection for status and updates. Use 127.0.0.1 or localhost as the host. Browser requests must use the service's own origin. Failed update workers can be retried, and status reports provider error types without exposing raw provider messages.
 
 The Android application ID is `app.greenbull.green_bull`.
+
+Local paper sessions bind status, stop/reset and live-feed credentials to their starting profile. A missing profile token stops the feed. Replays and previously saved sessions remain available through the owning profile.
