@@ -171,7 +171,7 @@ def load_data(spot_csv, opt_dir, log=print):
 INSTR_NAMES = {"BN": "BankNifty", "N50": "Nifty 50", "FIN": "FinNifty", "SEN": "Sensex"}
 
 
-def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
+def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
     """নতুন SQLite ডেটা (gb.db স্পট + gb_opt.db অপশন) থেকে D বানায়। d0/d1 = 'YYYY-MM-DD' (ঐচ্ছিক)।
     ফাঁকা থাকলে সব ডেটা (সময় ও মেমোরি বেশি লাগে; দরকারে তারিখ সীমা দিন)।"""
     import sqlite3
@@ -224,9 +224,17 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
             lo_t, hi_t = day0 * 1440, (day1 + 1) * 1440
+            used=0
             for n, (cid, ex_s, typ, stk, lot) in enumerate(ks, 1):
-                r = oc.execute("SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t",
-                               (cid, lo_t, hi_t)).fetchall()
+                query="SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
+                args=(cid,lo_t,hi_t)
+                if option_limit is not None:
+                    query+=" LIMIT ?"
+                    args+=(option_limit-used+1,)
+                r=oc.execute(query,args).fetchall()
+                used+=len(r)
+                if option_limit is not None and used>option_limit:
+                    raise ValueError("Option candle budget exceeded; choose a shorter date range")
                 if not r:
                     continue
                 b = np.array(r, dtype="int64")
@@ -247,10 +255,10 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     return D
 
 
-def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
+def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
     """SQLite থেকে লোড; প্রথমবারের পর ডিস্ক-ক্যাশ (pickle) থেকে কয়েক সেকেন্ডে। ডেটাবেস বদলালে (আপডেট) ক্যাশ নিজে বাতিল।"""
-    if spot_only:
-        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=True)
+    if spot_only or option_limit is not None:
+        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=spot_only, option_limit=option_limit)
     import pickle, hashlib
     global BASE_TF
     try:
@@ -3481,16 +3489,20 @@ def scan(p, entries=None):
                "spark": [round(float(x), 2) for x in c[-30:]]}
         rows.append(row)
 
+    return scan_summary(rows,p,demo,errs)
+
+
+def scan_summary(rows,p,demo=False,errs=()):
+    rows=[r for r in rows if p.get("sector") in (None,"","All",r["sector"])]
     def ok(r):
         if p.get("signal") and p["signal"] != "ALL" and r["signal"] != p["signal"]:
             return False
         if p.get("q") and p["q"].upper() not in r["sym"]:
             return False
-        if r["rsi"] is not None:
-            if p.get("rsi_min") not in (None, "") and r["rsi"] < float(p["rsi_min"]):
-                return False
-            if p.get("rsi_max") not in (None, "") and r["rsi"] > float(p["rsi_max"]):
-                return False
+        if p.get("rsi_min") not in (None,"") and (r["rsi"] is None or r["rsi"]<float(p["rsi_min"])):
+            return False
+        if p.get("rsi_max") not in (None,"") and (r["rsi"] is None or r["rsi"]>float(p["rsi_max"])):
+            return False
         if p.get("adx_min") not in (None, "") and (r["adx"] is None or r["adx"] < float(p["adx_min"])):
             return False
         ae = int(p.get("above_ema") or 0)
@@ -3504,7 +3516,7 @@ def scan(p, entries=None):
     srt = sorted(rows, key=lambda r: r["pct"])
     nb = sum(1 for r in rows if r["signal"] == "BUY")
     ns = sum(1 for r in rows if r["signal"] == "SELL")
-    return {"rows": res, "total": len(rows), "demo": demo, "errors": errs[:3],
+    return {"rows": res, "total": len(rows), "demo": demo, "errors": list(errs[:3]),
             "sectors": [{"name": k, "pct": float(np.mean(v)), "n": len(v)} for k, v in sorted(sec.items(), key=lambda kv: -np.mean(kv[1]))],
             "gainers": [r for r in reversed(srt) if r["pct"]>0][:5], "losers": [r for r in srt if r["pct"]<0][:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
             "insight": scan_insight(rows, nb, ns)}
@@ -6064,6 +6076,9 @@ def analyze_equity_full(sym, horizon="both", capital=500000, risk_pct=1.0, holdi
         "verdict": top, "best_horizon": best, "ltp": _f(st["ltp"], 2), "regime": reg, "scorecard": srow, "ou": ou, "vcp": vc,
         "residual_momentum": rm, "trend": ts, "liquidity": am, "downside_dev_pct": dsd, "smc": smc, "stats": {k: _f(v, 3) for k, v in st.items()},
         "fundamentals": info, "plans": plans, "summary": "। ".join(parts) + "।", "bars": len(rows),
+        "provenance": {"source":"provided_data" if data_override is not None else "yahoo_local", "asof":(_ai_dt.date(1970,1,1)+_ai_dt.timedelta(days=int(rows[-1][0])//86400)).isoformat(),
+                       "benchmark_asof":(_ai_dt.date(1970,1,1)+_ai_dt.timedelta(days=int(brows[-1][0])//86400)).isoformat() if brows else None,
+                       "daily_bars":len(rows),"fundamentals_available":bool(info),"ranked_symbols":len(uni.get("rows",[])),"requested_symbols":uni.get("requested_symbols")},
         "universe_rank": {"n": len(uni.get("rows", [])), "longterm_rank": (1 + [r["sym"] for r in uni.get("rows", [])].index(sym)) if srow else None},
     })
     return out
@@ -9711,36 +9726,103 @@ def db_scan_entries(c, today, coverage):
         yield sym,sector,daily,False,None
 
 
-def scan(p):
-    started=time.monotonic()
-    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
-    error=None
-    if MD_SRC.get('pref')=='demo':
-        result=_DB_ORIGINAL_SCAN(p, entries=())
-        result['demo']=True
-        error='DEMO analytics disabled'
-    else:
+_DB_SCAN_LOCK=threading.Lock()
+_DB_SCAN_CACHE={'key':None,'at':0,'value':None}
+_DB_RANK_SIGNATURE=None
+
+def db_equity_signature(home):
+    stamps=[]
+    for suffix in ('','-wal'):
         try:
-            with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
-                c.execute('BEGIN')
-                result=_DB_ORIGINAL_SCAN(p, entries=db_scan_entries(c,db_market_today(),coverage))
-        except (OSError,_db_sql.Error) as exc:
-            result=_DB_ORIGINAL_SCAN(p, entries=())
-            error='Local equity database unavailable: '+type(exc).__name__
-        if error is None and not coverage['eligible_symbols']:
-            error='No verified recent stock history with at least 60 valid daily candles'
+            s=(home/('gb_equity.db'+suffix)).stat()
+            stamps.append((s.st_ino,s.st_size,s.st_mtime_ns))
+        except OSError:
+            stamps.append(None)
+    return tuple(stamps)
+
+
+def _db_scan_snapshot(home,today):
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    try:
+        with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+            deadline=time.monotonic()+25
+            c.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+            c.execute('BEGIN')
+            result=_DB_ORIGINAL_SCAN({}, entries=db_scan_entries(c,today,coverage))
+    except (OSError,_db_sql.Error) as exc:
+        result=_DB_ORIGINAL_SCAN({}, entries=())
+        result['errors']=['Local equity database unavailable: '+type(exc).__name__]
     result.update(coverage)
-    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
-    result['elapsed_ms']=round((time.monotonic()-started)*1000)
-    if error: result['errors']=[error]
+    if not result['errors'] and not coverage['eligible_symbols']:
+        result['errors']=['No verified recent stock history with at least 60 valid daily candles']
     return result
 
 
-def score_universe_quant(*args,**kwargs):
+def scan(p):
+    import copy
+    started=time.monotonic()
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    cached=False
+    if MD_SRC.get('pref')=='demo':
+        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result.update(coverage,demo=True,errors=['DEMO analytics disabled'])
+    elif not _DB_SCAN_LOCK.acquire(timeout=30):
+        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result.update(coverage,errors=['Scanner busy — retry'])
+    else:
+        try:
+            home=db_market_home()
+            today=db_market_today()
+            key=(str(home),today,db_equity_signature(home))
+            hit=_DB_SCAN_CACHE
+            if hit['key']==key and hit['value'] is not None and time.monotonic()-hit['at']<30 and not p.get('refresh'):
+                snapshot=hit['value']
+                cached=True
+            else:
+                snapshot=_db_scan_snapshot(home,today)
+                if snapshot.get('eligible_symbols') and not snapshot['errors'] and key[2]==db_equity_signature(home):
+                    hit.update(key=key,at=time.monotonic(),value=snapshot)
+                else:
+                    hit.update(key=None,value=None)
+            result=scan_summary(snapshot['rows'],p,False,snapshot['errors'])
+            result.update({k:snapshot.get(k) for k in ('universe_total','history_symbols','eligible_symbols','excluded_symbols','ambiguous_symbols','asof')})
+            result=copy.deepcopy(result)
+        finally:
+            _DB_SCAN_LOCK.release()
+    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted. Individual dates may differ.'
+    result['source']='yahoo_local'
+    result['cached']=cached
+    result['elapsed_ms']=round((time.monotonic()-started)*1000)
+    return result
+
+
+def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,data_override=None):
+    if data_override is not None:
+        return _DB_ORIGINAL_SCORE(syms,include_fundamentals,delivery_map,data_override)
     db_refresh_universe()
-    if MD_SRC.get('pref')=='demo' and kwargs.get('data_override') is None:
+    if MD_SRC.get('pref')=='demo':
         return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
-    return _DB_ORIGINAL_SCORE(*args,**kwargs)
+    requested=list(dict.fromkeys(syms or [s for s,_ in UNIVERSE]))
+    try:
+        with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
+            first=(db_market_today()-_db_dt.timedelta(days=740)).isoformat()
+            end=db_market_today().isoformat()
+            available={s for s, in c.execute("""SELECT u.symbol FROM universe u WHERE u.active=1
+                AND EXISTS(SELECT 1 FROM daily_bars b WHERE b.isin=u.isin AND b.source='yahoo' AND b.day>=? AND b.day<?)""",(first,end))}
+    except (OSError,_db_sql.Error):
+        available=set()
+    covered=[s for s in requested if s in available]
+    if not covered:
+        return {'ok':False,'demo_blocked':False,'rows':[],'error':'No local equity histories for ranking','requested_symbols':len(requested),'history_symbols':0}
+    key=(str(db_market_home()),db_market_today(),db_equity_signature(db_market_home()))
+    global _DB_RANK_SIGNATURE
+    with _AI_UNI_LOCK:
+        if _DB_RANK_SIGNATURE!=key:
+            _AI_UNI_CACHE.clear()
+            _DB_RANK_SIGNATURE=key
+    result=dict(_DB_ORIGINAL_SCORE(covered,include_fundamentals,delivery_map,data_override))
+    result.update(requested_symbols=len(requested),history_symbols=len(covered),source='yahoo_local')
+    return result
 
 
 def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=None,data_override=None,include_fundamentals=True):
@@ -13399,6 +13481,8 @@ def start_job(kind, payload):
             t0 = dt.datetime.now()
             try:
                 prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
+                if (DATA.get("src") or {}).get("market_only"):
+                    raise ValueError("Backtest workspace is not loaded")
                 D = DATA["D"]
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
@@ -13441,6 +13525,33 @@ def start_job(kind, payload):
     return jid
 
 
+MOBILE_OPTION_LIMIT=1000000
+MOBILE_MAX_DAYS=31
+
+def mobile_workspace_load(src, inst, d0, d1, workspace):
+    # Caller owns RUN_LOCK; keep current workspace intact if the load fails.
+    global BASE_TF
+    if workspace not in ('market','backtest'):
+        raise ValueError('Unknown workspace')
+    if inst not in INSTR_NAMES:
+        raise ValueError('Unknown index')
+    if not d0 or not d1 or not 0<=day_int(d1)-day_int(d0)<MOBILE_MAX_DAYS:
+        raise ValueError('Select an explicit date range of at most 31 calendar days')
+    old_base=BASE_TF
+    try:
+        new=load_db(src['db_dir'],inst,d0,d1,spot_only=workspace=='market',
+                    option_limit=MOBILE_OPTION_LIMIT if workspace=='backtest' else None)
+        if workspace=='backtest' and not new.opt:
+            raise ValueError('No option candles in the selected range')
+    except Exception:
+        BASE_TF=old_base
+        raise
+    updated=dict(src,inst=inst,name=INSTR_NAMES[inst],market_only=workspace=='market',
+                 mobile_runtime=True,**{'from':day_str(new.du[0]),'to':day_str(new.du[-1])})
+    DATA.update(D=new,src=updated)
+    return new
+
+
 def data_info():
     D = DATA["D"]
     ex = []
@@ -13452,7 +13563,7 @@ def data_info():
     return {"spot_from": day_str(D.du[0]), "spot_to": day_str(D.du[-1]), "spot_days": int(len(D.du)),
             "expiries": ex, "contracts": len(D.opt), "base": BASE_TF,
             "name": src.get("name", "BankNifty"), "inst": src.get("inst", ""), "mode": src.get("mode", "csv"),
-            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")),
+            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")), "mobile_runtime": bool(src.get("mobile_runtime")),
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
@@ -13538,7 +13649,7 @@ class Handler(BaseHTTPRequestHandler):
                     CHART_CFG.pop(next(iter(CHART_CFG)))
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
-                if (DATA.get("src") or {}).get("market_only"):
+                if (DATA.get("src") or {}).get("mobile_runtime") or (DATA.get("src") or {}).get("market_only"):
                     return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": paper_start(body)})
             if u.path.startswith("/api/ai/"):
@@ -13585,8 +13696,11 @@ class Handler(BaseHTTPRequestHandler):
                 PAPER["sess"]["open"] = None
                 return self._json({"ok": True})
             if u.path == "/api/start":
-                if (DATA.get("src") or {}).get("market_only"):
-                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
+                src=DATA.get("src") or {}
+                if src.get("market_only"):
+                    return self._json({"error":"Load a bounded backtest workspace in Data Manager first"},409)
+                if src.get("mobile_runtime") and body.get("kind")=="multi":
+                    return self._json({"error":"Multi-dataset job requires standard mode"},409)
                 return self._json({"id": start_job(body["kind"], body)})
             if u.path == "/api/update":
                 src = DATA.get("src")
@@ -13605,13 +13719,34 @@ class Handler(BaseHTTPRequestHandler):
                 if not src or src.get("mode") != "db":
                     return self._json({"error": "এই মোড CSV-র। SQLite ডেটার জন্য --db দিয়ে চালান"}, 400)
                 inst = str(body.get("inst", "")).upper()
-                with RUN_LOCK:
-                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
-                    d = DATA["D"]
-                    src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
+                if src.get("mobile_runtime"):
+                    if not RUN_LOCK.acquire(blocking=False):
+                        return self._json({"error":"Another job is running; retry after it finishes"},409)
+                    try:
+                        if any(j.get('status') in ('queued','running') for j in list(JOBS.values())):
+                            return self._json({"error":"A job is queued or running"},409)
+                        if PAPER.get("thread") is not None and PAPER["thread"].is_alive():
+                            return self._json({"error":"Stop paper trading before changing workspace"},409)
+                        workspace=body.get("workspace") or "market"
+                        d0,d1=body.get("from"),body.get("to")
+                        if workspace=="market" and not d0 and not d1:
+                            d1=src.get("to")
+                            d0=day_str(day_int(d1)-29)
+                        try:
+                            mobile_workspace_load(src,inst,d0,d1,workspace)
+                        except (ValueError,OSError,_db_sql.Error) as exc:
+                            return self._json({"error":str(exc)},400)
+                    finally:
+                        RUN_LOCK.release()
+                    src=DATA["src"]
+                else:
+                    with RUN_LOCK:
+                        DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
+                        d = DATA["D"]
+                        src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
                 info = data_info()
                 if src.get("market_only"):
-                    info["warn"] = "Market-only: option history not loaded; backtest disabled."
+                    info["warn"] = "Market-only: option history not loaded; choose backtest workspace to run."
                 elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
@@ -13734,10 +13869,10 @@ def main():
         DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None, spot_only=a.market_only)
         D = DATA["D"]
         DATA["backend"] = os.path.abspath(os.path.expanduser(a.backend))
-        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "name": INSTR_NAMES.get(inst, inst),
+        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "mobile_runtime": a.market_only, "name": INSTR_NAMES.get(inst, inst),
                        "from": day_str(D.du[0]), "to": day_str(D.du[-1])}
         if a.market_only:
-            print("MARKET ONLY: option candles not loaded; backtest and paper start disabled.")
+            print("MARKET ONLY: option candles not loaded; choose a bounded backtest workspace in Data Manager.")
         elif not D.expiries:
             print("সতর্কতা: %s-এর অপশন ডেটা এখনো নেই। অন্য ইনডেক্স বা সময় বেছে নিন (Data ট্যাব)।" % inst)
     else:
@@ -14454,6 +14589,18 @@ main section[id^="t-"]:not([hidden]){animation:gbIn .24s var(--pro-ease) both}
   #bnav button{position:relative;min-height:48px}
   #bnav button.on:not(.bull):after{content:"";position:absolute;bottom:5px;width:4px;height:4px;border-radius:50%;background:var(--neon);box-shadow:0 0 8px var(--neon)}
   .card:hover,.st:hover,.kpi:hover,.icard:hover{transform:none}}
+
+/* Mobile rendering budget: avoid continuous decorative GPU work. */
+@media(max-width:899px){
+  html{scroll-behavior:auto}
+  main{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
+  main section[id^="t-"]:not([hidden]),.herobn::after,.aiart,.skel{animation:none!important}
+  .card,.st,.kpi,.icard,.btn,.tbl tbody tr{transition:none!important}
+  #bnav,.bar,.rtabs{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  .plangrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pcell{min-width:0;overflow-wrap:anywhere}
+  .pcell b{line-height:1.45}
+}
 </style>
 </head>
 <body>
@@ -14967,17 +15114,17 @@ function INAME() { return (META && META.info && META.info.name) || 'BankNifty'; 
 function setHeader(i) {
   $('#dinfo').innerHTML = [(i.name || 'BankNifty'), i.spot_from + ' → ' + i.spot_to, i.spot_days + ' দিন', i.expiries.length + ' এক্সপায়ারি', i.contracts + ' কন্ট্র্যাক্ট', (i.base || 5) + ' মিনিট'].concat(i.vol_days == null ? [] : [i.vol_days > 0 ? 'ভলিউম ✓ ' + i.vol_days + ' দিন' : 'ভলিউম ✗']).map(x => '<span class="pl">' + x + '</span>').join('');
 }
-async function loadDS(inst, from, to, status) {
+async function loadDS(inst, from, to, status, workspace) {
   const say = t => { if (status) status.textContent = t; };
   say('লোড হচ্ছে… (১-২ মিনিট লাগতে পারে, অপেক্ষা করুন)');
   try {
-    const r = await api('/api/load', {inst, from: from || '', to: to || ''});
+    const r = await api('/api/load', {inst, from: from || '', to: to || '', workspace});
     if (r.error) throw new Error(r.error);
     META = await api('/api/meta');
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    persist(); renderBuild(); if (!$('#t-data').hidden) renderData();
+    LAST=null; LASTRUN=null; persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
@@ -15008,6 +15155,7 @@ async function updateActive() {
 }
 async function runJob(payload, label) {
   if (BUSY) return null;
+  if(META?.info?.market_only){alert('Data Manager → Datasets: choose Backtest workspace and a date range'); DMS.tab='ds';showTab('data');return null;}
   BUSY = true; $('#run').disabled = true;
   const st = $('#status'), pg = $('#prog');
   st.textContent = label + ' চলছে…'; pg.style.width = '2%';
@@ -15834,10 +15982,12 @@ function renderDataDatasets(root) {
     const sel = h('select', {}, ...ds.map(d => h('option', {value: d.inst, selected: d.inst === i.inst}, d.name + ' — স্পট ' + d.spot_from + ' → ' + d.spot_to + (d.contracts ? ' | অপশন ' + d.done + '/' + d.contracts + ' কন্ট্র্যাক্ট' : ' | অপশন নেই'))));
     const f0 = h('input', {type: 'date', value: i.from || ''}), f1 = h('input', {type: 'date', value: i.to || ''});
     const msg = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'ইনডেক্স ও সময় বেছে "লোড করুন" চাপুন। তারিখ ফাঁকা = সব ডেটা (লোড হতে কয়েক মিনিট লাগতে পারে, বেশি মেমোরি লাগে)। দরকারে তারিখ সীমা দিন।');
+    const workspace=i.mobile_runtime?h('select',{},h('option',{value:'market',selected:i.market_only},'Market only (release options)'),h('option',{value:'backtest',selected:!i.market_only},'Bounded backtest')):null;
+    if(workspace)msg.textContent='Mobile runtime: choose market or backtest, explicit dates (max 31 calendar days; max 10 lakh option candles). No raw data is deleted.';
     const btn = h('button', {class: 'btn s'}, '⬇ লোড করুন');
-    btn.addEventListener('click', async () => { btn.disabled = true; const ok = await loadDS(sel.value, f0.value, f1.value, msg); if (!ok) btn.disabled = false; });
+    btn.addEventListener('click', async () => { btn.disabled = true; const ok = await loadDS(sel.value, f0.value, f1.value, msg,workspace?.value); if (!ok) btn.disabled = false; });
     root.append(h('div', {class: 'h2'}, 'ডেটাসেট বেছে নিন'));
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('ইনডেক্স', sel), F('শুরু (ঐচ্ছিক)', f0), F('শেষ (ঐচ্ছিক)', f1), btn, msg)));
+    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('ইনডেক্স', sel), F('শুরু (ঐচ্ছিক)', f0), F('শেষ (ঐচ্ছিক)', f1), workspace?F('Workspace',workspace):null, btn, msg)));
   }
   if (i.mode === 'db') {
     const log = h('pre', {class: 'note', style: 'flex:1 1 100%;max-height:220px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:0'}, 'আপডেটে স্পট, ফিউচার ভলিউম ও অপশনের নতুন অংশ নামে। প্রথমবার বা বেশি দিন বাকি থাকলে সময় লাগে। চলার সময় এই পাতা খোলা রাখুন।');
@@ -16165,7 +16315,8 @@ const SC_PRE = {pre: [['সব', {signal: 'ALL'}], ['BUY সিগন্যা�
 async function renderScanner() {
   const root = $('#t-scan'); root.innerHTML = '';
   const body = h('div', {}); root.append(body);
-  let generation=0, failure=null;
+  let generation=0, failure=null, page=0;
+  const PAGE_SIZE=25;
   const draw = () => {
     body.innerHTML = '';
     const d = SC.data;
@@ -16189,7 +16340,7 @@ async function renderScanner() {
     body.append(fl);
     if (failure) {body.append(emptyBox('warn','Scanner request failed',failure),h('button',{class:'btn',on:{click:run}},'Retry'));return;}
     if (!d) { body.append(h('div', {class: 'note'}, 'Loading stored stock prices…')); return; }
-    body.append(h('div',{class:'note'},'Scanned '+d.total+' · Eligible '+(d.eligible_symbols??'—')+' / '+(d.universe_total??'—')+' · History '+(d.history_symbols??'—')+' · '+(d.asof||'No verified date')+' · '+(d.elapsed_ms??'—')+' ms'));
+    body.append(h('div',{class:'note'},'Scanned '+d.total+' · Eligible '+(d.eligible_symbols??'—')+' / '+(d.universe_total??'—')+' · History '+(d.history_symbols??'—')+' · '+(d.asof||'No verified date')+' · '+(d.elapsed_ms??'—')+' ms · '+(d.cached?'Cached':'Computed')+' · Stored daily'));
     if (d.demo || !d.total && !d.eligible_symbols) {
       body.append(emptyBox('warn','No verified scanner data',(d.errors||[])[0]||'Recent daily history required'),h('button',{class:'btn',on:{click:run}},'Retry'));return;
     }
@@ -16198,8 +16349,11 @@ async function renderScanner() {
       h('div', {class: 'st'}, h('div', {}, h('small', {}, 'BUY / SELL'), h('b', {}, d.breadth.buy + ' / ' + d.breadth.sell)))));
     const cols = [['sym', 'স্টক'], ['ltp', 'দাম'], ['pct', '%'], ['rsi', 'RSI'], ['adx', 'ADX'], ['signal', 'সিগন্যাল'], ['trend', 'ট্রেন্ড']];
     const rows = d.rows.slice().sort((a, b) => { const x = a[SC.sort], y = b[SC.sort]; return (x > y ? 1 : x < y ? -1 : 0) * SC.dir; });
-    body.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, cols.concat([['spark', '30d']]).map(([k, l]) => h('th', {on: {click: () => { SC.dir = SC.sort === k ? -SC.dir : -1; SC.sort = k; draw(); }}}, l + (SC.sort === k ? (SC.dir < 0 ? ' ▼' : ' ▲') : ''))))),
-      h('tbody', {}, rows.map(r => h('tr', {on: {click: () => openMChart(r.sym)}}, h('td', {}, h('b', {}, r.sym), h('small', {}, r.sector)), h('td', {}, fmtP(r.ltp)), h('td', {class: pctCls(r.pct)}, pctTxt(r.pct)),
+    const pages=Math.max(1,Math.ceil(rows.length/PAGE_SIZE)); page=Math.min(page,pages-1);
+    const visible=rows.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE);
+    body.append(h('div',{class:'frow'},h('small',{class:'note'},(rows.length? page*PAGE_SIZE+1:0)+'–'+Math.min((page+1)*PAGE_SIZE,rows.length)+' / '+rows.length+' stocks'),h('button',{class:'btn s',disabled:page===0,on:{click:()=>{page--;draw();}}},'Previous'),h('button',{class:'btn s',disabled:page+1>=pages,on:{click:()=>{page++;draw();}}},'Next')));
+    body.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, cols.concat([['spark', '30d']]).map(([k, l]) => h('th', {on: {click: () => { SC.dir = SC.sort === k ? -SC.dir : -1; SC.sort = k; page=0;draw(); }}}, l + (SC.sort === k ? (SC.dir < 0 ? ' ▼' : ' ▲') : ''))))),
+      h('tbody', {}, visible.map(r => h('tr', {on: {click: () => openMChart(r.sym)}}, h('td', {}, h('b', {}, r.sym), h('small', {}, r.sector+' · '+(r.asof||'date unavailable'))), h('td', {}, fmtP(r.ltp)), h('td', {class: pctCls(r.pct)}, pctTxt(r.pct)),
         h('td', {}, r.rsi == null ? '—' : r.rsi.toFixed(0)), h('td', {}, r.adx == null ? '—' : r.adx.toFixed(0)), h('td', {}, sigPill(r.signal)), h('td', {class: r.trend === 'UP' ? 'up' : 'dn'}, r.trend === 'UP' ? '▲' : '▼'), h('td', {}, miniSpark(r.spark))))))),
       rows.length ? null : h('div', {class: 'note', style: 'padding:10px'}, 'শর্তে কোনো স্টক মেলেনি।'));
     body.append(h('div', {class: 'hgrid'},
@@ -16212,7 +16366,7 @@ async function renderScanner() {
     body.append(h('div', {class: 'note'}, 'সিগন্যাল নিয়ম: BUY = EMA20>EMA50 ও RSI>50 ও MACD হিস্টো>0; SELL = তিনটিই উল্টো; নইলে HOLD। দৈনিক বন্ধ-দামে গণনা। এটি বিনিয়োগ পরামর্শ নয়।'));
   };
   const run = async () => {
-    const gen=++generation; SC.data=null; failure=null; draw();
+    const gen=++generation; SC.data=null; failure=null; page=0; draw();
     try {
       const d=await homeRequest('/api/mkt/scan',{sector:SC.sector,signal:SC.signal,rsi_min:SC.rsi_min,rsi_max:SC.rsi_max,adx_min:SC.adx_min,above_ema:SC.above_ema,q:SC.q});
       if(!Array.isArray(d.rows)||!d.breadth) throw new Error('Invalid scanner response');
@@ -16825,6 +16979,8 @@ function aiPlanWidget(sym) {
     out.innerHTML = ''; const r = AIW.plan[sym]; if (!r) return;
     if (r.demo_blocked) { out.append(aiDemoBox(r.message)); return; }
     if (!r.ok) { out.append(h('div', {class: 'note'}, r.error || 'বিশ্লেষণ অনুপলব্ধ')); return; }
+    const src=r.provenance||{};
+    out.append(h('div',{class:'note'},'Source: '+(src.source||'unverified')+' · As of: '+(src.asof||'unknown')+' · Daily bars: '+(src.daily_bars??'—')+' · Benchmark: '+(src.benchmark_asof||'unknown')+' · Fundamentals: '+(src.fundamentals_available?'Available':'Not available')+' · Ranked: '+(src.ranked_symbols??'—')+'/'+(src.requested_symbols??'—')+' · Not live'));
     const hz = AIW.horizon, p = (r.plans || {})[hz];
     out.append(tabs([['swing', 'সুইং'], ['longterm', 'দীর্ঘমেয়াদি']], hz, k => { AIW.horizon = k; draw(); }));
     if (!p || !p.ok) { out.append(h('div', {class: 'note'}, (p && p.error) || 'এই সময়সীমার প্ল্যান তৈরি হয়নি।')); return; }
@@ -17399,7 +17555,7 @@ function renderHome() {
   const root = $('#t-home'); root.innerHTML = '';
   const A = LAST && LAST.stats && LAST.stats.all && LAST.stats.all.n ? LAST.stats.all : null;
   root.append(ptitle('Dashboard', 'বাজার, পোর্টফোলিও ও অ্যালগো — এক নজরে', h('button', {class: 'btn', on: {click: () => renderHome()}}, h('span', {html: ic('refresh')}), ' রিফ্রেশ')));
-  if(META && META.info && META.info.market_only)root.append(h('div',{class:'note'},'MARKET ONLY · Option history not loaded · Backtest disabled'));
+  if(META && META.info && META.info.market_only)root.append(h('div',{class:'note'},'MARKET ONLY · Option history not loaded · Load bounded backtest in Data Manager'));
   root.append(h('div', {class: 'herobn'}));
   const idx = h('div', {class: 'idx'}), g = h('div', {class: 'dgrid'}); root.append(idx, h('div', {style: 'height:12px'}), g);
   const cell = (cls, ...k) => { const d = h('div', {class: cls}, ...k); g.append(d); return d; }, skel = () => h('div', {class: 'skel', style: 'height:80px'});
