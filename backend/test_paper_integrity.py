@@ -21,6 +21,8 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.price=100
+        self.demo=False
+        self.quote_day=1796083200
         self.ns=dict(_sq3=sqlite3,os=os,threading=threading,math=math,json=json,dt=dt,uuid=uuid,np=np,
                      STORE=Store(),_now=lambda:'2026-12-02T09:00:00',SECTOR_OF={'ABC':'Test'},
                      mdata_status=lambda:{'pref':'yahoo'},md_daily=self.quote)
@@ -31,7 +33,7 @@ class Tests(unittest.TestCase):
         self.tmp.cleanup()
     def quote(self,s):
         if self.price is None:return [],False,'missing'
-        return [(1796083200,self.price,self.price,self.price,self.price,100)],False,None
+        return [(self.quote_day,self.price,self.price,self.price,self.price,100)],self.demo,None
     def call(self,path,b=None,uid='u'):
         return self.ns['pm_api'](path,b or {},uid)
     def order(self,side='BUY',qty=1,**kw):
@@ -144,6 +146,47 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.order(side='SELL',qty=4)['ok'])
         s=self.call('status')
         self.assertAlmostEqual(s['account']['realized'],57)
+        self.assertTrue(s['accounting']['complete'])
+
+    def test_cancel_lifecycle_and_owner_scope(self):
+        pending=self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=100))
+        oid=pending['order']['id']
+        self.assertFalse(self.call('cancel',{'id':oid},uid='other')['ok'])
+        self.assertFalse(self.call('cancel',{'id':'missing'})['ok'])
+        self.assertEqual(self.call('cancel',{'id':oid}),{'ok':True,'status':'CANCELLED'})
+        self.assertEqual(self.call('cancel',{'id':oid}),{'ok':True,'status':'CANCELLED'})
+        self.quote_day+=2*86400
+        self.assertEqual(self.call('status')['positions'],[])
+        filled=self.order()['order']['id']
+        self.assertFalse(self.call('cancel',{'id':filled})['ok'])
+        self.assertEqual(self.call('status')['positions'][0]['qty'],1)
+
+    def test_demo_close_provenance(self):
+        self.assertTrue(self.order()['ok'])
+        self.demo=True
+        self.assertFalse(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+        self.assertTrue(self.call('settings',{'allow_demo':True})['ok'])
+        self.assertTrue(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+        self.assertEqual(self.call('status')['trades'][0]['demo'],1)
+
+    def test_pending_fill_and_stop_demo_provenance(self):
+        pending=self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=100,sl=90))
+        self.assertTrue(pending['ok'])
+        self.quote_day+=2*86400
+        self.demo=True
+        self.assertEqual(self.call('status')['positions'],[])
+        self.call('settings',{'allow_demo':True})
+        self.ns['_now']=lambda:'2026-12-03T09:00:00'
+        s=self.call('status')
+        self.assertEqual(s['orders'][0]['status'],'FILLED')
+        self.assertEqual(s['orders'][0]['demo'],1)
+        self.assertEqual(s['positions'][0]['demo'],1)
+        self.quote_day+=86400
+        self.price=85
+        s=self.call('status')
+        self.assertEqual(s['positions'],[])
+        self.assertEqual(s['trades'][0]['demo'],1)
+        self.assertEqual(s['trades'][0]['reason'],'STOP-LOSS')
         self.assertTrue(s['accounting']['complete'])
 
 if __name__=='__main__':unittest.main()

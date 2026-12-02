@@ -4098,7 +4098,7 @@ def _margin_used(uid):
     return sum(abs(p["qty"]) * p["avg"] * PM_MARGIN.get(p["product"], 1) for p in _q("SELECT * FROM mp_positions WHERE user_id=?", (uid,)))
 
 
-def _close_part(uid, pos, qty, px, reason, order_note=""):
+def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
     """পজিশনের qty অংশ px-এ বন্ধ → ট্রেড রেকর্ড + ক্যাশ"""
     long = pos["qty"] > 0
     pnl = (px - pos["avg"]) * qty if long else (pos["avg"] - px) * qty
@@ -4107,7 +4107,7 @@ def _close_part(uid, pos, qty, px, reason, order_note=""):
     allocated=basis*qty/abs(pos["qty"]) if basis is not None else None
     # Entry fee was already debited at open; attribute it to closed P&L,
     # but do not debit cash a second time.
-    _x("INSERT INTO mp_trades(id,user_id,sym,side,qty,entry,exit_p,entry_ts,exit_ts,pnl,charges,reason,product,note,tags,rating,demo,entry_fee) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("tr_" + uuid.uuid4().hex[:8], uid, pos["sym"], "LONG" if long else "SHORT", qty, pos["avg"], px, pos["opened"], _now(), pnl - ch - (allocated or 0), ch+(allocated or 0), reason, pos["product"], order_note, "", 0, pos["demo"],allocated))
+    _x("INSERT INTO mp_trades(id,user_id,sym,side,qty,entry,exit_p,entry_ts,exit_ts,pnl,charges,reason,product,note,tags,rating,demo,entry_fee) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("tr_" + uuid.uuid4().hex[:8], uid, pos["sym"], "LONG" if long else "SHORT", qty, pos["avg"], px, pos["opened"], _now(), pnl - ch - (allocated or 0), ch+(allocated or 0), reason, pos["product"], order_note, "", 0, int(bool(pos["demo"] or demo)),allocated))
     _x("UPDATE mp_account SET cash=cash+? WHERE user_id=?", (pnl - ch, uid))
     nq = pos["qty"] - qty if long else pos["qty"] + qty
     if nq == 0:
@@ -4146,9 +4146,9 @@ def _fill(uid, o, px, demo):
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("Insufficient simulated margin including charges",o["id"]))
         return
     if close_qty:
-        _close_part(uid,pos,close_qty,px,"ORDER")
+        _close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
         if not opening:
-            _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=? WHERE id=?",(px,_now(),o["id"]))
+            _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=?,demo=? WHERE id=?",(px,_now(),int(bool(demo)),o["id"]))
             return
         pos=None
     qty=opening
@@ -4162,7 +4162,7 @@ def _fill(uid, o, px, demo):
         _x("INSERT INTO mp_positions(user_id,sym,product,qty,avg,sl,target,opened,demo,entry_fee) VALUES(?,?,?,?,?,?,?,?,?,?)", (uid, sym, prod, sgn * qty, px, o["sl"], o["target"], _now(), 1 if demo else 0,ch))
     if o["sl"] or o["target"]:
         _x("UPDATE mp_positions SET sl=COALESCE(?,sl), target=COALESCE(?,target) WHERE user_id=? AND sym=? AND product=?", (o["sl"], o["target"], uid, sym, prod))
-    _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=? WHERE id=?", (px, _now(), o["id"]))
+    _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=?,demo=? WHERE id=?", (px, _now(),int(bool(demo)), o["id"]))
 
 
 def pm_tick(uid):
@@ -4206,9 +4206,9 @@ def pm_tick(uid):
         sl_hit = p["sl"] and ((lo <= p["sl"]) if long else (hi >= p["sl"]))
         tg_hit = p["target"] and ((hi >= p["target"]) if long else (lo <= p["target"]))
         if sl_hit:
-            _close_part(uid, p, abs(p["qty"]), p["sl"], "STOP-LOSS")
+            _close_part(uid, p, abs(p["qty"]), p["sl"], "STOP-LOSS",demo=L["demo"])
         elif tg_hit:
-            _close_part(uid, p, abs(p["qty"]), p["target"], "TARGET")
+            _close_part(uid, p, abs(p["qty"]), p["target"], "TARGET",demo=L["demo"])
 
 
 def pm_perf(trs):
@@ -4336,8 +4336,15 @@ def _pm_api(path, b, uid):
             return {"ok":False,"error":order["note"] or "Order rejected","order":order}
         return {"ok": True, "order": order}
     if path == "cancel":
-        _x("UPDATE mp_orders SET status='CANCELLED' WHERE id=? AND user_id=? AND status='OPEN'", (b.get("id"), uid))
-        return {"ok": True}
+        rows = _q("SELECT status FROM mp_orders WHERE id=? AND user_id=?", (b.get("id"), uid))
+        if not rows:
+            raise ValueError("Order not found")
+        status = rows[0]["status"]
+        if status == "OPEN":
+            _x("UPDATE mp_orders SET status='CANCELLED' WHERE id=? AND user_id=? AND status='OPEN'", (b.get("id"), uid))
+        elif status != "CANCELLED":
+            raise ValueError("Only open orders can be cancelled")
+        return {"ok": True, "status": "CANCELLED"}
     if path == "close":
         p = (_q("SELECT * FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, b.get("sym"), b.get("product", "MIS"))) or [None])[0]
         if not p:
@@ -4349,7 +4356,7 @@ def _pm_api(path, b, uid):
         if L["demo"] and not a["allow_demo"]:
             return {"ok":False,"error":"Demo quote cannot close position without practice mode"}
         sp = _slip(uid) / 100.0
-        _close_part(uid, p, abs(p["qty"]), L["ltp"] * (1 - sp if p["qty"] > 0 else 1 + sp), "MANUAL")
+        _close_part(uid, p, abs(p["qty"]), L["ltp"] * (1 - sp if p["qty"] > 0 else 1 + sp), "MANUAL",demo=L["demo"])
         return {"ok": True}
     if path == "setrisk":
         sl,tg=(float(b[k]) if b.get(k) not in (None,"",0) else None for k in ("sl","target"))
@@ -17547,7 +17554,7 @@ function pmTerm(body, st) {
     h('td', {}, h('button', {class: 'btn ghost danger sm', on: {click: async () => { try { await pmApi('close', {sym: p.sym, product: p.product}); renderPaperPage(); } catch (e) { toastMsg(String(e.message || e)); } }}}, 'Close')))))))
     : emptyState('কোনো ওপেন পজিশন নেই', 'বাঁ দিকের টিকেট থেকে সিমুলেটেড অর্ডার দিন।');
   const od = st.orders.length ? h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Order', 'Qty', 'Price', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, st.orders.slice(0, 20).map(o => h('tr', {}, h('td', {}, (o.ts || '').slice(5, 16)), h('td', {}, h('span', {class: 'sig ' + o.side.toLowerCase()}, o.side), ' ' + o.sym, h('small', {}, o.otype + ' · ' + o.product)), h('td', {}, o.qty), h('td', {}, fmtP(o.fill_price || o.price || o.trigger_p)), h('td', {}, h('span', {class: 'st-' + o.status.toLowerCase()}, o.status)),
-    h('td', {}, o.status === 'OPEN' ? h('button', {class: 'btn ghost sm', on: {click: async () => { await pmApi('cancel', {id: o.id}); renderPaperPage(); }}}, 'Cancel') : '')))))) : emptyState('অর্ডার বুক ফাঁকা', '');
+    h('td', {}, o.status === 'OPEN' ? h('button', {class: 'btn ghost sm', on: {click: async () => { try { await pmApi('cancel', {id: o.id}); toastMsg('Order cancelled (simulated)'); } catch(e) { toastMsg(String(e.message||e)); } renderPaperPage(); }}}, 'Cancel') : '')))))) : emptyState('অর্ডার বুক ফাঁকা', '');
   body.append(h('div', {class: 'pmgrid'}, ticket, h('div', {}, h('div', {class: 'h2'}, 'Open positions'), pos, h('div', {class: 'h2'}, 'Order book'), od)),
     h('div', {class: 'h2'}, 'অ্যাকাউন্ট'), h('div', {class: 'frow'}, h('button', {class: 'btn ghost danger', on: {click: async () => { const c = prompt('ভার্চুয়াল মূলধন ₹ (রিসেটে সব পজিশন/ট্রেড মুছবে):', a.capital); if (c && +c > 0) { await pmApi('reset', {capital: +c}); renderPaperPage(); } }}}, 'Reset virtual account')));
   loadQ();
