@@ -2,7 +2,7 @@ import datetime as dt
 import unittest
 from kotak_instruments import parse,lookup,select_link,master_link,download
 from kotak_readonly import NeoError
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 
 DAY=dt.date(2026,12,2)
 URL="https://lapi.kotaksecurities.com/wso2-scripmaster/v1/prod/2026-12-02/transformed-v1/nse_cm-v1.csv"
@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
         for paths in ([],[URL,URL]):
             with self.assertRaises(NeoError):select_link({"data":{"filesPaths":paths}},"nse_cm",DAY)
     def test_download_has_no_credentials_and_no_redirects(self):
-        s=Mock()
+        s=MagicMock()
         r=s.request.return_value.__enter__.return_value
         r.status_code=200
         r.iter_content.return_value=[HEAD,ROW]
