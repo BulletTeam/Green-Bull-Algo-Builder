@@ -170,6 +170,19 @@ def normalize(value,kind):
                   "quantity":number(r.get("qty"),True,True)}
             if kind=="orders":item["status"]=text_field(r.get("ordSt"))
             else:item["filled_quantity"]=number(r.get("fldQty"),True,True)
+        # Retain documented optional identifiers/quantities for diagnostics.
+        if kind in ("orders","trades"):
+            for field,key in (("exSeg","segment"),("prod","product"),("trnsTp","side")):
+                if r.get(field) not in (None,""):
+                    item[key]=text_field(r[field])
+            if kind=="orders" and r.get("fldQty") not in (None,""):
+                item["filled_quantity"]=number(r["fldQty"],True,True)
+            if kind=="trades" and r.get("flId") not in (None,""):
+                item["fill_id"]=text_field(r["flId"])
+        if kind=="positions":
+            for field,key in (("flBuyQty","day_buy_quantity"),("flSellQty","day_sell_quantity")):
+                if r.get(field) not in (None,""):
+                    item[key]=number(r[field],True,True)
         output.append(item)
     if kind=="orders" and len({r["order_id"] for r in output})!=len(output):
         raise NeoError("duplicate_order_id")
@@ -198,10 +211,13 @@ def fetch_reports(session,base,headers):
                     reports[kind]["broker_code"]=code
             if str(e) in ("authentication_denied","rate_limited"):
                 break
-    return {"provider":"kotak","observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),
+    report={"provider":"kotak","observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),
             "complete":len(reports)==len(PATHS) and all(r["ok"] for r in reports.values()),
             "atomic_snapshot":False,"account_independently_verified":False,
             "live_orders_enabled":False,"reports":reports}
+    from kotak_reconcile import inspect
+    report["reconciliation"]=inspect(report)
+    return report
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
