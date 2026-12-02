@@ -4,13 +4,13 @@ import secrets
 import uuid
 import tempfile
 from pathlib import Path
-from pg_provision import provision,verify,credentials
+from pg_provision import provision,verify,credentials,DATABASES as required_revisions
 from credential_vault import LocalVault
 import psycopg
 from psycopg import sql
 from sqlalchemy import URL,create_engine,text
 from sqlalchemy.exc import DBAPIError
-from pg_migrate import migrate,config_for
+from pg_migrate import migrate,config_for,DATABASES,HEADS
 from alembic import command
 from pg_identity_ci import exercise
 from legacy_import_ci import exercise_import
@@ -19,6 +19,7 @@ from pg_runtime import RuntimePool,SERVICES
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
+    assert required_revisions == {database:HEADS[name] for name,database in DATABASES.items()}
     password=os.environ["GB_PG_FIXTURE_PASSWORD"]
     port=int(os.environ.get("GB_PG_PORT","5433"))
     args=dict(host="127.0.0.1",port=port,user="gb_admin",password=password)

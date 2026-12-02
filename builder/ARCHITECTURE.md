@@ -327,3 +327,5 @@ One shared app/login for owner and staff; the owner role reveals the dedicated a
 ### Provisioning revision consistency
 
 Fixed the failed PostgreSQL integration provisioning check after core_010 by deriving required schema revisions from pg_migrate.DATABASES and HEADS rather than duplicating core_008. The strict revision check is retained; no schema or production database was changed by this fix. CI rerun required.
+
+Provisioning consistency regression runs in the real PostgreSQL CI job, which installs psycopg. The dependency-free migration tests do not import the service provisioner. Previous real PostgreSQL CI passed after the schema revision fix; offline CI failed solely on the regression test's missing driver import. Re-run both jobs after relocating this assertion.
