@@ -76,3 +76,12 @@
 **UI:** `64_screenai.js` (Omni-AI ড্রয়ার, `collectAIContext`, `renderAIMessage`, পূর্ণ-পর্দা `sai`; `76_shell.js` একবার মাউন্ট করে, মোবাইল বুল-বোতাম খোলে) · `61_ai_v4.js` (Advisor v4: গেট, DSR/CVaR/Kelly, MC ফ্যান, অ্যাসিড টেস্ট; `60_ai.js` থেকে `advV4Card`) · `65_ai_inline.js` (স্ক্যানার স্কোর, স্টক/ফান্ড প্ল্যান-উইজেট, Portfolio Shield, পেপার আচরণ-স্ট্রিপ) · CSS `96_art.css` (ড্রয়ার/কার্ড)।
 
 **সীমাবদ্ধতা:** F&O প্রিমিয়াম ATM IV-ভিত্তিক BS-মডেল অনুমান ও মার্জিন নোশনালের প্রায় ১৩% (প্ল্যানে লেবেলসহ); ইকুইটি-স্কোর নিয়ম-ভিত্তিক র‍্যাংকিং, পূর্বাভাস নয়।
+
+
+## Development policy — 2026-12-02
+- প্রতিটি কোড পরিবর্তনের সঙ্গে README.md ও builder/ARCHITECTURE.md আপডেট বাধ্যতামূলক।
+- পরিবর্তিত মডিউল, API, ডেটা-ফ্লো, সেটআপ, নিরাপত্তা, টেস্টের ফল ও অসম্পূর্ণ কাজ নথিভুক্ত করতে হবে।
+- Generated algo_builder.py সরাসরি সম্পাদনা নয়; source পরিবর্তন করে python make.py চালাতে হবে।
+- কোনো credential বা secret Git-এ রাখা যাবে না।
+- Pre-live backlog: বিদ্যমান Vault audit, secure login, database service accounts, PostgreSQL migration, integration tests ও app build। যাচাই শেষ না হওয়া পর্যন্ত real-order execution চালু করা যাবে না।
+- এই এন্ট্রি শুধু development policy; কোনো security implementation বা test completion দাবি করছে না।
