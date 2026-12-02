@@ -282,7 +282,7 @@ class WorkspaceMixin:
         if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
             with self.workspace(token) as (c,owner):
-                self.kotak_sessions.discard(token=token,account=mid,owner=owner)
+                self.kotak_sessions.discard(account=mid,owner=owner)
             return {"ok":True,"live_orders_enabled":False}
         finally:KOTAK_FETCH_LOCK.release()
 
@@ -307,14 +307,24 @@ class WorkspaceMixin:
         if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
             entry=None
+            if mode=="auto":
+                # Check retained status under the same fetch lock as authentication.
+                with self.workspace(token) as (c,after):
+                    current=account(c,after)
+                    if (after!=owner or current is None or
+                        current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                        raise Denied("stale_or_missing")
+                    remaining=self.kotak_sessions.auto_remaining(owner,mid,envelope)
+                    if remaining is not None:
+                        return {"session_retained":True,"remaining_seconds":remaining,"refresh_available":True}
             if mode=="refresh":
                 entry=self.kotak_sessions.take(token,mid,owner,envelope)
                 try:consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
                 except (ValueError,KeyError):
-                    self.kotak_sessions.discard(token=token,account=mid)
+                    self.kotak_sessions.discard(owner=owner,account=mid)
                     raise Denied("broker_vault_unavailable") from None
             else:
-                self.kotak_sessions.discard(token=token,account=mid)
+                self.kotak_sessions.discard(owner=owner,account=mid)
                 try:
                     profile=decrypt_profile(self.broker_key,owner,mid,"kotak",envelope)
                     consumer=profile["access_token"]
@@ -329,7 +339,7 @@ class WorkspaceMixin:
                 elif mode=="refresh":report=kotak_refresh_read_session(entry.base,entry.headers,consumer)
                 else:report=kotak_fetch_once(*args)
             except NeoError as exc:
-                self.kotak_sessions.discard(token=token,account=mid)
+                self.kotak_sessions.discard(owner=owner,account=mid)
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("kotak_"+str(exc)) from None
             session_ok=not any(not item["ok"] and item.get("error") in
@@ -337,6 +347,7 @@ class WorkspaceMixin:
                 for item in report["reports"].values())
             if report.get("market_quotes",{}).get("error") in ("authentication_denied","rate_limited"):
                 session_ok=False
+            if mode=="auto" and report.get("complete") is not True:session_ok=False
             try:
                 with self.workspace(token) as (c,owner_after):
                     current=account(c,owner_after)
@@ -346,11 +357,11 @@ class WorkspaceMixin:
                     if mode=="refresh" and not self.kotak_sessions.valid(token,mid,entry):
                         raise Denied("kotak_session_required")
                     if mode in ("start","auto") and session_ok:
-                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers)
+                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers,auto=mode=="auto")
             except Exception:
-                self.kotak_sessions.discard(token=token,account=mid)
+                self.kotak_sessions.discard(owner=owner,account=mid)
                 raise
-            if not session_ok:self.kotak_sessions.discard(token=token,account=mid)
+            if not session_ok:self.kotak_sessions.discard(owner=owner,account=mid)
             report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
             for kind,item in report["reports"].items():
                 if item["ok"] and kind!="limits":
@@ -431,6 +442,10 @@ class WorkspaceMixin:
             connected=verified and report.get("complete") is True
         elif provider=="kotak":
             report=self._kotak_snapshot(token,{"id":str(mid)},"auto")
+            if report.get("session_retained") is True:
+                return {"id":str(mid),"provider":provider,"status":"session_retained",
+                        "remaining_seconds":report["remaining_seconds"],"account_verified":False,
+                        "refresh_available":True,"live_orders_enabled":False,"execution_eligible":False}
             verified=False
             connected=report.get("refresh_available") is True and report.get("complete") is True
         else:raise Denied("broker_adapter_unavailable")

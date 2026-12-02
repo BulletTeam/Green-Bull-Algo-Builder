@@ -272,6 +272,32 @@ def exercise_workspace(pools,directory):
             assert r["status"]=="connected_read_only" and not r["account_verified"] and r["refresh_available"]
             opened.assert_called_once_with("kotak-fixture-key","+919000000000","KOTAKFIXTURE","012345","654321")
             assert seed not in str(r) and "654321" not in str(r)
+            retained=post(o,connect,{"id":ka})
+            assert retained["status"]=="session_retained" and retained["remaining_seconds"]==900
+            assert not retained["account_verified"] and not retained["execution_eligible"]
+            assert "synthetic-session" not in str(retained)
+            post(o,"/api/auth/logout",{})
+            post(o,connect,{"id":ka},401)
+            post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+            retained=post(o,connect,{"id":ka})
+            assert retained["status"]=="session_retained" and retained["refresh_available"]
+            opened.assert_called_once()
+            with patch("pg_workspace.kotak_refresh_read_session",side_effect=lambda *args:{**report(),"complete":True}) as fetch:
+                post(o,refresh,{"id":ka},429)
+                kotak_seconds[0]+=31
+                assert post(o,refresh,{"id":ka})["refresh_available"]
+                fetch.assert_called_once()
+            assert post(o,stop,{"id":ka})["ok"]
+            post(o,refresh,{"id":ka},400)
+            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            assert opened.call_count==2
+            kotak_seconds[0]+=900
+            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            assert opened.call_count==3
+            post(o,"/api/auth/logout-all",{})
+            post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            assert opened.call_count==4
         post(o,"/api/workspace/brokers/clear",{"id":ga})
         post(o,"/api/workspace/brokers/clear",{"id":ka})
         post(o,connect,{"id":ga},404)
