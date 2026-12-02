@@ -10,7 +10,7 @@ import threading
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
-from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
@@ -51,8 +51,18 @@ def _status_snapshot():
     return {"spot": spot, "options": _opt_summary(), "update": dict(_state)}
 
 
+def _local_market_request(request):
+    origin = request.headers.get("origin")
+    expected = f"{request.url.scheme}://{request.headers['host']}"
+    return (request.client is not None and request.client.host in ("127.0.0.1", "::1")
+            and origin in (None, expected)
+            and request.headers.get("sec-fetch-site") != "cross-site")
+
+
 async def status(request):
-    return JSONResponse(await run_in_threadpool(_status_snapshot))
+    if not _local_market_request(request):
+        return JSONResponse({"error": "local_request_required"}, status_code=403)
+    return JSONResponse(await run_in_threadpool(_status_snapshot), headers={"Cache-Control": "no-store"})
 
 
 def _run_update():
@@ -62,17 +72,23 @@ def _run_update():
             try:
                 results[code] = downloader.update_spot(code)
             except Exception as e:
-                results[code] = "ত্রুটি: %s" % e
+                results[code] = "ত্রুটি: %s" % type(e).__name__
         _state["last"] = {"at": dt.datetime.now().isoformat(timespec="seconds"), "results": results}
     finally:
         _state["running"] = False
 
 
 async def update(request):
+    if not _local_market_request(request):
+        return JSONResponse({"error": "local_request_required"}, status_code=403)
     if _state["running"]:
         return JSONResponse({"started": False, "message": "আপডেট আগে থেকেই চলছে"})
     _state["running"] = True
-    threading.Thread(target=_run_update, daemon=True).start()
+    try:
+        threading.Thread(target=_run_update, daemon=True).start()
+    except RuntimeError:
+        _state["running"] = False
+        return JSONResponse({"error": "worker_unavailable"}, status_code=503)
     return JSONResponse({"started": True, "message": "আপডেট শুরু হলো"})
 
 
@@ -82,5 +98,5 @@ app = Starlette(
         Route("/status", status),
         Route("/update", update, methods=["POST"]),
     ],
-    middleware=[Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])],
+    middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])],
 )

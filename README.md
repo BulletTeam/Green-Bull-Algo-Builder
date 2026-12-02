@@ -160,3 +160,5 @@ The Flutter client displays per-instrument bar counts from the local market serv
 The Android status screen checks that the widget is still mounted before displaying an asynchronous response or connection error.
 
 The authenticated PostgreSQL desk accepts a limit-order preview for an assigned account at `POST /api/workspace/orders/preview`. Supply account_id, symbol, exchange, side (buy/sell), integer quantity and a decimal limit_price string. The response reports gross value before fees. It does not reserve funds or submit an order.
+
+The market API requires a same-device connection for status and updates. Use 127.0.0.1 or localhost as the host. Browser requests must use the service's own origin. Failed update workers can be retried, and status reports provider error types without exposing raw provider messages.
