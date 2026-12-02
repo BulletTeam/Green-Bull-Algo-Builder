@@ -47,6 +47,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and hasattr(auth,'safety_policies'):
+        get_ops['/api/workspace/safety']='safety_policies'
+        post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
+        post_ops['/api/workspace/safety/latch']=('latch_emergency',{'id'})
+
     if operational and hasattr(auth,'kotak_snapshot'):
         post_ops['/api/workspace/kotak/snapshot']=('kotak_snapshot',{'id','mobile','mpin','totp'})
         post_ops['/api/workspace/kotak/start']=('kotak_session_start',{'id','mobile','mpin','totp'})

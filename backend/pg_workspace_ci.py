@@ -59,6 +59,30 @@ def exercise_workspace(pools,directory):
         post(a, preview_path, dict(preview, quantity=True), 400)
         with client() as anonymous:
             post(anonymous, preview_path, preview, 401)
+        assert result["safety"]["policy_blockers"]==["risk_limits_unconfigured"]
+        limits="/api/workspace/safety/limits"
+        latch="/api/workspace/safety/latch"
+        policy={"id":mid,"max_quantity":3,"max_gross":"301"}
+        post(b,limits,policy,404)
+        post(o,latch,{"id":mid},404)
+        post(a,limits,{**policy,"max_quantity":True},400)
+        post(a,limits,{**policy,"max_gross":"NaN"},400)
+        assert post(a,limits,policy)["max_quantity"]==3
+        assert post(a,preview_path,preview)["safety"]["configured_limits_pass"]
+        assert not post(a,preview_path,preview)["safety"]["execution_eligible"]
+        assert post(a,preview_path,{**preview,"quantity":4})["safety"]["policy_blockers"]==["quantity_limit_exceeded","gross_limit_exceeded"]
+        assert post(a,latch,{"id":mid})["emergency_latched"]
+        assert post(a,limits,{**policy,"max_quantity":10})["emergency_latched"]
+        assert post(a,preview_path,preview)["safety"]["policy_blockers"]==["emergency_latched"]
+        assert b.get("/api/workspace/safety").json()["items"]==[]
+        assert o.get("/api/workspace/safety").json()["items"]==[]
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            try:
+                with c.begin_nested():
+                    c.execute(text("UPDATE gb_private.execution_safety SET emergency_latched=false"))
+                raise AssertionError("runtime cleared emergency latch")
+            except DBAPIError:pass
+        assert a.get("/api/workspace/safety").json()["items"][0]["emergency_latched"]
         token="ci-fake-token-not-real"
         secret={"id":mid,"access_token":token}
         post(b,"/api/workspace/brokers/token",secret,404)

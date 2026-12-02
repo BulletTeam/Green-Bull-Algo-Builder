@@ -9,6 +9,7 @@ from broker_vault import encrypt_token,decrypt_token
 from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
+from execution_safety import describe,assess
 
 # One interactive broker fetch at a time per process; no queued retries.
 KOTAK_FETCH_LOCK=Lock()
@@ -124,6 +125,39 @@ class WorkspaceMixin:
               FROM gb_private.broker_accounts a ORDER BY a.provider,a.account_id LIMIT 100""").mappings().all()
             return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
                     "vault_available":self.broker_key is not None}
+    def safety_policies(self,token):
+        with self.workspace(token) as (c,u):
+            rows=q(c,"""SELECT a.account_id,s.max_quantity,s.max_gross,s.emergency_latched
+              FROM gb_private.broker_accounts a LEFT JOIN gb_private.execution_safety s
+              ON s.owner_id=a.owner_id AND s.account_id=a.account_id
+              WHERE a.owner_id=:u ORDER BY a.account_id LIMIT 100""",u=u).mappings().all()
+            return {"items":[{"id":str(r["account_id"]),**describe(r)} for r in rows],"live_orders_enabled":False}
+
+    def save_safety_policy(self,token,b):
+        mid=uid(b["id"])
+        qty=b["max_quantity"]
+        if type(qty) is not int or not 1<=qty<=999999999:raise Denied("invalid_quantity_limit")
+        gross=positive(b["max_gross"])
+        with self.workspace(token) as (c,u):
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",u=u,i=mid).scalar() is None:
+                raise Denied("not_found")
+            row=q(c,"""INSERT INTO gb_private.execution_safety(owner_id,account_id,max_quantity,max_gross)
+              VALUES(:u,:i,:n,:g) ON CONFLICT(owner_id,account_id) DO UPDATE
+              SET max_quantity=excluded.max_quantity,max_gross=excluded.max_gross,updated_at=clock_timestamp()
+              RETURNING max_quantity,max_gross,emergency_latched""",u=u,i=mid,n=qty,g=gross).mappings().one()
+            return describe(row)
+
+    def latch_emergency(self,token,b):
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,u):
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",u=u,i=mid).scalar() is None:
+                raise Denied("not_found")
+            row=q(c,"""INSERT INTO gb_private.execution_safety(owner_id,account_id,emergency_latched)
+              VALUES(:u,:i,true) ON CONFLICT(owner_id,account_id) DO UPDATE
+              SET emergency_latched=true,updated_at=clock_timestamp()
+              RETURNING max_quantity,max_gross,emergency_latched""",u=u,i=mid).mappings().one()
+            return describe(row)
+
     def preview_order(self, token, body):
         """Calculate an illustrative limit order value inside the account owner's session."""
         with self.workspace(token) as (connection, owner):
@@ -142,7 +176,9 @@ class WorkspaceMixin:
             with localcontext() as ctx:
                 ctx.prec = 32
                 gross = price * quantity
-            return {"mode": "preview", "account_id": str(account_id), "provider": provider,
+            policy=describe(q(connection,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
+                WHERE owner_id=:owner AND account_id=:account""",owner=owner,account=account_id).mappings().first())
+            return {"safety":assess(policy,quantity,gross),"mode": "preview", "account_id": str(account_id), "provider": provider,
                     "symbol": symbol, "exchange": exchange, "side": side, "quantity": quantity,
                     "limit_price": str(price), "gross_value": format(gross, "f"),
                     "live_orders_enabled": False}
