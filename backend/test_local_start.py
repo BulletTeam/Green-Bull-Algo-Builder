@@ -2,8 +2,9 @@ import contextlib
 import io
 from pathlib import Path
 import sys
+import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import local_start
 
@@ -37,6 +38,50 @@ class LocalStartTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     local_start.main(argv)
         call.assert_not_called()
+
+
+    @patch("local_start.supervise", return_value=0)
+    def test_both_preserves_ports_and_light_mode(self, supervise):
+        self.assertEqual(local_start.main(["both", "--inst", "BN"]), 0)
+        (market, market_dir), (builder, builder_dir) = supervise.call_args.args[0]
+        self.assertEqual(market[-2:], ["--port", "8000"])
+        self.assertEqual(builder[4:6], ["--port", "8001"])
+        self.assertIn("--market-only", builder)
+        self.assertEqual(market_dir, local_start.ROOT / "backend")
+        self.assertEqual(builder_dir, local_start.ROOT / "builder")
+
+    @patch("local_start.subprocess.Popen")
+    def test_peer_exit_stops_only_owned_running_child(self, popen):
+        exited = Mock()
+        exited.poll.return_value = 3
+        running = Mock()
+        running.poll.return_value = None
+        popen.side_effect = [exited, running]
+        self.assertEqual(local_start.supervise([(["one"], "."), (["two"], ".")]), 3)
+        exited.terminate.assert_not_called()
+        running.terminate.assert_called_once()
+        running.wait.assert_called_once_with(timeout=5)
+
+    @patch("local_start.subprocess.Popen")
+    def test_second_start_failure_cleans_up_first(self, popen):
+        first = Mock()
+        first.poll.return_value = None
+        popen.side_effect = [first, OSError("fixture")]
+        with self.assertRaises(OSError):
+            local_start.supervise([(["one"], "."), (["two"], ".")])
+        first.terminate.assert_called_once()
+        first.wait.assert_called_once_with(timeout=5)
+
+    @patch("local_start.subprocess.Popen")
+    def test_timeout_escalates_only_owned_child(self, popen):
+        first, second = Mock(), Mock()
+        first.poll.return_value = 0
+        second.poll.return_value = None
+        second.wait.side_effect = [subprocess.TimeoutExpired("fixture", 5), 0]
+        popen.side_effect = [first, second]
+        self.assertEqual(local_start.supervise([(["one"], "."), (["two"], ".")]), 1)
+        first.kill.assert_not_called()
+        second.kill.assert_called_once()
 
 
 if __name__ == "__main__":
