@@ -209,8 +209,10 @@ class StoreCommon:
         def dec(x, k):
             try:
                 v = json.loads(self.box.decrypt(x) or "{}")
-            except Exception:
-                v = {}
+            except Exception as exc:
+                raise ValueError("Credential vault cannot be decrypted; verify master key and restore from backup before saving") from exc
+            if not isinstance(v, dict):
+                raise ValueError("Invalid credential vault profile")
             return deep_merge(base[k], v)
         try:
             prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
