@@ -24,7 +24,8 @@ class AuthTests(unittest.TestCase):
             with patch("time.time", return_value=100):
                 token = store.issue("alice", ttl=10)
                 self.assertEqual(store.resolve(token), "alice")
-                with sqlite3.connect(path) as db:
+                from contextlib import closing
+                with closing(sqlite3.connect(path)) as db:
                     self.assertNotEqual(db.execute("SELECT digest FROM auth_sessions").fetchone()[0], token)
             with patch("time.time", return_value=110):
                 self.assertIsNone(store.resolve(token))

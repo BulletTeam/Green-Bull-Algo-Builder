@@ -28,31 +28,44 @@ class SQLiteStore(StoreCommon, AppStore):
             return env
         import stat
         import tempfile
+        import fcntl
         kp = os.path.join(self.dir, ".master.key")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        dfd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fd = os.open(kp, flags)
-        except FileNotFoundError:
-            existing_db = getattr(self, "path", None)
-            if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
-                raise ValueError("Restore the original master key for the existing database")
-            with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-") as tmp:
-                tmp.write(secrets.token_hex(32).encode("ascii"))
-                tmp.flush()
-                os.fsync(tmp.fileno())
+            fcntl.flock(dfd, fcntl.LOCK_EX)
+            try:
+                fd = os.open(kp, flags)
+            except FileNotFoundError:
+                existing_db = getattr(self, "path", None)
+                if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
+                    raise ValueError("Restore the original master key for the existing database")
+                tmp_path = None
                 try:
-                    os.link(tmp.name, kp)
-                except FileExistsError:
-                    pass
-            fd = os.open(kp, flags)
-        with os.fdopen(fd, "rb") as src:
-            info = os.fstat(src.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise PermissionError("Master key must be a private file owned by the current user")
-            key = src.read(4097)
-            if not key.strip() or len(key) > 4096:
-                raise ValueError("Invalid master key file")
-            return key.decode("utf-8").strip()
+                    with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-", delete=False) as tmp:
+                        tmp_path = tmp.name
+                        tmp.write(secrets.token_hex(32).encode("ascii"))
+                        tmp.flush()
+                        os.fsync(tmp.fileno())
+                    os.replace(tmp_path, kp)
+                    os.fsync(dfd)
+                finally:
+                    if tmp_path is not None:
+                        try:
+                            os.unlink(tmp_path)
+                        except FileNotFoundError:
+                            pass
+                fd = os.open(kp, flags)
+            with os.fdopen(fd, "rb") as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise PermissionError("Master key must be a private file owned by the current user")
+                key = src.read(4097)
+                if not key.strip() or len(key) > 4096:
+                    raise ValueError("Invalid master key file")
+                return key.decode("utf-8").strip()
+        finally:
+            os.close(dfd)
 
     # ---- স্কিমা ----
     def _schema(self):

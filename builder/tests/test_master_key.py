@@ -26,8 +26,9 @@ class MasterKeyTests(unittest.TestCase):
         self.load = lambda: store._load_master(SimpleNamespace(dir=tmp.name, path=self.db))
 
     def test_concurrent_first_start(self):
-        with ThreadPoolExecutor(8) as pool:
-            keys = list(pool.map(lambda _: self.load(), range(24)))
+        with patch.object(os, "link", side_effect=AssertionError("hardlink unavailable"), create=True):
+            with ThreadPoolExecutor(8) as pool:
+                keys = list(pool.map(lambda _: self.load(), range(24)))
         self.assertEqual(set(keys), {self.key.read_text()})
         self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
 

@@ -50,4 +50,28 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(ValueError):LocalVault(self.dir,True)
         self.assertFalse(v.key_path.exists())
 
+    def test_concurrent_creation_without_hardlinks(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        with patch.object(os, "link", side_effect=AssertionError("hardlink unavailable"), create=True):
+            with ThreadPoolExecutor(8) as pool:
+                vaults=list(pool.map(lambda _: LocalVault(self.dir,True),range(24)))
+            self.assertEqual(len({v._key for v in vaults}),1)
+            def save(i):
+                try:
+                    vaults[i].save_new({"winner":i})
+                    return i
+                except FileExistsError:
+                    return None
+            with ThreadPoolExecutor(8) as pool:
+                winners=[i for i in pool.map(save,range(24)) if i is not None]
+            self.assertEqual(len(winners),1)
+            self.assertEqual(LocalVault(self.dir).load(),{"winner":winners[0]})
+            target=self.dir/"missing"
+            link=self.dir/"dangling"
+            link.symlink_to(target)
+            with self.assertRaises(FileExistsError):create_private(link,b"fixture")
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(target.exists())
+
 if __name__=="__main__":unittest.main()

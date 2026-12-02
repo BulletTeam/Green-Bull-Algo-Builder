@@ -11749,11 +11749,13 @@ def auth_session_digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+from contextlib import closing as _auth_closing
+
 class AuthSessionStore:
     """Local SQLite session storage; not yet connected to HTTP routes."""
     def __init__(self, path):
         self.path = path
-        with sqlite3.connect(path) as db:
+        with _auth_closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS auth_sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires)")
 
@@ -11763,7 +11765,7 @@ class AuthSessionStore:
             raise ValueError("Invalid session parameters")
         token = auth_new_session_token()
         now = int(time.time())
-        with sqlite3.connect(self.path) as db:
+        with _auth_closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM auth_sessions WHERE expires <= ?", (now,))
             db.execute("INSERT INTO auth_sessions VALUES (?, ?, ?)", (auth_session_digest(token), user_id, now + ttl))
         return token
@@ -11772,17 +11774,17 @@ class AuthSessionStore:
         import time
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return None
-        with sqlite3.connect(self.path) as db:
+        with _auth_closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute("SELECT user_id FROM auth_sessions WHERE digest = ? AND expires > ?", (auth_session_digest(token), int(time.time()))).fetchone()
         return row[0] if row else None
 
     def revoke(self, token):
         if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-            with sqlite3.connect(self.path) as db:
+            with _auth_closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("DELETE FROM auth_sessions WHERE digest = ?", (auth_session_digest(token),))
 
     def revoke_user(self, user_id):
-        with sqlite3.connect(self.path) as db:
+        with _auth_closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
 
 
@@ -11792,20 +11794,20 @@ class AuthAccountStore:
         self.path = path
         self.sessions = AuthSessionStore(path)
         self._dummy = auth_hash_password(secrets.token_urlsafe(32))
-        with sqlite3.connect(path) as db:
+        with _auth_closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS auth_accounts (user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL)")
 
     def provision(self, user_id, password):
         if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
             raise ValueError("Invalid user ID")
         encoded = auth_hash_password(password)
-        with sqlite3.connect(self.path) as db:
+        with _auth_closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO auth_accounts(user_id, password_hash) VALUES (?, ?)", (user_id, encoded))
 
     def authenticate(self, user_id, password):
         if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
             return None
-        with sqlite3.connect(self.path) as db:
+        with _auth_closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute("SELECT password_hash FROM auth_accounts WHERE user_id = ?", (user_id,)).fetchone()
         valid = auth_verify_password(password, row[0] if row else self._dummy)
         return user_id if row and valid else None
@@ -11846,31 +11848,44 @@ class SQLiteStore(StoreCommon, AppStore):
             return env
         import stat
         import tempfile
+        import fcntl
         kp = os.path.join(self.dir, ".master.key")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        dfd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fd = os.open(kp, flags)
-        except FileNotFoundError:
-            existing_db = getattr(self, "path", None)
-            if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
-                raise ValueError("Restore the original master key for the existing database")
-            with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-") as tmp:
-                tmp.write(secrets.token_hex(32).encode("ascii"))
-                tmp.flush()
-                os.fsync(tmp.fileno())
+            fcntl.flock(dfd, fcntl.LOCK_EX)
+            try:
+                fd = os.open(kp, flags)
+            except FileNotFoundError:
+                existing_db = getattr(self, "path", None)
+                if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
+                    raise ValueError("Restore the original master key for the existing database")
+                tmp_path = None
                 try:
-                    os.link(tmp.name, kp)
-                except FileExistsError:
-                    pass
-            fd = os.open(kp, flags)
-        with os.fdopen(fd, "rb") as src:
-            info = os.fstat(src.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise PermissionError("Master key must be a private file owned by the current user")
-            key = src.read(4097)
-            if not key.strip() or len(key) > 4096:
-                raise ValueError("Invalid master key file")
-            return key.decode("utf-8").strip()
+                    with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-", delete=False) as tmp:
+                        tmp_path = tmp.name
+                        tmp.write(secrets.token_hex(32).encode("ascii"))
+                        tmp.flush()
+                        os.fsync(tmp.fileno())
+                    os.replace(tmp_path, kp)
+                    os.fsync(dfd)
+                finally:
+                    if tmp_path is not None:
+                        try:
+                            os.unlink(tmp_path)
+                        except FileNotFoundError:
+                            pass
+                fd = os.open(kp, flags)
+            with os.fdopen(fd, "rb") as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise PermissionError("Master key must be a private file owned by the current user")
+                key = src.read(4097)
+                if not key.strip() or len(key) > 4096:
+                    raise ValueError("Invalid master key file")
+                return key.decode("utf-8").strip()
+        finally:
+            os.close(dfd)
 
     # ---- স্কিমা ----
     def _schema(self):

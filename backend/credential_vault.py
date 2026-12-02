@@ -35,19 +35,26 @@ def read_private(path):
     finally:os.close(fd)
 
 def create_private(path,data):
-    """Atomic no-overwrite publication, including fsync of data and directory."""
+    """Publish once under a cooperative directory lock; never replace existing data."""
+    import fcntl
     p=Path(path)
     private_dir(p.parent)
     if not isinstance(data,bytes) or len(data)>MAX_FILE:raise ValueError("Invalid private file data")
-    tmp=p.parent/(".pending-"+secrets.token_hex(16))
-    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    dfd=os.open(p.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
-        with os.fdopen(fd,"wb") as dst:
-            dst.write(data);dst.flush();os.fsync(dst.fileno())
-        os.link(tmp,p,follow_symlinks=False)
-    finally:tmp.unlink(missing_ok=True)
-    dfd=os.open(p.parent,os.O_RDONLY|os.O_DIRECTORY)
-    try:os.fsync(dfd)
+        fcntl.flock(dfd,fcntl.LOCK_EX)
+        # lstat also detects dangling symlinks. All writers must use this lock.
+        try:p.lstat()
+        except FileNotFoundError:pass
+        else:raise FileExistsError(str(p))
+        tmp=p.parent/(".pending-"+secrets.token_hex(16))
+        fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        try:
+            with os.fdopen(fd,"wb") as dst:
+                dst.write(data);dst.flush();os.fsync(dst.fileno())
+            os.replace(tmp,p)
+            os.fsync(dfd)
+        finally:tmp.unlink(missing_ok=True)
     finally:os.close(dfd)
 
 def _aad(scope):
@@ -84,7 +91,10 @@ class LocalVault:
         if create and not self.key_path.exists():
             if self.data_path.exists() or self.data_path.is_symlink():
                 raise ValueError("Existing vault has no key; restore the original key")
-            create_private(self.key_path,secrets.token_bytes(32))
+            try:
+                create_private(self.key_path,secrets.token_bytes(32))
+            except FileExistsError:
+                pass  # a cooperating initializer published the key first
         self._key=read_private(self.key_path)
         if len(self._key)!=32:raise ValueError("Invalid master key")
     def save_new(self,value):
