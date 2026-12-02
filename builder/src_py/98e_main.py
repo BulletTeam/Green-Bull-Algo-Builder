@@ -50,10 +50,14 @@ def main():
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
+    start_paper_worker()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nবন্ধ।")
+    finally:
+        stop_paper_worker()
+        srv.server_close()
 
 
 HTML = r'''@@HTML@@'''

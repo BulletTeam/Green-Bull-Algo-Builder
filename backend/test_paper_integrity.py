@@ -233,4 +233,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.call('status')['risk']['reason'],'daily_pnl_unknown')
         self.assertFalse(self.order()['ok'])
 
+    def test_worker_ticks_all_owners_without_http_and_commits(self):
+        self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid="alice")["ok"])
+        self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid="bob")["ok"])
+        self.price=90
+        self.quote_day+=86400
+        result=self.ns["pm_worker_cycle"]()
+        self.assertEqual(result,{"owners":2,"failures":0})
+        self.assertFalse(self.ns["PM"]["db"].in_transaction)
+        self.ns["PM"]["db"].close()
+        self.ns["init_manual_paper"](self.tmp.name)
+        rows=self.ns["_q"]("SELECT user_id,status FROM mp_orders ORDER BY user_id")
+        self.assertEqual(rows,[{"user_id":"alice","status":"FILLED"},{"user_id":"bob","status":"FILLED"}])
+        self.assertEqual(self.ns["pm_worker_cycle"]()["failures"],0)
+        self.assertEqual(len(self.ns["_q"]("SELECT * FROM mp_positions")),2)
+
+    def test_worker_rolls_back_one_owner_without_blocking_another(self):
+        for user in ("alice","bob"):
+            self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid=user)["ok"])
+        self.price=90
+        self.quote_day+=86400
+        tick=self.ns["pm_tick"]
+        def fail_one(owner):
+            tick(owner)
+            if owner=="alice":raise RuntimeError("fixture failure")
+        self.ns["pm_tick"]=fail_one
+        self.assertEqual(self.ns["pm_worker_cycle"](),{"owners":2,"failures":1})
+        self.assertFalse(self.ns["PM"]["db"].in_transaction)
+        rows=self.ns["_q"]("SELECT user_id,status FROM mp_orders ORDER BY user_id")
+        self.assertEqual(rows,[{"user_id":"alice","status":"OPEN"},{"user_id":"bob","status":"FILLED"}])
+        self.ns["pm_tick"]=tick
+        self.assertEqual(self.ns["pm_worker_cycle"]()["failures"],0)
+        self.assertEqual(len(self.ns["_q"]("SELECT * FROM mp_positions")),2)
+
+    def test_worker_lifecycle_independent_of_client(self):
+        ran=threading.Event()
+        self.ns["pm_worker_cycle"]=lambda:ran.set()
+        self.assertTrue(self.ns["start_paper_worker"](10))
+        try:
+            self.assertTrue(ran.wait(2))
+            self.assertFalse(self.ns["start_paper_worker"](10))
+        finally:
+            self.assertTrue(self.ns["stop_paper_worker"]())
+
 if __name__=='__main__':unittest.main()
