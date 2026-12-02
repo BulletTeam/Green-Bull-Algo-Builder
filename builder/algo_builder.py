@@ -11477,8 +11477,10 @@ class StoreCommon:
         def dec(x, k):
             try:
                 v = json.loads(self.box.decrypt(x) or "{}")
-            except Exception:
-                v = {}
+            except Exception as exc:
+                raise ValueError("Credential vault cannot be decrypted; verify master key and restore from backup before saving") from exc
+            if not isinstance(v, dict):
+                raise ValueError("Invalid credential vault profile")
             return deep_merge(base[k], v)
         try:
             prefs = deep_merge(base["prefs"], json.loads(r["prefs_json"] or "{}"))
@@ -11713,6 +11715,107 @@ class StoreCommon:
         return out
 
 
+
+
+# Authentication primitives; HTTP integration is a separate step.
+AUTH_ITERATIONS = 600000
+
+def auth_hash_password(password):
+    if not isinstance(password, str) or not 12 <= len(password) <= 1024:
+        raise ValueError("Password must contain 12 to 1024 characters")
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, AUTH_ITERATIONS)
+    return "pbkdf2_sha256$%d$%s$%s" % (AUTH_ITERATIONS, salt.hex(), digest.hex())
+
+def auth_verify_password(password, encoded):
+    try:
+        if not isinstance(password, str) or len(password) > 1024:
+            return False
+        scheme, rounds, salt, digest = encoded.split("$")
+        if scheme != "pbkdf2_sha256" or int(rounds) != AUTH_ITERATIONS:
+            return False
+        salt, digest = bytes.fromhex(salt), bytes.fromhex(digest)
+        if len(salt) != 16 or len(digest) != 32:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, AUTH_ITERATIONS)
+        return hmac.compare_digest(actual, digest)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+def auth_new_session_token():
+    return secrets.token_urlsafe(32)
+
+def auth_session_digest(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+class AuthSessionStore:
+    """Local SQLite session storage; not yet connected to HTTP routes."""
+    def __init__(self, path):
+        self.path = path
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS auth_sessions (digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires)")
+
+    def issue(self, user_id, ttl=3600):
+        import time
+        if not isinstance(user_id, str) or not user_id or not isinstance(ttl, int) or not 1 <= ttl <= 86400:
+            raise ValueError("Invalid session parameters")
+        token = auth_new_session_token()
+        now = int(time.time())
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM auth_sessions WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO auth_sessions VALUES (?, ?, ?)", (auth_session_digest(token), user_id, now + ttl))
+        return token
+
+    def resolve(self, token):
+        import time
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT user_id FROM auth_sessions WHERE digest = ? AND expires > ?", (auth_session_digest(token), int(time.time()))).fetchone()
+        return row[0] if row else None
+
+    def revoke(self, token):
+        if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            with sqlite3.connect(self.path) as db:
+                db.execute("DELETE FROM auth_sessions WHERE digest = ?", (auth_session_digest(token),))
+
+    def revoke_user(self, user_id):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+
+
+class AuthAccountStore:
+    """Credential storage for explicitly provisioned accounts; no public registration."""
+    def __init__(self, path):
+        self.path = path
+        self.sessions = AuthSessionStore(path)
+        self._dummy = auth_hash_password(secrets.token_urlsafe(32))
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS auth_accounts (user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL)")
+
+    def provision(self, user_id, password):
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+            raise ValueError("Invalid user ID")
+        encoded = auth_hash_password(password)
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO auth_accounts(user_id, password_hash) VALUES (?, ?)", (user_id, encoded))
+
+    def authenticate(self, user_id, password):
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+            return None
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT password_hash FROM auth_accounts WHERE user_id = ?", (user_id,)).fetchone()
+        valid = auth_verify_password(password, row[0] if row else self._dummy)
+        return user_id if row and valid else None
+
+    def login(self, user_id, password):
+        uid = self.authenticate(user_id, password)
+        return self.sessions.issue(uid) if uid is not None else None
+
+    def logout(self, token):
+        self.sessions.revoke(token)
 class SQLiteStore(StoreCommon, AppStore):
     ENGINE = "SQLite WAL"
 
@@ -11741,23 +11844,33 @@ class SQLiteStore(StoreCommon, AppStore):
         env = os.environ.get("GB_MASTER_KEY")
         if env:
             return env
+        import stat
+        import tempfile
         kp = os.path.join(self.dir, ".master.key")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         try:
-            with open(kp, "r", encoding="utf-8") as f:
-                k = f.read().strip()
-            if k:
-                return k
-        except Exception:
-            pass
-        k = secrets.token_hex(32)
-        fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(k)
-        try:
-            os.chmod(kp, 0o600)
-        except Exception:
-            pass
-        return k
+            fd = os.open(kp, flags)
+        except FileNotFoundError:
+            existing_db = getattr(self, "path", None)
+            if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
+                raise ValueError("Restore the original master key for the existing database")
+            with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-") as tmp:
+                tmp.write(secrets.token_hex(32).encode("ascii"))
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                try:
+                    os.link(tmp.name, kp)
+                except FileExistsError:
+                    pass
+            fd = os.open(kp, flags)
+        with os.fdopen(fd, "rb") as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError("Master key must be a private file owned by the current user")
+            key = src.read(4097)
+            if not key.strip() or len(key) > 4096:
+                raise ValueError("Invalid master key file")
+            return key.decode("utf-8").strip()
 
     # ---- স্কিমা ----
     def _schema(self):
@@ -12162,10 +12275,19 @@ class SQLiteStore(StoreCommon, AppStore):
 
     # ---- AI মেমরি/চ্যাট primitive ----
     def _mem_insert(self, r):
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        with self.lock, self.db:
+            result = self.db.execute("""INSERT INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(mem_id) DO UPDATE SET
+                    kind=excluded.kind,
+                    symbol=excluded.symbol,
+                    regime_tag=excluded.regime_tag,
+                    summary_json=excluded.summary_json,
+                    keywords=excluded.keywords,
+                    created_at=excluded.created_at
+                WHERE ai_memory.user_id=excluded.user_id""",
                             (r["mem_id"], r["user_id"], r["kind"], r["symbol"], r["regime_tag"], r["summary_json"], r["keywords"], r["created_at"]))
-            self.db.commit()
+            if result.rowcount != 1:
+                raise ValueError("Record ID already in use")
 
     def _mem_fetch(self, uid, limit):
         with self.lock:
@@ -12173,10 +12295,19 @@ class SQLiteStore(StoreCommon, AppStore):
         return [dict(r) for r in rows]
 
     def _chat_insert(self, r):
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        with self.lock, self.db:
+            result = self.db.execute("""INSERT INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(msg_id) DO UPDATE SET
+                    thread_key=excluded.thread_key,
+                    tab=excluded.tab,
+                    role=excluded.role,
+                    content=excluded.content,
+                    meta_json=excluded.meta_json,
+                    created_at=excluded.created_at
+                WHERE ai_chat_log.user_id=excluded.user_id""",
                             (r["msg_id"], r["user_id"], r["thread_key"], r["tab"], r["role"], r["content"], r["meta_json"], r["created_at"]))
-            self.db.commit()
+            if result.rowcount != 1:
+                raise ValueError("Record ID already in use")
 
     def _chat_fetch(self, uid, thread, limit):
         with self.lock:
@@ -12567,14 +12698,14 @@ class MongoStore(StoreCommon, AppStore):
 
     # ---- AI মেমরি/চ্যাট primitive ----
     def _mem_insert(self, r):
-        self._col("ai_memory").replace_one({"_id": r["mem_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
+        self._col("ai_memory").replace_one({"_id": r["mem_id"], "user_id": r["user_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
 
     def _mem_fetch(self, uid, limit):
         rows = sorted(self._col("ai_memory").find({"user_id": uid}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
         return [{k: v for k, v in d.items() if k != "_id"} for d in rows]
 
     def _chat_insert(self, r):
-        self._col("ai_chat_log").replace_one({"_id": r["msg_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
+        self._col("ai_chat_log").replace_one({"_id": r["msg_id"], "user_id": r["user_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
 
     def _chat_fetch(self, uid, thread, limit):
         rows = sorted(self._col("ai_chat_log").find({"user_id": uid, "thread_key": thread}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
@@ -13729,7 +13860,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(clean(paper_status()))
             if u.path.startswith("/api/profile/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
-                bd["include_secrets"] = bd.get("include_secrets") == "1"
+                if bd.get("include_secrets") == "1":
+                    return self._json({"error": "Secret export disabled until secure authentication is available"}, 403)
+                bd["include_secrets"] = False
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
@@ -13887,6 +14020,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/api/vault/"):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
+                if body.get("include_secrets"):
+                    return self._json({"error": "Secret export disabled until secure authentication is available"}, 403)
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
             if u.path.startswith("/api/dm/"):
                 return self._json(dm_api(u.path[len("/api/dm/"):], body, get_current_user(self)))
@@ -14085,7 +14220,7 @@ def main():
     if a.mig_mongo:
         ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
-        print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
+        print("✔ মাইগ্রেশন শেষ:", res, "\nপরের বার GB_MONGO_URI সেট করে চালান।")
         return
     if a.host not in ("127.0.0.1","localhost"):
         ap.error("Unauthenticated local workspace: only loopback hosts are permitted")

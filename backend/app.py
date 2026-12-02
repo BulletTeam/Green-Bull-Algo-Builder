@@ -8,6 +8,7 @@ import os
 import threading
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
@@ -41,13 +42,17 @@ async def health(request):
     return JSONResponse({"ok": True})
 
 
-async def status(request):
+def _status_snapshot():
     c = store.conn()
     try:
         spot = {code: store.summary(c, code) for code in INSTR}
     finally:
         c.close()
-    return JSONResponse({"spot": spot, "options": _opt_summary(), "update": _state})
+    return {"spot": spot, "options": _opt_summary(), "update": dict(_state)}
+
+
+async def status(request):
+    return JSONResponse(await run_in_threadpool(_status_snapshot))
 
 
 def _run_update():

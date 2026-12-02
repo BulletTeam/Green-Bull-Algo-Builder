@@ -103,3 +103,9 @@
 
 ### 2026-12-02 — Authentication regression tests
 `builder/tests/test_auth_foundation.py` covers password salts/verification, invalid credentials, hashed session storage, expiry and logout. Run `python -m unittest discover -s builder/tests -p test_auth_foundation.py` from repository root. Test commit `f39b50a`; execution not yet verified. HTTP integration and generated rebuild remain pending.
+
+### Builder key lifecycle and generated runtime
+
+`97b_store_sqlite.py` publishes a private, fully written temporary key using an atomic hard link. Concurrent initializers open the winning file with no-follow semantics. Existing nonempty SQLite app databases require their original key or configured environment override. Read failures propagate before the store opens. `98e_main.py` omits the Mongo connection URI from migration completion output. The rebuilt single file includes these changes, session primitives and disconnected-client handling. Builder tests run alongside the backend suite in CI. The separate market service runs its SQLite status snapshot in Starlette's worker pool.
+
+SQLite memory and chat upserts check the stored owner in the conflict clause. MongoDB upsert filters match both the document ID and owner. A cross-owner ID collision fails before replacing another profile's data.

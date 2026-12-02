@@ -38,6 +38,7 @@ jobs:
       - name: Offline unit tests
         run: |
           python -m unittest discover -s backend -p 'test_*.py' -v
+          python -m unittest discover -s builder/tests -v
           node backend/test_data_center_ui.js
           node backend/test_broker_settings_ui.js
       - name: Integrated AI smoke checks

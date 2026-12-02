@@ -16,7 +16,7 @@ def main():
     if a.mig_mongo:
         ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
-        print("✔ মাইগ্রেশন শেষ:", res, "\nএখন চালাতে: GB_MONGO_URI='%s' python algo_builder.py ..." % a.mig_mongo)
+        print("✔ মাইগ্রেশন শেষ:", res, "\nপরের বার GB_MONGO_URI সেট করে চালান।")
         return
     if a.host not in ("127.0.0.1","localhost"):
         ap.error("Unauthenticated local workspace: only loopback hosts are permitted")

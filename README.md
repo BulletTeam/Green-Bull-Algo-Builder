@@ -144,3 +144,11 @@ Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, �
 
 ### 2026-12-02 — Authentication regression tests
 `builder/tests/test_auth_foundation.py` covers password salts/verification, invalid credentials, hashed session storage, expiry and logout. Run `python -m unittest discover -s builder/tests -p test_auth_foundation.py` from repository root. Test commit `f39b50a`; execution not yet verified. HTTP integration and generated rebuild remain pending.
+
+### Standalone Builder and market API update
+
+The generated Builder now includes the account/session primitives and disconnected-client handling. The private HTTPS desk provides authenticated multi-user access. The standalone Builder still serves a local workspace. Preserve the original private `.master.key` or configured `GB_MASTER_KEY` alongside your backup. Startup rejects a missing key for an existing SQLite app database, an empty key, a symbolic link or unsafe file permissions. Concurrent first starts share the same generated key. Mongo migration output omits the connection URI.
+
+The market API reads SQLite status in a worker thread. Run `python -m unittest discover -s builder/tests` and the backend suite after rebuilding with `python builder/make.py`.
+
+AI memory and chat writes preserve ownership when two profiles use the same record ID. Same-owner updates continue to work.

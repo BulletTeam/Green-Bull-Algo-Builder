@@ -26,23 +26,33 @@ class SQLiteStore(StoreCommon, AppStore):
         env = os.environ.get("GB_MASTER_KEY")
         if env:
             return env
+        import stat
+        import tempfile
         kp = os.path.join(self.dir, ".master.key")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         try:
-            with open(kp, "r", encoding="utf-8") as f:
-                k = f.read().strip()
-            if k:
-                return k
-        except Exception:
-            pass
-        k = secrets.token_hex(32)
-        fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(k)
-        try:
-            os.chmod(kp, 0o600)
-        except Exception:
-            pass
-        return k
+            fd = os.open(kp, flags)
+        except FileNotFoundError:
+            existing_db = getattr(self, "path", None)
+            if existing_db and os.path.isfile(existing_db) and os.path.getsize(existing_db):
+                raise ValueError("Restore the original master key for the existing database")
+            with tempfile.NamedTemporaryFile(dir=self.dir, prefix=".gb-key-") as tmp:
+                tmp.write(secrets.token_hex(32).encode("ascii"))
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                try:
+                    os.link(tmp.name, kp)
+                except FileExistsError:
+                    pass
+            fd = os.open(kp, flags)
+        with os.fdopen(fd, "rb") as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError("Master key must be a private file owned by the current user")
+            key = src.read(4097)
+            if not key.strip() or len(key) > 4096:
+                raise ValueError("Invalid master key file")
+            return key.decode("utf-8").strip()
 
     # ---- স্কিমা ----
     def _schema(self):
@@ -447,10 +457,19 @@ class SQLiteStore(StoreCommon, AppStore):
 
     # ---- AI মেমরি/চ্যাট primitive ----
     def _mem_insert(self, r):
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        with self.lock, self.db:
+            result = self.db.execute("""INSERT INTO ai_memory(mem_id,user_id,kind,symbol,regime_tag,summary_json,keywords,created_at) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(mem_id) DO UPDATE SET
+                    kind=excluded.kind,
+                    symbol=excluded.symbol,
+                    regime_tag=excluded.regime_tag,
+                    summary_json=excluded.summary_json,
+                    keywords=excluded.keywords,
+                    created_at=excluded.created_at
+                WHERE ai_memory.user_id=excluded.user_id""",
                             (r["mem_id"], r["user_id"], r["kind"], r["symbol"], r["regime_tag"], r["summary_json"], r["keywords"], r["created_at"]))
-            self.db.commit()
+            if result.rowcount != 1:
+                raise ValueError("Record ID already in use")
 
     def _mem_fetch(self, uid, limit):
         with self.lock:
@@ -458,10 +477,19 @@ class SQLiteStore(StoreCommon, AppStore):
         return [dict(r) for r in rows]
 
     def _chat_insert(self, r):
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        with self.lock, self.db:
+            result = self.db.execute("""INSERT INTO ai_chat_log(msg_id,user_id,thread_key,tab,role,content,meta_json,created_at) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(msg_id) DO UPDATE SET
+                    thread_key=excluded.thread_key,
+                    tab=excluded.tab,
+                    role=excluded.role,
+                    content=excluded.content,
+                    meta_json=excluded.meta_json,
+                    created_at=excluded.created_at
+                WHERE ai_chat_log.user_id=excluded.user_id""",
                             (r["msg_id"], r["user_id"], r["thread_key"], r["tab"], r["role"], r["content"], r["meta_json"], r["created_at"]))
-            self.db.commit()
+            if result.rowcount != 1:
+                raise ValueError("Record ID already in use")
 
     def _chat_fetch(self, uid, thread, limit):
         with self.lock:

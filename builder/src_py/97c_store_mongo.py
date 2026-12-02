@@ -359,14 +359,14 @@ class MongoStore(StoreCommon, AppStore):
 
     # ---- AI মেমরি/চ্যাট primitive ----
     def _mem_insert(self, r):
-        self._col("ai_memory").replace_one({"_id": r["mem_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
+        self._col("ai_memory").replace_one({"_id": r["mem_id"], "user_id": r["user_id"]}, dict(r, _id=r["mem_id"]), upsert=True)
 
     def _mem_fetch(self, uid, limit):
         rows = sorted(self._col("ai_memory").find({"user_id": uid}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
         return [{k: v for k, v in d.items() if k != "_id"} for d in rows]
 
     def _chat_insert(self, r):
-        self._col("ai_chat_log").replace_one({"_id": r["msg_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
+        self._col("ai_chat_log").replace_one({"_id": r["msg_id"], "user_id": r["user_id"]}, dict(r, _id=r["msg_id"]), upsert=True)
 
     def _chat_fetch(self, uid, thread, limit):
         rows = sorted(self._col("ai_chat_log").find({"user_id": uid, "thread_key": thread}), key=lambda d: d.get("created_at", ""), reverse=True)[:int(limit)]
