@@ -4,6 +4,7 @@ from threading import Event, Lock, Thread, current_thread
 from uuid import UUID
 import re
 from live_tick_cache import LiveTickCache
+from strategy_dispatch import StrategyDispatch
 
 
 class FeedError(RuntimeError):
@@ -29,7 +30,7 @@ def _revision(value):
 
 
 class _Worker:
-    def __init__(self, revision, runner, capacity):
+    def __init__(self, revision, runner, capacity, handlers=None):
         self.revision = revision
         self.cache = LiveTickCache(capacity=capacity)
         self.lock = Lock()
@@ -37,6 +38,8 @@ class _Worker:
         self.state = 'connecting'
         self.error = None
         self.generation = None
+        self.dispatch = None
+        self.handlers = handlers
         self.thread = Thread(target=self._run, args=(runner,), daemon=True)
 
     def check(self):
@@ -54,6 +57,7 @@ class _Worker:
             if self.state != 'connecting':
                 raise FeedError('invalid_feed_transition')
             self.generation = self.cache.start()
+            if self.dispatch is not None:self.dispatch.activate(self.generation)
             self.state = 'receiving'
             return self.generation
 
@@ -64,38 +68,48 @@ class _Worker:
             if self.state != 'receiving' or generation != self.generation:
                 raise FeedError('inactive_feed_generation')
             self.cache.publish(generation, rows, received_ns)
+            if self.dispatch is not None:self.dispatch.submit(generation, rows, received_ns)
 
     def disconnected(self, generation):
         self._adapter_thread()
         with self.lock:
             if generation == self.generation and self.state == 'receiving':
                 self.cache.disconnect(generation)
+                if self.dispatch is not None:self.dispatch.invalidate(generation)
                 self.state = 'connecting'
 
     def request_stop(self):
         with self.lock:
             self.cancel.set()
             self.cache.disconnect(self.generation)
+            if self.dispatch is not None:self.dispatch.close()
             if self.state not in ('stopped', 'failed'):
                 self.state = 'stopping'
 
     def _run(self, runner):
         failed = False
         try:
-            self.check()
+            with self.lock:
+                self.check()
+                if self.handlers is not None:self.dispatch=StrategyDispatch(self.handlers)
             runner(self)
         except Exception:
             failed = True
         finally:
             with self.lock:
                 self.cache.disconnect(self.generation)
+                if self.dispatch is not None:self.dispatch.close()
+                self.state = 'stopping'
+            if self.dispatch is not None:self.dispatch.join()
+            with self.lock:
                 self.state = 'failed' if failed and not self.cancel.is_set() else 'stopped'
                 self.error = 'feed_adapter_failed' if self.state == 'failed' else None
 
     def status(self):
         with self.lock:
             return {'state': self.state, 'error': self.error, 'worker_alive': self.thread.is_alive(),
-                    'cache': self.cache.metrics(), 'execution_eligible': False}
+                    'cache': self.cache.metrics(), 'strategies': self.dispatch.metrics() if self.dispatch else {},
+                    'execution_eligible': False}
 
     def latest(self, segment, token, max_age_ms, index):
         with self.lock:
@@ -132,7 +146,7 @@ class DedicatedFeedRegistry:
             raise FeedError('credential_revision_changed')
         return worker
 
-    def start(self, key, revision, runner):
+    def start(self, key, revision, runner, *, strategy_handlers=None):
         with self.lock:
             if self.closed:
                 raise FeedError('registry_closed')
@@ -147,7 +161,10 @@ class DedicatedFeedRegistry:
             if (len(self.workers) >= self.max_workers or
                     sum(k.owner == key.owner for k in self.workers) >= self.per_owner):
                 raise FeedError('feed_capacity_reached')
-            worker = _Worker(revision, runner, self.cache_capacity)
+            if strategy_handlers is not None:
+                if not isinstance(strategy_handlers,dict):raise ValueError('invalid strategy handlers')
+                strategy_handlers=dict(strategy_handlers)
+            worker = _Worker(revision, runner, self.cache_capacity, strategy_handlers)
             self.workers[key] = worker
             try:
                 worker.thread.start()
