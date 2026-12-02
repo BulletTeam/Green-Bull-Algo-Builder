@@ -1,0 +1,104 @@
+"""Isolated source-level regression tests; synthetic quotes, never broker calls."""
+import datetime as dt
+import json
+import math
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+import uuid
+from pathlib import Path
+import numpy as np
+
+SOURCE=Path(__file__).resolve().parent.parent/'builder/src_py/84e_paper_manual.py'
+
+class Store:
+    def get_profile_secret(self,uid):
+        return {'prefs':{'default_capital':1000,'default_brokerage':1,'default_charges_pct':0,'default_slip':0}}
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.price=100
+        self.ns=dict(_sq3=sqlite3,os=os,threading=threading,math=math,json=json,dt=dt,uuid=uuid,np=np,
+                     STORE=Store(),_now=lambda:'2026-12-02T09:00:00',SECTOR_OF={'ABC':'Test'},
+                     mdata_status=lambda:{'pref':'yahoo'},md_daily=self.quote)
+        exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
+        self.ns['init_manual_paper'](self.tmp.name)
+    def tearDown(self):
+        self.ns['PM']['db'].close()
+        self.tmp.cleanup()
+    def quote(self,s):
+        if self.price is None:return [],False,'missing'
+        return [(1796083200,self.price,self.price,self.price,self.price,100)],False,None
+    def call(self,path,b=None,uid='u'):
+        return self.ns['pm_api'](path,b or {},uid)
+    def order(self,side='BUY',qty=1,**kw):
+        return self.call('order',dict(sym='ABC',side=side,qty=qty,product='CNC',otype='MARKET',**kw))
+    def test_duplicate_request(self):
+        rid='0123456789abcdef'
+        a=self.order(request_id=rid)
+        b=self.order(request_id=rid)
+        self.assertEqual(a,b)
+        self.assertTrue(a['ok'])
+        self.assertFalse(self.order(qty=2,request_id=rid)['ok'])
+        s=self.call('status')
+        self.assertEqual(len(s['orders']),1)
+        self.assertEqual(s['positions'][0]['qty'],1)
+        self.assertEqual(s['account']['cash'],999)
+    def test_concurrent_duplicate(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            res=list(ex.map(lambda _:self.order(request_id='concurrent-000001'),range(16)))
+        self.assertTrue(all(r==res[0] for r in res))
+        self.assertEqual(len(self.call('status')['orders']),1)
+    def test_reversal_reject_no_partial_close(self):
+        self.assertTrue(self.order(qty=2)['ok'])
+        self.assertFalse(self.order(side='SELL',qty=3)['ok'])
+        s=self.call('status')
+        self.assertEqual(s['positions'][0]['qty'],2)
+        self.assertEqual(s['trades'],[])
+        self.assertEqual(s['account']['cash'],999)
+    def test_rollback_after_injected_failure(self):
+        original=self.ns['_x']
+        def fail(q,a=()):
+            if 'INSERT INTO mp_positions' in q:raise RuntimeError('injected')
+            return original(q,a)
+        self.ns['_x']=fail
+        with self.assertRaises(RuntimeError):self.order()
+        self.ns['_x']=original
+        s=self.call('status')
+        self.assertEqual(s['orders'],[])
+        self.assertEqual(s['positions'],[])
+        self.assertEqual(s['account']['cash'],1000)
+    def test_margin_includes_fees(self):
+        self.assertFalse(self.order(qty=10)['ok'])
+        self.assertEqual(self.call('status')['positions'],[])
+    def test_missing_valuation(self):
+        self.assertTrue(self.order()['ok'])
+        self.price=None
+        s=self.call('status')
+        self.assertFalse(s['valuation_complete'])
+        self.assertIsNone(s['account']['equity'])
+        self.assertIsNone(s['positions'][0]['ltp'])
+        self.assertFalse(self.call('close',{'sym':'ABC','product':'CNC'})['ok'])
+    def test_invalid_qty_and_risk(self):
+        self.assertFalse(self.order(qty=1.5)['ok'])
+        self.assertFalse(self.order(qty=True)['ok'])
+        self.assertFalse(self.order(sl=-1)['ok'])
+        self.assertFalse(self.call('setrisk',{'sym':'ABC','sl':float('inf')})['ok'])
+        self.assertEqual(self.call('status')['orders'],[])
+    def test_user_isolation(self):
+        self.assertTrue(self.order(request_id='0123456789abcdef')['ok'])
+        self.assertEqual(self.call('status',uid='other')['positions'],[])
+    def test_realized_cash(self):
+        self.assertTrue(self.order(qty=2)['ok'])
+        self.price=110
+        self.assertTrue(self.order(side='SELL',qty=2)['ok'])
+        s=self.call('status')
+        self.assertEqual(s['account']['cash'],1018)
+        self.assertEqual(s['account']['realized'],19)
+        self.assertEqual(s['positions'],[])
+
+if __name__=='__main__':unittest.main()

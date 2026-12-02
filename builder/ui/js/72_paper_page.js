@@ -24,11 +24,14 @@ function pmKpis(a) {
 function pmTerm(body, st) {
   const a = st.account, F_ = PM.f, side = PM.side, tgt = h('div', {class: 'tgt'});
   body.append(pmKpis(a));
+  if(st.valuation_complete===false)body.append(h('div',{class:'warnb'},'Stored price unavailable: '+(st.missing_prices||[]).join(', ')+' · Total valuation withheld'));
   if (st.src && st.src.pref === 'demo' || (PM.q && PM.q.demo)) body.append(h('div', {class: 'warnb'}, h('span', {class: 'demo'}, 'DEMO ডেটা'), ' বাজার-ডেটা আসল নয়, তাই অর্ডার ডিফল্টে বন্ধ। ',
     h('label', {class: 'tg'}, h('input', {type: 'checkbox', checked: a.allow_demo, on: {change: async e => { await pmApi('settings', {allow_demo: e.target.checked}); renderPaperPage(); }}}), h('i', {}), ' প্র্যাকটিস মোড (ডেমো দামে ফিল, ট্রেডে demo চিহ্ন)')));
   const inp = (k, l, ph) => h('label', {class: 'f'}, l, h('input', {value: F_[k], placeholder: ph || '', inputmode: 'decimal', on: {input: e => { F_[k] = e.target.value; est(); }}}));
   const sel = (k, l, opts) => h('label', {class: 'f'}, l, h('select', {on: {change: e => { F_[k] = e.target.value; renderPaperPage(); }}}, opts.map(o => h('option', {value: o, selected: o === F_[k]}, o))));
   let quoteError='Checking stored quote…',quoteGeneration=0,submitting=false;
+  // Keep the same request ID when retrying the same ticket after an ambiguous timeout.
+  let pendingRequest=null;
   PM.q=null;
   const validQuote=()=>PM.q&&Number.isFinite(PM.q.ltp)&&PM.q.ltp>0&&(!PM.q.demo||a.allow_demo);
   const est = () => {
@@ -40,7 +43,11 @@ function pmTerm(body, st) {
     if(!validQuote()||submitting)return;
     submitting=true;est();
     try{
-      const r=await pmApi('order',Object.assign({side},F_));
+      const payload=Object.assign({side},F_);
+      const fingerprint=JSON.stringify(payload);
+      if(!pendingRequest||pendingRequest.fingerprint!==fingerprint)pendingRequest={fingerprint,id:crypto.randomUUID()};
+      const r=await pmApi('order',Object.assign(payload,{request_id:pendingRequest.id}));
+      pendingRequest=null;
       if(!r.ok||!r.order||!['OPEN','FILLED'].includes(r.order.status))throw new Error('Order not accepted');
       toastMsg(side+' · '+r.order.status+' (simulated)');renderPaperPage();
     }catch(e){toastMsg(String(e.message||e));}

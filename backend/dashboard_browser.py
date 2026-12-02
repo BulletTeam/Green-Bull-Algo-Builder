@@ -129,7 +129,7 @@ def main():
         def call(path,body=None):
             url='http://127.0.0.1:%d'%actual.server_port+path
             req=urllib.request.Request(url,data=json.dumps(body).encode() if body is not None else None,
-                  headers={'Content-Type':'application/json'})
+                  headers={'Content-Type':'application/json','Origin':'http://127.0.0.1:%d'%actual.server_port})
             try:
                 with urllib.request.urlopen(req,timeout=10) as r:
                     return r.status,json.load(r)
@@ -171,6 +171,20 @@ def main():
             assert code==200 and order['ok'] is False,order
             assert len(gb._q("SELECT id FROM mp_orders WHERE user_id=?",(uid,)))==before
             print('PAPER MISSING PRICE PASS: no quote, no order inserted',flush=True)
+            code,r=call('/api/pm/reset?capital=1')
+            assert code==405,r
+            code,r=call('/api/mkt/source?pref=demo')
+            assert code==405,r
+            for origin,host in [('https://evil.invalid',None),(None,'evil.invalid')]:
+                hdr={'Content-Type':'application/json'}
+                if origin:hdr['Origin']=origin
+                if host:hdr['Host']=host
+                req=urllib.request.Request('http://127.0.0.1:%d/api/pm/reset'%actual.server_port,data=b'{"capital":1}',headers=hdr)
+                try:
+                    urllib.request.urlopen(req,timeout=5)
+                    raise AssertionError('foreign request accepted')
+                except urllib.error.HTTPError as exc:assert exc.code==403,exc.code
+            print('LOCAL API GUARD PASS: GET mutations and foreign origin/host denied',flush=True)
             for n in (192,512):
                 with urllib.request.urlopen('http://127.0.0.1:%d/app-icon-%d.png'%(actual.server_port,n),timeout=10) as r:
                     png=r.read()

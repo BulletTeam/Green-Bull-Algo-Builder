@@ -61,6 +61,17 @@ def app_status():
 class Handler(Handler):
     def do_GET(self):
         path=_dc_urlsplit(self.path).path
+        host=self.headers.get("Host","")
+        if not dc_local_request(self.client_address[0],host):
+            return self._json({"error":"localhost only"},403)
+        if self.headers.get("Sec-Fetch-Site")=="cross-site":
+            return self._json({"error":"Cross-site request denied"},403)
+        if self.headers.get("Origin") not in (None,"http://"+host):
+            return self._json({"error":"Cross-origin request denied"},403)
+        if path.startswith("/api/pm/") or (path.startswith("/api/alerts/") and path not in ("/api/alerts/rules","/api/alerts/events")):
+            return self._json({"error":"POST required"},405)
+        if path=="/api/mkt/source" and _dc_urlsplit(self.path).query:
+            return self._json({"error":"POST required for source changes"},405)
         if path not in ("/app.webmanifest","/app-sw.js","/app-icon-192.png","/app-icon-512.png","/api/app/status"):
             return super().do_GET()
         if not dc_local_request(self.client_address[0],self.headers.get("Host","")):
@@ -72,4 +83,19 @@ class Handler(Handler):
         if path.startswith("/app-icon-"):
             return self._send(200,app_icon(192 if "192" in path else 512),"image/png")
         return self._json(app_status())
+
+
+    def do_POST(self):
+        host=self.headers.get("Host","")
+        if not dc_local_request(self.client_address[0],host,self.headers.get("Origin"),True) or self.headers.get("Sec-Fetch-Site")=="cross-site":
+            return self._json({"error":"same-origin localhost POST required"},403)
+        if self.headers.get("Content-Type","").split(";")[0].strip().lower()!="application/json":
+            return self._json({"error":"JSON required"},415)
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+        except ValueError:
+            return self._json({"error":"Invalid content length"},400)
+        if not 0<n<=24*1024*1024:
+            return self._json({"error":"Invalid or oversized request"},413)
+        return super().do_POST()
 

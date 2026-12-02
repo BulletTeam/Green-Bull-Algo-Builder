@@ -5,6 +5,7 @@
 # * DEMO দামে ফিল ডিফল্টে বন্ধ — "প্র্যাকটিস মোড" চালু করলে চলে, ট্রেডে demo=1 চিহ্ন থাকে
 # ============================================================
 PM = {"db": None, "lock": threading.RLock()}
+# All public paper operations are serialized in one SQLite transaction.
 PM_MARGIN = {"CNC": 1.0, "MIS": 0.2}
 
 
@@ -19,6 +20,7 @@ def init_manual_paper(app_dir):
     CREATE TABLE IF NOT EXISTS mp_trades(id TEXT PRIMARY KEY, user_id TEXT, sym TEXT, side TEXT, qty INTEGER, entry REAL, exit_p REAL, entry_ts TEXT, exit_ts TEXT, pnl REAL, charges REAL, reason TEXT,
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
+    db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
     db.commit()
     PM["db"] = db
 
@@ -31,7 +33,6 @@ def _q(q, a=()):
 def _x(q, a=()):
     with PM["lock"]:
         PM["db"].execute(q, a)
-        PM["db"].commit()
 
 
 def _pm_acct(uid):
@@ -39,6 +40,8 @@ def _pm_acct(uid):
     if r:
         return r[0]
     cap = float(STORE.get_profile_secret(uid)["prefs"].get("default_capital") or 100000)
+    if not math.isfinite(cap) or cap<=0:
+        raise ValueError("Invalid paper capital")
     _x("INSERT INTO mp_account VALUES(?,?,?,0,?)", (uid, cap, cap, _now()))
     return _pm_acct(uid)
 
@@ -56,11 +59,18 @@ def pm_last(sym):
 
 def _charges(uid, turnover):
     p = STORE.get_profile_secret(uid)["prefs"]
-    return float(p.get("default_brokerage") or 0) + turnover * float(p.get("default_charges_pct") or 0) / 100.0
+    fee=float(p.get("default_brokerage") or 0)
+    rate=float(p.get("default_charges_pct") or 0)
+    if not all(math.isfinite(v) and v>=0 for v in (fee,rate,turnover)):
+        raise ValueError("Invalid simulated charges")
+    return fee+turnover*rate/100.0
 
 
 def _slip(uid):
-    return float(STORE.get_profile_secret(uid)["prefs"].get("default_slip") or 0)
+    v=float(STORE.get_profile_secret(uid)["prefs"].get("default_slip") or 0)
+    if not math.isfinite(v) or not 0<=v<100:
+        raise ValueError("Invalid simulated slippage")
+    return v
 
 
 def _margin_used(uid):
@@ -86,25 +96,37 @@ def _fill(uid, o, px, demo):
     sym, prod, qty = o["sym"], o["product"], int(o["qty"])
     sgn = 1 if o["side"] == "BUY" else -1
     pos = (_q("SELECT * FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, sym, prod)) or [None])[0]
+    if not math.isfinite(px) or px<=0:
+        raise ValueError("Invalid fill price")
+    # Recheck the row inside the transaction, including retries and pending fills.
+    current=_q("SELECT status FROM mp_orders WHERE id=? AND user_id=?",(o["id"],uid))
+    if not current or current[0]["status"]!="OPEN":
+        return
     acct = _pm_acct(uid)
-    if pos and (pos["qty"] > 0) != (sgn > 0):
-        cq = min(qty, abs(pos["qty"]))
-        _close_part(uid, pos, cq, px, "ORDER")
-        rest = qty - cq
-        if rest <= 0:
-            _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=? WHERE id=?", (px, _now(), o["id"]))
+    close_qty=min(qty,abs(pos["qty"])) if pos and (pos["qty"]>0)!=(sgn>0) else 0
+    opening=qty-close_qty
+    # Preflight the whole order; never partially close and then label it rejected.
+    projected_cash=acct["cash"]
+    projected_margin=_margin_used(uid)
+    if close_qty:
+        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px)
+        projected_margin-=close_qty*pos["avg"]*PM_MARGIN[prod]
+    if opening and sgn<0 and prod=="CNC":
+        _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("CNC short sale not allowed",o["id"]))
+        return
+    ch=_charges(uid,opening*px) if opening else 0
+    need=opening*px*PM_MARGIN[prod]+ch
+    avail=projected_cash-projected_margin
+    if opening and need>avail+1e-6:
+        _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("Insufficient simulated margin including charges",o["id"]))
+        return
+    if close_qty:
+        _close_part(uid,pos,close_qty,px,"ORDER")
+        if not opening:
+            _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=? WHERE id=?",(px,_now(),o["id"]))
             return
-        qty = rest
-        pos = None
-    if sgn < 0 and prod == "CNC":
-        _x("UPDATE mp_orders SET status='REJECTED', note=? WHERE id=?", ("CNC-তে শর্ট সেল নেই — MIS ব্যবহার করুন", o["id"]))
-        return
-    need = qty * px * PM_MARGIN.get(prod, 1)
-    avail = acct["cash"] - _margin_used(uid)
-    if need > avail + 1e-6:
-        _x("UPDATE mp_orders SET status='REJECTED', note=? WHERE id=?", ("মার্জিন অপর্যাপ্ত: দরকার %.0f, আছে %.0f" % (need, avail), o["id"]))
-        return
-    ch = _charges(uid, qty * px)
+        pos=None
+    qty=opening
     _x("UPDATE mp_account SET cash=cash-? WHERE user_id=?", (ch, uid))
     if pos:
         nq = pos["qty"] + sgn * qty
@@ -175,12 +197,19 @@ def pm_status(uid):
     a = _pm_acct(uid)
     pos = _q("SELECT * FROM mp_positions WHERE user_id=?", (uid,))
     unreal, exp = 0.0, {}
+    missing=[]
     for p in pos:
         try:
             L = pm_last(p["sym"])
             p["ltp"], p["demo_px"] = L["ltp"], L["demo"]
         except Exception:
-            p["ltp"], p["demo_px"] = p["avg"], True
+            p["ltp"], p["demo_px"] = None, False
+        if p["ltp"] is None or (p["demo_px"] and not a["allow_demo"]):
+            p["ltp"]=None
+            p["upnl"]=None
+            p["value"]=None
+            missing.append(p["sym"])
+            continue
         p["upnl"] = (p["ltp"] - p["avg"]) * p["qty"]
         p["value"] = abs(p["qty"]) * p["ltp"]
         unreal += p["upnl"]
@@ -188,14 +217,47 @@ def pm_status(uid):
         exp[sec] = exp.get(sec, 0) + p["value"]
     trs = _q("SELECT * FROM mp_trades WHERE user_id=? ORDER BY exit_ts DESC", (uid,))
     mu = _margin_used(uid)
-    return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": unreal, "equity": a["cash"] + unreal, "realized": sum(t["pnl"] for t in trs), "allow_demo": bool(a["allow_demo"])},
+    return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": sum(t["pnl"] for t in trs), "allow_demo": bool(a["allow_demo"])},
+            "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
             "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))),
             "exposure": [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
 
 
-def pm_api(path, b, uid):
+def pm_api(path,b,uid):
     if not PM["db"]:
-        raise ValueError("পেপার-স্টোর চালু নেই")
+        raise ValueError("Paper store unavailable")
+    if not isinstance(b,dict):
+        return {"ok":False,"error":"Invalid request"}
+    with PM["lock"]:
+        c=PM["db"]
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            rid=b.get("request_id") if path=="order" else None
+            if rid is not None:
+                if not isinstance(rid,str) or not 16<=len(rid)<=80 or not all(ch.isascii() and (ch.isalnum() or ch in "-_") for ch in rid):
+                    raise ValueError("Invalid request identifier")
+                fingerprint=json.dumps(b,sort_keys=True,separators=(",",":"),allow_nan=False)
+                saved=_q("SELECT fingerprint,response FROM mp_requests WHERE user_id=? AND request_id=?",(uid,rid))
+                if saved:
+                    if saved[0]["fingerprint"]!=fingerprint:
+                        raise ValueError("Request identifier already used for another order")
+                    result=json.loads(saved[0]["response"])
+                    c.commit()
+                    return result
+            result=_pm_api(path,b,uid)
+            if rid is not None:
+                _x("INSERT INTO mp_requests VALUES(?,?,?,?)",(uid,rid,fingerprint,json.dumps(result,allow_nan=False)))
+            c.commit()
+            return result
+        except (ValueError,TypeError,OverflowError) as exc:
+            c.rollback()
+            return {"ok":False,"error":str(exc)}
+        except Exception:
+            c.rollback()
+            raise
+
+
+def _pm_api(path, b, uid):
     if path == "status":
         return pm_status(uid)
     a = _pm_acct(uid)
@@ -205,8 +267,11 @@ def pm_api(path, b, uid):
             raise ValueError("সিম্বল NIFTY-50 ইউনিভার্সে নেই")
         if side not in ("BUY", "SELL") or ot not in ("MARKET", "LIMIT", "SL", "SL-M") or prod not in PM_MARGIN:
             raise ValueError("অবৈধ অর্ডার-প্যারামিটার")
-        qty = int(b.get("qty") or 0)
-        if qty <= 0:
+        raw_qty=b.get("qty")
+        if isinstance(raw_qty,bool) or float(raw_qty or 0)!=int(float(raw_qty or 0)):
+            raise ValueError("Quantity must be a whole number")
+        qty = int(float(raw_qty or 0))
+        if qty <= 0 or qty>10000000:
             raise ValueError("পরিমাণ ১ বা বেশি দিন")
         px = float(b["price"]) if b.get("price") not in (None, "") else None
         tr = float(b["trigger"]) if b.get("trigger") not in (None, "") else None
@@ -251,7 +316,10 @@ def pm_api(path, b, uid):
         _close_part(uid, p, abs(p["qty"]), L["ltp"] * (1 - sp if p["qty"] > 0 else 1 + sp), "MANUAL")
         return {"ok": True}
     if path == "setrisk":
-        _x("UPDATE mp_positions SET sl=?, target=? WHERE user_id=? AND sym=? AND product=?", (float(b["sl"]) if b.get("sl") else None, float(b["target"]) if b.get("target") else None, uid, b.get("sym"), b.get("product", "MIS")))
+        sl,tg=(float(b[k]) if b.get(k) not in (None,"",0) else None for k in ("sl","target"))
+        if any(v is not None and (not math.isfinite(v) or v<=0) for v in (sl,tg)):
+            raise ValueError("Invalid risk price")
+        _x("UPDATE mp_positions SET sl=?, target=? WHERE user_id=? AND sym=? AND product=?", (sl,tg,uid,b.get("sym"),b.get("product","MIS")))
         return {"ok": True}
     if path == "journal":
         _x("UPDATE mp_trades SET note=?, tags=?, rating=? WHERE id=? AND user_id=?", (str(b.get("note", ""))[:1000], str(b.get("tags", ""))[:200], int(b.get("rating") or 0), b.get("id"), uid))
@@ -261,6 +329,8 @@ def pm_api(path, b, uid):
         return {"ok": True}
     if path == "reset":
         cap = float(b.get("capital") or a["capital"])
+        if not math.isfinite(cap) or cap<=0:
+            raise ValueError("Invalid paper capital")
         for t in ("mp_orders", "mp_positions", "mp_trades"):
             _x("DELETE FROM %s WHERE user_id=?" % t, (uid,))
         _x("UPDATE mp_account SET cash=?, capital=? WHERE user_id=?", (cap, cap, uid))
