@@ -1,0 +1,89 @@
+import unittest
+from threading import Event
+from time import monotonic,monotonic_ns,sleep
+from uuid import uuid4
+from strategy_dispatch import StrategyDispatch
+from dedicated_feed_worker import DedicatedFeedRegistry,FeedKey
+
+
+def tick(price='100'):
+    return dict(segment='nse_cm',token='1',ltp=price,execution_eligible=False)
+
+
+def until(predicate):
+    end=monotonic()+2
+    while monotonic()<end:
+        if predicate():return True
+        sleep(.005)
+    return predicate()
+
+
+class Tests(unittest.TestCase):
+    def lane(self, handlers, **options):
+        d=StrategyDispatch(handlers,**options);d.activate(1)
+        self.addCleanup(d.join);self.addCleanup(d.close)
+        return d
+
+    def test_slow_lane_does_not_block_fast_lane_and_overflow(self):
+        entered=Event();release=Event();fast=[]
+        def slow(rows):entered.set();release.wait(3)
+        d=self.lane({'slow':slow,'fast':lambda rows:fast.extend(rows)},max_rows=2,max_age_ms=60000)
+        self.addCleanup(release.set)
+        d.submit(1,[tick()],monotonic_ns());self.assertTrue(entered.wait(2))
+        self.assertTrue(until(lambda:d.metrics()['fast']['evaluated']==1))
+        d.submit(1,[tick('101')],monotonic_ns())
+        self.assertTrue(until(lambda:d.metrics()['fast']['evaluated']==2))
+        d.submit(1,[tick('102')],monotonic_ns())
+        self.assertTrue(until(lambda:d.metrics()['fast']['evaluated']==3))
+        self.assertEqual(d.metrics()['slow']['error'],'strategy_backpressure')
+        self.assertEqual([r['ltp'] for r in fast],['100','101','102'])
+        release.set()
+
+    def test_copy_isolation(self):
+        seen=[]
+        d=self.lane({'bad':lambda rows:rows[0].update(ltp='0'),'good':lambda rows:seen.extend(rows)})
+        row=tick();d.submit(1,[row],monotonic_ns());row['ltp']='999'
+        self.assertTrue(until(lambda:len(seen)==1));self.assertEqual(seen[0]['ltp'],'100')
+
+    def test_reconnect_discards_old_inflight_and_queue(self):
+        entered=Event();release=Event();seen=[]
+        def handler(rows):
+            seen.extend(rows);entered.set();release.wait(3)
+        d=self.lane({'s':handler},max_age_ms=60000);self.addCleanup(release.set)
+        d.submit(1,[tick()],monotonic_ns());self.assertTrue(entered.wait(2))
+        d.submit(1,[tick('101')],monotonic_ns());d.invalidate(1);d.activate(2)
+        with self.assertRaises(ValueError):d.submit(1,[tick()],monotonic_ns())
+        d.submit(2,[tick('200')],monotonic_ns());release.set()
+        self.assertTrue(until(lambda:d.metrics()['s']['evaluated']==1))
+        self.assertEqual(d.metrics()['s']['discarded'],2)
+        self.assertEqual([r['ltp'] for r in seen],['100','200'])
+
+    def test_stale_receipt(self):
+        called=[];d=self.lane({'s':lambda rows:called.append(rows)},max_age_ms=1,clock=lambda:10000000)
+        d.submit(1,[tick()],0)
+        self.assertTrue(until(lambda:d.metrics()['s']['error']=='strategy_stale_receipt'))
+        self.assertFalse(called)
+
+    def test_exception_redacted(self):
+        def handler(rows):raise ValueError('private fixture')
+        d=self.lane({'s':handler});d.submit(1,[tick()],monotonic_ns())
+        self.assertTrue(until(lambda:d.metrics()['s']['error']=='strategy_evaluation_failed'))
+        self.assertNotIn('private',str(d.metrics()))
+
+    def test_invalid_batch(self):
+        d=self.lane({'s':lambda _:None})
+        with self.assertRaises(ValueError):d.submit(1,[{**tick(),'execution_eligible':True}],monotonic_ns())
+        self.assertEqual(d.metrics()['s']['pending'],0)
+
+    def test_registry_stop_blocks_replacement_until_evaluation_ends(self):
+        entered=Event();release=Event();rev='a'*64;key=FeedKey(uuid4(),uuid4(),'kotak')
+        registry=DedicatedFeedRegistry();self.addCleanup(registry.close);self.addCleanup(release.set)
+        def handler(rows):entered.set();release.wait(3)
+        def runner(ctx):
+            gen=ctx.connected();ctx.publish(gen,[tick()],monotonic_ns());ctx.cancel.wait(3)
+        self.assertTrue(registry.start(key,rev,runner,strategy_handlers={'s':handler}))
+        self.assertTrue(entered.wait(2))
+        self.assertFalse(registry.stop(key,rev,timeout=0))
+        self.assertIsNone(registry.latest(key,rev,'nse_cm','1',60000))
+        self.assertFalse(registry.start(key,rev,runner))
+        release.set();self.assertTrue(registry.stop(key,rev))

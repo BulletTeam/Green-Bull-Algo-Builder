@@ -35,3 +35,83 @@ class Tests(unittest.TestCase):
         self.assertEqual(ws.send.call_count,2)
         self.assertEqual(json.loads(ws.send.call_args_list[1].args[0])["event"],"subscribeIndices")
         self.assertNotIn("fixture-sid",str(ticks))
+    def test_scrip_subscription_and_exact_token(self):
+        from kotak_scrip_packets import parse_subscriptions
+        from test_kotak_scrip_packets import mini
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_fo":{"divider":100}}}),mini(2)+mini(1)]
+        ticks=[]
+        self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,ticks.append,lambda:next(clock),scrips=parse_subscriptions(["nse_fo:11536"])),1)
+        self.assertEqual(json.loads(ws.send.call_args_list[1].args[0]),{"event":"subscribeScripsLite","inputtoken":"nse_fo|11536","ack_symbol":True})
+        self.assertEqual(ticks[0]["segment"],"nse_fo")
+        self.assertFalse(ticks[0]["execution_eligible"])
+    def test_connection_journal_batch_and_auth_boundary(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tick_journal import TickJournal
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()+packet()]
+        with TemporaryDirectory() as directory, TickJournal(Path(directory)/"ticks.db") as journal:
+            journal.lifecycle(1,"attempt_started")
+            ticks=[]
+            self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,ticks.append,lambda:next(clock),
+                on_authenticated=lambda:journal.lifecycle(1,"authenticated"),record_batch=journal.ticks),2)
+            journal.lifecycle(1,"attempt_ended")
+            journal.lifecycle(1,"probe_finished")
+            records=journal.read_after()
+            self.assertEqual([r["kind"] for r in records],["attempt_started","authenticated","tick","tick","attempt_ended","probe_finished"])
+            self.assertNotIn("fixture-sid",str(records))
+            self.assertTrue(all(not r["payload"]["execution_eligible"] for r in records))
+    def test_ram_publish_before_journal_and_console(self):
+        from live_tick_cache import LiveTickCache
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()]
+        cache=LiveTickCache()
+        events=[]
+        generations=[]
+        def start():
+            generations.append(cache.start())
+        def publish(rows,received):
+            cache.publish(generations[-1],rows,received)
+            events.append("ram")
+        self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,lambda row:events.append("emit"),lambda:next(clock),
+            on_authenticated=start,publish_batch=publish,record_batch=lambda rows:events.append("journal")),1)
+        self.assertEqual(events,["ram","journal","emit"])
+        self.assertEqual(cache.metrics()["ticks"],1)
+        cache.disconnect(generations[-1])
+        self.assertEqual(cache.metrics()["cached_instruments"],0)
+    def test_async_journal_probe_order(self):
+        from async_tick_writer import AsyncTickWriter
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import sqlite3
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()]
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/"ticks.db";writer=AsyncTickWriter(path)
+            try:
+                writer.lifecycle(1,"attempt_started")
+                self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,lambda row:None,lambda:next(clock),
+                    on_authenticated=lambda:writer.lifecycle(1,"authenticated"),
+                    record_batch=writer.ticks,check_writer=writer.check),1)
+                writer.lifecycle(1,"attempt_ended");writer.finish(1)
+                self.assertTrue(writer.metrics()["complete"])
+                with sqlite3.connect(path) as db:
+                    self.assertEqual([row[0] for row in db.execute("SELECT kind FROM events ORDER BY seq")],
+                        ["attempt_started","authenticated","tick","attempt_ended","probe_finished"])
+            finally:writer.close()
+    def test_dedicated_runner_callbacks_and_close(self):
+        from kotak_index_stream import dedicated_kotak_runner
+        from unittest.mock import patch
+        ws=Mock();ctx=Mock();ctx.connected.return_value=7
+        def receive(*args,**kwargs):
+            kwargs["on_authenticated"]()
+            kwargs["publish_batch"]([{"execution_eligible":False}],123)
+            kwargs["check_writer"]()
+        with patch("kotak_index_stream.run_connection",side_effect=receive) as receive_mock:
+            runner=dedicated_kotak_runner(lambda:(ws,"TEST","fixture-sid"))
+            runner(ctx)
+            self.assertEqual(receive_mock.call_count,1)
+        ctx.publish.assert_called_once_with(7,[{"execution_eligible":False}],123)
+        ctx.disconnected.assert_called_once_with(7)
+        ws.close.assert_called_once_with(timeout=1)
