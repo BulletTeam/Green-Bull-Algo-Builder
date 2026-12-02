@@ -1,8 +1,34 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:green_bull/main.dart';
 
 void main() {
+  testWidgets('Builder button opens local workspace without updating data', (tester) async {
+    var launches = 0;
+    final calls = <bool>[];
+    await tester.pumpWidget(GreenBullApp(
+      request: (update) async {
+        calls.add(update);
+        return {'spot': <String, dynamic>{}, 'update': {'running': false}};
+      },
+      openBuilder: () async { launches++; },
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Algo Builder খুলুন'));
+    await tester.pumpAndSettle();
+    expect(launches, 1);
+    expect(calls, [false]);
+  });
+  testWidgets('Builder launch failure is reported', (tester) async {
+    await tester.pumpWidget(GreenBullApp(
+      request: (_) async => {'spot': <String, dynamic>{}, 'update': {'running': false}},
+      openBuilder: () async => throw StateError('offline'),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Algo Builder খুলুন'));
+    await tester.pumpAndSettle();
+    expect(find.text('Builder খোলা যায়নি।'), findsOneWidget);
+  });
   testWidgets('reads local status before offering an update', (tester) async {
     final calls = <bool>[];
     await tester.pumpWidget(
