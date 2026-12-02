@@ -35,6 +35,9 @@ def groww_fetch_once(access_token,ucc):
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
 from routing_preferences import parse as parse_routing, public as public_routing
+from dedicated_feed_worker import FeedKey
+from groww_chart_transport import chart_factory
+from groww_stream import GrowwLtpSnapshots
 import json
 
 # One interactive broker fetch at a time per process; no queued retries.
@@ -372,6 +375,60 @@ class WorkspaceMixin:
         finally:
             KOTAK_FETCH_LOCK.release()
 
+    def _chart_account(self,c,owner,account):
+        return q(c,"""SELECT a.canonical_account_id,v.envelope
+            FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+            ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+            WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'
+            FOR SHARE OF v""",u=owner,i=account).mappings().first()
+
+    def start_groww_chart(self,token,b):
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        subscription={k:b[k] for k in ("exchange","segment","exchange_token")}
+        instrument=tuple(subscription[k] for k in ("exchange","segment","exchange_token"))
+        GrowwLtpSnapshots([subscription])
+        interval=b["interval_seconds"]
+        if type(interval) is not int or interval not in (1,5,15,60,300,900,3600):
+            raise Denied("invalid_interval")
+        with self.workspace(token) as (c,owner):
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("not_found")
+            envelope=bytes(row["envelope"])
+            try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
+            except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+            seconds=120
+            if profile.get("auto_connect") is True:
+                status=self.groww_sessions.status(owner,mid,envelope)
+                access=self.groww_sessions.access(owner,mid,envelope)
+                if status is None or access is None:raise Denied("connect_saved_broker_first")
+                seconds=min(seconds,int((status.expires_at-self.groww_sessions.clock()).total_seconds()))
+                if seconds<5:raise Denied("connect_saved_broker_first")
+            else:access=profile["access_token"]
+            key=FeedKey(owner,mid,"groww")
+            rev=self.groww_sessions.revision(envelope)
+            factory=chart_factory(access,row["canonical_account_id"],seconds=seconds)
+            started=self.chart_sessions.start(key,rev,instrument,interval,factory)
+        return {"started":started,"mode":"bounded_diagnostic","max_session_seconds":seconds,
+                "execution_eligible":False,"live_orders_enabled":False}
+
+    def groww_chart_snapshot(self,token,b):
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,owner):
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("not_found")
+            result=self.chart_sessions.snapshot(FeedKey(owner,mid,"groww"),
+                self.groww_sessions.revision(bytes(row["envelope"])))
+            return {**result,"mode":"bounded_diagnostic","live_orders_enabled":False}
+
+    def stop_groww_chart(self,token,b):
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,owner):
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i AND provider='groww'",
+                 u=owner,i=mid).scalar() is None:raise Denied("not_found")
+            stopped=self.chart_sessions.stop(FeedKey(owner,mid,"groww"))
+        return {"stopped":stopped,"live_orders_enabled":False}
+
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
@@ -467,6 +524,7 @@ class WorkspaceMixin:
               ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
         self.kotak_sessions.discard(account=mid)
         self.groww_sessions.discard(account=mid)
+        self.chart_sessions.invalidate(account=mid)
         return {"configured":True,"auto_connect":True,"verified":False,"live_orders_enabled":False}
 
     def set_broker_token(self,token,b):
@@ -480,6 +538,7 @@ class WorkspaceMixin:
               ON CONFLICT(owner_id,account_id) DO UPDATE SET envelope=excluded.envelope,updated_at=clock_timestamp()""",u=u,i=mid,v=envelope)
         self.kotak_sessions.discard(account=mid)
         self.groww_sessions.discard(account=mid)
+        self.chart_sessions.invalidate(account=mid)
         return {"configured":True,"verified":False,"live_orders_enabled":False}
     def clear_broker_token(self,token,b):
         with self.workspace(token) as (c,u):
@@ -488,4 +547,5 @@ class WorkspaceMixin:
             q(c,"DELETE FROM gb_private.broker_credentials WHERE account_id=:i",i=mid)
         self.kotak_sessions.discard(account=mid)
         self.groww_sessions.discard(account=mid)
+        self.chart_sessions.invalidate(account=mid)
         return {"configured":False,"verified":False,"live_orders_enabled":False}

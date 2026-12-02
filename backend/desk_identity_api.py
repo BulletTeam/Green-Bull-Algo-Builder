@@ -69,6 +69,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/brokers/profile']=('save_broker_profile',{'id','access_token','totp_secret','mobile','mpin','auto_connect'})
         post_ops['/api/workspace/brokers/connect']=('connect_saved_broker',{'id'})
 
+    if operational and hasattr(auth,'start_groww_chart'):
+        post_ops['/api/workspace/charts/groww/start']=('start_groww_chart',{'id','exchange','segment','exchange_token','interval_seconds'})
+        post_ops['/api/workspace/charts/groww/snapshot']=('groww_chart_snapshot',{'id'})
+        post_ops['/api/workspace/charts/groww/stop']=('stop_groww_chart',{'id'})
+
     if operational and hasattr(auth,'groww_snapshot'):
         post_ops['/api/workspace/groww/snapshot']=('groww_snapshot',{'id'})
 

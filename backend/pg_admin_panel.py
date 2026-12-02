@@ -14,6 +14,7 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <h3>Execution safety · Live routing disabled</h3><p>Configure illustrative cash order preview limits. Emergency latch is sticky; no unlock or broker cancellation is available in this build.</p><div id="safety"></div><form id="safetyForm" hidden><label>Assigned account<select name="id" id="safetySelect" required></select></label><label>Maximum quantity<input name="max_quantity" type="number" min="1" max="999999999" required></label><label>Maximum gross order value (INR)<input name="max_gross" inputmode="decimal" required></label><button>Save preview limits</button></form>
 <h3>Order intent journal · Never sent to broker</h3><p>Recorded cash order previews are immutable. This is not a live order book.</p><button id="intentRefresh">Refresh journal</button><div id="intentJournal"></div>
 <form id="brokerProfile" hidden><label>Assigned supported account<select name="id" id="profileSelect" required></select></label><label>API key / consumer token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><label>TOTP secret (Base32 seed, not a six-digit code)<input name="totp_secret" type="password" autocomplete="off" required maxlength="256"></label><div id="kotakProfileFields" hidden><label>Kotak registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24"></label><label>Kotak MPIN<input name="mpin" type="password" autocomplete="off" maxlength="6"></label></div><label><input type="checkbox" id="profileConsent" required> I authorize encrypted storage and automatic read-only broker login after signing in; this replaces the current saved token/profile.</label><button>Save encrypted automatic login</button></form>
+<h3>Groww · Observed chart diagnostic</h3><p>Use an assigned Groww account and an exact exchange instrument token. This read-only chart session is bounded to at most 120 seconds; observed candles are incomplete and volume is unavailable.</p><form id="chartForm" hidden><label>Groww data account<select id="chartAccount" required></select></label><label>Exchange<select id="chartExchange"><option>NSE</option><option>BSE</option></select></label><label>Segment<select id="chartSegment"><option>CASH</option><option>FNO</option></select></label><label>Exchange token<input id="chartToken" inputmode="numeric" pattern="[0-9]{1,20}" required></label><label>Timeframe<select id="chartInterval"><option value="1">1 second</option><option value="5">5 seconds</option><option value="15">15 seconds</option><option value="60">1 minute</option></select></label><button>Start read-only chart</button><button type="button" id="chartRefresh">Refresh chart</button><button type="button" id="chartStop">Stop chart</button></form><div id="chartStatus" role="status"></div><div id="chartView"></div>
 <h3>Groww · Read-only portfolio fetch</h3><p>Assign your exact Groww UCC, then save a TOTP automatic login profile or a current access token. A saved TOTP profile reuses its valid broker-issued access token when available; otherwise it requests a fresh one. No real orders.</p><form id="growwFetch" hidden><label>Groww account<select name="id" id="growwSelect" required></select></label><button>Fetch Groww portfolio</button></form><div id="growwResult" role="status"></div>
 <h3>Kotak Neo · Read-only portfolio fetch</h3><p>Assign your Kotak UCC and save the Trade API token first. MPIN and TOTP are used for this fetch only. No real orders.</p><form id="kotakFetch" hidden><label>Kotak account<select name="id" id="kotakSelect" required></select></label><label>Registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24" required></label><label>MPIN<input name="mpin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><label>Authenticator TOTP<input name="totp" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><button>Fetch Kotak portfolio</button><label><input type="checkbox" id="kotakReuse"> Enable read-only refresh for up to 15 minutes</label></form><div id="kotakControls" hidden><button id="kotakRefresh">Refresh now</button><button id="kotakStop">Disconnect refresh</button><label><input id="kotakAuto" type="checkbox"> Auto refresh every 60 seconds while visible</label></div><div id="kotakResult" role="status"></div>
 <h3>Private legacy imports (read-only)</h3><div id="imports"></div><h3>Private history archive (never live)</h3><div id="history"></div></section>
@@ -73,7 +74,7 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();}
-function clear(){ epoch++;clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
  const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
@@ -91,6 +92,7 @@ async function operational(){
  for(const i of w.items){const row=node('article',i.exchange+' '+i.symbol);action(row,'Remove','/api/workspace/watchlist/delete',{id:i.id});$('watchlist').append(row);}
  for(const i of b.items){const row=node('article',i.provider+' · '+i.account+' · '+(i.configured?'Token stored':'No token')+' · Unverified');action(row,'Remove token','/api/workspace/brokers/clear',{id:i.id});$('brokers').append(row);const option=node('option',i.provider+' · '+i.account);option.value=i.id;$('brokerSelect').append(option);}
  renderRouting(b.items,routing);
+ chartAccounts(b.items);
  if(!b.items.length)$('brokers').textContent='No assigned account';
  $('brokerToken').hidden=!b.vault_available||!b.items.length;
  const previousProfile=$('profileSelect').value;
@@ -285,6 +287,51 @@ $('safetyForm').onsubmit=async e=>{
 form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned; not verified');await operational();});
 $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
+let chartGeneration=0,chartTimer=null;
+function clearChart(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;$('chartView').replaceChildren();$('chartStatus').textContent='';}
+function chartAccounts(accounts){
+ const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
+ for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
+ if(Array.from($('chartAccount').options).some(o=>o.value===prior))$('chartAccount').value=prior;
+ $('chartForm').hidden=!$('chartAccount').options.length;
+ if($('chartForm').hidden)$('chartStatus').textContent='No configured Groww account';
+}
+function drawChart(result){
+ $('chartView').replaceChildren();
+ const data=result.chart;
+ $('chartStatus').textContent='Chart: '+result.state+' · '+(data?'Observed OHLC only; incomplete':'No recent observation');
+ if(!data||!data.current)return;
+ const bars=[...data.closed,data.current].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)})).filter(b=>Object.values(b).every(Number.isFinite));
+ if(!bars.length)return;
+ const min=Math.min(...bars.map(b=>b.l)),max=Math.max(...bars.map(b=>b.h));
+ const pad=Math.max((max-min)*.08,Math.abs(max)*.0001,.000001),lo=min-pad,hi=max+pad;
+ const first=bars[0].t,last=bars[bars.length-1].t,step=Math.max(1000,Number(result.interval_seconds)*1000),span=Math.max(step,last-first+step);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 500 210');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label','Incomplete observed OHLC candles');
+ function shape(tag,attrs){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));svg.append(el);return el;}
+ const y=v=>10+180*(hi-v)/(hi-lo),width=Math.max(1,Math.min(14,400*step/span*.65));
+ for(const b of bars){const x=18+445*(b.t-first+step/2)/span,color=b.c>=b.o?'#91e5a9':'#ff9b9b';shape('line',{x1:x,x2:x,y1:y(b.h),y2:y(b.l),stroke:color,'stroke-width':1.5});shape('rect',{x:x-width/2,y:Math.min(y(b.o),y(b.c)),width,height:Math.max(1,Math.abs(y(b.c)-y(b.o))),fill:color});}
+ $('chartView').append(svg,node('p','Last observed close: '+data.current.close+' · '+new Date(data.current.start_ms).toISOString()+' UTC bucket'));
+}
+async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
+ if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden)return;
+ clearTimeout(chartTimer);
+ try{const r=await api('/api/workspace/charts/groww/snapshot',{id});if(gen!==epoch||rev!==chartGeneration)return;drawChart(r);
+ if(['connecting','receiving'].includes(r.state)&&!document.hidden)chartTimer=setTimeout(()=>readChart(gen,rev,id),1000);
+ }catch(e){if(gen===epoch&&rev===chartGeneration){$('chartView').replaceChildren();$('chartStatus').textContent=e.message;}}
+}
+$('chartAccount').onchange=clearChart;
+$('chartRefresh').onclick=()=>{clearChart();readChart();};
+$('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value;if(!id)return;
+ try{const r=await api('/api/workspace/charts/groww/stop',{id});if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=r.stopped?'Chart stopped':'Chart stopping; refresh to check';}
+ catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
+};
+$('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value,btn=$('chartForm').querySelector('button');
+ btn.disabled=true;$('chartStatus').textContent='Starting diagnostic…';
+ try{await api('/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:Number($('chartInterval').value)});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
+ catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
+ finally{btn.disabled=false;}
+};
 refresh().catch(e=>msg(e.message));
 """
 

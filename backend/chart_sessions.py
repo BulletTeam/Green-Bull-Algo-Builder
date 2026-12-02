@@ -1,0 +1,64 @@
+"""Trusted process-local chart session ownership and explicit stop control."""
+from threading import Lock
+
+
+class ChartSessions:
+    def __init__(self, engine=None):
+        if engine is None:
+            from market_data_engine import MarketDataEngine
+            engine=MarketDataEngine()
+        self.engine=engine
+        self.lock=Lock()
+        self.sessions={}
+        self.closed=False
+
+    def start(self,key,revision,instrument,interval,factory):
+        with self.lock:
+            if self.closed:raise ValueError('chart_service_closed')
+            for old,(rev,_,_) in list(self.sessions.items()):
+                status=self.engine.status(old,rev)
+                if status is None or not status['worker_alive']:
+                    self.engine.stop(old,rev)
+                    del self.sessions[old]
+            current=self.sessions.get(key)
+            if current is not None:
+                if current!=(revision,instrument,interval):raise ValueError('stop_previous_chart_first')
+                return False
+            started=self.engine.start_groww(key,revision,[dict(zip(('exchange','segment','exchange_token'),instrument))],factory,
+                                            interval_seconds=interval,callback_mode=True,attempts=1)
+            if not started:raise ValueError('chart_worker_unavailable')
+            self.sessions[key]=(revision,instrument,interval)
+            return True
+
+    def snapshot(self,key,revision):
+        with self.lock:
+            current=self.sessions.get(key)
+            if current is None or current[0]!=revision:return {'state':'inactive','chart':None,'execution_eligible':False}
+            _,instrument,interval=current
+            ex,seg,token=instrument
+            segment=ex.lower()+('_cm' if seg=='CASH' else '_fo')
+            status=self.engine.status(key,revision)
+            chart=self.engine.candles(key,revision,segment,token,2000) if status else None
+            return {'state':status['state'] if status else 'inactive','instrument':list(instrument),
+                    'interval_seconds':interval,'chart':chart,'execution_eligible':False}
+
+    def stop(self,key):
+        with self.lock:
+            current=self.sessions.get(key)
+            if current is None:return True
+            stopped=self.engine.stop(key,current[0],timeout=.1)
+            if stopped:del self.sessions[key]
+            return stopped
+
+    def invalidate(self,*,owner=None,account=None):
+        with self.lock:
+            for key,current in list(self.sessions.items()):
+                if (owner is None or key.owner==owner) and (account is None or key.account==account):
+                    if self.engine.stop(key,current[0],timeout=.1):del self.sessions[key]
+
+    def close(self):
+        with self.lock:
+            self.closed=True
+            result=self.engine.close()
+            if result:self.sessions.clear()
+            return result

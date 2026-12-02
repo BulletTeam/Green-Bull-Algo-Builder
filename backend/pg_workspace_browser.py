@@ -76,6 +76,8 @@ def exercise_browser(pools,directory,root):
             logout()
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            expect(page.locator("#chartForm")).to_be_hidden()
+            expect(page.locator("#chartStatus")).to_have_text("No configured Groww account",timeout=15000)
             expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
             expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)
             expect(page.locator("#users")).to_contain_text("alice")
