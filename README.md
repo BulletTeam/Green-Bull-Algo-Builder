@@ -135,3 +135,6 @@ Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, �
 
 ### 2026-12-02 — Authentication primitives
 `97a_store_core.py`: `auth_hash_password`, `auth_verify_password` (PBKDF2-HMAC-SHA256, 600000 iterations, random 16-byte salt, constant-time comparison), `auth_new_session_token` (32 random bytes), `auth_session_digest` (SHA256). Source commit `258c336`। এখনও login route, persistent session storage, expiry, revocation, authorization, rate limiting, UI, rebuild ও tests যুক্ত/যাচাই করা হয়নি; public deployment নিষিদ্ধ।
+
+### 2026-12-02 — Persistent session foundation
+`97a_store_core.py`: `AuthSessionStore(path)` creates SQLite `auth_sessions(digest, user_id, expires)` with expiry index. `issue` returns random token, stores SHA256 digest only; default TTL 3600s, maximum 86400s. `resolve` rejects expired/invalid tokens; `revoke` and `revoke_user` invalidate sessions. Source commit `525f8bf`। HTTP login/logout, user verification, UI, generated rebuild and tests pending; not an active authentication system.
