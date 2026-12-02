@@ -161,6 +161,16 @@ def main():
             assert code==200 and manifest['display']=='standalone' and len(manifest['icons'])==2
             code,status=call('/api/app/status')
             assert code==200 and status['local_only'] and not status['live_orders_enabled'] and not status['live_connection_verified']
+            gb.db_refresh_universe()
+            # TEST0999 exists in the universe but has no local candles.
+            uid=gb.get_current_user()
+            before=len(gb._q("SELECT id FROM mp_orders WHERE user_id=?",(uid,)))
+            code,quote=call('/api/pm/quote',{'sym':'TEST0999'})
+            assert code==200 and quote['ok'] is False and quote['ltp'] is None,quote
+            code,order=call('/api/pm/order',{'sym':'TEST0999','side':'BUY','otype':'MARKET','product':'MIS','qty':1})
+            assert code==200 and order['ok'] is False,order
+            assert len(gb._q("SELECT id FROM mp_orders WHERE user_id=?",(uid,)))==before
+            print('PAPER MISSING PRICE PASS: no quote, no order inserted',flush=True)
             for n in (192,512):
                 with urllib.request.urlopen('http://127.0.0.1:%d/app-icon-%d.png'%(actual.server_port,n),timeout=10) as r:
                     png=r.read()
@@ -288,6 +298,9 @@ def main():
                     page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                     page.wait_for_timeout(180)
                     assert 'Page failed:' not in pane.inner_text(),(tab,pane.inner_text()[:400])
+                    if tab=='paper':
+                        expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
+                        expect(pane.locator('.tick2 .btn.full')).to_be_disabled()
                     print('NAVIGATION PAGE PASS:',tab,flush=True)
                 page.evaluate("location.hash='scan'")
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)

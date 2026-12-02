@@ -45,8 +45,13 @@ def _pm_acct(uid):
 
 def pm_last(sym):
     rr, demo, err = md_daily(sym)
+    if not rr:
+        raise ValueError("No verified stored price for "+sym)
     b = rr[-1]
-    return {"ltp": float(b[4]), "hi": float(b[2]), "lo": float(b[3]), "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo}
+    prices=[float(b[i]) for i in (4,2,3)]
+    if not all(math.isfinite(x) and x>0 for x in prices) or not prices[2]<=prices[0]<=prices[1]:
+        raise ValueError("Invalid stored quote for "+sym)
+    return {"ltp": prices[0], "hi": prices[1], "lo": prices[2], "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo,"source":"demo" if demo else "stored_daily","live":False}
 
 
 def _charges(uid, turnover):
@@ -211,7 +216,12 @@ def pm_api(path, b, uid):
             raise ValueError("ট্রিগার দাম দিন")
         sl = float(b["sl"]) if b.get("sl") not in (None, "", 0) else None
         tg = float(b["target"]) if b.get("target") not in (None, "", 0) else None
-        L = pm_last(sym)
+        if any(v is not None and (not math.isfinite(v) or v<=0) for v in (px,tr,sl,tg)):
+            return {"ok":False,"error":"Order prices must be finite and positive"}
+        try:
+            L = pm_last(sym)
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc)}
         if L["demo"] and not a["allow_demo"]:
             raise ValueError("বাজার-ডেটা DEMO — আসল দামে অর্ডার হয় না। Yahoo চালু করুন, নয়তো 'প্র্যাকটিস মোড' অন করুন।")
         oid = "od_" + uuid.uuid4().hex[:8]
@@ -220,7 +230,10 @@ def pm_api(path, b, uid):
         if ot == "MARKET":
             sp = _slip(uid) / 100.0
             _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"])
-        return {"ok": True, "order": _q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]}
+        order=_q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
+        if order["status"]=="REJECTED":
+            return {"ok":False,"error":order["note"] or "Order rejected","order":order}
+        return {"ok": True, "order": order}
     if path == "cancel":
         _x("UPDATE mp_orders SET status='CANCELLED' WHERE id=? AND user_id=? AND status='OPEN'", (b.get("id"), uid))
         return {"ok": True}
@@ -228,7 +241,12 @@ def pm_api(path, b, uid):
         p = (_q("SELECT * FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, b.get("sym"), b.get("product", "MIS"))) or [None])[0]
         if not p:
             raise ValueError("পজিশন নেই")
-        L = pm_last(p["sym"])
+        try:
+            L = pm_last(p["sym"])
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc)}
+        if L["demo"] and not a["allow_demo"]:
+            return {"ok":False,"error":"Demo quote cannot close position without practice mode"}
         sp = _slip(uid) / 100.0
         _close_part(uid, p, abs(p["qty"]), L["ltp"] * (1 - sp if p["qty"] > 0 else 1 + sp), "MANUAL")
         return {"ok": True}
@@ -248,5 +266,8 @@ def pm_api(path, b, uid):
         _x("UPDATE mp_account SET cash=?, capital=? WHERE user_id=?", (cap, cap, uid))
         return {"ok": True}
     if path == "quote":
-        return pm_last(str(b.get("sym", "")).upper())
+        try:
+            return pm_last(str(b.get("sym", "")).upper())
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc),"ltp":None,"live":False}
     raise ValueError("অজানা API: pm/" + path)
