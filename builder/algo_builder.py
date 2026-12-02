@@ -3940,8 +3940,6 @@ def _alert_loop():
     while True:
         try:
             run_rules()
-            for r_ in _q_pm_users():
-                pm_tick(r_)
         except Exception as e:
             ALERTS["last_err"] = str(e)[:150]
         time.sleep(120)
@@ -4021,7 +4019,7 @@ def _q_pm(q):
 # * দাম: দৈনিক বন্ধ-দাম (Yahoo বিলম্বিত); পরের দিনের বার এলে তার হাই/লো দিয়ে পেন্ডিং অর্ডার/SL/টার্গেট ট্রিগার
 # * DEMO দামে ফিল ডিফল্টে বন্ধ — "প্র্যাকটিস মোড" চালু করলে চলে, ট্রেডে demo=1 চিহ্ন থাকে
 # ============================================================
-PM = {"db": None, "lock": threading.RLock()}
+PM = {"db": None, "lock": threading.RLock(), "worker": None, "stop": None, "last_cycle": None, "cycle_failures": 0}
 # All public paper operations are serialized in one SQLite transaction.
 PM_MARGIN = {"CNC": 1.0, "MIS": 0.2}
 
@@ -4239,6 +4237,56 @@ def pm_tick(uid):
             _close_part(uid, p, abs(p["qty"]), p["target"], "TARGET",demo=L["demo"])
 
 
+def pm_worker_cycle():
+    """Evaluate stored paper exposure even without any HTTP client.
+    Each owner is an independent atomic transaction, serialized with UI
+    writes. No real broker orders or dependence on the active UI profile.
+    """
+    owners=_q("""SELECT user_id FROM mp_positions
+        UNION SELECT user_id FROM mp_orders WHERE status='OPEN'
+        ORDER BY user_id""")
+    failures=0
+    for row in owners:
+        with PM["lock"]:
+            c=PM["db"]
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                pm_tick(row["user_id"])
+                c.commit()
+            except Exception:
+                c.rollback()
+                failures+=1
+    with PM["lock"]:
+        PM["last_cycle"]=_now()
+        PM["cycle_failures"]=failures
+    return {"owners":len(owners),"failures":failures}
+
+def start_paper_worker(interval=120):
+    if PM["db"] is None:raise ValueError("Paper store unavailable")
+    if type(interval) is not int or not 10<=interval<=3600:
+        raise ValueError("Invalid paper worker interval")
+    with PM["lock"]:
+        if PM["worker"] is not None and PM["worker"].is_alive():return False
+        stop=threading.Event()
+        PM["stop"]=stop
+        def run():
+            while not stop.is_set():
+                try:pm_worker_cycle()
+                except Exception:
+                    with PM["lock"]:PM["cycle_failures"]+=1
+                stop.wait(interval)
+        worker=threading.Thread(target=run,name="greenbull-paper-worker",daemon=True)
+        PM["worker"]=worker
+        worker.start()
+        return True
+
+def stop_paper_worker():
+    with PM["lock"]:
+        worker,stop=PM["worker"],PM["stop"]
+        if stop is not None:stop.set()
+    if worker is not None:worker.join(timeout=5)
+    return worker is None or not worker.is_alive()
+
 def pm_perf(trs):
     if not trs:
         return {"n": 0}
@@ -4282,7 +4330,7 @@ def pm_status(uid):
     reconciled=basis_known and abs(delta)<0.005
     return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": realized if reconciled else None, "allow_demo": bool(a["allow_demo"]),"open_entry_fees":open_fees},
             "accounting":{"complete":bool(reconciled),"legacy_fee_basis":not basis_known,"difference":delta,"simulation":"stored daily; not live"},
-            "risk":_pm_risk(uid), "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
+            "risk":_pm_risk(uid), "worker":{"running":bool(PM["worker"] and PM["worker"].is_alive()),"last_cycle":PM["last_cycle"]}, "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
             "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))) if reconciled else {"n":0,"unavailable":True},
             "exposure": [] if missing else [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
 
@@ -14286,7 +14334,7 @@ class Handler(Handler):
             return self._json({"error":"Invalid or oversized request"},413)
         return super().do_POST()
 
-def main():
+def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--spot", default="banknifty_5min.csv")
     ap.add_argument("--opt", default="data_opt")
@@ -14300,7 +14348,7 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.mig_mongo:
         ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
@@ -14336,12 +14384,16 @@ def main():
     init_manual_paper(ad)
     mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
+    srv = server_factory((a.host, a.port), Handler)
+    print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
+    start_paper_worker()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nবন্ধ।")
+    finally:
+        stop_paper_worker()
+        srv.server_close()
 
 
 HTML = r'''<!doctype html>
