@@ -32,7 +32,7 @@ class Tests(unittest.TestCase):
         self.a=Key(uuid4(),uuid4(),'groww');self.b=Key(uuid4(),self.a.account,'groww')
         self.addCleanup(self.service.close)
     def start(self,key=None,revision=R,instrument=I):
-        return self.service.start(key or self.a,revision,instrument,1,lambda _:None)
+        return self.service.start(key or self.a,revision,instrument,60,lambda _:None)
     def test_scope_revision_and_duplicate(self):
         self.assertTrue(self.start());self.assertFalse(self.start())
         self.assertEqual(self.service.snapshot(self.a,R)['chart']['current']['close'],'100')
@@ -50,6 +50,14 @@ class Tests(unittest.TestCase):
         self.start();self.engine.stuck=True;self.assertFalse(self.service.stop(self.a))
         self.assertIsNone(self.service.snapshot(self.a,R)['chart'])
         with self.assertRaises(ValueError):self.start(revision='b'*64)
+    def test_minimum_chart_interval(self):
+        for interval in (1,5,15,59,True,60.0,'60'):
+            with self.assertRaisesRegex(ValueError,'invalid_interval'):
+                self.service.start(self.a,R,I,interval,lambda _:None)
+        for interval in (60,300,900,3600):
+            self.assertTrue(self.service.start(self.a,R,I,interval,lambda _:None))
+            self.assertEqual(self.service.snapshot(self.a,R)['interval_seconds'],interval)
+            self.assertTrue(self.service.stop(self.a))
     def test_closed(self):
         self.service.close()
         with self.assertRaises(ValueError):self.start()

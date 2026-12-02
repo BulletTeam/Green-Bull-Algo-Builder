@@ -60,6 +60,17 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.e.stop(self.key,REV))
         self.assertTrue(closed.is_set());self.assertIsNone(self.chart())
 
+    def test_minute_ohlc_preserves_subsecond_extremes(self):
+        from observation_candles import ObservationCandles
+        c=ObservationCandles('groww_sdk_snapshot','nse_cm','2885',60)
+        base=T//60000*60000
+        for offset,price in ((0,100),(120,108),(340,93),(990,102),(59999,104)):
+            self.assertIsNone(c.push(dict(source='groww_sdk_snapshot',segment='nse_cm',token='2885',
+                broker_time_ms=base+offset,ltp=str(price),execution_eligible=False)))
+        result=c.push(dict(source='groww_sdk_snapshot',segment='nse_cm',token='2885',
+            broker_time_ms=base+60000,ltp='105',execution_eligible=False))
+        self.assertEqual([result[k] for k in ('open','high','low','close')],['100','108','93','104'])
+        self.assertFalse(result['complete'])
     def test_history_bound_and_no_gap_fill(self):
         self.start(Feed([(T,100),(T+1000,101),(T+3000,103),(T+5000,105)]))
         self.assertTrue(until(lambda:(self.chart() or {}).get('current',{}).get('close')=='105'))

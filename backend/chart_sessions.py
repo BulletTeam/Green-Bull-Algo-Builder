@@ -1,6 +1,8 @@
 """Trusted process-local chart session ownership and explicit stop control."""
 from threading import Lock
 
+CHART_INTERVALS = (60, 300, 900, 3600)
+
 
 class ChartSessions:
     def __init__(self, engine=None):
@@ -13,6 +15,8 @@ class ChartSessions:
         self.closed=False
 
     def start(self,key,revision,instrument,interval,factory):
+        if type(interval) is not int or interval not in CHART_INTERVALS:
+            raise ValueError('invalid_interval')
         with self.lock:
             if self.closed:raise ValueError('chart_service_closed')
             for old,(rev,_,_) in list(self.sessions.items()):

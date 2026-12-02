@@ -37,6 +37,7 @@ from order_intents import same_intent,public_intent
 from routing_preferences import parse as parse_routing, public as public_routing
 from dedicated_feed_worker import FeedKey
 from groww_chart_transport import chart_factory
+from chart_sessions import CHART_INTERVALS
 from groww_stream import GrowwLtpSnapshots
 import json
 
@@ -389,7 +390,7 @@ class WorkspaceMixin:
         instrument=tuple(subscription[k] for k in ("exchange","segment","exchange_token"))
         GrowwLtpSnapshots([subscription])
         interval=b["interval_seconds"]
-        if type(interval) is not int or interval not in (1,5,15,60,300,900,3600):
+        if type(interval) is not int or interval not in CHART_INTERVALS:
             raise Denied("invalid_interval")
         with self.workspace(token) as (c,owner):
             row=self._chart_account(c,owner,mid)

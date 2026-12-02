@@ -291,7 +291,7 @@ def exercise_workspace(pools,directory):
         chart_start="/api/workspace/charts/groww/start"
         chart_read="/api/workspace/charts/groww/snapshot"
         chart_stop="/api/workspace/charts/groww/stop"
-        chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=1)
+        chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=60)
         class ChartFeed:
             def subscribe_ltp(self,instruments,on_data_received):
                 self.cb=on_data_received
@@ -314,6 +314,7 @@ def exercise_workspace(pools,directory):
             post(a,chart_read,{"id":ga},404)
             post(b,chart_stop,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_start,chart_body,401)
+            post(o,chart_start,{**chart_body,'interval_seconds':1},400)
             factory.assert_not_called()
             assert post(o,chart_start,chart_body)["started"]
             assert not post(o,chart_start,chart_body)["started"]
@@ -322,6 +323,7 @@ def exercise_workspace(pools,directory):
             while not snapshot["chart"] and time.monotonic()<deadline:
                 time.sleep(.01);snapshot=post(o,chart_read,{"id":ga})
             assert snapshot["chart"]["current"]["close"]=="101"
+            assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
             post(o,"/api/auth/logout",{})
             post(o,chart_read,{"id":ga},401)

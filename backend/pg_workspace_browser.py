@@ -77,6 +77,18 @@ def exercise_browser(pools,directory,root):
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             expect(page.locator("#chartForm")).to_be_hidden()
+            assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
+            # Synthetic renderer fixture, never passed off as broker observations.
+            page.evaluate("""()=>{const host=document.createElement('div');host.id='chartFixture';document.body.append(host);
+              const c=new DeskCandleChart(host);const t=1796200020000;
+              const bars=Array.from({length:100},(_,i)=>({start_ms:t+i*60000,open:String(100+i),high:String(105+i),low:String(98+i),close:String(102+i)}));
+              c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:bars.at(-1)}});}""")
+            expect(page.locator("#chartFixture [data-candle]")).to_have_count(60)
+            page.locator("#chartFixture").get_by_role("button",name="+",exact=True).click()
+            expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
+            page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
+            expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
+            page.evaluate("document.getElementById('chartFixture').remove()")
             expect(page.locator("#chartStatus")).to_have_text("No configured Groww account",timeout=15000)
             expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
             expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)
