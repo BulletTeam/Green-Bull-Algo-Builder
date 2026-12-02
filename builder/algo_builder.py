@@ -16981,32 +16981,17 @@ function drawAI2(root, A) {
   (A.warnings || []).forEach(w => root.append(h('div', {class: 'note'}, '⚠ ' + w)));
 }
 
-let AIR2 = null;
-let AIR = null, AIOPT = {mode: 'full', case: 0, reqs: []};
+// The Advisor page has exactly one analysis engine: V4.
+let AIOPT = {case: 0};
 function renderAI() {
   const root = $('#t-ai'); root.innerHTML = '';
-  root.append(h('div', {class: 'h2'}, '🧠 AI Advisor'));
-  root.append(h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি নিয়ে একে একে SL, টার্গেট, ট্রেইলিং, ব্রেকইভেন, T1/T2, স্ট্রাইক, টাইম-স্টপ, এন্ট্রি-সময় ও ট্রেড-সংখ্যার প্রতিটি মান আসল ব্যাকটেস্ট ইঞ্জিনে চালিয়ে মাপে (খরচ, স্লিপেজ, ট্রেইল সব ধরে)। বাছাই হয় শুধু TRAIN অংশে; TEST অংশ আলাদা রেখে যাচাই হয়। এটা কোনো ভবিষ্যদ্বাণী নয় — পুরনো ডেটায় কোন সেটিং বেশি স্থিতিশীল ছিল তার গাণিতিক সাজেশন।'));
-  const on = S.cases.map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
-  if (!on.length) { root.append(h('div', {class: 'note'}, 'কোনো Case চালু নেই।')); return; }
-  if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
-  advV4Card(root);
-  const cs = h('select'); on.forEach(([i, n]) => cs.append(h('option', {value: i}, n))); cs.value = AIOPT.case; cs.addEventListener('change', () => AIOPT.case = parseInt(cs.value));
-  const ms = h('select', {}, h('option', {value: 'quick'}, 'দ্রুত (SL, টার্গেট, ট্রেইল, স্ট্রাইক)'), h('option', {value: 'full'}, 'পূর্ণ (T1/T2, সময়, ট্রেড-সংখ্যা সহ)'));
-  ms.value = AIOPT.mode; ms.addEventListener('change', () => AIOPT.mode = ms.value);
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, F('কোন Case', cs), F('মোড', ms),
-    h('button', {class: 'btn g', style: 'align-self:flex-end', on: {click: async () => {
-      const r = await runJob({kind: 'advise', settings: S, opts: {mode: AIOPT.mode, case: AIOPT.case, req: AIOPT.reqs.map(x => x.text).join('\n')}}, 'AI বিশ্লেষণ');
-      if (r) { AIR = r; renderAI(); }
-    }}}, '🧠 বিশ্লেষণ চালান'),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'সময় লাগে: প্রায় ৪০–১৭০টি পূর্ণ ব্যাকটেস্ট। ফোনে কয়েক মিনিট হতে পারে; ডেটা বেশি হলে আগে Data ট্যাবে তারিখ-সীমা ছোট করুন।'))));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
-    h('button', {class: 'btn p', on: {click: async () => {
-      const r = await runJob({kind: 'advise2', settings: S, opts: {case: AIOPT.case}}, 'AI v2 গভীর বিশ্লেষণ');
-      if (r) { AIR2 = r; renderAI(); }
-    }}}, '🔬 গভীর বিশ্লেষণ (Advisor v3)'),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'রুল অ্যাব্লেশন (কোন এন্ট্রি-শর্ত আসলে কাজ করছে), ফিল্টার মাইনিং, স্মার্ট সার্চ ও রোলিং Walk-Forward। কমপক্ষে ~৫০ ট্রেড দরকার।'))));
-  if (AIR2) drawAI2(root, AIR2);
+  const on = (S.cases || []).map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
+  if (on.length) {
+    if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
+    advV4Card(root);
+  } else {
+    root.append(h('div', {class: 'note'}, 'V4 বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন।'));
+  }
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
   const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
   const prov = profStrip();
@@ -17015,118 +17000,8 @@ function renderAI() {
   root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, prov, li,
     h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
-    h('button', {class: 'btn s', on: {click: async () => { if (!AIR2 && !AIR) { lo.textContent = 'আগে অ্যাডভাইজার চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIR2 || AIR; const pl = AIR2 ? {validation: A.validation, base: A.base, final: A.final, wfo: A.wfo, changes: A.changes, ablation: A.ablation} : {validation: A.validation, changes: A.changes}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
+    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে V4 বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
     lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
-  /* ---- অনুরোধ বাক্স ---- */
-  const ta = h('textarea', {rows: 2, placeholder: 'যেমন: ড্রডাউন ৩০% কমাও  |  লাভ বাড়াও  |  ট্রেইল চাই না  |  স্ট্রাইক বদলিও না', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
-  const send = async txt => {
-    txt = (txt || '').trim(); if (!txt) return;
-    AIOPT.reqs.push({text: txt});
-    const r = await runJob({kind: 'advise', settings: S, opts: {mode: AIOPT.mode, case: AIOPT.case, last: txt, req: AIOPT.reqs.map(x => x.text).join('\n')}}, 'AI অনুরোধ');
-    if (!r) { AIOPT.reqs.pop(); return; }
-    const g = r.goal_rep || {};
-    AIOPT.reqs[AIOPT.reqs.length - 1].sum = {dd: g.dd_change_train, ddt: g.dd_change_test, net: g.net_change_train, nett: g.net_change_test, ok: g.target_met};
-    AIR = r; renderAI();
-  };
-  const chips = ['ড্রডাউন একটু কমাও', 'ড্রডাউন ৩০% কমাও', 'লাভ বাড়াও', 'win rate বাড়াও', 'ট্রেইল চাই না', 'স্ট্রাইক বদলিও না', 'ITM চাই না', 'ট্রেড সংখ্যা কমিও না'].map(c => h('button', {class: 'btn s', style: 'padding:4px 9px;font-size:11.5px', on: {click: () => { ta.value = (ta.value ? ta.value + ', ' : '') + c; }}}, c));
-  root.append(h('div', {class: 'h2'}, '💬 অ্যাডভাইজারকে বলুন'));
-  root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, ta, h('div', {style: 'display:flex;flex-wrap:wrap;gap:5px;flex:1 1 100%'}, chips),
-    h('button', {class: 'btn g', on: {click: () => { const t = ta.value; ta.value = ''; send(t); }}}, '➤ পাঠান ও সাজেশন আপডেট নিন'),
-    AIOPT.reqs.length ? h('button', {class: 'btn s', on: {click: () => { AIOPT.reqs = []; AIR = null; renderAI(); }}}, '✕ সব অনুরোধ মুছুন') : null,
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'আপনার লেখা কীওয়ার্ড-নিয়ম দিয়ে বোঝা হয় (বাংলা/English), তারপর আসল ব্যাকটেস্ট আবার চালিয়ে লক্ষ্য অনুযায়ী সাজেশন বদলায় — এটা ChatGPT-ধাঁচের স্বাধীন AI নয়, তাই সহজ ছোট বাক্যে লিখুন। অনুরোধগুলো জমা হয়ে একসাথে কাজ করে; একবারে একাধিক লেখা যায় (কমা দিয়ে)। যা বুঝিনি তা নিচে দেখাবে।'))));
-  if (AIOPT.reqs.length) {
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%', html: AIOPT.reqs.map((q, i) => '<div style="margin:3px 0">🗣 <b>' + (i + 1) + '.</b> ' + q.text.replace(/</g, '&lt;') + (q.sum ? ' <span class="pill">TRAIN DD ' + (q.sum.dd > 0 ? '+' : '') + (q.sum.dd || 0).toFixed(0) + '%' + (q.sum.ddt != null ? ' | TEST DD ' + (q.sum.ddt > 0 ? '+' : '') + q.sum.ddt.toFixed(0) + '%' : '') + '</span>' : '') + '</div>').join('')}))));
-  }
-  const A = AIR; if (!A) return;
-  if (A.req && (A.req.understood.length || A.req.ignored.length)) {
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0', html:
-      (A.req.understood.length ? '<b>আমি যা বুঝেছি:</b><br>' + A.req.understood.map(x => '✓ ' + x).join('<br>') : '') +
-      (A.req.ignored.length ? '<br><b style="color:#f5c542">যা বুঝিনি (বাদ দিয়েছি):</b><br>' + A.req.ignored.map(x => '? ' + x.replace(/</g, '&lt;')).join('<br>') : '')}))));
-  }
-  const GR = A.goal_rep;
-  if (GR) {
-    const sg = v => v == null ? '–' : (v > 0 ? '+' : '') + v.toFixed(0) + '%';
-    const cdd = v => v == null ? '–' : '<span class="' + (v <= 0 ? 'pos' : 'neg') + '">' + sg(v) + '</span>';
-    const cnt = v => v == null ? '–' : '<span class="' + (v >= 0 ? 'pos' : 'neg') + '">' + sg(v) + '</span>';
-    root.append(h('h3', {}, 'আপনার অনুরোধের ফল (এখনকার সেটিংসের তুলনায়)'));
-    root.append(tbl(['', 'TRAIN', 'TEST (যাচাই)'], [
-      ['ড্রডাউন বদল (− মানে কমেছে, ভালো)', cdd(GR.dd_change_train), cdd(GR.dd_change_test)],
-      ['নেট লাভ বদল', cnt(GR.net_change_train), cnt(GR.net_change_test)]]));
-    root.append(h('div', {class: 'note'}, 'Win%: ' + GR.win_from.toFixed(0) + '% → ' + GR.win_to.toFixed(0) + '% | PF: ' + f2(GR.pf_from) + ' → ' + f2(GR.pf_to) + ' | ট্রেড: ' + GR.trades_from + ' → ' + GR.trades_to + (GR.target != null ? ' | লক্ষ্য ড্রডাউন ' + inr(GR.target) + (GR.target_met ? ' ✓ পূরণ' : ' ✗ পূরণ হয়নি') : '')));
-  }
-  const V = A.validation, col = {pass: '#26c281', keep: '#8fb7ff', warn: '#f5c542', fail: '#ff5d5d'}[V.level] || '#8b96a8';
-  const ttl = {pass: '✅ সাজেশন যাচাইয়ে টিকেছে', keep: 'ℹ️ বর্তমান সেটিং-ই ভালো', warn: '⚠️ সতর্কতাসহ সাজেশন', fail: '❌ যাচাইয়ে টেকেনি'}[V.level];
-  root.append(h('div', {class: 'card', style: 'border-color:' + col}, h('div', {class: 'body'},
-    h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, ttl), h('span', {class: 'pill'}, A.case)),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0', html: V.msgs.map(m => '• ' + m).join('<br>')}),
-    h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, A.runs + 'টি রান, ' + A.secs.toFixed(0) + ' সেকেন্ড' + (A.split_date ? ' | TRAIN/TEST ভাগ: ' + A.split_date : '')))));
-  const rowsC = [];
-  [['TRAIN', 'train'], ['TEST (যাচাই)', 'test'], ['সব', 'all']].forEach(([t, k]) => {
-    rowsC.push(['<b>' + t + '</b> এখন', A.base[k].n, pn(A.base[k].net), f2(A.base[k].pf), inr(A.base[k].dd), A.base[k].win.toFixed(0) + '%']);
-    rowsC.push(['<b>' + t + '</b> সাজেশন', A.final[k].n, pn(A.final[k].net), f2(A.final[k].pf), inr(A.final[k].dd), A.final[k].win.toFixed(0) + '%']);
-  });
-  root.append(h('h3', {}, 'আগে বনাম পরে'));
-  root.append(tbl(['', 'ট্রেড', 'নেট ₹', 'PF', 'সর্বোচ্চ DD', 'Win%'], rowsC));
-  if (A.changes.length) {
-    root.append(h('h3', {}, 'সাজেশন'));
-    root.append(tbl(['প্যারামিটার', 'এখন', 'সাজেশন', 'TRAIN Δ', 'TEST Δ', 'স্থিতিশীলতা'],
-      A.changes.map(c => [c.label, c.from, '<b>' + c.to + '</b>', pn(c.d_train), (c.test_ok ? '✓ ' : '✗ ') + pn(c.d_test), c.plateau])));
-    const bt = h('button', {class: 'btn p', on: {click: () => {
-      if (!confirm('সাজেশনগুলো Strategy ট্যাবের সেটিংসে বসানো হবে (পরে আবার বদলানো যাবে)। এগিয়ে যাবেন?')) return;
-      A.apply.forEach(x => setp(x.path, x.value));
-      renderBuild(); showTab('build'); $('#status').textContent = '✓ সাজেশন প্রয়োগ হয়েছে — এখন Run দিয়ে আসল ফল দেখুন';
-    }}}, '✔ সব সাজেশন প্রয়োগ করুন');
-    root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, bt, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'প্রয়োগের পর Run দিন; ফল এই পাতার সাথে মিলবে। ✗ চিহ্নিত পরিবর্তনগুলো TEST-এ উল্টো ফল দিয়েছে — চাইলে Strategy ট্যাবে সেগুলো আগের মানে ফিরিয়ে দিন।'))));
-  }
-  if (A.tg) {
-    const T = A.tg;
-    root.append(h('h3', {}, 'T1 / T2 আংশিক বুকিং (' + T.lots_used + ' লটে মাপা)'));
-    if (!T.changes.length) root.append(h('div', {class: 'note'}, 'আংশিক বুকিং চালু করলে উন্নতি পাওয়া যায়নি, বা এখনকার সেটিং-ই ভালো।'));
-    else {
-      root.append(h('div', {class: 'note', html: T.changes.map(x => '• ' + x).join('<br>') + '<br>TRAIN Δ ' + inr(T.d_train) + ' | TEST Δ ' + inr(T.d_test) + (T.d_test < 0 ? '<br><b style="color:#f5c542">⚠ TEST-এ উল্টো ফল — সতর্ক থাকুন</b>' : '')}));
-      if (T.settings) root.append(h('button', {class: 'btn s', on: {click: () => {
-        if (!confirm('T1/T2 সেটিং বসবে এবং লট ' + T.lots_used + ' করা হবে (T1/T2 ভাগ করতে ২+ লট লাগে)। চালাবেন?')) return;
-        S.cases[A.case_idx].tg = T.settings; S.general.lots = T.lots_used; persist(); renderBuild(); showTab('build');
-      }}}, 'T1/T2 প্রয়োগ করুন'));
-    }
-  }
-  const M = A.mc.final, B = A.mc.base;
-  if (M) {
-    root.append(h('h3', {}, 'ঝুঁকি ও নির্ভরযোগ্যতা (সাজেশনের সব ট্রেড, ' + M.N + 'বার বুটস্ট্র্যাপ)'));
-    root.append(tbl(['পরিমাপ', 'সাজেশন', 'এখনকার'], [
-      ['ট্রেডপ্রতি গড় নেট ₹', inr(M.exp), B ? inr(B.exp) : '–'],
-      ['৯৫% আস্থা-সীমা (ট্রেডপ্রতি)', inr(M.exp_lo) + ' … ' + inr(M.exp_hi), B ? inr(B.exp_lo) + ' … ' + inr(B.exp_hi) : '–'],
-      ['গড় নেট > ০ হওয়ার সম্ভাবনা', M.p_pos.toFixed(0) + '%', B ? B.p_pos.toFixed(0) + '%' : '–'],
-      ['t-স্ট্যাট (≥ ২ ভালো)', f2(M.t), B ? f2(B.t) : '–'],
-      ['সম্ভাব্য সর্বোচ্চ DD (মধ্যম)', inr(M.dd_p50), B ? inr(B.dd_p50) : '–'],
-      ['সম্ভাব্য সর্বোচ্চ DD (খারাপ ৫%)', inr(M.dd_p95), B ? inr(B.dd_p95) : '–'],
-      ['DD ২০%-এর মধ্যে রাখতে মূলধন ≈', inr(M.cap20), B ? inr(B.cap20) : '–']]));
-    root.append(h('div', {class: 'note'}, 'ট্রেডের ক্রম এলোমেলো করে বহুবার সাজিয়ে দেখা: ব্যাকটেস্টে যে ড্রডাউন এসেছে সেটা ভাগ্যে কম ছিল; বাস্তবে "খারাপ ৫%" মানের কাছাকাছি ড্রডাউনের জন্য তৈরি থাকুন।'));
-  }
-  const D = A.diag;
-  if (D.mae_w) {
-    root.append(h('h3', {}, 'প্রমাণ (SL / টার্গেট নির্বাচনের পেছনের সংখ্যা)'));
-    root.append(h('div', {class: 'note', html: 'জেতা ট্রেডের ৯০% MAE = <b>' + D.mae_w[2].toFixed(1) + '%</b> → এর চেয়ে কড়া SL রাখলে ১০%-এর বেশি জেতা ট্রেড কেটে যায়।<br>জেতা ট্রেডে শিখর থেকে লাভ ফেরত যাওয়ার মধ্যম ≈ <b>' + (D.give_med || 0).toFixed(1) + '%</b> → ট্রেইলের দূরত্বের সূত্র।'}));
-    const rk = Object.entries(D.reach);
-    if (rk.length) root.append(tbl(['প্রিমিয়াম ছুঁয়েছে'].concat(rk.map(([k]) => '+' + k + '%')), [['ট্রেডের %'].concat(rk.map(([, v]) => v.toFixed(0) + '%'))]));
-    root.append(h('div', {class: 'note'}, 'এটি পথ-ক্রম ছাড়া (SL আগে লেগেছে কি না ধরা নেই) — T1 কোথায় রাখবেন তার মোটামুটি ধারণা; চূড়ান্ত মান ওপরের আসল-রান টেবিল থেকে।'));
-  }
-  const bad = D.buckets.filter(b => b.t <= -1.5), good = D.buckets.filter(b => b.t >= 2);
-  if (bad.length || good.length) {
-    root.append(h('h3', {}, 'যেসব ভাগ উল্লেখযোগ্য ভালো/খারাপ (অন্তত ২০ ট্রেড, t-স্ট্যাট দিয়ে)'));
-    root.append(tbl(['ভাগ', 'মান', 'ট্রেড', 'গড় ₹', 'নেট ₹', 't'], bad.concat(good).map(b => [b.g, b.k, b.n, pn(b.avg), pn(b.net), f2(b.t)])));
-    root.append(h('div', {class: 'note'}, 'শুধু তথ্য: এগুলো নিজে থেকে প্রয়োগ হয় না। অনেক ভাগ একসাথে দেখলে কিছু "উল্লেখযোগ্য" দেখানো কাকতালীয় হতে পারে, তাই ফিল্টার বসালে আবার যাচাই করুন।'));
-  }
-  root.append(h('h3', {}, 'ধাপে ধাপে বিস্তারিত (প্রতিটি মান আসল ইঞ্জিনে চালানো)'));
-  A.stages.forEach(st => {
-    const rws = st.rows.map(r => [(r.pick ? '⭐ ' : '') + (r.cur ? '(এখন) ' : '') + r.v, r.tr.n, pn(r.tr.net), f2(r.tr.pf), inr(r.tr.dd), r.sc == null ? '–' : f2(r.sc), r.te.n, pn(r.te.net), f2(r.te.pf)]);
-    root.append(h('details', {class: 'card'}, h('summary', {}, st.label + (st.picked ? ' → ' + st.rows.find(r => r.pick).v : ' (বদল নেই)')),
-      h('div', {class: 'body'}, h('div', {style: 'flex:1 1 100%'}, tbl(['মান', 'TRAIN ট্রেড', 'নেট', 'PF', 'DD', 'স্কোর', 'TEST ট্রেড', 'নেট', 'PF'], rws, '320px')),
-        h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (st.note ? st.note + ' | ' : '') + (st.picked ? 'স্থিতিশীলতা: ' + st.plateau : 'বর্তমান মান থেকে স্পষ্ট উন্নতি নেই।')))));
-  });
-  root.append(h('div', {class: 'note'}, A.score_note));
-  root.append(h('h3', {}, 'সতর্কতা'));
-  root.append(h('div', {class: 'note', html: A.warnings.map(m => '• ' + m).join('<br>') + '<br>• <i>এটি শিক্ষামূলক তথ্য, আর্থিক পরামর্শ নয়।</i>'}));
 }
 
 
@@ -17189,8 +17064,7 @@ function drawAdviseV4(root, A) {
     h('h4', {}, 'ঝুঁকির পরিসর (Monte-Carlo)'), mcFan(mc),
     h('h4', {}, 'অ্যাসিড টেস্ট (প্যারামিটার ±১০–১৫%)'),
     pt.runs ? h('div', {class: 'plangrid'}, kv('রান', pt.runs), kv('লাভজনক', pt.profitable_pct.toFixed(0) + '%'), kv('মধ্যক নেট', inr(pt.median)), kv('সবচেয়ে খারাপ', inr(pt.worst)), kv('রায়', {rock: 'স্থিতিশীল', ok: 'গ্রহণযোগ্য', fragile: 'ভঙ্গুর'}[pt.verdict] || '—')) : h('div', {class: 'note'}, 'সংখ্যাসূচক প্যারামিটার না থাকায় অ্যাসিড টেস্ট প্রযোজ্য নয়।'),
-    h('h4', {}, 'সুপারিশকৃত পদক্ষেপ'), h('ul', {class: 'plist'}, (rp.steps || []).map(s => h('li', {}, s))),
-    h('div', {class: 'oacts'}, h('button', {class: 'btn p', on: {click: () => { const f = (g.failed || []).map(x => x.rule).join('; '); OMNI.advisor = {status: g.status, failed: g.failed || [], dsr, steps: rp.steps || []}; openOmniAI('Advisor ফলাফল ব্যাখ্যা করো' + (f ? ' — ব্যর্থ গেট: ' + f : '')); }}}, 'Omni-AI দিয়ে ব্যাখ্যা করো')))));
+    h('h4', {}, 'সুপারিশকৃত পদক্ষেপ'), h('ul', {class: 'plist'}, (rp.steps || []).map(s => h('li', {}, s))))));
 }
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => AIV4.req = ta.value}}); ta.value = AIV4.req;

@@ -312,6 +312,29 @@ def main():
                     page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                     page.wait_for_timeout(180)
                     assert 'Page failed:' not in pane.inner_text(),(tab,pane.inner_text()[:400])
+                    if tab=='ai':
+                        expect(pane.get_by_text('LLM কো-পাইলট (ঐচ্ছিক)',exact=False)).to_be_visible()
+                        expect(pane.get_by_text('Advisor v3',exact=False)).to_have_count(0)
+                        expect(pane.get_by_text('অ্যাডভাইজারকে বলুন',exact=False)).to_have_count(0)
+                        expect(pane.get_by_role('button',name='🧠 বিশ্লেষণ চালান',exact=True)).to_have_count(0)
+                        page.evaluate("""() => {
+                            S.cases[0].on=true; AIV4.res=null; renderAI();
+                        }""")
+                        expect(pane.get_by_role('button',name='v4 বিশ্লেষণ চালান',exact=True)).to_have_count(1)
+                        pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
+                        expect(pane.get_by_text('আগে V4 বিশ্লেষণ চালান।',exact=True)).to_be_visible()
+                        page.evaluate("""() => {
+                            AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX'},quant:{dsr:{dsr:0.5}}};
+                        }""")
+                        with page.expect_request(lambda r:r.url.endswith('/api/copilot') and r.method=='POST') as request:
+                            page.route('**/api/copilot',lambda route:route.fulfill(json={'text':'V4 explanation fixture'}))
+                            pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
+                        payload=request.value.post_data_json
+                        assert payload['mode']=='explain' and payload['payload']['engine']=='GB-QAI v4'
+                        assert payload['payload']['promotion_gate']['status']=='SANDBOX'
+                        expect(pane.get_by_text('V4 explanation fixture',exact=True)).to_be_visible()
+                        page.unroute('**/api/copilot')
+                        page.evaluate("AIV4.res=null")
                     if tab=='paper':
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
                         expect(pane.locator('.tick2 .btn.full')).to_be_disabled()

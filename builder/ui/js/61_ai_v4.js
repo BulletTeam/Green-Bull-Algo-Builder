@@ -34,8 +34,7 @@ function drawAdviseV4(root, A) {
     h('h4', {}, 'ঝুঁকির পরিসর (Monte-Carlo)'), mcFan(mc),
     h('h4', {}, 'অ্যাসিড টেস্ট (প্যারামিটার ±১০–১৫%)'),
     pt.runs ? h('div', {class: 'plangrid'}, kv('রান', pt.runs), kv('লাভজনক', pt.profitable_pct.toFixed(0) + '%'), kv('মধ্যক নেট', inr(pt.median)), kv('সবচেয়ে খারাপ', inr(pt.worst)), kv('রায়', {rock: 'স্থিতিশীল', ok: 'গ্রহণযোগ্য', fragile: 'ভঙ্গুর'}[pt.verdict] || '—')) : h('div', {class: 'note'}, 'সংখ্যাসূচক প্যারামিটার না থাকায় অ্যাসিড টেস্ট প্রযোজ্য নয়।'),
-    h('h4', {}, 'সুপারিশকৃত পদক্ষেপ'), h('ul', {class: 'plist'}, (rp.steps || []).map(s => h('li', {}, s))),
-    h('div', {class: 'oacts'}, h('button', {class: 'btn p', on: {click: () => { const f = (g.failed || []).map(x => x.rule).join('; '); OMNI.advisor = {status: g.status, failed: g.failed || [], dsr, steps: rp.steps || []}; openOmniAI('Advisor ফলাফল ব্যাখ্যা করো' + (f ? ' — ব্যর্থ গেট: ' + f : '')); }}}, 'Omni-AI দিয়ে ব্যাখ্যা করো')))));
+    h('h4', {}, 'সুপারিশকৃত পদক্ষেপ'), h('ul', {class: 'plist'}, (rp.steps || []).map(s => h('li', {}, s))))));
 }
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => AIV4.req = ta.value}}); ta.value = AIV4.req;
