@@ -1,0 +1,37 @@
+import json
+import struct
+import unittest
+from unittest.mock import Mock
+from kotak_index_stream import decode,dividers,feed_url,run_connection
+from kotak_readonly import NeoError
+
+def packet(name="Nifty 50",ex=1,raw=2500000):
+    p=bytearray(87)
+    struct.pack_into("<HHbBBBB",p,0,87,7207,ex,0,0,1,0)
+    struct.pack_into("<I",p,9,123)
+    struct.pack_into("<iQ",p,29,raw,1796200000)
+    p[66:66+len(name)]=name.encode()
+    return bytes(p)
+
+class Tests(unittest.TestCase):
+    def test_decode_batch_scaling_and_identity(self):
+        rows=decode(packet()+packet("SENSEX",5,8000000),{"nse_cm":100,"bse_cm":100},"now")
+        self.assertEqual([r["value"] for r in rows],["25000","80000"])
+        self.assertTrue(all(not r["execution_eligible"] for r in rows))
+        self.assertEqual(decode(packet("WRONG"),{"nse_cm":100},"now"),[])
+    def test_truncation_invalid_price_and_missing_scale(self):
+        for p,scale in ((packet()[:-1],{"nse_cm":100}),(b"\0"*9,{}),(packet(raw=0),{"nse_cm":100}),(packet(),{})):
+            with self.assertRaises(NeoError):decode(p,scale,"now")
+    def test_host_and_auth(self):
+        self.assertEqual(feed_url("https://sfeed.kotaksecurities.com/apifeed"),"wss://sfeed.kotaksecurities.com/apifeed")
+        for value in ("wss://evil.example/apifeed","wss://sfeed.kotaksecurities.com/apifeed?x=1","ws://sfeed.kotaksecurities.com/apifeed"):
+            with self.assertRaises(NeoError):feed_url(value)
+        with self.assertRaises(NeoError):dividers({"message_code":1117,"format":"native_fallback"})
+    def test_subscribe_only_after_auth(self):
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_cm":{"divider":100}}}),packet()]
+        ticks=[]
+        self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,ticks.append,lambda:next(clock)),1)
+        self.assertEqual(ws.send.call_count,2)
+        self.assertEqual(json.loads(ws.send.call_args_list[1].args[0])["event"],"subscribeIndices")
+        self.assertNotIn("fixture-sid",str(ticks))

@@ -1,0 +1,154 @@
+"""Bounded read-only Kotak native_batch index stream probe; no trading routes."""
+import datetime as dt
+import json
+import re
+import struct
+import time
+from decimal import Decimal
+from urllib.parse import urlsplit
+from kotak_readonly import NeoError,secret,unique,reject_constant
+from kotak_quotes import INDICES
+
+EX={1:"nse_cm",5:"bse_cm"}
+MAX_FRAME=1024*1024
+
+def feed_url(value):
+    if not isinstance(value,str):raise NeoError("invalid_feed_url")
+    p=urlsplit(value)
+    if (p.scheme not in ("https","wss") or not p.hostname or
+        not p.hostname.endswith(".kotaksecurities.com") or p.netloc!=p.hostname or
+        not re.fullmatch(r"[a-z0-9.-]+",p.hostname) or
+        p.path not in ("/apifeed","/wsfeed") or p.query or p.fragment):
+        raise NeoError("invalid_feed_url")
+    return "wss://"+p.netloc+p.path
+
+def control(frame):
+    if not isinstance(frame,str) or len(frame)>MAX_FRAME:raise NeoError("invalid_feed_control")
+    try:data=json.loads(frame,object_pairs_hook=unique,parse_constant=reject_constant)
+    except (ValueError,RecursionError):raise NeoError("invalid_feed_control") from None
+    if not isinstance(data,dict):raise NeoError("invalid_feed_control")
+    return data
+
+def dividers(data):
+    if data.get("message_code")!=1117 or data.get("format")!="native_batch":
+        raise NeoError("invalid_feed_auth")
+    exchanges=data.get("exchanges")
+    if not isinstance(exchanges,dict):raise NeoError("invalid_feed_auth")
+    out={}
+    for ex in EX.values():
+        item=exchanges.get(ex)
+        value=item.get("divider") if isinstance(item,dict) else None
+        # No assumed default scales for this diagnostic.
+        if type(value) is int and 1<=value<=100000000:out[ex]=value
+    if not out:raise NeoError("missing_feed_divider")
+    return out
+
+def decode(frame,scales,received_at):
+    if not isinstance(frame,bytes) or not 0<len(frame)<=MAX_FRAME:raise NeoError("invalid_feed_frame")
+    offset=0;result=[]
+    while offset<len(frame):
+        if len(frame)-offset<9:raise NeoError("truncated_feed_packet")
+        size,code,exchange,level,_,seq,mask=struct.unpack_from("<HHbBBBB",frame,offset)
+        if size<9 or offset+size>len(frame):raise NeoError("invalid_feed_packet_size")
+        p=frame[offset:offset+size];offset+=size
+        if code!=7207:continue
+        if size!=87 or mask!=0:raise NeoError("invalid_index_packet")
+        ex=EX.get(exchange)
+        try:name=p[66:87].split(b"\0",1)[0].decode("utf-8").strip()
+        except UnicodeError:raise NeoError("invalid_index_name") from None
+        matches=[sym for segment,sym in INDICES if segment==ex and sym.casefold()==name.casefold()]
+        if len(matches)!=1:continue
+        scale=scales.get(ex)
+        if not scale:raise NeoError("missing_feed_divider")
+        token=struct.unpack_from("<I",p,9)[0]
+        raw=struct.unpack_from("<i",p,29)[0]
+        stamp=struct.unpack_from("<Q",p,33)[0]
+        if raw<=0:raise NeoError("invalid_index_price")
+        result.append({"segment":ex,"index":matches[0],"token":str(token),
+            "value":str(Decimal(raw)/scale),"exchange_time_raw":str(stamp),
+            "received_at":received_at,"freshness":"unverified_exchange_timestamp",
+            "execution_eligible":False})
+    return result
+
+def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic):
+    ws.send(json.dumps({"user":secret(ucc),"auth":secret(sid),"format":"native_batch",
+                         "source":"NEOTRADEAPI","sdk_version":1,"sdk_date":"2026-12-02"}))
+    scales=None;count=0
+    while clock()<deadline:
+        ws.settimeout(min(5,max(.01,deadline-clock())))
+        try:frame=ws.recv()
+        except TimeoutError:continue
+        if frame in ("",None):raise NeoError("feed_disconnected")
+        if isinstance(frame,str):
+            data=control(frame);code=data.get("message_code")
+            if code==1120:raise NeoError("feed_auth_denied")
+            if code==1117 and scales is None:
+                scales=dividers(data)
+                ws.send(json.dumps({"event":"subscribeIndices","inputtoken":",".join(ex+"|"+sym for ex,sym in INDICES),"ack_symbol":True}))
+            elif code==1109 and data.get("error_code")!=0:raise NeoError("feed_subscription_denied")
+        elif scales is not None:
+            for tick in decode(frame,scales,dt.datetime.now(dt.timezone.utc).isoformat()):
+                emit(tick);count+=1
+    if scales is None:raise NeoError("feed_auth_timeout")
+    return count
+
+def main(argv=None):
+    import argparse
+    import getpass
+    import sys
+    from kotak_readonly import authenticate
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--confirm-read-only",action="store_true")
+    p.add_argument("--seconds",type=int,default=30)
+    a=p.parse_args(argv)
+    if not a.confirm_read_only or not 5<=a.seconds<=120:p.error("Explicit read-only confirmation and 5–120 seconds required")
+    try:
+        import requests
+        import websocket
+        consumer=getpass.getpass("Kotak Trade API token: ")
+        mobile=getpass.getpass("Registered mobile (+91...): ")
+        ucc=getpass.getpass("UCC: ")
+        mpin=getpass.getpass("MPIN: ")
+        totp=getpass.getpass("Current authenticator TOTP: ")
+        with requests.Session() as session:
+            session.trust_env=False
+            url,sid,ucc=authenticate(session,consumer,mobile,ucc,totp,mpin,feed=True)
+        url=feed_url(url)
+        # No redirected handshake; TLS verification remains enabled.
+        websocket.enableTrace(False)
+        deadline=time.monotonic()+a.seconds
+        count=0;attempts=0
+        while time.monotonic()<deadline and attempts<2:
+            attempts+=1
+            ws=None
+            try:
+                ws=websocket.create_connection(url,timeout=min(5,max(.01,deadline-time.monotonic())),redirect_limit=0)
+                def emit(tick):
+                    nonlocal count
+                    count+=1
+                    print(json.dumps({"event":"index_tick",**tick}),flush=True)
+                run_connection(ws,ucc,sid,deadline,emit)
+                break
+            except (websocket.WebSocketTimeoutException,websocket.WebSocketConnectionClosedException,TimeoutError,OSError):
+                print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
+                if attempts<2 and time.monotonic()+2<deadline:time.sleep(2)
+                else:break
+            except NeoError as exc:
+                if str(exc)!="feed_disconnected":raise
+                print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
+                if attempts<2 and time.monotonic()+2<deadline:time.sleep(2)
+                else:break
+            finally:
+                if ws is not None:
+                    try:ws.close(timeout=1)
+                    except Exception:pass
+        print(json.dumps({"event":"probe_finished","ticks":count,"attempts":attempts,
+                          "live_orders_enabled":False,"execution_eligible":False}))
+        return 0 if count else 1
+    except NeoError as exc:
+        print(json.dumps({"error":str(exc),"live_orders_enabled":False}),file=sys.stderr)
+    except Exception:
+        print(json.dumps({"error":"feed_probe_failed","live_orders_enabled":False}),file=sys.stderr)
+    return 1
+
+if __name__=="__main__":raise SystemExit(main())
