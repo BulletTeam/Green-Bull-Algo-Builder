@@ -70,3 +70,33 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(NeoError,"invalid_totp_secret_format"):
                     exchange(Mock(),"synthetic-key","totp-secret",seed)
             r.assert_not_called()
+
+    def test_real_totp_shape_candidate_only(self):
+        for mode,proof in (("totp","012345"),("totp-secret","GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")):
+            for extra in ({},{"isActive":None},{"isActive":"true"}):
+                with patch("groww_auth.request",return_value={"token":"synthetic-access","expiry":"2026-12-03T06:00:00",**extra}):
+                    self.assertEqual(exchange(Mock(),"synthetic-key",mode,proof,lambda:59),"synthetic-access")
+    def test_explicit_inactive_and_bad_expiry_rejected(self):
+        for response in ({"isActive":False,"expiry":"2026-12-03T06:00:00"},
+                         {"isActive":"false","expiry":"2026-12-03T06:00:00"},
+                         {"isActive":0,"expiry":"2026-12-03T06:00:00"},
+                         {"expiry":None},{"expiry":""},{"expiry":{}},
+                         {"expiry":"2026-12-03T06:00:00","status":"FAILURE"}):
+            with patch("groww_auth.request",return_value={"token":"synthetic-access",**response}):
+                with self.assertRaises(NeoError):exchange(Mock(),"synthetic-key","totp","012345")
+    def test_approval_still_requires_boolean_true(self):
+        with patch("groww_auth.request",return_value={"token":"synthetic-access","expiry":"2026-12-03T06:00:00"}):
+            with self.assertRaises(NeoError):exchange(Mock(),"synthetic-key","approval","synthetic-secret",lambda:1796200000)
+    def test_totp_candidate_cannot_skip_account_match(self):
+        from groww_readonly import main
+        import io
+        import contextlib
+        with patch("getpass.getpass",side_effect=["TEST","synthetic-key","012345"]), \
+             patch("groww_auth.request",return_value={"token":"synthetic-access","expiry":"2026-12-03T06:00:00"}), \
+             patch("groww_readonly.payload",return_value={"ucc":"OTHER","active_segments":["CASH"]}) as profile, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["--confirm-read-only","--auth","totp"]),1)
+            self.assertIn("account_mismatch",err.getvalue())
+            self.assertNotIn("synthetic-access",err.getvalue())
+            profile.assert_called_once()
+            self.assertEqual(profile.call_args.args[2],"/user/detail")
