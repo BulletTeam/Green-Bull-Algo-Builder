@@ -119,3 +119,5 @@ The Android status screen checks that the widget is still mounted before display
 Order previews in the private HTTPS desk resolve account ownership inside the session-scoped PostgreSQL transaction. The calculation uses decimal arithmetic and has no credential read, broker transport or ledger write. Repeating a preview has no execution side effects.
 
 The Android market service validates the HTTP Host, loopback peer and browser origin before reading status or scheduling downloads. Status bypasses browser caches. Worker startup failure resets the running flag so later requests can retry.
+
+The Android application ID is `app.greenbull.green_bull`.

@@ -3,7 +3,7 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-flutter create --empty --no-pub --platforms=android --org in.greenbull --project-name green_bull "$work/app"
+flutter create --empty --no-pub --platforms=android --org app.greenbull --project-name green_bull "$work/app"
 cd "$work/app"
 cp "$src/lib/"*.dart lib/
 mkdir -p test android/app/src/main/res/xml
