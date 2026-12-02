@@ -1,10 +1,43 @@
 """Interactive Groww token exchange; no persistence or automatic approval."""
 import hashlib
+import json
 import re
 import time
-from kotak_readonly import request,secret,NeoError
+from kotak_readonly import secret,NeoError,unique,reject_constant
 
 URL="https://api.groww.in/v1/token/api/access"
+
+class ExchangeError(NeoError):
+    def __init__(self,error,status=None,code=None):
+        super().__init__(error)
+        self.http_status=status
+        self.broker_code=code
+
+def request(session,method,url,headers,**kwargs):
+    """Bounded exchange-only transport. Never disclose response text."""
+    try:
+        with session.request(method,url,headers=headers,timeout=(5,15),stream=True,
+                             allow_redirects=False,**kwargs) as r:
+            status=r.status_code
+            raw=bytearray()
+            deadline=time.monotonic()+30
+            for chunk in r.iter_content(4096):
+                if time.monotonic()>deadline or len(raw)+len(chunk)>65536:
+                    raise ExchangeError("token_exchange_response_limit",status)
+                raw.extend(chunk)
+            try:data=json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+            except (ValueError,NeoError,RecursionError):data=None
+            if status!=200:
+                error=data.get("error") if isinstance(data,dict) else None
+                code=error.get("code") if isinstance(error,dict) else None
+                if not isinstance(code,str) or code not in {"GA000","GA001","GA003","GA004","GA005","GA006","GA007"}:
+                    code=None
+                name="authentication_denied" if status in (401,403) else "rate_limited" if status==429 else "broker_http_failure"
+                raise ExchangeError(name,status,code)
+            if not isinstance(data,dict):raise ExchangeError("invalid_token_exchange_response",status)
+            return data
+    except NeoError:raise
+    except Exception:raise ExchangeError("token_exchange_transport_failure") from None
 
 def exchange(session,api_key,mode,proof,clock=time.time):
     key=secret(api_key)
@@ -18,8 +51,7 @@ def exchange(session,api_key,mode,proof,clock=time.time):
             raise NeoError("invalid_totp_format")
         body={"key_type":"totp","totp":proof}
     else:raise NeoError("invalid_auth_mode")
-    # Official token exchange only. The shared transport rejects redirects,
-    # bounds the response, and never logs request/response credentials.
+    # Official token exchange only. No redirects or credential logging.
     response=request(session,"POST",URL,{"Authorization":"Bearer "+key,
                      "Content-Type":"application/json","Accept":"application/json"},json=body)
     if response.get("isActive") is not True:raise NeoError("token_exchange_not_active")

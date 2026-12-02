@@ -1,7 +1,8 @@
 import hashlib
 import unittest
 from unittest.mock import patch,Mock
-from groww_auth import exchange,URL
+from groww_auth import exchange,URL,ExchangeError
+from unittest.mock import MagicMock
 from kotak_readonly import NeoError
 
 class Tests(unittest.TestCase):
@@ -27,3 +28,27 @@ class Tests(unittest.TestCase):
         for response in ({"isActive":False,"token":"fake"},{"token":"fake"},{"isActive":True}):
             with patch("groww_auth.request",return_value=response):
                 with self.assertRaises(NeoError):exchange(Mock(),"synthetic-key","totp","123456")
+
+    def test_redacted_http_failure(self):
+        s=MagicMock()
+        response=s.request.return_value.__enter__.return_value
+        response.status_code=400
+        response.iter_content.return_value=[b'{"error":{"code":"GA001","message":"PRIVATE_KEY_OR_SECRET"}}']
+        with self.assertRaises(ExchangeError) as raised:
+            exchange(s,"synthetic-key","approval","synthetic-secret",lambda:1796200000)
+        exc=raised.exception
+        self.assertEqual(exc.http_status,400)
+        self.assertEqual(exc.broker_code,"GA001")
+        self.assertNotIn("PRIVATE_KEY_OR_SECRET",str(exc))
+        self.assertFalse(s.request.call_args.kwargs["allow_redirects"])
+
+    def test_unknown_error_code_never_echoed(self):
+        s=MagicMock()
+        response=s.request.return_value.__enter__.return_value
+        response.status_code=403
+        response.iter_content.return_value=[b'{"error":{"code":"PRIVATE_VALUE"}}']
+        with self.assertRaises(ExchangeError) as raised:
+            exchange(s,"synthetic-key","totp","012345")
+        self.assertEqual(raised.exception.http_status,403)
+        self.assertIsNone(raised.exception.broker_code)
+        self.assertEqual(str(raised.exception),"authentication_denied")

@@ -178,6 +178,7 @@ def main(argv=None):
     p.add_argument("--show-private-data",action="store_true",help="Only on a private local terminal")
     a=p.parse_args(argv)
     if not a.confirm_read_only:p.error("--confirm-read-only required")
+    stage="input"
     try:
         import requests
         from groww_auth import exchange
@@ -190,14 +191,20 @@ def main(argv=None):
             else:
                 key=getpass.getpass("Groww "+("TOTP token / API key" if a.auth=="totp" else "API key")+": ").strip()
                 proof=getpass.getpass("Current authenticator TOTP: " if a.auth=="totp" else "Groww API secret: ").strip()
+                stage="token_exchange"
                 try:token=exchange(session,key,a.auth,proof)
                 finally:key=proof=None
+            stage="account_probe"
             report=fetch_reports(session,token,ucc)
             report["authentication_mode"]=a.auth
         print(json.dumps(report if a.show_private_data else redact(report),sort_keys=True))
         return 0 if report["complete"] else 1
     except NeoError as exc:
-        print(json.dumps({"provider":"groww","error":str(exc),"live_orders_enabled":False}),file=sys.stderr)
+        diagnostic={"provider":"groww","error":str(exc),"stage":stage,"live_orders_enabled":False}
+        for field in ("http_status","broker_code"):
+            value=getattr(exc,field,None)
+            if value is not None:diagnostic[field]=value
+        print(json.dumps(diagnostic,sort_keys=True),file=sys.stderr)
     except Exception:
         print(json.dumps({"provider":"groww","error":"groww_check_failed","live_orders_enabled":False}),file=sys.stderr)
     return 1
