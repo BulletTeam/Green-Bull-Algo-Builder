@@ -9,3 +9,4 @@ __pycache__/
 .env
 builder/algo_builder.tpl.py
 builder/ui.html
+/flutter_app/build/

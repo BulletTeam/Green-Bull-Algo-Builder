@@ -152,3 +152,7 @@ The generated Builder now includes the account/session primitives and disconnect
 The market API reads SQLite status in a worker thread. Run `python -m unittest discover -s builder/tests` and the backend suite after rebuilding with `python builder/make.py`.
 
 AI memory and chat writes preserve ownership when two profiles use the same record ID. Same-owner updates continue to work.
+
+### Android market status app
+
+The Flutter client displays per-instrument bar counts from the local market service on port 8000 and can request a data update. Start the service on the same device. See [Android build and usage](flutter_app/README.md). The Android workflow analyzes and tests the client before packaging a debug APK.

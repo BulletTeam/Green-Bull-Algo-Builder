@@ -1,0 +1,30 @@
+name: Flutter Android APK
+on:
+  push:
+    paths: ['flutter_app/**', '.github/workflows/flutter-apk.yml']
+  pull_request:
+    paths: ['flutter_app/**', '.github/workflows/flutter-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+      - run: flutter_app/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-bull-debug-apk
+          path: flutter_app/build/green-bull-debug.apk
+          if-no-files-found: error
