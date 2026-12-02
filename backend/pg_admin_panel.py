@@ -45,7 +45,7 @@ async function connectSaved(items){
    try{
     const r=await api('/api/workspace/brokers/connect',{id:i.id});
     if(gen!==epoch||rev!==connectRevision)return;
-    line.textContent=i.provider+' · '+i.account+' · '+(r.status==='session_retained'?'Session retained · last checked '+r.last_verified_at+' · expiry '+r.expires_at:r.status==='connected_read_only'?'Connected read-only':'Partial or unavailable')+(r.account_verified?' · UCC matched':' · Identity not independently verified');
+    line.textContent=i.provider+' · '+i.account+' · '+(r.status==='session_retained'?(i.provider==='kotak'?'Session retained · local reuse remaining '+r.remaining_seconds+'s':'Session retained · last checked '+r.last_verified_at+' · expiry '+r.expires_at):r.status==='connected_read_only'?'Connected read-only':'Partial or unavailable')+(r.account_verified?' · UCC matched':' · Identity not independently verified');
     if(i.provider==='kotak'&&r.refresh_available&&$('kotakSelect').value===i.id){kotakId=i.id;$('kotakControls').hidden=false;}
    }catch(e){
     if(gen!==epoch||rev!==connectRevision)return;
