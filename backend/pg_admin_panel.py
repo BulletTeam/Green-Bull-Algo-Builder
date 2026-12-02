@@ -12,9 +12,10 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <h3>Broker configuration · no live connection</h3><div id="brokers"></div><form id="brokerToken"><label>Assigned account<select name="id" id="brokerSelect" required></select></label><label>Access token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><button>Save encrypted token</button></form>
 <h3>Execution safety · Live routing disabled</h3><p>Configure illustrative cash order preview limits. Emergency latch is sticky; no unlock or broker cancellation is available in this build.</p><div id="safety"></div><form id="safetyForm" hidden><label>Assigned account<select name="id" id="safetySelect" required></select></label><label>Maximum quantity<input name="max_quantity" type="number" min="1" max="999999999" required></label><label>Maximum gross order value (INR)<input name="max_gross" inputmode="decimal" required></label><button>Save preview limits</button></form>
 <h3>Order intent journal · Never sent to broker</h3><p>Recorded cash order previews are immutable. This is not a live order book.</p><button id="intentRefresh">Refresh journal</button><div id="intentJournal"></div>
+<h3>Groww · Read-only portfolio fetch</h3><p>Assign your exact Groww UCC, then save a current Groww access token using the encrypted broker token form. Expired tokens must be replaced locally. No real orders.</p><form id="growwFetch" hidden><label>Groww account<select name="id" id="growwSelect" required></select></label><button>Fetch Groww portfolio</button></form><div id="growwResult" role="status"></div>
 <h3>Kotak Neo · Read-only portfolio fetch</h3><p>Assign your Kotak UCC and save the Trade API token first. MPIN and TOTP are used for this fetch only. No real orders.</p><form id="kotakFetch" hidden><label>Kotak account<select name="id" id="kotakSelect" required></select></label><label>Registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24" required></label><label>MPIN<input name="mpin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><label>Authenticator TOTP<input name="totp" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><button>Fetch Kotak portfolio</button><label><input type="checkbox" id="kotakReuse"> Enable read-only refresh for up to 15 minutes</label></form><div id="kotakControls" hidden><button id="kotakRefresh">Refresh now</button><button id="kotakStop">Disconnect refresh</button><label><input id="kotakAuto" type="checkbox"> Auto refresh every 60 seconds while visible</label></div><div id="kotakResult" role="status"></div>
 <h3>Private legacy imports (read-only)</h3><div id="imports"></div><h3>Private history archive (never live)</h3><div id="history"></div></section>
-<section id="admin" hidden><h2>Super Admin · Account Management</h2><form id="invite"><label>Username<input name="username" required></label><label>Role<select name="role"><option>trader</option><option>researcher</option><option>team_lead</option></select></label><button>Create invitation</button></form><output id="inviteResult"></output><h3>Assign unverified broker account</h3><form id="assignBroker"><label>Trader username<input name="username" required></label><label>Provider<select name="provider"><option>upstox</option><option>dhan</option><option>angel</option><option>fyers</option><option>breeze</option><option>shoonya</option><option>kotak</option><option>zerodha</option><option>flattrade</option></select></label><label>Canonical account ID<input name="account" required></label><button>Assign account</button></form><h3>Central Market Data Center · stored history only</h3><button id="marketRefresh">Refresh coverage</button><div id="marketStatus"></div><h3>Users</h3><div id="users"></div><button id="next" hidden>Next page</button></section>
+<section id="admin" hidden><h2>Super Admin · Account Management</h2><form id="invite"><label>Username<input name="username" required></label><label>Role<select name="role"><option>trader</option><option>researcher</option><option>team_lead</option></select></label><button>Create invitation</button></form><output id="inviteResult"></output><h3>Assign unverified broker account</h3><form id="assignBroker"><label>Trader username<input name="username" required></label><label>Provider<select name="provider"><option>upstox</option><option>dhan</option><option>angel</option><option>fyers</option><option>breeze</option><option>shoonya</option><option>kotak</option><option>zerodha</option><option>flattrade</option><option>groww</option></select></label><label>Canonical account ID<input name="account" required></label><button>Assign account</button></form><h3>Central Market Data Center · stored history only</h3><button id="marketRefresh">Refresh coverage</button><div id="marketStatus"></div><h3>Users</h3><div id="users"></div><button id="next" hidden>Next page</button></section>
 </main></html>"""
 CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;font:16px system-ui,sans-serif}main{max-width:780px;margin:auto;padding:24px}section{background:#13271b;border:1px solid #34513d;border-radius:14px;padding:18px;margin:16px 0}label{display:block;margin:12px 0}input,select,button{font:inherit;padding:10px;border:1px solid #64816c;border-radius:8px}input,select{width:100%;background:#0a1710;color:white}button{background:#91e5a9;color:#102418;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.5}output{overflow-wrap:anywhere}article{border-top:1px solid #34513d;padding:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}"""
 JS="""'use strict';
@@ -28,7 +29,9 @@ async function api(path,body){
  const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j;
 }
 function msg(t){$('message').textContent=t;}
-function clear(){ epoch++;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+let growwRevision=0;
+function clearGroww(){growwRevision++;$('growwResult').replaceChildren();}
+function clear(){ epoch++;clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
  const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
@@ -36,6 +39,7 @@ async function users(after=''){
  cursor=r.next;$('next').hidden=!cursor;
 }
 async function operational(){
+ clearGroww();
  const generation=epoch;
  const [h,w,b,s]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist'),api('/api/workspace/brokers'),api('/api/workspace/safety')]);
  if(generation!==epoch)return;
@@ -46,6 +50,8 @@ async function operational(){
  for(const i of b.items){const row=node('article',i.provider+' · '+i.account+' · '+(i.configured?'Token stored':'No token')+' · Unverified');action(row,'Remove token','/api/workspace/brokers/clear',{id:i.id});$('brokers').append(row);const option=node('option',i.provider+' · '+i.account);option.value=i.id;$('brokerSelect').append(option);}
  if(!b.items.length)$('brokers').textContent='No assigned account';
  $('brokerToken').hidden=!b.vault_available||!b.items.length;
+ $('growwSelect').replaceChildren();for(const i of b.items.filter(x=>x.provider==='groww'&&x.configured)){const opt=node('option',i.account);opt.value=i.id;$('growwSelect').append(opt);}
+ $('growwFetch').hidden=!b.vault_available||!$('growwSelect').options.length;
  $('safety').replaceChildren();$('safetySelect').replaceChildren();
  for(const i of s.items){
   const a=b.items.find(x=>x.id===i.id);if(!a)continue;
@@ -96,7 +102,7 @@ form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your pas
 form('invite','/api/admin/invites',async r=>{$('inviteResult').textContent=r.invite;msg('Invitation generated. Share privately with intended trader.');});
 $('holding').onsubmit=async e=>{e.preventDefault();const btn=$('holding').querySelector('button');btn.disabled=true;const gen=epoch;const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/holdings/save',b);if(gen!==epoch)return;$('holding').reset();await operational();msg('Manual holding saved');}catch(e){msg(e.message);}finally{btn.disabled=false;}};
 $('watch').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/watchlist/add',b);if(gen!==epoch)return;$('watch').reset();await operational();}catch(e){msg(e.message);}};
-$('brokerToken').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
+$('brokerToken').onsubmit=async e=>{e.preventDefault();clearGroww();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
 function renderKotak(r){
   $('kotakResult').replaceChildren(node('p',(r.complete?'All five reports received':'Partial fetch')+' · '+r.observed_at+' · Not live; account identity not independently verified.'));
   if(r.reconciliation){
@@ -157,6 +163,31 @@ $('kotakStop').onclick=async()=>{
  const gen=epoch,id=kotakId;kotakBusy=true;clearTimeout(kotakTimer);
  try{await api('/api/workspace/kotak/stop',{id});if(gen===epoch){stopKotakUI();$('kotakResult').replaceChildren(node('p','Refresh disconnected'));}}
  catch(e){kotakError(e,gen);}finally{kotakBusy=false;}
+};
+$('growwSelect').onchange=clearGroww;
+$('growwFetch').onsubmit=async e=>{
+ e.preventDefault();const gen=epoch,id=$('growwSelect').value,btn=$('growwFetch').querySelector('button');
+ clearGroww();const rev=growwRevision;btn.disabled=true;$('growwResult').textContent='Fetching read-only Groww reports…';
+ try{
+  const r=await api('/api/workspace/groww/snapshot',{id});
+  if(gen!==epoch||rev!==growwRevision||$('growwSelect').value!==id)return;
+  $('growwResult').replaceChildren(node('p',(r.complete?'Requested reports received':'Partial reports')+' · '+r.observed_at+' · UCC matched; non-atomic; not execution eligible'));
+  for(const [kind,item] of Object.entries(r.reports)){
+   const section=node('article',kind.replaceAll('_',' ').toUpperCase());
+   if(!item.ok)section.append(node('p',item.applicable===false?'Segment not active':'Unavailable · '+item.error));
+   else{
+    if(item.complete===false)section.append(node('p','Broker query capped / incomplete'));
+    if(Array.isArray(item.data)){
+     section.append(node('p',item.count+' records'+(item.truncated?' · showing first 200':'')));
+     for(const row of item.data)section.append(node('p',Object.entries(row).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
+    }else section.append(node('pre',JSON.stringify(item.data,null,2)));
+   }
+   $('growwResult').append(section);
+  }
+ }catch(e){if(gen===epoch&&rev===growwRevision){
+  if(e.message==='authentication_required'){clear();msg('Session expired; sign in again');}
+  else $('growwResult').textContent='Groww fetch failed: '+e.message;
+ }}finally{btn.disabled=false;}
 };
 $('kotakSelect').onchange=()=>{stopKotakUI();$('kotakResult').replaceChildren();};
 $('kotakFetch').onsubmit=async e=>{

@@ -56,6 +56,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
         post_ops['/api/workspace/safety/latch']=('latch_emergency',{'id'})
 
+    if operational and hasattr(auth,'groww_snapshot'):
+        post_ops['/api/workspace/groww/snapshot']=('groww_snapshot',{'id'})
+
     if operational and hasattr(auth,'kotak_snapshot'):
         post_ops['/api/workspace/kotak/snapshot']=('kotak_snapshot',{'id','mobile','mpin','totp'})
         post_ops['/api/workspace/kotak/start']=('kotak_session_start',{'id','mobile','mpin','totp'})

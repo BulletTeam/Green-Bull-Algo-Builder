@@ -181,6 +181,37 @@ def exercise_workspace(pools,directory):
             assert post(o,kp,body,400)["error"]=="stale_or_missing"
         assert not o.get("/api/workspace/brokers").json()["items"][0]["configured"]
         print("KOTAK DESK HTTP PASS: scoped token, UCC binding, redaction, partial results, stale credential denial",flush=True)
+        ga=post(o,assign,{"username":"owner","provider":"groww","account":"GROWWFIXTURE"})["id"]
+        post(o,assign,{"username":"alice","provider":"groww","account":"GROWWFIXTURE"},400)
+        post(o,assign,{"username":"alice","provider":"groww","account":"INVALID-ID"},400)
+        gp="/api/workspace/groww/snapshot"
+        post(o,gp,{"id":ga},404)
+        post(o,"/api/workspace/brokers/token",{"id":ga,"access_token":"groww-fixture-only"})
+        def groww_report():
+            return {"provider":"groww","account_ucc_matched":True,"complete":False,
+                    "execution_eligible":False,"live_orders_enabled":False,"atomic_snapshot":False,
+                    "reports":{"holdings":{"ok":True,"complete":True,"data":[{"symbol":"TEST"}]*201}}}
+        with patch("pg_workspace.groww_fetch_once",side_effect=lambda *args:groww_report()) as fetch:
+            post(a,gp,{"id":ga},404)
+            post(b,gp,{"id":ga},404)
+            post(o,gp,{"id":ka},404)
+            post(o,gp,{"id":ga,"ucc":"FORGED"},400)
+            with client() as anonymous:post(anonymous,gp,{"id":ga},401)
+            fetch.assert_not_called()
+            r=post(o,gp,{"id":ga})
+            fetch.assert_called_once_with("groww-fixture-only","GROWWFIXTURE")
+            assert r["reports"]["holdings"]["count"]==201 and r["reports"]["holdings"]["truncated"]
+            assert len(r["reports"]["holdings"]["data"])==200 and not r["execution_eligible"]
+            assert "groww-fixture-only" not in str(r)
+        with patch("pg_workspace.groww_fetch_once",side_effect=NeoError("account_mismatch")):
+            assert post(o,gp,{"id":ga},400)["error"]=="groww_account_mismatch"
+        def changed(*args):
+            auth.clear_broker_token(o.cookies[COOKIE],{"id":ga})
+            return groww_report()
+        with patch("pg_workspace.groww_fetch_once",side_effect=changed):
+            assert post(o,gp,{"id":ga},400)["error"]=="stale_or_missing"
+        assert "Groww · Read-only portfolio fetch" in o.get("/").text
+        print("GROWW DESK HTTP PASS: assignment, scoped vault, account mismatch, bounded results and revoked credential rejection",flush=True)
     with pools["workspace"]._engine.begin() as c:
         for t in ("manual_holdings","watch_items","broker_credentials"):
             assert c.execute(text("SELECT count(*) FROM gb_private."+t)).scalar_one()==0
