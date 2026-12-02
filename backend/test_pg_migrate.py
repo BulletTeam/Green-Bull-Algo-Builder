@@ -5,13 +5,13 @@ from unittest.mock import Mock
 
 from alembic import command
 from alembic.script import ScriptDirectory
-from pg_migrate import config_for, migrate, ROOT
+from pg_migrate import config_for, migrate, ROOT, HEADS
 
 
 class Tests(unittest.TestCase):
     def test_revision_heads(self):
         for name in ('core', 'market'):
-            self.assertEqual(ScriptDirectory.from_config(config_for(name)).get_current_head(), name+'_001')
+            self.assertEqual(ScriptDirectory.from_config(config_for(name)).get_current_head(), HEADS[name])
 
     def test_offline_sql(self):
         for name in ('core', 'market'):

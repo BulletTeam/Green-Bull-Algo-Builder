@@ -15,11 +15,12 @@ COOKIE = '__Host-gb_session'
 MAX_BODY = 8192
 
 
-def create_app(db, origin, clock=None):
+def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError('Set an exact HTTPS origin, with no trailing slash')
-    auth = DeskAuth(db, **({'clock': clock} if clock else {}))
+    auth = auth if auth is not None else DeskAuth(db, **({'clock': clock} if clock else {}))
+    private_workspace=all(hasattr(auth,k) for k in ('notes','add_note','delete_note','deactivate'))
 
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -31,6 +32,8 @@ def create_app(db, origin, clock=None):
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if path=='/api/workspace/notes' and private_workspace:
+                    return response(await run_in_threadpool(auth.notes,token))
                 return response(await run_in_threadpool(auth.me, token))
             if request.headers.get('origin') != origin:
                 return response({'error':'same_origin_required'},403)
@@ -60,12 +63,19 @@ def create_app(db, origin, clock=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if private_workspace:
+                if path=='/api/admin/deactivate' and set(body)=={'username'}:
+                    return response(await run_in_threadpool(auth.deactivate,token,body['username']))
+                if path=='/api/workspace/notes' and set(body)=={'text'}:
+                    return response(await run_in_threadpool(auth.add_note,token,body['text']),201)
+                if path=='/api/workspace/notes/delete' and set(body)=={'id'}:
+                    return response(await run_in_threadpool(auth.delete_note,token,body['id']))
             return response({'error':'invalid_request'},400)
         except Denied as exc:
             code = exc.code
             if code in ('invalid_token','authentication_required','invalid_credentials'):
                 return response({'error':'authentication_required'},401)
-            return response({'error':code},429 if code=='rate_limited' else 403 if code=='forbidden' else 400)
+            return response({'error':code},429 if code=='rate_limited' else 403 if code=='forbidden' else 404 if code=='not_found' else 400)
         except (ValueError,TypeError):
             return response({'error':'invalid_request'},400)
         except Exception:
@@ -73,7 +83,9 @@ def create_app(db, origin, clock=None):
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
-    return Starlette(routes=routes,debug=False)
+    if private_workspace:
+        routes.extend([Route('/api/workspace/notes',dispatch,methods=['GET','POST']),Route('/api/workspace/notes/delete',dispatch,methods=['POST']),Route('/api/admin/deactivate',dispatch,methods=['POST'])])
+    return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
 
 def app_factory():

@@ -1,0 +1,85 @@
+"""Real HTTP requests against PostgreSQL CI fixture. No broker integration."""
+import concurrent.futures
+import uuid
+from starlette.testclient import TestClient
+from sqlalchemy import text
+from desk_auth import Denied
+from desk_identity_api import create_app,COOKIE
+from pg_identity import PgIdentity,token_digest
+
+PW="ci-fixture-password-123"
+ORIGIN="https://desk.example"
+
+def exercise(pools):
+    auth=PgIdentity(pools["identity"],pools["workspace"])
+    owner=auth.bootstrap_owner("owner",PW)
+    try:
+        auth.bootstrap_owner("second_owner",PW)
+        raise AssertionError("second owner accepted")
+    except Denied:pass
+    app=create_app(None,ORIGIN,auth=auth)
+    def client():return TestClient(app,base_url=ORIGIN,headers={"Origin":ORIGIN})
+    def login(c,name,pw=PW):
+        return c.post("/api/auth/login",json={"username":name,"password":pw})
+    def invite(c,name,role="trader"):
+        r=c.post("/api/admin/invites",json={"username":name,"role":role})
+        assert r.status_code==201,r.text
+        return r.json()["invite"]
+    def signup(c,name,raw):
+        return c.post("/api/auth/signup",json={"username":name,"password":PW,"invite":raw})
+    with client() as a,client() as b,client() as d:
+        assert b.get("/api/workspace/notes").status_code==401
+        r=login(a,"owner")
+        assert r.status_code==200 and r.json()==owner,r.text
+        assert all(x in r.headers["set-cookie"].lower() for x in ("secure","httponly","samesite=strict","path=/"))
+        assert a.cookies[COOKIE] not in r.text
+        assert a.post("/api/admin/invites",json={"username":"bad","role":"trader"},headers={"Origin":"https://evil.example"}).status_code==403
+        raw=invite(a,"alice")
+        replaced=invite(a,"alice")
+        assert signup(b,"alice",raw).status_code==400
+        assert signup(b,"bob",replaced).status_code==400
+        assert signup(b,"alice",replaced).status_code==201
+        assert signup(d,"alice",replaced).status_code==400
+        assert login(b,"alice").status_code==200
+        assert signup(d,"bob",invite(a,"bob","researcher")).status_code==201
+        assert login(d,"bob").status_code==200
+        assert b.post("/api/admin/invites",json={"username":"third","role":"trader"}).status_code==403
+        assert b.post("/api/workspace/notes",json={"text":"forged","owner_id":owner["uid"]}).status_code==400
+        r=b.post("/api/workspace/notes",json={"text":"private alice fixture"})
+        assert r.status_code==201,r.text
+        mid=r.json()["id"]
+        assert d.get("/api/workspace/notes").json()=={"items":[]}
+        assert a.get("/api/workspace/notes").json()=={"items":[]}
+        assert d.post("/api/workspace/notes/delete",json={"id":mid}).status_code==404
+        assert b.get("/api/workspace/notes").json()["items"][0]["text"]=="private alice fixture"
+        assert b.post("/api/workspace/notes/delete",json={"id":mid}).status_code==200
+        assert b.get("/api/workspace/notes").json()=={"items":[]}
+        token=b.cookies[COOKIE]
+        assert b.post("/api/auth/logout-all",json={}).status_code==200
+        assert b.get("/api/auth/me",headers={"Cookie":COOKIE+"="+token}).status_code==401
+        assert d.post("/api/admin/deactivate",json={"username":"alice"}).status_code==403
+        assert a.post("/api/admin/deactivate",json={"username":"bob"}).status_code==200
+        assert d.get("/api/workspace/notes").status_code==401
+        assert login(d,"bob").status_code==401
+        assert a.post("/api/admin/deactivate",json={"username":"owner"}).status_code==403
+        assert a.get("/api/meta").status_code==404
+        assert a.get("/api/pm/status").status_code==404
+        raw=invite(a,"concurrent")
+        def race(_):
+            try:return auth.signup("concurrent",PW,raw)
+            except Denied:return None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+            assert sum(x is not None for x in ex.map(race,range(2)))==1
+        expired=invite(a,"expired")
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.invites SET expires_at=clock_timestamp()-interval '1 second' WHERE digest=:d"),{"d":token_digest(expired)})
+        assert signup(b,"expired",expired).status_code==400
+        for _ in range(8):
+            assert login(b,"missing_user","wrong").status_code==401
+        assert login(b,"missing_user","wrong").status_code==429
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE digest=:d"),{"d":token_digest(a.cookies[COOKIE])})
+        assert a.get("/api/auth/me").status_code==401
+    with pools["workspace"]._engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.ai_memory")).scalar_one()==0
+    print("PG IDENTITY HTTP PASS: invite races, expiry, throttling, logout, deactivation, secure cookies, private notes, no legacy routes",flush=True)

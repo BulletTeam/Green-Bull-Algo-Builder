@@ -1,0 +1,225 @@
+"""PostgreSQL private-desk identity and authenticated notes.
+The caller never supplies a workspace owner UUID. No legacy app or broker access.
+"""
+import argparse
+import getpass
+import hashlib
+import hmac
+import secrets
+import sys
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from desk_auth import Denied,ROLES,ITERATIONS,SESSION_TTL,INVITE_TTL,username,password_bytes,digest,derive
+from pg_runtime import RuntimePool
+from pg_provision import DEFAULT_DIR,credentials
+from credential_vault import LocalVault
+
+AUTH_LOCK=573418683
+
+def query(c,s,**p):return c.execute(text(s),p)
+def token_digest(token):return bytes.fromhex(digest(token))
+
+def public(row):
+    return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
+
+class PgIdentity:
+    def __init__(self,identity,workspace):
+        if identity.service!="identity" or workspace.service!="workspace":
+            raise ValueError("Incorrect identity pools")
+        self.identity=identity
+        self.workspaces=workspace
+
+    @contextmanager
+    def mutate(self):
+        # Serialize small identity writes across all server workers. PBKDF2
+        # for login is outside the lock; the hash is rechecked before session creation.
+        with self.identity.transaction() as c:
+            query(c,"SELECT pg_advisory_xact_lock(:key)",key=AUTH_LOCK)
+            yield c
+
+    def audit(self,c,actor,action,target=None):
+        query(c,"INSERT INTO gb_identity.audit(event_id,actor,action,target) VALUES(:e,:a,:act,:t)",
+              e=uuid.uuid4(),a=actor,act=action,t=target)
+
+    def insert_user(self,c,name,pw,role):
+        uid=uuid.uuid4()
+        salt=secrets.token_bytes(32)
+        try:
+            query(c,"""INSERT INTO gb_identity.users(uid,username,password_hash,password_salt,password_iterations,role)
+                VALUES(:u,:n,:h,:s,:i,:r)""",u=uid,n=name,h=derive(pw,salt),s=salt,i=ITERATIONS,r=role)
+        except IntegrityError:
+            raise Denied("username_unavailable") from None
+        return {"uid":str(uid),"username":name,"role":role}
+
+    def bootstrap_owner(self,name,password):
+        name,pw=username(name),password_bytes(password,True)
+        with self.mutate() as c:
+            if query(c,"SELECT 1 FROM gb_identity.users LIMIT 1").first():
+                raise Denied("already_initialized")
+            user=self.insert_user(c,name,pw,"owner")
+            self.audit(c,uuid.UUID(user["uid"]),"owner_created")
+            return user
+
+    def principal(self,c,token):
+        row=query(c,"""SELECT i.uid,i.username,i.role
+            FROM gb_identity.sessions s JOIN gb_identity.users i ON i.uid=s.uid
+            WHERE s.digest=:d AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+            AND i.active FOR SHARE OF s,i""",d=token_digest(token)).mappings().first()
+        if not row:raise Denied("authentication_required")
+        return row
+
+    def me(self,token):
+        with self.identity.transaction() as c:return public(self.principal(c,token))
+
+    def invite(self,token,name,role="trader"):
+        name=username(name)
+        if role not in ROLES:raise Denied("invalid_role")
+        raw=secrets.token_urlsafe(32)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            if query(c,"SELECT 1 FROM gb_identity.users WHERE username=:n",n=name).first():
+                raise Denied("username_unavailable")
+            query(c,"UPDATE gb_identity.invites SET consumed_at=clock_timestamp() WHERE username=:n AND consumed_at IS NULL",n=name)
+            query(c,"""INSERT INTO gb_identity.invites(digest,username,role,expires_at)
+                VALUES(:d,:n,:r,clock_timestamp()+make_interval(secs=>:ttl))""",
+                d=token_digest(raw),n=name,r=role,ttl=INVITE_TTL)
+            self.audit(c,actor["uid"],"invite_created",name)
+        return raw
+
+    def signup(self,name,password,invite):
+        name,pw=username(name),password_bytes(password,True)
+        key=token_digest(invite)
+        with self.mutate() as c:
+            row=query(c,"""SELECT role FROM gb_identity.invites
+                WHERE digest=:d AND username=:n AND consumed_at IS NULL AND expires_at>clock_timestamp()
+                FOR UPDATE""",d=key,n=name).first()
+            if not row:raise Denied("invalid_invite")
+            user=self.insert_user(c,name,pw,row[0])
+            query(c,"UPDATE gb_identity.invites SET consumed_at=clock_timestamp() WHERE digest=:d",d=key)
+            self.audit(c,uuid.UUID(user["uid"]),"signup")
+            return user
+
+    def reserve_login(self,name,source):
+        with self.mutate() as c:
+            bucket=query(c,"SELECT floor(extract(epoch FROM clock_timestamp())/300)::bigint").scalar_one()
+            keys=[(hashlib.sha256(("user:"+name).encode()).hexdigest(),8),
+                  (hashlib.sha256(("source:"+str(source)[:128]).encode()).hexdigest(),30)]
+            query(c,"DELETE FROM gb_identity.attempts WHERE bucket<:b",b=bucket-1)
+            for key,limit in keys:
+                count=query(c,"SELECT count FROM gb_identity.attempts WHERE key=:k AND bucket=:b",k=key,b=bucket).scalar()
+                if count is not None and count>=limit:raise Denied("rate_limited")
+            for key,_ in keys:
+                query(c,"""INSERT INTO gb_identity.attempts(key,bucket,count) VALUES(:k,:b,1)
+                    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN attempts.bucket=excluded.bucket THEN attempts.count+1 ELSE 1 END,bucket=excluded.bucket""",k=key,b=bucket)
+            return query(c,"SELECT uid,password_hash,password_salt,password_iterations,active FROM gb_identity.users WHERE username=:n",n=name).mappings().first()
+
+    def login(self,name,password,source):
+        name,pw=username(name),password_bytes(password)
+        row=self.reserve_login(name,source)
+        # Existing schema permits higher iteration counts. Bound CPU for invalid DB records.
+        iterations=row["password_iterations"] if row else ITERATIONS
+        if not ITERATIONS<=iterations<=2000000:raise Denied("invalid_credentials")
+        actual=hashlib.pbkdf2_hmac("sha256",pw,bytes(row["password_salt"]) if row else bytes(32),iterations)
+        valid=hmac.compare_digest(actual,bytes(row["password_hash"]) if row else bytes(32))
+        if not valid or not row or not row["active"]:raise Denied("invalid_credentials")
+        raw=secrets.token_urlsafe(32)
+        with self.mutate() as c:
+            match=query(c,"""SELECT uid FROM gb_identity.users WHERE uid=:u AND active
+                 AND password_hash=:h AND password_salt=:s AND password_iterations=:i FOR SHARE""",
+                 u=row["uid"],h=row["password_hash"],s=row["password_salt"],i=iterations).first()
+            if not match:raise Denied("invalid_credentials")
+            query(c,"""INSERT INTO gb_identity.sessions(digest,uid,expires_at)
+                VALUES(:d,:u,clock_timestamp()+make_interval(secs=>:ttl))""",
+                d=token_digest(raw),u=row["uid"],ttl=SESSION_TTL)
+            self.audit(c,row["uid"],"login")
+        return raw
+
+    def logout(self,token,all_sessions=False):
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if all_sessions:
+                query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=actor["uid"])
+            else:
+                query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE digest=:d",d=token_digest(token))
+            self.audit(c,actor["uid"],"logout_all" if all_sessions else "logout")
+
+    def deactivate(self,token,name):
+        name=username(name)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT uid FROM gb_identity.users WHERE username=:n AND role<>'owner' FOR UPDATE",n=name).first()
+            if not row:raise Denied("forbidden")
+            query(c,"UPDATE gb_identity.users SET active=false WHERE uid=:u",u=row[0])
+            query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
+            self.audit(c,actor["uid"],"deactivate",name)
+        return {"ok":True}
+
+    @contextmanager
+    def workspace(self,token):
+        # Keep the identity row/session share lock until the workspace
+        # transaction finishes. Revocation waits for in-flight authorized work.
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            with self.workspaces.workspace(actor["uid"]) as w:
+                yield w,actor["uid"]
+
+    def notes(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT memory_id,payload,created_at FROM gb_private.ai_memory
+                WHERE kind='note' ORDER BY created_at DESC,memory_id LIMIT 100""").mappings().all()
+            return {"items":[{"id":str(r["memory_id"]),"text":r["payload"].get("text"),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def add_note(self,token,value):
+        if not isinstance(value,str) or not 1<=len(value.strip())<=2000 or "\x00" in value:
+            raise Denied("invalid_note")
+        import json
+        mid=uuid.uuid4()
+        with self.workspace(token) as (c,uid):
+            query(c,"""INSERT INTO gb_private.ai_memory(owner_id,memory_id,kind,payload)
+                VALUES(:u,:m,'note',CAST(:p AS jsonb))""",u=uid,m=mid,p=json.dumps({"text":value.strip()}))
+        return {"id":str(mid)}
+
+    def delete_note(self,token,note):
+        try:mid=uuid.UUID(note)
+        except (ValueError,TypeError,AttributeError):raise Denied("invalid_note") from None
+        with self.workspace(token) as (c,uid):
+            result=query(c,"DELETE FROM gb_private.ai_memory WHERE memory_id=:m AND kind='note'",m=mid)
+            if result.rowcount!=1:raise Denied("not_found")
+        return {"ok":True}
+
+    def dispose(self):
+        self.identity.dispose();self.workspaces.dispose()
+
+def from_vault(directory=DEFAULT_DIR,port=5433):
+    pw=credentials(LocalVault(directory),port)
+    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port))
+
+def main():
+    p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")
+    p.add_argument("command",choices=["bootstrap-owner"])
+    p.add_argument("--username",required=True)
+    p.add_argument("--directory",type=Path,default=DEFAULT_DIR)
+    p.add_argument("--port",type=int,default=5433)
+    a=p.parse_args()
+    pw=getpass.getpass("Owner password: ")
+    if pw!=getpass.getpass("Confirm password: "):p.error("Passwords do not match")
+    auth=None
+    try:
+        auth=from_vault(a.directory,a.port)
+        u=auth.bootstrap_owner(a.username,pw)
+        print("Owner created:",u["username"])
+    except Denied as exc:
+        print("BOOTSTRAP FAILED:",exc.code,file=sys.stderr);return 1
+    except Exception as exc:
+        print("BOOTSTRAP FAILED:",type(exc).__name__,file=sys.stderr);return 1
+    finally:
+        if auth:auth.dispose()
+    return 0
+
+if __name__=="__main__":raise SystemExit(main())

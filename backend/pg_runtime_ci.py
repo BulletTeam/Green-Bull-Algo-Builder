@@ -10,7 +10,9 @@ import psycopg
 from psycopg import sql
 from sqlalchemy import URL,create_engine,text
 from sqlalchemy.exc import DBAPIError
-from pg_migrate import migrate
+from pg_migrate import migrate,config_for
+from alembic import command
+from pg_identity_ci import exercise
 from pg_runtime import RuntimePool,SERVICES
 
 def main():
@@ -24,6 +26,8 @@ def main():
             c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db)))
     for target,db in (("core","gb_core"),("market","gb_market")):
         engine=create_engine(URL.create("postgresql+psycopg",username="gb_admin",password=password,host="127.0.0.1",port=port,database=db),hide_parameters=True)
+        if target=='core':
+            with engine.begin() as c:command.upgrade(config_for(target,c),'core_001')
         with engine.begin() as c:migrate(c,target)
         engine.dispose()
     pools={}
@@ -41,6 +45,7 @@ def main():
         for service in SERVICES:
             pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
         print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
+        exercise(pools)
         u,v=uuid.uuid4(),uuid.uuid4()
         with pools["identity"].transaction() as c:
             for uid,name in ((u,"test_one"),(v,"test_two")):

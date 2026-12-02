@@ -10,6 +10,7 @@ from alembic.migration import MigrationContext
 
 ROOT = Path(__file__).resolve().parent / 'pg_migrations'
 DATABASES = {'core': 'gb_core', 'market': 'gb_market'}
+HEADS = {'core': 'core_002', 'market': 'market_001'}
 
 
 def config_for(name, connection=None, output=None):
@@ -30,7 +31,7 @@ def migrate(connection, name):
     connection.exec_driver_sql('SET LOCAL search_path=public')
     command.upgrade(config_for(name, connection), 'head')
     revision = MigrationContext.configure(connection).get_current_revision()
-    if revision != name + '_001':
+    if revision != HEADS[name]:
         raise RuntimeError('Unexpected schema revision')
     return revision
 
