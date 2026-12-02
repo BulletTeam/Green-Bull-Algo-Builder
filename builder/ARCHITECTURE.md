@@ -113,3 +113,5 @@ SQLite memory and chat upserts check the stored owner in the conflict clause. Mo
 ### Android client boundary
 
 The Flutter app calls the separate loopback market API on port 8000. The client sends GET /status on startup and POST /update on explicit user input. Requests reject redirects. Android cleartext access is scoped to 127.0.0.1. The build script generates the Android scaffold in a temporary directory, installs the network policy, runs analysis and widget tests, and emits a debug APK. The app has no session, credential or broker-order storage.
+
+The Android status screen checks that the widget is still mounted before displaying an asynchronous response or connection error.

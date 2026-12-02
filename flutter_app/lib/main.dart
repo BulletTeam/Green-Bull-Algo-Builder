@@ -46,18 +46,20 @@ class _MarketStatusState extends State<MarketStatus> {
       final data = await widget.request(false);
       final rows = data['spot'] as Map<String, dynamic>;
       final running = (data['update'] as Map)['running'] as bool;
-      if (mounted)
+      if (mounted) {
         setState(() {
           spot = rows;
           updating = running;
         });
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           spot = {};
           updating = false;
           message = 'ডেটা পাওয়া যায়নি। Termux-এ market API চালিয়ে আবার চেষ্টা করুন।';
         });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }

@@ -156,3 +156,5 @@ AI memory and chat writes preserve ownership when two profiles use the same reco
 ### Android market status app
 
 The Flutter client displays per-instrument bar counts from the local market service on port 8000 and can request a data update. Start the service on the same device. See [Android build and usage](flutter_app/README.md). The Android workflow analyzes and tests the client before packaging a debug APK.
+
+The Android status screen checks that the widget is still mounted before displaying an asynchronous response or connection error.
