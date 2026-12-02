@@ -73,11 +73,36 @@ def login_data(value,kind):
         raise NeoError("login_denied")
     return secret(data.get("token")),secret(data.get("sid")),data
 
+def login_inputs(consumer,mobile,ucc,totp,mpin):
+    # Trim incidental clipboard whitespace without changing credential content.
+    if not isinstance(consumer,str):
+        raise NeoError("invalid_api_token_format")
+    consumer=consumer.strip()
+    try:
+        secret(consumer)
+    except NeoError:
+        raise NeoError("invalid_api_token_format") from None
+    if not isinstance(mobile,str):
+        raise NeoError("invalid_mobile_format")
+    mobile=mobile.strip().replace(" ","").replace("-","")
+    # Indian local numbers can be safely normalized to their ISD form.
+    if re.fullmatch(r"[0-9]{10}",mobile):
+        mobile="+91"+mobile
+    elif re.fullmatch(r"91[0-9]{10}",mobile):
+        mobile="+"+mobile
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}",mobile) or (mobile.startswith("+91") and len(mobile)!=13):
+        raise NeoError("invalid_mobile_format")
+    if not isinstance(ucc,str) or not re.fullmatch(r"[A-Za-z0-9]{1,32}",ucc.strip()):
+        raise NeoError("invalid_ucc_format")
+    if not isinstance(mpin,str) or not re.fullmatch(r"[0-9]{6}",mpin.strip()):
+        raise NeoError("invalid_mpin_format")
+    if not isinstance(totp,str) or not re.fullmatch(r"[0-9]{6}",totp.strip()):
+        raise NeoError("invalid_totp_format")
+    return consumer,mobile,ucc.strip(),totp.strip(),mpin.strip()
+
+
 def authenticate(session,consumer,mobile,ucc,totp,mpin):
-    if not all(isinstance(x,str) for x in (mobile,ucc,totp,mpin)) or not (
-        re.fullmatch(r"\+[1-9][0-9]{7,14}",mobile) and re.fullmatch(r"[A-Za-z0-9]{1,32}",ucc)
-        and re.fullmatch(r"[0-9]{6}",totp) and re.fullmatch(r"[0-9]{6}",mpin)):
-        raise NeoError("invalid_login_input")
+    consumer,mobile,ucc,totp,mpin=login_inputs(consumer,mobile,ucc,totp,mpin)
     headers={"Authorization":secret(consumer),"neo-fin-key":"neotradeapi","Content-Type":"application/json"}
     view,sid,_=login_data(request(session,"POST",LOGIN,headers,json={"mobileNumber":mobile,"ucc":ucc,"totp":totp}),"View")
     token,sid,data=login_data(request(session,"POST",VALIDATE,{**headers,"Auth":view,"sid":sid},json={"mpin":mpin}),"Trade")
