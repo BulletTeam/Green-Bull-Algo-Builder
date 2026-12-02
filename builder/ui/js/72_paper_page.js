@@ -24,6 +24,8 @@ function pmKpis(a) {
 function pmTerm(body, st) {
   const a = st.account, F_ = PM.f, side = PM.side, tgt = h('div', {class: 'tgt'});
   body.append(pmKpis(a));
+  body.append(h('div',{class:'note'},'Stored daily simulation · Not live · Open entry fees '+pmInr(a.open_entry_fees)));
+  if(st.accounting?.complete===false)body.append(h('div',{class:'warnb'},st.accounting.legacy_fee_basis?'Legacy fee basis unknown · net realized P&L withheld':'Cash reconciliation failed · net realized P&L withheld'));
   if(st.valuation_complete===false)body.append(h('div',{class:'warnb'},'Stored price unavailable: '+(st.missing_prices||[]).join(', ')+' · Total valuation withheld'));
   if (st.src && st.src.pref === 'demo' || (PM.q && PM.q.demo)) body.append(h('div', {class: 'warnb'}, h('span', {class: 'demo'}, 'DEMO ডেটা'), ' বাজার-ডেটা আসল নয়, তাই অর্ডার ডিফল্টে বন্ধ। ',
     h('label', {class: 'tg'}, h('input', {type: 'checkbox', checked: a.allow_demo, on: {change: async e => { await pmApi('settings', {allow_demo: e.target.checked}); renderPaperPage(); }}}), h('i', {}), ' প্র্যাকটিস মোড (ডেমো দামে ফিল, ট্রেডে demo চিহ্ন)')));
@@ -95,7 +97,7 @@ function pmJour(body, st) {
         h('select', {on: {change: e => rating = +e.target.value}}, [0, 1, 2, 3, 4, 5].map(n => h('option', {value: n, selected: n === rating}, n ? '★'.repeat(n) : 'রেটিং'))), h('button', {class: 'btn sm', on: {click: async () => { await pmApi('journal', {id: t.id, note, tags, rating}); toastMsg('সেভ হয়েছে'); }}}, 'সেভ')))); });
 }
 function pmPerf(body, st) {
-  const p = st.perf; if (!p.n) return body.append(emptyState('অ্যানালিটিক্সের জন্য ট্রেড দরকার', ''));
+  const p = st.perf; if(p.unavailable)return body.append(emptyState('Net performance unavailable','Legacy fee basis or cash reconciliation incomplete')); if (!p.n) return body.append(emptyState('অ্যানালিটিক্সের জন্য ট্রেড দরকার', ''));
   const k = (l, v, c) => h('div', {class: 'kpi'}, h('small', {}, l), h('b', {class: c || ''}, v));
   const cv = h('canvas', {class: 'spark', style: 'height:140px'}); setTimeout(() => spark(cv, p.curve, '#2cf27c'), 30);
   const dn = st.exposure.length ? donut(st.exposure.map(x => ({v: x.value})), 150) : null;

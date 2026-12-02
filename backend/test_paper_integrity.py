@@ -98,7 +98,52 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.order(side='SELL',qty=2)['ok'])
         s=self.call('status')
         self.assertEqual(s['account']['cash'],1018)
-        self.assertEqual(s['account']['realized'],19)
+        self.assertEqual(s['account']['realized'],18)
+        self.assertTrue(s['accounting']['complete'])
+        self.assertAlmostEqual(s['accounting']['difference'],0)
+        self.assertEqual(s['trades'][0]['charges'],2)
         self.assertEqual(s['positions'],[])
+
+    def test_partial_close_fee_allocation(self):
+        self.assertTrue(self.order(qty=4)['ok'])
+        self.price=110
+        self.assertTrue(self.order(side='SELL',qty=1)['ok'])
+        s=self.call('status')
+        self.assertAlmostEqual(s['account']['realized'],8.75)
+        self.assertAlmostEqual(s['account']['open_entry_fees'],.75)
+        self.assertTrue(s['accounting']['complete'])
+        self.assertTrue(self.order(side='SELL',qty=3)['ok'])
+        s=self.call('status')
+        self.assertAlmostEqual(s['account']['realized'],37)
+        self.assertAlmostEqual(s['account']['cash'],1037)
+        self.assertTrue(s['accounting']['complete'])
+    def test_duplicate_after_reopen(self):
+        b=self.order(request_id='persistent-000001')
+        self.ns['PM']['db'].close()
+        self.ns['init_manual_paper'](self.tmp.name)
+        self.assertEqual(b,self.order(request_id='persistent-000001'))
+        self.assertEqual(len(self.call('status')['orders']),1)
+    def test_legacy_basis_not_fabricated(self):
+        self.assertTrue(self.order()['ok'])
+        c=self.ns['PM']['db']
+        c.execute('UPDATE mp_positions SET entry_fee=NULL');c.commit()
+        s=self.call('status')
+        self.assertTrue(s['accounting']['legacy_fee_basis'])
+        self.assertIsNone(s['account']['realized'])
+        self.assertTrue(s['perf']['unavailable'])
+    def test_old_daily_quote_cannot_trigger(self):
+        self.assertTrue(self.call('order',dict(sym='ABC',side='BUY',qty=1,product='CNC',otype='LIMIT',price=200))['ok'])
+        s=self.call('status')
+        self.assertEqual(s['orders'][0]['status'],'OPEN')
+        self.assertEqual(s['positions'],[])
+    def test_fee_on_add_to_position(self):
+        self.assertTrue(self.order(qty=2)['ok'])
+        self.price=110
+        self.assertTrue(self.order(qty=2)['ok'])
+        self.price=120
+        self.assertTrue(self.order(side='SELL',qty=4)['ok'])
+        s=self.call('status')
+        self.assertAlmostEqual(s['account']['realized'],57)
+        self.assertTrue(s['accounting']['complete'])
 
 if __name__=='__main__':unittest.main()
