@@ -172,6 +172,13 @@ $('growwFetch').onsubmit=async e=>{
   const r=await api('/api/workspace/groww/snapshot',{id});
   if(gen!==epoch||rev!==growwRevision||$('growwSelect').value!==id)return;
   $('growwResult').replaceChildren(node('p',(r.complete?'Requested reports received':'Partial reports')+' · '+r.observed_at+' · UCC matched; non-atomic; not execution eligible'));
+  if(r.market_quotes){
+   const q=r.market_quotes,section=node('article','GROWW INDEX QUOTES · REST snapshots');
+   for(const i of q.items)section.append(node('p',i.symbol+' · '+i.ltp+' · '+i.freshness.replaceAll('_',' ')+' · '+(i.broker_time||'Unknown broker timestamp')));
+   for(const [sym,error] of Object.entries(q.errors))section.append(node('p',sym+' · Unavailable: '+error));
+   section.append(node('p','Not streaming or execution eligible'));
+   $('growwResult').append(section);
+  }
   for(const [kind,item] of Object.entries(r.reports)){
    const section=node('article',kind.replaceAll('_',' ').toUpperCase());
    if(!item.ok)section.append(node('p',item.applicable===false?'Segment not active':'Unavailable · '+item.error));

@@ -10,13 +10,14 @@ from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
 from groww_readonly import fetch_reports as groww_reports,client_code
+from groww_quotes import attach as attach_groww_quotes
 GROWW_FETCH_LOCK=Lock()
 
 def groww_fetch_once(access_token,ucc):
     import requests
     with requests.Session() as session:
         session.trust_env=False
-        return groww_reports(session,access_token,ucc)
+        return attach_groww_quotes(session,access_token,groww_reports(session,access_token,ucc))
 
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
