@@ -328,6 +328,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/api/vault/"):
                 return self._json(vault_api(u.path[len("/api/vault/"):], body))
             if u.path.startswith("/api/profile/"):
+                if body.get("include_secrets"):
+                    return self._json({"error": "Secret export disabled until secure authentication is available"}, 403)
                 return self._json(profile_api(u.path[len("/api/profile/"):], body, get_current_user(self)))
             if u.path.startswith("/api/dm/"):
                 return self._json(dm_api(u.path[len("/api/dm/"):], body, get_current_user(self)))
