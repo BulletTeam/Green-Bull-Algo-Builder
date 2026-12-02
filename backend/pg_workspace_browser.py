@@ -16,7 +16,7 @@ def exercise_browser(pools,directory,root):
     sock.bind(("127.0.0.1",0))
     port=sock.getsockname()[1]
     origin="https://127.0.0.1:"+str(port)
-    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory))
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
     app=create_app(None,origin,auth=auth)
     server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
     thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)
@@ -77,6 +77,8 @@ def exercise_browser(pools,directory,root):
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             expect(page.locator("#users")).to_contain_text("alice")
+            expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 2",timeout=15000)
+            expect(page.locator("#marketStatus")).to_contain_text("Not live")
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()

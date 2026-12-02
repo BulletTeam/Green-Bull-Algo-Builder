@@ -1,0 +1,187 @@
+"""Bounded offline SQLite -> PostgreSQL market importer and read-only data center.
+Only stored NSE catalog and Yahoo daily OHLCV are supported. No network calls,
+adjusted prices, corporate actions, intraday data or live quotes.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import re
+import sqlite3
+import sys
+import uuid
+from contextlib import closing
+from decimal import Decimal,ROUND_HALF_EVEN
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from sqlalchemy import text
+from desk_auth import Denied
+
+IST=ZoneInfo("Asia/Kolkata")
+NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
+MAX_CATALOG=10000
+MAX_DAYS=366
+MAX_ISINS=25
+MAX_ROWS=MAX_DAYS*MAX_ISINS
+def q(c,s,/,**p):return c.execute(text(s),p)
+def isin_valid(s):
+    if not isinstance(s,str) or not re.fullmatch(r"[A-Z0-9]{12}",s):raise ValueError("Invalid ISIN")
+    return s
+def iso_day(s):
+    d=dt.date.fromisoformat(s)
+    if d.isoformat()!=s:raise ValueError("Invalid ISO date")
+    return d
+def bounds(start,end):
+    a,b=iso_day(start),iso_day(end)
+    if not 0<=(b-a).days<MAX_DAYS or b>=dt.datetime.now(IST).date():raise ValueError("Choose at most 366 calendar days, ending before today IST")
+    return a,b
+def price(v):
+    d=Decimal(str(v))
+    if not d.is_finite() or not 0<d<Decimal("1000000000000"):raise ValueError("Invalid OHLC")
+    d=d.quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
+    if not d>0:raise ValueError("Price precision underflow")
+    return d
+def volume(v):
+    if v is None:return None
+    d=Decimal(str(v))
+    if not d.is_finite() or d<0 or d>9223372036854775807 or d!=d.to_integral_value():raise ValueError("Invalid volume")
+    return int(d)
+def stamp(v,day):
+    t=dt.datetime.fromisoformat(v)
+    if t.utcoffset() is None or t.astimezone(IST).date()<iso_day(day) or t>dt.datetime.now(dt.timezone.utc):
+        raise ValueError("Invalid fetch timestamp")
+    return t.astimezone(dt.timezone.utc).isoformat()
+def instrument(isin,symbol):
+    isin_valid(isin)
+    if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol):raise ValueError("Invalid symbol")
+    return {"instrument_id":str(uuid.uuid5(NAMESPACE,"NSE:"+isin)),"exchange":"NSE","canonical_key":isin,"symbol":symbol,"isin":isin}
+def read_plan(path,kind,isins=(),start=None,end=None):
+    path=Path(path).expanduser()
+    if path.is_symlink() or not path.is_file():raise ValueError("Missing or unsafe source")
+    isins=sorted(set(isin_valid(s) for s in isins))
+    if kind not in ("catalog","daily"):raise ValueError("Unknown import kind")
+    if kind=="daily":
+        if not 1<=len(isins)<=MAX_ISINS:raise ValueError("Select 1 to 25 ISINs")
+        bounds(start,end)
+    elif isins or start or end:raise ValueError("Catalog takes no date or ISIN filter")
+    result={"version":1,"kind":kind,"instruments":[],"observations":[]}
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as c:
+        c.execute("PRAGMA query_only=ON");c.execute("BEGIN")
+        if kind=="catalog":
+            rows=c.execute("SELECT isin,symbol FROM universe WHERE active=1 ORDER BY isin LIMIT ?",(MAX_CATALOG+1,)).fetchall()
+            if not 1<=len(rows)<=MAX_CATALOG:raise ValueError("Empty or oversized catalog")
+        else:
+            rows=c.execute("SELECT isin,symbol FROM universe WHERE isin IN ("+",".join("?" for _ in isins)+") ORDER BY isin",isins).fetchall()
+            if [r[0] for r in rows]!=isins:raise ValueError("Missing catalog identity")
+        result["instruments"]=[instrument(*r) for r in rows]
+        if len({r["isin"] for r in result["instruments"]})!=len(rows):raise ValueError("Duplicate ISIN")
+        if kind=="daily":
+            result.update(start=start,end=end)
+            for ins in result["instruments"]:
+                rows=c.execute("""SELECT day,open,high,low,close,volume,fetched_at FROM daily_bars
+                  WHERE isin=? AND source='yahoo' AND day>=? AND day<=? ORDER BY day LIMIT ?""",
+                  (ins["isin"],start,end,MAX_DAYS+1)).fetchall()
+                if len(rows)>MAX_DAYS:raise ValueError("Too many bars")
+                seen=set()
+                for day,o,h,l,cl,v,t in rows:
+                    d=iso_day(day)
+                    if day in seen or not iso_day(start)<=d<=iso_day(end):raise ValueError("Invalid or duplicate day")
+                    seen.add(day)
+                    raw=[Decimal(str(x)) for x in (o,h,l,cl)]
+                    if any(not x.is_finite() or x<=0 for x in raw) or not raw[2]<=min(raw[0],raw[3]) or not raw[1]>=max(raw[0],raw[3]):raise ValueError("Invalid OHLC")
+                    o,h,l,cl=map(price,(o,h,l,cl))
+                    result["observations"].append({"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)})
+    return result
+def report(plan):
+    raw=json.dumps(plan,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+    return {"sha256":hashlib.sha256(raw).hexdigest(),"kind":plan["kind"],"instruments":len(plan["instruments"]),
+        "observations":len(plan["observations"]),"instruments_with_history":len({r["instrument_id"] for r in plan["observations"]}),
+        "start":plan.get("start"),"end":plan.get("end"),"source":"stored SQLite NSE catalog / Yahoo OHLCV","live":False}
+
+def apply_plan(pool,plan,expected):
+    r=report(plan)
+    if expected!=r["sha256"]:raise ValueError("Plan changed or confirmation mismatch")
+    if pool.service!="ingest":raise ValueError("Ingest pool required")
+    if plan["kind"]=="daily" and not r["observations"]:raise ValueError("No observations; nothing imported")
+    with pool.transaction() as c:
+        q(c,"SELECT pg_advisory_xact_lock(573418684)")
+        if q(c,"SELECT 1 FROM gb_market.import_batches WHERE digest=:d",d=expected).scalar():
+            return dict(r,state="already_imported")
+        # Set-based batches, not a query per candle. Existing IDs and observed
+        # versions must match exactly; conflicting source data aborts the whole batch.
+        instruments=[{**x,"instrument_id":uuid.UUID(x["instrument_id"])} for x in plan["instruments"]]
+        c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+          VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin) ON CONFLICT DO NOTHING"""),instruments)
+        actual=q(c,"SELECT instrument_id,exchange,canonical_key,symbol,isin FROM gb_market.instruments WHERE instrument_id=ANY(:ids)",ids=[x["instrument_id"] for x in instruments]).mappings().all()
+        if {tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in actual}!={tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in instruments}:
+            raise ValueError("Instrument identity changed; manual reconciliation required")
+        keys=("instrument_id","trade_day","provider","observed_at","open","high","low","close","volume")
+        for i in range(0,len(plan["observations"]),500):
+            batch=[]
+            for row in plan["observations"][i:i+500]:
+                x=dict(row);x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
+                for k in ("open","high","low","close"):x[k]=Decimal(x[k])
+                batch.append(x)
+            c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+              VALUES(:instrument_id,:trade_day,:provider,:observed_at,:open,:high,:low,:close,:volume) ON CONFLICT DO NOTHING"""),batch)
+            # Re-read exact keys in a single bounded join. Numeric and timestamps
+            # are compared as typed values, not string formatting.
+            payload=json.dumps([{k:str(x[k]) if k not in ("volume",) else x[k] for k in keys} for x in batch])
+            count=q(c,"""SELECT count(*) FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
+                instrument_id uuid,trade_day date,provider text,observed_at timestamptz,open numeric,high numeric,low numeric,close numeric,volume bigint)
+              JOIN gb_market.daily_observations d USING(instrument_id,trade_day,provider,observed_at)
+              WHERE (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close) AND d.volume IS NOT DISTINCT FROM b.volume""",p=payload).scalar_one()
+            if count!=len(batch):raise ValueError("Observation conflict; batch rolled back")
+        q(c,"INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count) VALUES(:d,:k,:i,:n)",d=expected,k=plan["kind"],i=r["instruments"],n=r["observations"])
+    return dict(r,state="imported")
+
+def coverage(pool):
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        total=q(c,"SELECT count(*) FROM gb_market.instruments").scalar_one()
+        row=q(c,"""SELECT count(*) AS observations,count(DISTINCT instrument_id) AS covered,
+            min(trade_day) AS first_day,max(trade_day) AS last_day,max(observed_at) AS latest_fetch
+            FROM gb_market.daily_observations WHERE provider='yahoo'""").mappings().one()
+        last=q(c,"SELECT count(DISTINCT instrument_id) FROM gb_market.daily_observations WHERE provider='yahoo' AND trade_day=:d",d=row["last_day"]).scalar_one() if row["last_day"] else 0
+        batches=q(c,"SELECT kind,instrument_count,observation_count,created_at FROM gb_market.import_batches ORDER BY created_at DESC LIMIT 10").mappings().all()
+        return {"registered_instruments":total,"history_instruments":row["covered"],"observations":row["observations"],
+            "first_day":str(row["first_day"]) if row["first_day"] else None,"last_day":str(row["last_day"]) if row["last_day"] else None,
+            "latest_fetch":row["latest_fetch"].isoformat() if row["latest_fetch"] else None,"instruments_on_last_day":last,
+            "batches":[{**dict(b),"created_at":b["created_at"].isoformat()} for b in batches],"live":False,
+            "note":"Stored Yahoo observations; registered catalog is not a current exchange universe. Multiple revisions count separately; not session completeness."}
+
+class MarketMixin:
+    def market_status(self,token):
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            if self.market_reader is None:raise Denied("market_service_unavailable")
+            return coverage(self.market_reader)
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode",choices=["plan","apply"])
+    p.add_argument("--kind",required=True,choices=["catalog","daily"])
+    p.add_argument("--db",type=Path,required=True);p.add_argument("--isin",action="append",default=[])
+    p.add_argument("--from",dest="start");p.add_argument("--to",dest="end")
+    p.add_argument("--expected-sha256");p.add_argument("--confirm-dev",action="store_true");p.add_argument("--directory",type=Path);p.add_argument("--port",type=int,default=5433)
+    a=p.parse_args()
+    if a.mode=="apply" and not(a.confirm_dev and a.expected_sha256):p.error("apply requires --confirm-dev and --expected-sha256")
+    pool=None
+    try:
+        plan=read_plan(a.db,a.kind,a.isin,a.start,a.end)
+        if a.mode=="plan":r=report(plan)
+        else:
+            from pg_provision import DEFAULT_DIR,credentials
+            from credential_vault import LocalVault
+            from pg_runtime import RuntimePool
+            pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
+            pool=RuntimePool("ingest",pw["ingest"],port=a.port)
+            r=apply_plan(pool,plan,a.expected_sha256)
+        print(json.dumps(r,sort_keys=True))
+    except Exception as exc:
+        print("MARKET IMPORT FAILED:",type(exc).__name__,file=sys.stderr);return 1
+    finally:
+        if pool:pool.dispose()
+    return 0
+
+if __name__=="__main__":raise SystemExit(main())

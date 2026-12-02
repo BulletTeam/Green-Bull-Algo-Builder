@@ -18,6 +18,7 @@ from pg_runtime import RuntimePool
 from pg_provision import DEFAULT_DIR,credentials
 from credential_vault import LocalVault
 from pg_workspace import WorkspaceMixin
+from pg_market import MarketMixin
 from broker_vault import load_key
 
 AUTH_LOCK=573418683
@@ -28,8 +29,8 @@ def token_digest(token):return bytes.fromhex(digest(token))
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
 
-class PgIdentity(WorkspaceMixin):
-    def __init__(self,identity,workspace,accounts=None,broker_key=None):
+class PgIdentity(WorkspaceMixin,MarketMixin):
+    def __init__(self,identity,workspace,accounts=None,broker_key=None,market_reader=None):
         if identity.service!="identity" or workspace.service!="workspace":
             raise ValueError("Incorrect identity pools")
         self.identity=identity
@@ -38,6 +39,8 @@ class PgIdentity(WorkspaceMixin):
         if broker_key is not None and (not isinstance(broker_key,bytes) or len(broker_key)!=32):raise ValueError('Invalid broker key')
         self.accounts=accounts
         self.broker_key=broker_key
+        if market_reader is not None and market_reader.service!='reader':raise ValueError('Incorrect market reader pool')
+        self.market_reader=market_reader
 
     @contextmanager
     def mutate(self):
@@ -256,12 +259,13 @@ class PgIdentity(WorkspaceMixin):
     def dispose(self):
         self.identity.dispose();self.workspaces.dispose()
         if self.accounts:self.accounts.dispose()
+        if self.market_reader:self.market_reader.dispose()
 
 def from_vault(directory=DEFAULT_DIR,port=5433):
     pw=credentials(LocalVault(directory),port)
     try:key=load_key(directory)
     except FileNotFoundError:key=None
-    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key)
+    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key,RuntimePool("reader",pw["reader"],port=port))
 
 def main():
     p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")

@@ -24,7 +24,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     operational=admin_panel and hasattr(auth,'holdings')
-    get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts'}
+    get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts','/api/admin/data-center':'market_status'}
     post_ops={'/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
               '/api/workspace/holdings/delete':('remove_holding',{'id','revision'}),
               '/api/workspace/watchlist/add':('add_watch',{'symbol','exchange'}),

@@ -84,6 +84,8 @@ def main():
         except DBAPIError:pass
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
+        from pg_market_ci import exercise_market
+        exercise_market(pools,Path(tmp.name))
         from pg_workspace_browser import exercise_browser
         exercise_browser(pools,directory,Path(tmp.name))
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)

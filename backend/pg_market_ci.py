@@ -1,0 +1,49 @@
+"""Disposable real PG + production SQLite schema fixture."""
+import hashlib
+import sqlite3
+from sqlalchemy import text
+from starlette.testclient import TestClient
+from pg_identity import PgIdentity
+from desk_identity_api import create_app
+from pg_market import read_plan,report,apply_plan,coverage
+from equity_ingest import SCHEMA
+
+def exercise_market(pools,root):
+    path=root/"market-source.db"
+    with sqlite3.connect(path) as c:
+        c.executescript(SCHEMA)
+        c.executemany("INSERT INTO universe VALUES(?,?,NULL,'EQ',NULL,1,'2026-01-01','{}')",[("INE000A01001","FIXTUREA"),("INE000B01002","FIXTUREB")])
+        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,NULL,NULL,NULL,'2026-01-06T18:00:00+05:30')",
+                      [("INE000A01001","2026-01-05",1000),("INE000A01001","2026-01-06",None)])
+    original=hashlib.sha256(path.read_bytes()).digest()
+    pool=pools["ingest"];reader=pools["reader"]
+    catalog=read_plan(path,"catalog")
+    assert apply_plan(pool,catalog,report(catalog)["sha256"])["state"]=="imported"
+    daily=read_plan(path,"daily",["INE000A01001","INE000B01002"],"2026-01-01","2026-01-06")
+    r=report(daily)
+    assert r["observations"]==2 and r["instruments_with_history"]==1
+    try:apply_plan(pool,daily,"wrong");raise AssertionError("Wrong plan accepted")
+    except ValueError:pass
+    assert apply_plan(pool,daily,r["sha256"])["state"]=="imported"
+    assert apply_plan(pool,daily,r["sha256"])["state"]=="already_imported"
+    assert hashlib.sha256(path.read_bytes()).digest()==original
+    status=coverage(reader)
+    assert status["registered_instruments"]==3 and status["history_instruments"]==1 and status["observations"]==2,status
+    assert status["last_day"]=="2026-01-06" and status["instruments_on_last_day"]==1 and status["live"] is False
+    with sqlite3.connect(path) as c:c.execute("UPDATE daily_bars SET close=106 WHERE day='2026-01-06'")
+    conflict=read_plan(path,"daily",["INE000A01001"],"2026-01-01","2026-01-06")
+    try:apply_plan(pool,conflict,report(conflict)["sha256"]);raise AssertionError("Conflicting observation overwritten")
+    except ValueError:pass
+    assert coverage(reader)["observations"]==2 and len(coverage(reader)["batches"])==2
+    with reader.transaction() as c:
+        assert c.execute(text("SELECT volume FROM gb_market.daily_observations WHERE trade_day='2026-01-06'")).scalar_one() is None
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        assert c.get("/api/admin/data-center").status_code==401
+        for name,code in (("alice",403),("owner",200)):
+            assert c.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"}).status_code==200
+            assert c.get("/api/admin/data-center").status_code==code
+            assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/admin/data-center",json={}).status_code==405
+    print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
