@@ -9,6 +9,15 @@ from broker_vault import encrypt_token,decrypt_token
 from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
+from groww_readonly import fetch_reports as groww_reports,client_code
+GROWW_FETCH_LOCK=Lock()
+
+def groww_fetch_once(access_token,ucc):
+    import requests
+    with requests.Session() as session:
+        session.trust_env=False
+        return groww_reports(session,access_token,ucc)
+
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
 import json
@@ -38,7 +47,7 @@ def kotak_refresh_read_session(base,headers,consumer):
         return attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
 
 
-PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade")
+PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade","groww")
 def q(c,s,/,**p):return c.execute(text(s),p)
 def uid(value):
     try:return uuid.UUID(value)
@@ -108,6 +117,9 @@ class WorkspaceMixin:
         name=username(b["username"]);provider=b["provider"];account=b["account"]
         if provider not in PROVIDERS or not isinstance(account,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,127}",account):
             raise Denied("invalid_account")
+        if provider=="groww":
+            try:client_code(account)
+            except NeoError:raise Denied("invalid_account") from None
         mid=uuid.uuid4()
         with self.mutate() as i:
             actor=self.principal(i,token)
@@ -302,6 +314,40 @@ class WorkspaceMixin:
             return report
         finally:
             KOTAK_FETCH_LOCK.release()
+
+    def groww_snapshot(self,token,b):
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        def account(c,u):
+            return q(c,"""SELECT a.canonical_account_id,v.envelope
+              FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+              ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+              WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'""",
+              u=u,i=mid).mappings().first()
+        if not GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                row=account(c,owner)
+                if row is None:raise Denied("not_found")
+                envelope=bytes(row["envelope"]);ucc=row["canonical_account_id"]
+            try:access=decrypt_token(self.broker_key,owner,mid,"groww",envelope)
+            except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+            try:report=groww_fetch_once(access,ucc)
+            except NeoError as exc:
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("groww_"+str(exc)) from None
+            # Never expose a result unless the original owner/session/credential remain valid.
+            with self.workspace(token) as (c,after):
+                row=account(c,after)
+                if after!=owner or row is None or row["canonical_account_id"]!=ucc or bytes(row["envelope"])!=envelope:
+                    raise Denied("stale_or_missing")
+            for item in report["reports"].values():
+                if item["ok"] and isinstance(item["data"],list):
+                    item["count"]=len(item["data"])
+                    item["truncated"]=item["count"]>200
+                    item["data"]=item["data"][:200]
+            return report
+        finally:GROWW_FETCH_LOCK.release()
 
     def set_broker_token(self,token,b):
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
