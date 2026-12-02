@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 from unittest.mock import patch,Mock
-from groww_auth import exchange,URL,ExchangeError
+from groww_auth import exchange,URL,ExchangeError,totp_code
 from unittest.mock import MagicMock
 from kotak_readonly import NeoError
 
@@ -52,3 +52,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(raised.exception.http_status,403)
         self.assertIsNone(raised.exception.broker_code)
         self.assertEqual(str(raised.exception),"authentication_denied")
+
+    def test_rfc6238_sha1_vector_truncated_to_six(self):
+        # RFC 6238 public test seed, not a broker credential.
+        seed="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        self.assertEqual(totp_code(seed,59),"287082")
+        self.assertEqual(totp_code(seed.lower(),1111111109),"081804")
+    def test_totp_secret_exchange_only_sends_code(self):
+        seed="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        with patch("groww_auth.request",return_value={"isActive":True,"token":"synthetic-access"}) as r:
+            self.assertEqual(exchange(Mock(),"synthetic-key","totp-secret",seed,lambda:59),"synthetic-access")
+            self.assertEqual(r.call_args.kwargs["json"],{"key_type":"totp","totp":"287082"})
+            self.assertNotIn(seed,str(r.call_args))
+    def test_invalid_seed_stops_before_http(self):
+        with patch("groww_auth.request") as r:
+            for seed in ("123456","not-base32-secret!",""):
+                with self.assertRaisesRegex(NeoError,"invalid_totp_secret_format"):
+                    exchange(Mock(),"synthetic-key","totp-secret",seed)
+            r.assert_not_called()
