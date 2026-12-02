@@ -4062,8 +4062,13 @@ def _pm_acct(uid):
 
 def pm_last(sym):
     rr, demo, err = md_daily(sym)
+    if not rr:
+        raise ValueError("No verified stored price for "+sym)
     b = rr[-1]
-    return {"ltp": float(b[4]), "hi": float(b[2]), "lo": float(b[3]), "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo}
+    prices=[float(b[i]) for i in (4,2,3)]
+    if not all(math.isfinite(x) and x>0 for x in prices) or not prices[2]<=prices[0]<=prices[1]:
+        raise ValueError("Invalid stored quote for "+sym)
+    return {"ltp": prices[0], "hi": prices[1], "lo": prices[2], "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo,"source":"demo" if demo else "stored_daily","live":False}
 
 
 def _charges(uid, turnover):
@@ -4228,7 +4233,12 @@ def pm_api(path, b, uid):
             raise ValueError("ট্রিগার দাম দিন")
         sl = float(b["sl"]) if b.get("sl") not in (None, "", 0) else None
         tg = float(b["target"]) if b.get("target") not in (None, "", 0) else None
-        L = pm_last(sym)
+        if any(v is not None and (not math.isfinite(v) or v<=0) for v in (px,tr,sl,tg)):
+            return {"ok":False,"error":"Order prices must be finite and positive"}
+        try:
+            L = pm_last(sym)
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc)}
         if L["demo"] and not a["allow_demo"]:
             raise ValueError("বাজার-ডেটা DEMO — আসল দামে অর্ডার হয় না। Yahoo চালু করুন, নয়তো 'প্র্যাকটিস মোড' অন করুন।")
         oid = "od_" + uuid.uuid4().hex[:8]
@@ -4237,7 +4247,10 @@ def pm_api(path, b, uid):
         if ot == "MARKET":
             sp = _slip(uid) / 100.0
             _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"])
-        return {"ok": True, "order": _q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]}
+        order=_q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
+        if order["status"]=="REJECTED":
+            return {"ok":False,"error":order["note"] or "Order rejected","order":order}
+        return {"ok": True, "order": order}
     if path == "cancel":
         _x("UPDATE mp_orders SET status='CANCELLED' WHERE id=? AND user_id=? AND status='OPEN'", (b.get("id"), uid))
         return {"ok": True}
@@ -4245,7 +4258,12 @@ def pm_api(path, b, uid):
         p = (_q("SELECT * FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, b.get("sym"), b.get("product", "MIS"))) or [None])[0]
         if not p:
             raise ValueError("পজিশন নেই")
-        L = pm_last(p["sym"])
+        try:
+            L = pm_last(p["sym"])
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc)}
+        if L["demo"] and not a["allow_demo"]:
+            return {"ok":False,"error":"Demo quote cannot close position without practice mode"}
         sp = _slip(uid) / 100.0
         _close_part(uid, p, abs(p["qty"]), L["ltp"] * (1 - sp if p["qty"] > 0 else 1 + sp), "MANUAL")
         return {"ok": True}
@@ -4265,7 +4283,10 @@ def pm_api(path, b, uid):
         _x("UPDATE mp_account SET cash=?, capital=? WHERE user_id=?", (cap, cap, uid))
         return {"ok": True}
     if path == "quote":
-        return pm_last(str(b.get("sym", "")).upper())
+        try:
+            return pm_last(str(b.get("sym", "")).upper())
+        except ValueError as exc:
+            return {"ok":False,"error":str(exc),"ltp":None,"live":False}
     raise ValueError("অজানা API: pm/" + path)
 # ============================================================
 # Data Manager: ডেটা-স্বাস্থ্য (মিসিং/ডুপ্লিকেট/অবৈধ ক্যান্ডেল), স্টোরেজ, প্রোভাইডার স্ট্যাটাস, CSV যাচাই/এক্সপোর্ট
@@ -17293,7 +17314,7 @@ async function loadPaperList() {
 /* ---------- Paper Trading ওয়ার্কস্টেশন: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট + স্ট্র্যাটেজি রিপ্লে/লাইভ ---------- */
 const PM = {tab: 'term', st: null, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
 const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['strat', 'Strategy Replay / Live', 'flask']];
-const pmApi = (p, b) => api('/api/pm/' + p, b || {});
+const pmApi = (p, b) => homeRequest('/api/pm/' + p,b||{},20000);
 async function renderPaperPage() {
   const root = $('#t-paper'); root.innerHTML = '';
   if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
@@ -17308,7 +17329,7 @@ async function renderPaperPage() {
   body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf})[PM.tab](body, PM.st);
 }
 function emptyState(t, s) { return h('div', {class: 'empty'}, h('b', {}, t), h('span', {}, s || '')); }
-const pmInr = v => (v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0});
+const pmInr = v => Number.isFinite(v)?(v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0}):'—';
 function pmKpis(a) {
   const k = (l, v, c) => h('div', {class: 'kpi'}, h('small', {}, l), h('b', {class: c || ''}, v));
   return h('div', {class: 'kpirow'}, k('Equity', pmInr(a.equity)), k('Cash', pmInr(a.cash)), k('Margin used', pmInr(a.margin_used)), k('Available', pmInr(a.available)), k('Unrealized', pmInr(a.unrealized), pctCls(a.unrealized)), k('Realized', pmInr(a.realized), pctCls(a.realized)));
@@ -17320,7 +17341,24 @@ function pmTerm(body, st) {
     h('label', {class: 'tg'}, h('input', {type: 'checkbox', checked: a.allow_demo, on: {change: async e => { await pmApi('settings', {allow_demo: e.target.checked}); renderPaperPage(); }}}), h('i', {}), ' প্র্যাকটিস মোড (ডেমো দামে ফিল, ট্রেডে demo চিহ্ন)')));
   const inp = (k, l, ph) => h('label', {class: 'f'}, l, h('input', {value: F_[k], placeholder: ph || '', inputmode: 'decimal', on: {input: e => { F_[k] = e.target.value; est(); }}}));
   const sel = (k, l, opts) => h('label', {class: 'f'}, l, h('select', {on: {change: e => { F_[k] = e.target.value; renderPaperPage(); }}}, opts.map(o => h('option', {value: o, selected: o === F_[k]}, o))));
-  const est = () => { const px = +F_.price || (PM.q ? PM.q.ltp : 0), q = +F_.qty || 0, m = F_.product === 'MIS' ? 0.2 : 1; tgt.textContent = PM.q ? 'LTP ' + fmtP(PM.q.ltp) + ' · আনুমানিক মার্জিন ' + pmInr(px * q * m) + (F_.sl && PM.q ? ' · SL-এ ঝুঁকি ' + pmInr(Math.abs(PM.q.ltp - +F_.sl) * q) : '') : ''; };
+  let quoteError='Checking stored quote…',quoteGeneration=0,submitting=false;
+  PM.q=null;
+  const validQuote=()=>PM.q&&Number.isFinite(PM.q.ltp)&&PM.q.ltp>0&&(!PM.q.demo||a.allow_demo);
+  const est = () => {
+    const px=+F_.price||(PM.q?PM.q.ltp:0),q=+F_.qty||0,m=F_.product==='MIS'?.2:1;
+    submit.disabled=submitting||!validQuote();
+    tgt.textContent=validQuote()?'Stored close '+fmtP(PM.q.ltp)+' · '+(PM.q.day||'date unavailable')+' · Not live · Margin '+pmInr(px*q*m)+(F_.sl?' · SL risk '+pmInr(Math.abs(PM.q.ltp-+F_.sl)*q):''):quoteError;
+  };
+  const submit=h('button',{class:'btn p full '+side.toLowerCase(),disabled:true,on:{click:async()=>{
+    if(!validQuote()||submitting)return;
+    submitting=true;est();
+    try{
+      const r=await pmApi('order',Object.assign({side},F_));
+      if(!r.ok||!r.order||!['OPEN','FILLED'].includes(r.order.status))throw new Error('Order not accepted');
+      toastMsg(side+' · '+r.order.status+' (simulated)');renderPaperPage();
+    }catch(e){toastMsg(String(e.message||e));}
+    finally{submitting=false;est();}
+  }}},side+' · সিমুলেটেড');
   const ticket = h('div', {class: 'card tick2'}, h('div', {class: 'bs'}, ['BUY', 'SELL'].map(s => h('button', {class: (side === s ? 'on ' : '') + s.toLowerCase(), on: {click: () => { PM.side = s; renderPaperPage(); }}}, s))),
     h('label', {class: 'f'}, 'Symbol', h('select', {on: {change: e => { F_.sym = e.target.value; loadQ(); }}}, UNI_LIST().map(s => h('option', {value: s, selected: s === F_.sym}, s)))),
     h('div', {class: 'two'}, sel('product', 'Product', ['MIS', 'CNC']), sel('otype', 'Order type', ['MARKET', 'LIMIT', 'SL', 'SL-M'])),
@@ -17329,8 +17367,18 @@ function pmTerm(body, st) {
     h('div', {class: 'two'}, inp('sl', 'Stop-loss', 'ঐচ্ছিক'), inp('target', 'Target', 'ঐচ্ছিক')),
     h('div', {class: 'two'}, h('label', {class: 'f'}, 'ঝুঁকি % (সাইজিং)', h('input', {value: PM.risk, inputmode: 'decimal', on: {input: e => PM.risk = e.target.value}})),
       h('button', {class: 'btn ghost', on: {click: () => { const px = PM.q ? PM.q.ltp : 0, sl = +F_.sl; if (!px || !sl || px === sl) { toastMsg('আগে SL দিন'); return; } F_.qty = Math.max(1, Math.floor(a.capital * (+PM.risk || 1) / 100 / Math.abs(px - sl))); renderPaperPage(); }}}, 'পজিশন সাইজ হিসাব')),
-    tgt, h('button', {class: 'btn p full ' + side.toLowerCase(), on: {click: async () => { try { await pmApi('order', Object.assign({side}, F_)); toastMsg(side + ' অর্ডার নেওয়া হয়েছে (সিমুলেটেড)'); renderPaperPage(); } catch (e) { toastMsg(String(e.message || e)); } }}}, side + ' ' + F_.sym + ' · সিমুলেটেড'));
-  async function loadQ() { try { PM.q = await pmApi('quote', {sym: F_.sym}); } catch (e) { PM.q = null; } est(); }
+    tgt,submit);
+  async function loadQ() {
+    const generation=++quoteGeneration,sym=F_.sym;
+    PM.q=null;quoteError='Checking stored quote…';est();
+    try{
+      const r=await pmApi('quote',{sym});
+      if(!Number.isFinite(r.ltp)||r.ltp<=0)throw new Error('Invalid stored price');
+      if(generation!==quoteGeneration||!ticket.isConnected)return;
+      PM.q=r;quoteError='Demo practice mode required';
+    }catch(e){if(generation!==quoteGeneration||!ticket.isConnected)return;quoteError='Quote unavailable: '+e.message;}
+    est();
+  }
   const pos = st.positions.length ? h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['Symbol', 'Qty', 'Avg', 'LTP', 'P&L', 'SL / Tgt', ''].map(x => h('th', {}, x)))), h('tbody', {}, st.positions.map(p => h('tr', {}, h('td', {}, h('b', {}, p.sym), h('small', {}, p.product + (p.demo ? ' · DEMO' : ''))), h('td', {}, p.qty), h('td', {}, fmtP(p.avg)), h('td', {}, fmtP(p.ltp)), h('td', {class: pctCls(p.upnl)}, pmInr(p.upnl)),
     h('td', {}, h('input', {class: 'mini', value: p.sl || '', placeholder: 'SL', on: {change: e => { p.sl = e.target.value; pmApi('setrisk', {sym: p.sym, product: p.product, sl: p.sl, target: p.target}); }}}), h('input', {class: 'mini', value: p.target || '', placeholder: 'Tgt', on: {change: e => { p.target = e.target.value; pmApi('setrisk', {sym: p.sym, product: p.product, sl: p.sl, target: p.target}); }}})),
     h('td', {}, h('button', {class: 'btn ghost danger sm', on: {click: async () => { try { await pmApi('close', {sym: p.sym, product: p.product}); renderPaperPage(); } catch (e) { toastMsg(String(e.message || e)); } }}}, 'Close')))))))
