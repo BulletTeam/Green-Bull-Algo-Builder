@@ -168,7 +168,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(clean(paper_status()))
             if u.path.startswith("/api/profile/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
-                bd["include_secrets"] = bd.get("include_secrets") == "1"
+                if bd.get("include_secrets") == "1":
+                    return self._json({"error": "Secret export disabled until secure authentication is available"}, 403)
+                bd["include_secrets"] = False
                 return self._json(profile_api(u.path[len("/api/profile/"):], bd, get_current_user(self)))
             if u.path == "/api/chart/stream":
                 return chart_stream(self, parse_qs(u.query))
