@@ -8,6 +8,7 @@ from desk_auth import Denied,username
 from broker_vault import encrypt_token,decrypt_token
 from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
+from kotak_quotes import attach_quotes
 
 # One interactive broker fetch at a time per process; no queued retries.
 KOTAK_FETCH_LOCK=Lock()
@@ -17,7 +18,7 @@ def kotak_fetch_once(consumer,mobile,ucc,totp,mpin):
     with requests.Session() as session:
         session.trust_env=False
         base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
-        return fetch_reports(session,base,headers)
+        return attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
 
 
 def kotak_open_read_session(consumer,mobile,ucc,totp,mpin):
@@ -25,13 +26,13 @@ def kotak_open_read_session(consumer,mobile,ucc,totp,mpin):
     with requests.Session() as session:
         session.trust_env=False
         base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
-        return base,headers,fetch_reports(session,base,headers)
+        return base,headers,attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
 
-def kotak_refresh_read_session(base,headers):
+def kotak_refresh_read_session(base,headers,consumer):
     import requests
     with requests.Session() as session:
         session.trust_env=False
-        return fetch_reports(session,base,headers)
+        return attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
 
 
 PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade")
@@ -187,6 +188,10 @@ class WorkspaceMixin:
             entry=None
             if mode=="refresh":
                 entry=self.kotak_sessions.take(token,mid,owner,envelope)
+                try:consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
+                except (ValueError,KeyError):
+                    self.kotak_sessions.discard(token=token,account=mid)
+                    raise Denied("broker_vault_unavailable") from None
             else:
                 self.kotak_sessions.discard(token=token,account=mid)
                 try:
@@ -196,7 +201,7 @@ class WorkspaceMixin:
                 except NeoError as exc:raise Denied(str(exc)) from None
             try:
                 if mode=="start":base,headers,report=kotak_open_read_session(*args)
-                elif mode=="refresh":report=kotak_refresh_read_session(entry.base,entry.headers)
+                elif mode=="refresh":report=kotak_refresh_read_session(entry.base,entry.headers,consumer)
                 else:report=kotak_fetch_once(*args)
             except NeoError as exc:
                 self.kotak_sessions.discard(token=token,account=mid)
@@ -205,6 +210,8 @@ class WorkspaceMixin:
             session_ok=not any(not item["ok"] and item.get("error") in
                 ("authentication_denied","rate_limited","transport_or_response_failure","broker_http_failure","response_timeout")
                 for item in report["reports"].values())
+            if report.get("market_quotes",{}).get("error") in ("authentication_denied","rate_limited"):
+                session_ok=False
             try:
                 with self.workspace(token) as (c,owner_after):
                     current=account(c,owner_after)

@@ -77,6 +77,16 @@ $('watch').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.
 $('brokerToken').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
 function renderKotak(r){
   $('kotakResult').replaceChildren(node('p',(r.complete?'All five reports received':'Partial fetch')+' · '+r.observed_at+' · Not live; account identity not independently verified.'));
+  if(r.market_quotes){
+   const q=r.market_quotes, section=node('article','KOTAK INDEX QUOTES · REST snapshot');
+   if(!q.ok)section.append(node('p','Unavailable · '+q.error));
+   else{
+    section.append(node('p','Received '+q.received_at+' · Not streaming or execution eligible'));
+    for(const item of q.items)section.append(node('p',item.index+' · '+item.ltp+' · '+item.freshness.replaceAll('_',' ')+' · Broker timestamp '+(item.broker_time||'unknown')));
+    if(q.missing.length)section.append(node('p','Missing: '+q.missing.join(', ')));
+   }
+   $('kotakResult').append(section);
+  }
   for(const kind of ['holdings','limits','positions','orders','trades']){
    const item=r.reports[kind], section=node('article',kind.toUpperCase());
    if(!item?.ok)section.append(node('p','Unavailable · '+(item?.error||'not requested')));
@@ -106,7 +116,7 @@ async function refreshKotak(){
   if(gen!==epoch||id!==kotakId)return;
   renderKotak(r);
   if(!r.refresh_available)stopKotakUI();
-  else if(!r.complete)$('kotakAuto').checked=false;
+  else if(!r.complete||(r.market_quotes&&(!r.market_quotes.ok||!r.market_quotes.complete)))$('kotakAuto').checked=false;
  }catch(e){kotakError(e,gen);}
  finally{kotakBusy=false;$('kotakRefresh').disabled=false;$('kotakStop').disabled=false;scheduleKotak();}
 }
