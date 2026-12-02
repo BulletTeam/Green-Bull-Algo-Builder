@@ -86,7 +86,41 @@ def main():
         assert result['universe_total']==2640 and result['history_symbols']==100 and result['eligible_symbols']==100 and result['total']==100, result
         assert opens==['gb_equity.db'], opens
         assert elapsed<15, elapsed
+        cached=gb.scan({'signal':'BUY'})
+        assert cached['cached'] and opens==['gb_equity.db']
+        assert all(r['signal']=='BUY' for r in cached['rows'])
+        result['rows'][0]['sym']='MUTATED'
+        assert gb.scan({})['rows'][0]['sym']!='MUTATED'
+        with sqlite3.connect(Path(home)/'gb_equity.db') as c:
+            c.execute("UPDATE daily_bars SET close=close+.001 WHERE isin='0'")
+        assert not gb.scan({})['cached']
         gb.db_market_open=original
+        print('SCAN CACHE PASS: shared filter snapshot, mutation isolation, database invalidation',flush=True)
+        src=gb.DATA['src']
+        src['mobile_runtime']=True
+        with sqlite3.connect(Path(home)/'gb_opt.db') as c:
+            c.executescript("CREATE TABLE contracts(cid,instr,expiry,otype,strike,lot); CREATE TABLE obars(cid,t,o,h,l,c,PRIMARY KEY(cid,t)); CREATE TABLE ostate(cid,done);")
+            c.execute("INSERT INTO contracts VALUES(1,'N50','2026-12-01','CE',100,25)")
+            c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?)",[(1,day+555+j,1000,1100,900,1050) for j in range(75)])
+        before=gb.DATA['D']
+        try:
+            gb.mobile_workspace_load(src,'N50','2026-10-01','2026-11-30','backtest')
+            raise AssertionError('oversized window accepted')
+        except ValueError:pass
+        assert gb.DATA['D'] is before
+        limit=gb.MOBILE_OPTION_LIMIT
+        gb.MOBILE_OPTION_LIMIT=1
+        try:
+            gb.mobile_workspace_load(src,'N50','2026-11-30','2026-11-30','backtest')
+            raise AssertionError('oversized option data accepted')
+        except ValueError:pass
+        finally:gb.MOBILE_OPTION_LIMIT=limit
+        assert gb.DATA['D'] is before and gb.DATA['src']['market_only']
+        workspace=gb.mobile_workspace_load(src,'N50','2026-11-30','2026-11-30','backtest')
+        assert len(workspace.opt)==1 and not gb.DATA['src']['market_only']
+        gb.mobile_workspace_load(gb.DATA['src'],'N50','2026-11-30','2026-11-30','market')
+        assert not gb.DATA['D'].opt and gb.DATA['src']['market_only']
+        print('BOUNDED WORKSPACE PASS: date and row caps, failed load preserved, release to market mode',flush=True)
         print('SCANNER LARGE UNIVERSE PASS: 2640 symbols, 100 histories, one DB connection, %.3f seconds'%elapsed,flush=True)
         meta={'sources':gb.SOURCES,'ops':gb.OPS,'defaults':gb.default_settings(),
               'case':gb.default_case(1),'slot':gb.slot(),'case_templates':gb.case_templates(),
@@ -129,7 +163,7 @@ def main():
                 page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
                 page.goto('http://127.0.0.1:%d/'%srv.server_port,wait_until='domcontentloaded')
                 home=page.locator('#t-home')
-                expect(home.get_by_text('MARKET ONLY · Option history not loaded · Backtest disabled',exact=True)).to_be_visible(timeout=20000)
+                expect(home.get_by_text('MARKET ONLY · Option history not loaded · Load bounded backtest in Data Manager',exact=True)).to_be_visible(timeout=20000)
                 expect(home.get_by_text('Portfolio price unavailable: TEST',exact=True)).to_be_visible(timeout=20000)
                 expect(home.get_by_text('No verified local stock history',exact=False).first).to_be_visible()
                 expect(home.locator('.chart-asof')).to_contain_text('2026-11-30')
@@ -157,7 +191,11 @@ def main():
                 page.evaluate("showTab('scan')")
                 scanner=page.locator('#t-scan')
                 expect(scanner.get_by_text('Scanned 100 · Eligible 100 / 2640',exact=False)).to_be_visible(timeout=20000)
-                expect(scanner.locator('tbody tr')).to_have_count(100)
+                expect(scanner.locator('tbody tr')).to_have_count(25)
+                expect(scanner.get_by_text('1–25 / 100 stocks',exact=True)).to_be_visible()
+                scanner.get_by_role('button',name='Next',exact=True).click()
+                expect(scanner.get_by_text('26–50 / 100 stocks',exact=True)).to_be_visible()
+                expect(scanner.locator('tbody tr')).to_have_count(25)
                 assert not errors, errors
                 page.screenshot(path=str(ROOT/'dashboard-browser-test.png'),full_page=True)
                 browser.close()

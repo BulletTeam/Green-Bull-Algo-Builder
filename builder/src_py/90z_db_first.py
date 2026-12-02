@@ -190,36 +190,103 @@ def db_scan_entries(c, today, coverage):
         yield sym,sector,daily,False,None
 
 
-def scan(p):
-    started=time.monotonic()
-    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
-    error=None
-    if MD_SRC.get('pref')=='demo':
-        result=_DB_ORIGINAL_SCAN(p, entries=())
-        result['demo']=True
-        error='DEMO analytics disabled'
-    else:
+_DB_SCAN_LOCK=threading.Lock()
+_DB_SCAN_CACHE={'key':None,'at':0,'value':None}
+_DB_RANK_SIGNATURE=None
+
+def db_equity_signature(home):
+    stamps=[]
+    for suffix in ('','-wal'):
         try:
-            with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
-                c.execute('BEGIN')
-                result=_DB_ORIGINAL_SCAN(p, entries=db_scan_entries(c,db_market_today(),coverage))
-        except (OSError,_db_sql.Error) as exc:
-            result=_DB_ORIGINAL_SCAN(p, entries=())
-            error='Local equity database unavailable: '+type(exc).__name__
-        if error is None and not coverage['eligible_symbols']:
-            error='No verified recent stock history with at least 60 valid daily candles'
+            s=(home/('gb_equity.db'+suffix)).stat()
+            stamps.append((s.st_ino,s.st_size,s.st_mtime_ns))
+        except OSError:
+            stamps.append(None)
+    return tuple(stamps)
+
+
+def _db_scan_snapshot(home,today):
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    try:
+        with _db_closing(db_market_open(home,'gb_equity.db')) as c:
+            deadline=time.monotonic()+25
+            c.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+            c.execute('BEGIN')
+            result=_DB_ORIGINAL_SCAN({}, entries=db_scan_entries(c,today,coverage))
+    except (OSError,_db_sql.Error) as exc:
+        result=_DB_ORIGINAL_SCAN({}, entries=())
+        result['errors']=['Local equity database unavailable: '+type(exc).__name__]
     result.update(coverage)
-    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted.'
-    result['elapsed_ms']=round((time.monotonic()-started)*1000)
-    if error: result['errors']=[error]
+    if not result['errors'] and not coverage['eligible_symbols']:
+        result['errors']=['No verified recent stock history with at least 60 valid daily candles']
     return result
 
 
-def score_universe_quant(*args,**kwargs):
+def scan(p):
+    import copy
+    started=time.monotonic()
+    coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
+    cached=False
+    if MD_SRC.get('pref')=='demo':
+        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result.update(coverage,demo=True,errors=['DEMO analytics disabled'])
+    elif not _DB_SCAN_LOCK.acquire(timeout=30):
+        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result.update(coverage,errors=['Scanner busy — retry'])
+    else:
+        try:
+            home=db_market_home()
+            today=db_market_today()
+            key=(str(home),today,db_equity_signature(home))
+            hit=_DB_SCAN_CACHE
+            if hit['key']==key and hit['value'] is not None and time.monotonic()-hit['at']<30 and not p.get('refresh'):
+                snapshot=hit['value']
+                cached=True
+            else:
+                snapshot=_db_scan_snapshot(home,today)
+                if snapshot.get('eligible_symbols') and not snapshot['errors'] and key[2]==db_equity_signature(home):
+                    hit.update(key=key,at=time.monotonic(),value=snapshot)
+                else:
+                    hit.update(key=None,value=None)
+            result=scan_summary(snapshot['rows'],p,False,snapshot['errors'])
+            result.update({k:snapshot.get(k) for k in ('universe_total','history_symbols','eligible_symbols','excluded_symbols','ambiguous_symbols','asof')})
+            result=copy.deepcopy(result)
+        finally:
+            _DB_SCAN_LOCK.release()
+    result['coverage_note']='Stored daily history only; stale or insufficient stocks omitted. Individual dates may differ.'
+    result['source']='yahoo_local'
+    result['cached']=cached
+    result['elapsed_ms']=round((time.monotonic()-started)*1000)
+    return result
+
+
+def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,data_override=None):
+    if data_override is not None:
+        return _DB_ORIGINAL_SCORE(syms,include_fundamentals,delivery_map,data_override)
     db_refresh_universe()
-    if MD_SRC.get('pref')=='demo' and kwargs.get('data_override') is None:
+    if MD_SRC.get('pref')=='demo':
         return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
-    return _DB_ORIGINAL_SCORE(*args,**kwargs)
+    requested=list(dict.fromkeys(syms or [s for s,_ in UNIVERSE]))
+    try:
+        with _db_closing(db_market_open(db_market_home(),'gb_equity.db')) as c:
+            first=(db_market_today()-_db_dt.timedelta(days=740)).isoformat()
+            end=db_market_today().isoformat()
+            available={s for s, in c.execute("""SELECT u.symbol FROM universe u WHERE u.active=1
+                AND EXISTS(SELECT 1 FROM daily_bars b WHERE b.isin=u.isin AND b.source='yahoo' AND b.day>=? AND b.day<?)""",(first,end))}
+    except (OSError,_db_sql.Error):
+        available=set()
+    covered=[s for s in requested if s in available]
+    if not covered:
+        return {'ok':False,'demo_blocked':False,'rows':[],'error':'No local equity histories for ranking','requested_symbols':len(requested),'history_symbols':0}
+    key=(str(db_market_home()),db_market_today(),db_equity_signature(db_market_home()))
+    global _DB_RANK_SIGNATURE
+    with _AI_UNI_LOCK:
+        if _DB_RANK_SIGNATURE!=key:
+            _AI_UNI_CACHE.clear()
+            _DB_RANK_SIGNATURE=key
+    result=dict(_DB_ORIGINAL_SCORE(covered,include_fundamentals,delivery_map,data_override))
+    result.update(requested_symbols=len(requested),history_symbols=len(covered),source='yahoo_local')
+    return result
 
 
 def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=None,data_override=None,include_fundamentals=True):

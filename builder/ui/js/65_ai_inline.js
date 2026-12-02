@@ -23,6 +23,8 @@ function aiPlanWidget(sym) {
     out.innerHTML = ''; const r = AIW.plan[sym]; if (!r) return;
     if (r.demo_blocked) { out.append(aiDemoBox(r.message)); return; }
     if (!r.ok) { out.append(h('div', {class: 'note'}, r.error || 'বিশ্লেষণ অনুপলব্ধ')); return; }
+    const src=r.provenance||{};
+    out.append(h('div',{class:'note'},'Source: '+(src.source||'unverified')+' · As of: '+(src.asof||'unknown')+' · Daily bars: '+(src.daily_bars??'—')+' · Benchmark: '+(src.benchmark_asof||'unknown')+' · Fundamentals: '+(src.fundamentals_available?'Available':'Not available')+' · Ranked: '+(src.ranked_symbols??'—')+'/'+(src.requested_symbols??'—')+' · Not live'));
     const hz = AIW.horizon, p = (r.plans || {})[hz];
     out.append(tabs([['swing', 'সুইং'], ['longterm', 'দীর্ঘমেয়াদি']], hz, k => { AIW.horizon = k; draw(); }));
     if (!p || !p.ok) { out.append(h('div', {class: 'note'}, (p && p.error) || 'এই সময়সীমার প্ল্যান তৈরি হয়নি।')); return; }

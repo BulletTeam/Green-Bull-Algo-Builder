@@ -402,6 +402,9 @@ def analyze_equity_full(sym, horizon="both", capital=500000, risk_pct=1.0, holdi
         "verdict": top, "best_horizon": best, "ltp": _f(st["ltp"], 2), "regime": reg, "scorecard": srow, "ou": ou, "vcp": vc,
         "residual_momentum": rm, "trend": ts, "liquidity": am, "downside_dev_pct": dsd, "smc": smc, "stats": {k: _f(v, 3) for k, v in st.items()},
         "fundamentals": info, "plans": plans, "summary": "। ".join(parts) + "।", "bars": len(rows),
+        "provenance": {"source":"provided_data" if data_override is not None else "yahoo_local", "asof":(_ai_dt.date(1970,1,1)+_ai_dt.timedelta(days=int(rows[-1][0])//86400)).isoformat(),
+                       "benchmark_asof":(_ai_dt.date(1970,1,1)+_ai_dt.timedelta(days=int(brows[-1][0])//86400)).isoformat() if brows else None,
+                       "daily_bars":len(rows),"fundamentals_available":bool(info),"ranked_symbols":len(uni.get("rows",[])),"requested_symbols":uni.get("requested_symbols")},
         "universe_rank": {"n": len(uni.get("rows", [])), "longterm_rank": (1 + [r["sym"] for r in uni.get("rows", [])].index(sym)) if srow else None},
     })
     return out

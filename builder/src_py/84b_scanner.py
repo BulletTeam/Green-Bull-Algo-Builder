@@ -75,16 +75,20 @@ def scan(p, entries=None):
                "spark": [round(float(x), 2) for x in c[-30:]]}
         rows.append(row)
 
+    return scan_summary(rows,p,demo,errs)
+
+
+def scan_summary(rows,p,demo=False,errs=()):
+    rows=[r for r in rows if p.get("sector") in (None,"","All",r["sector"])]
     def ok(r):
         if p.get("signal") and p["signal"] != "ALL" and r["signal"] != p["signal"]:
             return False
         if p.get("q") and p["q"].upper() not in r["sym"]:
             return False
-        if r["rsi"] is not None:
-            if p.get("rsi_min") not in (None, "") and r["rsi"] < float(p["rsi_min"]):
-                return False
-            if p.get("rsi_max") not in (None, "") and r["rsi"] > float(p["rsi_max"]):
-                return False
+        if p.get("rsi_min") not in (None,"") and (r["rsi"] is None or r["rsi"]<float(p["rsi_min"])):
+            return False
+        if p.get("rsi_max") not in (None,"") and (r["rsi"] is None or r["rsi"]>float(p["rsi_max"])):
+            return False
         if p.get("adx_min") not in (None, "") and (r["adx"] is None or r["adx"] < float(p["adx_min"])):
             return False
         ae = int(p.get("above_ema") or 0)
@@ -98,7 +102,7 @@ def scan(p, entries=None):
     srt = sorted(rows, key=lambda r: r["pct"])
     nb = sum(1 for r in rows if r["signal"] == "BUY")
     ns = sum(1 for r in rows if r["signal"] == "SELL")
-    return {"rows": res, "total": len(rows), "demo": demo, "errors": errs[:3],
+    return {"rows": res, "total": len(rows), "demo": demo, "errors": list(errs[:3]),
             "sectors": [{"name": k, "pct": float(np.mean(v)), "n": len(v)} for k, v in sorted(sec.items(), key=lambda kv: -np.mean(kv[1]))],
             "gainers": [r for r in reversed(srt) if r["pct"]>0][:5], "losers": [r for r in srt if r["pct"]<0][:5], "breadth": {"adv": sum(1 for r in rows if r["pct"] > 0), "dec": sum(1 for r in rows if r["pct"] < 0), "buy": nb, "sell": ns},
             "insight": scan_insight(rows, nb, ns)}

@@ -95,3 +95,15 @@ main section[id^="t-"]:not([hidden]){animation:gbIn .24s var(--pro-ease) both}
   #bnav button{position:relative;min-height:48px}
   #bnav button.on:not(.bull):after{content:"";position:absolute;bottom:5px;width:4px;height:4px;border-radius:50%;background:var(--neon);box-shadow:0 0 8px var(--neon)}
   .card:hover,.st:hover,.kpi:hover,.icard:hover{transform:none}}
+
+/* Mobile rendering budget: avoid continuous decorative GPU work. */
+@media(max-width:899px){
+  html{scroll-behavior:auto}
+  main{padding-bottom:calc(200px + env(safe-area-inset-bottom))}
+  main section[id^="t-"]:not([hidden]),.herobn::after,.aiart,.skel{animation:none!important}
+  .card,.st,.kpi,.icard,.btn,.tbl tbody tr{transition:none!important}
+  #bnav,.bar,.rtabs{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  .plangrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pcell{min-width:0;overflow-wrap:anywhere}
+  .pcell b{line-height:1.45}
+}

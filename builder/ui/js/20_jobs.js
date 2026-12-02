@@ -7,17 +7,17 @@ function INAME() { return (META && META.info && META.info.name) || 'BankNifty'; 
 function setHeader(i) {
   $('#dinfo').innerHTML = [(i.name || 'BankNifty'), i.spot_from + ' → ' + i.spot_to, i.spot_days + ' দিন', i.expiries.length + ' এক্সপায়ারি', i.contracts + ' কন্ট্র্যাক্ট', (i.base || 5) + ' মিনিট'].concat(i.vol_days == null ? [] : [i.vol_days > 0 ? 'ভলিউম ✓ ' + i.vol_days + ' দিন' : 'ভলিউম ✗']).map(x => '<span class="pl">' + x + '</span>').join('');
 }
-async function loadDS(inst, from, to, status) {
+async function loadDS(inst, from, to, status, workspace) {
   const say = t => { if (status) status.textContent = t; };
   say('লোড হচ্ছে… (১-২ মিনিট লাগতে পারে, অপেক্ষা করুন)');
   try {
-    const r = await api('/api/load', {inst, from: from || '', to: to || ''});
+    const r = await api('/api/load', {inst, from: from || '', to: to || '', workspace});
     if (r.error) throw new Error(r.error);
     META = await api('/api/meta');
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    persist(); renderBuild(); if (!$('#t-data').hidden) renderData();
+    LAST=null; LASTRUN=null; persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
@@ -48,6 +48,7 @@ async function updateActive() {
 }
 async function runJob(payload, label) {
   if (BUSY) return null;
+  if(META?.info?.market_only){alert('Data Manager → Datasets: choose Backtest workspace and a date range'); DMS.tab='ds';showTab('data');return null;}
   BUSY = true; $('#run').disabled = true;
   const st = $('#status'), pg = $('#prog');
   st.textContent = label + ' চলছে…'; pg.style.width = '2%';

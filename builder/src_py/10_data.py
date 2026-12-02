@@ -129,7 +129,7 @@ def load_data(spot_csv, opt_dir, log=print):
 INSTR_NAMES = {"BN": "BankNifty", "N50": "Nifty 50", "FIN": "FinNifty", "SEN": "Sensex"}
 
 
-def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
+def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
     """নতুন SQLite ডেটা (gb.db স্পট + gb_opt.db অপশন) থেকে D বানায়। d0/d1 = 'YYYY-MM-DD' (ঐচ্ছিক)।
     ফাঁকা থাকলে সব ডেটা (সময় ও মেমোরি বেশি লাগে; দরকারে তারিখ সীমা দিন)।"""
     import sqlite3
@@ -182,9 +182,17 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
             ks = oc.execute("SELECT cid, expiry, otype, strike, lot FROM contracts WHERE instr=? AND expiry>=? AND expiry<=?",
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
             lo_t, hi_t = day0 * 1440, (day1 + 1) * 1440
+            used=0
             for n, (cid, ex_s, typ, stk, lot) in enumerate(ks, 1):
-                r = oc.execute("SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t",
-                               (cid, lo_t, hi_t)).fetchall()
+                query="SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
+                args=(cid,lo_t,hi_t)
+                if option_limit is not None:
+                    query+=" LIMIT ?"
+                    args+=(option_limit-used+1,)
+                r=oc.execute(query,args).fetchall()
+                used+=len(r)
+                if option_limit is not None and used>option_limit:
+                    raise ValueError("Option candle budget exceeded; choose a shorter date range")
                 if not r:
                     continue
                 b = np.array(r, dtype="int64")
@@ -205,10 +213,10 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
     return D
 
 
-def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False):
+def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_limit=None):
     """SQLite থেকে লোড; প্রথমবারের পর ডিস্ক-ক্যাশ (pickle) থেকে কয়েক সেকেন্ডে। ডেটাবেস বদলালে (আপডেট) ক্যাশ নিজে বাতিল।"""
-    if spot_only:
-        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=True)
+    if spot_only or option_limit is not None:
+        return _load_db_raw(db_dir, inst, d0, d1, log, spot_only=spot_only, option_limit=option_limit)
     import pickle, hashlib
     global BASE_TF
     try:

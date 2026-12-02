@@ -27,10 +27,10 @@ def main():
         DATA["D"] = load_db(db_dir, inst, a.d_from or None, a.d_to or None, spot_only=a.market_only)
         D = DATA["D"]
         DATA["backend"] = os.path.abspath(os.path.expanduser(a.backend))
-        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "name": INSTR_NAMES.get(inst, inst),
+        DATA["src"] = {"mode": "db", "db_dir": db_dir, "inst": inst, "market_only": a.market_only, "mobile_runtime": a.market_only, "name": INSTR_NAMES.get(inst, inst),
                        "from": day_str(D.du[0]), "to": day_str(D.du[-1])}
         if a.market_only:
-            print("MARKET ONLY: option candles not loaded; backtest and paper start disabled.")
+            print("MARKET ONLY: option candles not loaded; choose a bounded backtest workspace in Data Manager.")
         elif not D.expiries:
             print("সতর্কতা: %s-এর অপশন ডেটা এখনো নেই। অন্য ইনডেক্স বা সময় বেছে নিন (Data ট্যাব)।" % inst)
     else:

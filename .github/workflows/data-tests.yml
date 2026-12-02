@@ -1,7 +1,7 @@
 name: Integrated GB V4 tests
 on:
   push:
-    branches: [main, 'feature/universal-market-data', 'integration/gb-ai-v4', 'fix/dashboard-v4', 'fix/scanner-local-performance', 'fix/mobile-runtime']
+    branches: [main, 'feature/universal-market-data', 'integration/gb-ai-v4', 'fix/dashboard-v4', 'fix/scanner-local-performance', 'fix/mobile-runtime', 'fix/stability-workspace']
     paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
   pull_request:
     paths: ['backend/**', 'builder/**', '.github/workflows/data-tests.yml']
@@ -56,10 +56,10 @@ jobs:
           name: rebuilt-builder-${{ matrix.python-version }}
           path: builder/algo_builder.py
       - name: Verify committed builder is current outside integration
-        if: github.ref != 'refs/heads/integration/gb-ai-v4' && github.ref != 'refs/heads/fix/dashboard-v4' && github.ref != 'refs/heads/fix/scanner-local-performance' && github.ref != 'refs/heads/fix/mobile-runtime'
+        if: github.ref != 'refs/heads/integration/gb-ai-v4' && github.ref != 'refs/heads/fix/dashboard-v4' && github.ref != 'refs/heads/fix/scanner-local-performance' && github.ref != 'refs/heads/fix/mobile-runtime' && github.ref != 'refs/heads/fix/stability-workspace'
         run: git diff --exit-code -- builder/algo_builder.py
   record-tested-build:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/integration/gb-ai-v4' || github.ref == 'refs/heads/fix/dashboard-v4' || github.ref == 'refs/heads/fix/scanner-local-performance' || github.ref == 'refs/heads/fix/mobile-runtime')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/integration/gb-ai-v4' || github.ref == 'refs/heads/fix/dashboard-v4' || github.ref == 'refs/heads/fix/scanner-local-performance' || github.ref == 'refs/heads/fix/mobile-runtime' || github.ref == 'refs/heads/fix/stability-workspace')
     needs: offline-tests
     runs-on: ubuntu-latest
     timeout-minutes: 5

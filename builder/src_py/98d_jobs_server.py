@@ -34,6 +34,8 @@ def start_job(kind, payload):
             t0 = dt.datetime.now()
             try:
                 prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
+                if (DATA.get("src") or {}).get("market_only"):
+                    raise ValueError("Backtest workspace is not loaded")
                 D = DATA["D"]
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
@@ -76,6 +78,33 @@ def start_job(kind, payload):
     return jid
 
 
+MOBILE_OPTION_LIMIT=1000000
+MOBILE_MAX_DAYS=31
+
+def mobile_workspace_load(src, inst, d0, d1, workspace):
+    # Caller owns RUN_LOCK; keep current workspace intact if the load fails.
+    global BASE_TF
+    if workspace not in ('market','backtest'):
+        raise ValueError('Unknown workspace')
+    if inst not in INSTR_NAMES:
+        raise ValueError('Unknown index')
+    if not d0 or not d1 or not 0<=day_int(d1)-day_int(d0)<MOBILE_MAX_DAYS:
+        raise ValueError('Select an explicit date range of at most 31 calendar days')
+    old_base=BASE_TF
+    try:
+        new=load_db(src['db_dir'],inst,d0,d1,spot_only=workspace=='market',
+                    option_limit=MOBILE_OPTION_LIMIT if workspace=='backtest' else None)
+        if workspace=='backtest' and not new.opt:
+            raise ValueError('No option candles in the selected range')
+    except Exception:
+        BASE_TF=old_base
+        raise
+    updated=dict(src,inst=inst,name=INSTR_NAMES[inst],market_only=workspace=='market',
+                 mobile_runtime=True,**{'from':day_str(new.du[0]),'to':day_str(new.du[-1])})
+    DATA.update(D=new,src=updated)
+    return new
+
+
 def data_info():
     D = DATA["D"]
     ex = []
@@ -87,7 +116,7 @@ def data_info():
     return {"spot_from": day_str(D.du[0]), "spot_to": day_str(D.du[-1]), "spot_days": int(len(D.du)),
             "expiries": ex, "contracts": len(D.opt), "base": BASE_TF,
             "name": src.get("name", "BankNifty"), "inst": src.get("inst", ""), "mode": src.get("mode", "csv"),
-            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")),
+            "from": src.get("from", ""), "to": src.get("to", ""), "market_only": bool(src.get("market_only")), "mobile_runtime": bool(src.get("mobile_runtime")),
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
@@ -173,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
                     CHART_CFG.pop(next(iter(CHART_CFG)))
                 return self._json({"cfg": cid})
             if u.path == "/api/paper/start":
-                if (DATA.get("src") or {}).get("market_only"):
+                if (DATA.get("src") or {}).get("mobile_runtime") or (DATA.get("src") or {}).get("market_only"):
                     return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
                 return self._json({"id": paper_start(body)})
             if u.path.startswith("/api/ai/"):
@@ -220,8 +249,11 @@ class Handler(BaseHTTPRequestHandler):
                 PAPER["sess"]["open"] = None
                 return self._json({"ok": True})
             if u.path == "/api/start":
-                if (DATA.get("src") or {}).get("market_only"):
-                    return self._json({"error":"Market-only mode: restart without --market-only and choose a bounded backtest range"},409)
+                src=DATA.get("src") or {}
+                if src.get("market_only"):
+                    return self._json({"error":"Load a bounded backtest workspace in Data Manager first"},409)
+                if src.get("mobile_runtime") and body.get("kind")=="multi":
+                    return self._json({"error":"Multi-dataset job requires standard mode"},409)
                 return self._json({"id": start_job(body["kind"], body)})
             if u.path == "/api/update":
                 src = DATA.get("src")
@@ -240,13 +272,34 @@ class Handler(BaseHTTPRequestHandler):
                 if not src or src.get("mode") != "db":
                     return self._json({"error": "এই মোড CSV-র। SQLite ডেটার জন্য --db দিয়ে চালান"}, 400)
                 inst = str(body.get("inst", "")).upper()
-                with RUN_LOCK:
-                    DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
-                    d = DATA["D"]
-                    src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
+                if src.get("mobile_runtime"):
+                    if not RUN_LOCK.acquire(blocking=False):
+                        return self._json({"error":"Another job is running; retry after it finishes"},409)
+                    try:
+                        if any(j.get('status') in ('queued','running') for j in list(JOBS.values())):
+                            return self._json({"error":"A job is queued or running"},409)
+                        if PAPER.get("thread") is not None and PAPER["thread"].is_alive():
+                            return self._json({"error":"Stop paper trading before changing workspace"},409)
+                        workspace=body.get("workspace") or "market"
+                        d0,d1=body.get("from"),body.get("to")
+                        if workspace=="market" and not d0 and not d1:
+                            d1=src.get("to")
+                            d0=day_str(day_int(d1)-29)
+                        try:
+                            mobile_workspace_load(src,inst,d0,d1,workspace)
+                        except (ValueError,OSError,_db_sql.Error) as exc:
+                            return self._json({"error":str(exc)},400)
+                    finally:
+                        RUN_LOCK.release()
+                    src=DATA["src"]
+                else:
+                    with RUN_LOCK:
+                        DATA["D"] = load_db(src["db_dir"], inst, body.get("from") or None, body.get("to") or None, spot_only=bool(src.get("market_only")))
+                        d = DATA["D"]
+                        src.update(inst=inst, name=INSTR_NAMES.get(inst, inst), **{"from": day_str(d.du[0]), "to": day_str(d.du[-1])})
                 info = data_info()
                 if src.get("market_only"):
-                    info["warn"] = "Market-only: option history not loaded; backtest disabled."
+                    info["warn"] = "Market-only: option history not loaded; choose backtest workspace to run."
                 elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
