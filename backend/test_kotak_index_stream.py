@@ -35,3 +35,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(ws.send.call_count,2)
         self.assertEqual(json.loads(ws.send.call_args_list[1].args[0])["event"],"subscribeIndices")
         self.assertNotIn("fixture-sid",str(ticks))
+    def test_scrip_subscription_and_exact_token(self):
+        from kotak_scrip_packets import parse_subscriptions
+        from test_kotak_scrip_packets import mini
+        ws=Mock();clock=iter([0,0,0,0,0,0,10])
+        ws.recv.side_effect=[json.dumps({"message_code":1119}),json.dumps({"message_code":1117,"format":"native_batch","exchanges":{"nse_fo":{"divider":100}}}),mini(2)+mini(1)]
+        ticks=[]
+        self.assertEqual(run_connection(ws,"TEST","fixture-sid",10,ticks.append,lambda:next(clock),scrips=parse_subscriptions(["nse_fo:11536"])),1)
+        self.assertEqual(json.loads(ws.send.call_args_list[1].args[0]),{"event":"subscribeScripsLite","inputtoken":"nse_fo|11536","ack_symbol":True})
+        self.assertEqual(ticks[0]["segment"],"nse_fo")
+        self.assertFalse(ticks[0]["execution_eligible"])

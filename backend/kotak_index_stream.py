@@ -8,6 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from kotak_readonly import NeoError,secret,unique,reject_constant
 from kotak_quotes import INDICES
+from kotak_scrip_packets import SEGMENTS,decode_scrips,parse_subscriptions
 
 EX={1:"nse_cm",5:"bse_cm"}
 MAX_FRAME=1024*1024
@@ -35,7 +36,7 @@ def dividers(data):
     exchanges=data.get("exchanges")
     if not isinstance(exchanges,dict):raise NeoError("invalid_feed_auth")
     out={}
-    for ex in EX.values():
+    for ex in SEGMENTS.values():
         item=exchanges.get(ex)
         value=item.get("divider") if isinstance(item,dict) else None
         # No assumed default scales for this diagnostic.
@@ -70,7 +71,7 @@ def decode(frame,scales,received_at):
             "execution_eligible":False})
     return result
 
-def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic):
+def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic,*,scrips=(),depth=False):
     ws.send(json.dumps({"user":secret(ucc),"auth":secret(sid),"format":"native_batch",
                          "source":"NEOTRADEAPI","sdk_version":1,"sdk_date":"2026-12-02"}))
     scales=None;count=0
@@ -84,10 +85,22 @@ def run_connection(ws,ucc,sid,deadline,emit,clock=time.monotonic):
             if code==1120:raise NeoError("feed_auth_denied")
             if code==1117 and scales is None:
                 scales=dividers(data)
-                ws.send(json.dumps({"event":"subscribeIndices","inputtoken":",".join(ex+"|"+sym for ex,sym in INDICES),"ack_symbol":True}))
+                if scrips:
+                    if any(ex not in scales for ex,_ in scrips):raise NeoError("missing_feed_divider")
+                    event="subscribeDepth" if depth else "subscribeScripsLite"
+                    tokens=",".join(ex+"|"+str(token) for ex,token in sorted(scrips))
+                else:
+                    event="subscribeIndices"
+                    tokens=",".join(ex+"|"+sym for ex,sym in INDICES)
+                ws.send(json.dumps({"event":event,"inputtoken":tokens,"ack_symbol":True}))
             elif code==1109 and data.get("error_code")!=0:raise NeoError("feed_subscription_denied")
         elif scales is not None:
-            for tick in decode(frame,scales,dt.datetime.now(dt.timezone.utc).isoformat()):
+            received=dt.datetime.now(dt.timezone.utc).isoformat()
+            if scrips:
+                try:rows=decode_scrips(frame,scales,scrips,received,depth=depth)
+                except ValueError as e:raise NeoError(str(e)) from None
+            else:rows=decode(frame,scales,received)
+            for tick in rows:
                 emit(tick);count+=1
     if scales is None:raise NeoError("feed_auth_timeout")
     return count
@@ -100,8 +113,13 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--confirm-read-only",action="store_true")
     p.add_argument("--seconds",type=int,default=30)
+    p.add_argument("--scrip",action="append",default=[],metavar="SEGMENT:TOKEN")
+    p.add_argument("--depth",action="store_true")
     a=p.parse_args(argv)
     if not a.confirm_read_only or not 5<=a.seconds<=120:p.error("Explicit read-only confirmation and 5–120 seconds required")
+    if a.depth and not a.scrip:p.error("--depth requires --scrip")
+    try:scrips=parse_subscriptions(a.scrip) if a.scrip else ()
+    except ValueError as e:p.error(str(e))
     try:
         import requests
         import websocket
@@ -126,8 +144,8 @@ def main(argv=None):
                 def emit(tick):
                     nonlocal count
                     count+=1
-                    print(json.dumps({"event":"index_tick",**tick}),flush=True)
-                run_connection(ws,ucc,sid,deadline,emit)
+                    print(json.dumps({"event":"scrip_tick" if scrips else "index_tick",**tick}),flush=True)
+                run_connection(ws,ucc,sid,deadline,emit,scrips=scrips,depth=a.depth)
                 break
             except (websocket.WebSocketTimeoutException,websocket.WebSocketConnectionClosedException,TimeoutError,OSError):
                 print(json.dumps({"event":"feed_connection_lost","attempt":attempts}),flush=True)
