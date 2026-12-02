@@ -1,4 +1,4 @@
-def main():
+def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--spot", default="banknifty_5min.csv")
     ap.add_argument("--opt", default="data_opt")
@@ -12,7 +12,7 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--migrate-to-mongo", dest="mig_mongo", default="", metavar="URI", help="প্রোফাইল-ডেটা (gb_app.db) → MongoDB কপি করে বেরিয়ে যাও (pymongo লাগবে)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.mig_mongo:
         ad = app_data_dir(os.path.expanduser(a.db) if a.db else None)
         res = migrate_sqlite_to_mongo(os.path.join(ad, "gb_app.db"), a.mig_mongo, os.environ.get("GB_MONGO_DB", "greenbull"))
@@ -48,8 +48,8 @@ def main():
     init_manual_paper(ad)
     mg = STORE.run_migrations(sd.get("db_dir"), os.getcwd(), VAULT.root())
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print("\nতৈরি! ব্রাউজারে খুলুন:  http://127.0.0.1:%d\n(বন্ধ করতে Ctrl+C)" % a.port)
+    srv = server_factory((a.host, a.port), Handler)
+    print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
     start_paper_worker()
     try:
         srv.serve_forever()

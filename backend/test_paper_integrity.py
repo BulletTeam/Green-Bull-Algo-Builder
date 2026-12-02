@@ -237,7 +237,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid="alice")["ok"])
         self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid="bob")["ok"])
         self.price=90
-        self.quote_day+=86400
+        self.quote_day = int(dt.datetime(2026, 12, 3, tzinfo=dt.timezone.utc).timestamp())
         result=self.ns["pm_worker_cycle"]()
         self.assertEqual(result,{"owners":2,"failures":0})
         self.assertFalse(self.ns["PM"]["db"].in_transaction)
@@ -252,7 +252,7 @@ class Tests(unittest.TestCase):
         for user in ("alice","bob"):
             self.assertTrue(self.call("order",dict(sym="ABC",side="BUY",qty=1,product="CNC",otype="LIMIT",price=95),uid=user)["ok"])
         self.price=90
-        self.quote_day+=86400
+        self.quote_day = int(dt.datetime(2026, 12, 3, tzinfo=dt.timezone.utc).timestamp())
         tick=self.ns["pm_tick"]
         def fail_one(owner):
             tick(owner)
