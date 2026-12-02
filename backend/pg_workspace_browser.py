@@ -76,6 +76,8 @@ def exercise_browser(pools,directory,root):
             logout()
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
+            expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)
             expect(page.locator("#users")).to_contain_text("alice")
             expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 2",timeout=15000)
             expect(page.locator("#marketStatus")).to_contain_text("Not live")

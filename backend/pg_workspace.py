@@ -34,6 +34,7 @@ def groww_fetch_once(access_token,ucc):
 
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
+from routing_preferences import parse as parse_routing, public as public_routing
 import json
 
 # One interactive broker fetch at a time per process; no queued retries.
@@ -153,6 +154,33 @@ class WorkspaceMixin:
               FROM gb_private.broker_accounts a ORDER BY a.provider,a.account_id LIMIT 100""").mappings().all()
             return {"items":[{"id":str(r["account_id"]),"provider":r["provider"],"account":r["canonical_account_id"],"configured":r["configured"],"verified":False,"live_orders_enabled":False} for r in rows],
                     "vault_available":self.broker_key is not None}
+    def routing_preferences(self,token):
+        with self.workspace(token) as (c,u):
+            row=q(c,"""SELECT data_mode,data_account_id,backup_account_id,execution_account_id,revision
+                FROM gb_private.routing_preferences WHERE owner_id=:u""",u=u).mappings().first()
+            return public_routing(row)
+
+    def save_routing_preferences(self,token,b):
+        p=parse_routing(b)
+        with self.workspace(token) as (c,u):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="routing:"+str(u))
+            for account in (p["data_account_id"],p["backup_account_id"],p["execution_account_id"]):
+                if account is not None and q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",u=u,i=account).scalar() is None:
+                    raise Denied("not_found")
+            old=q(c,"SELECT revision FROM gb_private.routing_preferences WHERE owner_id=:u",u=u).scalar()
+            if (old or 0)!=p["revision"] or old==2147483647:
+                raise Denied("stale_or_missing")
+            row=q(c,"""INSERT INTO gb_private.routing_preferences
+                (owner_id,data_mode,data_account_id,backup_account_id,execution_account_id,revision)
+                VALUES(:u,:data_mode,:data_account_id,:backup_account_id,:execution_account_id,1)
+                ON CONFLICT(owner_id) DO UPDATE SET data_mode=excluded.data_mode,
+                  data_account_id=excluded.data_account_id,backup_account_id=excluded.backup_account_id,
+                  execution_account_id=excluded.execution_account_id,
+                  revision=gb_private.routing_preferences.revision+1
+                RETURNING data_mode,data_account_id,backup_account_id,execution_account_id,revision""",
+                u=u,**{k:v for k,v in p.items() if k!="revision"}).mappings().one()
+            return public_routing(row)
+
     def safety_policies(self,token):
         with self.workspace(token) as (c,u):
             rows=q(c,"""SELECT a.account_id,s.max_quantity,s.max_gross,s.emergency_latched
