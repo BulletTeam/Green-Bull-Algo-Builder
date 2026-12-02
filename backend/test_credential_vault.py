@@ -1,0 +1,53 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from credential_vault import LocalVault,seal,unseal,create_private,read_private
+
+class VaultTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.dir=Path(self.tmp.name)/"vault"
+    def tearDown(self):self.tmp.cleanup()
+    def test_roundtrip_and_nonce(self):
+        key=os.urandom(32)
+        a=seal(key,"one",{"token":"fixture"})
+        b=seal(key,"one",{"token":"fixture"})
+        self.assertNotEqual(a,b)
+        self.assertNotIn(b"fixture",a)
+        self.assertEqual(unseal(key,"one",a),{"token":"fixture"})
+    def test_tamper_scope_wrong_key(self):
+        key=os.urandom(32);a=seal(key,"one",{"value":3})
+        for k,scope in ((os.urandom(32),"one"),(key,"two")):
+            with self.assertRaises(ValueError):unseal(k,scope,a)
+        obj=json.loads(a)
+        c=obj["ciphertext"];obj["ciphertext"]=("A" if c[0]!="A" else "B")+c[1:]
+        with self.assertRaises(ValueError):unseal(key,"one",json.dumps(obj).encode())
+    def test_version_and_size(self):
+        key=os.urandom(32);obj=json.loads(seal(key,"one",{}));obj["v"]=2
+        with self.assertRaises(ValueError):unseal(key,"one",json.dumps(obj).encode())
+        with self.assertRaises(ValueError):seal(key,"one",{"v":float("nan")})
+    def test_persistence_and_no_overwrite(self):
+        v=LocalVault(self.dir,True);v.save_new({"test":"secret"})
+        self.assertEqual(LocalVault(self.dir).load(),{"test":"secret"})
+        self.assertEqual(v.key_path.stat().st_mode&0o777,0o600)
+        self.assertEqual(v.data_path.stat().st_mode&0o777,0o600)
+        with self.assertRaises(FileExistsError):v.save_new({"test":"replacement"})
+        self.assertEqual(v.load(),{"test":"secret"})
+    def test_permissions_and_symlink(self):
+        v=LocalVault(self.dir,True);v.save_new({})
+        v.key_path.chmod(0o644)
+        with self.assertRaises(PermissionError):LocalVault(self.dir)
+        v.key_path.chmod(0o600)
+        link=self.dir/"link";link.symlink_to(v.key_path)
+        with self.assertRaises(OSError):read_private(link)
+        self.dir.chmod(0o755)
+        with self.assertRaises(PermissionError):LocalVault(self.dir)
+    def test_missing_key_not_regenerated(self):
+        v=LocalVault(self.dir,True);v.save_new({})
+        v.key_path.unlink()
+        with self.assertRaises(ValueError):LocalVault(self.dir,True)
+        self.assertFalse(v.key_path.exists())
+
+if __name__=="__main__":unittest.main()

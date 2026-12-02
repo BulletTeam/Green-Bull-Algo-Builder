@@ -2,6 +2,10 @@
 import os
 import secrets
 import uuid
+import tempfile
+from pathlib import Path
+from pg_provision import provision,verify,credentials
+from credential_vault import LocalVault
 import psycopg
 from psycopg import sql
 from sqlalchemy import URL,create_engine,text
@@ -23,13 +27,20 @@ def main():
         with engine.begin() as c:migrate(c,target)
         engine.dispose()
     pools={}
+    tmp=tempfile.TemporaryDirectory()
+    directory=Path(tmp.name)/"runtime"
     try:
-        with psycopg.connect(dbname="postgres",**args) as c:
-            for service,(db,login,group) in SERVICES.items():
-                pw=secrets.token_urlsafe(32)
-                c.execute(sql.SQL("CREATE ROLE {} LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}").format(sql.Identifier(login),sql.Literal(pw)))
-                c.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group),sql.Identifier(login)))
-                pools[service]=RuntimePool(service,pw,port=port,pool_size=1)
+        provision(directory,password,port)
+        vault=LocalVault(directory)
+        before=vault.data_path.read_bytes()
+        # Idempotent repeat must neither rotate passwords nor rewrite ciphertext.
+        provision(directory,password,port)
+        assert vault.data_path.read_bytes()==before
+        verify(directory,port)
+        pw=credentials(vault,port)
+        for service in SERVICES:
+            pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
+        print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
         u,v=uuid.uuid4(),uuid.uuid4()
         with pools["identity"].transaction() as c:
             for uid,name in ((u,"test_one"),(v,"test_two")):
@@ -67,5 +78,6 @@ def main():
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()
+        tmp.cleanup()
 
 if __name__=="__main__":main()
