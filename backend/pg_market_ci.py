@@ -40,10 +40,22 @@ def exercise_market(pools,root):
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        research="/api/workspace/instrument/research"
+        assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"}).status_code==401
         assert c.get("/api/admin/data-center").status_code==401
         for name,code in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json={"username":name,"password":"ci-fixture-password-123"}).status_code==200
             assert c.get("/api/admin/data-center").status_code==code
+            response=c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE"})
+            assert response.status_code==200,response.text
+            data=response.json()
+            assert data["status"]=="stored_history" and len(data["bars"])==2
+            assert data["instrument"]["isin"]=="INE000A01001"
+            assert data["bars"][1]["volume"] is None and data["metrics"]["bar_count"]==2
+            assert data["live"] is False and data["ai_status"]=="not_connected"
+            assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
+            assert c.post(research,json={"symbol":"MISSING","exchange":"NSE"}).json()["status"]=="catalog_unavailable"
+            assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE","owner_id":"fake"}).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/admin/data-center",json={}).status_code==405
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
