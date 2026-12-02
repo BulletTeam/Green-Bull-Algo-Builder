@@ -47,6 +47,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and hasattr(auth,'kotak_snapshot'):
+        post_ops['/api/workspace/kotak/snapshot']=('kotak_snapshot',{'id','mobile','mpin','totp'})
+
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 

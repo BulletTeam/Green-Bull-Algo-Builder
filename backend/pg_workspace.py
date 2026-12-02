@@ -5,7 +5,20 @@ from decimal import Decimal, localcontext
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from desk_auth import Denied,username
-from broker_vault import encrypt_token
+from broker_vault import encrypt_token,decrypt_token
+from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
+from threading import Lock
+
+# One interactive broker fetch at a time per process; no queued retries.
+KOTAK_FETCH_LOCK=Lock()
+
+def kotak_fetch_once(consumer,mobile,ucc,totp,mpin):
+    import requests
+    with requests.Session() as session:
+        session.trust_env=False
+        base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
+        return fetch_reports(session,base,headers)
+
 
 PROVIDERS=("upstox","dhan","angel","fyers","breeze","shoonya","kotak","zerodha","flattrade")
 def q(c,s,/,**p):return c.execute(text(s),p)
@@ -118,6 +131,52 @@ class WorkspaceMixin:
                     "symbol": symbol, "exchange": exchange, "side": side, "quantity": quantity,
                     "limit_price": str(price), "gross_value": format(gross, "f"),
                     "live_orders_enabled": False}
+
+    def kotak_snapshot(self,token,b):
+        """Interactive owner-scoped read-only fetch; never retain a trade session."""
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+
+        def account(c,owner):
+            return q(c,"""SELECT a.canonical_account_id,v.envelope
+                FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                ON v.owner_id=a.owner_id AND v.account_id=a.account_id
+                WHERE a.account_id=:i AND a.owner_id=:u AND a.provider='kotak'""",
+                i=mid,u=owner).mappings().first()
+
+        with self.workspace(token) as (c,owner):
+            row=account(c,owner)
+            if row is None:raise Denied("not_found")
+            ucc=row["canonical_account_id"]
+            envelope=bytes(row["envelope"])
+        # No database connection or transaction stays open during external I/O.
+        try:
+            consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
+            args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
+        except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+        except NeoError as exc:raise Denied(str(exc)) from None
+        if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            try:report=kotak_fetch_once(*args)
+            except NeoError as exc:
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                # Broker session errors are distinct from Green Bull session expiry.
+                raise Denied("kotak_"+str(exc)) from None
+            # Reject results after workspace logout, token replacement or account change.
+            with self.workspace(token) as (c,owner_after):
+                current=account(c,owner_after)
+                if (owner_after!=owner or current is None or
+                    current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                    raise Denied("stale_or_missing")
+            # Bounded UI response: retain completeness metadata, explicitly mark clipped rows.
+            for kind,item in report["reports"].items():
+                if item["ok"] and kind!="limits":
+                    item["count"]=len(item["data"])
+                    item["truncated"]=item["count"]>200
+                    item["data"]=item["data"][:200]
+            return report
+        finally:
+            KOTAK_FETCH_LOCK.release()
 
     def set_broker_token(self,token,b):
         if self.broker_key is None:raise Denied("broker_vault_unavailable")

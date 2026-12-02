@@ -86,6 +86,39 @@ def exercise_workspace(pools,directory):
         assert not a.get("/api/workspace/brokers").json()["items"][0]["configured"]
         assert a.get("/api/order/place").status_code==404
         assert "Manual holdings" in a.get("/").text
+        # Real PostgreSQL owner scope, mocked broker transport only.
+        from unittest.mock import patch
+        from kotak_readonly import NeoError
+        from desk_identity_api import COOKIE
+        ka=post(o,assign,{"username":"owner","provider":"kotak","account":"KOTAKFIXTURE"})["id"]
+        post(o,"/api/workspace/brokers/token",{"id":ka,"access_token":"kotak-fixture-only"})
+        kp="/api/workspace/kotak/snapshot"
+        body={"id":ka,"mobile":"9000000000","mpin":"654321","totp":"123456"}
+        def report():
+            return {"provider":"kotak","complete":False,"observed_at":"2026-12-02T13:00:00+00:00",
+                    "atomic_snapshot":False,"account_independently_verified":False,"live_orders_enabled":False,
+                    "reports":{"holdings":{"ok":True,"data":[{"symbol":"TEST"}]*201}}}
+        with patch("pg_workspace.kotak_fetch_once",side_effect=lambda *args:report()) as fetch:
+            post(a,kp,body,404)
+            post(b,kp,body,404)
+            post(o,kp,{**body,"ucc":"FORGED"},400)
+            post(o,kp,{**body,"totp":"bad"},400)
+            with client() as anonymous:post(anonymous,kp,body,401)
+            fetch.assert_not_called()
+            r=post(o,kp,body)
+            assert r["reports"]["holdings"]["count"]==201 and len(r["reports"]["holdings"]["data"])==200
+            assert r["reports"]["holdings"]["truncated"] and not r["live_orders_enabled"]
+            fetch.assert_called_once_with("kotak-fixture-only","+919000000000","KOTAKFIXTURE","123456","654321")
+            assert "kotak-fixture-only" not in str(r)
+        with patch("pg_workspace.kotak_fetch_once",side_effect=NeoError("authentication_denied")):
+            assert post(o,kp,body,400)["error"]=="kotak_authentication_denied"
+        def replaced(*args):
+            auth.clear_broker_token(o.cookies[COOKIE],{"id":ka})
+            return report()
+        with patch("pg_workspace.kotak_fetch_once",side_effect=replaced):
+            assert post(o,kp,body,400)["error"]=="stale_or_missing"
+        assert not o.get("/api/workspace/brokers").json()["items"][0]["configured"]
+        print("KOTAK DESK HTTP PASS: scoped token, UCC binding, redaction, partial results, stale credential denial",flush=True)
     with pools["workspace"]._engine.begin() as c:
         for t in ("manual_holdings","watch_items","broker_credentials"):
             assert c.execute(text("SELECT count(*) FROM gb_private."+t)).scalar_one()==0
