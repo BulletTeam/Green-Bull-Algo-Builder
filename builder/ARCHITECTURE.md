@@ -88,3 +88,6 @@
 
 ### 2026-12-02 — Credential Vault fail-closed patch
 `builder/src_py/97a_store_core.py`: `StoreCommon.get_profile_secret()` এখন decryption/JSON error বা non-object profile পেলে exception দেয়; খালি credential দিয়ে পুরনো encrypted profile overwrite করে না। বিদ্যমান encryption format অপরিবর্তিত। Source commit `701f130`। Generated builder rebuild (`cd builder && python make.py`) ও regression tests এখনও বাকি; live readiness দাবি করা হচ্ছে না।
+
+### 2026-12-02 — Profile secret export restriction
+`builder/src_py/98d_jobs_server.py`: profile GET (`include_secrets=1`) এবং POST (truthy `include_secrets`) এখন HTTP 403 ফেরত দেয়। সাধারণ secret-free backup অপরিবর্তিত রাখার উদ্দেশ্য। Secure authentication ও পূর্ণ export-path audit শেষ না হওয়া পর্যন্ত secret export নিষিদ্ধ। Source commits `c0615b1`, `4df1816`; generated builder rebuild এবং runtime/regression tests বাকি। এটি পূর্ণ authentication নয়।
