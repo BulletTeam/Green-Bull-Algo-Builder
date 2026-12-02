@@ -48,7 +48,7 @@ def unique(pairs):
 def reject_constant(value):
     raise NeoError("invalid_json")
 
-def request(session,method,url,headers,**kwargs):
+def request(session,method,url,headers,*,allow_list=False,**kwargs):
     try:
         with session.request(method,url,headers=headers,timeout=(5,15),stream=True,
                              allow_redirects=False,**kwargs) as r:
@@ -62,7 +62,8 @@ def request(session,method,url,headers,**kwargs):
                 if len(raw)+len(chunk)>MAX_BYTES:raise NeoError("response_too_large")
                 raw.extend(chunk)
             data=json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
-            if not isinstance(data,dict):raise NeoError("invalid_response")
+            if not isinstance(data,dict) and not (allow_list and isinstance(data,list)):
+                raise NeoError("invalid_response")
             return data
     except NeoError:raise
     except Exception:raise NeoError("transport_or_response_failure") from None
