@@ -13469,6 +13469,10 @@ def run_update(backend_dir, db_dir):
 
 
 def start_job(kind, payload):
+    # Capture the workspace identity, never silently run a queued mobile
+    # job against a different dataset if another client switches it.
+    job_src=DATA.get("src") or {}
+    expected_data=DATA["D"] if job_src.get("mobile_runtime") else None
     JOB_N[0] += 1
     jid = str(JOB_N[0])
     JOBS[jid] = {"status": "queued", "progress": 0.0}
@@ -13483,6 +13487,10 @@ def start_job(kind, payload):
                 prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
                 if (DATA.get("src") or {}).get("market_only"):
                     raise ValueError("Backtest workspace is not loaded")
+                if expected_data is not None and expected_data is not DATA["D"]:
+                    raise ValueError("Workspace changed before job started; rerun")
+                if (DATA.get("src") or {}).get("mobile_runtime") and kind=="multi":
+                    raise ValueError("Multi-dataset job requires standard mode")
                 D = DATA["D"]
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
@@ -13549,6 +13557,10 @@ def mobile_workspace_load(src, inst, d0, d1, workspace):
     updated=dict(src,inst=inst,name=INSTR_NAMES[inst],market_only=workspace=='market',
                  mobile_runtime=True,**{'from':day_str(new.du[0]),'to':day_str(new.du[-1])})
     DATA.update(D=new,src=updated)
+    # SRC_CACHE holds a strong reference to the old Data and computed arrays.
+    SRC_CACHE.clear()
+    ADV_CACHE.clear()
+    LAST_RUN_SUMMARY["txt"]=""
     return new
 
 
@@ -15124,7 +15136,9 @@ async function loadDS(inst, from, to, status, workspace) {
     const ni = META.info; setBase(ni.base || 5); setHeader(ni);
     if (S.general.tf % (ni.base || 5)) S.general.tf = (5 % (ni.base || 5) === 0) ? 5 : (ni.base || 5);
     S.general.from = ''; S.general.to = '';
-    LAST=null; LASTRUN=null; persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
+    LAST=null; LASTRUN=null;
+    $('#t-res').replaceChildren(h('div',{class:'note'},'Dataset changed · Run a new backtest'));
+    persist(); if(CUR_TAB==='build')renderBuild(); if (!$('#t-data').hidden) renderData();
     if (r.info && r.info.warn) alert(r.info.warn);
     return true;
   } catch (e) { say('ত্রুটি: ' + e.message); alert('ডেটা লোড হয়নি: ' + e.message); return false; }
