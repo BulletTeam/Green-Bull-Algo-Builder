@@ -25,8 +25,8 @@ function msg(t){$('message').textContent=t;}
 function clear(){ epoch++;for(const id of ['holding','watch','brokerToken','assignBroker'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
- const r=await api('/api/admin/users?after='+encodeURIComponent(after));$('users').replaceChildren();
- for(const u of r.items){const row=node('article',u.username+' · '+u.role+' · '+(u.active?'Active':'Inactive'));if(u.role!=='owner'){const btn=node('button',u.active?'Deactivate':'Reactivate');btn.onclick=async()=>{if(!confirm(btn.textContent+' '+u.username+'?'))return;btn.disabled=true;try{await api('/api/admin/'+(u.active?'deactivate':'reactivate'),{username:u.username});await users(after);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}$('users').append(row);}
+ const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
+ for(const u of r.items){const row=node('article',u.username+' · '+u.role+' · '+(u.active?'Active':'Inactive'));if(u.role!=='owner'){const btn=node('button',u.active?'Deactivate':'Reactivate');btn.onclick=async()=>{if(gen!==epoch||!confirm(btn.textContent+' '+u.username+'?'))return;btn.disabled=true;try{await api('/api/admin/'+(u.active?'deactivate':'reactivate'),{username:u.username});if(gen===epoch)await users(after);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}$('users').append(row);}
  cursor=r.next;$('next').hidden=!cursor;
 }
 async function operational(){
@@ -42,23 +42,24 @@ async function operational(){
  $('brokerToken').hidden=!b.vault_available||!b.items.length;
 }
 async function refresh(){
- clear();let me;try{me=await api('/api/auth/me');}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
+ clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
  $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
- try{const r=await api('/api/workspace/imports');$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
- try{const r=await api('/api/workspace/history');$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
- try{await operational();}catch(e){msg(e.message);}
+ try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
+ try{const r=await api('/api/workspace/history');if(gen!==epoch)return;$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));if(gen===epoch)detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
+ if(gen!==epoch)return;try{await operational();}catch(e){msg(e.message);}
+ if(gen!==epoch)return;
  if(me.role==='owner'){$('admin').hidden=false;try{await users();}catch(e){msg(e.message);}}
 }
-function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const r=await api(path,Object.fromEntries(new FormData($(id))));$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
+function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const gen=epoch;const r=await api(path,Object.fromEntries(new FormData($(id))));if(gen!==epoch)return;$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
 form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
 form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your password.'));
 form('invite','/api/admin/invites',async r=>{$('inviteResult').textContent=r.invite;msg('Invitation generated. Share privately with intended trader.');});
-$('holding').onsubmit=async e=>{e.preventDefault();const btn=$('holding').querySelector('button');btn.disabled=true;const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/holdings/save',b);$('holding').reset();await operational();msg('Manual holding saved');}catch(e){msg(e.message);}finally{btn.disabled=false;}};
-$('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/watchlist/add',b);$('watch').reset();await operational();}catch(e){msg(e.message);}};
-$('brokerToken').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
+$('holding').onsubmit=async e=>{e.preventDefault();const btn=$('holding').querySelector('button');btn.disabled=true;const gen=epoch;const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/holdings/save',b);if(gen!==epoch)return;$('holding').reset();await operational();msg('Manual holding saved');}catch(e){msg(e.message);}finally{btn.disabled=false;}};
+$('watch').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();try{await api('/api/workspace/watchlist/add',b);if(gen!==epoch)return;$('watch').reset();await operational();}catch(e){msg(e.message);}};
+$('brokerToken').onsubmit=async e=>{e.preventDefault();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
 form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned; not verified');await operational();});
 $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
-for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg(e.message);}};
+for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 refresh().catch(e=>msg(e.message));
 """
 

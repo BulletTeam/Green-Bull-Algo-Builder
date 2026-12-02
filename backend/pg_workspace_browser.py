@@ -1,0 +1,88 @@
+"""Actual TLS browser UI against disposable real PG18; synthetic credentials only."""
+import socket
+import subprocess
+import threading
+import time
+import uvicorn
+from playwright.sync_api import sync_playwright,expect
+from broker_vault import load_key
+from pg_identity import PgIdentity
+from desk_identity_api import create_app
+
+def exercise_browser(pools,directory,root):
+    cert=root/"ci-cert.pem";key=root/"ci-key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    sock=socket.socket()
+    sock.bind(("127.0.0.1",0))
+    port=sock.getsockname()[1]
+    origin="https://127.0.0.1:"+str(port)
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory))
+    app=create_app(None,origin,auth=auth)
+    server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,ssl_certfile=str(cert),ssl_keyfile=str(key),log_level="error",access_log=False))
+    thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)
+    thread.start()
+    try:
+        deadline=time.monotonic()+10
+        while not server.started and time.monotonic()<deadline:time.sleep(.05)
+        assert server.started,"TLS fixture failed to start"
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            ctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            page=ctx.new_page()
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            page.goto(origin)
+            def login(name):
+                page.locator('#login [name=username]').fill(name)
+                page.locator('#login [name=password]').fill("ci-fixture-password-123")
+                page.locator('#login button').click()
+                expect(page.locator("#principal")).to_contain_text(name,timeout=15000)
+            def logout():
+                page.locator("#logout").click()
+                expect(page.locator("#auth")).to_be_visible(timeout=10000)
+                expect(page.locator("#workspace")).to_be_hidden()
+            login("alice")
+            expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
+            expect(page.locator("#admin")).to_be_hidden()
+            page.locator('#holding [name=symbol]').fill("BROWSER")
+            page.locator('#holding [name=quantity]').fill("5")
+            page.locator('#holding [name=average_price]').fill("12.5")
+            page.locator('#holding button').click()
+            expect(page.locator("#holdings")).to_contain_text("BROWSER",timeout=15000)
+            row=page.locator("#holdings article").filter(has_text="BROWSER")
+            row.get_by_role("button",name="Edit").click()
+            page.locator('#holding [name=quantity]').fill("6")
+            page.locator('#holding button').click()
+            expect(row).to_contain_text("6.000000",timeout=15000)
+            page.locator('#watch [name=symbol]').fill("BROWSER")
+            page.locator('#watch button').click()
+            expect(page.locator("#watchlist")).to_contain_text("BROWSER")
+            expect(page.locator("#brokerToken")).to_be_visible()
+            fake="browser-fixture-token-not-real"
+            page.locator('#brokerToken [name=access_token]').fill(fake)
+            page.locator('#brokerToken button').click()
+            expect(page.locator("#brokers")).to_contain_text("Token stored")
+            expect(page.locator('#brokerToken [name=access_token]')).to_have_value("")
+            assert fake not in page.locator("body").inner_text()
+            page.once("dialog",lambda d:d.accept())
+            page.locator("#brokers").get_by_role("button",name="Remove token").click()
+            expect(page.locator("#brokers")).to_contain_text("No token")
+            logout()
+            login("bob")
+            expect(page.locator("#brokers")).to_have_text("No assigned account",timeout=15000)
+            assert "BROWSER" not in page.locator("#holdings").inner_text()
+            assert "BROWSER" not in page.locator("#watchlist").inner_text()
+            expect(page.locator("#admin")).to_be_hidden()
+            logout()
+            login("owner")
+            expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            expect(page.locator("#users")).to_contain_text("alice")
+            assert "BROWSER" not in page.locator("#holdings").inner_text()
+            assert not errors,errors
+            logout()
+            ctx.close();browser.close()
+        print("PRIVATE DESK HTTPS BROWSER PASS: sign-in/out, manual holding create/edit, watchlist, write-only token, account isolation, admin panel",flush=True)
+    finally:
+        server.should_exit=True
+        thread.join(timeout=10)
+        sock.close()
