@@ -10,7 +10,7 @@ R='a'*64
 class Engine:
     def __init__(self):self.workers={};self.stuck=False
     def start_groww(self,key,revision,instruments,factory,**kwargs):
-        assert kwargs['callback_mode'] and kwargs['attempts']==1
+        assert kwargs['callback_mode'] and kwargs['attempts']==3
         self.workers[key]={'revision':revision,'state':'receiving','worker_alive':True};return True
     def status(self,key,revision):
         row=self.workers.get(key)

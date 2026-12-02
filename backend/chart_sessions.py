@@ -25,7 +25,7 @@ class ChartSessions:
                 if current!=(revision,instrument,interval):raise ValueError('stop_previous_chart_first')
                 return False
             started=self.engine.start_groww(key,revision,[dict(zip(('exchange','segment','exchange_token'),instrument))],factory,
-                                            interval_seconds=interval,callback_mode=True,attempts=1)
+                                            interval_seconds=interval,callback_mode=True,attempts=3)
             if not started:raise ValueError('chart_worker_unavailable')
             self.sessions[key]=(revision,instrument,interval)
             return True

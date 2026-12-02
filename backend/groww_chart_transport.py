@@ -89,7 +89,13 @@ def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_chil
     if type(seconds) is not int or not 5<=seconds<=120 or type(startup_seconds) is not int or not 1<=startup_seconds<=30:
         raise ValueError('invalid transport duration')
 
+    # The entire diagnostic, including retries, shares one absolute deadline.
+    deadline = monotonic()+seconds
+
     def open_feed(inbox):
+        remaining = deadline-monotonic()
+        if remaining < 1:
+            raise RuntimeError('transport deadline exhausted')
         relay = _Relay()
         inbox.subscribe(relay)
         ctx = mp.get_context('spawn')
@@ -98,13 +104,15 @@ def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_chil
         stop = Event()
         ready = Event()
         verified = Event()
-        deadline = monotonic()+seconds
 
         def pump():
+            retryable = False
             try:
                 while not stop.is_set() and monotonic()<deadline:
                     if not reader.poll(.05):
-                        if not process.is_alive():break
+                        if not process.is_alive():
+                            retryable = verified.is_set() and process.exitcode == 0
+                            break
                         continue
                     msg=json.loads(reader.recv_bytes(MAX_MESSAGE))
                     if not isinstance(msg,dict):raise ValueError('invalid message')
@@ -113,11 +121,19 @@ def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_chil
                     elif verified.is_set() and set(msg)=={'kind','ltp'} and msg['kind']=='snapshot' and isinstance(msg['ltp'],dict):
                         relay.snapshot={'ltp':msg['ltp']}
                         relay.callback(None)
+                    elif msg=={'kind':'ended'} and verified.is_set():
+                        retryable = True
+                        break
                     else:break
-            except (EOFError,OSError,ValueError,RuntimeError):
+            except EOFError:
+                # An ambiguous child exit (including a crash) is not retried.
+                pass
+            except (OSError,ValueError,RuntimeError):
                 pass
             finally:
-                if not stop.is_set():inbox.transport_failed()
+                if not stop.is_set():
+                    if monotonic() >= deadline:inbox.close()
+                    else:inbox.transport_failed(retryable=retryable)
                 ready.set()
 
         started=False
@@ -136,7 +152,7 @@ def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_chil
 
         try:
             process.start();started=True;writer.close();thread.start()
-            if not ready.wait(min(seconds,startup_seconds)) or not verified.is_set():
+            if not ready.wait(min(remaining,startup_seconds)) or not verified.is_set():
                 raise RuntimeError('transport verification failed')
             return cleanup
         except BaseException:

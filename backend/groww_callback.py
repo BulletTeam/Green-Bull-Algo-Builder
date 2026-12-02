@@ -19,6 +19,7 @@ class GrowwCallbackInbox:
         self.pending=deque()
         self.closed=False
         self.error=None
+        self.retryable=False
         self.bound=False
 
     def subscribe(self,feed):
@@ -51,10 +52,11 @@ class GrowwCallbackInbox:
             self.close()
             raise
 
-    def transport_failed(self):
+    def transport_failed(self,*,retryable=False):
         """Trusted lifecycle must report a stopped or failed transport."""
         with self.cv:
-            if not self.closed:
+            if not self.closed and not self.error:
+                self.retryable=retryable is True
                 self.error='callback_transport_failed'
                 self.pending.clear()
                 self.cv.notify_all()
@@ -63,7 +65,9 @@ class GrowwCallbackInbox:
         with self.cv:
             while not self.pending and not self.error and not self.closed and not cancel.is_set():
                 self.cv.wait(.05)
-            if self.error:raise RuntimeError(self.error)
+            if self.error:
+                if self.retryable:raise ConnectionError(self.error)
+                raise RuntimeError(self.error)
             if self.closed or cancel.is_set():return None
             rows,received=self.pending.popleft()
             if not 0<=self.clock()-received<=self.max_age_ns:

@@ -19,14 +19,18 @@ def ended(pipe,*args):
     _send(pipe,'verified');_send(pipe,'ended')
 
 
+def bad_after_verification(pipe,*args):
+    _send(pipe,'verified');_send(pipe,'failed')
+
+
 class Inbox:
     def __init__(self):
-        self.rows=[];self.received=Event();self.failed=Event();self.closed=False
+        self.rows=[];self.received=Event();self.failed=Event();self.closed=False;self.retryable=False
     def subscribe(self,feed):
         def cb(meta):
             self.rows.append(feed.get_ltp());self.received.set()
         feed.subscribe_ltp([dict(exchange='NSE',segment='CASH',exchange_token='2885')],cb)
-    def transport_failed(self):self.failed.set()
+    def transport_failed(self,*,retryable=False):self.retryable=retryable;self.failed.set()
     def close(self):self.closed=True
 
 
@@ -50,8 +54,22 @@ class Tests(unittest.TestCase):
 
     def test_early_end(self):
         inbox=Inbox();close=chart_factory('fake','FIXTURE',child=ended)(inbox)
-        try:self.assertTrue(inbox.failed.wait(2))
+        try:
+            self.assertTrue(inbox.failed.wait(2));self.assertTrue(inbox.retryable)
         finally:close()
+
+    def test_explicit_failure_not_retried(self):
+        inbox=Inbox();close=chart_factory('fake','FIXTURE',child=bad_after_verification)(inbox)
+        try:
+            self.assertTrue(inbox.failed.wait(2));self.assertFalse(inbox.retryable)
+        finally:close()
+
+    def test_shared_deadline(self):
+        from unittest.mock import patch
+        with patch('groww_chart_transport.monotonic',return_value=100):
+            factory=chart_factory('fake','FIXTURE',seconds=5,child=good)
+        with patch('groww_chart_transport.monotonic',return_value=105):
+            with self.assertRaisesRegex(RuntimeError,'deadline exhausted'):factory(Inbox())
 
     def test_invalid_settings(self):
         for kwargs in ({'seconds':1},{'startup_seconds':0},{'seconds':True}):
