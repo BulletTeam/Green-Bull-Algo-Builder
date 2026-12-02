@@ -4038,6 +4038,10 @@ def init_manual_paper(app_dir):
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
     db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
+    # NULL means legacy fee basis is unknown. Never invent old entry fees.
+    for table in ("mp_positions","mp_trades"):
+        if "entry_fee" not in {r[1] for r in db.execute("PRAGMA table_info("+table+")")}:
+            db.execute("ALTER TABLE "+table+" ADD COLUMN entry_fee REAL")
     db.commit()
     PM["db"] = db
 
@@ -4099,13 +4103,17 @@ def _close_part(uid, pos, qty, px, reason, order_note=""):
     long = pos["qty"] > 0
     pnl = (px - pos["avg"]) * qty if long else (pos["avg"] - px) * qty
     ch = _charges(uid, qty * px)
-    _x("INSERT INTO mp_trades VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("tr_" + uuid.uuid4().hex[:8], uid, pos["sym"], "LONG" if long else "SHORT", qty, pos["avg"], px, pos["opened"], _now(), pnl - ch, ch, reason, pos["product"], order_note, "", 0, pos["demo"]))
+    basis=pos.get("entry_fee")
+    allocated=basis*qty/abs(pos["qty"]) if basis is not None else None
+    # Entry fee was already debited at open; attribute it to closed P&L,
+    # but do not debit cash a second time.
+    _x("INSERT INTO mp_trades(id,user_id,sym,side,qty,entry,exit_p,entry_ts,exit_ts,pnl,charges,reason,product,note,tags,rating,demo,entry_fee) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("tr_" + uuid.uuid4().hex[:8], uid, pos["sym"], "LONG" if long else "SHORT", qty, pos["avg"], px, pos["opened"], _now(), pnl - ch - (allocated or 0), ch+(allocated or 0), reason, pos["product"], order_note, "", 0, pos["demo"],allocated))
     _x("UPDATE mp_account SET cash=cash+? WHERE user_id=?", (pnl - ch, uid))
     nq = pos["qty"] - qty if long else pos["qty"] + qty
     if nq == 0:
         _x("DELETE FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, pos["sym"], pos["product"]))
     else:
-        _x("UPDATE mp_positions SET qty=? WHERE user_id=? AND sym=? AND product=?", (nq, uid, pos["sym"], pos["product"]))
+        _x("UPDATE mp_positions SET qty=?,entry_fee=? WHERE user_id=? AND sym=? AND product=?", (nq, None if basis is None else max(0,basis-allocated), uid, pos["sym"], pos["product"]))
 
 
 def _fill(uid, o, px, demo):
@@ -4148,9 +4156,10 @@ def _fill(uid, o, px, demo):
     if pos:
         nq = pos["qty"] + sgn * qty
         avg = (abs(pos["qty"]) * pos["avg"] + qty * px) / abs(nq)
-        _x("UPDATE mp_positions SET qty=?, avg=? WHERE user_id=? AND sym=? AND product=?", (nq, avg, uid, sym, prod))
+        basis=pos.get("entry_fee")
+        _x("UPDATE mp_positions SET qty=?, avg=?,entry_fee=?,demo=? WHERE user_id=? AND sym=? AND product=?", (nq, avg, None if basis is None else basis+ch, int(bool(pos["demo"] or demo)),uid, sym, prod))
     else:
-        _x("INSERT INTO mp_positions VALUES(?,?,?,?,?,?,?,?,?)", (uid, sym, prod, sgn * qty, px, o["sl"], o["target"], _now(), 1 if demo else 0))
+        _x("INSERT INTO mp_positions(user_id,sym,product,qty,avg,sl,target,opened,demo,entry_fee) VALUES(?,?,?,?,?,?,?,?,?,?)", (uid, sym, prod, sgn * qty, px, o["sl"], o["target"], _now(), 1 if demo else 0,ch))
     if o["sl"] or o["target"]:
         _x("UPDATE mp_positions SET sl=COALESCE(?,sl), target=COALESCE(?,target) WHERE user_id=? AND sym=? AND product=?", (o["sl"], o["target"], uid, sym, prod))
     _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=? WHERE id=?", (px, _now(), o["id"]))
@@ -4163,8 +4172,11 @@ def pm_tick(uid):
             L = pm_last(o["sym"])
         except Exception:
             continue
-        newbar = L["day"] > o["ts"][:10]
-        hi, lo = (L["hi"], L["lo"]) if newbar else (L["ltp"], L["ltp"])
+        # Daily-only simulation must not execute against a bar that predates the ticket.
+        if L["day"]<=o["ts"][:10]:
+            continue
+        newbar=True
+        hi,lo=L["hi"],L["lo"]
         buy, px_ = o["side"] == "BUY", o["price"]
         trg = o["trigger_p"]
         hit = None
@@ -4187,8 +4199,9 @@ def pm_tick(uid):
             continue
         if L["demo"] and not _pm_acct(uid)["allow_demo"]:
             continue
-        newbar = L["day"] > p["opened"][:10]
-        hi, lo = (L["hi"], L["lo"]) if newbar else (L["ltp"], L["ltp"])
+        if L["day"]<=p["opened"][:10]:
+            continue
+        hi,lo=L["hi"],L["lo"]
         long = p["qty"] > 0
         sl_hit = p["sl"] and ((lo <= p["sl"]) if long else (hi >= p["sl"]))
         tg_hit = p["target"] and ((hi >= p["target"]) if long else (lo <= p["target"]))
@@ -4234,10 +4247,16 @@ def pm_status(uid):
         exp[sec] = exp.get(sec, 0) + p["value"]
     trs = _q("SELECT * FROM mp_trades WHERE user_id=? ORDER BY exit_ts DESC", (uid,))
     mu = _margin_used(uid)
-    return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": sum(t["pnl"] for t in trs), "allow_demo": bool(a["allow_demo"])},
+    basis_known=all(p["entry_fee"] is not None for p in pos) and all(t["entry_fee"] is not None for t in trs)
+    open_fees=sum(p["entry_fee"] or 0 for p in pos) if basis_known else None
+    realized=sum(t["pnl"] for t in trs) if basis_known else None
+    delta=a["cash"]-a["capital"]-realized+open_fees if basis_known else None
+    reconciled=basis_known and abs(delta)<0.005
+    return {"account": {"capital": a["capital"], "cash": a["cash"], "margin_used": mu, "available": a["cash"] - mu, "unrealized": None if missing else unreal, "equity": None if missing else a["cash"] + unreal, "realized": realized if reconciled else None, "allow_demo": bool(a["allow_demo"]),"open_entry_fees":open_fees},
+            "accounting":{"complete":bool(reconciled),"legacy_fee_basis":not basis_known,"difference":delta,"simulation":"stored daily; not live"},
             "valuation_complete":not missing,"missing_prices":sorted(set(missing)),
-            "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))),
-            "exposure": [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
+            "positions": pos, "orders": _q("SELECT * FROM mp_orders WHERE user_id=? ORDER BY ts DESC LIMIT 60", (uid,)), "trades": trs[:200], "perf": pm_perf(list(reversed(trs))) if reconciled else {"n":0,"unavailable":True},
+            "exposure": [] if missing else [{"name": k, "value": v, "pct": v / (sum(exp.values()) or 1) * 100} for k, v in sorted(exp.items(), key=lambda kv: -kv[1])], "src": mdata_status()}
 
 
 def pm_api(path,b,uid):
@@ -17433,6 +17452,8 @@ function pmKpis(a) {
 function pmTerm(body, st) {
   const a = st.account, F_ = PM.f, side = PM.side, tgt = h('div', {class: 'tgt'});
   body.append(pmKpis(a));
+  body.append(h('div',{class:'note'},'Stored daily simulation · Not live · Open entry fees '+pmInr(a.open_entry_fees)));
+  if(st.accounting?.complete===false)body.append(h('div',{class:'warnb'},st.accounting.legacy_fee_basis?'Legacy fee basis unknown · net realized P&L withheld':'Cash reconciliation failed · net realized P&L withheld'));
   if(st.valuation_complete===false)body.append(h('div',{class:'warnb'},'Stored price unavailable: '+(st.missing_prices||[]).join(', ')+' · Total valuation withheld'));
   if (st.src && st.src.pref === 'demo' || (PM.q && PM.q.demo)) body.append(h('div', {class: 'warnb'}, h('span', {class: 'demo'}, 'DEMO ডেটা'), ' বাজার-ডেটা আসল নয়, তাই অর্ডার ডিফল্টে বন্ধ। ',
     h('label', {class: 'tg'}, h('input', {type: 'checkbox', checked: a.allow_demo, on: {change: async e => { await pmApi('settings', {allow_demo: e.target.checked}); renderPaperPage(); }}}), h('i', {}), ' প্র্যাকটিস মোড (ডেমো দামে ফিল, ট্রেডে demo চিহ্ন)')));
@@ -17504,7 +17525,7 @@ function pmJour(body, st) {
         h('select', {on: {change: e => rating = +e.target.value}}, [0, 1, 2, 3, 4, 5].map(n => h('option', {value: n, selected: n === rating}, n ? '★'.repeat(n) : 'রেটিং'))), h('button', {class: 'btn sm', on: {click: async () => { await pmApi('journal', {id: t.id, note, tags, rating}); toastMsg('সেভ হয়েছে'); }}}, 'সেভ')))); });
 }
 function pmPerf(body, st) {
-  const p = st.perf; if (!p.n) return body.append(emptyState('অ্যানালিটিক্সের জন্য ট্রেড দরকার', ''));
+  const p = st.perf; if(p.unavailable)return body.append(emptyState('Net performance unavailable','Legacy fee basis or cash reconciliation incomplete')); if (!p.n) return body.append(emptyState('অ্যানালিটিক্সের জন্য ট্রেড দরকার', ''));
   const k = (l, v, c) => h('div', {class: 'kpi'}, h('small', {}, l), h('b', {class: c || ''}, v));
   const cv = h('canvas', {class: 'spark', style: 'height:140px'}); setTimeout(() => spark(cv, p.curve, '#2cf27c'), 30);
   const dn = st.exposure.length ? donut(st.exposure.map(x => ({v: x.value})), 150) : null;
