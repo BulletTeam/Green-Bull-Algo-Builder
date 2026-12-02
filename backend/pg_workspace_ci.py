@@ -159,8 +159,8 @@ def exercise_workspace(pools,directory):
         start="/api/workspace/kotak/start"
         refresh="/api/workspace/kotak/refresh"
         stop="/api/workspace/kotak/stop"
-        now=[0]
-        auth.kotak_sessions.clock=lambda:now[0]
+        kotak_seconds=[0]
+        auth.kotak_sessions.clock=lambda:kotak_seconds[0]
         with patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},report())) as opened:
             post(a,start,body,404)
             assert post(o,start,body)["refresh_available"]
@@ -168,7 +168,7 @@ def exercise_workspace(pools,directory):
         with patch("pg_workspace.kotak_refresh_read_session",side_effect=lambda *args:report()) as fetch:
             post(a,refresh,{"id":ka},404)
             post(o,refresh,{"id":ka},429)
-            now[0]=31
+            kotak_seconds[0]=31
             r=post(o,refresh,{"id":ka})
             assert r["refresh_available"] and "synthetic-session" not in str(r)
             fetch.assert_called_once()
@@ -210,6 +210,53 @@ def exercise_workspace(pools,directory):
             return groww_report()
         with patch("pg_workspace.groww_fetch_once",side_effect=changed):
             assert post(o,gp,{"id":ga},400)["error"]=="stale_or_missing"
+        # Encrypted automatic profiles and per-account activation; real database/HTTP.
+        profile_path="/api/workspace/brokers/profile"
+        connect="/api/workspace/brokers/connect"
+        seed="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        gprofile={"id":ga,"access_token":"groww-fixture-key","totp_secret":seed,"mobile":"","mpin":"","auto_connect":True}
+        kprofile={"id":ka,"access_token":"kotak-fixture-key","totp_secret":seed,"mobile":"9000000000","mpin":"654321","auto_connect":True}
+        post(a,profile_path,gprofile,404)
+        post(o,profile_path,{**gprofile,"auto_connect":False},400)
+        post(o,profile_path,{**gprofile,"totp_secret":"bad"},400)
+        assert post(o,profile_path,gprofile)["auto_connect"]
+        assert post(o,profile_path,kprofile)["auto_connect"]
+        from broker_vault import decrypt_profile
+        with auth.workspace(o.cookies[COOKIE]) as (c,u):
+            from uuid import UUID
+            rows=c.execute(text("SELECT account_id,envelope FROM gb_private.broker_credentials")).all()
+            assert len(rows)==2
+            for aid,envelope in rows:
+                assert seed.encode() not in envelope and b"654321" not in envelope
+                p="groww" if aid==UUID(ga) else "kotak"
+                assert decrypt_profile(key,u,aid,p,envelope)["totp_secret"]==seed
+        from datetime import datetime,timedelta,timezone
+        groww_time=datetime(2026,12,2,15,0,tzinfo=timezone.utc)
+        auth.groww_sessions.clock=lambda:groww_time
+        expiry=(groww_time+timedelta(hours=2)).isoformat()
+        with patch("pg_workspace.groww_saved_fetch_once",side_effect=lambda *args:({**groww_report(),"complete":True},"synthetic-issued-token",expiry)) as saved:
+            post(a,connect,{"id":ga},404)
+            post(b,connect,{"id":ga},404)
+            with client() as anonymous:post(anonymous,connect,{"id":ga},401)
+            saved.assert_not_called()
+            r=post(o,connect,{"id":ga})
+            assert r["status"]=="connected_read_only" and r["account_verified"] and not r["execution_eligible"]
+            assert seed not in str(r) and "groww-fixture-key" not in str(r)
+            assert saved.call_args.args[1]=="GROWWFIXTURE"
+            retained=post(o,connect,{"id":ga})
+            assert retained["status"]=="session_retained" and retained["account_verified"]
+            assert "synthetic-issued-token" not in str(retained)
+            saved.assert_called_once()
+        with patch("pg_workspace.totp_code",return_value="012345"),patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},{**report(),"complete":True})) as opened:
+            post(a,connect,{"id":ka},404)
+            r=post(o,connect,{"id":ka})
+            assert r["status"]=="connected_read_only" and not r["account_verified"] and r["refresh_available"]
+            opened.assert_called_once_with("kotak-fixture-key","+919000000000","KOTAKFIXTURE","012345","654321")
+            assert seed not in str(r) and "654321" not in str(r)
+        post(o,"/api/workspace/brokers/clear",{"id":ga})
+        post(o,"/api/workspace/brokers/clear",{"id":ka})
+        post(o,connect,{"id":ga},404)
+        post(o,connect,{"id":ka},404)
         assert "Groww · Read-only portfolio fetch" in o.get("/").text
         print("GROWW DESK HTTP PASS: assignment, scoped vault, account mismatch, bounded results and revoked credential rejection",flush=True)
     with pools["workspace"]._engine.begin() as c:

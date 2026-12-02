@@ -56,6 +56,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
         post_ops['/api/workspace/safety/latch']=('latch_emergency',{'id'})
 
+    if operational and hasattr(auth,'save_broker_profile'):
+        post_ops['/api/workspace/brokers/profile']=('save_broker_profile',{'id','access_token','totp_secret','mobile','mpin','auto_connect'})
+        post_ops['/api/workspace/brokers/connect']=('connect_saved_broker',{'id'})
+
     if operational and hasattr(auth,'groww_snapshot'):
         post_ops['/api/workspace/groww/snapshot']=('groww_snapshot',{'id'})
 

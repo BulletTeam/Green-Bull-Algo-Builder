@@ -63,7 +63,7 @@ def totp_code(seed,now):
     value=(struct.unpack_from(">I",digest,offset)[0]&0x7fffffff)%1000000
     return f"{value:06d}"
 
-def exchange(session,api_key,mode,proof,clock=time.time):
+def exchange(session,api_key,mode,proof,clock=time.time,*,return_expiry=False):
     key=secret(api_key)
     if mode=="approval":
         stamp=str(int(clock()))
@@ -94,4 +94,5 @@ def exchange(session,api_key,mode,proof,clock=time.time):
             raise NeoError("token_exchange_not_active")
     # The caller must authenticate against /user/detail and match UCC before
     # fetching portfolio data. This is not a verified session or execution grant.
-    return secret(response.get("token"))
+    access=secret(response.get("token"))
+    return (access,response.get("expiry")) if return_expiry else access

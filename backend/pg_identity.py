@@ -21,6 +21,7 @@ from pg_workspace import WorkspaceMixin
 from pg_market import MarketMixin
 from broker_vault import load_key
 from kotak_sessions import KotakSessions
+from groww_session_cache import GrowwSessionCache
 
 AUTH_LOCK=573418683
 
@@ -41,6 +42,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         self.accounts=accounts
         self.broker_key=broker_key
         self.kotak_sessions=KotakSessions()
+        self.groww_sessions=GrowwSessionCache(broker_key)
         if market_reader is not None and market_reader.service!='reader':raise ValueError('Incorrect market reader pool')
         self.market_reader=market_reader
 
@@ -159,6 +161,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
                 query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE digest=:d",d=token_digest(token))
             self.audit(c,actor["uid"],"logout_all" if all_sessions else "logout")
         self.kotak_sessions.discard(owner=actor["uid"]) if all_sessions else self.kotak_sessions.discard(token=token)
+        if all_sessions:self.groww_sessions.discard(owner=actor["uid"])
 
     def deactivate(self,token,name):
         name=username(name)
@@ -171,6 +174,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
             self.audit(c,actor["uid"],"deactivate",name)
         self.kotak_sessions.discard(owner=row[0])
+        self.groww_sessions.discard(owner=row[0])
         return {"ok":True}
 
     def admin_users(self,token,after=""):
@@ -262,6 +266,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
 
     def dispose(self):
         self.kotak_sessions.discard()
+        self.groww_sessions.discard()
         self.identity.dispose();self.workspaces.dispose()
         if self.accounts:self.accounts.dispose()
         if self.market_reader:self.market_reader.dispose()
