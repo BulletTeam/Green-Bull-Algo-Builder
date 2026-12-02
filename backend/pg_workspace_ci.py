@@ -83,6 +83,26 @@ def exercise_workspace(pools,directory):
                 raise AssertionError("runtime cleared emergency latch")
             except DBAPIError:pass
         assert a.get("/api/workspace/safety").json()["items"][0]["emergency_latched"]
+        from uuid import uuid4
+        intent_path="/api/workspace/orders/intents"
+        intent={**preview,"request_id":str(uuid4())}
+        post(b,intent_path,intent,404)
+        with client() as anonymous:post(anonymous,intent_path,intent,401)
+        first=post(a,intent_path,intent)
+        assert first["state"]=="recorded_not_sent" and not first["execution_eligible"]
+        assert first["safety_at_record"]["policy_blockers"]==["emergency_latched"]
+        assert first==post(a,intent_path,{**intent,"limit_price":"100.125000"})
+        assert post(a,intent_path,{**intent,"quantity":4},400)["error"]=="idempotency_conflict"
+        assert a.get(intent_path).json()["items"]==[first]
+        assert b.get(intent_path).json()["items"]==[]
+        assert o.get(intent_path).json()["items"]==[]
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            for sql in ("UPDATE gb_private.order_intents SET quantity=1","DELETE FROM gb_private.order_intents"):
+                try:
+                    with c.begin_nested():c.execute(text(sql))
+                    raise AssertionError("runtime modified immutable intent")
+                except DBAPIError:pass
+        assert a.get(intent_path).json()["items"]==[first]
         token="ci-fake-token-not-real"
         secret={"id":mid,"access_token":token}
         post(b,"/api/workspace/brokers/token",secret,404)

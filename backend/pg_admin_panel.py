@@ -11,6 +11,7 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <h3>Watchlist</h3><form id="watch"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><button>Add symbol</button></form><div id="watchlist"></div>
 <h3>Broker configuration · no live connection</h3><div id="brokers"></div><form id="brokerToken"><label>Assigned account<select name="id" id="brokerSelect" required></select></label><label>Access token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><button>Save encrypted token</button></form>
 <h3>Execution safety · Live routing disabled</h3><p>Configure illustrative cash order preview limits. Emergency latch is sticky; no unlock or broker cancellation is available in this build.</p><div id="safety"></div><form id="safetyForm" hidden><label>Assigned account<select name="id" id="safetySelect" required></select></label><label>Maximum quantity<input name="max_quantity" type="number" min="1" max="999999999" required></label><label>Maximum gross order value (INR)<input name="max_gross" inputmode="decimal" required></label><button>Save preview limits</button></form>
+<h3>Order intent journal · Never sent to broker</h3><p>Recorded cash order previews are immutable. This is not a live order book.</p><button id="intentRefresh">Refresh journal</button><div id="intentJournal"></div>
 <h3>Kotak Neo · Read-only portfolio fetch</h3><p>Assign your Kotak UCC and save the Trade API token first. MPIN and TOTP are used for this fetch only. No real orders.</p><form id="kotakFetch" hidden><label>Kotak account<select name="id" id="kotakSelect" required></select></label><label>Registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24" required></label><label>MPIN<input name="mpin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><label>Authenticator TOTP<input name="totp" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label><button>Fetch Kotak portfolio</button><label><input type="checkbox" id="kotakReuse"> Enable read-only refresh for up to 15 minutes</label></form><div id="kotakControls" hidden><button id="kotakRefresh">Refresh now</button><button id="kotakStop">Disconnect refresh</button><label><input id="kotakAuto" type="checkbox"> Auto refresh every 60 seconds while visible</label></div><div id="kotakResult" role="status"></div>
 <h3>Private legacy imports (read-only)</h3><div id="imports"></div><h3>Private history archive (never live)</h3><div id="history"></div></section>
 <section id="admin" hidden><h2>Super Admin · Account Management</h2><form id="invite"><label>Username<input name="username" required></label><label>Role<select name="role"><option>trader</option><option>researcher</option><option>team_lead</option></select></label><button>Create invitation</button></form><output id="inviteResult"></output><h3>Assign unverified broker account</h3><form id="assignBroker"><label>Trader username<input name="username" required></label><label>Provider<select name="provider"><option>upstox</option><option>dhan</option><option>angel</option><option>fyers</option><option>breeze</option><option>shoonya</option><option>kotak</option><option>zerodha</option><option>flattrade</option></select></label><label>Canonical account ID<input name="account" required></label><button>Assign account</button></form><h3>Central Market Data Center · stored history only</h3><button id="marketRefresh">Refresh coverage</button><div id="marketStatus"></div><h3>Users</h3><div id="users"></div><button id="next" hidden>Next page</button></section>
@@ -27,7 +28,7 @@ async function api(path,body){
  const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j;
 }
 function msg(t){$('message').textContent=t;}
-function clear(){ epoch++;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
  const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
@@ -58,6 +59,16 @@ async function operational(){
  $('kotakFetch').hidden=!b.vault_available||!$('kotakSelect').options.length;
  if($('kotakFetch').hidden|| (kotakId&&!Array.from($('kotakSelect').options).some(o=>o.value===kotakId))){stopKotakUI();$('kotakResult').replaceChildren();}
 }
+async function intentJournal(){
+ const gen=epoch;
+ try{const r=await api('/api/workspace/orders/intents');if(gen!==epoch)return;
+  $('intentJournal').replaceChildren();
+  for(const i of r.items)$('intentJournal').append(node('article',i.created_at+' · '+i.side+' '+i.quantity+' '+i.symbol+' @ ₹'+i.limit_price+' · Recorded, never sent'));
+  if(!r.items.length)$('intentJournal').textContent='No recorded intents';
+  if(r.truncated)$('intentJournal').append(node('p','Showing latest 100'));
+ }catch(e){if(gen===epoch)$('intentJournal').textContent='Journal unavailable: '+e.message;}
+}
+$('intentRefresh').onclick=intentJournal;
 async function marketStatus(){
  const gen=epoch;$('marketStatus').textContent='Checking stored data…';
  try{const r=await api('/api/admin/data-center');if(gen!==epoch)return;
@@ -75,6 +86,7 @@ async function refresh(){
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
  try{const r=await api('/api/workspace/history');if(gen!==epoch)return;$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));if(gen===epoch)detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
  if(gen!==epoch)return;try{await operational();}catch(e){msg(e.message);}
+ if(gen===epoch)await intentJournal();
  if(gen!==epoch)return;
  if(me.role==='owner'){$('admin').hidden=false;try{await users();}catch(e){msg(e.message);}if(gen===epoch)await marketStatus();}
 }

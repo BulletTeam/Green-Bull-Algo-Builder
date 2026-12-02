@@ -10,6 +10,8 @@ from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
 from execution_safety import describe,assess
+from order_intents import same_intent,public_intent
+import json
 
 # One interactive broker fetch at a time per process; no queued retries.
 KOTAK_FETCH_LOCK=Lock()
@@ -159,29 +161,58 @@ class WorkspaceMixin:
             return describe(row)
 
     def preview_order(self, token, body):
-        """Calculate an illustrative limit order value inside the account owner's session."""
         with self.workspace(token) as (connection, owner):
-            account_id = uid(body["account_id"])
-            provider = q(connection, """SELECT provider FROM gb_private.broker_accounts
-                WHERE account_id=:account AND owner_id=:owner""",
-                account=account_id, owner=owner).scalar()
-            if provider is None:
-                raise Denied("not_found")
-            symbol, exchange = ticker(body["symbol"], body["exchange"])
-            side = body["side"]
-            quantity = body["quantity"]
-            if side not in ("buy", "sell") or type(quantity) is not int or not 1 <= quantity <= 999999999:
-                raise Denied("invalid_order")
-            price = positive(body["limit_price"])
-            with localcontext() as ctx:
-                ctx.prec = 32
-                gross = price * quantity
-            policy=describe(q(connection,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
-                WHERE owner_id=:owner AND account_id=:account""",owner=owner,account=account_id).mappings().first())
-            return {"safety":assess(policy,quantity,gross),"mode": "preview", "account_id": str(account_id), "provider": provider,
-                    "symbol": symbol, "exchange": exchange, "side": side, "quantity": quantity,
-                    "limit_price": str(price), "gross_value": format(gross, "f"),
-                    "live_orders_enabled": False}
+            return self._preview_order(connection,owner,body)
+
+    def _preview_order(self,connection,owner,body):
+        account_id = uid(body["account_id"])
+        provider = q(connection, """SELECT provider FROM gb_private.broker_accounts
+            WHERE account_id=:account AND owner_id=:owner""",
+            account=account_id, owner=owner).scalar()
+        if provider is None:
+            raise Denied("not_found")
+        symbol, exchange = ticker(body["symbol"], body["exchange"])
+        side = body["side"]
+        quantity = body["quantity"]
+        if side not in ("buy", "sell") or type(quantity) is not int or not 1 <= quantity <= 999999999:
+            raise Denied("invalid_order")
+        price = positive(body["limit_price"])
+        with localcontext() as ctx:
+            ctx.prec = 32
+            gross = price * quantity
+        policy=describe(q(connection,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
+            WHERE owner_id=:owner AND account_id=:account""",owner=owner,account=account_id).mappings().first())
+        return {"safety":assess(policy,quantity,gross),"mode": "preview", "account_id": str(account_id), "provider": provider,
+                "symbol": symbol, "exchange": exchange, "side": side, "quantity": quantity,
+                "limit_price": str(price), "gross_value": format(gross, "f"),
+                "live_orders_enabled": False}
+
+    def record_order_intent(self,token,body):
+        request_id=uid(body["request_id"])
+        with self.workspace(token) as (c,u):
+            # Serialize journal appends per owner across server processes.
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="intent:"+str(u))
+            preview=self._preview_order(c,u,body)
+            row=q(c,"SELECT * FROM gb_private.order_intents WHERE owner_id=:u AND request_id=:r",
+                  u=u,r=request_id).mappings().first()
+            if row:
+                if not same_intent(row,preview):raise Denied("idempotency_conflict")
+                return public_intent(row)
+            if q(c,"SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u",u=u).scalar_one()>=1000:
+                raise Denied("intent_journal_limit")
+            row=q(c,"""INSERT INTO gb_private.order_intents(owner_id,request_id,account_id,symbol,exchange,side,
+                  quantity,limit_price,safety_at_record) VALUES(:u,:r,:a,:s,:e,:side,:n,:p,CAST(:safety AS jsonb))
+                  RETURNING *""",u=u,r=request_id,a=uid(preview["account_id"]),s=preview["symbol"],
+                  e=preview["exchange"],side=preview["side"],n=preview["quantity"],p=Decimal(preview["limit_price"]),
+                  safety=json.dumps(preview["safety"])).mappings().one()
+            return public_intent(row)
+
+    def order_intents(self,token):
+        with self.workspace(token) as (c,u):
+            rows=q(c,"""SELECT * FROM gb_private.order_intents WHERE owner_id=:u
+                         ORDER BY created_at DESC,request_id LIMIT 101""",u=u).mappings().all()
+            return {"items":[public_intent(row) for row in rows[:100]],"truncated":len(rows)>100,
+                    "live_orders_enabled":False}
 
     def kotak_snapshot(self,token,b):
         return self._kotak_snapshot(token,b,"once")
