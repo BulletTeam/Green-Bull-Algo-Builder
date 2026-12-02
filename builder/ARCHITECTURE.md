@@ -100,3 +100,6 @@
 
 ### 2026-12-02 — Account authentication foundation
 `97a_store_core.py`: `AuthAccountStore` adds SQLite `auth_accounts(user_id, password_hash)`, explicit provisioning, password verification with dummy hash for unknown IDs, login issuing a session, and logout revoking it. Source commit `03de0ca`। Public registration intentionally absent; profile ownership binding, trusted provisioning CLI, HTTP integration, rate limiting, rebuild and tests pending. Do not expose server publicly.
+
+### 2026-12-02 — Authentication regression tests
+`builder/tests/test_auth_foundation.py` covers password salts/verification, invalid credentials, hashed session storage, expiry and logout. Run `python -m unittest discover -s builder/tests -p test_auth_foundation.py` from repository root. Test commit `f39b50a`; execution not yet verified. HTTP integration and generated rebuild remain pending.
