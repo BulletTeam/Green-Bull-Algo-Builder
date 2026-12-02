@@ -53,6 +53,8 @@ def exercise_market(pools,root):
             assert data["instrument"]["isin"]=="INE000A01001"
             assert data["bars"][1]["volume"] is None and data["metrics"]["bar_count"]==2
             assert data["live"] is False and data["ai_status"]=="not_connected"
+            assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
+            assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
             assert c.post(research,json={"symbol":"MISSING","exchange":"NSE"}).json()["status"]=="catalog_unavailable"
             assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE","owner_id":"fake"}).status_code==400

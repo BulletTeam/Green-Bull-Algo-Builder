@@ -103,6 +103,15 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#researchCrosshair")).to_contain_text("Volume Unavailable")
             expect(page.locator("#researchAIStatus")).to_contain_text("AI not connected")
             expect(page.locator("#researchMetrics")).to_contain_text("SMA 20")
+            expect(page.locator("#researchRiskMetrics")).to_contain_text("ATR 14")
+            expect(page.locator("#researchRiskMetrics")).to_contain_text("Sample max drawdown %")
+            assert page.locator("#researchAI").bounding_box()["y"] > page.locator(".instrument-mini").bounding_box()["y"]
+            page.set_viewport_size({"width":1440,"height":900})
+            expect(page.locator("#instrumentHome")).to_have_css("display","grid")
+            assert page.locator("#researchAI").bounding_box()["x"] > page.locator(".instrument-mini").bounding_box()["x"]
+            assert page.locator("#researchTechnical").bounding_box()["x"] > page.locator("#researchAI").bounding_box()["x"]
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width":390,"height":844})
             page.locator("#instrumentBack").click()
             expect(page.locator("#researchMini svg")).to_have_count(0)
             expect(page.locator("#brokerToken")).to_be_visible()

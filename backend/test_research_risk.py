@@ -1,0 +1,39 @@
+import unittest
+from research_risk import risk_metrics
+
+
+def rows(values):
+    return [dict(close=str(p), high=str(p+1), low=str(p-1)) for p in values]
+
+
+class Tests(unittest.TestCase):
+    def test_empty_and_short(self):
+        self.assertTrue(all(v is None for v in risk_metrics([]).values()))
+        self.assertIsNone(risk_metrics(rows([100]))['sample_max_drawdown_pct'])
+
+    def test_flat(self):
+        r=risk_metrics(rows([100]*21))
+        self.assertEqual(r['atr14'],'2.0000')
+        self.assertEqual(r['return_volatility20_pct'],'0.0000')
+        self.assertEqual(r['bollinger20_upper'],'100.0000')
+        self.assertEqual(r['bollinger20_lower'],'100.0000')
+
+    def test_drawdown(self):
+        self.assertEqual(risk_metrics(rows([100,120,90,110,80]))['sample_max_drawdown_pct'],'33.3333')
+        self.assertEqual(risk_metrics(rows([100,110,120]))['sample_max_drawdown_pct'],'0.0000')
+
+    def test_gap_true_range(self):
+        self.assertEqual(risk_metrics(rows([100,120]+[120]*13))['atr14'],'3.3571')
+
+    def test_bollinger_population(self):
+        r=risk_metrics(rows([90,110]*10))
+        self.assertEqual(r['bollinger20_mid'],'100.0000')
+        self.assertEqual(r['bollinger20_upper'],'120.0000')
+        self.assertEqual(r['bollinger20_lower'],'80.0000')
+        self.assertIsNone(r['return_volatility20_pct'])
+
+    def test_volatility_sample(self):
+        r=risk_metrics(rows([100,110]*10+[100]))
+        self.assertEqual(r['return_volatility20_pct'],'9.7934')
+
+if __name__=='__main__':unittest.main()
