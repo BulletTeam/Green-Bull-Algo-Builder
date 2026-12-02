@@ -97,3 +97,6 @@
 
 ### 2026-12-02 — Persistent session foundation
 `97a_store_core.py`: `AuthSessionStore(path)` creates SQLite `auth_sessions(digest, user_id, expires)` with expiry index. `issue` returns random token, stores SHA256 digest only; default TTL 3600s, maximum 86400s. `resolve` rejects expired/invalid tokens; `revoke` and `revoke_user` invalidate sessions. Source commit `525f8bf`। HTTP login/logout, user verification, UI, generated rebuild and tests pending; not an active authentication system.
+
+### 2026-12-02 — Account authentication foundation
+`97a_store_core.py`: `AuthAccountStore` adds SQLite `auth_accounts(user_id, password_hash)`, explicit provisioning, password verification with dummy hash for unknown IDs, login issuing a session, and logout revoking it. Source commit `03de0ca`। Public registration intentionally absent; profile ownership binding, trusted provisioning CLI, HTTP integration, rate limiting, rebuild and tests pending. Do not expose server publicly.
