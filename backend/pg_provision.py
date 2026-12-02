@@ -16,11 +16,12 @@ import psycopg
 from psycopg import sql
 from sqlalchemy import text
 from pg_runtime import RuntimePool,SERVICES
+from pg_migrate import DATABASES as MIGRATION_DATABASES, HEADS
 from credential_vault import LocalVault,private_dir
 
 DEFAULT_DIR=Path.home()/"greenbull-private"/"runtime"
 LOCK_ID=573418682
-DATABASES={"gb_core":"core_008","gb_market":"market_002"}
+DATABASES={database:HEADS[name] for name,database in MIGRATION_DATABASES.items()}
 
 @contextlib.contextmanager
 def locked(directory):

@@ -13,6 +13,11 @@ class Tests(unittest.TestCase):
         for name in ('core', 'market'):
             self.assertEqual(ScriptDirectory.from_config(config_for(name)).get_current_head(), HEADS[name])
 
+    def test_provisioning_schema_matches_migration_heads(self):
+        from pg_migrate import DATABASES
+        from pg_provision import DATABASES as required
+        self.assertEqual(required,{database: HEADS[name] for name,database in DATABASES.items()})
+
     def test_offline_sql(self):
         for name in ('core', 'market'):
             with self.subTest(name=name):

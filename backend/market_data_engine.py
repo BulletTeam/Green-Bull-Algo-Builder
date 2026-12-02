@@ -4,6 +4,7 @@ from threading import Lock
 from time import monotonic_ns, time_ns
 from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
 from groww_stream import GrowwLtpSnapshots, SEGMENTS
+from groww_callback import GrowwCallbackInbox
 from observation_candles import ObservationCandles
 
 
@@ -55,7 +56,10 @@ class MarketDataEngine:
     """Process-local, trusted backend only. No broker credentials or network routes.
 
     An injected session factory must yield an already subscribed and authorized SDK
-    feed plus a cleanup callback. It must bound its own network operations.
+    feed plus a cleanup callback. In callback mode the factory receives an inbox,
+    subscribes a fresh authorized SDK feed, starts its transport, and returns
+    cleanup that stops it. The factory must bound operations and clean partial
+    startup failures. The engine does not assume the SDK has a stop method.
     """
     def __init__(self, registry=None, *, history_limit=120):
         if type(history_limit) is not int or not 1 <= history_limit <= 1000:
@@ -69,7 +73,8 @@ class MarketDataEngine:
     def start_groww(self, key, revision, instruments, open_feed, *,
                     interval_seconds=1, poll_ms=100, max_age_ms=2000,
                     attempts=2, retry_ms=1000, strategy_handlers=None,
-                    wall_clock=lambda:time_ns()//1000000):
+                    wall_clock=lambda:time_ns()//1000000, callback_mode=False):
+        if type(callback_mode) is not bool:raise ValueError('invalid callback mode')
         if not isinstance(key, FeedKey) or key.provider != 'groww' or not callable(open_feed):
             raise ValueError('invalid feed scope or factory')
         if (type(poll_ms) is not int or not 50<=poll_ms<=5000 or
@@ -88,27 +93,40 @@ class MarketDataEngine:
                     ctx.check()
                     gen=None
                     cleanup=None
+                    inbox=None
                     try:
                         adapter=GrowwLtpSnapshots(subscriptions,max_age_ms)
-                        feed,cleanup=open_feed(adapter.subscriptions())
+                        if callback_mode:
+                            inbox=GrowwCallbackInbox(subscriptions,max_age_ms=max_age_ms,wall_clock=wall_clock)
+                            cleanup=open_feed(inbox)
+                            if not callable(cleanup) or not inbox.bound:
+                                raise ValueError('invalid callback lifecycle')
+                        else:
+                            feed,cleanup=open_feed(adapter.subscriptions())
                         ctx.check()
                         gen=ctx.connected()
                         history.activate(gen)
                         while not ctx.cancel.is_set():
-                            snapshot=feed.get_ltp()
-                            received=monotonic_ns()
-                            rows=adapter.normalize(snapshot,wall_clock())
+                            if inbox is not None:
+                                batch=inbox.take(ctx.cancel)
+                                if batch is None:return
+                                rows,received=batch
+                            else:
+                                snapshot=feed.get_ltp()
+                                received=monotonic_ns()
+                                rows=adapter.normalize(snapshot,wall_clock())
                             if rows:
                                 ctx.publish(gen,rows,received)
                                 history.push(gen,rows)
-                            ctx.cancel.wait(poll_ms/1000)
+                            if inbox is None:ctx.cancel.wait(poll_ms/1000)
                         return
                     except (ConnectionError,TimeoutError):
                         if attempt+1>=attempts:raise
                     finally:
                         history.invalidate()
                         if gen is not None:ctx.disconnected(gen)
-                        if cleanup is not None:cleanup()
+                        if inbox is not None:inbox.close()
+                        if callable(cleanup):cleanup()
                     if ctx.cancel.wait(retry_ms/1000):return
             finally:
                 history.invalidate()
