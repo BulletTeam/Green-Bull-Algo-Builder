@@ -68,3 +68,29 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse((self.destination / "manifest.json").exists())
         with self.assertRaises(FileNotFoundError):
             backup.verify(self.destination)
+
+    def test_restore_rehearsal_preserves_source_and_backup(self):
+        expected = backup.create(self.source, self.destination)
+        original = self.source.read_bytes()
+        scratch = self.root / "scratch"
+        scratch.mkdir(mode=0o700)
+        self.assertEqual(backup.rehearse(self.destination, scratch),
+                         {**expected, "restore_rehearsal": "passed"})
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(backup.verify(self.destination), expected)
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_restore_rehearsal_refuses_tampering_and_unsafe_scratch(self):
+        backup.create(self.source, self.destination)
+        with self.assertRaises(ValueError):
+            backup.rehearse(self.destination, self.destination)
+        scratch = self.root / "scratch"
+        scratch.mkdir(mode=0o755)
+        with self.assertRaises(PermissionError):
+            backup.rehearse(self.destination, scratch)
+        scratch.chmod(0o700)
+        with (self.destination / "snapshot.db").open("ab") as f:
+            f.write(b"tampered")
+        with self.assertRaises(ValueError):
+            backup.rehearse(self.destination, scratch)
+        self.assertEqual(list(scratch.iterdir()), [])
