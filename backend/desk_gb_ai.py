@@ -1,12 +1,12 @@
 """Authenticated desk GB AI read-only command interface."""
 AI_HTML = """
 <section id="gbPanel" hidden>
-<div class="gb-ai-header"><h2>GB AI</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
+<div class="gb-ai-header"><h2>GB AI v5</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
 <p>Green Bull AI · Hey GB</p><p id="gbContext"></p>
 <p>Read-only command assistant. AI model and voice activation are not connected. No microphone access.</p>
 <form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
-<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button></div>
-<div id="gbResult" role="status" aria-live="polite"></div>
+<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button></div>
+<div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
 AI_CSS = """
@@ -15,12 +15,33 @@ AI_CSS = """
 #gbPanel{background:#121d24;color:#e7f4ea;border:1px solid #367762}
 .gb-ai-header{display:flex;align-items:center;justify-content:space-between;gap:12px}.gb-ai-header h2{margin:0;color:#80e2bc}
 .gb-ai-quick{display:flex;gap:6px;flex-wrap:wrap}.gb-ai-quick button{font-size:13px}
-#gbResult{overflow-wrap:anywhere}#gbResult p{margin:8px 0}#gbResult ul{padding-left:22px}
+#gbResult{overflow-wrap:anywhere}#gbResult p{margin:8px 0}#gbResult ul{padding-left:22px}#gbValidation{border:1px solid #367762;border-radius:8px;padding:12px;margin-top:12px}#gbValidationResult{overflow-wrap:anywhere}.gb-replay-scroll{overflow-x:auto;max-width:100%}.gb-replay-scroll table{border-collapse:collapse;width:100%;font-size:12px}.gb-replay-scroll th,.gb-replay-scroll td{padding:7px;text-align:left;border-bottom:1px solid #394052;white-space:nowrap}
 """
 AI_JS = r"""
 let gbRevision=0;
+function clearGBValidation(){$('gbValidation').hidden=true;$('gbValidationResult').replaceChildren();}
+function drawGBValidation(v){
+ const host=$('gbValidationResult');host.replaceChildren();$('gbValidation').hidden=false;
+ if(v.live!==false||v.execution_eligible!==false||v.point_in_time_verified!==false)throw Error('Invalid validation scope');
+ host.append(node('p','Fixed rule: '+v.rule),node('p','SMA20 > SMA50 and Kaufman ER14 ≥ 0.30; next observed open to open, '+v.horizon_observations+' observations; illustrative '+v.cost_bps_per_side+' bps per side.'));
+ if(v.status==='insufficient_history')host.append(node('p','Insufficient history · at least 81 stored observations required. No performance estimated.'));
+ else{
+  host.append(node('p','Non-overlapping periods: '+v.sample_count+' · Active long periods: '+v.active_count));
+  const metrics=node('div','');metrics.className='research-grid';
+  for(const [key,label] of [['strategy_return_pct','Rule net return %'],['benchmark_return_pct','Always-long rolling benchmark %'],['excess_return_pp','Excess return (pp)'],['endpoint_drawdown_pct','Endpoint drawdown %'],['active_win_rate_pct','Active win rate %']]){
+   const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',v.metrics[key]??'Unavailable'));metrics.append(box);
+  }
+  host.append(metrics);
+  const wrap=node('div','');wrap.className='gb-replay-scroll';const table=node('table',''),head=node('thead',''),hr=node('tr',''),body=node('tbody','');
+  const cols=[['signal_day','Signal date'],['entry_day','Entry open'],['exit_day','Exit open'],['signal','Rule'],['efficiency_ratio14','ER14'],['net_return_pct','Rule net %'],['benchmark_return_pct','Benchmark %'],['strategy_index','Rule index'],['benchmark_index','Benchmark index']];
+  for(const [,label] of cols)hr.append(node('th',label));head.append(hr);
+  for(const p of v.periods){const row=node('tr','');for(const [key] of cols)row.append(node('td',p[key]??'Unavailable'));body.append(row);}
+  table.append(head,body);wrap.append(table);host.append(wrap);
+ }
+ for(const warning of v.limitations)host.append(node('p',warning));
+}
 function resetGB(){
- gbRevision++;$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
+ gbRevision++;clearGBValidation();$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
 }
 function openGB(){
  if($('workspace').hidden)return;
@@ -32,13 +53,14 @@ function openGB(){
 }
 $('gbLauncher').onclick=openGB;
 $('gbResearchOpen').onclick=openGB;
+$('gbBacktestOpen').onclick=()=>{openGB();$('gbCommand').value='Hey GB backtest';$('gbForm').requestSubmit();};
 $('gbClose').onclick=resetGB;
-for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
-$('gbCommand').oninput=()=>{gbRevision++;$('gbResult').replaceChildren();$('gbSubmit').disabled=false;};
+for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
+$('gbCommand').oninput=()=>{gbRevision++;clearGBValidation();$('gbResult').replaceChildren();$('gbSubmit').disabled=false;};
 $('gbForm').onsubmit=async e=>{
  e.preventDefault();if($('workspace').hidden||$('gbPanel').hidden)return;
  const gen=epoch,rev=++gbRevision,context=instrumentSelection?{...instrumentSelection}:null;
- $('gbSubmit').disabled=true;$('gbResult').textContent='Checking stored evidence…';
+ clearGBValidation();$('gbSubmit').disabled=true;$('gbResult').textContent='Checking stored evidence…';
  try{
   const r=await api('/api/workspace/gb-ai/command',{command:$('gbCommand').value,context});
   if(gen!==epoch||rev!==gbRevision||$('gbPanel').hidden||JSON.stringify(context)!==JSON.stringify(instrumentSelection))return;
@@ -48,9 +70,11 @@ $('gbForm').onsubmit=async e=>{
   if(r.source)result.append(node('p','Source: '+r.source+' · As of: '+(r.as_of||'Unavailable')));
   if(r.fetched_at)result.append(node('p','Fetched: '+r.fetched_at));
   if(r.evidence.length){const list=node('ul','');for(const v of r.evidence)list.append(node('li',v.label+': '+(v.value??'Unavailable')));result.append(list);}
+  if(r.rule_analysis)result.append(node('p','Historical rule state (not an order): '+r.rule_analysis.signal+' · ER14 '+r.rule_analysis.efficiency_ratio14+' · '+r.rule_analysis.as_of));
+  if(r.validation)drawGBValidation(r.validation);
   for(const warning of r.limitations||[])result.append(node('p',warning));
   if(r.task==='help'||r.task==='unsupported'){const list=node('ul','');for(const cmd of r.commands)list.append(node('li',cmd));result.append(list);}
- }catch(e){if(gen===epoch&&rev===gbRevision)$('gbResult').textContent=e.message;}
+ }catch(e){if(gen===epoch&&rev===gbRevision){clearGBValidation();$('gbResult').textContent=e.message;}}
  finally{if(gen===epoch&&rev===gbRevision)$('gbSubmit').disabled=false;}
 };
 """

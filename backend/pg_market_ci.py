@@ -62,6 +62,12 @@ def exercise_market(pools,root):
             assert gb.json()["brand"]=="GB AI" and gb.json()["as_of"]=="2026-01-06"
             assert gb.json()["model_connected"] is False and gb.json()["execution_eligible"] is False
             assert gb.json()["evidence"][0]["value"] is None
+            bt=c.post(command,json={"command":"Hey GB backtest","context":{"symbol":"FIXTUREA","exchange":"NSE"}})
+            assert bt.status_code==200,bt.text
+            assert bt.json()["research_version"]=="v5_foundation"
+            assert bt.json()["validation"]["status"]=="insufficient_history"
+            assert bt.json()["validation"]["metrics"] is None and bt.json()["rule_analysis"] is None
+            assert bt.json()["validation"]["execution_eligible"] is False
             assert c.post(command,json={"command":"Hey GB buy NSE:FIXTUREA","context":None}).json()["task"]=="unsupported"
             assert c.post(command,json={"command":"Hey GB","context":{"owner_id":"fake"}}).status_code==400
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"

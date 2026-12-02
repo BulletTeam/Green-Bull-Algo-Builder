@@ -1,0 +1,54 @@
+import unittest
+from datetime import date, timedelta
+from decimal import Decimal as D
+from gb_ai_validation import replay, _er14, current_rule
+
+
+def rows(n, price=lambda i:100+i):
+    return [dict(day=(date(2025,1,1)+timedelta(days=i)).isoformat(),
+                 open=str(price(i)),high=str(price(i)),low=str(price(i)),close=str(price(i))) for i in range(n)]
+
+
+class Tests(unittest.TestCase):
+    def test_insufficient(self):
+        for n in (0,50,80):
+            r=replay(rows(n));self.assertEqual(r['status'],'insufficient_history');self.assertIsNone(r['metrics'])
+
+    def test_uptrend(self):
+        r=replay(rows(81));self.assertEqual(r['sample_count'],6);self.assertEqual(r['active_count'],6)
+        self.assertEqual(r['metrics']['excess_return_pp'],'0.0000')
+        self.assertEqual(r['metrics']['active_win_rate_pct'],'100.0000')
+        self.assertEqual(r['periods'][0]['signal_day'],rows(81)[49]['day'])
+        self.assertEqual(r['periods'][0]['net_return_pct'],'3.1269')
+        self.assertFalse(r['point_in_time_verified']);self.assertFalse(r['execution_eligible'])
+
+    def test_cash_and_cost(self):
+        r=replay(rows(81,lambda i:100));self.assertEqual(r['active_count'],0)
+        self.assertEqual(r['metrics']['strategy_return_pct'],'0.0000')
+        self.assertIsNone(r['metrics']['active_win_rate_pct'])
+        self.assertEqual(r['periods'][0]['benchmark_return_pct'],'-0.1998')
+        self.assertEqual(_er14([D(100)]*15),0)
+
+    def test_future_cannot_change_past_signal(self):
+        a=rows(81);b=rows(81,lambda i:100+i if i<50 else 300-i)
+        p,q=replay(a)['periods'][0],replay(b)['periods'][0]
+        self.assertEqual((p['signal'],p['efficiency_ratio14']),(q['signal'],q['efficiency_ratio14']))
+        self.assertNotEqual(p['net_return_pct'],q['net_return_pct'])
+
+    def test_endpoint_drawdown(self):
+        r=replay(rows(81,lambda i:100+i if i<51 else 151-(i-50)*3))
+        self.assertGreater(D(r['metrics']['endpoint_drawdown_pct']),0)
+
+    def test_current_matches_replay(self):
+        a=rows(81)
+        self.assertIsNone(current_rule(a[:49]))
+        c=current_rule(a[:50]);p=replay(a)['periods'][0]
+        self.assertEqual((c['signal'],c['as_of'],c['efficiency_ratio14']),
+                         (p['signal'],p['signal_day'],p['efficiency_ratio14']))
+
+    def test_reject_bad_history(self):
+        a=rows(81);a[3]['day']=a[2]['day']
+        with self.assertRaises(ValueError):replay(a)
+        with self.assertRaises(ValueError):replay(rows(121))
+
+if __name__=='__main__':unittest.main()
