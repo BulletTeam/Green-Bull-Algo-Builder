@@ -62,6 +62,20 @@ def exercise(pools):
         assert d.get("/api/workspace/notes").status_code==401
         assert login(d,"bob").status_code==401
         assert a.post("/api/admin/deactivate",json={"username":"owner"}).status_code==403
+        assert d.get("/api/admin/users").status_code==401
+        assert a.get("/").status_code==200
+        assert "Super Admin" in a.get("/").text and "frame-ancestors 'none'" in a.get("/").headers["content-security-policy"]
+        assert a.get("/desk.js").status_code==200
+        users=a.get("/api/admin/users").json()["items"]
+        assert any(u["username"]=="bob" and not u["active"] for u in users)
+        assert all(set(u)=={"username","role","active","created_at"} for u in users)
+        old=d.cookies[COOKIE]
+        assert a.post("/api/admin/reactivate",json={"username":"bob"}).status_code==200
+        assert d.get("/api/auth/me",headers={"Cookie":COOKIE+"="+old}).status_code==401
+        assert login(d,"bob").status_code==200
+        assert d.get("/api/admin/users").status_code==403
+        assert d.post("/api/admin/reactivate",json={"username":"alice"}).status_code==403
+        print("ADMIN HTTP PASS: owner account listing/reactivation, old session denied, secure panel assets",flush=True)
         assert a.get("/api/meta").status_code==404
         assert a.get("/api/pm/status").status_code==404
         raw=invite(a,"concurrent")

@@ -20,7 +20,7 @@ from credential_vault import LocalVault,private_dir
 
 DEFAULT_DIR=Path.home()/"greenbull-private"/"runtime"
 LOCK_ID=573418682
-DATABASES={"gb_core":"core_002","gb_market":"market_001"}
+DATABASES={"gb_core":"core_003","gb_market":"market_001"}
 
 @contextlib.contextmanager
 def locked(directory):

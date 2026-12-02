@@ -21,6 +21,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         raise ValueError('Set an exact HTTPS origin, with no trailing slash')
     auth = auth if auth is not None else DeskAuth(db, **({'clock': clock} if clock else {}))
     private_workspace=all(hasattr(auth,k) for k in ('notes','add_note','delete_note','deactivate'))
+    admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
@@ -32,6 +33,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if admin_panel:
+                    if path=='/api/admin/users':
+                        return response(await run_in_threadpool(auth.admin_users,token,request.query_params.get('after','')))
+                    if path=='/api/workspace/imports':
+                        return response(await run_in_threadpool(auth.imports,token))
+                    if path=='/api/workspace/imports/snapshot':
+                        return response(await run_in_threadpool(auth.import_snapshot,token,request.query_params.get('source_id','')))
                 if path=='/api/workspace/notes' and private_workspace:
                     return response(await run_in_threadpool(auth.notes,token))
                 return response(await run_in_threadpool(auth.me, token))
@@ -63,6 +71,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if admin_panel and path=='/api/admin/reactivate' and set(body)=={'username'}:
+                return response(await run_in_threadpool(auth.reactivate,token,body['username']))
             if private_workspace:
                 if path=='/api/admin/deactivate' and set(body)=={'username'}:
                     return response(await run_in_threadpool(auth.deactivate,token,body['username']))
@@ -85,6 +95,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
     if private_workspace:
         routes.extend([Route('/api/workspace/notes',dispatch,methods=['GET','POST']),Route('/api/workspace/notes/delete',dispatch,methods=['POST']),Route('/api/admin/deactivate',dispatch,methods=['POST'])])
+    if admin_panel:
+        from pg_admin_panel import panel_routes
+        routes.extend([Route('/api/admin/users',dispatch,methods=['GET']),Route('/api/admin/reactivate',dispatch,methods=['POST']),
+                       Route('/api/workspace/imports',dispatch,methods=['GET']),Route('/api/workspace/imports/snapshot',dispatch,methods=['GET'])])
+        routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
 

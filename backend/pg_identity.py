@@ -160,6 +160,44 @@ class PgIdentity:
             self.audit(c,actor["uid"],"deactivate",name)
         return {"ok":True}
 
+    def admin_users(self,token,after=""):
+        if after:after=username(after)
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            rows=query(c,"""SELECT username,role,active,created_at FROM gb_identity.users
+                WHERE username>:a ORDER BY username LIMIT 101""",a=after).mappings().all()
+            return {"items":[{"username":r["username"],"role":r["role"],"active":r["active"],"created_at":r["created_at"].isoformat()} for r in rows[:100]],
+                    "next":rows[99]["username"] if len(rows)>100 else None}
+
+    def reactivate(self,token,name):
+        name=username(name)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT uid FROM gb_identity.users WHERE username=:n AND role<>'owner' FOR UPDATE",n=name).first()
+            if not row:raise Denied("forbidden")
+            # Old sessions remain revoked; fresh password login required.
+            query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
+            query(c,"UPDATE gb_identity.users SET active=true WHERE uid=:u",u=row[0])
+            self.audit(c,actor["uid"],"reactivate",name)
+        return {"ok":True}
+
+    def imports(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT source_id,legacy_user,snapshot_hash,created_at,
+                jsonb_array_length(payload->'records'->'portfolios') AS holdings,
+                jsonb_array_length(payload->'records'->'watchlists') AS watchlists
+                FROM gb_private.legacy_imports ORDER BY created_at DESC LIMIT 100""").mappings().all()
+            return {"items":[{**dict(r),"source_id":str(r["source_id"]),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def import_snapshot(self,token,source_id):
+        try:s=uuid.UUID(source_id)
+        except (TypeError,ValueError,AttributeError):raise Denied("not_found") from None
+        with self.workspace(token) as (c,uid):
+            row=query(c,"SELECT payload FROM gb_private.legacy_imports WHERE source_id=:s",s=s).scalar()
+            if row is None:raise Denied("not_found")
+            return row
+
     @contextmanager
     def workspace(self,token):
         # Keep the identity row/session share lock until the workspace

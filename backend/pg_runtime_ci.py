@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from pg_migrate import migrate,config_for
 from alembic import command
 from pg_identity_ci import exercise
+from legacy_import_ci import exercise_import
 from pg_runtime import RuntimePool,SERVICES
 
 def main():
@@ -46,6 +47,7 @@ def main():
             pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
         print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
         exercise(pools)
+        exercise_import(pools,Path(tmp.name))
         u,v=uuid.uuid4(),uuid.uuid4()
         with pools["identity"].transaction() as c:
             for uid,name in ((u,"test_one"),(v,"test_two")):
