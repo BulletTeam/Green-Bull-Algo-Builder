@@ -132,3 +132,6 @@ Paper ট্যাবে "📈 লাইভ চার্ট" কার্ড, �
 
 ### 2026-12-02 — Profile secret export restriction
 `builder/src_py/98d_jobs_server.py`: profile GET (`include_secrets=1`) এবং POST (truthy `include_secrets`) এখন HTTP 403 ফেরত দেয়। সাধারণ secret-free backup অপরিবর্তিত রাখার উদ্দেশ্য। Secure authentication ও পূর্ণ export-path audit শেষ না হওয়া পর্যন্ত secret export নিষিদ্ধ। Source commits `c0615b1`, `4df1816`; generated builder rebuild এবং runtime/regression tests বাকি। এটি পূর্ণ authentication নয়।
+
+### 2026-12-02 — Authentication primitives
+`97a_store_core.py`: `auth_hash_password`, `auth_verify_password` (PBKDF2-HMAC-SHA256, 600000 iterations, random 16-byte salt, constant-time comparison), `auth_new_session_token` (32 random bytes), `auth_session_digest` (SHA256). Source commit `258c336`। এখনও login route, persistent session storage, expiry, revocation, authorization, rate limiting, UI, rebuild ও tests যুক্ত/যাচাই করা হয়নি; public deployment নিষিদ্ধ।
