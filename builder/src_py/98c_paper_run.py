@@ -27,7 +27,8 @@ def paper_live(sess):
     LS.slot = slot
     if binding.get("authority")=="postgresql":
         LS.basket_offsets=bound_basket_offsets(sess["settings"])
-        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets) else 1
+        LS.basket_dynamic=bound_basket_dynamic(sess["settings"])
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -282,13 +283,27 @@ def bound_basket_offsets(st):
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
         for leg in case["legs"]:
-            if leg["exp"] not in ("near","next") or leg["strike"]["mode"]!="offset":
-                raise ValueError("Basket runtime requires listed near/next expiry fixed strike offsets")
+            sk=leg["strike"]
+            if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
+                raise ValueError("Unsupported basket expiry or strike selection")
+            if sk["mode"] in ("prem","delta"):
+                basket_search_steps(sk.get("search_steps",45))
+                target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid basket dynamic strike target")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
                     or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
                 raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
-            offsets.add((leg["opt"],int(leg["strike"]["off"]),leg["exp"]))
+            if sk["mode"]=="offset":
+                offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
+
+
+def bound_basket_dynamic(st):
+    """Only call after bound_basket_offsets has validated the strategy."""
+    return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+                   for case in st["cases"] if case["on"] and len(case["legs"])>=2
+                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
 
 
 def _paper_start(payload, *, trusted=None):
