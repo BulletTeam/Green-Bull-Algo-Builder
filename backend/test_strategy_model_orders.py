@@ -39,7 +39,10 @@ class ModelOrders(unittest.TestCase):
         c.execute.return_value.mappings.return_value.all.return_value=[]
         def filled(_c,_owner,event):
             return {"state":"simulated_filled","filled_quantity":event.quantity,
-                    "filled_notional":str(Decimal(event.price)*event.quantity)}
+                    "filled_notional":str(Decimal(event.price)*event.quantity),
+                    "request_id":str(event.request_id),"account_id":str(event.account),
+                    "remaining_quantity":0,"execution_mode":"paper",
+                    "synthetic_only":True,"execution_eligible":False,"live_orders_enabled":False}
         module="gb_backend.execution.strategy_model_orders"
         with patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}), \
              patch(module+".record_paper_event",side_effect=filled):
@@ -148,7 +151,7 @@ class ModelOrders(unittest.TestCase):
                    "filled_notional":str(Decimal(event.price)*event.quantity),
                    "request_id":str(event.request_id),"account_id":str(account),
                    "remaining_quantity":0,"execution_mode":"paper",
-                   "synthetic_only":True,"live_orders_enabled":False}
+                   "synthetic_only":True,"execution_eligible":False,"live_orders_enabled":False}
             states[event.request_id]=state
             return state
         with patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}), \
@@ -190,6 +193,22 @@ class ModelOrders(unittest.TestCase):
         candidate["today"][0]["open"]=False
         candidate["today"][0]["rem"]=0
         candidate["today"][0]["exit_details"][-1].update(kind="exit",minute=self.start+2,price=110)
+        # A normal tick must refuse invalid provenance before committing
+        # the next exit even when numerical fill totals are correct.
+        rid=rows[0]["request_id"]
+        for field,bad in (("execution_mode","live"),("synthetic_only",False),
+                          ("execution_eligible",True),("live_orders_enabled",True),
+                          ("request_id",str(uuid4())),("account_id",str(uuid4())),
+                          ("remaining_quantity",False),("filled_quantity",True)):
+            original=states[rid][field]
+            states[rid][field]=bad
+            with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
+                 patch(module+".begin_paper_intent") as begin, \
+                 patch(module+".record_paper_event") as fill:
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError,"scope or provenance"):
+                    commit_model_orders(c,owner,self.run,account,self.s,candidate,self.contracts,"NSE")
+                begin.assert_not_called();fill.assert_not_called()
+            states[rid][field]=original
         with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
              patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}) as begin, \
              patch(module+".record_paper_event",side_effect=filled) as fill:
