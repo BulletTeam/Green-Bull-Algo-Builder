@@ -84,5 +84,66 @@ class LocalStartTests(unittest.TestCase):
         second.kill.assert_called_once()
 
 
+    @patch("local_start.time.sleep")
+    @patch("local_start.subprocess.Popen")
+    def test_bounded_restart_reaps_pair_before_relaunch(self, popen, sleep):
+        first, peer, restarted, last = [Mock() for _ in range(4)]
+        first.poll.return_value=3
+        peer.poll.return_value=None
+        restarted.poll.return_value=7
+        last.poll.return_value=None
+        children=iter([first,peer,restarted,last])
+        def launch(*args,**kwargs):
+            child=next(children)
+            if child is restarted:
+                first.wait.assert_called_once_with(timeout=5)
+                peer.wait.assert_called_once_with(timeout=5)
+            return child
+        popen.side_effect=launch
+        self.assertEqual(local_start.supervise([(["one"],"."),(["two"],".")],restart_attempts=1),7)
+        self.assertEqual(popen.call_count,4)
+        peer.terminate.assert_called_once()
+        last.terminate.assert_called_once()
+        self.assertEqual(sleep.call_count,10)
+
+    @patch("local_start.subprocess.Popen")
+    def test_clean_exit_does_not_restart(self,popen):
+        child=Mock()
+        child.poll.return_value=0
+        popen.return_value=child
+        self.assertEqual(local_start.supervise([(["one"],".")],restart_attempts=5),1)
+        popen.assert_called_once()
+
+    @patch("local_start.time.sleep")
+    @patch("local_start.subprocess.Popen")
+    def test_interrupt_backoff_does_not_restart(self,popen,sleep):
+        child=Mock()
+        child.poll.return_value=2
+        popen.return_value=child
+        sleep.side_effect=KeyboardInterrupt
+        self.assertEqual(local_start.supervise([(["one"],".")],restart_attempts=2),130)
+        popen.assert_called_once()
+        child.wait.assert_called_once_with(timeout=5)
+
+    @patch("local_start.time.sleep")
+    @patch("local_start.subprocess.Popen")
+    @patch("local_start.signal.signal")
+    def test_sigterm_backoff_does_not_restart(self,signal,popen,sleep):
+        child=Mock()
+        child.poll.return_value=2
+        popen.return_value=child
+        def terminate(_):
+            signal.call_args_list[0].args[1](15,None)
+        sleep.side_effect=terminate
+        self.assertEqual(local_start.supervise([(["one"],".")],restart_attempts=2),130)
+        popen.assert_called_once()
+
+    @patch("local_start.supervise",return_value=0)
+    def test_restart_cli_is_explicit(self,supervise):
+        self.assertEqual(local_start.main(["both","--restart-attempts","3"]),0)
+        self.assertEqual(supervise.call_args.kwargs,{"restart_attempts":3})
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            local_start.main(["market","--restart-attempts","1"])
+
 if __name__ == "__main__":
     unittest.main()
