@@ -527,6 +527,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
+                "lot_size": int(lot), "liquidity": option_liquidity(D,(ex,cs["opt"],float(stk)),min(te,int(ct[0][j])),r["qty"],lot,slip),
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),

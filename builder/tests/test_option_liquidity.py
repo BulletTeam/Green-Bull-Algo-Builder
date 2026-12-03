@@ -1,0 +1,94 @@
+"""Historical option evidence is contract-specific, causal, and never execution approval."""
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import algo_builder as gb
+
+
+class Tests(unittest.TestCase):
+    def fixture(self, root, legacy=False):
+        day=gb.day_int("2026-12-03")
+        expiry=gb.day_int("2026-12-10")
+        start=day*1440+555
+        with sqlite3.connect(Path(root)/"gb.db") as c:
+            c.execute("CREATE TABLE bars(instr,t,o,h,l,c,v)")
+            c.executemany("INSERT INTO bars VALUES(?,?,?,?,?,?,?)",
+                          [("N50",start+i,24000,24001,23999,24000,10) for i in range(3)])
+        with sqlite3.connect(Path(root)/"gb_opt.db") as c:
+            c.execute("CREATE TABLE contracts(cid,instr,expiry,otype,strike,lot)")
+            c.executemany("INSERT INTO contracts VALUES(?,?,?,?,?,?)",[
+                (1,"N50","2026-12-10","CE",24000,65),
+                (2,"N50","2026-12-10","PE",24000,50)])
+            c.execute("CREATE TABLE obars(cid,t,o,h,l,c"+("" if legacy else ",v,oi")+")")
+            for cid in (1,2):
+                for i,v in enumerate((100,999999,0)):
+                    row=(cid,start+i,10000,10100,9900,10000)
+                    if not legacy:row+=(v*cid,700 if i==0 else None)
+                    c.execute("INSERT INTO obars VALUES("+",".join("?" for _ in row)+")",row)
+        return gb._load_db_raw(root,"N50",log=lambda *args:None), (expiry,"CE",24000.),start
+
+    def test_db_previous_bar_not_entry_or_future(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            x=gb.option_liquidity(D,key,start+1,130,65,.5)
+            self.assertEqual((x["lot_size"],x["contract_lot_size"],x["quantity"]),(65,65,130))
+            self.assertEqual((x["volume"],x["oi"],x["candle_time"]),(100,700,"09:15"))
+            self.assertEqual(x["estimated_entry_slippage"],65)
+            self.assertEqual(x["state"],"volume_observed_depth_unknown")
+            self.assertFalse(x["liquidity_verified"] or x["execution_eligible"])
+            self.assertIsNone(x["bid_ask_spread"])
+            self.assertIsNone(x["executable_depth"])
+
+    def test_exact_side_and_lot_mismatch(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            x=gb.option_liquidity(D,(key[0],"PE",key[2]),start+1,65,65,.5)
+            self.assertEqual(x["volume"],200)
+            self.assertEqual(x["contract_lot_size"],50)
+            self.assertEqual(x["lot_status"],"mismatch")
+            self.assertFalse(x["execution_eligible"])
+
+    def test_unknown_open_missing_stale_and_legacy(self):
+        for legacy in (False,True):
+            with self.subTest(legacy=legacy),tempfile.TemporaryDirectory() as root:
+                D,key,start=self.fixture(root,legacy)
+                for entry in (start,start+10,start+1440):
+                    self.assertEqual(gb.option_liquidity(D,key,entry,65,65,.5)["state"],"unknown")
+                if legacy:
+                    self.assertIsNone(gb.option_liquidity(D,key,start+1,65,65,.5)["volume"])
+
+    def test_zero_volume_and_unknown_oi(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            x=gb.option_liquidity(D,key,start+3,65,65,.5)
+            self.assertEqual(x["state"],"zero_volume")
+            self.assertEqual(x["volume"],0)
+            self.assertIsNone(x["oi"])
+            self.assertFalse(x["execution_eligible"])
+
+    def test_digest_and_paper_view_carry_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            old=gb.replay_dataset_digest(D)
+            view=gb.paper_view(D,start+3,1)
+            self.assertEqual(gb.option_liquidity(view,key,start+1,65,65,.5)["volume"],100)
+            D.opt_liq[key][0][0]=101
+            self.assertNotEqual(old,gb.replay_dataset_digest(D))
+
+    def test_unknown_interval_and_invalid_volume_fail_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            vol,oi,_=D.opt_liq[key]
+            D.opt_liq[key]=(vol,oi,None)
+            self.assertIsNone(gb.option_liquidity(D,key,start+1,65,65,.5)["volume"])
+            for invalid in (np.nan,np.inf,-1,1.5):
+                vol[0]=invalid
+                D.opt_liq[key]=(vol,oi,1)
+                self.assertEqual(gb.option_liquidity(D,key,start+1,65,65,.5)["state"],"unknown")
+
+
+if __name__=="__main__":unittest.main()
