@@ -143,6 +143,7 @@ def exercise_workspace(pools,directory):
                 except DBAPIError:pass
         assert a.get(intent_path).json()["items"]==[first]
         from pg_order_lifecycle import begin_paper_intent,record_paper_event,read_paper_intent
+        from desk_auth import Denied
         from priority_order_worker import SimulationEvent
         from dataclasses import replace
         from uuid import UUID
