@@ -9,7 +9,7 @@ def slot(l="close", op="above", r="number", num=0.0, ls=0, rs=0, mul=1.0, join="
 def default_case(i=1):
     return {
         "name": "Case %d" % i, "on": True, "action": "BUY", "opt": "CE",
-        "strike": {"mode": "offset", "off": 0, "prem": 300, "band": 30},
+        "strike": {"mode": "offset", "off": 0, "prem": 300, "band": 30, "delta": 0.25, "search_steps":45},
         "entry": [slot("close", "cross_above", "orbh"), slot("rsi", "above", "number", 55),
                   slot("close", "above", "vwap")],
         "exit": [slot("close", "cross_below", "orbm", join="OR")],
@@ -31,7 +31,7 @@ LEG_KEYS = ("action", "opt", "strike", "sl", "tp", "trail", "be", "tg")
 def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
     c = default_case(1)
     return {"action": action, "opt": opt, "role": role, "exp": "near", "lots": lots,
-            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30},
+            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30, "search_steps":45},
             "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "none", "val": 40}, "trail": copy.deepcopy(c["trail"]), "be": {"on": False, "val": 20},
             "tg": copy.deepcopy(c["tg"])}
 
@@ -210,6 +210,14 @@ def norm_settings(inp):
         if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
             c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
         if len(c["legs"]) == 1:
+            sk=c["strike"]
+            if sk.get("mode")=="delta" and G["chart"]=="prem" and c["on"]:
+                raise ValueError("Delta strike selection requires spot-signal mode")
+            if sk.get("mode") in ("prem","delta"):
+                sk["search_steps"]=basket_search_steps(sk.get("search_steps",45))
+                target=float(sk["prem"] if sk["mode"]=="prem" else sk["delta"])
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid dynamic strike target")
             c["legs"] = [leg_from_case(c)]
         tg = c["tg"]
         tg["on"] = bool(tg.get("on"))
