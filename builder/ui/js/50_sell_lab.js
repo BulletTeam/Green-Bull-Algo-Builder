@@ -14,31 +14,44 @@ function jG(S, K, T, s, typ, r) {
 }
 function payoffCalc(P, w) {
   const sg = l => l.act === 'BUY' ? 1 : -1, S0 = P.spot, Tt = Math.max(P.T_days - w.day, 0) / 365, iv0 = P.atm_iv / 100;
-  const lo = S0 * 0.82, hi = S0 * 1.18, N = 260, xs = [], ex = [], t0 = [];
+  const mixed = !!P.mixed_expiry || P.legs.some(l=>l.ex!==P.expiry);
+  const knots = [...new Set([0,...P.legs.map(l=>l.strike)])].sort((a,b)=>a-b);
+  const expiryPnl = S => P.legs.reduce((a,l)=>a+sg(l)*l.qty*(Math.max(l.opt==='CE'?S-l.strike:l.strike-S,0)-l.premium),0);
+  const tail = P.legs.filter(l=>l.opt==='CE').reduce((a,l)=>a+sg(l)*l.qty,0);
+  const lo = Math.max(0,Math.min(S0*0.82,knots[1]*0.98)), hi = Math.max(S0*1.18,knots[knots.length-1]*1.02), N = 260, xs = [], ex = [], t0 = [];
   for (let i = 0; i <= N; i++) {
     const S = lo + (hi - lo) * i / N; xs.push(S); let a = 0, b = 0;
     P.legs.forEach(l => {
       const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l), intr = Math.max(l.opt === 'CE' ? S - l.strike : l.strike - S, 0);
-      a += q * (intr - l.premium);
+      const horizonT = Math.max(l.T_days - P.T_days, 0) / 365;
+      a += q * ((mixed && horizonT>1e-6 ? jP(S,l.strike,horizonT,iv,l.opt,P.rf) : intr) - l.premium);
       const Tl = Math.max((l.T_days - w.day), 0) / 365; b += q * (jP(S, l.strike, Tl, iv, l.opt, P.rf) - l.premium);
     });
     ex.push(a); t0.push(b);
   }
-  const mx = Math.max(...ex), mn = Math.min(...ex);
-  const slopeL = ex[1] - ex[0], slopeR = ex[N] - ex[N - 1];
-  const be = []; for (let i = 1; i <= N; i++) if ((ex[i - 1] < 0) !== (ex[i] < 0)) be.push(xs[i - 1] + (xs[i] - xs[i - 1]) * (0 - ex[i - 1]) / (ex[i] - ex[i - 1]));
+  const ys = knots.map(expiryPnl);
+  const mx = mixed ? null : Math.max(...ys), mn = mixed ? null : Math.min(...ys);
+  const roots = [];
+  if (!mixed) {
+    for(let i=0;i<knots.length;i++){
+      if(Math.abs(ys[i])<1e-8)roots.push(knots[i]);
+      if(i>0&&ys[i-1]*ys[i]<0)roots.push(knots[i-1]+(knots[i]-knots[i-1])*(-ys[i-1])/(ys[i]-ys[i-1]));
+    }
+    if(tail&&ys[ys.length-1]*tail<0)roots.push(knots[knots.length-1]-ys[ys.length-1]/tail);
+  }
+  const be=[...new Set(roots)];
   // POP: লগ-নরমাল (শূন্য ড্রিফট) ও বর্তমান IV
   const sd = iv0 * Math.sqrt(P.T_days / 365); let pop = 0, tot = 0;
   for (let i = 0; i <= N; i++) { const z = (Math.log(xs[i] / S0) + sd * sd / 2) / sd, wt = Math.exp(-z * z / 2) / xs[i]; tot += wt; if (ex[i] > 0) pop += wt; }
   const Sx = S0 * (1 + w.spot / 100); let nd = 0, nt = 0, nv = 0, ng = 0;
   P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), g = jG(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); nd += g.delta * q; nt += g.theta * q; nv += g.vega * q; });
   let now = 0; P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l); now += q * (jP(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf) - l.premium); });
-  return {xs, ex, t0, mx, mn, unlimLoss: slopeL < -1e-6 && ex[0] < 0 || slopeR < -1e-6, unlimProfit: slopeL < -1e-6 && ex[0] > 0 || slopeR > 1e-6, be, pop: 100 * pop / tot, sd, nd, nt, nv, now, Sx};
+  return {xs, ex, t0, mx, mn, mixed, unlimLoss: !mixed&&tail<0, unlimProfit: !mixed&&tail>0, be, pop: mixed||!tot?null:100*pop/tot, sd, nd, nt, nv, now, Sx};
 }
 function drawPayoff() {
   const box = $('#sell_pay'); if (!box) return; box.innerHTML = ''; const P = SELLP; if (!P) return;
-  box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days + ' দিন বাকি)'));
-  box.append(tbl(['লেগ', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
+  box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days.toFixed(2) + ' দিন বাকি)'));
+  box.append(tbl(['লেগ', 'Expiry', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.ex, l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
   const cv = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px;touch-action:none'}); box.append(cv);
   const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: SELLW[key], style: 'width:100%'}); const sp = h('span', {}, SELLW[key]); i.addEventListener('input', () => { SELLW[key] = parseFloat(i.value); sp.textContent = SELLW[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, mk('স্পট পরিবর্তন %', 'spot', -5, 5, 0.1), mk('IV পরিবর্তন % (আপেক্ষিক)', 'iv', -20, 20, 1), mk('দিন এগোনো (DTE ক্ষয়)', 'day', 0, Math.max(0, Math.floor(P.T_days)), 0.25))));
@@ -59,13 +72,13 @@ function drawPayoff() {
     g.strokeStyle = '#8b96a8'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(P.spot), Tp); g.lineTo(X(P.spot), H - B); g.stroke(); g.setLineDash([]);
     g.strokeStyle = '#ff9f43'; g.beginPath(); g.moveTo(X(C.Sx), Tp); g.lineTo(X(C.Sx), H - B); g.stroke();
     out.innerHTML = '';
-    const fm = v => inr(v), lim = (v, un) => un ? 'অসীম (হেজ নেই)' : fm(v);
+    const fm = v => inr(v), lim = (v, un) => v==null?'Not defined for mixed expiry':un?'অসীম':fm(v);
     out.append(tbl(['পে-অফ সারাংশ', ''], [
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
-      ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop.toFixed(0) + '%'],
+      ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
       ['±1SD / ±2SD রেঞ্জ', Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', inr(P.margin)]]));
-    out.append(h('div', {class: 'note'}, 'সবুজ কঠিন = এক্সপায়ারি পে-অফ; হলুদ ড্যাশ = T+0 (Black-Scholes); নীলচে ব্যান্ড = ±1SD/±2SD; ধূসর রেখা = এন্ট্রির স্পট, কমলা = স্লাইডারের স্পট। POP/IV কেবল মডেল-অনুমান, ভবিষ্যদ্বাণী নয়।'));
+      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable for mixed expiry':inr(P.margin)]]));
+    out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. IV/POP are model assumptions; missing IV uses a proxy.'));
   }
   setTimeout(redraw, 0);
   /* Greeks কার্ভ (স্পট বনাম Net Δ / Net Θ) ও IV স্কিউ */
@@ -88,6 +101,7 @@ function drawPayoff() {
   const sk = h('div'); box.append(sk);
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
     const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';
+    if(!r.error&&r.expiry!==P.expiry){sk.textContent='IV skew unavailable for the selected expiry; no other expiry substituted.';return;}
     if (r.error) { sk.append(h('div', {class: 'warn'}, r.error)); return; }
     sk.append(h('h3', {}, '📈 IV স্কিউ — ' + r.time + ' · স্পট ' + Math.round(r.spot) + ' · এক্সপায়ারি ' + r.expiry));
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);

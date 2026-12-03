@@ -1,7 +1,7 @@
 """Resolve paper option identities from the existing parsed Groww catalog.
 No provider/account routing, broker calls or execution permission.
 """
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
@@ -18,7 +18,7 @@ def _decimal(value):
     return number
 
 
-def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0):
+def _resolve_option_groups(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0):
     """Caller explicitly supplies the exact CASH index identity, never a guessed alias.
 
     Catalog must come from groww_instruments.parse; freshness is not established.
@@ -60,9 +60,37 @@ def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dt
                          'strike':format(strike,'f'), 'lot_size':int(lot), 'tick_size':format(tick,'f')}
     if not eligible:
         raise ValueError('no_eligible_options')
-    expiry = min(k[0] for k in eligible)
-    options = [eligible[k] for k in sorted(eligible) if k[0] == expiry]
+    groups = {}
+    for k in sorted(eligible):
+        groups.setdefault(k[0], []).append(eligible[k])
+    return spots[0]['groww_symbol'], groups
+
+
+def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0):
+    spot, groups = _resolve_option_groups(catalog, exchange=exchange, spot_symbol=spot_symbol,
+                                         spot_token=spot_token, as_of=as_of, min_dte=min_dte)
+    expiry = min(groups)
+    options = groups[expiry]
     if {x['option_type'] for x in options} != {'CE','PE'}:
         raise ValueError('incomplete_option_sides')
-    return {'spot_groww_symbol':spots[0]['groww_symbol'], 'expiry':expiry.isoformat(),
+    return {'spot_groww_symbol':spot, 'expiry':expiry.isoformat(),
             'options':options, 'master_date_verified':False, 'execution_eligible':False}
+
+
+def current_expiry_choices(catalog, *, exchange, spot_symbol, spot_token, now):
+    """Catalog-listed expiries, nominal IST close; no live quotes or authorization."""
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('timezone_required')
+    local = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    as_of = local.date()
+    if (local.hour, local.minute) >= (15, 30):
+        as_of += timedelta(days=1)
+    _, groups = _resolve_option_groups(catalog, exchange=exchange, spot_symbol=spot_symbol,
+                                        spot_token=spot_token, as_of=as_of)
+    if {x['option_type'] for x in groups[min(groups)]} != {'CE','PE'}:
+        raise ValueError('incomplete_option_sides')
+    dates = [e.isoformat() for e, options in groups.items()
+             if {x['option_type'] for x in options} == {'CE','PE'}]
+    return {'expiries':dates, 'default_expiry':dates[0], 'as_of_ist':local.isoformat(),
+            'source':'groww_public_csv', 'master_date_verified':False,
+            'exchange_calendar_verified':False, 'execution_eligible':False}

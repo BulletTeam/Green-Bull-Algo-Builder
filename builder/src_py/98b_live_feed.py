@@ -121,6 +121,54 @@ class UpstoxFeed:
         return st, (d if isinstance(d, list) else [])
 
 
+_PAYOFF_CATALOG_LOCK = threading.Lock()
+_PAYOFF_CATALOG_CACHE = {}
+
+
+def current_payoff_catalog(inst, source):
+    """Explicit public metadata source only. No credentials or order access."""
+    if source != "groww_public_csv" or inst not in LIVE_KEYS:
+        raise ValueError("Unsupported current expiry catalog source or instrument")
+    from pathlib import Path
+    backend = Path(__file__).resolve().parent.parent / "backend"
+    if not (backend / "groww_builder_feed.py").is_file():
+        raise ValueError("Current expiry catalog requires the full repository")
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from groww_builder_feed import INDEX_KEYS
+    from groww_instruments import download, parse
+    from groww_paper_mapping import current_expiry_choices
+    import requests
+    key = LIVE_KEYS[inst]
+    if key not in INDEX_KEYS:
+        raise ValueError("Selected instrument is not supported by this catalog")
+    exchange, symbol = INDEX_KEYS[key]
+    with _PAYOFF_CATALOG_LOCK:
+        bucket = int(dt.datetime.now(dt.timezone.utc).timestamp()) // 60
+        cached = _PAYOFF_CATALOG_CACHE.get(inst)
+        if cached and cached[0] == bucket:
+            if cached[1] is None:
+                raise ValueError("Current catalog unavailable; retry in the next minute")
+            return copy.deepcopy(cached[1])
+        _PAYOFF_CATALOG_CACHE[inst] = (bucket, None)
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                rows, _ = parse(download(session))
+            spots = [r for r in rows.values() if
+                     (r["exchange"],r["segment"],r["trading_symbol"],r["instrument_type"])
+                     == (exchange,"CASH",symbol,"INDEX")]
+            if len(spots) != 1:
+                raise ValueError("Exact underlying identity unavailable")
+            result = current_expiry_choices(rows, exchange=exchange, spot_symbol=symbol,
+                                            spot_token=spots[0]["exchange_token"], now=dt.datetime.now(dt.timezone.utc))
+            result["instrument"] = inst
+            _PAYOFF_CATALOG_CACHE[inst] = (int(dt.datetime.now(dt.timezone.utc).timestamp()) // 60, result)
+            return copy.deepcopy(result)
+        except Exception:
+            raise ValueError("Current expiry catalog unavailable or invalid") from None
+
+
 def groww_local_credentials(uid):
     if STORE is None:
         raise ValueError("Groww requires the owner-scoped local profile vault")

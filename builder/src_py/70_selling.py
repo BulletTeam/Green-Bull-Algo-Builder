@@ -769,59 +769,83 @@ def sell_chain(D, raw, body):
 
 
 
-def sell_preview(D, raw, date_str=None):
-    """একটি দিনের এন্ট্রি-মুহূর্তের বাস্কেট (পে-অফ চার্টের জন্য): লেগ, প্রিমিয়াম, IV, গ্রিকস"""
+def payoff_expiry_choices(D, date_str=None):
+    """Historical coverage only; never a current exchange instrument catalog."""
+    days = {int(d) for d in D.du.tolist()}
+    if not days:
+        raise ValueError("No historical observation days")
+    d = day_int(date_str) if date_str else max(days)
+    if d not in days:
+        raise ValueError("Selected observation date is not in the historical dataset")
+    eligible = []
+    for e in sorted(D.expiries):
+        bounds = D.exp_range.get(e)
+        if e >= d and bounds and bounds[0] // 1440 <= d <= bounds[1] // 1440:
+            eligible.append(e)
+    return d, eligible
+
+
+def sell_preview(D, raw, date_str=None, expiry_str=None):
+    """Read-only historical scenario; no implied entry signal or live quote."""
     cfg = sell_norm(raw)
     E = cfg["entry"]
-    exps = D.expiries
-    days = [d for d in D.du.tolist()]
-    if date_str:
-        d = day_int(date_str)
+    d, eligible = payoff_expiry_choices(D, date_str)
+    if expiry_str:
+        ex = day_int(expiry_str)
+        if ex not in eligible:
+            raise ValueError("Selected expiry is not covered on the observation date")
     else:
-        d = days[-1]
-    if d not in set(days):
-        d = max([x for x in days if x <= d] or [days[-1]])
-    k = bisect.bisect_left(exps, d + int(E["min_dte"]))
-    if k >= len(exps):
-        raise ValueError("এই তারিখে এক্সপায়ারি পাওয়া গেল না")
-    ex = exps[k]
+        ex = next((e for e in eligible if e >= d + int(E["min_dte"])), None)
+        if ex is None:
+            raise ValueError("No eligible expiry on the selected observation date")
     te = d * 1440 + hm(E["time"])
-    _i = int(np.searchsorted(D.t, te))
-    if _i < len(D.t) and D.t[_i] < (d + 1) * 1440:
-        te = int(D.t[_i])                       # সঠিক সময়ে বার না থাকলে পরের প্রথম বার
-    legs, spot = _sell_day_setup(D, cfg, d, ex, te)
-    if legs is None and not date_str:                 # তারিখ না দিলে পেছনের দিকে প্রথম কাজের দিন
-        for d2 in sorted([x for x in days if x < d], reverse=True)[:25]:
-            k2 = bisect.bisect_left(exps, d2 + int(E["min_dte"]))
-            if k2 >= len(exps):
-                continue
-            te2 = d2 * 1440 + hm(E["time"])
-            _j = int(np.searchsorted(D.t, te2))
-            if _j < len(D.t) and D.t[_j] < (d2 + 1) * 1440:
-                te2 = int(D.t[_j])
-            l2, sp2 = _sell_day_setup(D, cfg, d2, exps[k2], te2)
-            if l2 is not None:
-                d, ex, te, legs, spot = d2, exps[k2], te2, l2, sp2
-                break
+    i = int(np.searchsorted(D.t, te))
+    if i >= len(D.t) or D.t[i] // 1440 != d or D.t[i] % 1440 >= 930:
+        raise ValueError("No eligible historical spot bar at or after preview time")
+    te = int(D.t[i])
+    # Existing selector's strict mode refuses future option bars. A shallow
+    # view avoids mutating the shared historical dataset or its trading rules.
+    view = copy.copy(D)
+    view._strict_paper = True
+    legs, spot = _sell_day_setup(view, cfg, d, ex, te)
     if legs is None:
-        raise ValueError("এই দিনে বাস্কেট বানানো যায়নি: %s" % spot)
-    lot = D.exp_lot.get(ex, 1)
+        raise ValueError("Historical preview unavailable: %s" % spot)
+    if not np.isfinite(spot) or spot <= 0:
+        raise ValueError("Invalid historical spot")
+    lot = D.exp_lot.get(ex)
+    mult = int(cfg["size"]["lots"])
+    if mult <= 0:
+        raise ValueError("Preview lots must be positive")
     res = []
     ivs = []
     for lg in legs:
         px = float(lg["ct"][1][lg["j0"]])
+        if not np.isfinite(px) or px <= 0 or int(lg["ct"][0][lg["j0"]]) != te:
+            raise ValueError("Exact positive option premium unavailable at preview time")
+        key = (lg["ex"], lg["opt"], float(lg["strike"]))
+        leg_lot = getattr(D, "opt_contract_lot", {}).get(key)
+        lot_source = "contract"
+        if leg_lot is None:
+            leg_lot = D.exp_lot.get(lg["ex"])
+            lot_source = "expiry_metadata"
+        if leg_lot is None or not np.isfinite(leg_lot) or leg_lot <= 0 or int(leg_lot) != leg_lot:
+            raise ValueError("Historical lot size unavailable for selected leg")
+        leg_lots = int(lg["lots"]) * mult
         T = _T_years(lg["ex"], te)
         iv = float(bs_iv(px, spot, lg["strike"], T, lg["opt"]))
         g = bs_greeks(spot, lg["strike"], T, iv if np.isfinite(iv) else 0.2, lg["opt"])
-        res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": lg["lots"], "qty": lg["lots"] * lot, "premium": round(px, 2),
+        res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": leg_lots, "qty": leg_lots * int(leg_lot), "lot_size": int(leg_lot), "lot_source": lot_source, "premium": round(px, 2),
                     "iv": round(iv * 100, 2) if np.isfinite(iv) else None, "delta": round(float(g["delta"]), 3), "theta": round(float(max(g["theta"], -px)), 2),
-                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 2), "role": lg["role"], "ex": day_str(lg["ex"])})
+                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 6), "role": lg["role"], "ex": day_str(lg["ex"])})
         ivs.append(iv)
     atm_iv = float(np.nanmean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else 0.2
-    m = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
+    mixed = any(x["ex"] != day_str(ex) for x in res)
+    m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
-    return {"date": day_str(d), "expiry": day_str(ex), "spot": round(spot, 2), "lot": lot, "legs": res, "atm_iv": round(atm_iv * 100, 2), "margin": round(m, 0),
-            "T_days": round(_T_years(ex, te) * 365, 2), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
+    return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
+            "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
+            "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
+            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
 
 
 

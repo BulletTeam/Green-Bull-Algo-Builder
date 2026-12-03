@@ -1,6 +1,6 @@
 import unittest
-from datetime import date
-from groww_paper_mapping import resolve_options
+from datetime import date, datetime, timezone
+from groww_paper_mapping import resolve_options, current_expiry_choices
 
 
 def spot():
@@ -58,3 +58,19 @@ class Tests(unittest.TestCase):
 
     def test_no_eligible(self):
         with self.assertRaisesRegex(ValueError,'no_eligible_options'):self.resolve(spot(),option(expiry='2026-12-01'))
+
+
+    def test_current_expiry_cutoff_and_listed_dates(self):
+        rows = (spot(), option(expiry='2026-12-03'), option('PE','101','2026-12-03'),
+                option('CE','102','2026-12-09'), option('PE','103','2026-12-09'),
+                option('CE','104','2026-12-17'), option('PE','105','2026-12-17'))
+        catalog={r['groww_symbol']:r for r in rows}
+        args=dict(exchange='NSE',spot_symbol='NIFTY',spot_token='26000')
+        before=current_expiry_choices(catalog,now=datetime(2026,12,3,9,59,tzinfo=timezone.utc),**args)
+        self.assertEqual(before['expiries'],['2026-12-03','2026-12-09','2026-12-17'])
+        after=current_expiry_choices(catalog,now=datetime(2026,12,3,10,0,tzinfo=timezone.utc),**args)
+        self.assertEqual(after['default_expiry'],'2026-12-09')
+        self.assertFalse(after['exchange_calendar_verified'])
+        self.assertFalse(after['execution_eligible'])
+        with self.assertRaisesRegex(ValueError,'timezone_required'):
+            current_expiry_choices(catalog,now=datetime(2026,12,3),**args)
