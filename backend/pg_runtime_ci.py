@@ -16,6 +16,104 @@ from pg_identity_ci import exercise
 from legacy_import_ci import exercise_import
 from pg_runtime import RuntimePool,SERVICES
 
+def exercise_observed_orders(pools,u,v):
+    """Disposable database only; the order observations below are fixtures."""
+    from datetime import datetime,timezone,timedelta
+    from types import SimpleNamespace
+    from desk_auth import Denied
+    from gb_backend.execution.pg_order_lifecycle import read_observed_order,record_observed_order
+    from gb_backend.workspace.groww import GrowwMixin
+    from groww_readonly import execution_binding
+    account,other,binding_id=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+    with pools["account"].transaction() as c:
+        for owner,mid,name in ((u,account,"OBSERVATIONA"),(v,other,"OBSERVATIONB")):
+            c.execute(text("""INSERT INTO gb_private.broker_accounts
+                (account_id,owner_id,provider,canonical_account_id,assigned_by,assigned_at)
+                VALUES(:a,:u,'groww',:n,:u,clock_timestamp())"""),dict(a=mid,u=owner,n=name))
+    w=pools["workspace"]
+    terms=execution_binding(dict(reference="GBFIXTURE001",order_id="FIXTUREORDER",
+                    symbol="TEST",exchange="NSE",segment="CASH",product="MIS",
+                    side="buy",quantity=4,limit_price="100",session_day="2026-12-03"))
+    stamp=datetime(2026,12,3,4,30,tzinfo=timezone.utc)
+    def observation(n,status,step):
+        fills=[dict(fill_id="F"+str(i),exchange_trade_id="T"+str(i),
+                    exchange_order_id="EXORDER",quantity=1,price="99",
+                    timestamp=(stamp-timedelta(minutes=1)+timedelta(seconds=i)).isoformat())
+               for i in range(n)]
+        return dict(source="groww_order_trade_observation",account_ucc_matched=True,
+                    account_id=str(account),order_binding=terms,order_id=terms["order_id"],
+                    reference=terms["reference"],broker_status=status,
+                    state="filled" if n==4 else "cancelled" if status=="CANCELLED" else "partially_filled",
+                    quantity=4,filled_quantity=n,remaining_quantity=4-n,filled_notional=str(n*99),
+                    fills=fills,observed_at=(stamp+timedelta(minutes=step)).isoformat(),
+                    atomic_snapshot=False,execution_eligible=False,live_orders_enabled=False)
+    evidence=observation(2,"OPEN",0)
+    calls=[]
+    def fixture_transport(owner,mid,expected):
+        assert (owner,mid,expected)==(u,account,terms)
+        calls.append((owner,mid))
+        return evidence
+    host=SimpleNamespace(paper_worker_workspace=w.workspace,read_bound_groww_order_execution=fixture_transport)
+    assert GrowwMixin.bind_groww_order_observation(host,u,account,binding_id,terms)==terms
+    assert GrowwMixin.bind_groww_order_observation(host,u,account,binding_id,terms)==terms
+    with w.workspace(u) as c:
+        assert read_observed_order(c,u,binding_id)["observation"] is None
+    saved=GrowwMixin.observe_groww_order(host,u,binding_id)
+    assert saved["version"]==1 and saved["observation"]["filled_quantity"]==2
+    assert GrowwMixin.observe_groww_order(host,u,binding_id)==saved
+    evidence=observation(3,"OPEN",1)
+    saved=GrowwMixin.observe_groww_order(host,u,binding_id)
+    assert saved["version"]==2 and saved["observation"]["filled_quantity"]==3
+    # New database transaction sees the same cumulative state; replaying a
+    # prior read or changing historical fills cannot append a new version.
+    with w.workspace(u) as c:
+        assert read_observed_order(c,u,binding_id)["version"]==2
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_observations WHERE binding_id=:b"),{"b":binding_id}).scalar_one()==2
+        try:record_observed_order(c,u,binding_id,account,observation(2,"OPEN",0))
+        except ValueError:pass
+        else:raise AssertionError("stale observation accepted")
+    evidence=observation(3,"CANCELLED",2)
+    assert GrowwMixin.observe_groww_order(host,u,binding_id)["version"]==3
+    evidence=observation(4,"COMPLETED",3)
+    try:GrowwMixin.observe_groww_order(host,u,binding_id)
+    except ValueError:pass
+    else:raise AssertionError("terminal order changed")
+    with w.workspace(u) as c:
+        last=read_observed_order(c,u,binding_id)
+        assert last["version"]==3 and last["observation"]["state"]=="cancelled"
+        assert last["observation"]["remaining_quantity"]==1
+        assert c.execute(text("SELECT count(*) FROM gb_private.order_execution_events WHERE owner_id=:u"),{"u":u}).scalar_one()==0
+    with w.workspace(v) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_bindings")).scalar_one()==0
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_order_observations")).scalar_one()==0
+        try:read_observed_order(c,v,binding_id)
+        except Denied:pass
+        else:raise AssertionError("cross-owner broker observation read")
+    count=len(calls)
+    try:GrowwMixin.observe_groww_order(host,v,binding_id)
+    except Denied:pass
+    else:raise AssertionError("cross-owner broker observation")
+    assert len(calls)==count
+    try:GrowwMixin.bind_groww_order_observation(host,v,account,uuid.uuid4(),terms)
+    except Denied:pass
+    else:raise AssertionError("cross-owner broker binding")
+    try:GrowwMixin.bind_groww_order_observation(host,u,account,uuid.uuid4(),terms)
+    except DBAPIError:pass
+    else:raise AssertionError("duplicate broker order binding")
+    for table in ("broker_order_bindings","broker_order_observations"):
+        try:
+            with w.workspace(u) as c:c.execute(text("DELETE FROM gb_private."+table+" WHERE binding_id=:b"),{"b":binding_id})
+        except DBAPIError:pass
+        else:raise AssertionError("append-only broker evidence delete accepted")
+        with w._engine.begin() as c:
+            assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
+        try:
+            with pools["account"].transaction() as c:c.execute(text("SELECT * FROM gb_private."+table))
+        except DBAPIError:pass
+        else:raise AssertionError("account admin read actual broker evidence")
+    print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
@@ -83,6 +181,7 @@ def main():
             with pools["reader"].transaction() as c:c.execute(text("DELETE FROM gb_market.instruments"))
             raise AssertionError("Reader write accepted")
         except DBAPIError:pass
+        exercise_observed_orders(pools,u,v)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
         # Isolate the market suite from prior suites' deliberate login-throttling tests.

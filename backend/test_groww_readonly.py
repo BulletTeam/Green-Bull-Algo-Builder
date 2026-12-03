@@ -176,3 +176,55 @@ class ExactExecutionTests(unittest.TestCase):
                 reader.assert_called_once()
                 self.assertEqual(reader.call_args.args[1:],("token-fixture","TEST",self.expected))
         self.assertEqual(scopes,[owner]*4)
+
+
+    def test_cumulative_actual_fills_are_monotonic_and_terminal(self):
+        from datetime import timedelta
+        from uuid import uuid4
+        from gb_backend.execution.order_intents import reconcile_order_observation
+        account=uuid4()
+        def observe(rows,status="OPEN",filled=2):
+            return {**self.read(self.fixture(rows,status,filled)),"account_id":str(account)}
+        first=observe([self.fill(1),self.fill(2,price=98)])
+        terms=first["order_binding"]
+        def check(current,previous=None):
+            return reconcile_order_observation(terms,account,current,previous)
+        self.assertEqual(check(first),first)
+        self.assertEqual(check(first,first),first)
+        self.now+=timedelta(minutes=1)
+        second=observe([self.fill(1),self.fill(2,price=98),self.fill(3,price=97)],filled=3)
+        self.assertEqual(check(second,first)["filled_quantity"],3)
+        self.assertEqual(second["filled_notional"],"294")
+        revised=observe([self.fill(1,price=98),self.fill(2,price=99),self.fill(3,price=97)],filled=3)
+        with self.assertRaisesRegex(ValueError,"previous broker fill missing or revised"):
+            check(revised,first)
+        missing=observe([self.fill(1),self.fill(3,price=97)],filled=2)
+        with self.assertRaisesRegex(ValueError,"previous broker fill missing or revised"):
+            check(missing,first)
+        with self.assertRaisesRegex(ValueError,"stale broker observation"):
+            check(first,second)
+        self.now+=timedelta(minutes=1)
+        cancelled=observe([self.fill(1),self.fill(2,price=98),self.fill(3,price=97)],
+                          status="CANCELLED",filled=3)
+        self.assertEqual(check(cancelled,second)["remaining_quantity"],1)
+        self.now+=timedelta(minutes=1)
+        completed=observe([self.fill(1),self.fill(2,price=98),self.fill(3,price=97),
+                            self.fill(4,price=99)],status="COMPLETED",filled=4)
+        with self.assertRaisesRegex(ValueError,"terminal broker state changed"):
+            check(completed,cancelled)
+        with self.assertRaisesRegex(ValueError,"scope or provenance"):
+            check(dict(second,account_id=str(uuid4())),first)
+        with self.assertRaisesRegex(ValueError,"quantity or notional"):
+            check(dict(second,filled_notional="1"),first)
+        with self.assertRaisesRegex(ValueError,"observation state mismatch"):
+            check(dict(second,state="filled"),first)
+        with self.assertRaisesRegex(ValueError,"scope or provenance"):
+            check(dict(second,source="paper_model_ledger"),first)
+
+    def test_normalized_binding_uses_exact_terms(self):
+        from groww_readonly import execution_binding
+        self.expected["limit_price"]="100.000000"
+        normalized=execution_binding(self.expected)
+        self.assertEqual(normalized["limit_price"],"100")
+        self.assertEqual(execution_binding(normalized),normalized)
+        self.assertEqual(self.read(self.fixture([self.fill(qty=2)]))["order_binding"],normalized)

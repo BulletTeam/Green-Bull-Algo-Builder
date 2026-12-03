@@ -1,4 +1,4 @@
-"""Trusted synthetic execution ledger for existing PostgreSQL cash and bound option intents.
+"""Trusted synthetic execution ledger and immutable actual-order observations.
 No broker I/O, no public event-ingestion endpoint, no live execution authority.
 Persist evidence before returning a state. Restart reads the last committed event;
 unknown outcome must be reconciled explicitly, never resent automatically.
@@ -82,3 +82,62 @@ def record_paper_event(c,owner,event):
 def read_paper_intent(c,owner,request_id):
     i=_intent(c,owner,request_id)
     return _latest(c,i)
+
+
+# Actual broker observations are deliberately not simulated intent events.
+# Persist the existing normalized read-only broker evidence with append-only
+# identity/version checks. Neither these rows nor an account match authorize a send.
+def _observed_scope(c,owner,binding_id):
+    if not isinstance(owner,UUID) or not isinstance(binding_id,UUID):
+        raise ValueError("invalid observed order scope")
+    q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="intent:"+str(owner))
+
+
+def bind_observed_order(c,owner,account,binding_id,expected):
+    from groww_readonly import execution_binding
+    if not isinstance(account,UUID):raise ValueError("invalid observed order account")
+    _observed_scope(c,owner,binding_id)
+    expected=execution_binding(expected)
+    provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:a",
+               u=owner,a=account).scalar()
+    if provider!="groww":raise Denied("not_found")
+    prior=q(c,"SELECT account_id,terms FROM gb_private.broker_order_bindings WHERE owner_id=:u AND binding_id=:b",
+            u=owner,b=binding_id).mappings().first()
+    if prior is not None:
+        if prior["account_id"]!=account or prior["terms"]!=expected:
+            raise ValueError("broker order binding conflict")
+        return expected
+    q(c,"""INSERT INTO gb_private.broker_order_bindings(owner_id,binding_id,account_id,
+         provider,session_day,broker_order_id,order_reference,terms)
+         VALUES(:u,:b,:a,'groww',CAST(:d AS date),:o,:r,CAST(:t AS jsonb))""",
+      u=owner,b=binding_id,a=account,d=expected["session_day"],o=expected["order_id"],
+      r=expected["reference"],t=json.dumps(expected,allow_nan=False))
+    return expected
+
+
+def read_observed_order(c,owner,binding_id):
+    if not isinstance(owner,UUID) or not isinstance(binding_id,UUID):raise ValueError("invalid observed order scope")
+    row=q(c,"""SELECT b.account_id,b.terms,o.version,o.observation
+      FROM gb_private.broker_order_bindings b LEFT JOIN LATERAL
+      (SELECT version,observation FROM gb_private.broker_order_observations
+       WHERE owner_id=b.owner_id AND binding_id=b.binding_id ORDER BY version DESC LIMIT 1) o ON true
+      WHERE b.owner_id=:u AND b.binding_id=:b""",u=owner,b=binding_id).mappings().first()
+    if row is None:raise Denied("not_found")
+    return dict(row)
+
+
+def record_observed_order(c,owner,binding_id,account,observation):
+    from .order_intents import reconcile_order_observation
+    _observed_scope(c,owner,binding_id)
+    prior=read_observed_order(c,owner,binding_id)
+    if prior["account_id"]!=account:raise ValueError("observed order account changed")
+    checked=reconcile_order_observation(prior["terms"],account,observation,prior["observation"])
+    if prior["observation"]==checked:return prior
+    version=(prior["version"] or 0)+1
+    if version>2048:raise ValueError("broker observation capacity reached")
+    raw=json.dumps(checked,allow_nan=False,separators=(",",":"))
+    if len(raw.encode("utf-8"))>512*1024:raise ValueError("broker observation too large")
+    q(c,"""INSERT INTO gb_private.broker_order_observations
+         (owner_id,binding_id,version,observation) VALUES(:u,:b,:v,CAST(:o AS jsonb))""",
+      u=owner,b=binding_id,v=version,o=raw)
+    return dict(prior,version=version,observation=checked)

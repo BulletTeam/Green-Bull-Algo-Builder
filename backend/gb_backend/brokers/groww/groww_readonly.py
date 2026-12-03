@@ -167,15 +167,8 @@ def _execution_time(value):
     except (TypeError,ValueError,OverflowError):
         raise NeoError("invalid_execution_timestamp") from None
 
-def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
-    """Read a previously bound, immutable limit-order identity.
-
-    The trusted caller supplies the original execution-account credentials and
-    order metadata, never browser values or a data-provider symbol guess.
-    No POST, retries, fallback account, execution permission or persistence.
-    Return only a consistent account/status/detail/full-trade observation;
-    all discrepancies require reconciliation rather than another submission.
-    """
+def execution_binding(expected):
+    """Canonical immutable terms for a previously assigned broker order."""
     required={"reference","order_id","symbol","exchange","segment","product",
               "side","quantity","limit_price","session_day"}
     if not isinstance(expected,dict) or set(expected)!=required:
@@ -193,6 +186,25 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
         day=dt.date.fromisoformat(expected["session_day"])
         if day.isoformat()!=expected["session_day"]:raise ValueError()
     except (ValueError,TypeError):raise NeoError("invalid_execution_day") from None
+    return dict(reference=ref,order_id=oid,symbol=symbol,exchange=ex,segment=seg,
+                product=prod,side=side,quantity=qty,limit_price=format(limit.normalize(),"f"),
+                session_day=day.isoformat())
+
+
+def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
+    """Read a previously bound, immutable limit-order identity.
+
+    The trusted caller supplies the original execution-account credentials and
+    order metadata, never browser values or a data-provider symbol guess.
+    No POST, retries, fallback account, execution permission or persistence.
+    Return only a consistent account/status/detail/full-trade observation;
+    all discrepancies require reconciliation rather than another submission.
+    """
+    expected=execution_binding(expected)
+    ref,oid,seg,ex,side,prod,symbol=(expected[k] for k in
+        ("reference","order_id","segment","exchange","side","product","symbol"))
+    qty=expected["quantity"];limit=Decimal(expected["limit_price"])
+    day=dt.date.fromisoformat(expected["session_day"])
     clock=clock or (lambda:dt.datetime.now(dt.timezone.utc))
     started=clock()
     ist=ZoneInfo("Asia/Kolkata")
@@ -246,7 +258,7 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
             if when.astimezone(ist).date()!=day:raise NeoError("execution_fill_day_mismatch")
             fills.append({"fill_id":fid,"exchange_trade_id":xid,"exchange_order_id":_order_id(row.get("exchange_order_id")),
                           "quantity":_exact_qty(row.get("quantity"),positive=True),
-                          "price":format(_exact_price(row.get("price")),"f"),
+                          "price":format(_exact_price(row.get("price")).normalize(),"f"),
                           "timestamp":when.isoformat()})
         if len(rows)<TRADE_PAGE_SIZE:break
     else:raise NeoError("execution_trade_page_limit")
@@ -288,7 +300,7 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
     else:
         state="unknown"
     return {"source":"groww_order_trade_observation","account_ucc_matched":True,
-            "order_id":oid,"reference":ref,"broker_status":broker_state,"state":state,
+            "order_id":oid,"reference":ref,"order_binding":expected,"broker_status":broker_state,"state":state,
             "quantity":qty,"filled_quantity":n,"remaining_quantity":qty-n,
             "filled_notional":format(record["filled_notional"],"f"),"fills":fills,
             "observed_at":ended.astimezone(dt.timezone.utc).isoformat(),
