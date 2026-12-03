@@ -511,4 +511,10 @@ In the GB AI desk, open **Walk-forward** to see how many completed test folds fi
 
 With the default SQLite application store, start a historical strategy in the Paper tab as usual. Each local profile can run one replay. The server continues while the browser is closed. After restarting the Builder with the same data directory, instrument and historical data, interrupted replays resume automatically. Stop cancels recovery for that run. A changed historical dataset ends the interrupted run with error status. Existing archived sessions remain available in history.
 
-Recovery covers simulated replay trades and positions. Live-feed simulation, Mongo-backed sessions and broker orders use their existing paths. Restarting the Builder service itself is an operating-system responsibility.
+Recovery covers simulated replay trades and positions. The following section covers live-feed simulation and Mongo-backed sessions. Restarting the Builder service itself is an operating-system responsibility.
+
+### Live-feed paper recovery
+
+The Paper tab uses the same local checkpoint worker for replay and Upstox live-feed simulation, with either SQLite or MongoDB as the session archive. Restart the Builder on the same host with the same data directory and workspace. A live run can continue at the next consecutive IST minute after the last evaluated minute. The worker checks the previous trade book against the refreshed feed first. A missed minute during recovery, a different trading date, or revised trade book marks the run interrupted and preserves its last position, time and P&L in session history. Reopening older archives remains supported.
+
+Owner-profile feed access is reloaded on restart. Ad-hoc Telegram credentials entered for one session are memory-only. External alert delivery is best effort. No real broker order is submitted.

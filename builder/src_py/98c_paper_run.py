@@ -1,25 +1,33 @@
 def paper_live(sess):
     """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
-    D = DATA["D"]
+    D = sess.get("_data") or DATA["D"]
+    slot = sess.get("_slot", PAPER)
     G = sess["settings"]["general"]
     inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
     if inst not in LIVE_KEYS:
         raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
     feed = make_feed(sess.get("feed", "upstox"), sess["_uid"])
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
+    LS.slot = slot
+    if "_feed_cache" in sess:
+        LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
     sess["msg"] = "লাইভ ফিডের অপেক্ষা…"
     clock = sess.get("_clock") or ist_now
     def isleep(n):
         end = time.time() + n
-        while time.time() < end and not PAPER["stop"]:
+        while time.time() < end and not slot["stop"]:
             time.sleep(0.25)
-    sleeper = sess.get("_sleep") or isleep
-    last_now = -1
-    fails = 0
-    while not PAPER["stop"]:
+    sleeper = sess.get("_sleep") or (sess["_wake"].wait if "_wake" in sess else isleep)
+    last_now = sess.get("now") or -1
+    restoring = last_now >= 0
+    fails = sess.get("feed_failures", 0)
+    while not slot["stop"]:
         now, sec = clock()
         mod = now % 1440
+        if now // 1440 != sess.get("feed_day", now // 1440) or (restoring and not last_now <= now <= last_now + 1):
+            sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
+            return
         if mod < OPEN_MIN + 1:
             sess["msg"] = "বাজার খোলার অপেক্ষা (৯:১৫)…"
             sleeper(15)
@@ -39,22 +47,24 @@ def paper_live(sess):
             else:
                 LS.hold_keys = set()
             ok = LS.refresh(now)
-            fails = 0
+            sess["feed_failures"] = fails = 0
         except ValueError as e:
             sess["msg"] = "ফিড ত্রুটি: %s" % e
             if "টোকেন" in str(e):
                 raise
             fails += 1
+            sess["feed_failures"] = fails
             if fails == 3:
                 paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
             lim = int(sess.get("kill_feed") or 0)
             if lim and fails >= lim and sess.get("open"):
                 paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
                 break
+            checkpoint_replay(sess)
             sleeper(20)
             continue
         sess["feed_secs"] = round(time.time() - t_net, 1)
-        if PAPER["stop"]:
+        if slot["stop"]:
             break
         if not ok:
             sess["msg"] = "আজকের স্পট ক্যান্ডেল নেই (ছুটি/বাজার বন্ধ?)"
@@ -63,6 +73,10 @@ def paper_live(sess):
             sleeper(30)
             continue
         Dl = LS.build(D, now)
+        if restoring and clean(paper_eval(Dl, sess["settings"], last_now)) != clean(sess["today"]):
+            sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
+            return
+        restoring = False
         today = paper_tick(sess, Dl, now)
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
@@ -71,8 +85,11 @@ def paper_live(sess):
         last_now = now
         if mod >= sq:
             paper_finalize_day(sess, today)
-            sess["msg"] = "আজকের সেশন শেষ"
+            sess.update(status="done", msg="আজকের সেশন শেষ")
             break
+        if "_slot" in sess:
+            sess["_feed_cache"] = LS.checkpoint()
+            checkpoint_replay(sess)
         sleeper(max(1, 60 - sec + 3))
 
 
@@ -121,7 +138,9 @@ def _paper_start(payload):
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
-    if mode == "replay" and REPLAY_STORE is not None:
+    if REPLAY_STORE is not None:
+        if mode == "live":
+            sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
         sess["replay_data_sha256"] = replay_dataset_digest(D)
         launch_replay(sess, D)
         return sid
@@ -180,7 +199,7 @@ def paper_control(action, session_id=None):
                 return {"error": "সেশন নেই"}, 404
             if running:
                 return {"error": "আগে চলমান সেশন থামান"}, 400
-            slot["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+            slot["sess"] = {"today": [], "open": None, **loaded, "_uid": owner}
         elif session and session.get("_uid") != owner:
             return {"error": "সেশন নেই"}, 404
         elif action == "stop":

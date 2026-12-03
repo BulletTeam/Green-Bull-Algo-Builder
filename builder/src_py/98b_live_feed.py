@@ -147,6 +147,19 @@ class LiveState:
         self.fetched = set()
         self.last_err = ""
 
+    def checkpoint(self):
+        return {"expiry": self.expiry.isoformat() if self.expiry else None,
+                "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
+                "options": [[*k, rows] for k, rows in self.opt.items()],
+                "fetched": list(self.fetched)}
+
+    def restore(self, cache):
+        if cache["expiry"]:
+            self.expiry = dt.date.fromisoformat(cache["expiry"])
+            self.contracts = {(typ, strike): (key, lot) for typ, strike, key, lot in cache["contracts"]}
+        self.opt = {(typ, strike): rows for typ, strike, rows in cache["options"]}
+        self.fetched = {tuple(k) for k in cache["fetched"]}
+
     def pick_expiry(self, today):
         st, cons = self.feed.contracts(self.key)
         if st != 200 or not cons:
@@ -187,11 +200,12 @@ class LiveState:
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
+        self.fetched.update(keep.intersection(self.contracts))
         self.fetched -= far          # দাম অনেক সরে গেলে পুরনো দূরের স্ট্রাইক আর পোল নয়
         ks = sorted(self.fetched)
 
         def one(k):
-            if PAPER["stop"]:
+            if getattr(self, "slot", PAPER)["stop"]:
                 return k, 0, []
             st, r = self.feed.option_today(self.contracts[k][0])
             return k, st, r

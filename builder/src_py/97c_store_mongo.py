@@ -28,6 +28,13 @@ class MongoStore(StoreCommon, AppStore):
         return self.m[n]
 
     # ---- meta ----
+    def paper_checkpoint_dir(self, directory):
+        # A stable database identity survives credential and host alias changes.
+        key = "paper_checkpoint_namespace"
+        self._col("schema_meta").update_one({"_id": key},
+            {"$setOnInsert": {"val": uuid.uuid4().hex}}, upsert=True)
+        return os.path.join(directory, "mongo-paper", uuid.UUID(self._meta(key)).hex)
+
     def _meta(self, k, default=None):
         d = self._col("schema_meta").find_one({"_id": k})
         return d["val"] if d else default
@@ -332,19 +339,19 @@ class MongoStore(StoreCommon, AppStore):
 
     # ---- sessions ----
     def save_session(self, uid, s, strategy_id=None):
-        closed = s.get("closed") or []
+        closed = paper_archive_trades(s)
         key = uid + ":" + str(s["id"])
         self._col("trade_sessions").replace_one({"_id": key}, {"_id": key, "session_id": str(s["id"]), "user_id": uid, "strategy_id": strategy_id, "name": s.get("name"), "mode": s.get("mode"), "inst": s.get("inst"),
             "status": s.get("status"), "capital": float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), "pnl": float(sum(t.get("net", 0) for t in closed)),
             "from_date": s.get("from"), "to_date": s.get("to"), "trades_json": json.dumps(clean(closed), ensure_ascii=False), "events_json": json.dumps(clean(s.get("events") or []), ensure_ascii=False),
             "settings_json": json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), "started_at": s.get("started"),
-            "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
+            "paper_state": paper_archive_state(s), "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
 
     def get_session(self, uid, sid):
         d = self._col("trade_sessions").find_one({"_id": uid + ":" + str(sid)})
         if not d:
             return None
-        return {"id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
+        return {**d.get("paper_state", {}), "id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
                 "closed": json.loads(d["trades_json"] or "[]"), "events": json.loads(d["events_json"] or "[]"), "settings": json.loads(d["settings_json"] or "{}"),
                 "started": d["started_at"], "ended": d["ended_at"], "pnl": d["pnl"]}
 

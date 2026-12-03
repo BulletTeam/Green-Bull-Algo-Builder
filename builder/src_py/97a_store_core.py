@@ -91,6 +91,19 @@ def default_profile_parts():
     }
 
 
+def paper_archive_trades(session):
+    # A stopped intraday session can contain completed trades in today's book.
+    return list(session.get("closed") or []) + [t for t in session.get("today") or [] if not t["open"]]
+
+
+def paper_archive_state(session):
+    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why")
+    state = {key: clean(session[key]) for key in keys if key in session}
+    if "today" in state:
+        state["today"] = [t for t in state["today"] if t["open"]]
+    return state
+
+
 class AppStore:
     """সব ব্যাকএন্ডের জন্য অভিন্ন ইন্টারফেস (কোনো রুট/ইঞ্জিন সরাসরি sqlite3 ছোঁয় না)"""
     ENGINE = "abstract"

@@ -90,6 +90,10 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS trade_sessions (session_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 strategy_id TEXT, name TEXT, mode TEXT, inst TEXT, status TEXT, capital REAL, pnl REAL, from_date TEXT, to_date TEXT, trades_json TEXT,
                 events_json TEXT, settings_json TEXT, started_at TEXT, ended_at TEXT, PRIMARY KEY (user_id, session_id));
+            CREATE TABLE IF NOT EXISTS paper_archive_state (
+                user_id TEXT NOT NULL, session_id TEXT NOT NULL, state_json TEXT NOT NULL,
+                PRIMARY KEY(user_id, session_id), FOREIGN KEY(user_id, session_id)
+                REFERENCES trade_sessions(user_id, session_id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS ai_memory (mem_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, kind TEXT, symbol TEXT,
                 regime_tag TEXT, summary_json TEXT, keywords TEXT, created_at TEXT);
             CREATE TABLE IF NOT EXISTS ai_chat_log (msg_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, thread_key TEXT, tab TEXT,
@@ -407,22 +411,25 @@ class SQLiteStore(StoreCommon, AppStore):
 
     # ---- ট্রেড-সেশন ----
     def save_session(self, uid, s, strategy_id=None):
-        closed = s.get("closed") or []
+        closed = paper_archive_trades(s)
         pnl = float(sum(t.get("net", 0) for t in closed))
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO trade_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (str(s["id"]), uid, strategy_id, s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
                              float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), pnl, s.get("from"), s.get("to"),
                              json.dumps(clean(closed), ensure_ascii=False), json.dumps(clean(s.get("events") or []), ensure_ascii=False),
                              json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), s.get("started"), s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)))
-            self.db.commit()
+            self.db.execute("INSERT OR REPLACE INTO paper_archive_state VALUES(?,?,?)",
+                            (uid, str(s["id"]), json.dumps(paper_archive_state(s))))
 
     def get_session(self, uid, sid):
         with self.lock:
             r = self.db.execute("SELECT * FROM trade_sessions WHERE session_id=? AND user_id=?", (str(sid), uid)).fetchone()
+            state = self.db.execute("SELECT state_json FROM paper_archive_state WHERE user_id=? AND session_id=?",
+                                    (uid, str(sid))).fetchone()
         if not r:
             return None
-        return {"id": r["session_id"], "name": r["name"], "mode": r["mode"], "inst": r["inst"], "status": r["status"], "from": r["from_date"], "to": r["to_date"],
+        return {**(json.loads(state[0]) if state else {}), "id": r["session_id"], "name": r["name"], "mode": r["mode"], "inst": r["inst"], "status": r["status"], "from": r["from_date"], "to": r["to_date"],
                 "closed": json.loads(r["trades_json"] or "[]"), "events": json.loads(r["events_json"] or "[]"), "settings": json.loads(r["settings_json"] or "{}"),
                 "started": r["started_at"], "ended": r["ended_at"], "pnl": r["pnl"]}
 

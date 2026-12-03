@@ -101,6 +101,25 @@ jobs:
           GB_PG_DISPOSABLE: 'yes'
           GB_PG_FIXTURE_PASSWORD: disposable-ci-fixture
         run: python backend/pg_runtime_ci.py
+  mongo-paper-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ['27017:27017']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy pandas cryptography pymongo
+      - name: Recover paper position with Mongo session archive
+        env:
+          GB_TEST_MONGO: mongodb://127.0.0.1:27017
+        run: python -m unittest discover -s builder/tests -p test_replay_restart.py -k mongo -v
   record-tested-build:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/integration/gb-ai-v4' || github.ref == 'refs/heads/fix/dashboard-v4' || github.ref == 'refs/heads/fix/scanner-local-performance' || github.ref == 'refs/heads/fix/mobile-runtime' || github.ref == 'refs/heads/fix/stability-workspace' || github.ref == 'refs/heads/fix/app-foundation' || github.ref == 'refs/heads/fix/prelive-integrity' || github.ref == 'refs/heads/fix/prelive-ledger-pg' || github.ref == 'refs/heads/fix/runtime-vault' || github.ref == 'refs/heads/fix/pg-identity-workspace' || github.ref == 'refs/heads/fix/legacy-import-admin' || github.ref == 'refs/heads/fix/history-migration' || github.ref == 'refs/heads/fix/operational-workspace' || github.ref == 'refs/heads/fix/central-market')
     needs: [offline-tests, pg-runtime-integration]
