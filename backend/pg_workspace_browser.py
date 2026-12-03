@@ -44,6 +44,19 @@ def exercise_browser(pools,directory,root):
             login("alice")
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
+            # Real authenticated page: existing functional panels are grouped,
+            # navigation targets stay unique, and mobile does not overflow.
+            expect(page.locator("#deskNavigation a")).to_have_count(8)
+            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(8)
+            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
+            assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("link",name="Data routing",exact=True).click()
+            assert page.evaluate("location.hash")=="#deskRouting"
+            page.set_viewport_size({"width":1366,"height":768})
+            assert page.evaluate("getComputedStyle(document.getElementById('deskPanels')).gridTemplateColumns.split(' ').length")==2
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width":390,"height":844})
             # Synthetic UI-only routing fixture: exercise rendering and the exact
             # selected account/revision body without contacting a real broker.
             page.evaluate("""()=>renderPaperFeed([{id:'fixture-upstox',provider:'upstox',account:'UPSTOX',configured:true}],{data_mode:'own',data_account_id:'fixture-upstox',revision:9})""")
