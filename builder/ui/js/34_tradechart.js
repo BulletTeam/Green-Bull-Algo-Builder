@@ -145,6 +145,32 @@ function stepSL(d, mIn, mOut) {
   pts.push({t: mOut.t, v: cur});
   return [{color: '#e5894f', pts}];
 }
+function recordedEntryPayoff(trade) {
+  const isoDay = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value+'T00:00:00Z') : NaN;
+  const observed = isoDay(trade.date);
+  if(!Number.isFinite(observed) || !Number.isFinite(trade.spot) || trade.spot<=0 ||
+     !/^([01]\d|2[0-3]):[0-5]\d$/.test(trade.in)) return null;
+  const [hour,minute]=trade.in.split(':').map(Number);
+  const source=trade.basket ? trade.legs : [{
+    act:String(trade.side).split(' ')[0], opt:trade.option_type, strike:trade.option_strike,
+    expiry:trade.expiry, qty:trade.qty, lots:trade.lots, entry:trade.entry, in:trade.in
+  }];
+  if(!Array.isArray(source) || !source.length || source.some(l=>!l || !l.in))return null;
+  const legs=[];
+  for(const l of source){
+    if(l.in!==trade.in)continue; // Adjustments and re-entries occur after this snapshot.
+    const days=(isoDay(l.expiry)-observed)/86400000+(930-hour*60-minute)/1440;
+    if(!Number.isFinite(days)||days<0 || !['BUY','SELL'].includes(l.act) || !['CE','PE'].includes(l.opt)
+       || !Number.isFinite(l.strike)||l.strike<=0 || !Number.isSafeInteger(l.qty)||l.qty<=0
+       || !Number.isFinite(l.entry)||l.entry<0)return null;
+    legs.push({act:l.act,opt:l.opt,strike:l.strike,ex:l.expiry,T_days:days,role:l.role,
+      qty:l.qty,lots:Number.isSafeInteger(l.lots)?l.lots:'–',premium:l.entry,iv:null,delta:'–',theta:'–',vega:'–'});
+  }
+  if(!legs.length)return null;
+  const first=legs.reduce((a,b)=>a.T_days<=b.T_days?a:b);
+  return {recordedEntry:true,date:trade.date,time:trade.in,spot:trade.spot,legs,expiry:first.ex,
+    T_days:first.T_days,atm_iv:20,rf:0.07,margin:trade.margin??null};
+}
 async function openChart(i) {
   if (!LAST || !LAST.trades.length) return;
   i = Math.max(0, Math.min(LAST.trades.length - 1, i)); CH.i = i;
@@ -169,6 +195,18 @@ async function openChart(i) {
     (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
   ov.append(h('section',{id:'tradeLiquidityDetails',style:'margin:8px 10px'},h('h3',{},'Trade Details · Entry / Exit liquidity & quantity'),
     tradeLiquidityDetails(T),h('div',{class:'note'},'Previous completed minute only. Volume/OI are provider-reported, not order-book depth. Stored lot differs from model lot when marked; no execution verification. MTM rows are not actual exits.')));
+  const entryPayoff=recordedEntryPayoff(T);
+  if(entryPayoff){
+    const plot=h('div');
+    const details=h('details',{class:'card'},h('summary',{},'Entry payoff · '+T.in+' IST'),
+      h('div',{class:'note'},'Recorded backtest entry fills. Scenario assumes '+entryPayoff.atm_iv+'% IV and 7% annual rate. Later trades and fees excluded.'),plot);
+    details.addEventListener('toggle',()=>{
+      if(details.open && !plot.childNodes.length)drawPayoff(plot,entryPayoff,{spot:0,iv:0,day:0});
+    });
+    ov.append(details);
+  } else {
+    ov.append(h('div',{class:'note'},'Entry payoff unavailable for this saved result.'));
+  }
   if (T.basket) {
     ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Lots × size</th><th>Qty</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
       T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + liqLots(l) + '</td><td>' + liqNum(l.qty) + '</td><td>' + liqVol(l.liquidity) + '</td><td>' + liqNum(l.liquidity?.oi) + '</td><td>' + liqText(l.liquidity) + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));

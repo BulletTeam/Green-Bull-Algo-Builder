@@ -48,16 +48,17 @@ function payoffCalc(P, w) {
   let now = 0; P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l); now += q * (jP(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf) - l.premium); });
   return {xs, ex, t0, mx, mn, mixed, unlimLoss: !mixed&&tail<0, unlimProfit: !mixed&&tail>0, be, pop: mixed||!tot?null:100*pop/tot, sd, nd, nt, nv, now, Sx};
 }
-function drawPayoff() {
-  const box = $('#sell_pay'); if (!box) return; box.innerHTML = ''; const P = SELLP; if (!P) return;
+function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
+  if (!box || !P) return;
+  box.innerHTML = '';
   box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days.toFixed(2) + ' দিন বাকি)'));
   box.append(tbl(['লেগ', 'Expiry', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.ex, l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
   const cv = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px;touch-action:none'}); box.append(cv);
-  const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: SELLW[key], style: 'width:100%'}); const sp = h('span', {}, SELLW[key]); i.addEventListener('input', () => { SELLW[key] = parseFloat(i.value); sp.textContent = SELLW[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
+  const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: scenario[key], style: 'width:100%'}); const sp = h('span', {}, scenario[key]); i.addEventListener('input', () => { scenario[key] = parseFloat(i.value); sp.textContent = scenario[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, mk('স্পট পরিবর্তন %', 'spot', -5, 5, 0.1), mk('IV পরিবর্তন % (আপেক্ষিক)', 'iv', -20, 20, 1), mk('দিন এগোনো (DTE ক্ষয়)', 'day', 0, Math.max(0, Math.floor(P.T_days)), 0.25))));
   box.append(out);
   function redraw() {
-    const C = payoffCalc(P, SELLW), W = cv.clientWidth || 340, H = 260, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const C = payoffCalc(P, scenario), W = cv.clientWidth || 340, H = 260, dpr = Math.min(window.devicePixelRatio || 1, 2);
     cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
     const L = 8, R = 8, Tp = 10, B = 22, all = C.ex.concat(C.t0), mn = Math.min(...all, 0), mx = Math.max(...all, 0), x0 = C.xs[0], x1 = C.xs[C.xs.length - 1];
     const X = v => L + (W - L - R) * (v - x0) / (x1 - x0), Y = v => Tp + (H - Tp - B) * (1 - (v - mn) / Math.max(mx - mn, 1));
@@ -77,7 +78,7 @@ function drawPayoff() {
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
       ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
       ['±1SD / ±2SD রেঞ্জ', Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable for mixed expiry':inr(P.margin)]]));
+      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable':inr(P.margin)]]));
     out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. IV/POP are model assumptions; missing IV uses a proxy.'));
   }
   setTimeout(redraw, 0);
@@ -98,6 +99,7 @@ function drawPayoff() {
     g.strokeStyle = '#8b96a8'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(P.spot), Tp); g.lineTo(X(P.spot), H - B); g.stroke(); g.setLineDash([]);
     g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'center'; for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4; g.fillText(Math.round(v), X(v), H - 6); }
   }, 0);
+  if(P.recordedEntry)return;
   const sk = h('div'); box.append(sk);
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
     const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';

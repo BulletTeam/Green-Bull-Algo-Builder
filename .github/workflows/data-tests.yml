@@ -52,6 +52,7 @@ jobs:
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python backend/dashboard_browser.py
+          python backend/payoff_browser.py
       - name: Upload visual review evidence
         if: always() && matrix.python-version == '3.11'
         uses: actions/upload-artifact@v4

@@ -28,3 +28,20 @@ assert.equal(r.mixed,true); assert.equal(r.mx,null); assert.equal(r.mn,null); as
 let at=r.xs.reduce((best,x,i)=>Math.abs(x-100)<Math.abs(r.xs[best]-100)?i:best,0);
 assert.ok(r.ex[at]>-50,'later leg must retain time value');
 console.log('Payoff math regression PASS');
+
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../builder/ui/js/34_tradechart.js'),'utf8'),c);
+const entry = vm.runInContext('recordedEntryPayoff',c);
+const trade = {date:'2026-12-03',in:'09:30',spot:100,expiry:ex,side:'BUY CE 100',
+  qty:10,lots:1,entry:4,option_type:'CE',option_strike:100};
+let snapshot=entry(trade);
+assert.equal(snapshot.legs[0].premium,4);
+assert.equal(snapshot.legs[0].qty,10);
+near(calc(snapshot,{spot:0,iv:0,day:0}).mn,-40);
+assert.equal(entry({...trade,option_strike:undefined}),null);
+const recorded={act:'SELL',opt:'PE',strike:95,expiry:ex,in:trade.in,qty:5,entry:2};
+snapshot=entry({...trade,basket:true,legs:[recorded,{...recorded,expiry:later},{...recorded,in:'11:00'}]});
+assert.equal(snapshot.legs.length,2);
+assert.equal(snapshot.expiry,ex);
+assert.equal(calc(snapshot,{spot:0,iv:0,day:0}).mixed,true);
+assert.equal(entry({...trade,basket:true,legs:[{...recorded,qty:null}]}),null);
+console.log('Recorded trade entry payoff PASS');
