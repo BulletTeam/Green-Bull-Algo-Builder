@@ -1,6 +1,9 @@
 """Groww read-only account probe, with redacted output and bounded pagination."""
 import argparse
 import datetime as dt
+from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 import getpass
 import hmac
 import json
@@ -121,6 +124,175 @@ def trades(session,headers,order_rows,orders_complete):
                         "quantity":number(r.get("quantity"),True,True),
                         "price":number(r.get("price"),nonnegative=True)})
     return out,complete
+
+
+# Exact-order evidence for the existing execution lifecycle. Unlike the
+# bounded account overview, this reads every fill of one bound order or fails.
+# It is GET-only and never converts an acknowledgement or mark into a fill.
+EXACT_TRADE_PAGES=8
+
+def _order_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):
+        raise NeoError("invalid_order_id")
+    return value
+
+def _order_reference(value):
+    if (not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{6,18}[A-Za-z0-9]",value)
+            or value.count("-")>2):
+        raise NeoError("invalid_order_reference")
+    return value
+
+def _exact_qty(value,*,positive=False):
+    if type(value) is int:n=value
+    elif isinstance(value,str) and re.fullmatch(r"[0-9]{1,9}",value):n=int(value)
+    else:raise NeoError("invalid_execution_quantity")
+    if not (int(positive)<=n<=999999999):raise NeoError("invalid_execution_quantity")
+    return n
+
+def _exact_price(value):
+    if type(value) not in (str,int,float,Decimal):raise NeoError("invalid_execution_price")
+    try:n=Decimal(str(value))
+    except InvalidOperation:raise NeoError("invalid_execution_price") from None
+    if (not n.is_finite() or n<=0 or n>=Decimal("100000000000000")
+            or n.as_tuple().exponent < -6):
+        raise NeoError("invalid_execution_price")
+    return n
+
+def _execution_time(value):
+    try:
+        if not isinstance(value,str) or len(value)>64:raise ValueError()
+        stamp=dt.datetime.fromisoformat(value.replace("Z","+00:00"))
+        if stamp.utcoffset() is None:raise ValueError()
+        return stamp.astimezone(dt.timezone.utc)
+    except (TypeError,ValueError,OverflowError):
+        raise NeoError("invalid_execution_timestamp") from None
+
+def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
+    """Read a previously bound, immutable limit-order identity.
+
+    The trusted caller supplies the original execution-account credentials and
+    order metadata, never browser values or a data-provider symbol guess.
+    No POST, retries, fallback account, execution permission or persistence.
+    Return only a consistent account/status/detail/full-trade observation;
+    all discrepancies require reconciliation rather than another submission.
+    """
+    required={"reference","order_id","symbol","exchange","segment","product",
+              "side","quantity","limit_price","session_day"}
+    if not isinstance(expected,dict) or set(expected)!=required:
+        raise NeoError("invalid_execution_binding")
+    ref=_order_reference(expected["reference"]);oid=_order_id(expected["order_id"])
+    seg=expected["segment"];ex=expected["exchange"];side=expected["side"];prod=expected["product"]
+    symbol=expected["symbol"]
+    if (seg not in SEGMENTS or ex not in ("NSE","BSE") or side not in ("buy","sell")
+            or prod not in (("CNC","MIS") if seg=="CASH" else ("MIS","NRML"))
+            or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._-]{0,127}",symbol)):
+        raise NeoError("invalid_execution_binding")
+    qty=_exact_qty(expected["quantity"],positive=True)
+    limit=_exact_price(expected["limit_price"])
+    try:
+        day=dt.date.fromisoformat(expected["session_day"])
+        if day.isoformat()!=expected["session_day"]:raise ValueError()
+    except (ValueError,TypeError):raise NeoError("invalid_execution_day") from None
+    clock=clock or (lambda:dt.datetime.now(dt.timezone.utc))
+    started=clock()
+    ist=ZoneInfo("Asia/Kolkata")
+    if (not isinstance(started,dt.datetime) or started.utcoffset() is None
+            or started.astimezone(ist).date()!=day):
+        raise NeoError("execution_session_day_mismatch")
+    ucc=client_code(expected_ucc)
+    headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
+    def account():
+        profile=payload(session,headers,"/user/detail")
+        if not hmac.compare_digest(client_code(profile.get("ucc")),ucc):
+            raise NeoError("account_mismatch")
+        active=profile.get("active_segments")
+        if not isinstance(active,list) or seg not in active:
+            raise NeoError("execution_segment_not_active")
+    def status():
+        body=payload(session,headers,"/order/status/reference/"+ref,{"segment":seg})
+        if body.get("groww_order_id")!=oid or body.get("order_reference_id")!=ref:
+            raise NeoError("execution_order_identity_mismatch")
+        state=body.get("order_status")
+        if not isinstance(state,str) or not re.fullmatch(r"[A-Z_]{1,40}",state):
+            raise NeoError("invalid_execution_status")
+        return state,_exact_qty(body.get("filled_quantity"))
+    def detail():
+        body=payload(session,headers,"/order/detail/"+oid,{"segment":seg})
+        fields={"groww_order_id":oid,"order_reference_id":ref,"trading_symbol":symbol,
+                "exchange":ex,"segment":seg,"product":prod,"transaction_type":side.upper(),
+                "order_type":"LIMIT","validity":"DAY"}
+        if any(body.get(k)!=v for k,v in fields.items()):
+            raise NeoError("execution_order_identity_mismatch")
+        if _exact_qty(body.get("quantity"),positive=True)!=qty or _exact_price(body.get("price"))!=limit:
+            raise NeoError("execution_order_terms_mismatch")
+        return body.get("order_status"),_exact_qty(body.get("filled_quantity"))
+    account()
+    before=status()
+    if before[1]>qty or detail()!=before:raise NeoError("execution_order_changed")
+    fills=[];seen=set();exchange_seen=set()
+    for page in range(EXACT_TRADE_PAGES):
+        body=payload(session,headers,"/order/trades/"+oid,{"segment":seg,"page":page,"page_size":TRADE_PAGE_SIZE})
+        rows=records(body,"trade_list",TRADE_PAGE_SIZE)
+        for row in rows:
+            identity={"groww_order_id":oid,"trading_symbol":symbol,"exchange":ex,
+                      "segment":seg,"product":prod,"transaction_type":side.upper(),"trade_status":"COMPLETED"}
+            if any(row.get(k)!=v for k,v in identity.items()):
+                raise NeoError("execution_fill_identity_mismatch")
+            fid=_order_id(row.get("groww_trade_id"))
+            xid=_order_id(row.get("exchange_trade_id"))
+            if fid in seen or xid in exchange_seen:raise NeoError("duplicate_execution_fill")
+            seen.add(fid);exchange_seen.add(xid)
+            when=_execution_time(row.get("trade_date_time"))
+            if when.astimezone(ist).date()!=day:raise NeoError("execution_fill_day_mismatch")
+            fills.append({"fill_id":fid,"exchange_trade_id":xid,"exchange_order_id":_order_id(row.get("exchange_order_id")),
+                          "quantity":_exact_qty(row.get("quantity"),positive=True),
+                          "price":format(_exact_price(row.get("price")),"f"),
+                          "timestamp":when.isoformat()})
+        if len(rows)<TRADE_PAGE_SIZE:break
+    else:raise NeoError("execution_trade_page_limit")
+    if detail()!=before or status()!=before:raise NeoError("execution_order_changed")
+    account()
+    ended=clock()
+    if (not isinstance(ended,dt.datetime) or ended.utcoffset() is None
+            or ended.astimezone(ist).date()!=day
+            or not 0<=(ended-started).total_seconds()<=60
+            or any(_execution_time(f["timestamp"])>ended for f in fills)):
+        raise NeoError("execution_observation_stale")
+    fills.sort(key=lambda f:(f["timestamp"],f["fill_id"]))
+    # Reuse the same mode-neutral lifecycle as Paper for exact quantity and
+    # notional arithmetic. The broker's status alone cannot supply a fill.
+    from gb_backend.execution.order_intents import reduce_execution_transition
+    record=dict(intent=SimpleNamespace(quantity=qty,side=side,limit_price=format(limit,"f")),
+                state="accepted",version=0,filled_quantity=0,filled_notional=Decimal(0))
+    try:
+        for fill in fills:
+            record=reduce_execution_transition(record,SimpleNamespace(kind="fill",
+                        quantity=fill["quantity"],price=fill["price"]))
+    except (ValueError,InvalidOperation):raise NeoError("execution_fill_terms_mismatch") from None
+    n=record["filled_quantity"]
+    if n!=before[1]:raise NeoError("execution_fill_quantity_mismatch")
+    broker_state=before[0]
+    if broker_state in ("EXECUTED","COMPLETED","DELIVERY_AWAITED"):
+        if n!=qty:raise NeoError("execution_terminal_quantity_mismatch")
+        state="filled"
+    elif broker_state=="CANCELLED":
+        if n==qty:raise NeoError("execution_terminal_quantity_mismatch")
+        record=reduce_execution_transition(record,SimpleNamespace(kind="cancel"))
+        state=record["state"]
+    elif broker_state=="REJECTED":
+        if n:raise NeoError("execution_terminal_quantity_mismatch")
+        record=reduce_execution_transition(record,SimpleNamespace(kind="reject"))
+        state=record["state"]
+    elif broker_state in ("OPEN","APPROVED") and n<qty:
+        state=record["state"]
+    else:
+        state="unknown"
+    return {"source":"groww_order_trade_observation","account_ucc_matched":True,
+            "order_id":oid,"reference":ref,"broker_status":broker_state,"state":state,
+            "quantity":qty,"filled_quantity":n,"remaining_quantity":qty-n,
+            "filled_notional":format(record["filled_notional"],"f"),"fills":fills,
+            "observed_at":ended.astimezone(dt.timezone.utc).isoformat(),
+            "atomic_snapshot":False,"execution_eligible":False,"live_orders_enabled":False}
 
 def fetch_reports(session,token,expected_ucc):
     expected_ucc=client_code(expected_ucc)
