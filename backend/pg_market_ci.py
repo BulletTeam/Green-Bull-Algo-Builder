@@ -82,6 +82,12 @@ def exercise_market(pools,root):
             assert wf.json()["walkforward"]["history_count"]==2
             assert wf.json()["walkforward"]["metrics"] is None
             assert wf.json()["walkforward"]["execution_eligible"] is False
+            regime=c.post(command,json={"command":"Hey GB regime NSE:FIXTUREA","context":None})
+            assert regime.status_code==200,regime.text
+            audit=regime.json()["regime_analysis"]
+            assert audit["regime"] is None and audit["quality"]["observations"]==2
+            assert audit["quality"]["missing_volume"]==1 and audit["quality"]["review_required"] is True
+            assert audit["execution_eligible"] is False
             assert c.post(command,json={"command":"Hey GB buy NSE:FIXTUREA","context":None}).json()["task"]=="unsupported"
             assert c.post(command,json={"command":"Hey GB","context":{"owner_id":"fake"}}).status_code==400
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
@@ -116,6 +122,12 @@ def exercise_market(pools,root):
         assert v["metrics"]["tested_periods"]==30 and v["metrics"]["excess_return_pp"]=="0.0000"
         assert v["bootstrap"]["status"]=="historical_resampling" and v["bootstrap"]["sample_periods"]==30
         assert v["bootstrap"]["metrics"]["excess_p95_pp"]=="0.0000"
+        regime=c.post(command,json={"command":"Hey GB regime NSE:FIXTUREB","context":None})
+        assert regime.status_code==200,regime.text
+        audit=regime.json()["regime_analysis"]
+        assert audit["regime"]=="BULL_CALM" and audit["scope"]=="instrument_only"
+        assert audit["quality"]["observations"]==252 and audit["metrics"]["ma_window"]==200
+        assert audit["quality"]["session_coverage_verified"] is False
         assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401

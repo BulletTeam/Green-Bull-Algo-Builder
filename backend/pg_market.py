@@ -20,6 +20,7 @@ from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
 from gb_ai import parse_command, reply
 from gb_ai_walkforward import MAX_HISTORY
+from gb_ai_regime import MAX_REGIME_BARS
 from gb_ai_journal import snapshot, evaluate
 from gb_ai_scorecard import summarize_outcomes, LIMIT as SCORECARD_LIMIT
 from gb_ai_validation import HORIZON
@@ -252,11 +253,12 @@ class MarketMixin:
         with self.identity.transaction() as c:
             self.principal(c,token)
         task,selection=parse_command(body["command"],body["context"])
-        data=self.instrument_research(token,selection,history_limit=MAX_HISTORY if task=="walkforward" else MAX_BARS) if task in ("research","risk","backtest","walkforward") and selection else None
+        limit={"walkforward":MAX_HISTORY,"regime":MAX_REGIME_BARS}.get(task,MAX_BARS)
+        data=self.instrument_research(token,selection,history_limit=limit) if task in ("research","risk","backtest","walkforward","regime") and selection else None
         return reply(task,selection,data)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS):
-        if history_limit not in (MAX_BARS,MAX_HISTORY):raise ValueError('invalid history limit')
+        if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
         symbol,exchange=body["symbol"],body["exchange"]
