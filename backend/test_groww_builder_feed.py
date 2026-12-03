@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from groww_paper_candles import IST,EPOCH,bounds
 from groww_builder_feed import GrowwPaperFeed
@@ -66,3 +67,65 @@ class Tests(unittest.TestCase):
 
     def test_minimum_expiry(self):
         with self.assertRaisesRegex(ValueError,'no_eligible_options'):self.feed.contracts(self.key,min_dte=8)
+
+    def test_same_minute_rotation_does_not_mix_spot_and_option(self):
+        self.feed.contracts(self.key)
+        self.feed.spot_today(self.key)
+        self.cred[0]='renewed-token'
+        self.feed.set_minute(self.minute)
+        with self.assertRaisesRegex(ValueError,'within paper minute'):
+            self.feed.option_today('NSE-FIXTURE-CE')
+        self.assertEqual(len(self.calls),1)
+        self.feed.set_minute(self.minute+1)
+        self.feed.contracts(self.key)
+        self.feed.spot_today(self.key)
+        self.assertEqual(self.calls[-1][0],'renewed-token')
+
+    def test_production_path_verifies_once_per_minute_and_on_error(self):
+        self.feed.candle_reader=None
+        self.feed.contracts(self.key)
+        def read(session,token,**kw):
+            start,end=bounds(kw['now'])
+            first=int((start-EPOCH).total_seconds()/60)
+            n=int((end-start).total_seconds()/60)
+            return {'rows':[(first+i,100,102,99,101,10) for i in range(n)],'missing_minutes':0}
+        with patch('groww_builder_feed.verify_account',return_value='fixture-token') as verify, \
+             patch('groww_builder_feed._fetch_verified',side_effect=read) as fetch:
+            self.feed.spot_today(self.key)
+            self.feed.option_today('NSE-FIXTURE-CE')
+            self.assertEqual(verify.call_count,1)
+            self.assertEqual(fetch.call_count,2)
+            fetch.side_effect=ValueError('fixture denial')
+            with self.assertRaisesRegex(ValueError,'unavailable'):
+                self.feed.option_today('NSE-FIXTURE-PE')
+            fetch.side_effect=read
+            self.feed.spot_today(self.key)
+            self.assertEqual(verify.call_count,2)
+            self.feed.set_minute(self.minute+1)
+            self.feed.spot_today(self.key)
+            self.assertEqual(verify.call_count,3)
+            self.cred[0]='new-token'
+            with self.assertRaisesRegex(ValueError,'within paper minute'):
+                self.feed.option_today('NSE-FIXTURE-PE')
+            self.assertEqual(verify.call_count,3)
+
+    def test_identity_denial_prevents_candle_request(self):
+        self.feed.candle_reader=None
+        self.feed.contracts(self.key)
+        with patch('groww_builder_feed.verify_account',side_effect=ValueError('account mismatch')), \
+             patch('groww_builder_feed._fetch_verified') as fetch:
+            with self.assertRaisesRegex(ValueError,'unavailable'):
+                self.feed.spot_today(self.key)
+            fetch.assert_not_called()
+
+    def test_rotation_during_verification_prevents_candle_request(self):
+        self.feed.candle_reader=None
+        self.feed.contracts(self.key)
+        def rotate(*args):
+            self.cred[0]='new-token'
+            return 'fixture-token'
+        with patch('groww_builder_feed.verify_account',side_effect=rotate), \
+             patch('groww_builder_feed._fetch_verified') as fetch:
+            with self.assertRaisesRegex(ValueError,'unavailable'):
+                self.feed.spot_today(self.key)
+            fetch.assert_not_called()

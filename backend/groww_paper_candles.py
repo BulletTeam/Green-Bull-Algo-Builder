@@ -60,12 +60,25 @@ def normalize(body, start, end, *, segment):
 
 
 def fetch(session, token, ucc, *, exchange, segment, groww_symbol, now):
+    """Standalone probe: always authenticate the exact account before reading."""
     from groww_sdk_probe import verify_account
-    from groww_readonly import payload
+    # Validate request locally before any broker I/O.
+    _request_bounds(exchange,segment,groww_symbol,now)
+    token = verify_account(session, token, ucc)
+    return _fetch_verified(session, token, exchange=exchange, segment=segment,
+                           groww_symbol=groww_symbol, now=now)
+
+
+def _request_bounds(exchange,segment,groww_symbol,now):
     if exchange not in ('NSE','BSE') or segment not in ('CASH','FNO') or not isinstance(groww_symbol,str) or not re.fullmatch(exchange+r'-[A-Za-z0-9&._-]{1,120}',groww_symbol):
         raise ValueError('invalid_instrument')
-    start,end = bounds(now)
-    token = verify_account(session, token, ucc)
+    return bounds(now)
+
+
+def _fetch_verified(session, token, *, exchange, segment, groww_symbol, now):
+    """Internal transport only; caller must establish the account for this sample."""
+    from groww_readonly import payload
+    start,end = _request_bounds(exchange,segment,groww_symbol,now)
     headers = {'Authorization':'Bearer '+token, 'Accept':'application/json', 'X-API-VERSION':'1.0'}
     data = payload(session, headers, '/historical/candles', {
         'exchange':exchange,'segment':segment,'groww_symbol':groww_symbol,
