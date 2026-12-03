@@ -2,7 +2,7 @@
 CHART_JS = r"""
 class DeskCandleChart {
  constructor(host){
-  this.host=host;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;
+  this.host=host;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
   this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan or use zoom buttons.');
@@ -25,13 +25,17 @@ class DeskCandleChart {
  pan(n){this.offset+=n;this.clamp();this.render();}
  update(result){
   const data=result.chart,step=Number(result.interval_seconds)*1000;
-  if(!data||!data.current||![60000,300000,900000,3600000].includes(step)){this.bars=[];this.render();return;}
+  this.markers=[];
+  if(!data||!Array.isArray(data.closed)||(!data.current&&result.run_checkpoint!==true)||![60000,300000,900000,3600000].includes(step)){this.bars=[];this.render();return;}
   const id=JSON.stringify([result.instrument,result.interval_seconds,data.generation]);
   const oldLast=this.bars.at(-1)?.t;
-  const bars=[...data.closed,data.current].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)}));
+  const bars=[...data.closed,...(data.current?[data.current]:[])].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)}));
   if(!bars.length||bars.length>1001||bars.some((b,i)=>!Object.values(b).every(Number.isFinite)||b.t%step!==0||b.l<=0||b.l>Math.min(b.o,b.c)||b.h<Math.max(b.o,b.c)||(i&&b.t<=bars[i-1].t))){this.bars=[];this.render();return;}
   if(id!==this.identity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
+  if(result.run_checkpoint===true&&Array.isArray(result.markers)){
+   this.markers=result.markers.filter(m=>m.source==='paper_model'&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
+  }
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();this.render();
  }
  render(){
@@ -55,6 +59,13 @@ class DeskCandleChart {
   const ticks=w<480?2:4;for(let i=0;i<ticks;i++){const t=start+Math.round(i*(this.count-1)/ticks)*this.step,xx=x(t);line(xx,top,xx,bottom,'#2a2e39');label(Math.max(left,xx-16),bottom+15,time(t));}
   line(right,top,right,bottom,'#394052');line(left,bottom,right,bottom,'#394052');
   for(const b of bars){const xx=x(b.t),color=b.c>=b.o?'#089981':'#f23645',bw=Math.max(1,Math.min(16,slot*.68));line(xx,y(b.h),xx,y(b.l),color);add('rect',{'data-candle':b.t,x:xx-bw/2,y:Math.min(y(b.o),y(b.c)),width:bw,height:Math.max(1,Math.abs(y(b.c)-y(b.o))),fill:color});}
+  for(const m of this.markers){
+   const b=bars.find(b=>b.t===m.time_ms);if(!b)continue;
+   const xx=x(b.t),color=m.kind==='entry'?'#6aa9ff':m.kind==='partial'?'#f5c542':'#ef8a9a';
+   const yy=Math.max(top+6,y(b.h)-10);
+   const dot=add('circle',{'data-model-marker':m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:'#131722'});
+   const tip=document.createElementNS(svg.namespaceURI,'title');tip.textContent='Paper model '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Premium ₹'+m.premium;dot.append(tip);
+  }
   if(last.t<=end&&last.t>=start){const yy=y(last.c),color=last.c>=last.o?'#089981':'#f23645';line(left,yy,right,yy,color,'4 3');add('rect',{x:right,y:yy-9,width:w-right,height:18,fill:color});label(right+4,yy+3,price(last.c),'#fff');}
   if(this.hover&&this.hover.x>=left&&this.hover.x<right&&this.hover.y>=top&&this.hover.y<=bottom){
    const {x:xx,y:yy}=this.hover;const t=start+Math.floor((xx-left)/slot)*this.step,b=bars.find(v=>v.t===t);

@@ -79,6 +79,9 @@ def paper_diff(sess, today, now):
 
 
 def paper_notify(sess, callback, *args):
+    # PostgreSQL-bound workers must not use legacy profile notifications.
+    if "_checkpoint_store" in sess:
+        return
     if "_slot" in sess:
         sess.setdefault("_notifications", []).append((callback, args))
     else:

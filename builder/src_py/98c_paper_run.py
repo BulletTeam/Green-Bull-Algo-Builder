@@ -18,7 +18,7 @@ def paper_live(sess):
         sess.update(status="interrupted", msg="পেপার ফিডের উৎস যাচাই হয়নি। শেষ সংরক্ষিত পজিশন ও হিসাব অপরিবর্তিত।")
         return
     sess["feed_binding"] = binding
-    feed = make_feed(binding["provider"], binding["owner"])
+    feed = sess["_bound_feed"] if binding.get("authority")=="postgresql" else make_feed(binding["provider"], binding["owner"])
     strict = getattr(feed, "strict_complete", False) is True
     if strict and paper_feed_binding(sess) != binding:
         sess.update(status="interrupted", msg="Groww account changed before feed start")
@@ -73,6 +73,9 @@ def paper_live(sess):
                 return
             sess["feed_failures"] = fails = 0
         except ValueError as e:
+            if binding.get("authority")=="postgresql" and not feed.has_token():
+                sess.update(status="interrupted",msg="Bound broker session unavailable; retained paper state")
+                return
             sess["msg"] = "ফিড ত্রুটি: %s" % e
             if "টোকেন" in str(e):
                 raise
@@ -125,12 +128,20 @@ def paper_live(sess):
                 return
             restoring = False
         today = paper_tick(sess, Dl, now)
+        if binding.get("authority")=="postgresql":
+            # Persist actual completed spot candles from this very sample,
+            # not a reconstructed OHLC series or a second provider.
+            with PLOCK:
+                sess["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
             break
         sess["msg"] = "চলছে | ফিড %.1fs | স্ট্রাইক %d | %s" % (sess["feed_secs"], len(LS.fetched), LS.last_err)
         last_now = now
         if mod >= sq:
+            if binding.get("authority")=="postgresql" and any(t["open"] for t in today):
+                sess.update(status="interrupted",msg="Square-off not confirmed by available paper data; retained position")
+                return
             paper_finalize_day(sess, today)
             sess.update(status="done", msg="আজকের সেশন শেষ")
             break
@@ -149,10 +160,42 @@ def paper_start(payload):
         return _paper_start(payload)
 
 
-def _paper_start(payload):
+def start_bound_paper_run(owner, route, feed, store, dataset, instrument, strategy_id, settings,
+                          *, name=None, band=3, clock=None, sleeper=None):
+    """Trusted server entry only. No client can supply these runtime objects.
+    Reuse the existing paper start/evaluation/supervisor; no live execution.
+    """
+    if (not isinstance(owner,str) or str(uuid.UUID(owner))!=owner
+            or not isinstance(strategy_id,str) or str(uuid.UUID(strategy_id))!=strategy_id
+            or instrument not in LIVE_KEYS or getattr(dataset,"base",None)!=1
+            or getattr(feed,"strict_complete",False) is not True
+            or not isinstance(route,dict) or route.get("live_orders_enabled") is not False
+            or type(band) is not int or not 0<=band<=5
+            or (name is not None and (not isinstance(name,str) or len(name)>100))
+            or not isinstance(settings,dict)):
+        raise ValueError("Invalid trusted paper start")
+    field="backup_account_id" if route.get("source_role")=="backup" else "data_account_id"
+    if route.get("providers",{}).get(field)!="groww":
+        raise ValueError("Unsupported bound data provider")
+    now=(clock or ist_now)()[0]
+    # Historical warm-up is an explicitly selected immutable one-minute dataset.
+    if (not 1<=len(dataset.t)<=100000 or dataset.t[-1]//1440>=now//1440
+            or np.any(np.diff(dataset.t)<=0)
+            or any(len(getattr(dataset,k))!=len(dataset.t) for k in ("o","h","l","c","v"))):
+        raise ValueError("Invalid historical warm-up dataset")
+    trusted={"owner":owner,"route":copy.deepcopy(route),"feed":feed,"store":store,
+             "dataset":dataset,"instrument":instrument,"strategy_id":strategy_id}
+    payload={"mode":"live","feed":"groww","settings":settings,"band":band,"name":name}
+    if clock is not None:
+        payload.update(_test_clock=clock,_test_sleep=sleeper or (lambda _:None))
+    with PAPER_CONTROL:
+        return _paper_start(payload,trusted=trusted)
+
+
+def _paper_start(payload, *, trusted=None):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
-    uid = get_current_user()
+    uid = trusted["owner"] if trusted is not None else get_current_user()
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
@@ -165,22 +208,34 @@ def _paper_start(payload):
     if mode=="live" and any(slot["sess"]["mode"]=="live" for slot in own):
         raise ValueError("Only one live-data paper session per owner is supported")
     provider = paper_provider(payload.get("feed")) if mode == "live" else None
-    st = norm_settings(payload["settings"])
+    if trusted is None:
+        st=norm_settings(payload["settings"])
+    else:
+        global BASE_TF
+        with RUN_LOCK:
+            previous_base=BASE_TF
+            try:
+                BASE_TF=1
+                st=norm_settings(payload["settings"])
+            finally:
+                BASE_TF=previous_base
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
     if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
-    D = DATA["D"]
-    try:
-        pf = STORE.get_profile_secret(uid)["prefs"]
-    except Exception:
-        pf = {}
+    D = trusted["dataset"] if trusted is not None else DATA["D"]
+    pf = {}
+    if trusted is None:
+        try:
+            pf = STORE.get_profile_secret(uid)["prefs"]
+        except Exception:
+            pass
     if not payload.get("kill_loss") and pf.get("daily_kill_switch"):
         payload["kill_loss"] = pf["daily_kill_switch"]
     if not payload.get("kill_feed") and pf.get("feed_fail_stop"):
         payload["kill_feed"] = pf["feed_fail_stop"]
-    sid = dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(4)
-    sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": (DATA.get("src") or {}).get("inst", ""),
+    sid = str(uuid.uuid4()) if trusted is not None else dt.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secrets.token_hex(4)
+    sess = {"id": sid, "name": payload.get("name") or ("Paper " + sid), "mode": mode, "inst": trusted["instrument"] if trusted is not None else (DATA.get("src") or {}).get("inst", ""),
             "started": dt.datetime.now().isoformat(timespec="seconds"), "status": "running", "msg": "",
             "settings": st, "capital": st["general"]["capital"], "closed": [], "events": [], "today": [], "open": None,
             "now": 0, "day": "", "days_done": 0, "n_days": 0,
@@ -189,11 +244,18 @@ def _paper_start(payload):
             "feed": provider, "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    if trusted is not None:
+        revision=hashlib.sha256(json.dumps(st,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        sess.update(execution_mode="paper",strategy_id=trusted["strategy_id"],strategy_revision=revision,
+                    band=payload["band"],live_orders_enabled=False,execution_eligible=False,
+                    _bound_feed=trusted["feed"],_checkpoint_store=trusted["store"],
+                    _route_binding={"authority":"postgresql","provider":"groww","owner":uid,
+                                    "instrument":sess["inst"],"route":trusted["route"]})
     if mode == "live":
         sess["feed_binding"] = paper_feed_binding(sess)
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
-    if REPLAY_STORE is not None:
+    if trusted is not None or REPLAY_STORE is not None:
         if mode == "live":
             sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
         sess["replay_data_sha256"] = replay_dataset_digest(D)
@@ -297,7 +359,7 @@ def paper_control(action, session_id=None):
         elif action == "stop":
             if running and session and "_wake" in session:
                 # Commit cancellation independently of an in-flight tick.
-                REPLAY_STORE.cancel(owner,session["id"])
+                replay_store_for(session).cancel(owner,session["id"])
             slot["stop"] = True
             if running and session and "_wake" in session:
                 session["_wake"].set()

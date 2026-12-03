@@ -110,9 +110,13 @@ def replay_slot(uid,sid):
     return REPLAY_SLOTS.setdefault((uid,sid), {"sess": None, "thread": None, "stop": False})
 
 
+def replay_store_for(sess):
+    return sess.get("_checkpoint_store", REPLAY_STORE)
+
+
 def checkpoint_replay(sess):
     if "_slot" in sess:
-        REPLAY_STORE.save(sess)
+        replay_store_for(sess).save(sess)
         for callback, args in sess.pop("_notifications", []):
             try:
                 callback(*args)
@@ -121,6 +125,10 @@ def checkpoint_replay(sess):
 
 
 def archive_replay(sess):
+    if "_checkpoint_store" in sess:
+        # The same authoritative PostgreSQL row is the final archive.
+        replay_store_for(sess).archived(sess["_uid"],sess["id"])
+        return
     public = {k: v for k, v in sess.items() if not k.startswith("_")}
     STORE.save_session(sess["_uid"], public)
     REPLAY_STORE.archived(sess["_uid"],sess["id"])
@@ -161,24 +169,34 @@ def launch_replay(sess, dataset, recovering=False):
     wake = threading.Event()
     sess.update(_slot=slot, _wake=wake, _data=dataset)
     if not recovering:
-        REPLAY_STORE.save(sess, new=True)
+        try:
+            replay_store_for(sess).save(sess, new=True)
+        except Exception:
+            REPLAY_SLOTS.pop((sess["_uid"],sess["id"]), None)
+            raise
     slot.update(sess=sess, stop=False, shutdown=False)
 
     def run():
         try:
             (paper_live if sess["mode"] == "live" else paper_replay)(sess)
         except Exception as exc:
-            traceback.print_exc()
-            sess.update(status="error", msg=str(exc))
+            if "_checkpoint_store" in sess:
+                sess.update(status="interrupted", msg="Bound strategy failed; review saved state")
+            else:
+                traceback.print_exc()
+                sess.update(status="error", msg=str(exc))
         with PAPER_CONTROL:
             if slot["shutdown"] and sess["status"] == "running" and not sess.get("killed"):
                 return
             if sess["status"] == "running":
                 sess["status"] = "stopped" if slot["stop"] else "done"
-            checkpoint_replay(sess)
-            archive_replay(sess)
-            sess.pop("_data", None)
-            sess.pop("_feed_cache", None)
+            try:
+                checkpoint_replay(sess)
+                archive_replay(sess)
+            finally:
+                sess.pop("_data", None)
+                sess.pop("_feed_cache", None)
+                sess.pop("_bound_feed", None)
 
     slot["thread"] = threading.Thread(target=run, daemon=True)
     slot["thread"].start()

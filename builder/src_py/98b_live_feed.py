@@ -162,6 +162,15 @@ def paper_provider(name):
 
 
 def paper_feed_binding(sess):
+    if "_checkpoint_store" in sess or sess.get("feed_binding",{}).get("authority")=="postgresql":
+        bound=sess.get("_bound_feed")
+        binding=sess.get("_route_binding")
+        if (bound is None or not isinstance(binding,dict)
+                or binding.get("authority")!="postgresql"
+                or binding.get("owner")!=sess["_uid"] or binding.get("instrument")!=sess["inst"]
+                or sess.get("execution_mode")!="paper" or not bound.has_token()):
+            raise ValueError("PostgreSQL paper binding unavailable")
+        return copy.deepcopy(binding)
     binding = {"provider": paper_provider(sess.get("feed")), "owner": sess["_uid"], "instrument": sess["inst"]}
     if binding["provider"] == "groww":
         _, ucc = groww_local_credentials(binding["owner"])
@@ -311,6 +320,8 @@ class LiveState:
         V.t = t
         V.o, V.h, V.l, V.c, V.v = (np.r_[getattr(Dh, n)[i0:i1], a[:, k]] for n, k in (("o", 1), ("h", 2), ("l", 3), ("c", 4), ("v", 5)))
         _spot_finish(V, lambda *x: None, view=True)
+        if getattr(self.feed,"strict_complete",False) is True and getattr(Dh,"base",None)==1:
+            V.base=1
         ex = day_int(self.expiry.isoformat())
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
         V.opt_liq, V.opt_contract_lot = {}, {}
