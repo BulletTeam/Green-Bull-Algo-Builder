@@ -188,3 +188,123 @@ def reconcile_order_observation(binding,account_id,current,previous=None):
                        for k,f in fills.items() if k not in old):
             raise ValueError("late historical broker fill")
     return current
+
+
+def apply_position_fill(position,*,phase,side,quantity,notional):
+    """Mode-neutral accounting for one explicitly identified strategy leg.
+
+    The caller must validate identity, ordering, provenance and idempotency.
+    No quote, acknowledgement or unfilled order is a position. The entry may
+    fill in pieces before an exit; reversing or over-closing a leg is invalid.
+    Actual exchange fills may be odd quantities within a lot, so lot sizing
+    remains the strategy/order adapter's separate responsibility.
+    """
+    if (phase not in ("entry","exit") or side not in ("buy","sell")
+            or type(quantity) is not int or not 0<quantity<=999999999
+            or not isinstance(notional,Decimal) or not notional.is_finite() or notional<=0):
+        raise ValueError("invalid confirmed position fill")
+    if position is None:
+        if phase!="entry":raise ValueError("exit without confirmed entry")
+        position=dict(side=side,entry_quantity=0,remaining_quantity=0,
+                      entry_notional=Decimal(0),exit_notional=Decimal(0))
+    p=dict(position)
+    with localcontext() as ctx:
+        ctx.prec=40
+        if phase=="entry":
+            if side!=p["side"] or p["entry_quantity"]!=p["remaining_quantity"]:
+                raise ValueError("entry after position reduction or wrong side")
+            if p["entry_quantity"]+quantity>999999999:raise ValueError("position quantity capacity")
+            p["entry_quantity"]+=quantity
+            p["remaining_quantity"]+=quantity
+            p["entry_notional"]+=notional
+        else:
+            if side==p["side"] or quantity>p["remaining_quantity"]:
+                raise ValueError("wrong side or over-exit of confirmed position")
+            p["remaining_quantity"]-=quantity
+            p["exit_notional"]+=notional
+    return p
+
+
+def position_totals(position):
+    """Average-cost gross accounting; fees, marks and exposure not implied."""
+    if position is None:
+        return dict(entry_quantity=0,remaining_quantity=0,closed_quantity=0,
+                    average_entry_price=None,remaining_cost=Decimal(0),realized_gross=Decimal(0))
+    p=position
+    with localcontext() as ctx:
+        ctx.prec=40
+        closed=p["entry_quantity"]-p["remaining_quantity"]
+        average=p["entry_notional"]/p["entry_quantity"]
+        # Compute closed basis from the original cost; full close remains exact.
+        closed_cost=p["entry_notional"]*closed/p["entry_quantity"]
+        return dict(entry_quantity=p["entry_quantity"],remaining_quantity=p["remaining_quantity"],
+                    closed_quantity=closed,average_entry_price=average,
+                    remaining_cost=p["entry_notional"]-closed_cost,
+                    realized_gross=(p["exit_notional"]-closed_cost)*(1 if p["side"]=="buy" else -1))
+
+
+def project_observed_leg(account,entry,exits):
+    """Project only an explicit, already bound set of actual broker orders.
+
+    This is a read-only position derived from selected fills, NOT a complete
+    account position, a live strategy run, or an executable close allowance.
+    Pending/missing orders block follow-on decisions; no inferred fills.
+    """
+    from datetime import datetime
+    from uuid import UUID
+    if (not isinstance(account,UUID) or not isinstance(exits,list) or len(exits)>128
+            or not isinstance(entry,dict)):
+        raise ValueError("invalid observed leg scope")
+    terms=entry["terms"]
+    identity=tuple(terms[k] for k in ("exchange","segment","symbol","product","session_day"))
+    entry_side=terms["side"]
+    if entry_side not in ("buy","sell"):raise ValueError("invalid entry side")
+    seen=set();seen_fills=set();seen_exchange=set();versions={}
+    position=None;pending=[];last_entry=None;exit_fills=[]
+    terminal=("filled","cancelled","rejected")
+    for index,row in enumerate([entry]+exits):
+        bid=row["binding_id"]
+        if not isinstance(bid,UUID) or bid in seen or row["account_id"]!=account:
+            raise ValueError("duplicate binding or account mismatch")
+        seen.add(bid)
+        t=row["terms"]
+        if (tuple(t[k] for k in ("exchange","segment","symbol","product","session_day"))!=identity
+                or t["side"]!=(entry_side if index==0 else ("sell" if entry_side=="buy" else "buy"))):
+            raise ValueError("observed leg contract or side mismatch")
+        o=row["observation"];version=row["version"]
+        versions[str(bid)]=version
+        if o is None:
+            if version is not None:raise ValueError("missing observed version")
+            pending.append(str(bid))
+            continue
+        if type(version) is not int or not 1<=version<=2048:raise ValueError("invalid observed version")
+        reconcile_order_observation(t,account,o)
+        if o["state"] not in terminal:pending.append(str(bid))
+        for f in o["fills"]:
+            exid=(t["exchange"],f["exchange_trade_id"])
+            if f["fill_id"] in seen_fills or exid in seen_exchange:
+                raise ValueError("duplicate fill across observed orders")
+            seen_fills.add(f["fill_id"]);seen_exchange.add(exid)
+            when=datetime.fromisoformat(f["timestamp"])
+            with localcontext() as ctx:
+                ctx.prec=40
+                gross=Decimal(f["price"])*f["quantity"]
+            if index==0:
+                position=apply_position_fill(position,phase="entry",side=entry_side,
+                                        quantity=f["quantity"],notional=gross)
+                last_entry=when
+            else:exit_fills.append((when,f["fill_id"],t["side"],f["quantity"],gross))
+    for when,fid,side,qty,gross in sorted(exit_fills):
+        if last_entry is None or when<last_entry:
+            raise ValueError("exit precedes confirmed entry completion")
+        position=apply_position_fill(position,phase="exit",side=side,quantity=qty,notional=gross)
+    totals=position_totals(position)
+    # No fresh risk/position certification is implied by terminal statuses.
+    result={k:(format(v,"f") if isinstance(v,Decimal) else v) for k,v in totals.items()}
+    return dict(result,source="selected_broker_fill_observations",account_id=str(account),
+                contract=dict(zip(("exchange","segment","symbol","product","session_day"),identity)),
+                entry_side=entry_side,observation_versions=versions,pending_bindings=pending,
+                state="awaiting_reconciliation" if pending else "open" if totals["remaining_quantity"] else "flat",
+                confirmed_quantity_for_review=0 if pending else totals["remaining_quantity"],
+                complete_account_position=False,fees_included=False,execution_eligible=False,
+                live_orders_enabled=False)

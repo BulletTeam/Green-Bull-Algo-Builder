@@ -141,3 +141,15 @@ def record_observed_order(c,owner,binding_id,account,observation):
          (owner_id,binding_id,version,observation) VALUES(:u,:b,:v,CAST(:o AS jsonb))""",
       u=owner,b=binding_id,v=version,o=raw)
     return dict(prior,version=version,observation=checked)
+
+
+def read_observed_leg_state(c,owner,account,entry_binding,exit_bindings):
+    """Owner-locked coherent database read; observations need not be simultaneous."""
+    from .order_intents import project_observed_leg
+    if (not isinstance(account,UUID) or not isinstance(exit_bindings,list)
+            or len(exit_bindings)>128 or not all(isinstance(x,UUID) for x in [entry_binding]+exit_bindings)):
+        raise ValueError("invalid observed leg scope")
+    _observed_scope(c,owner,entry_binding)
+    def read(bid):
+        return dict(read_observed_order(c,owner,bid),binding_id=bid)
+    return project_observed_leg(account,read(entry_binding),[read(b) for b in exit_bindings])

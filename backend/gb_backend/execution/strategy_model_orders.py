@@ -9,6 +9,7 @@ from uuid import uuid5
 from sqlalchemy import text
 from .pg_order_lifecycle import begin_paper_intent,record_paper_event,read_paper_intent
 from .priority_order_worker import Intent,SimulationEvent
+from .order_intents import apply_position_fill,position_totals
 
 EPOCH=date(1970,1,1)
 MAX_ORDERS=1000
@@ -170,6 +171,7 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
     if previous.get("now") and snapshot["now"] not in (previous["now"],previous["now"]+1):
         raise ValueError("model checkpoint gap")
     positions = {}
+    position_states = {}
     committed_markers = []
     for rid,d in sorted(desired.items(),key=lambda pair:(pair[1]["event"]["minute"],pair[1]["event"]["event_index"],str(pair[0]))):
         contract=d["contract"]
@@ -221,15 +223,19 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
             "premium": float(Decimal(state["filled_notional"]) / filled),
             "source": "paper_model_ledger",
         })
-        if d["event"]["phase"] == "entry":
+        entry=d["event"]["phase"]=="entry"
+        position_states[key]=apply_position_fill(position_states.get(key),phase="entry" if entry else "exit",
+            side=i.side,quantity=filled,notional=Decimal(state["filled_notional"]))
+        totals=position_totals(position_states[key])
+        if entry:
             positions[key] = {
                 "act": i.side.upper(), "opt": contract["option_type"],
                 "strike": float(contract["strike"]), "expiry": contract["expiry"],
-                "qty": filled, "lot_size": contract["lot_size"],
-                "premium": float(Decimal(state["filled_notional"]) / filled),
+                "qty": totals["remaining_quantity"], "lot_size": contract["lot_size"],
+                "premium": float(totals["average_entry_price"]),
             }
         else:
-            positions[key]["qty"] -= filled
+            positions[key]["qty"] = totals["remaining_quantity"]
     summary={"source":"paper_model_ledger","committed_orders":len(desired),
             "open_legs":[leg for leg in positions.values() if leg["qty"] > 0],
             "committed_markers":committed_markers,

@@ -111,6 +111,29 @@ def exercise_observed_orders(pools,u,v):
             with pools["account"].transaction() as c:c.execute(text("SELECT * FROM gb_private."+table))
         except DBAPIError:pass
         else:raise AssertionError("account admin read actual broker evidence")
+    # Actual entry order filled 3 of its intended 4 units. Read-only leg
+    # projection must use 3, not the original request, after restart/readback.
+    close_id=uuid.uuid4()
+    close_terms=execution_binding(dict(terms,reference="GBFIXTURE002",order_id="FIXTURECLOSE",
+                                       side="sell",quantity=2,limit_price="105"))
+    GrowwMixin.bind_groww_order_observation(host,u,account,close_id,close_terms)
+    p=GrowwMixin.read_groww_leg_state(host,u,account,binding_id,[close_id])
+    assert p["remaining_quantity"]==3 and p["state"]=="awaiting_reconciliation"
+    assert p["confirmed_quantity_for_review"]==0
+    close_observation=dict(observation(1,"CANCELLED",4),order_binding=close_terms,
+        reference=close_terms["reference"],order_id=close_terms["order_id"],quantity=2,
+        remaining_quantity=1,filled_notional="110",fills=[dict(fill_id="CLOSE1",exchange_trade_id="CT1",
+            exchange_order_id="CEXORDER",quantity=1,price="110",timestamp=(stamp+timedelta(minutes=3)).isoformat())])
+    with w.workspace(u) as c:
+        assert record_observed_order(c,u,close_id,account,close_observation)["version"]==1
+    p=GrowwMixin.read_groww_leg_state(host,u,account,binding_id,[close_id])
+    assert (p["entry_quantity"],p["closed_quantity"],p["remaining_quantity"])==(3,1,2),p
+    assert p["realized_gross"]=="11" and p["remaining_cost"]=="198",p
+    assert p["confirmed_quantity_for_review"]==2 and not p["execution_eligible"]
+    assert p["state"]=="open" and not p["complete_account_position"]
+    try:GrowwMixin.read_groww_leg_state(host,v,account,binding_id,[close_id])
+    except Denied:pass
+    else:raise AssertionError("cross-owner actual leg read")
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 
