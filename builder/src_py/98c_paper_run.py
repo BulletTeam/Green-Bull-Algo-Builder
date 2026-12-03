@@ -276,7 +276,19 @@ def bound_basket_offsets(st):
     with the currently bound complete-minute feed."""
     offsets=set()
     for case in st["cases"]:
-        if not case["on"] or len(case["legs"])<2:continue
+        if not case["on"]:continue
+        if len(case["legs"])==1:
+            leg=case["legs"][0];sk=leg["strike"]
+            if sk["mode"] not in ("offset","prem","delta"):
+                raise ValueError("Unsupported single-leg strike selection")
+            if sk["mode"]=="offset":
+                offsets.add((leg["opt"],int(sk["off"]),"near"))
+            else:
+                basket_search_steps(sk.get("search_steps",45))
+                target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid single-leg dynamic strike target")
+            continue
         bk=case["basket"]
         if bk.get("adjust") or bk.get("auto_hedge"):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
@@ -302,7 +314,7 @@ def bound_basket_offsets(st):
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
     return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
-                   for case in st["cases"] if case["on"] and len(case["legs"])>=2
+                   for case in st["cases"] if case["on"]
                    for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
 
 
