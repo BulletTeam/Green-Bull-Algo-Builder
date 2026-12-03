@@ -155,16 +155,19 @@ def _find_ct(D, ex, typ, stk, te):
     if ct is None:
         return None
     j = int(np.searchsorted(ct[0], te))
-    if j >= len(ct[0]) or ct[0][j] - te > 10:
+    if j >= len(ct[0]) or ct[0][j] - te > 10 or (getattr(D,"_strict_paper",False) and ct[0][j]!=te):
         return None
     return ct, j
 
 
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
-    stk = D.strikes.get((ex, typ))
+    mode, val = spec["mode"], float(spec["val"])
+    # For a bound basket, fixed offsets must be resolved against the full
+    # verified strike catalog, not the subset of candles downloaded today.
+    grid=getattr(D,"_basket_catalog_strikes",{}) if mode=="atm" else {}
+    stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
     if stk is None or not len(stk):
         return None
-    mode, val = spec["mode"], float(spec["val"])
     atm = int(np.argmin(np.abs(stk - spot)))
     if mode == "atm":
         k = atm + (int(val) if typ == "CE" else -int(val))
@@ -428,7 +431,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         sqt = d * 1440 + sq_m
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
-        if now is not None and te > now:
+        strict=bool(getattr(D,"_strict_paper",False))
+        if now is not None and (te>now or (strict and te>=now)):
             continue
         # IV-ফিল্টার
         iv_now = ivh.get(d)
@@ -478,7 +482,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
         allt = np.unique(np.concatenate([x["ct"][0][(x["ct"][0] >= te) & (x["ct"][0] <= sqt)] for x in legs]))
         if now is not None:
-            allt = allt[allt <= now]
+            allt = allt[allt < now] if strict else allt[allt <= now]
         is_open_now = False
         peak = -1e18
         low = 1e18
@@ -670,6 +674,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
+                         "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn
         net = gross - costs

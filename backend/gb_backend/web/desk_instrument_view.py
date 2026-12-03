@@ -226,6 +226,8 @@ async function readRunChart(){
   runChartRenderer.update({instrument:[r.instrument,'Paper checkpoint'],interval_seconds:60,run_checkpoint:true,
     chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
+  if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')
+   out.append(node('p','Committed simulated orders: '+r.execution_evidence.committed_orders+' · Not broker fills'));
   if(!r.markers.length)out.append(node('p','No saved trade markers'));
   for(const m of r.markers){
    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.time_ms));

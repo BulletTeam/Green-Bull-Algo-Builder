@@ -534,6 +534,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
             trades.append({
                 "date": day_str(d), "case": cs["name"], "side": "%s %s %d" % (cs["action"], cs["opt"], stk),
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
+                "option_type":cs["opt"],"option_strike":float(stk),"entry_minute":int(te),"case_index":int(ci),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
                 "lot_size": int(lot), "liquidity": entry_evidence, "exit_details":exit_details,
@@ -584,7 +585,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
                      ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
                      mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
-                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0)
+                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0,
+                     case_index=int(ci),entry_minute=int(te_))
             trades.append(t)
     if mcases:
         trades.sort(key=lambda t: (t["date"], t["in"]))

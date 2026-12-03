@@ -32,6 +32,8 @@ def paper_view(D, now, tf, warm=25):
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
+    V._strict_paper=getattr(D,"_strict_paper",False)
+    V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})
     return V
 
 
@@ -54,7 +56,7 @@ def paper_eval(D, settings, now):
 
 
 def _tkey(t):
-    return (t["date"], t["in"], t["side"], t["case"])
+    return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
 
 def paper_diff(sess, today, now):

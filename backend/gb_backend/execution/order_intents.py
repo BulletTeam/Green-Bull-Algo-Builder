@@ -2,7 +2,7 @@
 from decimal import Decimal,localcontext
 
 def same_intent(row,preview):
-    return (str(row["account_id"])==preview["account_id"] and
+    return (row.get("segment","CASH")=="CASH" and str(row["account_id"])==preview["account_id"] and
             all(row[k]==preview[k] for k in ("symbol","exchange","side","quantity")) and
             Decimal(row["limit_price"])==Decimal(preview["limit_price"]))
 
@@ -22,7 +22,7 @@ def apply_order_transition(record,event):
     """Shared deterministic lifecycle for normalized, authenticated events.
     No adapter, persistence, network, event idempotency or execution authority.
     Callers validate scope, evidence and versions before committing a transition.
-    Current supported contract is synthetic cash limit orders only.
+    Exact instrument identity is validated by the caller; synthetic transition is shared.
     """
     state=record['state']
     qty=record['filled_quantity']

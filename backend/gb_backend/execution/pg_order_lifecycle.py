@@ -1,4 +1,4 @@
-"""Trusted synthetic execution ledger for existing PostgreSQL cash intents.
+"""Trusted synthetic execution ledger for existing PostgreSQL cash and bound option intents.
 No broker I/O, no public event-ingestion endpoint, no live execution authority.
 Persist evidence before returning a state. Restart reads the last committed event;
 unknown outcome must be reconciled explicitly, never resent automatically.

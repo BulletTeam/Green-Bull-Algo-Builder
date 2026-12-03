@@ -756,6 +756,69 @@ def exercise_workspace(pools,directory):
                 assert final["checkpoint_status"]=="stopped" and final["stop_requested"]
                 assert final["snapshot"]["today"]==[] and final["snapshot"]["closed"]==[]
                 assert post(new,stop_path,{"run_id":sid})["worker_acknowledged"]
+                # Existing evaluator and supervisor; synthetic completed-minute
+                # provider transport, real PostgreSQL execution journal.
+                live_settings={"general":{"tf":1,"sqoff":"09:19","win_from":"09:15",
+                    "win_to":"09:18","max_trades":1,"lots":1},"cases":[{"name":"Time",
+                    "trigger":"time","entry_time":"09:16","entry":[],"exit":[],"time_stop":1,
+                    "sl":{"mode":"none"},"tp":{"mode":"none"}}]}
+                def execution_candles(session,token,**kw):
+                    result=candles(session,token,**kw)
+                    if kw["segment"]=="FNO":
+                        result["rows"]=[(r[0],100,101,99,100,1000) for r in result["rows"]]
+                    return result
+                def launch_execution(name,settings=None):
+                    tick=[minute-2]
+                    def advance(_):tick[0]+=1
+                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
+                         patch("groww_builder_feed._fetch_verified",side_effect=execution_candles):
+                        started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                            engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings or live_settings,
+                            name=name,band=0,clock=lambda:(tick[0],59),sleeper=advance)
+                        thread=next(s["thread"] for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"])
+                        thread.join(10)
+                        assert not thread.is_alive()
+                    return fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
+                post(new,limits,{"id":ka,"max_quantity":130,"max_gross":"100000"})
+                executed=launch_execution("EXECUTION-FIXTURE")
+                es=executed["snapshot"]
+                assert executed["checkpoint_status"]=="done",executed
+                assert len(es["closed"])==1 and es["execution_evidence"]["committed_orders"]==2,executed
+                with fresh.workspace(new.cookies[COOKIE]) as (c,u):
+                    events=c.execute(text("""SELECT i.side,i.quantity,i.contract_identity,i.model_event,e.state
+                        FROM gb_private.order_intents i JOIN gb_private.order_execution_events e
+                        USING(owner_id,request_id) WHERE i.strategy_run_id=:r AND e.version=1
+                        ORDER BY i.model_event->>'phase'"""),{"r":UUID(es["id"])}).mappings().all()
+                    assert len(events)==2 and [e["side"] for e in events]==["buy","sell"]
+                    assert all(e["quantity"]==65 and e["contract_identity"]["exchange_token"]=="100"
+                        and e["state"]["state"]=="simulated_filled" for e in events)
+                basket_settings={**live_settings,"cases":[{**live_settings["cases"][0],
+                    "name":"CE-PE","legs":[{"action":"SELL","opt":typ,"strike":{"mode":"offset","off":0},
+                                           "sl":{"mode":"none"},"tp":{"mode":"none"}}
+                                          for typ in ("CE","PE")]}]}
+                basket=launch_execution("BASKET-FIXTURE",basket_settings)
+                bs=basket["snapshot"]
+                assert basket["checkpoint_status"]=="done",basket
+                assert len(bs["closed"])==1 and bs["closed"][0]["basket"],basket
+                assert bs["execution_evidence"]["committed_orders"]==4,basket
+                with fresh.workspace(new.cookies[COOKIE]) as (c,u):
+                    records=c.execute(text("""SELECT i.contract_identity,i.side,e.state
+                        FROM gb_private.order_intents i JOIN gb_private.order_execution_events e
+                        USING(owner_id,request_id) WHERE i.strategy_run_id=:r AND e.version=1"""),
+                        {"r":UUID(bs["id"])}).mappings().all()
+                    assert len(records)==4
+                    assert {(r["contract_identity"]["option_type"],r["side"]) for r in records}=={
+                        ("CE","sell"),("PE","sell"),("CE","buy"),("PE","buy")}
+                basket_chart=post(new,"/api/workspace/trading/chart",{"run_id":bs["id"]})
+                assert len(basket_chart["markers"])==4,basket_chart
+                post(new,limits,{"id":ka,"max_quantity":1,"max_gross":"100000"})
+                blocked=launch_execution("RISK-FIXTURE",basket_settings)
+                assert blocked["checkpoint_status"]=="interrupted",blocked
+                assert not blocked["snapshot"]["today"] and not blocked["snapshot"]["closed"]
+                with fresh.workspace(new.cookies[COOKIE]) as (c,u):
+                    assert c.execute(text("SELECT count(*) FROM gb_private.order_intents WHERE strategy_run_id=:r"),
+                        {"r":UUID(blocked["snapshot"]["id"])}).scalar_one()==0
+                post(new,limits,{"id":ka,"max_quantity":10,"max_gross":"1000"})
             # This suite deliberately performs many logins. Give this new
             # regression its own quota in the disposable CI database, as the
             # runtime runner does between suites. Never change production limits.

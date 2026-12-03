@@ -268,6 +268,20 @@ class LiveState:
             for typ in ("CE", "PE"):
                 if (typ, strikes[j]) in self.contracts:
                     self.fetched.add((typ, strikes[j]))
+        if strict:
+            # Include each fixed-offset leg for every completed spot sample.
+            # This covers historical signal reference changes and distant hedges.
+            # The existing 24-contract budget still fails closed.
+            for typ,off in getattr(self,"basket_offsets",()):
+                grid=np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
+                if not len(grid):raise ValueError("Basket option side unavailable")
+                for row in self.spot:
+                    atm=int(np.argmin(np.abs(grid-row[1])))
+                    for ref in (row[1],row[4]):
+                        atm=int(np.argmin(np.abs(grid-ref)))
+                        k=atm+(off if typ=="CE" else -off)
+                        if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
+                        self.fetched.add((typ,float(grid[k])))
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
@@ -342,6 +356,10 @@ class LiveState:
         if lo is not None:
             V.exp_range[ex] = (lo, hi)
         _opt_finish(V, lambda *x: None)
+        V._strict_paper=getattr(self.feed,"strict_complete",False) is True
+        if V._strict_paper and getattr(self,"basket_offsets",()):
+            V._basket_catalog_strikes={(ex,typ):np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
+                for typ in ("CE","PE")}
         return V
 
 
