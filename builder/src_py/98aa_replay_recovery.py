@@ -11,8 +11,22 @@ class PaperReplayStore:
             self.db = sqlite3.connect(path, check_same_thread=False)
             os.chmod(path, 0o600)
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("CREATE TABLE IF NOT EXISTS runs "
-                            "(owner TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+            # Upgrade the old one-row-per-owner schema atomically.
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                cols = [row[1] for row in self.db.execute("PRAGMA table_info(runs)")]
+                if cols == ["owner", "snapshot"]:
+                    self.db.execute("ALTER TABLE runs RENAME TO runs_legacy")
+                elif cols and cols != ["owner", "run_id", "snapshot"]:
+                    raise RuntimeError("Unknown paper checkpoint schema")
+                self.db.execute("CREATE TABLE IF NOT EXISTS runs "
+                                "(owner TEXT NOT NULL, run_id TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(owner,run_id))")
+                if cols == ["owner", "snapshot"]:
+                    for owner,raw in self.db.execute("SELECT owner,snapshot FROM runs_legacy").fetchall():
+                        sid=json.loads(raw)["id"]
+                        if not isinstance(sid,str) or not sid:raise ValueError("Invalid legacy run id")
+                        self.db.execute("INSERT INTO runs VALUES(?,?,?)",(owner,sid,raw))
+                    self.db.execute("DROP TABLE runs_legacy")
         except BaseException:
             if hasattr(self, "db"):
                 self.db.close()
@@ -26,31 +40,38 @@ class PaperReplayStore:
         if "_feed_cache" in sess:
             snapshot["_feed_cache"] = sess["_feed_cache"]
         with self.lock, self.db:
-            if sess["_uid"] in self.cancelled:
+            key=(sess["_uid"],sess["id"])
+            if key in self.cancelled:
                 snapshot["status"] = "stopped"
-            sql = "INSERT INTO runs VALUES (?, ?)" if new else "UPDATE runs SET snapshot=? WHERE owner=?"
+            sql = "INSERT INTO runs VALUES (?, ?, ?)" if new else "UPDATE runs SET snapshot=? WHERE owner=? AND run_id=?"
             raw = json.dumps(clean(snapshot), allow_nan=False)
-            cursor = self.db.execute(sql, (sess["_uid"], raw) if new else (raw, sess["_uid"]))
+            cursor = self.db.execute(sql, (*key, raw) if new else (raw, *key))
             if cursor.rowcount != 1:
                 raise RuntimeError("Replay checkpoint missing")
 
-    def cancel(self, uid):
+    def cancel(self, uid, sid):
+        key=(uid,sid)
         with self.lock, self.db:
-            row = self.db.execute("SELECT snapshot FROM runs WHERE owner=?", (uid,)).fetchone()
+            row = self.db.execute("SELECT snapshot FROM runs WHERE owner=? AND run_id=?", key).fetchone()
             if row:
                 snapshot = json.loads(row[0])
                 snapshot["status"] = "stopped"
-                self.db.execute("UPDATE runs SET snapshot=? WHERE owner=?", (json.dumps(snapshot), uid))
-                self.cancelled.add(uid)
+                self.db.execute("UPDATE runs SET snapshot=? WHERE owner=? AND run_id=?", (json.dumps(snapshot), *key))
+                self.cancelled.add(key)
 
     def pending(self):
         with self.lock:
-            return [(uid, json.loads(raw)) for uid, raw in self.db.execute("SELECT * FROM runs")]
+            pending=[]
+            for uid,sid,raw in self.db.execute("SELECT owner,run_id,snapshot FROM runs ORDER BY owner,run_id"):
+                sess=json.loads(raw)
+                if sess.get("id")!=sid:raise RuntimeError("Paper checkpoint identity mismatch")
+                pending.append((uid,sess))
+            return pending
 
-    def archived(self, uid):
+    def archived(self, uid, sid):
         with self.lock, self.db:
-            self.cancelled.discard(uid)
-            self.db.execute("DELETE FROM runs WHERE owner=?", (uid,))
+            self.cancelled.discard((uid,sid))
+            self.db.execute("DELETE FROM runs WHERE owner=? AND run_id=?", (uid,sid))
 
     def close(self):
         self.db.close()
@@ -72,13 +93,21 @@ def replay_dataset_digest(D):
         digest.update(repr(key).encode())
         for a in D.opt[key]:
             add_array(a)
+    if getattr(D,"opt_liq",{}) or getattr(D,"opt_contract_lot",{}):
+        digest.update(b"option-liquidity-v1")
+        for key,(volume,oi,interval) in sorted(getattr(D,"opt_liq",{}).items()):
+            digest.update(repr((key,interval)).encode())
+            for a in (volume,oi):
+                if a is None:digest.update(b"missing")
+                else:add_array(a)
+        digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
     return digest.hexdigest()
 
 
-def replay_slot(uid):
-    return REPLAY_SLOTS.setdefault(uid, {"sess": None, "thread": None, "stop": False})
+def replay_slot(uid,sid):
+    return REPLAY_SLOTS.setdefault((uid,sid), {"sess": None, "thread": None, "stop": False})
 
 
 def checkpoint_replay(sess):
@@ -94,7 +123,7 @@ def checkpoint_replay(sess):
 def archive_replay(sess):
     public = {k: v for k, v in sess.items() if not k.startswith("_")}
     STORE.save_session(sess["_uid"], public)
-    REPLAY_STORE.archived(sess["_uid"])
+    REPLAY_STORE.archived(sess["_uid"],sess["id"])
 
 
 def start_replay_supervisor(directory):
@@ -106,7 +135,7 @@ def start_replay_supervisor(directory):
     for uid, sess in pending:
         owner = STORE.get_user(uid)
         if owner is None:
-            REPLAY_STORE.archived(uid)
+            REPLAY_STORE.archived(uid,sess["id"])
             continue
         sess["_uid"] = uid
         if sess["status"] == "running" and sess["mode"] == "live" and sess.get("now"):
@@ -128,7 +157,7 @@ def start_replay_supervisor(directory):
 
 
 def launch_replay(sess, dataset, recovering=False):
-    slot = replay_slot(sess["_uid"])
+    slot = replay_slot(sess["_uid"],sess["id"])
     wake = threading.Event()
     sess.update(_slot=slot, _wake=wake, _data=dataset)
     if not recovering:

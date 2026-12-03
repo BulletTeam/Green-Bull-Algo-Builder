@@ -108,6 +108,50 @@ def _opt_finish(D, log):
     log("অপশন ডেটা: %d এক্সপায়ারি, %d কন্ট্র্যাক্ট" % (len(D.expiries), len(D.opt)))
 
 
+def option_liquidity(D, key, entry_minute, quantity, model_lot, slip):
+    """Historical evidence for the exact option, strictly before the entry.
+    Volume and OI are provider-reported raw values, not executable depth.
+    """
+    recorded = getattr(D, "opt_contract_lot", {}).get(key)
+    result = dict(lot_size=int(model_lot), contract_lot_size=int(recorded) if recorded else None,
+                  quantity=int(quantity), volume=None, oi=None, candle_time=None,
+                  volume_unit="provider_reported", state="unknown", bid_ask_spread=None,
+                  executable_depth=None, slippage_per_unit=float(slip),
+                  estimated_entry_slippage=round(float(slip)*int(quantity),2),
+                  liquidity_verified=False, execution_eligible=False)
+    if recorded is None or recorded != model_lot:
+        result["lot_status"] = "unknown" if recorded is None else "mismatch"
+    else:
+        result["lot_status"] = "matches_stored_contract"
+    series = getattr(D, "opt_liq", {}).get(key)
+    ct = D.opt.get(key)
+    if series is None or ct is None:
+        return result
+    volume, oi, interval = series
+    if interval != 1:
+        return result  # Unknown CSV candle interval: cannot establish completion.
+    t = int(entry_minute)-1
+    if t//1440 != int(entry_minute)//1440:
+        return result
+    j = int(np.searchsorted(ct[0], t))
+    if j >= len(ct[0]) or int(ct[0][j]) != t:
+        return result
+    result["candle_time"] = hm_str(t)
+    def valid(a, positive=False):
+        if a is None or j >= len(a):
+            return None
+        v = float(a[j])
+        if not np.isfinite(v) or v < 0 or v != int(v) or (positive and v == 0):
+            return None
+        return int(v)
+    result["volume"] = valid(volume)
+    # Older ingesters sometimes encoded missing OI as zero.
+    result["oi"] = valid(oi, positive=True)
+    if result["volume"] is not None:
+        result["state"] = "zero_volume" if result["volume"] == 0 else "volume_observed_depth_unknown"
+    return result
+
+
 def load_data(spot_csv, opt_dir, log=print):
     D = Data()
     D._bars = {}
@@ -132,12 +176,14 @@ def load_data(spot_csv, opt_dir, log=print):
     _spot_finish(D, log)
 
     D.opt = {}
+    D.opt_liq = {}
+    D.opt_contract_lot = {}
     D.strikes = {}
     D.exp_lot = {}
     D.exp_range = {}
     D.expiries = []
     files = sorted(glob.glob(os.path.join(opt_dir, "*.csv.gz")) + glob.glob(os.path.join(opt_dir, "*.csv")))
-    want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close"}
+    want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close", "volume", "oi", "open_interest"}
     for f in files:
         try:
             df = pd.read_csv(f, usecols=lambda c: c.strip().lower() in want)
@@ -152,10 +198,21 @@ def load_data(spot_csv, opt_dir, log=print):
         df["strike"] = df["strike"].astype(float)
         for (ex, typ, stk), g in df.groupby(["ex", "type", "strike"], sort=False):
             g = g.sort_values("t").drop_duplicates("t")
-            D.opt[(int(ex), str(typ), float(stk))] = (
+            key = (int(ex), str(typ), float(stk))
+            D.opt[key] = (
                 g["t"].to_numpy("int64"), g["open"].to_numpy("float64"),
                 g["high"].to_numpy("float64"), g["low"].to_numpy("float64"),
                 g["close"].to_numpy("float64"))
+            lot_values = pd.to_numeric(g["lot"], errors="coerce")
+            lots = lot_values.unique()
+            if len(lots)==1 and np.isfinite(lots[0]) and lots[0]>0 and lots[0]==int(lots[0]):
+                D.opt_contract_lot[key] = int(lots[0])
+            else:
+                D.opt_contract_lot.pop(key,None)
+            def column(name):
+                return pd.to_numeric(g[name],errors="coerce").to_numpy("float64") if name in g else None
+            # CSV has no authoritative candle interval metadata.
+            D.opt_liq[key] = (column("volume"),column("oi" if "oi" in g else "open_interest"),None)
         for ex, g in df.groupby("ex"):
             ex = int(ex)
             D.exp_lot[ex] = int(g["lot"].mode().iloc[0])
@@ -214,6 +271,8 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     _spot_finish(D, log)
 
     D.opt = {}
+    D.opt_liq = {}
+    D.opt_contract_lot = {}
     D.strikes = {}
     D.exp_lot = {}
     D.exp_range = {}
@@ -225,8 +284,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
             lo_t, hi_t = day0 * 1440, (day1 + 1) * 1440
             used=0
+            cols={row[1] for row in oc.execute("PRAGMA table_info(obars)")}
+            volume_col="v" if "v" in cols else "NULL"
+            oi_col="oi" if "oi" in cols else "NULL"
             for n, (cid, ex_s, typ, stk, lot) in enumerate(ks, 1):
-                query="SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
+                query=f"SELECT t,o,h,l,c,{volume_col},{oi_col} FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
                 args=(cid,lo_t,hi_t)
                 if option_limit is not None:
                     query+=" LIMIT ?"
@@ -237,12 +299,17 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                     raise ValueError("Option candle budget exceeded; choose a shorter date range")
                 if not r:
                     continue
-                b = np.array(r, dtype="int64")
+                b = np.array([row[:5] for row in r], dtype="int64")
                 ex = day_int(ex_s)
-                D.opt[(ex, str(typ), float(stk))] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
-                                                    b[:, 3] / 100.0, b[:, 4] / 100.0)
+                key = (ex, str(typ), float(stk))
+                D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
+                              b[:, 3] / 100.0, b[:, 4] / 100.0)
+                D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
+                                  np.array([row[6] for row in r],dtype="float64") if "oi" in cols else None,1)
                 if lot:
                     D.exp_lot[ex] = int(lot)
+                    if isinstance(lot,(int,float)) and lot>0 and int(lot)==lot:
+                        D.opt_contract_lot[key] = int(lot)
                 lo, hi = int(b[0, 0]), int(b[-1, 0])
                 if ex in D.exp_range:
                     lo, hi = min(lo, D.exp_range[ex][0]), max(hi, D.exp_range[ex][1])
@@ -267,7 +334,7 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
             pth = os.path.join(db_dir, fn)
             stt = os.stat(pth) if os.path.exists(pth) else None
             sig.append("%s:%s:%s" % (fn, stt.st_size if stt else 0, int(stt.st_mtime) if stt else 0))
-        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v1" % (inst, d0, d1)).encode()).hexdigest()[:12]
+        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v2-option-liquidity" % (inst, d0, d1)).encode()).hexdigest()[:12]
         cdir = os.path.join(db_dir, "cache")
         cf = os.path.join(cdir, "D_%s_%s.pkl" % (inst, key))
     except Exception:
@@ -1673,6 +1740,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
         sell_turn = 0.0
         wsum = 0.0
         ltxt = []
+        exit_events = []
         raw_w = 0.0
         for (q_l, p_l, t_l, why) in legs:
             raw_w += p_l * q_l
@@ -1683,10 +1751,12 @@ def backtest(D, raw, light=False, progress=None, now=None):
             sell_turn += (ex_eff if side == 1 else entry_eff) * q_
             wsum += ex_eff * q_
             ltxt.append(dict(q=int(q_l), px=round(ex_eff, 2), t=hm_str(t_l), why=why))
+            exit_events.append(dict(minute=int(t_l), lots=int(q_l), quantity=int(q_), price=round(ex_eff,2),
+                                    kind="mark" if why=="OPEN" else "exit"))
         costs += G["charges_pct"] / 100.0 * sell_turn
         exit_eff = (legs[0][1] - side * slip) if len(legs) == 1 else (wsum / qty if qty else 0.0)
         return dict(exit_t=int(t[exit_idx]), exit_px=float(px), entry_eff=entry_eff, exit_eff=exit_eff,
-                    reason=reason, qty=qty, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
+                    reason=reason, qty=qty, exit_events=exit_events, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
                     bars=int(exit_idx - j + 1), mae=float(mae / raw_e * 100) if raw_e else 0.0,
                     mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
                     rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
@@ -1792,11 +1862,18 @@ def backtest(D, raw, light=False, progress=None, now=None):
                     continue
                 spot_px = float(B.c[ii])
             r = run_trade(cs, xs, ct, j, te, day_end, lot)
+            key=(ex,cs["opt"],float(stk))
+            entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
+            exit_details=[]
+            for event in r["exit_events"]:
+                evidence=option_liquidity(D,key,event["minute"],event["quantity"],lot,slip)
+                exit_details.append({**event,"time":hm_str(event["minute"]),"liquidity":evidence})
             trades.append({
                 "date": day_str(d), "case": cs["name"], "side": "%s %s %d" % (cs["action"], cs["opt"], stk),
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
+                "lot_size": int(lot), "liquidity": entry_evidence, "exit_details":exit_details,
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),
@@ -2729,6 +2806,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
+            x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
             x["t_out"] = t_end
             x["why"] = done_reason or "Square-off"
@@ -2739,13 +2817,21 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             gross += g
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
-            ltxt.append({"act": x["act"], "opt": x["opt"], "strike": int(x["strike"]), "qty": int(x["qty"]), "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
+            key=(x["ex"],x["opt"],float(x["strike"]))
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
+            ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
+                         "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
+                         "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn
         net = gross - costs
         reason = done_reason or "Square-off"
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
-                       "reason": reason, "lots": mult, "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")), "gross": round(gross, 2), "costs": round(costs, 2),
+                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
+                       "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
+                       "gross": round(gross, 2), "costs": round(costs, 2),
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
@@ -13228,6 +13314,8 @@ def paper_view(D, now, tf, warm=25):
     V.o, V.h, V.l, V.c, V.v = (a[i0:i1][keep] for a in (D.o, D.h, D.l, D.c, D.v))
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
+    V.opt_liq = getattr(D,"opt_liq",{})
+    V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     return V
 
 
@@ -13434,8 +13522,22 @@ class PaperReplayStore:
             self.db = sqlite3.connect(path, check_same_thread=False)
             os.chmod(path, 0o600)
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("CREATE TABLE IF NOT EXISTS runs "
-                            "(owner TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+            # Upgrade the old one-row-per-owner schema atomically.
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                cols = [row[1] for row in self.db.execute("PRAGMA table_info(runs)")]
+                if cols == ["owner", "snapshot"]:
+                    self.db.execute("ALTER TABLE runs RENAME TO runs_legacy")
+                elif cols and cols != ["owner", "run_id", "snapshot"]:
+                    raise RuntimeError("Unknown paper checkpoint schema")
+                self.db.execute("CREATE TABLE IF NOT EXISTS runs "
+                                "(owner TEXT NOT NULL, run_id TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(owner,run_id))")
+                if cols == ["owner", "snapshot"]:
+                    for owner,raw in self.db.execute("SELECT owner,snapshot FROM runs_legacy").fetchall():
+                        sid=json.loads(raw)["id"]
+                        if not isinstance(sid,str) or not sid:raise ValueError("Invalid legacy run id")
+                        self.db.execute("INSERT INTO runs VALUES(?,?,?)",(owner,sid,raw))
+                    self.db.execute("DROP TABLE runs_legacy")
         except BaseException:
             if hasattr(self, "db"):
                 self.db.close()
@@ -13449,31 +13551,38 @@ class PaperReplayStore:
         if "_feed_cache" in sess:
             snapshot["_feed_cache"] = sess["_feed_cache"]
         with self.lock, self.db:
-            if sess["_uid"] in self.cancelled:
+            key=(sess["_uid"],sess["id"])
+            if key in self.cancelled:
                 snapshot["status"] = "stopped"
-            sql = "INSERT INTO runs VALUES (?, ?)" if new else "UPDATE runs SET snapshot=? WHERE owner=?"
+            sql = "INSERT INTO runs VALUES (?, ?, ?)" if new else "UPDATE runs SET snapshot=? WHERE owner=? AND run_id=?"
             raw = json.dumps(clean(snapshot), allow_nan=False)
-            cursor = self.db.execute(sql, (sess["_uid"], raw) if new else (raw, sess["_uid"]))
+            cursor = self.db.execute(sql, (*key, raw) if new else (raw, *key))
             if cursor.rowcount != 1:
                 raise RuntimeError("Replay checkpoint missing")
 
-    def cancel(self, uid):
+    def cancel(self, uid, sid):
+        key=(uid,sid)
         with self.lock, self.db:
-            row = self.db.execute("SELECT snapshot FROM runs WHERE owner=?", (uid,)).fetchone()
+            row = self.db.execute("SELECT snapshot FROM runs WHERE owner=? AND run_id=?", key).fetchone()
             if row:
                 snapshot = json.loads(row[0])
                 snapshot["status"] = "stopped"
-                self.db.execute("UPDATE runs SET snapshot=? WHERE owner=?", (json.dumps(snapshot), uid))
-                self.cancelled.add(uid)
+                self.db.execute("UPDATE runs SET snapshot=? WHERE owner=? AND run_id=?", (json.dumps(snapshot), *key))
+                self.cancelled.add(key)
 
     def pending(self):
         with self.lock:
-            return [(uid, json.loads(raw)) for uid, raw in self.db.execute("SELECT * FROM runs")]
+            pending=[]
+            for uid,sid,raw in self.db.execute("SELECT owner,run_id,snapshot FROM runs ORDER BY owner,run_id"):
+                sess=json.loads(raw)
+                if sess.get("id")!=sid:raise RuntimeError("Paper checkpoint identity mismatch")
+                pending.append((uid,sess))
+            return pending
 
-    def archived(self, uid):
+    def archived(self, uid, sid):
         with self.lock, self.db:
-            self.cancelled.discard(uid)
-            self.db.execute("DELETE FROM runs WHERE owner=?", (uid,))
+            self.cancelled.discard((uid,sid))
+            self.db.execute("DELETE FROM runs WHERE owner=? AND run_id=?", (uid,sid))
 
     def close(self):
         self.db.close()
@@ -13495,13 +13604,21 @@ def replay_dataset_digest(D):
         digest.update(repr(key).encode())
         for a in D.opt[key]:
             add_array(a)
+    if getattr(D,"opt_liq",{}) or getattr(D,"opt_contract_lot",{}):
+        digest.update(b"option-liquidity-v1")
+        for key,(volume,oi,interval) in sorted(getattr(D,"opt_liq",{}).items()):
+            digest.update(repr((key,interval)).encode())
+            for a in (volume,oi):
+                if a is None:digest.update(b"missing")
+                else:add_array(a)
+        digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
     return digest.hexdigest()
 
 
-def replay_slot(uid):
-    return REPLAY_SLOTS.setdefault(uid, {"sess": None, "thread": None, "stop": False})
+def replay_slot(uid,sid):
+    return REPLAY_SLOTS.setdefault((uid,sid), {"sess": None, "thread": None, "stop": False})
 
 
 def checkpoint_replay(sess):
@@ -13517,7 +13634,7 @@ def checkpoint_replay(sess):
 def archive_replay(sess):
     public = {k: v for k, v in sess.items() if not k.startswith("_")}
     STORE.save_session(sess["_uid"], public)
-    REPLAY_STORE.archived(sess["_uid"])
+    REPLAY_STORE.archived(sess["_uid"],sess["id"])
 
 
 def start_replay_supervisor(directory):
@@ -13529,7 +13646,7 @@ def start_replay_supervisor(directory):
     for uid, sess in pending:
         owner = STORE.get_user(uid)
         if owner is None:
-            REPLAY_STORE.archived(uid)
+            REPLAY_STORE.archived(uid,sess["id"])
             continue
         sess["_uid"] = uid
         if sess["status"] == "running" and sess["mode"] == "live" and sess.get("now"):
@@ -13551,7 +13668,7 @@ def start_replay_supervisor(directory):
 
 
 def launch_replay(sess, dataset, recovering=False):
-    slot = replay_slot(sess["_uid"])
+    slot = replay_slot(sess["_uid"],sess["id"])
     wake = threading.Event()
     sess.update(_slot=slot, _wake=wake, _data=dataset)
     if not recovering:
@@ -13907,12 +14024,17 @@ class LiveState:
         _spot_finish(V, lambda *x: None, view=True)
         ex = day_int(self.expiry.isoformat())
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
+        V.opt_liq, V.opt_contract_lot = {}, {}
         lo = hi = None
         for (typ, stk), rows in self.opt.items():
             if not rows:
                 continue
             b = np.array(rows, dtype="float64")
-            V.opt[(ex, typ, float(stk))] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
+            key=(ex,typ,float(stk))
+            V.opt[key] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
+            V.opt_liq[key] = (b[:,5].copy() if b.shape[1]>5 else None,None,1)
+            if self.contracts[(typ,stk)][1]:
+                V.opt_contract_lot[key] = int(self.contracts[(typ,stk)][1])
             lo = int(b[0, 0]) if lo is None else min(lo, int(b[0, 0]))
             hi = int(b[-1, 0]) if hi is None else max(hi, int(b[-1, 0]))
             if self.contracts[(typ, stk)][1]:
@@ -14121,12 +14243,17 @@ def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
     uid = get_current_user()
-    owner_slot = REPLAY_SLOTS.get(uid)
-    if owner_slot and owner_slot["thread"] and owner_slot["thread"].is_alive():
-        raise ValueError("আগে চলমান পেপার সেশন থামান")
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
+    active=[(key,slot) for key,slot in REPLAY_SLOTS.items() if slot["thread"] and slot["thread"].is_alive()]
+    own=[slot for key,slot in active if key[0]==uid]
+    if len(active)>=16 or len(own)>=4:
+        raise ValueError("Paper session limit reached (4 per user, 16 per service)")
+    # Historical replays may coexist; avoid duplicate live polling until the
+    # shared provider feed and rate-budget integration is available.
+    if mode=="live" and any(slot["sess"]["mode"]=="live" for slot in own):
+        raise ValueError("Only one live-data paper session per owner is supported")
     provider = paper_provider(payload.get("feed")) if mode == "live" else None
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
@@ -14160,9 +14287,12 @@ def _paper_start(payload):
         if mode == "live":
             sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
         sess["replay_data_sha256"] = replay_dataset_digest(D)
+        # Completed runs already reside in the durable session archive.
+        for key,slot in list(REPLAY_SLOTS.items()):
+            if key[0]==uid and (not slot["thread"] or not slot["thread"].is_alive()):
+                REPLAY_SLOTS.pop(key)
         launch_replay(sess, D)
         return sid
-    REPLAY_SLOTS.pop(uid, None)
     PAPER["stop"] = False
     PAPER["sess"] = sess
 
@@ -14186,12 +14316,24 @@ def _paper_start(payload):
     return sid
 
 
-def paper_status():
+def owner_paper_slots(owner):
+    return [(key[1],slot) for key,slot in REPLAY_SLOTS.items() if key[0]==owner]
+
+
+def paper_status(session_id=None):
     owner = get_current_user()
-    slot = REPLAY_SLOTS.get(owner, PAPER)
-    sess = slot["sess"]
-    if not sess or sess.get("_uid") != owner:
-        return {"sess": None}
+    with PAPER_CONTROL:
+        slots=owner_paper_slots(owner)
+        summaries=[{"id":sid,"name":slot["sess"].get("name",sid),"mode":slot["sess"].get("mode"),
+                    "status":slot["sess"].get("status"),"running":bool(slot["thread"] and slot["thread"].is_alive())}
+                   for sid,slot in slots if slot["sess"]]
+        slot=dict(slots).get(session_id) if session_id is not None else (slots[-1][1] if slots else PAPER)
+        if slot is None and not slots and PAPER["sess"] and PAPER["sess"].get("id")==session_id:
+            slot=PAPER
+        if slot is None:return {"sess":None,"sessions":summaries}
+        sess=slot["sess"]
+        if not sess or sess.get("_uid")!=owner:
+            return {"sess":None,**({"sessions":summaries} if summaries else {})}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
@@ -14203,13 +14345,34 @@ def paper_status():
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
-    return {"sess": out}
+    return {"sess": out,"sessions":summaries}
 
 
 def paper_control(action, session_id=None):
     with PAPER_CONTROL:
         owner = get_current_user()
-        slot = REPLAY_SLOTS.get(owner, PAPER)
+        slots=owner_paper_slots(owner)
+        if action=="load" and (slots or globals().get("REPLAY_STORE") is not None):
+            loaded=STORE.get_session(owner,session_id)
+            if not loaded:return {"error":"সেশন নেই"},404
+            key=(owner,session_id)
+            if key in REPLAY_SLOTS and REPLAY_SLOTS[key]["thread"] and REPLAY_SLOTS[key]["thread"].is_alive():
+                return {"error":"আগে চলমান সেশন থামান"},400
+            for other,existing in list(REPLAY_SLOTS.items()):
+                if other[0]==owner and (not existing["thread"] or not existing["thread"].is_alive()):
+                    REPLAY_SLOTS.pop(other)
+            REPLAY_SLOTS[key]={"sess":{"today":[],"open":None,**loaded,"_uid":owner},"thread":None,"stop":False}
+            return {"ok":True},200
+        if action!="load" and session_id is not None:
+            slot=dict(slots).get(session_id)
+            if slot is None:
+                if slots or not PAPER["sess"] or PAPER["sess"].get("id")!=session_id:
+                    return {"error":"সেশন নেই"},404
+                slot=PAPER
+        elif len(slots)>1:
+            return {"error":"Select the exact paper session"},400
+        else:
+            slot=slots[0][1] if slots else PAPER
         session = slot["sess"]
         running = slot["thread"] is not None and slot["thread"].is_alive()
         if action == "load":
@@ -14224,12 +14387,15 @@ def paper_control(action, session_id=None):
         elif action == "stop":
             if running and session and "_wake" in session:
                 # Commit cancellation independently of an in-flight tick.
-                REPLAY_STORE.cancel(owner)
+                REPLAY_STORE.cancel(owner,session["id"])
             slot["stop"] = True
             if running and session and "_wake" in session:
                 session["_wake"].set()
         elif action == "reset" and not running:
-            slot["sess"] = None
+            if session and (owner,session["id"]) in REPLAY_SLOTS:
+                REPLAY_SLOTS.pop((owner,session["id"]))
+            else:
+                slot["sess"] = None
         else:
             return {"error": "আগে থামান"}, 400
         return {"ok": True}, 200
@@ -14417,7 +14583,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/update/status":
                 return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
             if u.path == "/api/paper/status":
-                return self._json(clean(paper_status()))
+                return self._json(clean(paper_status(parse_qs(u.query).get("id",[None])[0])))
             if u.path.startswith("/api/profile/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 if bd.get("include_secrets") == "1":
@@ -16109,7 +16275,70 @@ const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
 const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
-const csvVal = (c, v) => c === 'legs' ? (v ? v.map(l => l.why + ' x' + l.q + ' @' + l.px + ' ' + l.t).join(' | ') : '') : String(v);
+const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '–';
+const liqText = l => !l ? 'Unknown' : (l.state === 'zero_volume' ? 'Zero volume' : l.state === 'volume_observed_depth_unknown' ? 'Depth unknown' : l.state === 'basket_depth_unknown' ? 'Check each leg' : 'Unknown');
+const liqLots = t => liqNum(t.lots) + ' × ' + liqNum(t.lot_size) + (t.liquidity?.lot_status === 'mismatch' ? ' (mismatch)' : t.liquidity?.lot_status === 'unknown' ? ' (unverified)' : '');
+const liqVol = l => liqNum(l?.volume) + (l?.candle_time && /^\d{2}:\d{2}$/.test(l.candle_time) ? ' @ ' + l.candle_time : '');
+// Reporting only. Count a trade once, not once per leg or partial exit.
+function tradeEntryVolumeState(t) {
+  const isBasket=t.basket || t.liquidity?.state==='basket_depth_unknown';
+  const entries=isBasket?(Array.isArray(t.legs)?t.legs.map(l=>l.liquidity):[]):[t.liquidity];
+  const states=entries.map(l=>{
+    if (!l || !Number.isSafeInteger(l.volume) || l.volume<0) return 'unknown';
+    if (l.state==='zero_volume' && l.volume===0) return 'zero';
+    if (l.state==='volume_observed_depth_unknown' && l.volume>0) return 'observed';
+    return 'unknown';
+  });
+  if(states.includes('zero')) return 'zero';
+  if(states.length && states.every(s=>s==='observed')) return 'observed';
+  return 'unknown';
+}
+function tradeLiquidityCounts(trades) {
+  const result={total:trades.length,observed:0,zero:0,unknown:0};
+  for(const t of trades) result[tradeEntryVolumeState(t)]++;
+  return result;
+}
+function renderTradeLiquiditySummary(trades,scope='All trade dates') {
+  const c=tradeLiquidityCounts(trades);
+  const metric=(label,value)=>h('div',{class:'kpi'},h('small',{},label),h('b',{},liqNum(value)));
+  return h('section',{'aria-label':'Entry liquidity summary'},
+    h('div',{class:'note'},scope+' · Entry liquidity evidence (report only)'),
+    h('div',{class:'kpis'},metric('Total trades',c.total),metric('Liquidity activity observed',c.observed),
+      metric('Zero traded volume',c.zero),metric('Liquidity data unknown',c.unknown)),
+    h('div',{class:'note'},'Positive previous completed-minute option volume is evidence of trading activity, not sufficient executable depth. For baskets: all entry legs must have positive volume; any zero-volume leg counts as zero; otherwise missing evidence counts as unknown. No trades removed; quantity, P&L and strategy rules unchanged.'));
+}
+const tradeEntryVolumeLabel=t=>({observed:'Volume observed · depth unknown',zero:'Zero volume',unknown:'Unknown'})[tradeEntryVolumeState(t)];
+const liqDetailRows = t => {
+  const row = (contract, expiry, kind, time, price, lots, size, qty, l) => [
+    contract, expiry, kind, time, liqNum(price), liqNum(lots), liqNum(size),
+    liqNum(l?.contract_lot_size), liqNum(qty), liqVol(l), liqNum(l?.oi), liqText(l),
+    liqNum(l?.estimated_entry_slippage)];
+  const rows=[];
+  if (t.basket && Array.isArray(t.legs)) {
+    for (const l of t.legs) {
+      const name=l.act+' '+l.opt+' '+l.strike;
+      rows.push(row(name,l.expiry,'Entry',l.in,l.entry,l.lots,l.lot_size,l.qty,l.liquidity));
+      rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
+    }
+  } else {
+    rows.push(row(t.side,t.expiry,'Entry',t.in,t.entry,t.lots,t.lot_size,t.qty,t.liquidity));
+    const exits=Array.isArray(t.exit_details)?t.exit_details:[];
+    if(exits.length) {
+      for(const e of exits) rows.push(row(t.side,t.expiry,e.kind==='mark'?'MTM (not exit)':'Exit',e.time,e.price,e.lots,t.lot_size,e.quantity,e.liquidity));
+    } else {
+      // Old result: do not attribute entry volume to exit or invent exit quantity.
+      rows.push(row(t.side,t.expiry,t.open?'MTM (not exit)':'Exit',t.out,t.exit,null,t.lot_size,null,null));
+    }
+  }
+  return rows;
+};
+function tradeLiquidityDetails(t) {
+  const head=['Contract','Expiry','Event','Time','Premium ₹','Lots','Model lot','Stored lot','Qty','Prev volume','OI','Liquidity','Modeled slip ₹'];
+  const table=h('table',{},h('thead',{},h('tr',{},head.map(x=>h('th',{},x)))),
+    h('tbody',{},liqDetailRows(t).map(row=>h('tr',{},row.map(x=>h('td',{},String(x??'–')))))));
+  return h('div',{class:'scroll',style:'max-width:100%;margin:8px 0'},table);
+}
+const csvVal = (c, v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
 function grpTable(root, title, arr, note) {
   if (!arr || !arr.length) return;
@@ -16203,15 +16432,33 @@ function renderResults(res) {
   };
   if (N.adv && !N.adv.err) drawAdv(root, N.adv);
   per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
-  root.append(h('h3', {}, 'ট্রেড তালিকা'));
+  root.append(h('h3', {}, 'Daily Trade Details · প্রতিদিনের ট্রেড'));
+  const summary=h('div',{id:'dailyLiquiditySummary'},renderTradeLiquiditySummary(res.trades));
+  root.append(summary);
+  const dates=Array.from(new Set(res.trades.map(t=>t.date))).sort();
+  const daySelect=h('select',{'aria-label':'Trade date'},h('option',{value:''},'All trade dates'),
+    dates.map(d=>h('option',{value:d},d)));
+  const countLabel=h('span',{style:'font-size:12px'},res.trades.length+' trades');
+  root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
   const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
   root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
     h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openChart(n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
     h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
-  root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে সেই দিনের স্পট ও প্রিমিয়াম চার্ট খুলবে।'));
-  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
-    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
+  root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
+  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
+    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + liqLots(t) + '</td><td>' + liqNum(t.qty) + '</td><td>' + liqVol(t.liquidity) + '</td><td>' + liqNum(t.liquidity?.oi) + '</td><td>' + tradeEntryVolumeLabel(t) + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
   tb.addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) openChart(parseInt(r.dataset.i)); });
+  daySelect.addEventListener('change',()=>{
+    let count=0;
+    for(const row of tb.querySelectorAll('tr[data-i]')){
+      const visible=!daySelect.value||res.trades[Number(row.dataset.i)].date===daySelect.value;
+      row.style.display=visible?'':'none';
+      if(visible)count++;
+    }
+    countLabel.textContent=count+' trades';
+    summary.replaceChildren(renderTradeLiquiditySummary(res.trades));
+    if(daySelect.value) summary.append(renderTradeLiquiditySummary(res.trades.filter(t=>t.date===daySelect.value),'Selected date: '+daySelect.value));
+  });
   root.append(tb);
 }
 
@@ -16496,9 +16743,11 @@ async function openChart(i) {
       [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
         .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
     (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
+  ov.append(h('section',{id:'tradeLiquidityDetails',style:'margin:8px 10px'},h('h3',{},'Trade Details · Entry / Exit liquidity & quantity'),
+    tradeLiquidityDetails(T),h('div',{class:'note'},'Previous completed minute only. Volume/OI are provider-reported, not order-book depth. Stored lot differs from model lot when marked; no execution verification. MTM rows are not actual exits.')));
   if (T.basket) {
-    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Qty</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
-      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + l.qty + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
+    ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Lots × size</th><th>Qty</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
+      T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + liqLots(l) + '</td><td>' + liqNum(l.qty) + '</td><td>' + liqVol(l.liquidity) + '</td><td>' + liqNum(l.liquidity?.oi) + '</td><td>' + liqText(l.liquidity) + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
     ov.append(h('div', {class: 'note', style: 'margin:6px 10px', html: 'মার্জিন ≈ ' + inr(T.margin) + ' · ROM ' + (T.rom == null ? '–' : T.rom + '%') + ' · MTM সর্বোচ্চ ' + inr(T.mtm_peak) + ' / সর্বনিম্ন ' + inr(T.mtm_low) + (T.events && T.events.length ? '<br>ঘটনা: ' + T.events.join(' · ') : '')}));
     return;
   }
@@ -16678,7 +16927,8 @@ function drawEq() {
   drawLine('ddc', (LAST.an || {}).dd, '#ff6161', 'rgba(255,97,97,.18)');
 }
 function dlCsv() {
-  const T = LAST.trades, cols = Object.keys(T[0]);
+  const T = LAST.trades; if (!T.length) return;
+  const cols = Array.from(new Set(T.flatMap(t => Object.keys(t))));
   const csv = [cols.join(',')].concat(T.map(t => cols.map(c => '"' + csvVal(c, t[c]).replace(/"/g, '""') + '"').join(','))).join('\n');
   const a = h('a', {href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})), download: 'trades.csv'}); document.body.append(a); a.click(); a.remove();
 }
@@ -17842,18 +18092,34 @@ function aiPsychStrip() {
   return box;
 }
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
+function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
+function updatePaperSessions(r) {
+  PP.last=r.sess; PP.sessions=r.sessions||[];
+  if(PP.last) PP.selected=PP.last.id||PP.selected;
+  else if(PP.selected && !PP.sessions.some(s=>s.id===PP.selected) && PP.sessions.length) {
+    PP.selected=PP.sessions[PP.sessions.length-1].id; PP.generation++;
+  }
+  const root=$('#pp-active'); if(!root)return;
+  root.replaceChildren();
+  if(!PP.sessions.length)return;
+  const select=h('select',{'aria-label':'Paper session'},PP.sessions.map(s=>h('option',{value:s.id},(s.name||s.id)+' · '+s.status)));
+  select.value=PP.selected;
+  select.onchange=()=>{PP.selected=select.value;PP.generation++;PP.sig='';paperPoll();};
+  root.append(h('div',{class:'note'},'Paper sessions · '+PP.sessions.filter(s=>s.running).length+' running'),select);
+}
 function paperPoll() {
   clearInterval(PP.timer);
   const tick = async () => {
     if ($('#t-paper').hidden || (window.PP_ROOT && !PP_ROOT.isConnected)) { clearInterval(PP.timer); return; }
     try {
-      const r = await api('/api/paper/status'); PP.last = r.sess;
+      const gen=PP.generation;
+      const r = await api(paperStatusPath()); if(gen!==PP.generation)return; updatePaperSessions(r);
       const rn = ppRun();
       if (PP.run !== rn) { PP.run = rn; PP.stopping = false; drawPaperForm(); loadPaperList(); }
       drawPaperStat();
-      if (!rn) clearInterval(PP.timer);
+      if (!rn && !PP.sessions.some(s=>s.running)) clearInterval(PP.timer);
     } catch (e) {}
   };
   PP.timer = setInterval(tick, PP.stopping ? 600 : 1500); tick();
@@ -17863,12 +18129,14 @@ function renderPaper() {
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
     h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
-    h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
-  api('/api/paper/status').then(r => { PP.last = r.sess; PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run) paperPoll(); });
+    h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
+  const gen=++PP.generation;
+  PP.selected='';
+  api(paperStatusPath()).then(r => { if(gen!==PP.generation)return; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
-  if (ppRun()) return;
+  if (PP.sessions.filter(s=>s.running).length>=4) {f.append(h('div',{class:'note'},'4 paper sessions running. Stop one before starting another.'));return;}
   const i = META.info, dEnd = i.spot_to, d0 = new Date(dEnd); d0.setDate(d0.getDate() - 28);
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
@@ -17899,11 +18167,18 @@ function drawPaperForm() {
     const kf = h('input', {type: 'number', min: 0, placeholder: '0 = বন্ধ', value: PP.kill_feed || ''}); kf.addEventListener('change', () => PP.kill_feed = parseInt(kf.value) || 0);
     box.append(F('ফিড টানা ব্যর্থ হলে বন্ধ (বার)', kf), profStrip());
   }
-  box.append(h('button', {class: 'btn g', on: {click: async () => {
+  box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
-    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
+    if(PP.starting)return;
+    PP.starting=true; e.currentTarget.disabled=true;
+    const btn=e.currentTarget;
+    let r;
+    try { r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    catch(err) { alert(String(err)); return; }
+    finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
-    PP.last = {running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
+    PP.selected=r.id; PP.generation++;
+    PP.last = {id:r.id,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
   }}}, '▶ পেপার শুরু'));
   f.append(h('div', {class: 'card'}, box));
@@ -17934,8 +18209,8 @@ function drawPaperStat() {
   if (!P) return;
   const st = P.stats, run = P.running;
   const col = {running: '#26c281', done: '#8fb7ff', interrupted: '#f5c542', stopped: '#f5c542', error: '#ff5d5d'}[P.status] || '#8b96a8';
-  const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
-    : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {}); PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); }}}, '✕ সেশন বন্ধ করুন');
+  const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {id:P.id}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
+    : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {id:P.id}); PP.selected=''; PP.generation++; PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); paperPoll(); }}}, '✕ সেশন বন্ধ করুন');
   root.append(h('div', {class: 'card', style: 'border-color:' + col}, h('div', {class: 'body'},
     h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ · ' + (P.feed || 'উৎস অযাচাইকৃত') : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
@@ -17967,7 +18242,7 @@ function drawPaperStat() {
   if (P.open) {
     const o = P.open;
     root.append(h('h3', {}, '🟢 চলমান ট্রেড'));
-    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
+    root.append(tbl(['ট্রেড', 'ইন', 'এন্ট্রি', 'বাকি লট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'SL', 'টার্গেট', 'MTM নেট ₹'], [[o.side, o.in, o.entry, o.rem + '/' + o.lots, liqLots(o), liqNum(o.qty), liqVol(o.liquidity), liqNum(o.liquidity?.oi), liqText(o.liquidity), o.slx == null ? '–' : o.slx.toFixed(1), o.tpx == null ? '–' : o.tpx.toFixed(1), pn(o.net)]]));
     root.append(h('div', {class: 'note'}, 'MTM = এখনই বেরোলে যা হতো (খরচ সহ)। SL/টার্গেট = এই মুহূর্তের স্তর।'));
   }
   if (P.events && P.events.length) {
@@ -17976,7 +18251,7 @@ function drawPaperStat() {
   }
   if (P.trades && P.trades.length) {
     root.append(h('h3', {}, 'বন্ধ হওয়া ট্রেড (' + P.trades.length + ')'));
-    root.append(tbl(['তারিখ', 'ট্রেড', 'ইন', 'আউট', 'কারণ', 'নেট ₹'], P.trades.slice(-80).reverse().map(t => [t.date.slice(5), t.side, t.in, t.out, legTxt(t), pn(t.net)]), '320px'));
+    root.append(tbl(['তারিখ', 'ট্রেড', 'ইন', 'আউট', 'Lots × size', 'Qty', 'Prev vol', 'OI', 'Liquidity', 'কারণ', 'নেট ₹'], P.trades.slice(-80).reverse().map(t => [t.date.slice(5), t.side, t.in, t.out, liqLots(t), liqNum(t.qty), liqVol(t.liquidity), liqNum(t.liquidity?.oi), liqText(t.liquidity), legTxt(t), pn(t.net)]), '320px'));
     if (P.mode === 'replay' && P.status === 'done') {
       const cmp = h('div', {class: 'note'});
       root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
@@ -17997,7 +18272,7 @@ async function loadPaperList() {
     const box = h('div', {class: 'card'}, h('div', {class: 'body'}));
     l.slice(0, 8).forEach(x => box.firstChild.append(h('div', {style: 'flex:1 1 100%;display:flex;align-items:center;gap:8px;justify-content:space-between'},
       h('div', {style: 'font-size:12.5px'}, h('b', {}, (x.mode === 'live' ? '🟢 ' : '🔁 ') + (x.from || '').slice(5) + ' → ' + (x.to || '').slice(5)), h('div', {class: 'note', style: 'margin:0', html: x.n + ' ট্রেড | ' + pn(x.net)})),
-      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/paper/load', {id: x.id}); if (r.error) alert(r.error); else { PP.sig = ''; const s = await api('/api/paper/status'); PP.last = s.sess; drawPaperStat(); window.scrollTo(0, 0); } }}}, 'খুলুন'))));
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/paper/load', {id: x.id}); if (r.error) alert(r.error); else { PP.sig = ''; PP.selected=x.id;PP.generation++;const s = await api(paperStatusPath()); updatePaperSessions(s); drawPaperStat(); window.scrollTo(0, 0); } }}}, 'খুলুন'))));
     root.append(box);
   } catch (e) {}
 }

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import algo_builder as gb
@@ -58,7 +59,7 @@ def fixture(directory, phase):
         d.c[0] = 9
     def evaluate(data, settings, now):
         return [dict(date=gb.day_str(now // 1440), side="long", case="A", entry=1,
-                     lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, reason="close", exit=2,
+                     lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, gross=6 if phase == "feed-revised" else 5, costs=0, reason="close", exit=2,
                      **{"in": "09:20"})]
     gb.paper_eval = evaluate
     gb.norm_settings = lambda value: value
@@ -84,6 +85,20 @@ def fixture(directory, phase):
                            if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "feed": "upstox" if live else None, "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
                                      "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
                         "step": 1, "delay": 10 if phase == "stop" else 0})
+    if phase in ("multi-stop","multi-crash"):
+        payload={"mode":"replay","settings":{"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]},
+                 "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
+        first=gb.paper_start({**payload,"name":"First"})
+        second=gb.paper_start({**payload,"name":"Second"})
+        assert first!=second
+        assert gb.paper_status(first)["sess"]["id"]==first
+        assert gb.paper_status(second)["sess"]["id"]==second
+        assert gb.paper_control("stop")[1]==400
+        assert gb.paper_control("stop",first)[1]==200
+        with unittest.mock.patch.object(gb,"get_current_user",return_value="different-owner"):
+            assert gb.paper_status(second)["sess"] is None
+            assert gb.paper_control("stop",second)[1]==404
+        if phase=="multi-crash":os._exit(44)
     if phase == "stop":
         assert gb.paper_control("stop")[1] == 200
         os._exit(43)
@@ -215,6 +230,38 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(gb.paper_provider("upstox"), "upstox")
         self.assertEqual(gb.paper_provider("groww"), "groww")
 
+    def test_two_actual_workers_stop_and_recovery(self):
+        for phase in ("multi-stop","multi-crash"):
+            with self.subTest(phase=phase),tempfile.TemporaryDirectory() as directory:
+                self.run_phase(directory,phase,44 if phase=="multi-crash" else 0)
+                if phase=="multi-crash":
+                    self.run_phase(directory,"resume")
+                rows=self.results(directory)
+                self.assertEqual(len(rows),2)
+                self.assertEqual(sorted(row[1] for row in rows),["done","stopped"])
+                self.assertEqual(next(row[2] for row in rows if row[1]=="done"),10)
+
+    def test_multiple_checkpoints_same_owner_and_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dbpath=os.path.join(directory,"paper_replays.db")
+            with sqlite3.connect(dbpath) as db:
+                db.execute("CREATE TABLE runs(owner TEXT PRIMARY KEY,snapshot TEXT NOT NULL)")
+                db.execute("INSERT INTO runs VALUES(?,?)",("alice",json.dumps({"id":"old","status":"running"})))
+            store=gb.PaperReplayStore(directory)
+            try:
+                for sid in ("second","third"):
+                    store.save({"_uid":"alice","id":sid,"status":"running"},new=True)
+                store.cancel("alice","second")
+                store.save({"_uid":"alice","id":"second","status":"running"})
+                store.archived("alice","third")
+                self.assertEqual({s["id"]:s["status"] for _,s in store.pending()},
+                                 {"old":"running","second":"stopped"})
+            finally:store.close()
+            store=gb.PaperReplayStore(directory)
+            try:
+                self.assertEqual(len(store.pending()),2)
+            finally:store.close()
+
     def test_single_supervisor_and_owner_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             store = gb.PaperReplayStore(directory)
@@ -222,9 +269,9 @@ class RestartTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     gb.PaperReplayStore(directory)
                 for owner in ("alice", "bob"):
-                    store.save({"_uid": owner, "status": "running"}, new=True)
-                store.cancel("alice")
-                store.save({"_uid": "alice", "status": "running"})
+                    store.save({"_uid": owner, "id":"run", "status": "running"}, new=True)
+                store.cancel("alice","run")
+                store.save({"_uid": "alice", "id":"run", "status": "running"})
                 self.assertEqual({u:s["status"] for u,s in store.pending()},
                                  {"alice":"stopped","bob":"running"})
             finally:

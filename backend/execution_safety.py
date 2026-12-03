@@ -20,4 +20,5 @@ def assess(policy,quantity,gross):
             "execution_eligible":False,
             "execution_blockers":["live_routing_disabled","account_identity_unverified",
                 "reconciliation_not_certified","market_price_not_execution_verified",
+                "live_liquidity_and_executable_depth_unverified","spread_and_slippage_not_verified",
                 "funds_exposure_and_daily_loss_not_verified","idempotent_execution_ledger_missing"]}

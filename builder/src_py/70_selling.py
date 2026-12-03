@@ -652,6 +652,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
+            x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
             x["t_out"] = t_end
             x["why"] = done_reason or "Square-off"
@@ -662,13 +663,21 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             gross += g
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
-            ltxt.append({"act": x["act"], "opt": x["opt"], "strike": int(x["strike"]), "qty": int(x["qty"]), "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
+            key=(x["ex"],x["opt"],float(x["strike"]))
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
+            ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
+                         "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
+                         "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn
         net = gross - costs
         reason = done_reason or "Square-off"
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
-                       "reason": reason, "lots": mult, "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")), "gross": round(gross, 2), "costs": round(costs, 2),
+                       "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
+                       "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
+                       "gross": round(gross, 2), "costs": round(costs, 2),
                        "net": round(net, 2), "legs": ltxt, "events": events, "spot": round(spot, 2), "dte": int(ex - d), "dow": DOWN[(d + 3) % 7],
                        "margin": round(margin, 0), "rom": round(100.0 * net / margin, 2) if margin else None, "mtm_peak": round(peak, 0), "mtm_low": round(low, 0),
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,

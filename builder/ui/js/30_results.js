@@ -4,7 +4,70 @@ const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
 const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
-const csvVal = (c, v) => c === 'legs' ? (v ? v.map(l => l.why + ' x' + l.q + ' @' + l.px + ' ' + l.t).join(' | ') : '') : String(v);
+const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '–';
+const liqText = l => !l ? 'Unknown' : (l.state === 'zero_volume' ? 'Zero volume' : l.state === 'volume_observed_depth_unknown' ? 'Depth unknown' : l.state === 'basket_depth_unknown' ? 'Check each leg' : 'Unknown');
+const liqLots = t => liqNum(t.lots) + ' × ' + liqNum(t.lot_size) + (t.liquidity?.lot_status === 'mismatch' ? ' (mismatch)' : t.liquidity?.lot_status === 'unknown' ? ' (unverified)' : '');
+const liqVol = l => liqNum(l?.volume) + (l?.candle_time && /^\d{2}:\d{2}$/.test(l.candle_time) ? ' @ ' + l.candle_time : '');
+// Reporting only. Count a trade once, not once per leg or partial exit.
+function tradeEntryVolumeState(t) {
+  const isBasket=t.basket || t.liquidity?.state==='basket_depth_unknown';
+  const entries=isBasket?(Array.isArray(t.legs)?t.legs.map(l=>l.liquidity):[]):[t.liquidity];
+  const states=entries.map(l=>{
+    if (!l || !Number.isSafeInteger(l.volume) || l.volume<0) return 'unknown';
+    if (l.state==='zero_volume' && l.volume===0) return 'zero';
+    if (l.state==='volume_observed_depth_unknown' && l.volume>0) return 'observed';
+    return 'unknown';
+  });
+  if(states.includes('zero')) return 'zero';
+  if(states.length && states.every(s=>s==='observed')) return 'observed';
+  return 'unknown';
+}
+function tradeLiquidityCounts(trades) {
+  const result={total:trades.length,observed:0,zero:0,unknown:0};
+  for(const t of trades) result[tradeEntryVolumeState(t)]++;
+  return result;
+}
+function renderTradeLiquiditySummary(trades,scope='All trade dates') {
+  const c=tradeLiquidityCounts(trades);
+  const metric=(label,value)=>h('div',{class:'kpi'},h('small',{},label),h('b',{},liqNum(value)));
+  return h('section',{'aria-label':'Entry liquidity summary'},
+    h('div',{class:'note'},scope+' · Entry liquidity evidence (report only)'),
+    h('div',{class:'kpis'},metric('Total trades',c.total),metric('Liquidity activity observed',c.observed),
+      metric('Zero traded volume',c.zero),metric('Liquidity data unknown',c.unknown)),
+    h('div',{class:'note'},'Positive previous completed-minute option volume is evidence of trading activity, not sufficient executable depth. For baskets: all entry legs must have positive volume; any zero-volume leg counts as zero; otherwise missing evidence counts as unknown. No trades removed; quantity, P&L and strategy rules unchanged.'));
+}
+const tradeEntryVolumeLabel=t=>({observed:'Volume observed · depth unknown',zero:'Zero volume',unknown:'Unknown'})[tradeEntryVolumeState(t)];
+const liqDetailRows = t => {
+  const row = (contract, expiry, kind, time, price, lots, size, qty, l) => [
+    contract, expiry, kind, time, liqNum(price), liqNum(lots), liqNum(size),
+    liqNum(l?.contract_lot_size), liqNum(qty), liqVol(l), liqNum(l?.oi), liqText(l),
+    liqNum(l?.estimated_entry_slippage)];
+  const rows=[];
+  if (t.basket && Array.isArray(t.legs)) {
+    for (const l of t.legs) {
+      const name=l.act+' '+l.opt+' '+l.strike;
+      rows.push(row(name,l.expiry,'Entry',l.in,l.entry,l.lots,l.lot_size,l.qty,l.liquidity));
+      rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
+    }
+  } else {
+    rows.push(row(t.side,t.expiry,'Entry',t.in,t.entry,t.lots,t.lot_size,t.qty,t.liquidity));
+    const exits=Array.isArray(t.exit_details)?t.exit_details:[];
+    if(exits.length) {
+      for(const e of exits) rows.push(row(t.side,t.expiry,e.kind==='mark'?'MTM (not exit)':'Exit',e.time,e.price,e.lots,t.lot_size,e.quantity,e.liquidity));
+    } else {
+      // Old result: do not attribute entry volume to exit or invent exit quantity.
+      rows.push(row(t.side,t.expiry,t.open?'MTM (not exit)':'Exit',t.out,t.exit,null,t.lot_size,null,null));
+    }
+  }
+  return rows;
+};
+function tradeLiquidityDetails(t) {
+  const head=['Contract','Expiry','Event','Time','Premium ₹','Lots','Model lot','Stored lot','Qty','Prev volume','OI','Liquidity','Modeled slip ₹'];
+  const table=h('table',{},h('thead',{},h('tr',{},head.map(x=>h('th',{},x)))),
+    h('tbody',{},liqDetailRows(t).map(row=>h('tr',{},row.map(x=>h('td',{},String(x??'–')))))));
+  return h('div',{class:'scroll',style:'max-width:100%;margin:8px 0'},table);
+}
+const csvVal = (c, v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
 function grpTable(root, title, arr, note) {
   if (!arr || !arr.length) return;
@@ -98,15 +161,33 @@ function renderResults(res) {
   };
   if (N.adv && !N.adv.err) drawAdv(root, N.adv);
   per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
-  root.append(h('h3', {}, 'ট্রেড তালিকা'));
+  root.append(h('h3', {}, 'Daily Trade Details · প্রতিদিনের ট্রেড'));
+  const summary=h('div',{id:'dailyLiquiditySummary'},renderTradeLiquiditySummary(res.trades));
+  root.append(summary);
+  const dates=Array.from(new Set(res.trades.map(t=>t.date))).sort();
+  const daySelect=h('select',{'aria-label':'Trade date'},h('option',{value:''},'All trade dates'),
+    dates.map(d=>h('option',{value:d},d)));
+  const countLabel=h('span',{style:'font-size:12px'},res.trades.length+' trades');
+  root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
   const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
   root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
     h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openChart(n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
     h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
-  root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে সেই দিনের স্পট ও প্রিমিয়াম চার্ট খুলবে।'));
-  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
-    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
+  root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
+  const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
+    res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + liqLots(t) + '</td><td>' + liqNum(t.qty) + '</td><td>' + liqVol(t.liquidity) + '</td><td>' + liqNum(t.liquidity?.oi) + '</td><td>' + tradeEntryVolumeLabel(t) + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
   tb.addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) openChart(parseInt(r.dataset.i)); });
+  daySelect.addEventListener('change',()=>{
+    let count=0;
+    for(const row of tb.querySelectorAll('tr[data-i]')){
+      const visible=!daySelect.value||res.trades[Number(row.dataset.i)].date===daySelect.value;
+      row.style.display=visible?'':'none';
+      if(visible)count++;
+    }
+    countLabel.textContent=count+' trades';
+    summary.replaceChildren(renderTradeLiquiditySummary(res.trades));
+    if(daySelect.value) summary.append(renderTradeLiquiditySummary(res.trades.filter(t=>t.date===daySelect.value),'Selected date: '+daySelect.value));
+  });
   root.append(tb);
 }
 

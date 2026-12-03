@@ -1,9 +1,9 @@
 name: Flutter Android APK
 on:
   push:
-    paths: ['flutter_app/**', '.github/workflows/flutter-apk.yml']
+    paths: ['flutter_app/**', 'backend/**', 'builder/**', '.github/workflows/flutter-apk.yml']
   pull_request:
-    paths: ['flutter_app/**', '.github/workflows/flutter-apk.yml']
+    paths: ['flutter_app/**', 'backend/**', 'builder/**', '.github/workflows/flutter-apk.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,8 +23,15 @@ jobs:
         with:
           flutter-version: '3.50.1'
       - run: flutter_app/build.sh
+      - name: Record APK provenance
+        run: |
+          printf 'source_commit=%s\nmode=debug-local-client\nbackend_bundled=false\nlive_orders_enabled=false\n' "$GITHUB_SHA" > flutter_app/build/build-info.txt
+          (cd flutter_app/build && sha256sum green-bull-debug.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: green-bull-debug-apk
-          path: flutter_app/build/green-bull-debug.apk
+          path: |
+            flutter_app/build/green-bull-debug.apk
+            flutter_app/build/build-info.txt
+            flutter_app/build/SHA256SUMS
           if-no-files-found: error
