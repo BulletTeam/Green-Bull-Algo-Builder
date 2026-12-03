@@ -1,5 +1,7 @@
 """Disposable real PG + production SQLite schema fixture."""
 import hashlib
+import json
+import uuid
 from datetime import date,timedelta
 import sqlite3
 from sqlalchemy import text
@@ -7,6 +9,7 @@ from starlette.testclient import TestClient
 from pg_identity import PgIdentity
 from desk_identity_api import create_app
 from pg_market import read_plan,report,apply_plan,coverage
+from gb_ai_journal import snapshot
 from equity_ingest import SCHEMA
 
 def exercise_market(pools,root):
@@ -103,7 +106,9 @@ def exercise_market(pools,root):
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401
         journal="/api/workspace/gb-ai/journal"
+        scorecard="/api/workspace/gb-ai/scorecard"
         assert c.get(journal).status_code==401
+        assert c.get(scorecard).status_code==401
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         assert c.post(journal,json={"symbol":"FIXTUREA","exchange":"NSE"}).status_code==400
         body={"symbol":"FIXTUREB","exchange":"NSE"}
@@ -114,11 +119,43 @@ def exercise_market(pools,root):
         assert c.post(journal,json=body).json()["entry_id"]==entry["entry_id"]
         assert c.post(journal,json=body).json()["already_recorded"] is True
         assert len(c.get(journal).json()["items"])==1
+        score=c.get(scorecard)
+        assert score.status_code==200,score.text
+        assert score.json()["counts"]["saved"]==1 and score.json()["counts"]["pending"]==1
+        assert score.json()["active_profit_rate_pct"] is None and score.json()["mean_rule_return_pct"] is None
         assert c.post(journal,json={**body,"signal":"cash"}).status_code==400
         assert c.post(journal+"/evaluate",json={"entry_id":entry["entry_id"]}).json()["outcome"]["status"]=="awaiting_observations"
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(journal).json()["items"]==[]
+        assert c.get(scorecard).json()["counts"]["saved"]==0
         assert c.post(journal+"/evaluate",json={"entry_id":entry["entry_id"]}).status_code==404
+        # Test-only old capture for a positive completed-outcome case.
+        # The runtime API cannot backdate records. Synthetic rows are not real predictions.
+        owner_id=uuid.UUID(c.get("/api/auth/me").json()["uid"])
+        stored=c.post(research,json=body).json()
+        capture=date(2025,2,20)
+        historical=[]
+        for i in range(50):
+            day=date(2025,1,1)+timedelta(days=i)
+            historical.append(dict(day=day.isoformat(),fetched_at=day.isoformat()+"T18:00:00+05:30",
+                                   open=str(100+i),high=str(100+i),low=str(100+i),close=str(100+i)))
+        payload,digest=snapshot({**stored,"bars":historical})
+        old_id=uuid.uuid4()
+        with pools["workspace"].workspace(owner_id) as w:
+            w.execute(text("""INSERT INTO gb_private.gb_ai_journal(owner_id,entry_id,instrument_id,symbol,exchange,
+                recorded_day,evidence_digest,payload) VALUES(:u,:id,:i,'FIXTUREB','NSE',:day,:h,CAST(:p AS jsonb))"""),
+                dict(u=owner_id,id=old_id,i=uuid.UUID(stored["instrument"]["id"]),day=capture,h=digest,p=json.dumps(payload)))
+        individual=c.post(journal+"/evaluate",json={"entry_id":str(old_id)})
+        assert individual.status_code==200,individual.text
+        outcome=individual.json()["outcome"]
+        assert outcome["status"]=="historical_outcome" and outcome["metrics"]["active_profitable"] is True
+        score=c.get(scorecard)
+        assert score.status_code==200,score.text
+        result=score.json()
+        assert result["counts"]["saved"]==1 and result["counts"]["completed"]==1
+        assert result["active_profit_rate_pct"]=="100.0000"
+        assert result["mean_rule_return_pct"]==outcome["metrics"]["rule_return_pct"]
+        assert result["mean_excess_return_pp"]==outcome["metrics"]["excess_return_pp"]
         assert c.post("/api/auth/logout",json={}).status_code==200
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)

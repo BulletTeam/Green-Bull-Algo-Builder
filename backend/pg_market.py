@@ -21,6 +21,7 @@ from research_risk import risk_metrics
 from gb_ai import parse_command, reply
 from gb_ai_walkforward import MAX_HISTORY
 from gb_ai_journal import snapshot, evaluate
+from gb_ai_scorecard import summarize_outcomes, LIMIT as SCORECARD_LIMIT
 from gb_ai_validation import HORIZON
 
 IST=ZoneInfo("Asia/Kolkata")
@@ -193,6 +194,38 @@ class MarketMixin:
             rows=q(c,"""SELECT * FROM gb_private.gb_ai_journal WHERE owner_id=:u
                 ORDER BY created_at DESC,entry_id LIMIT 101""",u=owner).mappings().all()
             return dict(items=[public_journal(r) for r in rows[:100]],truncated=len(rows)>100,execution_eligible=False)
+
+    def gb_analysis_scorecard(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT * FROM gb_private.gb_ai_journal WHERE owner_id=:u
+                ORDER BY created_at DESC,entry_id LIMIT :n""",u=owner,n=SCORECARD_LIMIT+1).mappings().all()
+            truncated=len(rows)>SCORECARD_LIMIT
+            rows=rows[:SCORECARD_LIMIT]
+            outcomes=[]
+            if rows:
+                if self.market_reader is None:raise Denied("market_service_unavailable")
+                inputs=json.dumps([dict(entry_id=str(r["entry_id"]),instrument_id=str(r["instrument_id"]),
+                                        recorded_day=r["recorded_day"].isoformat()) for r in rows])
+                # Single bounded market query; same read snapshot for all selected entries.
+                with self.market_reader.transaction() as mc:
+                    observations=q(mc,"""SELECT j.entry_id,o.trade_day,o.open,o.high,o.low,o.close
+                        FROM jsonb_to_recordset(CAST(:inputs AS jsonb))
+                            AS j(entry_id uuid,instrument_id uuid,recorded_day date)
+                        CROSS JOIN LATERAL (
+                            SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close
+                            FROM gb_market.daily_observations WHERE instrument_id=j.instrument_id
+                            AND provider='yahoo' AND trade_day>j.recorded_day AND trade_day<:today
+                            AND observed_at<=now()
+                            ORDER BY trade_day ASC,observed_at DESC LIMIT :n
+                        ) o ORDER BY j.entry_id,o.trade_day""",
+                        inputs=inputs,today=dt.datetime.now(IST).date(),n=HORIZON+1).mappings().all()
+                by_id={r["entry_id"]:[] for r in rows}
+                for x in observations:
+                    by_id[x["entry_id"]].append({"day":x["trade_day"].isoformat(),
+                        **{k:str(x[k]) for k in ("open","high","low","close")}})
+                outcomes=[evaluate(r["payload"],r["recorded_day"],by_id[r["entry_id"]]) for r in rows]
+            return dict(summarize_outcomes(outcomes),truncated=truncated,scope="latest_100_saved",
+                        evaluated_at=dt.datetime.now(dt.timezone.utc).isoformat())
 
     def evaluate_gb_analysis(self,token,body):
         try:

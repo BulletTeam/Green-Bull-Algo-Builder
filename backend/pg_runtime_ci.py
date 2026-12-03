@@ -85,6 +85,10 @@ def main():
         except DBAPIError:pass
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)
+        # Isolate the market suite from prior suites' deliberate login-throttling tests.
+        # This runner is restricted to a disposable CI database; production limits are unchanged.
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_market_ci import exercise_market
         exercise_market(pools,Path(tmp.name))
         # Earlier HTTP suites intentionally exercise login throttling and
