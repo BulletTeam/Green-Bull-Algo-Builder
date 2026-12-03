@@ -197,3 +197,49 @@ class GrowwBuilderTests(unittest.TestCase):
             self.assertEqual(back[0]["option_strike"],24100.)
             self.assertEqual(back[0]["option_strike"],paper[0]["option_strike"])
             self.assertEqual(back[0]["qty"],paper[0]["qty"])
+
+    def test_basket_partial_targets_retain_only_runner_and_tighten_stop(self):
+        d=gb.day_int("2026-12-03")
+        e=gb.day_int("2026-12-10")
+        te=d*1440+556
+        D=gb.Data()
+        D.t=gb.np.array([te,te+1,te+2],dtype="int64")
+        D.o=D.c=gb.np.array([24000.,24000.,24000.])
+        D.h=D.o+1;D.l=D.o-1;D.v=gb.np.array([10.,10.,10.])
+        D._bars={};D._cache={}
+        gb._spot_finish(D,lambda *args:None,view=True)
+        D.base=1
+        ce=(D.t,gb.np.array([100.,120.,135.]),gb.np.array([125.,145.,135.]),
+            gb.np.array([99.,119.,110.]),gb.np.array([120.,140.,115.]))
+        pe=(D.t,gb.np.array([100.,100.,100.]),gb.np.array([101.,101.,101.]),
+            gb.np.array([99.,99.,99.]),gb.np.array([100.,100.,100.]))
+        D.opt={(e,"CE",24000.):ce,(e,"PE",24000.):pe}
+        D.opt_liq={key:(gb.np.array([100.,100.,100.]),None,1) for key in D.opt}
+        D.opt_contract_lot={key:65 for key in D.opt}
+        D.exp_lot={e:65};D.exp_range={e:(te,te+2)};D.strikes={}
+        gb._opt_finish(D,lambda *args:None)
+        D._strict_paper=True
+        raw={"entry":{"time":"09:16","max_dte":30},"exit":{"time":"09:20"},
+             "size":{"lots":4},"general":{"slip":0,"brokerage":0,"charges_pct":0},
+             "legs":[dict(act="BUY",opt="CE",exp=0,lots=1,strike={"mode":"atm","val":0},
+                          tg={"on":True,"t1":{"val":20,"qty":50},
+                              "t2":{"on":True,"val":40,"qty":25}}),
+                     dict(act="BUY",opt="PE",exp=0,lots=1,strike={"mode":"atm","val":0})]}
+        def result(now):
+            return gb.sell_backtest(D,raw,only_day=d,now=now)["trades"][0]
+        opened=result(te+2)
+        leg=next(x for x in opened["legs"] if x["opt"]=="CE")
+        self.assertEqual((leg["qty"],leg["rem"],leg["pnl"]),(260,1,7800))
+        self.assertEqual([(x["kind"],x["quantity"],x["price"]) for x in leg["exit_details"]],
+                         [("exit",130,120),("exit",65,140),("mark",65,140)])
+        self.assertTrue(leg["exit_is_mark"])
+        closed=result(te+3)
+        leg=next(x for x in closed["legs"] if x["opt"]=="CE")
+        self.assertEqual((leg["rem"],leg["exit_is_mark"],leg["pnl"]),(0,False,6500))
+        self.assertEqual(leg["exit_details"][-1]["price"],120)
+        self.assertEqual(leg["exit_details"][-1]["why"],"Leg SL")
+        self.assertEqual(leg["exit_details"][1]["liquidity"]["quantity"],65)
+        self.assertTrue(closed["open"])  # PE remains open.
+        raw["rules"]={"reentry_max":1}
+        with self.assertRaisesRegex(ValueError,"Partial basket targets"):
+            result(te+3)
