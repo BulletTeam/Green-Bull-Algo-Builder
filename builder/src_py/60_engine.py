@@ -161,35 +161,25 @@ def backtest(D, raw, light=False, progress=None, now=None):
         return None
 
     def pick(cs, ex, te, spot_ref):
-        typ = cs["opt"]
-        stk = D.strikes.get((ex, typ))
-        if stk is None:
+        typ,sm=cs["opt"],cs["strike"]
+        grid=getattr(D,"_basket_catalog_strikes",{})
+        stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
+        if stk is None or not len(stk):
             return None
-        sm = cs["strike"]
-        if sm["mode"] == "prem":
-            X = float(sm["prem"])
-            best = None
-            for s_ in stk:
-                r = locate(ex, typ, s_, te)
-                if r is None:
-                    continue
-                pr = r[0][1][r[1]]
-                if pr <= 0:
-                    continue
-                diff = abs(pr - X)
-                if best is None or diff < best[0]:
-                    best = (diff, r[0], r[1], float(s_))
-            return None if best is None else (best[1], best[2], best[3])
-        atm = int(np.argmin(np.abs(stk - spot_ref)))
-        off = int(float(sm["off"]))
-        k = atm + (off if typ == "CE" else -off)
-        if k < 0 or k >= len(stk):
-            return "nostrike"
-        s_ = float(stk[k])
-        r = locate(ex, typ, s_, te)
-        if r is None:
-            return None
-        return (r[0], r[1], s_)
+        if sm["mode"] in ("prem","delta"):
+            spec={"mode":sm["mode"],"val":sm["prem"] if sm["mode"]=="prem" else sm["delta"],
+                  "search_steps":basket_search_steps(sm.get("search_steps",45))}
+            s_=_pick_strike(D,ex,typ,spec,te,spot_ref)
+            if s_ is None:return None
+        else:
+            atm=int(np.argmin(np.abs(stk-spot_ref)))
+            off=int(float(sm["off"]))
+            k=atm+(off if typ=="CE" else -off)
+            if not 0<=k<len(stk):return "nostrike"
+            s_=float(stk[k])
+        r=locate(ex,typ,s_,te)
+        if r is None:return None
+        return (r[0],r[1],s_)
 
     def run_trade(cs, xs, ct, j, te, day_end, lot):
         t, o, h, l, c = ct
@@ -510,7 +500,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 ii, k = best
                 ci, cs, sg, xs = cases[k]
                 te = int(B.e[ii]) + G["delay"] * int(D.base)          # delay>0: দেরিতে এন্ট্রি (স্ট্রেস টেস্ট)
-                if now is not None and te > now:
+                if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
                     break
                 if te >= day_end:
                     break
@@ -524,8 +514,12 @@ def backtest(D, raw, light=False, progress=None, now=None):
                     cursor = te
                     continue
                 spot_px = float(B.c[ii])
-            r = run_trade(cs, xs, ct, j, te, day_end, lot)
             key=(ex,cs["opt"],float(stk))
+            if getattr(D,"_strict_paper",False) and (ex,cs["opt"]) in getattr(D,"_basket_catalog_strikes",{}):
+                exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
+                if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
+                lot=int(exact_lot)
+            r = run_trade(cs, xs, ct, j, te, day_end, lot)
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:
