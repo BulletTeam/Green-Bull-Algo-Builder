@@ -1,7 +1,8 @@
 import json
+from datetime import datetime,timezone
 import unittest
 from unittest.mock import Mock
-from groww_readonly import fetch_reports,redact,orders,ORDER_PAGES,ORDER_PAGE_SIZE
+from groww_readonly import fetch_reports,redact,orders,ORDER_PAGES,ORDER_PAGE_SIZE,read_order_execution,EXACT_TRADE_PAGES,TRADE_PAGE_SIZE
 from kotak_readonly import NeoError
 
 class Response:
@@ -48,3 +49,92 @@ class Tests(unittest.TestCase):
         for rows in ([{**order(),"segment":"FNO"}],[order(),order()]):
             s=Mock();s.request.return_value=ok(order_list=rows)
             with self.assertRaises(NeoError):orders(s,{},"CASH")
+
+
+class ExactExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.expected=dict(reference="GBFIXTURE001",order_id="ORDER1",symbol="TEST",
+                           exchange="NSE",segment="CASH",product="MIS",side="buy",
+                           quantity=4,limit_price="100",session_day="2026-12-03")
+        self.now=datetime(2026,12,3,4,30,tzinfo=timezone.utc)
+
+    def status(self,status="OPEN",filled=2,**changes):
+        return dict(groww_order_id="ORDER1",order_reference_id="GBFIXTURE001",
+                    order_status=status,filled_quantity=filled)|changes
+
+    def detail(self,status="OPEN",filled=2,**changes):
+        return self.status(status,filled)|dict(trading_symbol="TEST",exchange="NSE",
+                    segment="CASH",product="MIS",transaction_type="BUY",
+                    quantity=4,price=100,order_type="LIMIT",validity="DAY")|changes
+
+    def fill(self,index=1,qty=1,price=99,**changes):
+        return dict(groww_order_id="ORDER1",groww_trade_id="FILL"+str(index),
+                    exchange_trade_id="EXFILL"+str(index),exchange_order_id="EXORDER",
+                    trading_symbol="TEST",exchange="NSE",segment="CASH",product="MIS",
+                    transaction_type="BUY",trade_status="COMPLETED",
+                    quantity=qty,price=price,trade_date_time="2026-12-03T04:15:00Z")|changes
+
+    def read(self,s):
+        return read_order_execution(s,"token-fixture","TEST",self.expected,clock=lambda:self.now)
+
+    def fixture(self,rows,status="OPEN",filled=2,after=None,detail=None,last_profile=None):
+        s=Mock()
+        s.request.side_effect=[profile(),ok(**self.status(status,filled)),
+            ok(**(detail or self.detail(status,filled))),ok(trade_list=rows),
+            ok(**self.detail(status,filled)),ok(**(after or self.status(status,filled))),
+            last_profile or profile()]
+        return s
+
+    def test_exact_partial_fills_not_acknowledgement(self):
+        s=self.fixture([self.fill(2,price=98),self.fill(1)])
+        result=self.read(s)
+        self.assertEqual(result["state"],"partially_filled")
+        self.assertEqual((result["filled_quantity"],result["remaining_quantity"],
+                          result["filled_notional"]),(2,2,"197"))
+        self.assertEqual([x["fill_id"] for x in result["fills"]],["FILL1","FILL2"])
+        self.assertTrue(all(c.args[0]=="GET" and not c.kwargs["allow_redirects"] for c in s.request.call_args_list))
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertNotIn("token-fixture",str(result))
+
+    def test_terminal_and_pending_states(self):
+        for status,n,state in [("COMPLETED",4,"filled"),("CANCELLED",2,"cancelled"),
+                               ("REJECTED",0,"rejected"),("NEW",0,"unknown"),
+                               ("MODIFICATION_REQUESTED",2,"unknown")]:
+            rows=[self.fill(qty=n)] if n else []
+            result=self.read(self.fixture(rows,status,n))
+            self.assertEqual(result["state"],state)
+            self.assertEqual(result["filled_quantity"],n)
+
+    def test_fail_closed_mismatch_and_no_automatic_retry(self):
+        cases=[
+            (self.fixture([self.fill(qty=2)],detail=self.detail(transaction_type="SELL")),
+             "execution_order_identity_mismatch"),
+            (self.fixture([self.fill(qty=2,price=101)]),"execution_fill_terms_mismatch"),
+            (self.fixture([self.fill(),self.fill()]),"duplicate_execution_fill"),
+            (self.fixture([self.fill()]),"execution_fill_quantity_mismatch"),
+            (self.fixture([self.fill(qty=2)],after=self.status(filled=3)),"execution_order_changed"),
+            (self.fixture([self.fill(qty=2)],last_profile=profile("OTHER")),"account_mismatch"),
+            (self.fixture([self.fill(qty=2,trade_date_time="2026-12-03T04:15:00")]),
+             "invalid_execution_timestamp"),
+            (self.fixture([self.fill(qty=2)],status="COMPLETED"),"execution_terminal_quantity_mismatch"),
+        ]
+        for s,error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(NeoError,error):
+                self.read(s)
+            self.assertTrue(all(c.args[0]=="GET" for c in s.request.call_args_list))
+
+    def test_full_pages_require_proof_of_end(self):
+        self.expected["quantity"]=EXACT_TRADE_PAGES*TRADE_PAGE_SIZE+1
+        n=self.expected["quantity"]-1
+        s=Mock()
+        s.request.side_effect=[profile(),ok(**self.status(filled=n)),
+            ok(**self.detail(filled=n,quantity=self.expected["quantity"]))]+[
+            ok(trade_list=[self.fill(p*TRADE_PAGE_SIZE+i+1) for i in range(TRADE_PAGE_SIZE)])
+            for p in range(EXACT_TRADE_PAGES)]
+        with self.assertRaisesRegex(NeoError,"execution_trade_page_limit"):self.read(s)
+
+    def test_initial_account_mismatch_stops_before_order_read(self):
+        s=Mock();s.request.return_value=profile("OTHER")
+        with self.assertRaisesRegex(NeoError,"account_mismatch"):self.read(s)
+        self.assertEqual(s.request.call_count,1)
