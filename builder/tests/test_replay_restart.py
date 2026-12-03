@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import algo_builder as gb
@@ -84,6 +85,20 @@ def fixture(directory, phase):
                            if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "feed": "upstox" if live else None, "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
                                      "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
                         "step": 1, "delay": 10 if phase == "stop" else 0})
+    if phase in ("multi-stop","multi-crash"):
+        payload={"mode":"replay","settings":{"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]},
+                 "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
+        first=gb.paper_start({**payload,"name":"First"})
+        second=gb.paper_start({**payload,"name":"Second"})
+        assert first!=second
+        assert gb.paper_status(first)["sess"]["id"]==first
+        assert gb.paper_status(second)["sess"]["id"]==second
+        assert gb.paper_control("stop")[1]==400
+        assert gb.paper_control("stop",first)[1]==200
+        with unittest.mock.patch.object(gb,"get_current_user",return_value="different-owner"):
+            assert gb.paper_status(second)["sess"] is None
+            assert gb.paper_control("stop",second)[1]==404
+        if phase=="multi-crash":os._exit(44)
     if phase == "stop":
         assert gb.paper_control("stop")[1] == 200
         os._exit(43)
@@ -214,6 +229,17 @@ class RestartTests(unittest.TestCase):
                 gb.paper_provider(name)
         self.assertEqual(gb.paper_provider("upstox"), "upstox")
         self.assertEqual(gb.paper_provider("groww"), "groww")
+
+    def test_two_actual_workers_stop_and_recovery(self):
+        for phase in ("multi-stop","multi-crash"):
+            with self.subTest(phase=phase),tempfile.TemporaryDirectory() as directory:
+                self.run_phase(directory,phase,44 if phase=="multi-crash" else 0)
+                if phase=="multi-crash":
+                    self.run_phase(directory,"resume")
+                rows=self.results(directory)
+                self.assertEqual(len(rows),2)
+                self.assertEqual(sorted(row[1] for row in rows),["done","stopped"])
+                self.assertEqual(next(row[2] for row in rows if row[1]=="done"),10)
 
     def test_multiple_checkpoints_same_owner_and_migration(self):
         with tempfile.TemporaryDirectory() as directory:
