@@ -1,68 +1,9 @@
-"""Resolve paper option identities from the existing parsed Groww catalog.
-No provider/account routing, broker calls or execution permission.
-"""
-from datetime import date
-from decimal import Decimal, InvalidOperation
-import re
+"""Compatibility entry point; implementation lives in gb_backend.brokers.groww.groww_paper_mapping."""
+import importlib as _importlib
+import sys as _sys
 
-
-def _decimal(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,6})?', value):
-        raise ValueError('invalid_contract_number')
-    try:
-        number = Decimal(value)
-    except InvalidOperation:
-        raise ValueError('invalid_contract_number') from None
-    if number <= 0:
-        raise ValueError('invalid_contract_number')
-    return number
-
-
-def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0):
-    """Caller explicitly supplies the exact CASH index identity, never a guessed alias.
-
-    Catalog must come from groww_instruments.parse; freshness is not established.
-    Return the earliest eligible expiry with matching underlying symbol AND token.
-    """
-    if exchange not in ('NSE', 'BSE') or not isinstance(spot_symbol, str) or not spot_symbol or not isinstance(spot_token, str) or not re.fullmatch(r'[0-9]{1,20}', spot_token):
-        raise ValueError('invalid_underlying_identity')
-    if type(as_of) is not date or type(min_dte) is not int or not 0 <= min_dte <= 365:
-        raise ValueError('invalid_expiry_window')
-    spots = [r for r in catalog.values() if (r['exchange'], r['segment'], r['exchange_token']) == (exchange, 'CASH', spot_token)]
-    if len(spots) != 1 or spots[0]['trading_symbol'] != spot_symbol or spots[0]['instrument_type'] != 'INDEX':
-        raise ValueError('unverified_spot_identity')
-    eligible = {}
-    for row in catalog.values():
-        if row['exchange'] != exchange or row['segment'] != 'FNO' or row['instrument_type'] not in ('CE','PE'):
-            continue
-        symbol_match = row.get('underlying_symbol_raw') == spot_symbol
-        token_match = row.get('underlying_exchange_token_raw') == spot_token
-        if not (symbol_match or token_match):
-            continue
-        if not (symbol_match and token_match):
-            raise ValueError('conflicting_underlying_identity')
-        raw_expiry = row.get('expiry_date_raw', '')
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw_expiry):
-            raise ValueError('invalid_expiry')
-        expiry = date.fromisoformat(raw_expiry)
-        if (expiry-as_of).days < min_dte:
-            continue
-        strike = _decimal(row.get('strike_price_raw'))
-        lot = _decimal(row.get('lot_size_raw'))
-        tick = _decimal(row.get('tick_size_raw'))
-        if lot != lot.to_integral_value() or lot > 10**7:
-            raise ValueError('invalid_lot_size')
-        key = (expiry, row['instrument_type'], strike)
-        if key in eligible:
-            raise ValueError('ambiguous_option_identity')
-        eligible[key] = {'groww_symbol':row['groww_symbol'], 'exchange_token':row['exchange_token'],
-                         'expiry':expiry.isoformat(), 'option_type':row['instrument_type'],
-                         'strike':format(strike,'f'), 'lot_size':int(lot), 'tick_size':format(tick,'f')}
-    if not eligible:
-        raise ValueError('no_eligible_options')
-    expiry = min(k[0] for k in eligible)
-    options = [eligible[k] for k in sorted(eligible) if k[0] == expiry]
-    if {x['option_type'] for x in options} != {'CE','PE'}:
-        raise ValueError('incomplete_option_sides')
-    return {'spot_groww_symbol':spots[0]['groww_symbol'], 'expiry':expiry.isoformat(),
-            'options':options, 'master_date_verified':False, 'execution_eligible':False}
+if __name__ == "__main__":
+    import runpy as _runpy
+    _runpy.run_module("gb_backend.brokers.groww.groww_paper_mapping", run_name="__main__", alter_sys=True)
+else:
+    _sys.modules[__name__] = _importlib.import_module("gb_backend.brokers.groww.groww_paper_mapping")

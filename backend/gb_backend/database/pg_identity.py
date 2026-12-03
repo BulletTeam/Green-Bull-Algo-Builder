@@ -1,0 +1,357 @@
+"""PostgreSQL private-desk identity and authenticated notes.
+The caller never supplies a workspace owner UUID. No legacy app or broker access.
+"""
+import argparse
+import getpass
+import hashlib
+import hmac
+import secrets
+import sys
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from desk_auth import Denied,ROLES,ITERATIONS,SESSION_TTL,INVITE_TTL,username,password_bytes,digest,derive
+from pg_runtime import RuntimePool
+from pg_provision import DEFAULT_DIR,credentials
+from credential_vault import LocalVault
+from pg_workspace import WorkspaceMixin
+from pg_market import MarketMixin
+from broker_vault import load_key
+from kotak_sessions import KotakSessions
+from groww_session_cache import GrowwSessionCache
+from chart_sessions import ChartSessions
+
+AUTH_LOCK=573418683
+
+def query(connection,statement,/,**params):return connection.execute(text(statement),params)
+def token_digest(token):return bytes.fromhex(digest(token))
+
+def public(row):
+    return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
+
+class PgIdentity(WorkspaceMixin,MarketMixin):
+    def __init__(self,identity,workspace,accounts=None,broker_key=None,market_reader=None):
+        if identity.service!="identity" or workspace.service!="workspace":
+            raise ValueError("Incorrect identity pools")
+        self.identity=identity
+        self.workspaces=workspace
+        if accounts is not None and accounts.service!='account':raise ValueError('Incorrect account pool')
+        if broker_key is not None and (not isinstance(broker_key,bytes) or len(broker_key)!=32):raise ValueError('Invalid broker key')
+        self.accounts=accounts
+        self.broker_key=broker_key
+        self.kotak_sessions=KotakSessions()
+        self.groww_sessions=GrowwSessionCache(broker_key)
+        self.chart_sessions=ChartSessions()
+        if market_reader is not None and market_reader.service!='reader':raise ValueError('Incorrect market reader pool')
+        self.market_reader=market_reader
+
+    @contextmanager
+    def mutate(self):
+        # Serialize small identity writes across all server workers. PBKDF2
+        # for login is outside the lock; the hash is rechecked before session creation.
+        with self.identity.transaction() as c:
+            query(c,"SELECT pg_advisory_xact_lock(:key)",key=AUTH_LOCK)
+            yield c
+
+    def audit(self,c,actor,action,target=None):
+        query(c,"INSERT INTO gb_identity.audit(event_id,actor,action,target) VALUES(:e,:a,:act,:t)",
+              e=uuid.uuid4(),a=actor,act=action,t=target)
+
+    def insert_user(self,c,name,pw,role):
+        uid=uuid.uuid4()
+        salt=secrets.token_bytes(32)
+        try:
+            query(c,"""INSERT INTO gb_identity.users(uid,username,password_hash,password_salt,password_iterations,role)
+                VALUES(:u,:n,:h,:s,:i,:r)""",u=uid,n=name,h=derive(pw,salt),s=salt,i=ITERATIONS,r=role)
+        except IntegrityError:
+            raise Denied("username_unavailable") from None
+        return {"uid":str(uid),"username":name,"role":role}
+
+    def bootstrap_owner(self,name,password):
+        name,pw=username(name),password_bytes(password,True)
+        with self.mutate() as c:
+            if query(c,"SELECT 1 FROM gb_identity.users LIMIT 1").first():
+                raise Denied("already_initialized")
+            user=self.insert_user(c,name,pw,"owner")
+            self.audit(c,uuid.UUID(user["uid"]),"owner_created")
+            return user
+
+    def principal(self,c,token):
+        row=query(c,"""SELECT i.uid,i.username,i.role
+            FROM gb_identity.sessions s JOIN gb_identity.users i ON i.uid=s.uid
+            WHERE s.digest=:d AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+            AND i.active FOR SHARE OF s,i""",d=token_digest(token)).mappings().first()
+        if not row:raise Denied("authentication_required")
+        return row
+
+    def me(self,token):
+        with self.identity.transaction() as c:return public(self.principal(c,token))
+
+    @staticmethod
+    def _central_data_status(row):
+        return {"provider":"groww","requested":row["requested"] if row else False,
+                "revision":row["revision"] if row else 0,"active":False,
+                "live_orders_enabled":False}
+
+    def central_data_sharing(self,token):
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT requested,revision FROM gb_identity.central_data_sharing WHERE singleton").mappings().first()
+            return self._central_data_status(row)
+
+    def save_central_data_sharing(self,token,body):
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            if (not isinstance(body,dict) or set(body)!={"requested","revision"} or
+                    type(body["requested"]) is not bool or type(body["revision"]) is not int or
+                    not 0<=body["revision"]<2147483647):
+                raise Denied("invalid_request")
+            previous=query(c,"SELECT revision FROM gb_identity.central_data_sharing WHERE singleton").scalar()
+            if (previous or 0)!=body["revision"]:raise Denied("stale_or_missing")
+            row=query(c,"""INSERT INTO gb_identity.central_data_sharing(singleton,requested,revision,updated_by)
+                VALUES(true,:requested,1,:actor)
+                ON CONFLICT(singleton) DO UPDATE SET requested=excluded.requested,
+                  revision=gb_identity.central_data_sharing.revision+1,
+                  updated_by=excluded.updated_by,updated_at=clock_timestamp()
+                RETURNING requested,revision""",
+                requested=body["requested"],actor=actor["uid"]).mappings().one()
+            return self._central_data_status(row)
+
+    def invite(self,token,name,role="trader"):
+        name=username(name)
+        if role not in ROLES:raise Denied("invalid_role")
+        raw=secrets.token_urlsafe(32)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            if query(c,"SELECT 1 FROM gb_identity.users WHERE username=:n",n=name).first():
+                raise Denied("username_unavailable")
+            query(c,"UPDATE gb_identity.invites SET consumed_at=clock_timestamp() WHERE username=:n AND consumed_at IS NULL",n=name)
+            query(c,"""INSERT INTO gb_identity.invites(digest,username,role,expires_at)
+                VALUES(:d,:n,:r,clock_timestamp()+make_interval(secs=>:ttl))""",
+                d=token_digest(raw),n=name,r=role,ttl=INVITE_TTL)
+            self.audit(c,actor["uid"],"invite_created",name)
+        return raw
+
+    def signup(self,name,password,invite):
+        name,pw=username(name),password_bytes(password,True)
+        key=token_digest(invite)
+        with self.mutate() as c:
+            row=query(c,"""SELECT role FROM gb_identity.invites
+                WHERE digest=:d AND username=:n AND consumed_at IS NULL AND expires_at>clock_timestamp()
+                FOR UPDATE""",d=key,n=name).first()
+            if not row:raise Denied("invalid_invite")
+            user=self.insert_user(c,name,pw,row[0])
+            query(c,"UPDATE gb_identity.invites SET consumed_at=clock_timestamp() WHERE digest=:d",d=key)
+            self.audit(c,uuid.UUID(user["uid"]),"signup")
+            return user
+
+    def reserve_login(self,name,source):
+        with self.mutate() as c:
+            bucket=query(c,"SELECT floor(extract(epoch FROM clock_timestamp())/300)::bigint").scalar_one()
+            keys=[(hashlib.sha256(("user:"+name).encode()).hexdigest(),8),
+                  (hashlib.sha256(("source:"+str(source)[:128]).encode()).hexdigest(),30)]
+            query(c,"DELETE FROM gb_identity.attempts WHERE bucket<:b",b=bucket-1)
+            for key,limit in keys:
+                count=query(c,"SELECT count FROM gb_identity.attempts WHERE key=:k AND bucket=:b",k=key,b=bucket).scalar()
+                if count is not None and count>=limit:raise Denied("rate_limited")
+            for key,_ in keys:
+                query(c,"""INSERT INTO gb_identity.attempts(key,bucket,count) VALUES(:k,:b,1)
+                    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN attempts.bucket=excluded.bucket THEN attempts.count+1 ELSE 1 END,bucket=excluded.bucket""",k=key,b=bucket)
+            return query(c,"SELECT uid,password_hash,password_salt,password_iterations,active FROM gb_identity.users WHERE username=:n",n=name).mappings().first()
+
+    def login(self,name,password,source):
+        name,pw=username(name),password_bytes(password)
+        row=self.reserve_login(name,source)
+        # Existing schema permits higher iteration counts. Bound CPU for invalid DB records.
+        iterations=row["password_iterations"] if row else ITERATIONS
+        if not ITERATIONS<=iterations<=2000000:raise Denied("invalid_credentials")
+        actual=hashlib.pbkdf2_hmac("sha256",pw,bytes(row["password_salt"]) if row else bytes(32),iterations)
+        valid=hmac.compare_digest(actual,bytes(row["password_hash"]) if row else bytes(32))
+        if not valid or not row or not row["active"]:raise Denied("invalid_credentials")
+        raw=secrets.token_urlsafe(32)
+        with self.mutate() as c:
+            match=query(c,"""SELECT uid FROM gb_identity.users WHERE uid=:u AND active
+                 AND password_hash=:h AND password_salt=:s AND password_iterations=:i FOR SHARE""",
+                 u=row["uid"],h=row["password_hash"],s=row["password_salt"],i=iterations).first()
+            if not match:raise Denied("invalid_credentials")
+            query(c,"""INSERT INTO gb_identity.sessions(digest,uid,expires_at)
+                VALUES(:d,:u,clock_timestamp()+make_interval(secs=>:ttl))""",
+                d=token_digest(raw),u=row["uid"],ttl=SESSION_TTL)
+            self.audit(c,row["uid"],"login")
+        return raw
+
+    def logout(self,token,all_sessions=False):
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if all_sessions:
+                query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=actor["uid"])
+            else:
+                query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE digest=:d",d=token_digest(token))
+            if all_sessions:
+                self.clear_issued_sessions(actor["uid"])
+            self.audit(c,actor["uid"],"logout_all" if all_sessions else "logout")
+        self.kotak_sessions.discard(owner=actor["uid"]) if all_sessions else self.kotak_sessions.discard(token=token)
+        if all_sessions:
+            self.chart_sessions.invalidate(owner=actor["uid"])
+
+    def deactivate(self,token,name):
+        name=username(name)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT uid FROM gb_identity.users WHERE username=:n AND role<>'owner' FOR UPDATE",n=name).first()
+            if not row:raise Denied("forbidden")
+            query(c,"UPDATE gb_identity.users SET active=false WHERE uid=:u",u=row[0])
+            query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
+            self.clear_issued_sessions(row[0])
+            self.audit(c,actor["uid"],"deactivate",name)
+        self.kotak_sessions.discard(owner=row[0])
+        self.chart_sessions.invalidate(owner=row[0])
+        return {"ok":True}
+
+    def clear_issued_sessions(self, owner):
+        with self.workspaces.workspace(owner) as c:
+            query(c, """UPDATE gb_private.broker_credentials SET groww_session=NULL
+                WHERE owner_id=:u AND groww_session IS NOT NULL""", u=owner)
+
+    def admin_users(self,token,after=""):
+        if after:after=username(after)
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            rows=query(c,"""SELECT username,role,active,created_at FROM gb_identity.users
+                WHERE username>:a ORDER BY username LIMIT 101""",a=after).mappings().all()
+            return {"items":[{"username":r["username"],"role":r["role"],"active":r["active"],"created_at":r["created_at"].isoformat()} for r in rows[:100]],
+                    "next":rows[99]["username"] if len(rows)>100 else None}
+
+    def reactivate(self,token,name):
+        name=username(name)
+        with self.mutate() as c:
+            actor=self.principal(c,token)
+            if actor["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"SELECT uid FROM gb_identity.users WHERE username=:n AND role<>'owner' FOR UPDATE",n=name).first()
+            if not row:raise Denied("forbidden")
+            # Old sessions remain revoked; fresh password login required.
+            query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
+            query(c,"UPDATE gb_identity.users SET active=true WHERE uid=:u",u=row[0])
+            self.audit(c,actor["uid"],"reactivate",name)
+        return {"ok":True}
+
+    def imports(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT source_id,legacy_user,snapshot_hash,created_at,
+                jsonb_array_length(payload->'records'->'portfolios') AS holdings,
+                jsonb_array_length(payload->'records'->'watchlists') AS watchlists
+                FROM gb_private.legacy_imports ORDER BY created_at DESC LIMIT 100""").mappings().all()
+            return {"items":[{**dict(r),"source_id":str(r["source_id"]),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def import_snapshot(self,token,source_id):
+        try:s=uuid.UUID(source_id)
+        except (TypeError,ValueError,AttributeError):raise Denied("not_found") from None
+        with self.workspace(token) as (c,uid):
+            row=query(c,"SELECT payload FROM gb_private.legacy_imports WHERE source_id=:s",s=s).scalar()
+            if row is None:raise Denied("not_found")
+            return row
+
+    def history_imports(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT source_id,category,snapshot_hash,created_at,
+                payload->'reconciliation' AS reconciliation
+                FROM gb_private.legacy_history ORDER BY created_at DESC LIMIT 100""").mappings().all()
+            return {"items":[{**dict(r),"source_id":str(r["source_id"]),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def history_snapshot(self,token,source_id,category):
+        try:s=uuid.UUID(source_id)
+        except (TypeError,ValueError,AttributeError):raise Denied("not_found") from None
+        if category not in ("app_history","paper_history"):raise Denied("not_found")
+        with self.workspace(token) as (c,uid):
+            row=query(c,"SELECT payload FROM gb_private.legacy_history WHERE source_id=:s AND category=:k",s=s,k=category).scalar()
+            if row is None:raise Denied("not_found")
+            return row
+
+    @contextmanager
+    def workspace(self,token):
+        # Keep the identity row/session share lock until the workspace
+        # transaction finishes. Revocation waits for in-flight authorized work.
+        with self.identity.transaction() as c:
+            actor=self.principal(c,token)
+            with self.workspaces.workspace(actor["uid"]) as w:
+                yield w,actor["uid"]
+
+    @contextmanager
+    def paper_worker_workspace(self,owner):
+        """Server-trusted owner only, not an HTTP principal or user-supplied ID.
+        Ordinary logout does not revoke an existing worker binding; account
+        deactivation and explicit issued-session revocation still take effect.
+        """
+        if not isinstance(owner,uuid.UUID):raise ValueError("trusted owner required")
+        with self.identity.transaction() as c:
+            active=query(c,"SELECT uid FROM gb_identity.users WHERE uid=:u AND active FOR SHARE",
+                         u=owner).scalar()
+            if active is None:raise Denied("authentication_required")
+            with self.workspaces.workspace(owner) as w:yield w
+
+    def notes(self,token):
+        with self.workspace(token) as (c,uid):
+            rows=query(c,"""SELECT memory_id,payload,created_at FROM gb_private.ai_memory
+                WHERE kind='note' ORDER BY created_at DESC,memory_id LIMIT 100""").mappings().all()
+            return {"items":[{"id":str(r["memory_id"]),"text":r["payload"].get("text"),"created_at":r["created_at"].isoformat()} for r in rows]}
+
+    def add_note(self,token,value):
+        if not isinstance(value,str) or not 1<=len(value.strip())<=2000 or "\x00" in value:
+            raise Denied("invalid_note")
+        import json
+        mid=uuid.uuid4()
+        with self.workspace(token) as (c,uid):
+            query(c,"""INSERT INTO gb_private.ai_memory(owner_id,memory_id,kind,payload)
+                VALUES(:u,:m,'note',CAST(:p AS jsonb))""",u=uid,m=mid,p=json.dumps({"text":value.strip()}))
+        return {"id":str(mid)}
+
+    def delete_note(self,token,note):
+        try:mid=uuid.UUID(note)
+        except (ValueError,TypeError,AttributeError):raise Denied("invalid_note") from None
+        with self.workspace(token) as (c,uid):
+            result=query(c,"DELETE FROM gb_private.ai_memory WHERE memory_id=:m AND kind='note'",m=mid)
+            if result.rowcount!=1:raise Denied("not_found")
+        return {"ok":True}
+
+    def dispose(self):
+        self.chart_sessions.close()
+        self.kotak_sessions.discard()
+        self.identity.dispose();self.workspaces.dispose()
+        if self.accounts:self.accounts.dispose()
+        if self.market_reader:self.market_reader.dispose()
+
+def from_vault(directory=DEFAULT_DIR,port=5433):
+    pw=credentials(LocalVault(directory),port)
+    try:key=load_key(directory)
+    except FileNotFoundError:key=None
+    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key,RuntimePool("reader",pw["reader"],port=port))
+
+def main():
+    p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")
+    p.add_argument("command",choices=["bootstrap-owner"])
+    p.add_argument("--username",required=True)
+    p.add_argument("--directory",type=Path,default=DEFAULT_DIR)
+    p.add_argument("--port",type=int,default=5433)
+    a=p.parse_args()
+    pw=getpass.getpass("Owner password: ")
+    if pw!=getpass.getpass("Confirm password: "):p.error("Passwords do not match")
+    auth=None
+    try:
+        auth=from_vault(a.directory,a.port)
+        u=auth.bootstrap_owner(a.username,pw)
+        print("Owner created:",u["username"])
+    except Denied as exc:
+        print("BOOTSTRAP FAILED:",exc.code,file=sys.stderr);return 1
+    except Exception as exc:
+        print("BOOTSTRAP FAILED:",type(exc).__name__,file=sys.stderr);return 1
+    finally:
+        if auth:auth.dispose()
+    return 0
+
+if __name__=="__main__":raise SystemExit(main())

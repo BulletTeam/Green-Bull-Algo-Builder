@@ -1,0 +1,144 @@
+"""Owner-scoped kotak workspace operations."""
+from . import shared
+from .shared import (
+    Denied,
+    decrypt_token,
+    decrypt_profile,
+    time,
+    NeoError,
+    login_inputs,
+    portfolio_totals,
+    q,
+    uid,
+)
+
+
+class KotakMixin:
+    def kotak_snapshot(self,token,b):
+        return self._kotak_snapshot(token,b,"once")
+
+
+    def kotak_session_start(self,token,b):
+        return self._kotak_snapshot(token,b,"start")
+
+
+    def kotak_session_refresh(self,token,b):
+        return self._kotak_snapshot(token,b,"refresh")
+
+
+    def kotak_session_stop(self,token,b):
+        mid=uid(b["id"])
+        if not shared.KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                self.kotak_sessions.discard(account=mid,owner=owner)
+            return {"ok":True,"live_orders_enabled":False}
+        finally:shared.KOTAK_FETCH_LOCK.release()
+
+
+    def _kotak_snapshot(self,token,b,mode):
+        """Owner-scoped read-only fetch, optional short memory-only reuse."""
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+
+        def account(c,owner):
+            return q(c,"""SELECT a.canonical_account_id,v.envelope
+                FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                ON v.owner_id=a.owner_id AND v.account_id=a.account_id
+                WHERE a.account_id=:i AND a.owner_id=:u AND a.provider='kotak'""",
+                i=mid,u=owner).mappings().first()
+
+        with self.workspace(token) as (c,owner):
+            row=account(c,owner)
+            if row is None:raise Denied("not_found")
+            ucc=row["canonical_account_id"]
+            envelope=bytes(row["envelope"])
+        # Never hold database transactions during broker network I/O.
+        if not shared.KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            entry=None
+            renewed=False
+            if mode=="auto":
+                # Check retained status under the same fetch lock as authentication.
+                with self.workspace(token) as (c,after):
+                    current=account(c,after)
+                    if (after!=owner or current is None or
+                        current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                        raise Denied("stale_or_missing")
+                    remaining=self.kotak_sessions.auto_remaining(owner,mid,envelope)
+                    if remaining is not None:
+                        return {"session_retained":True,"remaining_seconds":remaining,"refresh_available":True}
+            if mode=="refresh":
+                try:entry=self.kotak_sessions.take(token,mid,owner,envelope)
+                except Denied as exc:
+                    if exc.code!="kotak_session_required":
+                        raise
+                    # Recheck the authenticated account under the fetch lock
+                    # before consuming the marker or attempting a broker login.
+                    with self.workspace(token) as (c,after):
+                        current=account(c,after)
+                        if (after!=owner or current is None or
+                            current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                            raise Denied("stale_or_missing")
+                        if not self.kotak_sessions.claim_expired_auto(owner,mid,envelope):
+                            raise Denied("kotak_session_required")
+                    # Only a naturally expired, previously opted-in automatic
+                    # session gets one reauthentication attempt. No blind retry.
+                    mode="auto"
+                    renewed=True
+            if mode=="refresh":
+                try:consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
+                except (ValueError,KeyError):
+                    self.kotak_sessions.discard(owner=owner,account=mid)
+                    raise Denied("broker_vault_unavailable") from None
+            else:
+                self.kotak_sessions.discard(owner=owner,account=mid)
+                try:
+                    profile=decrypt_profile(self.broker_key,owner,mid,"kotak",envelope)
+                    consumer=profile["access_token"]
+                    if mode=="auto":
+                        if not profile.get("auto_connect"):raise Denied("broker_setup_required")
+                        args=login_inputs(consumer,profile["mobile"],ucc,shared.totp_code(profile["totp_secret"],time.time()),profile["mpin"])
+                    else:args=login_inputs(consumer,b["mobile"],ucc,b["totp"],b["mpin"])
+                except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+                except NeoError as exc:raise Denied(str(exc)) from None
+            try:
+                if mode in ("start","auto"):base,headers,report=shared.kotak_open_read_session(*args)
+                elif mode=="refresh":report=shared.kotak_refresh_read_session(entry.base,entry.headers,consumer)
+                else:report=shared.kotak_fetch_once(*args)
+            except NeoError as exc:
+                self.kotak_sessions.discard(owner=owner,account=mid)
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("kotak_"+str(exc)) from None
+            session_ok=not any(not item["ok"] and item.get("error") in
+                ("authentication_denied","rate_limited","transport_or_response_failure","broker_http_failure","response_timeout")
+                for item in report["reports"].values())
+            if report.get("market_quotes",{}).get("error") in ("authentication_denied","rate_limited"):
+                session_ok=False
+            if mode=="auto" and report.get("complete") is not True:session_ok=False
+            try:
+                with self.workspace(token) as (c,owner_after):
+                    current=account(c,owner_after)
+                    if (owner_after!=owner or current is None or
+                        current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                        raise Denied("stale_or_missing")
+                    if mode=="refresh" and not self.kotak_sessions.valid(token,mid,entry):
+                        raise Denied("kotak_session_required")
+                    if mode in ("start","auto") and session_ok:
+                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers,auto=mode=="auto")
+            except Exception:
+                self.kotak_sessions.discard(owner=owner,account=mid)
+                raise
+            if not session_ok:self.kotak_sessions.discard(owner=owner,account=mid)
+            report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
+            report["session_renewed"]=renewed and session_ok
+            report["account_id"]=str(mid)
+            report["portfolio_totals"]=portfolio_totals(report)
+            for kind,item in report["reports"].items():
+                if item["ok"] and kind!="limits":
+                    item["count"]=len(item["data"])
+                    item["truncated"]=item["count"]>200
+                    item["data"]=item["data"][:200]
+            return report
+        finally:
+            shared.KOTAK_FETCH_LOCK.release()

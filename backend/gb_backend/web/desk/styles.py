@@ -1,0 +1,35 @@
+"""Existing desk CSS."""
+CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;font:16px system-ui,sans-serif}main{max-width:780px;margin:auto;padding:24px}section{background:#13271b;border:1px solid #34513d;border-radius:14px;padding:18px;margin:16px 0}label{display:block;margin:12px 0}input,select,button{font:inherit;padding:10px;border:1px solid #64816c;border-radius:8px}input,select{width:100%;background:#0a1710;color:white}button{background:#91e5a9;color:#102418;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.5}output{overflow-wrap:anywhere}article{border-top:1px solid #34513d;padding:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}
+#deskNavigation{display:flex;gap:6px;flex-wrap:wrap;padding:12px 0 16px;margin-top:8px;border-top:1px solid #34513d}
+#deskNavigation a{color:#b5f2c8;background:#203a2b;border:1px solid #42614a;padding:8px 12px;border-radius:8px;text-decoration:none;font-size:14px;line-height:1.3}
+#deskNavigation a:focus-visible,#deskNavigation a:hover{outline:2px solid #a5edb9;outline-offset:2px}
+#deskPanels{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+.desk-panel{min-width:0;background:#101f17;border:1px solid #385141;border-radius:12px;padding:16px;scroll-margin-top:12px;overflow-wrap:anywhere}
+.desk-panel:target{border-color:#a5edb9}
+.desk-panel-head{border-bottom:1px solid #34513d;margin-bottom:14px;padding-bottom:10px}
+.desk-panel-head span{font-size:11px;letter-spacing:.09em;color:#9dc5a8;font-weight:600}
+.desk-panel-head h3{margin:4px 0;font-size:20px}
+.desk-panel-head p{margin:5px 0 0;color:#b4c7ba;font-size:13px;line-height:1.4}
+.desk-panel p{line-height:1.5}.desk-panel h4{margin:16px 0 8px}.desk-panel input[type=checkbox]{width:auto;accent-color:#91e5a9}
+#deskBrokers #brokerProfile{margin-top:16px;padding-top:12px;border-top:1px solid #34513d}
+#deskPanels input,#deskPanels select{min-width:0;max-width:100%}
+.portfolio-toolbar,.portfolio-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#portfolioStatus,.portfolio-note{color:#b4c7ba;font-size:13px;margin:4px 0}
+#portfolioValuation{margin:8px 0}.broker-portfolio{min-width:0;margin:8px 0;padding:10px;border:1px solid #385141;border-radius:8px;overflow-wrap:anywhere}.broker-portfolio h4{margin:0 0 8px}.broker-portfolio p{font-size:13px;margin:5px 0}.portfolio-report-link{color:#b5f2c8}.broker-portfolio details{margin:8px 0}.broker-portfolio summary{cursor:pointer}.holding-value{width:100%;font-size:12px;color:#b4c7ba}
+#deskPortfolio article{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#deskPortfolio article button:not(.instrument-link){font-size:13px;padding:6px 9px}
+#holdingCancel{background:#263c30;color:#e7f4ea}
+#deskPortfolio [aria-busy=true]{opacity:.7}
+@media(min-width:1000px){
+ main:has(>#workspace:not([hidden]):not(.instrument-open)){max-width:1440px}
+ #deskPanels{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #deskCharts,#deskReports{grid-column:1/-1}
+ #deskPortfolio form,#deskRouting form,#deskExecution form,#deskPaper form,#deskCharts form,#deskReports form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;align-items:end}
+ #deskPanels form button{justify-self:start}
+ #deskPanels form label{min-width:0}
+}
+@media(max-width:600px){
+ main{padding:12px}#workspace:not(.instrument-open){padding:12px}
+ .desk-panel{padding:12px}#deskNavigation a{font-size:13px;padding:8px 10px}
+}
+"""

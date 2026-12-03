@@ -1,0 +1,604 @@
+"""Existing desk browser logic."""
+from desk_instrument_view import INSTRUMENT_JS
+from desk_gb_ai import AI_JS
+JS="""'use strict';
+const $=id=>document.getElementById(id);
+let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
+let routingRevision=0,centralSharingRevision=0;
+let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false,paperRouteAccounts=[],paperRouteDefault=null;
+function invalidatePaperFeed(){
+ paperFeedGeneration++;$('paperFeedResult').replaceChildren();
+}
+function clearPaperFeed(){
+ invalidatePaperFeed();paperFeedSelection=null;updateTradingStart();paperRouteAccounts=[];paperRouteDefault=null;$('paperFeedForm').reset();
+ $('paperFeedForm').hidden=true;$('paperRouteControls').hidden=true;$('paperRouteOverride').hidden=true;
+ $('paperRouteMode').value='saved';$('paperRouteRole').value='primary';
+ for(const id of ['paperRoutePrimary','paperRouteBackup','paperRouteExecution'])$(id).replaceChildren();
+ $('paperFeedSource').textContent='Select and save your own primary data account first.';
+}
+function selectPaperRoute(){
+ invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').hidden=true;updateTradingStart();
+ const r=paperRouteDefault;if(!r||!r.revision)return;
+ const override=$('paperRouteMode').value==='override',role=$('paperRouteRole').value;
+ $('paperRouteOverride').hidden=!override;
+ const route=override?{data_account_id:$('paperRoutePrimary').value||null,backup_account_id:$('paperRouteBackup').value||null,
+                       execution_account_id:$('paperRouteExecution').value||null}:r;
+ if((!override&&r.data_mode!=='own')||!route.data_account_id||!route.execution_account_id||
+    route.data_account_id===route.backup_account_id){
+  $('paperFeedSource').textContent='Select independent assigned data and execution accounts; central feed is inactive.';return;
+ }
+ const account=paperRouteAccounts.find(a=>a.id===(role==='primary'?route.data_account_id:route.backup_account_id));
+ const execution=paperRouteAccounts.find(a=>a.id===route.execution_account_id);
+ if(!account||!execution){$('paperFeedSource').textContent='Selected data or execution account unavailable';return;}
+ $('paperFeedSource').textContent=role+' · '+account.provider+' · '+account.account+' | Execution: '+execution.provider+' · '+execution.account+' (not contacted)';
+ if(account.provider!=='groww'){$('paperFeedSource').textContent+=' · Feed check unsupported';return;}
+ if(!account.configured){$('paperFeedSource').textContent+=' · Save and connect your broker profile first';return;}
+ paperFeedSelection={id:account.id,routing_revision:r.revision,...(role==='backup'?{source_role:role}:{}),...(override?{route_override:route}:{})};
+ $('paperFeedForm').hidden=false;updateTradingStart();
+}
+function renderPaperFeed(accounts,r){
+ clearPaperFeed();if(!r.revision||!accounts.length)return;
+ paperRouteAccounts=accounts;paperRouteDefault=r;$('paperRouteControls').hidden=false;
+ for(const [id,value] of [['paperRoutePrimary',r.data_account_id],['paperRouteBackup',r.backup_account_id],['paperRouteExecution',r.execution_account_id]]){
+  const sel=$(id),empty=node('option',id==='paperRouteBackup'?'None':'Select assigned account');empty.value='';sel.append(empty);
+  for(const a of accounts){const o=node('option',a.provider+' · '+a.account);o.value=a.id;sel.append(o);}
+  sel.value=value||'';
+ }
+ selectPaperRoute();
+}
+for(const id of ['paperRouteMode','paperRouteRole','paperRoutePrimary','paperRouteBackup','paperRouteExecution'])$(id).onchange=selectPaperRoute;
+$('paperFeedForm').oninput=invalidatePaperFeed;
+$('paperFeedForm').onchange=invalidatePaperFeed;
+$('paperFeedForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(!paperFeedSelection||paperFeedBusy)return;
+ invalidatePaperFeed();
+ const gen=epoch,rev=paperFeedGeneration,btn=$('paperFeedForm').querySelector('button');
+ const body={...paperFeedSelection,exchange:$('paperFeedExchange').value,spot_symbol:$('paperFeedSymbol').value.trim(),
+  spot_token:$('paperFeedToken').value.trim(),min_dte:Number($('paperFeedDte').value)};
+ paperFeedBusy=true;btn.disabled=true;$('paperFeedResult').textContent='Checking completed candles…';
+ try{
+  const r=await api('/api/workspace/paper/feed-probe',body);
+  if(gen!==epoch||rev!==paperFeedGeneration)return;
+  if(r.data_account_id!==body.id||r.routing_revision!==body.routing_revision||r.paper_ready!==false||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Unexpected feed check response');
+  const binding=r.route_binding;
+  const expected=body.route_override||paperRouteDefault;
+  if(!binding||binding.source_role!==(body.source_role||'primary')||binding.execution_account_id!==expected.execution_account_id||
+     binding.data_account_id!==expected.data_account_id||binding.backup_account_id!==(expected.backup_account_id||null))throw Error('Unexpected route binding');
+  const out=$('paperFeedResult');out.replaceChildren(
+    node('p','Checked '+binding.source_role+' data · Execution account unchanged; not contacted'),
+    node('p','Spot sample: '+(r.spot_ready?'Available':'Missing or incomplete')),
+    node('p','Option sample: '+(r.option_ready?'Available':'Missing or incomplete')),
+    node('p','Expiry: '+(r.expiry||'Unavailable')),
+    node('p','Read-only sample; strategy not started. Live orders disabled.'));
+  for(const o of Array.isArray(r.options)?r.options:[])out.append(node('p',o.option_type+' '+o.strike+' · '+(o.ready?'Available':'Missing or incomplete')+' · Missing minutes: '+o.missing_minutes));
+ }catch(err){if(gen===epoch&&rev===paperFeedGeneration)$('paperFeedResult').textContent=err.message;}
+ finally{paperFeedBusy=false;btn.disabled=false;}
+};
+function clearCentralSharing(){centralSharingRevision=0;$('centralSharingForm').reset();$('centralSharingForm').hidden=true;$('centralSharingStatus').textContent='';}
+async function centralSharing(){const gen=epoch;try{const r=await api('/api/admin/data-sharing');if(gen!==epoch)return;centralSharingRevision=r.revision;$('centralSharingRequested').value=r.requested?'on':'off';$('centralSharingForm').hidden=false;$('centralSharingStatus').textContent=(r.requested?'Sharing requested':'Sharing off')+' · Inactive (feed not enabled)';}catch(e){if(gen===epoch){clearCentralSharing();$('centralSharingStatus').textContent=e.message;}}}
+$('centralSharingForm').onsubmit=async e=>{e.preventDefault();const gen=epoch,btn=$('centralSharingForm').querySelector('button');if($('admin').hidden||!confirm('Save internal sharing preference? No live feed or orders will start.'))return;btn.disabled=true;try{await api('/api/admin/data-sharing',{requested:$('centralSharingRequested').value==='on',revision:centralSharingRevision});if(gen===epoch)await centralSharing();}catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}};
+function routingMode(){const own=$('routingMode').value==='own';$('routingPrimaryLabel').hidden=!own;$('routingPrimary').required=own;$('routingPrimary').disabled=!own;}
+function clearRouting(){clearPaperFeed();routingRevision=0;$('routingForm').reset();$('routingForm').hidden=true;for(const id of ['routingPrimary','routingBackup','routingExecution'])$(id).replaceChildren();$('routingStatus').textContent='';routingMode();}
+function renderRouting(accounts,r){
+ routingRevision=r.revision;$('routingMode').value=r.data_mode;
+ for(const [id,value] of [['routingPrimary',r.data_account_id],['routingBackup',r.backup_account_id],['routingExecution',r.execution_account_id]]){
+  const sel=$(id),empty=node('option',id==='routingBackup'?'None':'Select assigned account');empty.value='';sel.replaceChildren(empty);
+  for(const a of accounts){const option=node('option',a.provider+' · '+a.account+(a.configured?' · Token stored':' · No token'));option.value=a.id;sel.append(option);}
+  sel.value=value||'';
+ }
+ routingMode();renderPaperFeed(accounts,r);$('routingForm').hidden=!accounts.length;$('routingStatus').textContent=r.revision?'Preferences saved · inactive · live orders disabled':'No saved routing preferences · live orders disabled';
+}
+function stopKotakUI(){clearTimeout(kotakTimer);kotakTimer=null;kotakId=null;$('kotakAuto').checked=false;$('kotakControls').hidden=true;}
+function scheduleKotak(){clearTimeout(kotakTimer);if(kotakId&&$('kotakAuto').checked&&!document.hidden&&!kotakBusy)kotakTimer=setTimeout(refreshKotak,60000);}
+document.addEventListener('visibilitychange',scheduleKotak);
+async function api(path,body){
+ const r=await fetch(path,{cache:'no-store',credentials:'same-origin',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+ const j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j;
+}
+function msg(t){$('message').textContent=t;}
+let growwRevision=0,kotakRevision=0,connectRevision=0,connectItems=[];
+function clearBrokerPortfolio(provider){
+ const host=$(provider==='groww'?'portfolioGroww':'portfolioKotak');
+ host.replaceChildren(node('h4',provider==='groww'?'Groww':'Kotak Neo'),node('p','No current report. Fetch your selected account below.'));
+}
+function clearKotakReport(){
+ kotakRevision++;$('kotakResult').replaceChildren();clearBrokerPortfolio('kotak');
+}
+function renderBrokerPortfolio(provider,r,id){
+ const select=$(provider==='groww'?'growwSelect':'kotakSelect'),host=$(provider==='groww'?'portfolioGroww':'portfolioKotak');
+ clearBrokerPortfolio(provider);
+ if(!id||r.account_id!==id||select.value!==id||r.provider!==provider)return false;
+ const verified=provider==='groww'&&r.account_ucc_matched===true;
+ if(provider==='groww'&&!verified)return false;
+ const selected=select.selectedOptions[0];
+ host.replaceChildren(node('h4',(provider==='groww'?'Groww':'Kotak Neo')+' · '+(selected?selected.textContent:'Assigned account')),
+  node('p',(verified?'UCC matched':'Account identity not independently verified')+' · '+(r.observed_at||'Observation time unavailable')),
+  node('p',(r.complete?'Requested reports received':'Partial report')+' · Non-atomic broker snapshot · Not live or execution eligible'));
+ const reports=r.reports||{};
+ const funds=reports[provider==='groww'?'margin':'limits'];
+ const fields=provider==='groww'?[['clear_cash','Clear cash'],['net_margin_used','Margin used'],['collateral_available','Collateral available']]:[['Net','Broker net limit'],['MarginUsed','Margin used'],['CollateralValue','Collateral value']];
+ const grid=node('div','');grid.className='research-grid';
+ for(const [key,label] of fields){
+  const card=node('div','');card.className='research-metric';
+  const value=funds?.ok?funds.data?.[key]:null;
+  card.append(node('span',label),node('strong',value==null?'Unavailable':'₹'+value));grid.append(card);
+ }
+ const totals=r.portfolio_totals||{};
+ for(const [key,label] of (provider==='groww'?[['holding_cost','Reported holding cost'],['realised_cash','Reported cash realised P&L'],['realised_fno','Reported F&O realised P&L']]:[['holding_market_value','Reported holding market value']])){
+  const t=totals[key],card=node('div','');card.className='research-metric';
+  card.append(node('span',label),node('strong',t?.state==='reported'&&t.value!=null?'₹'+t.value:t?.state==='not_applicable'?'Not applicable':'Unavailable'));
+  if(t?.state==='reported')card.append(node('span',t.rows+' report rows'));
+  grid.append(card);
+ }
+ host.append(grid);
+ const marks=r.holdings_valuation;
+ if(provider==='groww'&&marks){
+  const block=node('div','');block.className='broker-portfolio';
+  block.append(node('h4','Quote-based holding illustration · '+marks.exchange),
+    node('p',marks.covered+' / '+(marks.total??'unknown')+' recent marks · '+marks.state.replaceAll('_',' ')),
+    node('p','Observed '+(marks.observed_at||'Unavailable')+' · Non-atomic, not streaming or execution eligible'),
+    node('p','Holding value: '+(marks.market_value==null?'Unavailable':'₹'+marks.market_value)),
+    node('p','Illustrative unrealized difference: '+(marks.unrealized_difference==null?'Unavailable':'₹'+marks.unrealized_difference)));
+  const details=node('details','');details.append(node('summary','Individual quote evidence'));
+  for(const m of marks.items||[])details.append(node('p',m.symbol+' · '+m.isin+' · '+m.state.replaceAll('_',' ')+' · '+(m.ltp==null?'Price unavailable':'₹'+m.ltp)+' · '+(m.broker_time||'Timestamp unavailable')));
+  block.append(details);host.append(block);
+ }
+ for(const [key,label,cols] of [
+  ['holdings','Holdings',provider==='groww'?['symbol','isin','quantity','average_price']:['symbol','segment','quantity','average_price','market_value']],
+  ...(provider==='groww'?[['positions_cash','Cash positions',['symbol','exchange','product','quantity','net_price','realised_pnl']],['positions_fno','F&O positions',['symbol','exchange','product','quantity','net_price','realised_pnl']]]:[['positions','Positions',['symbol','segment','product','quantity']]])]){
+  const item=reports[key],details=node('details','');const rows=item?.ok&&Array.isArray(item.data)?item.data:null;
+  details.append(node('summary',label+' · '+(rows===null?(item?.applicable===false?'Segment not active':'Unavailable'):(item.count??rows.length)+' reported'+(item.truncated||item.complete===false?' · partial':''))));
+  if(rows!==null){
+   if(!rows.length)details.append(node('p','No rows reported in this snapshot'));
+   for(const row of rows)details.append(node('p',cols.map(k=>k.replaceAll('_',' ')+': '+(row[k]??'Unavailable')).join(' · ')));
+  }else details.append(node('p',item?.error||'Report unavailable'));
+  host.append(details);
+ }
+ host.append(node('p',provider==='groww'?'Realised P&L totals cover complete reported position rows per segment, not the full account. Account total/live P&L unavailable; optional quote illustration is separate.':'Market value sums complete reported holding rows, not a verified live valuation. Independently verified account P&L unavailable.'));
+ return true;
+}
+function invalidateConnections(){clearGroww();clearKotakReport();stopKotakUI();connectRevision++;$('brokerConnections').replaceChildren();connectItems=[];$('connectBrokers').hidden=true;$('connectBrokers').disabled=false;}
+function profileFields(){const f=$('brokerProfile'),opt=$('profileSelect').selectedOptions[0],k=opt&&opt.dataset.provider==='kotak';$('kotakProfileFields').hidden=!k;for(const name of ['mobile','mpin']){f.elements[name].required=!!k;if(!k)f.elements[name].value='';}}
+$('profileSelect').onchange=profileFields;
+async function connectSaved(items){
+ const gen=epoch,rev=++connectRevision,box=$('brokerConnections'),btn=$('connectBrokers');
+ box.replaceChildren();btn.disabled=true;
+ try{
+  for(const i of items){
+   if(gen!==epoch||rev!==connectRevision)return;
+   const line=node('article',i.provider+' · '+i.account+' · '+(!i.configured?'Setup required':!['groww','kotak'].includes(i.provider)?'Adapter unavailable':'Connecting read-only…'));box.append(line);
+   if(!i.configured||!['groww','kotak'].includes(i.provider))continue;
+   try{
+    const r=await api('/api/workspace/brokers/connect',{id:i.id});
+    if(gen!==epoch||rev!==connectRevision)return;
+    line.textContent=i.provider+' · '+i.account+' · '+(r.status==='session_retained'?(i.provider==='kotak'?'Session retained · local reuse remaining '+r.remaining_seconds+'s':'Session retained · last checked '+r.last_verified_at+' · expiry '+r.expires_at):r.status==='connected_read_only'?'Connected read-only':'Partial or unavailable')+(r.account_verified?' · UCC matched':' · Identity not independently verified');
+    if(i.provider==='kotak'&&r.refresh_available&&$('kotakSelect').value===i.id){kotakId=i.id;$('kotakControls').hidden=false;}
+   }catch(e){
+    if(gen!==epoch||rev!==connectRevision)return;
+    if(e.message==='authentication_required'){clear();msg('Session expired; sign in again');return;}
+    line.textContent=i.provider+' · '+i.account+' · '+(e.message==='broker_setup_required'?'Automatic login setup required':'Connection failed: '+e.message);
+   }
+  }
+ }finally{if(gen===epoch&&rev===connectRevision)btn.disabled=false;}
+}
+$('connectBrokers').onclick=()=>connectSaved(connectItems);
+function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
+function clear(){ epoch++;clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
+let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false;
+function updateTradingStart(){
+ $('tradingStart').disabled=tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||$('tradingMode').value!=='paper';
+}
+function clearTradingTemplates(){
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;
+ $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
+ $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
+ $('tradingStart').disabled=true;
+}
+$('tradingTemplate').onchange=updateTradingStart;
+$('tradingStart').onclick=async()=>{
+ const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
+ if(!template||!route||$('tradingStart').disabled)return;
+ if(!confirm('Start a new simulated Paper run for '+template.name+'?'))return;
+ const gen=epoch;tradingStarting=true;updateTradingStart();
+ try{
+  const r=await api('/api/workspace/trading/start',{source_id:template.source_id,strategy_id:template.strategy_id,
+    snapshot_hash:template.snapshot_hash,route});
+  if(gen!==epoch)return;
+  if(r.execution_mode!=='paper'||r.live_orders_enabled!==false)throw Error('Unexpected run response');
+  $('tradingStartStatus').textContent='Paper run created: '+r.run_id;
+  await refreshTradingRuns();
+ }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
+ finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
+};
+function clearTradingRuns(){
+ tradingRevision++;clearTradingTemplates();$('tradingStartPanel').hidden=false;$('tradingMode').value='paper';$('paperFeedCheck').hidden=false;$('tradingRuns').replaceChildren();
+ $('tradingStatus').textContent='';$('tradingRefresh').disabled=false;
+}
+async function refreshTradingRuns(){
+ const gen=epoch,rev=++tradingRevision,mode=$('tradingMode').value,btn=$('tradingRefresh');
+ $('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=mode==='live';$('tradingStartPanel').hidden=mode==='live';updateTradingStart();
+ if(mode==='live'){$('tradingStatus').textContent='Live execution disabled. Same Trading workspace; no real runs available.';btn.disabled=false;return;}
+ btn.disabled=true;$('tradingStatus').textContent='Loading saved paper runs…';
+ try{
+  const r=await api('/api/workspace/trading/runs');
+  if(gen!==epoch||rev!==tradingRevision)return;
+  const t=await api('/api/workspace/trading/templates');
+  if(gen!==epoch||rev!==tradingRevision)return;
+  const selected=tradingTemplates[Number($('tradingTemplate').value)-1];
+  tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;
+  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
+  tradingTemplates.forEach((s,j)=>$('tradingTemplate').append(new Option(s.name+' · '+s.instrument,String(j+1))));
+  const index=selected?tradingTemplates.findIndex(s=>s.source_id===selected.source_id&&s.strategy_id===selected.strategy_id&&s.snapshot_hash===selected.snapshot_hash):-1;
+  if(index>=0)$('tradingTemplate').value=String(index+1);
+  if(!tradingWarmup)$('tradingStartStatus').textContent='Host one-minute warm-up source not configured.';
+  else if(!tradingTemplates.length)$('tradingStartStatus').textContent='No eligible saved strategy templates.';
+  updateTradingStart();
+  const rows=r.items.filter(i=>i.execution_mode===mode);
+  for(const i of rows){
+   const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);
+   const open=node('button','Show Trades on Chart');open.type='button';
+   open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
+   if(i.recovery_candidate===true){
+    row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
+    for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
+                                           ['interrupt','Retain as interrupted',false]]){
+     const btn=node('button',label);btn.type='button';btn.disabled=disabled;
+     btn.onclick=async()=>{
+      if(gen!==epoch||rev!==tradingRevision||!confirm(label+'? No real orders will be sent.'))return;
+      btn.disabled=true;
+      try{
+       const result=await api('/api/workspace/trading/'+action,{run_id:i.run_id,version:i.version});
+       if(gen!==epoch||rev!==tradingRevision)return;
+       if(result.run_id!==i.run_id||result.live_orders_enabled!==false)throw Error('Unexpected recovery response');
+       await refreshTradingRuns();
+      }catch(e){if(gen===epoch&&rev===tradingRevision){btn.disabled=false;$('tradingStatus').textContent=e.message;}}
+     };row.append(btn);
+    }
+   }else if(i.status==='running'){
+    const stop=node('button',i.stop_requested?'Stop requested':'Stop strategy');stop.type='button';stop.disabled=i.stop_requested===true;
+    stop.onclick=async()=>{
+     if(gen!==epoch||rev!==tradingRevision||!confirm('Request stop? Saved positions will be retained.'))return;
+     stop.disabled=true;
+     try{
+      const result=await api('/api/workspace/trading/stop',{run_id:i.run_id});
+      if(gen!==epoch||rev!==tradingRevision)return;
+      if(result.run_id!==i.run_id||result.live_orders_enabled!==false)throw Error('Unexpected stop response');
+      await refreshTradingRuns();
+     }catch(e){if(gen===epoch&&rev===tradingRevision){stop.disabled=false;$('tradingStatus').textContent=e.message;}}
+    };row.append(stop);
+   }
+   $('tradingRuns').append(row);
+  }
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved paper runs':'No saved paper runs')+(r.truncated?' · list limited':'')+' · Checkpoint state; expired heartbeat is not proof of process death';
+ }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
+}
+$('tradingMode').onchange=refreshTradingRuns;$('tradingRefresh').onclick=refreshTradingRuns;
+async function users(after=''){
+ const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
+ for(const u of r.items){const row=node('article',u.username+' · '+u.role+' · '+(u.active?'Active':'Inactive'));if(u.role!=='owner'){const btn=node('button',u.active?'Deactivate':'Reactivate');btn.onclick=async()=>{if(gen!==epoch||!confirm(btn.textContent+' '+u.username+'?'))return;btn.disabled=true;try{await api('/api/admin/'+(u.active?'deactivate':'reactivate'),{username:u.username});if(gen===epoch)await users(after);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}$('users').append(row);}
+ cursor=r.next;$('next').hidden=!cursor;
+}
+let portfolioGeneration=0,portfolioMutation=null;
+function clearPortfolioValuation(){
+ $('portfolioValuation').replaceChildren();$('portfolioValuationNote').textContent='Stored close illustration only · not broker verified or live P&L';
+}
+function renderPortfolioValuation(v){
+ clearPortfolioValuation();
+ if(!v)return new Map();
+ const box=$('portfolioValuation'),money=x=>x==null?'Unavailable':'₹'+x;
+ for(const [label,value] of [['Manual cost',v.invested_cost],['Stored-close value',v.market_value],['Illustrative unrealized difference',v.unrealized_difference]]){
+  const card=node('div','');card.className='research-metric';card.append(node('span',label),node('strong',money(value)));box.append(card);
+ }
+ $('portfolioValuationNote').textContent=v.covered+' / '+v.total+' priced · '+(v.as_of?'Stored close '+v.as_of:'No same-day complete valuation')+' · Not broker verified or live P&L; corporate actions and costs unverified';
+ return new Map((v.items||[]).map(x=>[x.id,x]));
+}
+function resetPortfolioEdit(){
+ const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
+}
+$('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
+async function portfolioRefresh(){
+ const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
+ btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';clearPortfolioValuation();
+ for(const id of ['holdings','watchlist'])$(id).setAttribute('aria-busy','true');
+ try{
+  const [h,w]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
+  if(gen!==epoch||rev!==portfolioGeneration)return;
+  // Portfolio is independently refreshed; do not reset chart, broker or routing UI.
+  updateInstrumentContext(h.items,instrumentAccounts,instrumentRouting);
+  for(const id of ['holdings','watchlist'])$(id).replaceChildren();
+  function remove(row,path,body){
+   const btn=node('button','Remove');
+   btn.onclick=async()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation||!confirm('Remove?'))return;
+    await portfolioWrite(path,body,btn,body.id===$('holding').elements.id.value?resetPortfolioEdit:()=>{},'Record removed');};
+   row.append(btn);
+  }
+  const values=renderPortfolioValuation(h.valuation);
+  for(const i of h.items){
+   const row=node('article','');row.append(instrumentLink(i,gen),document.createTextNode(' · '+i.quantity+' @ ₹'+i.average_price));
+   const v=values.get(i.id);
+   if(v){const detail=node('p',v.state==='stored_close'?'Stored close '+v.day+' · ₹'+v.close+' · Value ₹'+v.market_value+' · Illustrative difference ₹'+v.unrealized_difference:'Stored close unavailable · '+v.state.replaceAll('_',' '));detail.className='holding-value';row.append(detail);}
+   const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation)return;
+    for(const k of ['id','revision','symbol','exchange','quantity','average_price'])$('holding').elements[k].value=i[k];
+    $('holdingSave').textContent='Update holding';$('holdingCancel').hidden=false;$('holding').elements.quantity.focus();};
+   row.append(edit);remove(row,'/api/workspace/holdings/delete',{id:i.id,revision:i.revision});$('holdings').append(row);
+  }
+  for(const i of w.items){const row=node('article','');row.append(instrumentLink(i,gen));remove(row,'/api/workspace/watchlist/delete',{id:i.id});$('watchlist').append(row);}
+  if(!h.items.length)$('holdings').textContent='No manual holdings recorded';
+  if(!w.items.length)$('watchlist').textContent='Watchlist is empty';
+  $('portfolioStatus').textContent=h.items.length+' manual holdings · '+w.items.length+' watchlist symbols'+(h.truncated?' · Showing first 100':'')+' · Not broker verified';
+ }catch(e){if(gen===epoch&&rev===portfolioGeneration){
+   for(const id of ['holdings','watchlist'])$(id).replaceChildren();
+   updateInstrumentContext([],instrumentAccounts,instrumentRouting);
+   clearPortfolioValuation();resetPortfolioEdit();
+   $('portfolioStatus').textContent='Portfolio unavailable: '+e.message+' · Retry refresh';
+ }}finally{if(gen===epoch&&rev===portfolioGeneration){
+   btn.disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');
+ }}
+}
+async function portfolioWrite(path,body,btn,done,message){
+ if(portfolioMutation)return;
+ const gen=epoch,mutation={};portfolioMutation=mutation;btn.disabled=true;
+ try{await api(path,body);if(gen!==epoch)return;done();await portfolioRefresh();if(gen===epoch)msg(message);}
+ catch(e){if(gen===epoch){$('portfolioStatus').textContent='Save/remove failed: '+e.message+' · Refresh before retrying';msg(e.message);}}
+ finally{if(gen===epoch&&portfolioMutation===mutation){portfolioMutation=null;btn.disabled=false;}}
+}
+$('portfolioRefresh').onclick=portfolioRefresh;
+async function operational(){
+ clearGroww();clearKotakReport();
+ const generation=epoch;
+ const portfolio=portfolioRefresh();
+ const [b,s,routing]=await Promise.all([api('/api/workspace/brokers'),api('/api/workspace/safety'),api('/api/workspace/routing')]);
+ await portfolio;
+ if(generation!==epoch)return;
+ for(const id of ['brokers','brokerSelect'])$(id).replaceChildren();
+ function action(row,label,path,body){const btn=node('button',label);btn.onclick=async()=>{if(generation!==epoch||!confirm(label+'?'))return;if(path==='/api/workspace/brokers/clear')invalidateConnections();btn.disabled=true;try{await api(path,body);if(generation===epoch)await operational();}catch(e){if(generation===epoch)msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}
+ updateInstrumentContext(instrumentHoldings,b.items,routing);
+ for(const i of b.items){const row=node('article',i.provider+' · '+i.account+' · '+(i.configured?'Token stored':'No token')+' · Unverified');action(row,'Remove token','/api/workspace/brokers/clear',{id:i.id});$('brokers').append(row);const option=node('option',i.provider+' · '+i.account);option.value=i.id;$('brokerSelect').append(option);}
+ renderRouting(b.items,routing);
+ chartAccounts(b.items);
+ if(!b.items.length)$('brokers').textContent='No assigned account';
+ $('brokerToken').hidden=!b.vault_available||!b.items.length;
+ const previousProfile=$('profileSelect').value;
+ $('profileSelect').replaceChildren();for(const i of b.items.filter(x=>['groww','kotak'].includes(x.provider))){const opt=node('option',i.provider+' · '+i.account);opt.value=i.id;opt.dataset.provider=i.provider;$('profileSelect').append(opt);}
+ if(Array.from($('profileSelect').options).some(o=>o.value===previousProfile))$('profileSelect').value=previousProfile;
+ profileFields();$('brokerProfile').hidden=!b.vault_available||!$('profileSelect').options.length;
+ connectItems=b.items;$('connectBrokers').hidden=!b.vault_available||!b.items.length;
+ $('growwSelect').replaceChildren();for(const i of b.items.filter(x=>x.provider==='groww'&&x.configured)){const opt=node('option',i.account);opt.value=i.id;$('growwSelect').append(opt);}
+ $('growwFetch').hidden=!b.vault_available||!$('growwSelect').options.length;
+ $('safety').replaceChildren();$('safetySelect').replaceChildren();
+ for(const i of s.items){
+  const a=b.items.find(x=>x.id===i.id);if(!a)continue;
+  const option=node('option',a.provider+' · '+a.account);option.value=i.id;$('safetySelect').append(option);
+  const row=node('article',a.provider+' · '+a.account+' · '+(i.max_quantity===null?'Limits unset':'Max qty '+i.max_quantity+' · Gross ₹'+i.max_gross)+' · '+(i.emergency_latched?'Emergency latched':'Live disabled'));
+  if(!i.emergency_latched)action(row,'Latch emergency (no unlock)','/api/workspace/safety/latch',{id:i.id});
+  $('safety').append(row);
+ }
+ $('safetyForm').hidden=!$('safetySelect').options.length;
+ $('kotakSelect').replaceChildren();for(const i of b.items.filter(x=>x.provider==='kotak'&&x.configured)){const opt=node('option',i.account);opt.value=i.id;$('kotakSelect').append(opt);}
+ $('kotakFetch').hidden=!b.vault_available||!$('kotakSelect').options.length;
+ if($('kotakFetch').hidden|| (kotakId&&!Array.from($('kotakSelect').options).some(o=>o.value===kotakId))){stopKotakUI();$('kotakResult').replaceChildren();}
+}
+async function intentJournal(){
+ const gen=epoch;
+ try{const r=await api('/api/workspace/orders/intents');if(gen!==epoch)return;
+  $('intentJournal').replaceChildren();
+  for(const i of r.items)$('intentJournal').append(node('article',i.created_at+' · '+i.side+' '+i.quantity+' '+i.symbol+' @ ₹'+i.limit_price+' · Recorded, never sent'));
+  if(!r.items.length)$('intentJournal').textContent='No recorded intents';
+  if(r.truncated)$('intentJournal').append(node('p','Showing latest 100'));
+ }catch(e){if(gen===epoch)$('intentJournal').textContent='Journal unavailable: '+e.message;}
+}
+$('intentRefresh').onclick=intentJournal;
+async function marketStatus(){
+ const gen=epoch;$('marketStatus').textContent='Checking stored data…';
+ try{const r=await api('/api/admin/data-center');if(gen!==epoch)return;
+ $('marketStatus').replaceChildren(node('p','Registered instruments: '+r.registered_instruments+' · With daily history: '+r.history_instruments),
+ node('p','Stored observations: '+r.observations+' · Date range: '+(r.first_day||'Unavailable')+' to '+(r.last_day||'Unavailable')),
+ node('p','Instruments on last stored day: '+r.instruments_on_last_day+' · Latest fetch: '+(r.latest_fetch||'Unavailable')),
+ node('p',r.note+' · Not live'));
+ for(const b of r.batches)$('marketStatus').append(node('article',b.kind+' · '+b.instrument_count+' instruments · '+b.observation_count+' observations · '+b.created_at));
+ }catch(e){if(gen===epoch)$('marketStatus').textContent='Data center unavailable: '+e.message;}
+}
+$('marketRefresh').onclick=marketStatus;
+async function refresh(){
+ clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
+ $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
+ try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
+ try{const r=await api('/api/workspace/history');if(gen!==epoch)return;$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));if(gen===epoch)detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
+ if(gen!==epoch)return;try{await operational();if(gen===epoch)connectSaved(connectItems).catch(e=>{if(gen===epoch)msg(e.message);});}catch(e){msg(e.message);}
+ if(gen===epoch)await intentJournal();
+ if(gen===epoch)await refreshTradingRuns();
+ if(gen!==epoch)return;
+ if(me.role==='owner'){$('admin').hidden=false;await centralSharing();if(gen!==epoch)return;try{await users();}catch(e){msg(e.message);}if(gen===epoch)await marketStatus();}
+}
+function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const gen=epoch;const r=await api(path,Object.fromEntries(new FormData($(id))));if(gen!==epoch)return;$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
+form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
+form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your password.'));
+form('invite','/api/admin/invites',async r=>{$('inviteResult').textContent=r.invite;msg('Invitation generated. Share privately with intended trader.');});
+$('holding').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('holding')));if(b.id)b.revision=Number(b.revision);else{delete b.id;delete b.revision;}b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/holdings/save',b,$('holdingSave'),resetPortfolioEdit,'Manual holding saved');};
+$('watch').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData($('watch')));b.symbol=b.symbol.trim().toUpperCase();await portfolioWrite('/api/workspace/watchlist/add',b,$('watch').querySelector('button'),()=>$('watch').reset(),'Watchlist saved');};
+$('brokerToken').onsubmit=async e=>{e.preventDefault();invalidateConnections();clearGroww();const gen=epoch;const b=Object.fromEntries(new FormData($('brokerToken')));$('brokerToken').elements.access_token.value='';const btn=$('brokerToken').querySelector('button');btn.disabled=true;try{await api('/api/workspace/brokers/token',b);if(gen!==epoch)return;await operational();msg('Token encrypted; connection not verified');}catch(e){msg(e.message);}finally{b.access_token='';btn.disabled=false;}};
+$('brokerProfile').onsubmit=async e=>{
+ e.preventDefault();invalidateConnections();clearGroww();stopKotakUI();
+ const gen=epoch,f=$('brokerProfile'),btn=f.querySelector('button'),b=Object.fromEntries(new FormData(f));
+ b.auto_connect=$('profileConsent').checked;f.reset();profileFields();btn.disabled=true;
+ try{await api('/api/workspace/brokers/profile',b);if(gen!==epoch)return;await operational();if(gen!==epoch)return;msg('Automatic login profile encrypted');await connectSaved(connectItems);}
+ catch(e){if(gen===epoch)msg(e.message);}finally{b.access_token=b.totp_secret=b.mpin=b.mobile='';btn.disabled=false;}
+};
+function renderKotak(r){
+  renderBrokerPortfolio('kotak',r,$('kotakSelect').value);
+  $('kotakResult').replaceChildren(node('p',(r.complete?'All five reports received':'Partial fetch')+' · '+r.observed_at+' · Not live; account identity not independently verified.'));
+  if(r.session_renewed===true)$('kotakResult').append(node('p','Saved read-only session renewed · local reuse limit unchanged.'));
+  if(r.reconciliation){
+   const d=r.reconciliation, section=node('article','ORDER & POSITION CONSISTENCY · '+d.state.replaceAll('_',' '));
+   section.append(node('p',d.orders_checked+' orders · '+d.trade_rows+' trade rows · '+d.cash_positions_checked+' cash positions compared · '+d.unresolved_orders+' unresolved orders'));
+   if(d.missing_reports.length)section.append(node('p','Missing: '+d.missing_reports.join(', ')));
+   for(const [k,v] of Object.entries(d.issue_counts))section.append(node('p',k.replaceAll('_',' ')+': '+v));
+   section.append(node('p','Not a full reconciliation. Live orders disabled.'));
+   $('kotakResult').append(section);
+  }
+  if(r.market_quotes){
+   const q=r.market_quotes, section=node('article','KOTAK INDEX QUOTES · REST snapshot');
+   if(!q.ok)section.append(node('p','Unavailable · '+q.error));
+   else{
+    section.append(node('p','Received '+q.received_at+' · Not streaming or execution eligible'));
+    for(const item of q.items)section.append(node('p',item.index+' · '+item.ltp+' · '+item.freshness.replaceAll('_',' ')+' · Broker timestamp '+(item.broker_time||'unknown')));
+    if(q.missing.length)section.append(node('p','Missing: '+q.missing.join(', ')));
+   }
+   $('kotakResult').append(section);
+  }
+  for(const kind of ['holdings','limits','positions','orders','trades']){
+   const item=r.reports[kind], section=node('article',kind.toUpperCase());
+   if(!item?.ok)section.append(node('p','Unavailable · '+(item?.error||'not requested')));
+   else if(kind==='limits'){for(const key of ['Net','MarginUsed','CollateralValue'])section.append(node('p',key+': '+(item.data[key]??'Unavailable')));}
+   else{section.append(node('p',item.count+' records'+(item.truncated?' · Showing first 200':'')));
+    for(const row of item.data){
+     const fields=kind==='holdings'?['symbol','segment','quantity','average_price','market_value']:kind==='positions'?['symbol','segment','product','quantity']:kind==='orders'?['order_id','symbol','quantity','status']:['order_id','symbol','quantity','filled_quantity'];
+     section.append(node('p',fields.map(k=>k.replaceAll('_',' ')+': '+row[k]).join(' · ')));
+    }
+   }
+   $('kotakResult').append(section);
+  }
+
+}
+function kotakError(e,gen){
+ if(gen!==epoch)return;
+ clearBrokerPortfolio('kotak');stopKotakUI();
+ if(e.message==='authentication_required'){clear();msg('Session expired; sign in again');}
+ else $('kotakResult').textContent='Kotak fetch failed: '+e.message+' · Sign in to Kotak again if needed.';
+}
+async function refreshKotak(){
+ if(!kotakId||kotakBusy||document.hidden)return;
+ const gen=epoch,id=kotakId,rev=++kotakRevision;kotakBusy=true;clearTimeout(kotakTimer);
+ clearBrokerPortfolio('kotak');
+ $('kotakRefresh').disabled=true;$('kotakStop').disabled=true;
+ try{
+  const r=await api('/api/workspace/kotak/refresh',{id});
+  if(gen!==epoch||rev!==kotakRevision||id!==kotakId||$('kotakSelect').value!==id)return;
+  if(r.account_id!==id)throw Error('Unexpected account report');
+  renderKotak(r);
+  if(!r.refresh_available)stopKotakUI();
+  else if(!r.complete||(r.market_quotes&&(!r.market_quotes.ok||!r.market_quotes.complete)))$('kotakAuto').checked=false;
+ }catch(e){if(rev===kotakRevision)kotakError(e,gen);}
+ finally{kotakBusy=false;$('kotakRefresh').disabled=false;$('kotakStop').disabled=false;scheduleKotak();}
+}
+$('kotakRefresh').onclick=refreshKotak;
+$('kotakAuto').onchange=scheduleKotak;
+$('kotakStop').onclick=async()=>{
+ if(!kotakId||kotakBusy)return;
+ const gen=epoch,id=kotakId;kotakBusy=true;clearTimeout(kotakTimer);
+ try{await api('/api/workspace/kotak/stop',{id});if(gen===epoch){stopKotakUI();clearKotakReport();$('kotakResult').replaceChildren(node('p','Refresh disconnected'));}}
+ catch(e){kotakError(e,gen);}finally{kotakBusy=false;}
+};
+$('growwSelect').onchange=()=>{$('growwValuationExchange').value='';clearGroww();};
+$('growwValuationExchange').onchange=clearGroww;
+$('growwFetch').onsubmit=async e=>{
+ e.preventDefault();const gen=epoch,id=$('growwSelect').value,btn=$('growwFetch').querySelector('button');
+ clearGroww();const rev=growwRevision;btn.disabled=true;$('growwResult').textContent='Fetching read-only Groww reports…';
+ try{
+  const exchange=$('growwValuationExchange').value;
+  const r=await api('/api/workspace/groww/snapshot',exchange?{id,valuation_exchange:exchange}:{id});
+  if(gen!==epoch||rev!==growwRevision||$('growwSelect').value!==id)return;
+  if(!renderBrokerPortfolio('groww',r,id))throw Error('Unexpected or unverified account report');
+  $('growwResult').replaceChildren(node('p',(r.complete?'Requested reports received':'Partial reports')+' · '+r.observed_at+' · UCC matched; non-atomic; not execution eligible'));
+  if(r.market_quotes){
+   const q=r.market_quotes,section=node('article','GROWW INDEX QUOTES · REST snapshots');
+   for(const i of q.items)section.append(node('p',i.symbol+' · '+i.ltp+' · '+i.freshness.replaceAll('_',' ')+' · '+(i.broker_time||'Unknown broker timestamp')));
+   for(const [sym,error] of Object.entries(q.errors))section.append(node('p',sym+' · Unavailable: '+error));
+   section.append(node('p','Not streaming or execution eligible'));
+   $('growwResult').append(section);
+  }
+  for(const [kind,item] of Object.entries(r.reports)){
+   const section=node('article',kind.replaceAll('_',' ').toUpperCase());
+   if(!item.ok)section.append(node('p',item.applicable===false?'Segment not active':'Unavailable · '+item.error));
+   else{
+    if(item.complete===false)section.append(node('p','Broker query capped / incomplete'));
+    if(Array.isArray(item.data)){
+     section.append(node('p',item.count+' records'+(item.truncated?' · showing first 200':'')));
+     for(const row of item.data)section.append(node('p',Object.entries(row).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
+    }else section.append(node('pre',JSON.stringify(item.data,null,2)));
+   }
+   $('growwResult').append(section);
+  }
+ }catch(e){if(gen===epoch&&rev===growwRevision){
+  if(e.message==='authentication_required'){clear();msg('Session expired; sign in again');}
+  else $('growwResult').textContent='Groww fetch failed: '+e.message;
+ }}finally{btn.disabled=false;}
+};
+$('kotakSelect').onchange=()=>{stopKotakUI();clearKotakReport();};
+$('kotakFetch').onsubmit=async e=>{
+ e.preventDefault();if(kotakBusy)return;
+ const gen=epoch, f=$('kotakFetch'), btn=f.querySelector('button'),reuse=$('kotakReuse').checked;
+ const body=Object.fromEntries(new FormData(f));f.elements.mpin.value='';f.elements.totp.value='';
+ stopKotakUI();clearKotakReport();const rev=kotakRevision;kotakBusy=true;btn.disabled=true;$('kotakResult').textContent='Fetching read-only Kotak reports…';
+ try{
+  const r=await api('/api/workspace/kotak/'+(reuse?'start':'snapshot'),body);
+  if(gen!==epoch||rev!==kotakRevision||$('kotakSelect').value!==body.id)return;
+  if(r.account_id!==body.id)throw Error('Unexpected account report');
+  renderKotak(r);
+  if(r.refresh_available){kotakId=body.id;$('kotakControls').hidden=false;}
+ }catch(e){if(rev===kotakRevision)kotakError(e,gen);}
+ finally{body.mpin='';body.totp='';body.mobile='';kotakBusy=false;btn.disabled=false;}
+};
+$('routingMode').onchange=()=>{routingMode();clearPaperFeed();};
+for(const id of ['routingPrimary','routingBackup','routingExecution'])$(id).onchange=clearPaperFeed;
+$('routingForm').onsubmit=async e=>{
+ e.preventDefault();const gen=epoch,btn=$('routingForm').querySelector('button');
+ if(!confirm('Save these inactive routing preferences? No orders will be sent.'))return;
+ const mode=$('routingMode').value;
+ const body={data_mode:mode,data_account_id:mode==='own'?$('routingPrimary').value||null:null,
+  backup_account_id:$('routingBackup').value||null,execution_account_id:$('routingExecution').value||null,revision:routingRevision};
+ btn.disabled=true;
+ try{await api('/api/workspace/routing',body);if(gen===epoch){await operational();msg('Routing preferences saved; live orders disabled');}}
+ catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}
+};
+$('safetyForm').onsubmit=async e=>{
+ e.preventDefault();const gen=epoch,f=$('safetyForm'),btn=f.querySelector('button'),b=Object.fromEntries(new FormData(f));
+ b.max_quantity=Number(b.max_quantity);btn.disabled=true;
+ try{await api('/api/workspace/safety/limits',b);if(gen===epoch){f.reset();await operational();msg('Preview limits saved; live disabled');}}
+ catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}
+};
+form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned; not verified');await operational();});
+$('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
+for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
+let chartGeneration=0,chartTimer=null,chartRenderer=null;
+function clearChart(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
+function chartAccounts(accounts){
+ const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
+ for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
+ if(Array.from($('chartAccount').options).some(o=>o.value===prior))$('chartAccount').value=prior;
+ $('chartForm').hidden=!$('chartAccount').options.length;
+ $('chartStatus').textContent=$('chartForm').hidden?'No configured Groww account':'';
+}
+function drawChart(result){
+ const data=result.chart;
+ $('chartStatus').textContent='Chart: '+result.state+' · '+(result.mode==='market_window_observation'?'Market window · ':'Diagnostic · ')+(data?'Observed OHLC only; incomplete':'No recent observation');
+ if(data&&data.gaps&&data.gaps.count)$('chartStatus').textContent+=' · '+data.gaps.count+' observation gap/reconnect marker(s); not verified missing trades';
+ if(!chartRenderer)chartRenderer=new DeskCandleChart($('chartView'));
+ chartRenderer.update(result);
+}
+async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
+ if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden)return;
+ clearTimeout(chartTimer);
+ try{const r=await api('/api/workspace/charts/groww/snapshot',{id});if(gen!==epoch||rev!==chartGeneration)return;drawChart(r);
+ if(['connecting','receiving'].includes(r.state)&&!document.hidden)chartTimer=setTimeout(()=>readChart(gen,rev,id),1000);
+ }catch(e){if(gen===epoch&&rev===chartGeneration){chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=e.message;}}
+}
+$('chartAccount').onchange=clearChart;
+$('chartRefresh').onclick=()=>{clearChart();readChart();};
+$('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value;if(!id)return;
+ try{const r=await api('/api/workspace/charts/groww/stop',{id});if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=r.stopped?'Chart stopped':'Chart stopping; refresh to check';}
+ catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
+};
+$('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value,btn=$('chartForm').querySelector('button');
+ const market=$('chartDuration').value==='market';
+ btn.disabled=true;$('chartStatus').textContent=market?'Starting market-window observation…':'Starting diagnostic…';
+ try{await api(market?'/api/workspace/charts/groww/market-start':'/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:Number($('chartInterval').value)});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
+ catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
+ finally{btn.disabled=false;}
+};
+""" + INSTRUMENT_JS + AI_JS + """
+refresh().catch(e=>msg(e.message));
+"""

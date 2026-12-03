@@ -42,6 +42,10 @@ def exercise_browser(pools,directory,root):
                 expect(page.locator("#auth")).to_be_visible(timeout=10000)
                 expect(page.locator("#workspace")).to_be_hidden()
             login("alice")
+            # The login handler awaits the initial authenticated workspace load.
+            # Do not replace routing state while that load can still overwrite it.
+            expect(page.locator("#login button")).to_be_enabled(timeout=15000)
+            expect(page.locator("#connectBrokers")).to_be_enabled(timeout=15000)
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
             # Real authenticated page: existing functional panels are grouped,

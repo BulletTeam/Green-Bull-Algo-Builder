@@ -1,0 +1,103 @@
+"""Package refactor: existing import names must keep the same implementation."""
+import importlib
+import inspect
+import unittest
+from pathlib import Path
+
+MOVED = {
+    "gb_ai": "gb_backend.ai.gb_ai",
+    "gb_ai_bootstrap": "gb_backend.ai.gb_ai_bootstrap",
+    "gb_ai_journal": "gb_backend.ai.gb_ai_journal",
+    "gb_ai_quant": "gb_backend.ai.gb_ai_quant",
+    "gb_ai_regime": "gb_backend.ai.gb_ai_regime",
+    "gb_ai_scorecard": "gb_backend.ai.gb_ai_scorecard",
+    "gb_ai_structure": "gb_backend.ai.gb_ai_structure",
+    "gb_ai_validation": "gb_backend.ai.gb_ai_validation",
+    "gb_ai_walkforward": "gb_backend.ai.gb_ai_walkforward",
+    "instrument_research": "gb_backend.ai.instrument_research",
+    "research_risk": "gb_backend.ai.research_risk",
+    "broker_router": "gb_backend.brokers.common.broker_router",
+    "broker_session_policy": "gb_backend.brokers.common.broker_session_policy",
+    "routing_preferences": "gb_backend.brokers.common.routing_preferences",
+    "groww_auth": "gb_backend.brokers.groww.groww_auth",
+    "groww_builder_feed": "gb_backend.brokers.groww.groww_builder_feed",
+    "groww_callback": "gb_backend.brokers.groww.groww_callback",
+    "groww_chart_transport": "gb_backend.brokers.groww.groww_chart_transport",
+    "groww_instruments": "gb_backend.brokers.groww.groww_instruments",
+    "groww_market_window": "gb_backend.brokers.groww.groww_market_window",
+    "groww_paper_candles": "gb_backend.brokers.groww.groww_paper_candles",
+    "groww_paper_mapping": "gb_backend.brokers.groww.groww_paper_mapping",
+    "groww_quotes": "gb_backend.brokers.groww.groww_quotes",
+    "groww_readonly": "gb_backend.brokers.groww.groww_readonly",
+    "groww_sdk_probe": "gb_backend.brokers.groww.groww_sdk_probe",
+    "groww_session_cache": "gb_backend.brokers.groww.groww_session_cache",
+    "groww_stream": "gb_backend.brokers.groww.groww_stream",
+    "kotak_index_stream": "gb_backend.brokers.kotak.kotak_index_stream",
+    "kotak_instruments": "gb_backend.brokers.kotak.kotak_instruments",
+    "kotak_portfolio_report": "gb_backend.brokers.kotak.kotak_portfolio_report",
+    "kotak_quotes": "gb_backend.brokers.kotak.kotak_quotes",
+    "kotak_readonly": "gb_backend.brokers.kotak.kotak_readonly",
+    "kotak_reconcile": "gb_backend.brokers.kotak.kotak_reconcile",
+    "kotak_scrip_packets": "gb_backend.brokers.kotak.kotak_scrip_packets",
+    "kotak_sessions": "gb_backend.brokers.kotak.kotak_sessions",
+    "dhan_ingest": "gb_backend.brokers.dhan.dhan_ingest",
+    "dhan_manifest": "gb_backend.brokers.dhan.dhan_manifest",
+    "upstox": "gb_backend.brokers.upstox.upstox",
+    "chart_sessions": "gb_backend.market_data.chart_sessions",
+    "dedicated_feed_worker": "gb_backend.market_data.dedicated_feed_worker",
+    "feed_failover": "gb_backend.market_data.feed_failover",
+    "live_tick_cache": "gb_backend.market_data.live_tick_cache",
+    "market_data_engine": "gb_backend.market_data.market_data_engine",
+    "observation_candles": "gb_backend.market_data.observation_candles",
+    "observation_gaps": "gb_backend.market_data.observation_gaps",
+    "paper_feed_probe": "gb_backend.market_data.paper_feed_probe",
+    "pg_paper_start": "gb_backend.strategy.pg_paper_start",
+    "pg_paper_checkpoints": "gb_backend.strategy.pg_paper_checkpoints",
+    "strategy_dispatch": "gb_backend.strategy.strategy_dispatch",
+    "execution_safety": "gb_backend.execution.execution_safety",
+    "order_intents": "gb_backend.execution.order_intents",
+    "order_latency": "gb_backend.execution.order_latency",
+    "pg_order_lifecycle": "gb_backend.execution.pg_order_lifecycle",
+    "priority_order_worker": "gb_backend.execution.priority_order_worker",
+    "broker_vault": "gb_backend.security.broker_vault",
+    "credential_vault": "gb_backend.security.credential_vault",
+    "desk_auth": "gb_backend.security.desk_auth",
+    "pg_runtime": "gb_backend.database.pg_runtime",
+    "pg_provision": "gb_backend.database.pg_provision",
+    "pg_market": "gb_backend.database.pg_market",
+    "pg_index_minutes": "gb_backend.database.pg_index_minutes",
+    "pg_identity": "gb_backend.database.pg_identity",
+    "desk_chart_view": "gb_backend.web.desk_chart_view",
+    "desk_gb_ai": "gb_backend.web.desk_gb_ai",
+    "desk_instrument_view": "gb_backend.web.desk_instrument_view",
+    "desk_identity_api": "gb_backend.web.desk_identity_api",
+    "pg_identity_api": "gb_backend.web.pg_identity_api",
+    "async_tick_writer": "gb_backend.legacy.async_tick_writer",
+    "strategy_recovery": "gb_backend.legacy.strategy_recovery",
+    "tick_journal": "gb_backend.legacy.tick_journal",
+    "pg_workspace": "gb_backend.workspace.shared",
+    "pg_admin_panel": "gb_backend.web.desk.routes"
+}
+
+class BackendPackageLayout(unittest.TestCase):
+    def test_alias_identity(self):
+        for old,new in MOVED.items():
+            with self.subTest(old=old):
+                self.assertIs(importlib.import_module(old),importlib.import_module(new))
+
+    def test_workspace_composition(self):
+        from pg_workspace import WorkspaceMixin
+        from gb_backend.workspace import shared
+        self.assertIs(WorkspaceMixin,shared.WorkspaceMixin)
+        methods=[name for cls in WorkspaceMixin.__bases__ for name,value in vars(cls).items()
+                 if not name.startswith("__") and (callable(value) or isinstance(value,staticmethod))]
+        self.assertEqual(set(methods),set(["holdings","save_holding","remove_holding","watchlist","add_watch","remove_watch","assign_broker","broker_accounts","routing_preferences","save_routing_preferences","connect_saved_broker","save_broker_profile","set_broker_token","clear_broker_token","safety_policies","save_safety_policy","latch_emergency","preview_order","_preview_order","record_order_intent","order_intents","kotak_snapshot","kotak_session_start","kotak_session_refresh","kotak_session_stop","_kotak_snapshot","_paper_transport_guard","_paper_route_selection","_bound_paper_credentials","_bind_paper_worker","bind_paper_worker_feed","start_bound_paper_run","paper_strategy_templates","start_paper_template","recover_bound_paper_run","interrupt_bound_paper_run","bound_paper_runs","stop_bound_paper_run","bound_paper_chart","bound_paper_run","paper_feed_probe","_chart_account","_run_observation_scope","start_run_observation","read_run_observation","stop_run_observation","start_groww_chart","start_groww_market_chart","_start_groww_chart","groww_chart_snapshot","stop_groww_chart","groww_snapshot"]))
+        self.assertEqual(len(methods),len(set(methods)))
+        self.assertEqual(inspect.getmodule(WorkspaceMixin.holdings).__name__,"gb_backend.workspace.portfolio")
+        self.assertEqual(inspect.getmodule(WorkspaceMixin.start_paper_template).__name__,"gb_backend.workspace.trading")
+
+    def test_root_paths(self):
+        from kotak_portfolio_report import ROOT
+        self.assertEqual(ROOT,Path(__file__).resolve().parents[1])
+        import pg_paper_start
+        self.assertEqual(Path(pg_paper_start.__file__).resolve().parents[3],Path(__file__).resolve().parents[1])
