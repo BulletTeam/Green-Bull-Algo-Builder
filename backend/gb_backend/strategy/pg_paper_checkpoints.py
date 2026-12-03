@@ -181,6 +181,22 @@ def read_chart(c,owner,run_id):
                FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
           u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
+    if row["execution_mode"]=="live":
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state
+        evidence=read_live_run_state(c,owner,run_id)
+        # The observation-only run has no verified spot history. Preserve exact
+        # actual timestamps in the marker list; never fabricate candle data.
+        fills=evidence["markers"]
+        markers=[dict(id=m["binding_id"]+":"+m["fill_id"],kind=m["kind"],
+                      time_ms=int(datetime.fromisoformat(m["timestamp"]).timestamp()*1000),
+                      contract_label=m["side"].upper()+" "+m["contract"]["symbol"],
+                      quantity=m["quantity"],premium=m["premium"],source=m["source"])
+                 for m in fills[-400:]]
+        return dict(run_id=str(run_id),execution_mode="live",instrument=row["instrument"],
+                    route_binding=row["route_binding"],checkpoint_status=row["status"],version=row["version"],
+                    observed_minute=None,bars=[],markers=markers,markers_truncated=len(fills)>400,
+                    marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
+                    execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False)
     return checkpoint_chart(row,run_id)
 
 class PgPaperCheckpoints:
