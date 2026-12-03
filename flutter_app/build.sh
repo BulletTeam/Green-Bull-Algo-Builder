@@ -81,16 +81,30 @@ sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK required}}"
 signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)
 test -x "$signer"
 "$signer" verify --verbose --print-certs "$apk" > "$work/signature.txt"
-python3 - "$work/signature.txt" "$mode" <<'PY'
-import os,re,sys
+# Verify the actual APK signer against the configured keystore certificate,
+# including SDK tools that report signers by SDK range rather than number.
+keytool -exportcert -keystore "$GB_ANDROID_KEYSTORE" -alias "$GB_ANDROID_KEY_ALIAS" \
+  -storepass:env GB_ANDROID_STORE_PASSWORD > "$work/signing-cert.der"
+python3 - "$work/signature.txt" "$mode" "$work/signing-cert.der" <<'PY'
+import hashlib,os,re,sys
 from pathlib import Path
 report=Path(sys.argv[1]).read_text()
-digests=re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$",report,re.M)
-if len(digests)!=1 or len(digests[0])!=64:
-    raise SystemExit("Expected exactly one verified APK signer")
+expected=hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest()
+lines=[line.strip() for line in report.splitlines() if "certificate SHA-256 digest:" in line and "Signer" in line]
+digests=set()
+for line in lines:
+    m=re.fullmatch(r"(?:Signer(?: #[0-9]+| \([^)]*\))?|V[1234](?:\.[0-9]+)? Signer:?) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",line)
+    if not m:
+        raise SystemExit("Unrecognized APK signer report format")
+    digest=m.group(1).replace(":","").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}",digest):
+        raise SystemExit("Malformed APK signer digest")
+    digests.add(digest)
+if digests!={expected}:
+    raise SystemExit("APK signer does not match configured certificate")
 if sys.argv[2]=="--release":
-    expected=os.environ["GB_ANDROID_CERT_SHA256"].replace(":","").lower()
-    if not re.fullmatch(r"[0-9a-f]{64}",expected) or digests[0].lower()!=expected:
+    pinned=os.environ["GB_ANDROID_CERT_SHA256"].replace(":","").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}",pinned) or pinned!=expected:
         raise SystemExit("Release certificate fingerprint mismatch")
 PY
 analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
