@@ -139,6 +139,30 @@ def deep_merge(base, inc):
     return out
 
 
+def normalize_partial_targets(raw,name="Strategy"):
+    tg=deep_merge(default_case()["tg"],raw or {})
+    tg["on"] = bool(tg.get("on"))
+    if tg.get("unit") not in ("pct", "pts", "rr"):
+        tg["unit"] = "pct"
+    for k in ("t1", "t2"):
+        tg[k]["val"] = float(tg[k].get("val", 0) or 0)
+        tg[k]["qty"] = min(max(float(tg[k].get("qty", 0) or 0), 1.0), 99.0)
+    tg["t2"]["on"] = bool(tg["t2"].get("on"))
+    if tg["on"] and tg["t1"]["val"] <= 0:
+        raise ValueError("%s: Target 1-এর মান ০-র বেশি হতে হবে" % name)
+    if tg["on"] and tg["t2"]["on"] and tg["t2"]["val"] <= tg["t1"]["val"]:
+        raise ValueError("%s: Target 2 অবশ্যই Target 1-এর চেয়ে বড় হতে হবে" % name)
+    tg["a1"]["val"] = float(tg["a1"].get("val", 0) or 0)
+    if tg["a1"].get("mode") not in ("none", "be", "lock"):
+        tg["a1"]["mode"] = "be"
+    if tg["a2"].get("mode") not in ("none", "t1", "be"):
+        tg["a2"]["mode"] = "t1"
+    if tg["on"] and not all(math.isfinite(float(v)) for v in
+            (tg["t1"]["val"],tg["t1"]["qty"],tg["t2"]["val"],tg["t2"]["qty"],tg["a1"]["val"])):
+        raise ValueError("Invalid partial target number")
+    return tg
+
+
 def norm_settings(inp):
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
@@ -219,23 +243,12 @@ def norm_settings(inp):
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid dynamic strike target")
             c["legs"] = [leg_from_case(c)]
-        tg = c["tg"]
-        tg["on"] = bool(tg.get("on"))
-        if tg.get("unit") not in ("pct", "pts", "rr"):
-            tg["unit"] = "pct"
-        for k in ("t1", "t2"):
-            tg[k]["val"] = float(tg[k].get("val", 0) or 0)
-            tg[k]["qty"] = min(max(float(tg[k].get("qty", 0) or 0), 1.0), 99.0)
-        tg["t2"]["on"] = bool(tg["t2"].get("on"))
-        if tg["on"] and tg["t1"]["val"] <= 0:
-            raise ValueError("%s: Target 1-এর মান ০-র বেশি হতে হবে" % c["name"])
-        if tg["on"] and tg["t2"]["on"] and tg["t2"]["val"] <= tg["t1"]["val"]:
-            raise ValueError("%s: Target 2 অবশ্যই Target 1-এর চেয়ে বড় হতে হবে" % c["name"])
-        tg["a1"]["val"] = float(tg["a1"].get("val", 0) or 0)
-        if tg["a1"].get("mode") not in ("none", "be", "lock"):
-            tg["a1"]["mode"] = "be"
-        if tg["a2"].get("mode") not in ("none", "t1", "be"):
-            tg["a2"]["mode"] = "t1"
+        c["tg"]=normalize_partial_targets(c["tg"],c["name"])
+        if len(c["legs"])>1:
+            for lg in c["legs"]:
+                lg["tg"]=normalize_partial_targets(lg["tg"],c["name"])
+        else:
+            c["legs"]=[leg_from_case(c)]
         for part in ("entry", "exit"):
             for s in c[part]:
                 if s["l"] not in SRC_IDS or s["l"] == "number":
