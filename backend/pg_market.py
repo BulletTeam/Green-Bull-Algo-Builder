@@ -254,7 +254,7 @@ class MarketMixin:
             self.principal(c,token)
         task,selection=parse_command(body["command"],body["context"])
         limit={"walkforward":MAX_HISTORY,"regime":MAX_REGIME_BARS}.get(task,MAX_BARS)
-        data=self.instrument_research(token,selection,history_limit=limit) if task in ("research","risk","backtest","walkforward","regime") and selection else None
+        data=self.instrument_research(token,selection,history_limit=limit) if task in ("research","risk","backtest","walkforward","regime","structure") and selection else None
         return reply(task,selection,data)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS):
