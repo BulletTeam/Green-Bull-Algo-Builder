@@ -45,6 +45,10 @@ function renderBuild() {
   root.innerHTML = '';
   const G = (k, l, st) => F(l, numCtl('general.' + k, l, st));
 
+  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
+    h('b', {}, 'Strategy Workspace'),
+    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
+    h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -228,13 +232,48 @@ function legCard(ci, k) {
 }
 async function openPayoff(ci) {
   let ov = $('#payoff_ov'); if (ov) ov.remove();
-  ov = h('div', {id: 'payoff_ov', style: 'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
-  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
-  const box = h('div', {id: 'sell_pay'});
-  const go = async () => { box.innerHTML = '<div class="note">হিসাব হচ্ছে…</div>'; const r = await runJob({kind: 'sellprev', settings: S, opts: {case: ci, date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } else box.innerHTML = ''; };
-  ov.append(h('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'}, h('b', {}, '📊 Payoff ও Greeks — ' + S.cases[ci].name), pd,
-    h('button', {class: 'btn p s', on: {click: go}}, 'দেখান'), h('button', {class: 'btn d s', on: {click: () => ov.remove()}}, '✕ বন্ধ')), box);
-  document.body.append(ov); go();
+  if (!S.cases.length) return;
+  const info = META.info, settings = JSON.parse(JSON.stringify(S));
+  ov = h('div', {id:'payoff_ov', style:'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
+  const cs = h('select', {'aria-label':'Payoff case'}, ...settings.cases.map((c,k)=>h('option',{value:String(k)},c.name+(c.on?'':' (disabled case)'))));
+  cs.value=String(ci);
+  const pd=h('input',{type:'date',value:info.spot_to||'',min:info.spot_from||'',max:info.spot_to||'','aria-label':'Historical observation date'});
+  const ep=h('select', {'aria-label':'Historical expiry'});
+  const box=h('div',{id:'sell_pay'}), notice=h('div',{class:'note'});
+  const goBtn=h('button',{class:'btn p s'},'Calculate');
+  let busy=false;
+  const choices=()=>{
+    ep.innerHTML='';
+    ep.append(h('option',{value:''},'Auto — nearest eligible historical expiry'));
+    const day=pd.value;
+    (info.expiries||[]).filter(e=>day&&e.expiry>=day&&e.from<=day&&e.to>=day)
+      .sort((a,b)=>a.expiry.localeCompare(b.expiry)).forEach(e=>ep.append(h('option',{value:e.expiry},e.expiry)));
+    ep.value='';
+    box.innerHTML='';
+    notice.textContent='Historical dataset coverage only; current exchange expiry is not verified. Cases are separate hypothetical entries, not simultaneous fills. Auto respects minimum DTE.';
+  };
+  const go=async()=>{
+    if(busy||!ov.isConnected||META.info!==info)return;
+    if(!pd.value){notice.textContent='Select a historical observation date';return;}
+    busy=true; [cs,pd,ep,goBtn].forEach(x=>x.disabled=true);
+    box.textContent='Calculating…';
+    try{
+      const r=await runJob({kind:'sellprev',settings,opts:{case:Number(cs.value),date:pd.value,expiry:ep.value||null}},'Payoff');
+      if(!ov.isConnected)return;
+      if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
+      if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
+      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.';
+      SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
+    }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
+  };
+  pd.addEventListener('change',choices);
+  cs.addEventListener('change',()=>{box.innerHTML='';notice.textContent='Case changed — Calculate to refresh.';});
+  ep.addEventListener('change',()=>{box.innerHTML='';notice.textContent='Expiry changed — Calculate to refresh.';});
+  goBtn.addEventListener('click',go);
+  ov.append(h('div',{style:'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'},
+    h('b',{},'Strategy Payoff & Risk — '+(info.name||info.inst||'')),F('Case',cs),F('Observation date',pd),F('Expiry override',ep),goBtn,
+    h('button',{class:'btn d s',on:{click:()=>ov.remove()}},'✕ বন্ধ')),notice,box);
+  document.body.append(ov); choices(); go();
 }
 
 function caseCard(ci) {

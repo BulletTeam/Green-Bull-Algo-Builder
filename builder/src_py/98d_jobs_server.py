@@ -62,7 +62,7 @@ def start_job(kind, payload):
                         ci_ = int(o_.get("case", 0))
                         cfg_ = unified_to_sell_cfg(st_, st_["cases"][ci_])
                         cfg_["entry"]["time"] = st_["cases"][ci_]["entry_time"] if st_["cases"][ci_]["trigger"] != "cond" else st_["general"]["win_from"]
-                    res = sell_preview(D, cfg_, o_.get("date"))
+                    res = sell_preview(D, cfg_, o_.get("date"), o_.get("expiry"))
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":

@@ -2925,59 +2925,83 @@ def sell_chain(D, raw, body):
 
 
 
-def sell_preview(D, raw, date_str=None):
-    """একটি দিনের এন্ট্রি-মুহূর্তের বাস্কেট (পে-অফ চার্টের জন্য): লেগ, প্রিমিয়াম, IV, গ্রিকস"""
+def payoff_expiry_choices(D, date_str=None):
+    """Historical coverage only; never a current exchange instrument catalog."""
+    days = {int(d) for d in D.du.tolist()}
+    if not days:
+        raise ValueError("No historical observation days")
+    d = day_int(date_str) if date_str else max(days)
+    if d not in days:
+        raise ValueError("Selected observation date is not in the historical dataset")
+    eligible = []
+    for e in sorted(D.expiries):
+        bounds = D.exp_range.get(e)
+        if e >= d and bounds and bounds[0] // 1440 <= d <= bounds[1] // 1440:
+            eligible.append(e)
+    return d, eligible
+
+
+def sell_preview(D, raw, date_str=None, expiry_str=None):
+    """Read-only historical scenario; no implied entry signal or live quote."""
     cfg = sell_norm(raw)
     E = cfg["entry"]
-    exps = D.expiries
-    days = [d for d in D.du.tolist()]
-    if date_str:
-        d = day_int(date_str)
+    d, eligible = payoff_expiry_choices(D, date_str)
+    if expiry_str:
+        ex = day_int(expiry_str)
+        if ex not in eligible:
+            raise ValueError("Selected expiry is not covered on the observation date")
     else:
-        d = days[-1]
-    if d not in set(days):
-        d = max([x for x in days if x <= d] or [days[-1]])
-    k = bisect.bisect_left(exps, d + int(E["min_dte"]))
-    if k >= len(exps):
-        raise ValueError("এই তারিখে এক্সপায়ারি পাওয়া গেল না")
-    ex = exps[k]
+        ex = next((e for e in eligible if e >= d + int(E["min_dte"])), None)
+        if ex is None:
+            raise ValueError("No eligible expiry on the selected observation date")
     te = d * 1440 + hm(E["time"])
-    _i = int(np.searchsorted(D.t, te))
-    if _i < len(D.t) and D.t[_i] < (d + 1) * 1440:
-        te = int(D.t[_i])                       # সঠিক সময়ে বার না থাকলে পরের প্রথম বার
-    legs, spot = _sell_day_setup(D, cfg, d, ex, te)
-    if legs is None and not date_str:                 # তারিখ না দিলে পেছনের দিকে প্রথম কাজের দিন
-        for d2 in sorted([x for x in days if x < d], reverse=True)[:25]:
-            k2 = bisect.bisect_left(exps, d2 + int(E["min_dte"]))
-            if k2 >= len(exps):
-                continue
-            te2 = d2 * 1440 + hm(E["time"])
-            _j = int(np.searchsorted(D.t, te2))
-            if _j < len(D.t) and D.t[_j] < (d2 + 1) * 1440:
-                te2 = int(D.t[_j])
-            l2, sp2 = _sell_day_setup(D, cfg, d2, exps[k2], te2)
-            if l2 is not None:
-                d, ex, te, legs, spot = d2, exps[k2], te2, l2, sp2
-                break
+    i = int(np.searchsorted(D.t, te))
+    if i >= len(D.t) or D.t[i] // 1440 != d or D.t[i] % 1440 >= 930:
+        raise ValueError("No eligible historical spot bar at or after preview time")
+    te = int(D.t[i])
+    # Existing selector's strict mode refuses future option bars. A shallow
+    # view avoids mutating the shared historical dataset or its trading rules.
+    view = copy.copy(D)
+    view._strict_paper = True
+    legs, spot = _sell_day_setup(view, cfg, d, ex, te)
     if legs is None:
-        raise ValueError("এই দিনে বাস্কেট বানানো যায়নি: %s" % spot)
-    lot = D.exp_lot.get(ex, 1)
+        raise ValueError("Historical preview unavailable: %s" % spot)
+    if not np.isfinite(spot) or spot <= 0:
+        raise ValueError("Invalid historical spot")
+    lot = D.exp_lot.get(ex)
+    mult = int(cfg["size"]["lots"])
+    if mult <= 0:
+        raise ValueError("Preview lots must be positive")
     res = []
     ivs = []
     for lg in legs:
         px = float(lg["ct"][1][lg["j0"]])
+        if not np.isfinite(px) or px <= 0 or int(lg["ct"][0][lg["j0"]]) != te:
+            raise ValueError("Exact positive option premium unavailable at preview time")
+        key = (lg["ex"], lg["opt"], float(lg["strike"]))
+        leg_lot = getattr(D, "opt_contract_lot", {}).get(key)
+        lot_source = "contract"
+        if leg_lot is None:
+            leg_lot = D.exp_lot.get(lg["ex"])
+            lot_source = "expiry_metadata"
+        if leg_lot is None or not np.isfinite(leg_lot) or leg_lot <= 0 or int(leg_lot) != leg_lot:
+            raise ValueError("Historical lot size unavailable for selected leg")
+        leg_lots = int(lg["lots"]) * mult
         T = _T_years(lg["ex"], te)
         iv = float(bs_iv(px, spot, lg["strike"], T, lg["opt"]))
         g = bs_greeks(spot, lg["strike"], T, iv if np.isfinite(iv) else 0.2, lg["opt"])
-        res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": lg["lots"], "qty": lg["lots"] * lot, "premium": round(px, 2),
+        res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": leg_lots, "qty": leg_lots * int(leg_lot), "lot_size": int(leg_lot), "lot_source": lot_source, "premium": round(px, 2),
                     "iv": round(iv * 100, 2) if np.isfinite(iv) else None, "delta": round(float(g["delta"]), 3), "theta": round(float(max(g["theta"], -px)), 2),
-                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 2), "role": lg["role"], "ex": day_str(lg["ex"])})
+                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 6), "role": lg["role"], "ex": day_str(lg["ex"])})
         ivs.append(iv)
     atm_iv = float(np.nanmean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else 0.2
-    m = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
+    mixed = any(x["ex"] != day_str(ex) for x in res)
+    m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
-    return {"date": day_str(d), "expiry": day_str(ex), "spot": round(spot, 2), "lot": lot, "legs": res, "atm_iv": round(atm_iv * 100, 2), "margin": round(m, 0),
-            "T_days": round(_T_years(ex, te) * 365, 2), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
+    return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
+            "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
+            "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
+            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
 
 
 
@@ -14702,7 +14726,7 @@ def start_job(kind, payload):
                         ci_ = int(o_.get("case", 0))
                         cfg_ = unified_to_sell_cfg(st_, st_["cases"][ci_])
                         cfg_["entry"]["time"] = st_["cases"][ci_]["entry_time"] if st_["cases"][ci_]["trigger"] != "cond" else st_["general"]["win_from"]
-                    res = sell_preview(D, cfg_, o_.get("date"))
+                    res = sell_preview(D, cfg_, o_.get("date"), o_.get("expiry"))
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
@@ -16161,6 +16185,10 @@ function renderBuild() {
   root.innerHTML = '';
   const G = (k, l, st) => F(l, numCtl('general.' + k, l, st));
 
+  root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
+    h('b', {}, 'Strategy Workspace'),
+    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
+    h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -16344,13 +16372,48 @@ function legCard(ci, k) {
 }
 async function openPayoff(ci) {
   let ov = $('#payoff_ov'); if (ov) ov.remove();
-  ov = h('div', {id: 'payoff_ov', style: 'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
-  const pd = h('input', {type: 'text', placeholder: 'YYYY-MM-DD (খালি = শেষ দিন)', style: 'width:170px'});
-  const box = h('div', {id: 'sell_pay'});
-  const go = async () => { box.innerHTML = '<div class="note">হিসাব হচ্ছে…</div>'; const r = await runJob({kind: 'sellprev', settings: S, opts: {case: ci, date: pd.value.trim()}}, 'Payoff'); if (r) { SELLP = r; SELLW = {spot: 0, iv: 0, day: 0}; drawPayoff(); } else box.innerHTML = ''; };
-  ov.append(h('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'}, h('b', {}, '📊 Payoff ও Greeks — ' + S.cases[ci].name), pd,
-    h('button', {class: 'btn p s', on: {click: go}}, 'দেখান'), h('button', {class: 'btn d s', on: {click: () => ov.remove()}}, '✕ বন্ধ')), box);
-  document.body.append(ov); go();
+  if (!S.cases.length) return;
+  const info = META.info, settings = JSON.parse(JSON.stringify(S));
+  ov = h('div', {id:'payoff_ov', style:'position:fixed;inset:0;z-index:60;background:#0b0f14;overflow:auto;padding:10px'});
+  const cs = h('select', {'aria-label':'Payoff case'}, ...settings.cases.map((c,k)=>h('option',{value:String(k)},c.name+(c.on?'':' (disabled case)'))));
+  cs.value=String(ci);
+  const pd=h('input',{type:'date',value:info.spot_to||'',min:info.spot_from||'',max:info.spot_to||'','aria-label':'Historical observation date'});
+  const ep=h('select', {'aria-label':'Historical expiry'});
+  const box=h('div',{id:'sell_pay'}), notice=h('div',{class:'note'});
+  const goBtn=h('button',{class:'btn p s'},'Calculate');
+  let busy=false;
+  const choices=()=>{
+    ep.innerHTML='';
+    ep.append(h('option',{value:''},'Auto — nearest eligible historical expiry'));
+    const day=pd.value;
+    (info.expiries||[]).filter(e=>day&&e.expiry>=day&&e.from<=day&&e.to>=day)
+      .sort((a,b)=>a.expiry.localeCompare(b.expiry)).forEach(e=>ep.append(h('option',{value:e.expiry},e.expiry)));
+    ep.value='';
+    box.innerHTML='';
+    notice.textContent='Historical dataset coverage only; current exchange expiry is not verified. Cases are separate hypothetical entries, not simultaneous fills. Auto respects minimum DTE.';
+  };
+  const go=async()=>{
+    if(busy||!ov.isConnected||META.info!==info)return;
+    if(!pd.value){notice.textContent='Select a historical observation date';return;}
+    busy=true; [cs,pd,ep,goBtn].forEach(x=>x.disabled=true);
+    box.textContent='Calculating…';
+    try{
+      const r=await runJob({kind:'sellprev',settings,opts:{case:Number(cs.value),date:pd.value,expiry:ep.value||null}},'Payoff');
+      if(!ov.isConnected)return;
+      if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
+      if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
+      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.';
+      SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
+    }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
+  };
+  pd.addEventListener('change',choices);
+  cs.addEventListener('change',()=>{box.innerHTML='';notice.textContent='Case changed — Calculate to refresh.';});
+  ep.addEventListener('change',()=>{box.innerHTML='';notice.textContent='Expiry changed — Calculate to refresh.';});
+  goBtn.addEventListener('click',go);
+  ov.append(h('div',{style:'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'},
+    h('b',{},'Strategy Payoff & Risk — '+(info.name||info.inst||'')),F('Case',cs),F('Observation date',pd),F('Expiry override',ep),goBtn,
+    h('button',{class:'btn d s',on:{click:()=>ov.remove()}},'✕ বন্ধ')),notice,box);
+  document.body.append(ov); choices(); go();
 }
 
 function caseCard(ci) {
@@ -17567,31 +17630,44 @@ function jG(S, K, T, s, typ, r) {
 }
 function payoffCalc(P, w) {
   const sg = l => l.act === 'BUY' ? 1 : -1, S0 = P.spot, Tt = Math.max(P.T_days - w.day, 0) / 365, iv0 = P.atm_iv / 100;
-  const lo = S0 * 0.82, hi = S0 * 1.18, N = 260, xs = [], ex = [], t0 = [];
+  const mixed = !!P.mixed_expiry || P.legs.some(l=>l.ex!==P.expiry);
+  const knots = [...new Set([0,...P.legs.map(l=>l.strike)])].sort((a,b)=>a-b);
+  const expiryPnl = S => P.legs.reduce((a,l)=>a+sg(l)*l.qty*(Math.max(l.opt==='CE'?S-l.strike:l.strike-S,0)-l.premium),0);
+  const tail = P.legs.filter(l=>l.opt==='CE').reduce((a,l)=>a+sg(l)*l.qty,0);
+  const lo = Math.max(0,Math.min(S0*0.82,knots[1]*0.98)), hi = Math.max(S0*1.18,knots[knots.length-1]*1.02), N = 260, xs = [], ex = [], t0 = [];
   for (let i = 0; i <= N; i++) {
     const S = lo + (hi - lo) * i / N; xs.push(S); let a = 0, b = 0;
     P.legs.forEach(l => {
       const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l), intr = Math.max(l.opt === 'CE' ? S - l.strike : l.strike - S, 0);
-      a += q * (intr - l.premium);
+      const horizonT = Math.max(l.T_days - P.T_days, 0) / 365;
+      a += q * ((mixed && horizonT>1e-6 ? jP(S,l.strike,horizonT,iv,l.opt,P.rf) : intr) - l.premium);
       const Tl = Math.max((l.T_days - w.day), 0) / 365; b += q * (jP(S, l.strike, Tl, iv, l.opt, P.rf) - l.premium);
     });
     ex.push(a); t0.push(b);
   }
-  const mx = Math.max(...ex), mn = Math.min(...ex);
-  const slopeL = ex[1] - ex[0], slopeR = ex[N] - ex[N - 1];
-  const be = []; for (let i = 1; i <= N; i++) if ((ex[i - 1] < 0) !== (ex[i] < 0)) be.push(xs[i - 1] + (xs[i] - xs[i - 1]) * (0 - ex[i - 1]) / (ex[i] - ex[i - 1]));
+  const ys = knots.map(expiryPnl);
+  const mx = mixed ? null : Math.max(...ys), mn = mixed ? null : Math.min(...ys);
+  const roots = [];
+  if (!mixed) {
+    for(let i=0;i<knots.length;i++){
+      if(Math.abs(ys[i])<1e-8)roots.push(knots[i]);
+      if(i>0&&ys[i-1]*ys[i]<0)roots.push(knots[i-1]+(knots[i]-knots[i-1])*(-ys[i-1])/(ys[i]-ys[i-1]));
+    }
+    if(tail&&ys[ys.length-1]*tail<0)roots.push(knots[knots.length-1]-ys[ys.length-1]/tail);
+  }
+  const be=[...new Set(roots)];
   // POP: লগ-নরমাল (শূন্য ড্রিফট) ও বর্তমান IV
   const sd = iv0 * Math.sqrt(P.T_days / 365); let pop = 0, tot = 0;
   for (let i = 0; i <= N; i++) { const z = (Math.log(xs[i] / S0) + sd * sd / 2) / sd, wt = Math.exp(-z * z / 2) / xs[i]; tot += wt; if (ex[i] > 0) pop += wt; }
   const Sx = S0 * (1 + w.spot / 100); let nd = 0, nt = 0, nv = 0, ng = 0;
   P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), g = jG(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); nd += g.delta * q; nt += g.theta * q; nv += g.vega * q; });
   let now = 0; P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l); now += q * (jP(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf) - l.premium); });
-  return {xs, ex, t0, mx, mn, unlimLoss: slopeL < -1e-6 && ex[0] < 0 || slopeR < -1e-6, unlimProfit: slopeL < -1e-6 && ex[0] > 0 || slopeR > 1e-6, be, pop: 100 * pop / tot, sd, nd, nt, nv, now, Sx};
+  return {xs, ex, t0, mx, mn, mixed, unlimLoss: !mixed&&tail<0, unlimProfit: !mixed&&tail>0, be, pop: mixed||!tot?null:100*pop/tot, sd, nd, nt, nv, now, Sx};
 }
 function drawPayoff() {
   const box = $('#sell_pay'); if (!box) return; box.innerHTML = ''; const P = SELLP; if (!P) return;
-  box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days + ' দিন বাকি)'));
-  box.append(tbl(['লেগ', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
+  box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days.toFixed(2) + ' দিন বাকি)'));
+  box.append(tbl(['লেগ', 'Expiry', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.ex, l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
   const cv = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px;touch-action:none'}); box.append(cv);
   const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: SELLW[key], style: 'width:100%'}); const sp = h('span', {}, SELLW[key]); i.addEventListener('input', () => { SELLW[key] = parseFloat(i.value); sp.textContent = SELLW[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, mk('স্পট পরিবর্তন %', 'spot', -5, 5, 0.1), mk('IV পরিবর্তন % (আপেক্ষিক)', 'iv', -20, 20, 1), mk('দিন এগোনো (DTE ক্ষয়)', 'day', 0, Math.max(0, Math.floor(P.T_days)), 0.25))));
@@ -17612,13 +17688,13 @@ function drawPayoff() {
     g.strokeStyle = '#8b96a8'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(P.spot), Tp); g.lineTo(X(P.spot), H - B); g.stroke(); g.setLineDash([]);
     g.strokeStyle = '#ff9f43'; g.beginPath(); g.moveTo(X(C.Sx), Tp); g.lineTo(X(C.Sx), H - B); g.stroke();
     out.innerHTML = '';
-    const fm = v => inr(v), lim = (v, un) => un ? 'অসীম (হেজ নেই)' : fm(v);
+    const fm = v => inr(v), lim = (v, un) => v==null?'Not defined for mixed expiry':un?'অসীম':fm(v);
     out.append(tbl(['পে-অফ সারাংশ', ''], [
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
-      ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop.toFixed(0) + '%'],
+      ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
       ['±1SD / ±2SD রেঞ্জ', Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', inr(P.margin)]]));
-    out.append(h('div', {class: 'note'}, 'সবুজ কঠিন = এক্সপায়ারি পে-অফ; হলুদ ড্যাশ = T+0 (Black-Scholes); নীলচে ব্যান্ড = ±1SD/±2SD; ধূসর রেখা = এন্ট্রির স্পট, কমলা = স্লাইডারের স্পট। POP/IV কেবল মডেল-অনুমান, ভবিষ্যদ্বাণী নয়।'));
+      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable for mixed expiry':inr(P.margin)]]));
+    out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. IV/POP are model assumptions; missing IV uses a proxy.'));
   }
   setTimeout(redraw, 0);
   /* Greeks কার্ভ (স্পট বনাম Net Δ / Net Θ) ও IV স্কিউ */
@@ -17641,6 +17717,7 @@ function drawPayoff() {
   const sk = h('div'); box.append(sk);
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
     const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';
+    if(!r.error&&r.expiry!==P.expiry){sk.textContent='IV skew unavailable for the selected expiry; no other expiry substituted.';return;}
     if (r.error) { sk.append(h('div', {class: 'warn'}, r.error)); return; }
     sk.append(h('h3', {}, '📈 IV স্কিউ — ' + r.time + ' · স্পট ' + Math.round(r.spot) + ' · এক্সপায়ারি ' + r.expiry));
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);
