@@ -54,6 +54,26 @@ class GrowwMixin:
         finally:
             shared.GROWW_FETCH_LOCK.release()
 
+    def bind_groww_order_observation(self,owner,account_id,binding_id,expected):
+        """Trusted host-only registration of an already identified broker order."""
+        from gb_backend.execution.pg_order_lifecycle import bind_observed_order
+        with self.paper_worker_workspace(owner) as c:
+            return bind_observed_order(c,owner,account_id,binding_id,expected)
+
+    def observe_groww_order(self,owner,binding_id):
+        """Read persisted immutable terms, observe actual fills, then append.
+        Do not hold database transactions during provider I/O.
+        """
+        from gb_backend.execution.pg_order_lifecycle import read_observed_order,record_observed_order
+        with self.paper_worker_workspace(owner) as c:
+            bound=read_observed_order(c,owner,binding_id)
+        account=bound["account_id"]
+        evidence=self.read_bound_groww_order_execution(owner,account,bound["terms"])
+        with self.paper_worker_workspace(owner) as c:
+            saved=record_observed_order(c,owner,binding_id,account,evidence)
+        return {"binding_id":str(binding_id),"version":saved["version"],
+                "observation":saved["observation"],"live_orders_enabled":False}
+
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
         exchange=b.get("valuation_exchange")
