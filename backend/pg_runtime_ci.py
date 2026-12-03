@@ -184,6 +184,82 @@ def exercise_observed_orders(pools,u,v):
         GrowwMixin.recover_groww_order_observation(host,u,account,recover_id,dict(original,quantity=2))
     except ValueError:pass
     else:raise AssertionError("changed recovery terms accepted")
+    # Reserve an original reference to a specific stopped Live run before
+    # any transport. All broker evidence here is a disposable fixture.
+    from gb_backend.execution.pg_order_lifecycle import (register_live_observation_run,
+        stage_live_order_attempt,read_live_run_state,read_live_attempt)
+    from pg_paper_checkpoints import read_chart,list_runs
+    from routing_preferences import public
+    run_id,leg_id,attempt_id,exit_id=uuid.uuid4(),uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+    route=dict(public(dict(data_mode="own",data_account_id=account,backup_account_id=None,
+        execution_account_id=account,revision=1)),source_role="primary",scope="saved_default",
+        providers={"data_account_id":"groww","execution_account_id":"groww"})
+    run_args=dict(strategy_id=uuid.uuid4(),strategy_revision="a"*64,dataset_digest="b"*64,
+                  instrument="N50",name="actual evidence fixture",route=route,session_day="2026-12-03")
+    original=dict(reference="GBRUNFIXTURE1",symbol="NIFTYTEST",exchange="NSE",segment="FNO",product="MIS",
+                  side="buy",quantity=4,limit_price="100",session_day="2026-12-03")
+    catalog={"NSE-NIFTY":dict(exchange="NSE",segment="CASH",exchange_token="1",
+        trading_symbol="NIFTY",groww_symbol="NSE-NIFTY",instrument_type="INDEX"),
+        "NSE-NIFTYTEST":dict(exchange="NSE",segment="FNO",exchange_token="2",
+        trading_symbol="NIFTYTEST",groww_symbol="NSE-NIFTYTEST",instrument_type="CE",
+        underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",expiry_date_raw="2026-12-10",
+        strike_price_raw="25000",lot_size_raw="1",tick_size_raw="0.05")}
+    with w.workspace(u) as c:
+        registered=register_live_observation_run(c,u,run_id,**run_args)
+        assert register_live_observation_run(c,u,run_id,**run_args)==registered
+        staged=stage_live_order_attempt(c,u,run_id,attempt_id,leg_id,0,original,catalog)
+        assert stage_live_order_attempt(c,u,run_id,attempt_id,leg_id,0,original,catalog)==staged
+        assert read_live_run_state(c,u,run_id)["pending_bindings"]==[str(attempt_id)]
+        chart=read_chart(c,u,run_id)
+        assert chart["execution_mode"]=="live" and chart["markers"]==[] and chart["bars"]==[]
+        assert any(x["run_id"]==str(run_id) and x["execution_mode"]=="live" for x in list_runs(c,u)["items"])
+        try:stage_live_order_attempt(c,u,run_id,attempt_id,leg_id,0,dict(original,quantity=5),catalog)
+        except ValueError:pass
+        else:raise AssertionError("changed attempt accepted")
+    run_terms=execution_binding(dict(original,order_id="ACTUALFIXTURE"))
+    actual=dict(observation(2,"CANCELLED",4),order_binding=run_terms,
+        reference=run_terms["reference"],order_id=run_terms["order_id"],
+        fills=[dict(fill_id="RUNFILL",exchange_trade_id="RUNTRADE",exchange_order_id="RUNEX",
+                    quantity=2,price="99",timestamp=stamp.isoformat())])
+    def run_transport(owner,mid,expected):
+        assert (owner,mid,expected)==(u,account,original)
+        return actual
+    host.read_bound_groww_order_execution=run_transport
+    host.recover_groww_order_observation=lambda *args:GrowwMixin.recover_groww_order_observation(host,*args)
+    try:GrowwMixin.bind_groww_order_observation(host,u,account,uuid.uuid4(),run_terms)
+    except ValueError:pass
+    else:raise AssertionError("reserved reference attached to another binding")
+    result=GrowwMixin.recover_groww_run_attempt(host,u,attempt_id)
+    assert result["version"]==1 and result["observation"]["filled_quantity"]==2
+    assert GrowwMixin.recover_groww_run_attempt(host,u,attempt_id)==result
+    with w.workspace(u) as c:
+        state=read_live_run_state(c,u,run_id)
+        assert state["state"]=="open" and state["legs"][0]["remaining_quantity"]==2
+        assert state["recorded_attempts"]==1 and not state["execution_eligible"]
+        chart=read_chart(c,u,run_id)
+        assert len(chart["markers"])==1 and chart["markers"][0]["source"]=="groww_order_trade_observation"
+        assert chart["markers"][0]["premium"]=="99" and chart["markers"][0]["quantity"]==2
+        assert chart["markers"][0]["time_ms"]==int(stamp.timestamp()*1000)
+        stage_live_order_attempt(c,u,run_id,exit_id,leg_id,1,
+            dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2,limit_price="110"),catalog)
+        state=read_live_run_state(c,u,run_id)
+        assert state["state"]=="awaiting_reconciliation" and state["pending_bindings"]==[str(exit_id)]
+        assert state["legs"][0]["remaining_quantity"]==2 and len(state["markers"])==1
+    with w.workspace(v) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
+        for fn,ident in ((read_live_attempt,attempt_id),(read_chart,run_id)):
+            try:fn(c,v,ident)
+            except Denied:pass
+            else:raise AssertionError("cross-owner live run evidence")
+    for sql_statement in ("DELETE FROM gb_private.broker_run_attempts",
+                          "UPDATE gb_private.broker_run_attempts SET event_index=0",
+                          "UPDATE gb_private.strategy_runs SET status='running' WHERE execution_mode='live'"):
+        try:
+            with w.workspace(u) as c:c.execute(text(sql_statement))
+        except DBAPIError:pass
+        else:raise AssertionError("immutable evidence or live start accepted")
+    with w._engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 

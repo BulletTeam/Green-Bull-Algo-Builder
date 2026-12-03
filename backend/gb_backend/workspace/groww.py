@@ -100,6 +100,13 @@ class GrowwMixin:
         return {"binding_id":str(binding_id),"version":saved["version"],
                 "observation":saved["observation"],"live_orders_enabled":False}
 
+    def recover_groww_run_attempt(self,owner,attempt_id):
+        """Only persisted run terms can identify the lost order response."""
+        from gb_backend.execution.pg_order_lifecycle import read_live_attempt
+        with self.paper_worker_workspace(owner) as c:
+            attempt=read_live_attempt(c,owner,attempt_id)
+        return self.recover_groww_order_observation(owner,attempt["account_id"],attempt_id,attempt["terms"])
+
     def read_groww_leg_state(self,owner,account_id,entry_binding,exit_bindings):
         """Trusted host-only selected-order projection, never order authority."""
         from gb_backend.execution.pg_order_lifecycle import read_observed_leg_state

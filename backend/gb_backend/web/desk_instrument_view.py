@@ -17,7 +17,7 @@ INSTRUMENT_HTML = """
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
 <p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
 <div id="advancedChartMount"></div>
-<div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div>
+<div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
 <section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
 <p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
@@ -262,8 +262,30 @@ async function readRunChart(){
   const r=await api('/api/workspace/trading/chart',{run_id:item.run_id});
   if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
   if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
-     r.execution_mode!=='paper'||r.live_orders_enabled!==false)throw Error('Unexpected run chart identity');
+     !['paper','live'].includes(r.execution_mode)||r.live_orders_enabled!==false)throw Error('Unexpected run chart identity');
   const route=r.route_binding||{},account=route.source_role==='backup'?route.backup_account_id:route.data_account_id;
+  if(r.execution_mode==='live'){
+   const e=r.execution_evidence;
+   if(!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||e.account_id!==route.execution_account_id||
+      e.execution_mode!=='live'||e.live_orders_enabled!==false||!Array.isArray(r.markers)||
+      r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill scope');
+   $('advancedRunStatus').textContent='Live run · '+r.instrument+' · Read-only · Data account '+account+
+     ' · Execution account '+e.account_id+' · '+e.state+' · Real order activation disabled';
+   $('advancedRunChart').replaceChildren(node('p','Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
+   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Actual broker fill evidence'),
+     node('p','Recorded order references: '+e.recorded_attempts+' · Pending reconciliation: '+e.pending_bindings.length),
+     node('p','Gross realized P&L ₹'+e.realized_gross+' · Fees excluded · Selected run only'));
+   for(const l of e.legs)out.append(node('p',l.contract.symbol+' · Confirmed entry '+l.entry_quantity+
+      ' · Remaining '+l.remaining_quantity+' · '+l.state));
+   if(!r.markers.length)out.append(node('p','No confirmed actual fills'));
+   for(const m of r.markers){
+    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',
+       hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(m.time_ms));
+    out.append(node('p',time+' IST · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Actual fill premium ₹'+m.premium));
+   }
+   if(r.markers_truncated)out.append(node('p','Marker list limited to most recent 400 fills.'));
+   return;
+  }
   $('advancedRunStatus').textContent='Paper model · '+r.instrument+' · '+r.checkpoint_status+' · Checkpoint '+r.version+
     ' · Data account '+(account||'Unavailable')+' · Saved completed spot candles, not live fills or worker heartbeat';
   if(!runChartRenderer)runChartRenderer=new DeskCandleChart($('advancedRunChart'));
@@ -287,12 +309,13 @@ async function readRunChart(){
  finally{if(gen===epoch&&rev===runChartRevision)btn.disabled=false;}
 }
 function openRunChart(item){
- if($('workspace').hidden||item.execution_mode!=='paper')return;
+ if($('workspace').hidden||!['paper','live'].includes(item.execution_mode))return;
  backToWorkspace();runChartSelection=item;
  hideInstrumentPages();$('instrumentAdvanced').hidden=false;$('workspace').classList.add('instrument-open');
  $('advancedTitle').textContent='Advanced Chart · '+item.instrument+' · '+(item.name||item.run_id);
  $('advancedBack').textContent='← Trading';$('advancedDiagnosticNote').hidden=true;$('advancedChartMount').hidden=true;
- $('advancedTradeActions').hidden=true;$('advancedRunPanel').hidden=false;readRunChart();
+ $('advancedTradeActions').hidden=true;$('advancedRunPanel').hidden=false;
+ $('runStreamPanel').hidden=item.execution_mode==='live';readRunChart();
 }
 $('advancedRunRefresh').onclick=readRunChart;
 $('instrumentBack').onclick=backToWorkspace;

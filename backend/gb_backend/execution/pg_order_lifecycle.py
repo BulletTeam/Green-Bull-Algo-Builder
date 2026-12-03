@@ -98,6 +98,16 @@ def bind_observed_order(c,owner,account,binding_id,expected):
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
     expected=execution_binding(expected)
+    # A previously reserved run reference cannot be attached to a different
+    # order/basket, and original terms cannot change after loss of an ACK.
+    reserved=q(c,"""SELECT attempt_id,account_id,terms FROM gb_private.broker_run_attempts
+        WHERE owner_id=:u AND (attempt_id=:b OR
+        (account_id=:a AND session_day=CAST(:d AS date) AND order_reference=:ref))""",
+        u=owner,b=binding_id,a=account,d=expected["session_day"],ref=expected["reference"]).mappings().all()
+    if reserved and (len(reserved)!=1 or reserved[0]["attempt_id"]!=binding_id
+            or reserved[0]["account_id"]!=account
+            or reserved[0]["terms"]!={k:x for k,x in expected.items() if k!="order_id"}):
+        raise ValueError("reserved broker reference conflict")
     provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:a",
                u=owner,a=account).scalar()
     if provider!="groww":raise Denied("not_found")
@@ -179,3 +189,211 @@ def read_observed_basket_state(c,owner,account,legs):
     return project_observed_basket(account,[dict(leg_id=leg["leg_id"],
         entry=read(leg["entry_binding"]),exits=[read(b) for b in leg["exit_bindings"]])
         for leg in legs])
+
+
+def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
+                                  dataset_digest,instrument,name,route,session_day):
+    """Register an explicitly identified, stopped observation-only run.
+
+    Trusted host only. No strategy start, dispatch permission or simulated fills.
+    The host must have selected the real strategy revision and original route.
+    """
+    from datetime import date
+    from routing_preferences import parse
+    import re
+    if (not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id))
+            or not isinstance(strategy_revision,str) or not re.fullmatch(r"[0-9a-f]{64}",strategy_revision)
+            or not isinstance(dataset_digest,str) or not re.fullmatch(r"[0-9a-f]{64}",dataset_digest)
+            or instrument not in ("N50","BN","SEN") or not isinstance(name,str) or not 1<=len(name)<=100
+            or not isinstance(route,dict) or route.get("live_orders_enabled") is not False
+            or route.get("source_role") not in ("primary","backup")
+            or route.get("scope") not in ("saved_default","temporary_override")
+            or date.fromisoformat(session_day).isoformat()!=session_day):
+        raise ValueError("invalid live observation scope")
+    selected=parse({k:route[k] for k in ("data_mode","data_account_id","backup_account_id","execution_account_id","revision")})
+    if selected["data_mode"]!="own" or selected["revision"]<1:
+        raise ValueError("private data route required")
+    if route["source_role"]=="backup" and selected["backup_account_id"] is None:
+        raise ValueError("backup data route missing")
+    providers={}
+    for field in ("data_account_id","backup_account_id","execution_account_id"):
+        mid=selected[field]
+        if mid is None:continue
+        provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:a",
+                   u=owner,a=mid).scalar()
+        if provider is None:raise Denied("not_found")
+        providers[field]=provider
+    if providers!=route.get("providers") or providers["execution_account_id"]!="groww":
+        raise ValueError("unsupported execution account")
+    _observed_scope(c,owner,run_id)
+    snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_observation_only",
+                  session_day=session_day,live_orders_enabled=False,execution_eligible=False)
+    prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
+        snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
+    if prior is not None:
+        if (prior["execution_mode"]!="live" or prior["status"]!="interrupted" or not prior["stop_requested"]
+                or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
+                or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
+                or prior["route_binding"]!=route or prior["snapshot"]!=snapshot):
+            raise ValueError("run identity conflict")
+        return snapshot
+    q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
+         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
+         route_binding,dataset_digest,snapshot,status,stop_requested)
+         VALUES(:u,:r,:s,:rev,'live',:inst,:data,:backup,:account,CAST(:route AS jsonb),:digest,
+         CAST(:snapshot AS jsonb),'interrupted',true)""",u=owner,r=run_id,s=strategy_id,rev=strategy_revision,
+         inst=instrument,data=selected["data_account_id"],backup=selected["backup_account_id"],
+         account=selected["execution_account_id"],route=json.dumps(route,allow_nan=False),
+         digest=dataset_digest,snapshot=json.dumps(snapshot,allow_nan=False))
+    return snapshot
+
+
+def _live_run(c,owner,run_id):
+    _observed_scope(c,owner,run_id)
+    row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot
+         FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+         u=owner,r=run_id).mappings().first()
+    if row is None:raise Denied("not_found")
+    if (row["execution_mode"]!="live" or row["status"]!="interrupted" or not row["stop_requested"]
+            or row["snapshot"].get("source")!="live_observation_only"):
+        raise ValueError("not a stopped live observation run")
+    return row
+
+
+def _original_terms(expected):
+    from groww_readonly import execution_binding
+    if not isinstance(expected,dict) or "order_id" in expected:
+        raise ValueError("original reference terms required")
+    return {k:x for k,x in execution_binding(dict(expected,order_id="UNRESOLVED")).items()
+            if k!="order_id"}
+
+
+def _run_contract(instrument,terms,catalog):
+    """Exact parsed Groww catalog identity; no symbol-prefix inference."""
+    from groww_instruments import lookup
+    from datetime import date
+    import re
+    exchange,underlying={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),
+                         "SEN":("BSE","SENSEX")}[instrument]
+    if terms["exchange"]!=exchange or terms["segment"]!="FNO":
+        raise ValueError("run instrument mismatch")
+    spot=lookup(catalog,exchange,"CASH",underlying)
+    row=lookup(catalog,exchange,"FNO",terms["symbol"])
+    if (spot["instrument_type"]!="INDEX" or row["instrument_type"] not in ("CE","PE")
+            or row.get("underlying_symbol_raw")!=underlying
+            or row.get("underlying_exchange_token_raw")!=spot["exchange_token"]
+            or not re.fullmatch(r"[0-9]{1,20}",row["exchange_token"])):
+        raise ValueError("run contract underlying mismatch")
+    expiry=date.fromisoformat(row["expiry_date_raw"])
+    if expiry<date.fromisoformat(terms["session_day"]):raise ValueError("expired contract")
+    def number(k):
+        raw=row[k+"_raw"]
+        if not isinstance(raw,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?",raw):
+            raise ValueError("invalid run contract number")
+        n=Decimal(raw)
+        if n<=0:raise ValueError("invalid run contract number")
+        return n
+    lot=number("lot_size");tick=number("tick_size");strike=number("strike_price")
+    if lot!=lot.to_integral_value() or lot>10**7 or terms["quantity"]%int(lot):
+        raise ValueError("invalid run contract lot")
+    with localcontext() as ctx:
+        ctx.prec=40
+        if Decimal(terms["limit_price"])%tick:raise ValueError("invalid run contract tick")
+    return dict(exchange=exchange,segment="FNO",trading_symbol=row["trading_symbol"],
+                groww_symbol=row["groww_symbol"],exchange_token=row["exchange_token"],
+                underlying_symbol=underlying,underlying_token=spot["exchange_token"],
+                expiry=expiry.isoformat(),option_type=row["instrument_type"],
+                strike=format(strike.normalize(),"f"),lot_size=int(lot),tick_size=format(tick.normalize(),"f"))
+
+
+def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expected,catalog):
+    """Persist original terms BEFORE any order transport, with no send authority."""
+    if (not isinstance(attempt_id,UUID) or not isinstance(leg_id,UUID)
+            or type(event_index) is not int or not 0<=event_index<=128):
+        raise ValueError("invalid live attempt identity")
+    run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    terms=_original_terms(expected)
+    if terms["session_day"]!=run["snapshot"]["session_day"]:
+        raise ValueError("run session day mismatch")
+    contract=_run_contract(run["instrument"],terms,catalog)
+    prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract
+        FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
+        u=owner,b=attempt_id).mappings().first()
+    checked=dict(run_id=run_id,account_id=account,leg_id=leg_id,event_index=event_index,
+                 terms=terms,contract=contract)
+    if prior is not None:
+        if dict(prior)!=checked:raise ValueError("live attempt identity conflict")
+        return checked
+    if q(c,"""SELECT 1 FROM gb_private.broker_order_bindings WHERE owner_id=:u AND
+         (binding_id=:b OR (account_id=:a AND session_day=CAST(:d AS date) AND order_reference=:ref))""",
+         u=owner,b=attempt_id,a=account,d=terms["session_day"],ref=terms["reference"]).scalar():
+        raise ValueError("broker order already bound before run reservation")
+    rows=q(c,"""SELECT leg_id,event_index,terms,contract FROM gb_private.broker_run_attempts
+          WHERE owner_id=:u AND run_id=:r ORDER BY leg_id,event_index LIMIT 513""",
+          u=owner,r=run_id).mappings().all()
+    same=[x for x in rows if x["leg_id"]==leg_id]
+    if len(rows)>=512 or (not same and len({x["leg_id"] for x in rows})>=32):
+        raise ValueError("live run attempt capacity")
+    if event_index!=len(same):raise ValueError("live leg event sequence")
+    if same:
+        entry=same[0]
+        if (contract!=entry["contract"] or terms["side"]==entry["terms"]["side"]
+                or terms["product"]!=entry["terms"]["product"]):
+            raise ValueError("live exit contract or side mismatch")
+    q(c,"""INSERT INTO gb_private.broker_run_attempts(owner_id,run_id,account_id,attempt_id,
+         leg_id,event_index,session_day,order_reference,terms,contract)
+         VALUES(:u,:r,:a,:b,:leg,:idx,CAST(:d AS date),:ref,CAST(:t AS jsonb),CAST(:contract AS jsonb))""",
+         u=owner,r=run_id,a=account,b=attempt_id,leg=leg_id,idx=event_index,d=terms["session_day"],
+         ref=terms["reference"],t=json.dumps(terms),contract=json.dumps(contract))
+    return checked
+
+
+def read_live_attempt(c,owner,attempt_id):
+    _observed_scope(c,owner,attempt_id)
+    row=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract
+         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
+         u=owner,b=attempt_id).mappings().first()
+    if row is None:raise Denied("not_found")
+    _live_run(c,owner,row["run_id"])
+    return dict(row)
+
+
+def read_live_run_state(c,owner,run_id):
+    """All reserved attempts, including those with no broker response yet."""
+    from .order_intents import project_observed_basket
+    run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,
+        b.terms,b.account_id,o.version,o.observation
+        FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
+        LEFT JOIN LATERAL (SELECT version,observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
+        WHERE a.owner_id=:u AND a.run_id=:r ORDER BY a.leg_id,a.event_index LIMIT 513""",
+        u=owner,r=run_id).mappings().all()
+    if len(rows)>512:raise ValueError("live run attempt capacity")
+    legs={};contracts={}
+    for row in rows:
+        terms=row["terms"]
+        if terms is None:
+            terms=dict(row["original"],order_id="UNRESOLVED")
+        elif row["account_id"]!=account or _original_terms({k:x for k,x in terms.items() if k!="order_id"})!=row["original"]:
+            raise ValueError("live run order evidence scope mismatch")
+        leg=legs.setdefault(row["leg_id"],[])
+        if row["event_index"]!=len(leg):raise ValueError("live run attempt sequence")
+        if row["leg_id"] in contracts and contracts[row["leg_id"]]!=row["contract"]:
+            raise ValueError("live run contract changed")
+        contracts[row["leg_id"]]=row["contract"]
+        leg.append(dict(binding_id=row["attempt_id"],account_id=account,terms=terms,
+                        version=row["version"],observation=row["observation"]))
+    if legs:
+        state=project_observed_basket(account,[dict(leg_id=lid,entry=items[0],exits=items[1:])
+                                             for lid,items in legs.items()])
+        for item in state["legs"]:item["contract_identity"]=contracts[UUID(item["leg_id"])]
+    else:
+        state=dict(source="selected_broker_basket_observations",account_id=str(account),
+                   session_day=run["snapshot"]["session_day"],legs=[],markers=[],pending_bindings=[],
+                   realized_gross="0",state="awaiting_reconciliation",complete_account_position=False,
+                   fees_included=False,execution_eligible=False,live_orders_enabled=False)
+    return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
+                recorded_attempts=len(rows),worker_liveness="not_started")

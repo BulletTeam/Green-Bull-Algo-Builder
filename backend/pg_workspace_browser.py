@@ -348,6 +348,45 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#tradingTemplate option")).to_have_count(2)
             expect(page.locator("#tradingStart")).to_be_disabled()
             expect(page.locator("#tradingStart")).to_contain_text("Start Live strategy")
+            # Actual run endpoint and PostgreSQL scope are tested separately;
+            # this is only a synthetic renderer fixture for the Live view.
+            fixture_run="00000000-0000-4000-8000-000000000001"
+            fixture_data="00000000-0000-4000-8000-000000000002"
+            fixture_execution="00000000-0000-4000-8000-000000000003"
+            def live_runs_fixture(route):
+                route.fulfill(json={"items":[dict(run_id=fixture_run,instrument="N50",
+                    name="ACTUAL-RENDERER-FIXTURE",execution_mode="live",status="interrupted",
+                    version=1,stop_requested=True,recovery_candidate=False)],"truncated":False,
+                    "live_orders_enabled":False})
+            def live_chart_fixture(route):
+                assert route.request.post_data_json=={"run_id":fixture_run}
+                route.fulfill(json=dict(run_id=fixture_run,instrument="N50",execution_mode="live",
+                    checkpoint_status="interrupted",version=1,live_orders_enabled=False,bars=[],
+                    route_binding=dict(source_role="primary",data_account_id=fixture_data,
+                                       execution_account_id=fixture_execution),
+                    execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
+                        account_id=fixture_execution,execution_mode="live",live_orders_enabled=False,
+                        recorded_attempts=1,pending_bindings=[],state="open",realized_gross="0",
+                        legs=[dict(contract=dict(symbol="NIFTYTEST"),entry_quantity=2,
+                                   remaining_quantity=2,state="open")]),
+                    markers=[dict(id="actual-fixture",kind="entry",time_ms=1796272200000,
+                                  contract_label="BUY NIFTYTEST",quantity=2,premium="99",
+                                  source="groww_order_trade_observation")],markers_truncated=False))
+            page.route("**/api/workspace/trading/runs",live_runs_fixture)
+            page.route("**/api/workspace/trading/chart",live_chart_fixture)
+            page.locator("#tradingRefresh").click()
+            expect(page.locator("#tradingRuns")).to_contain_text("ACTUAL-RENDERER-FIXTURE")
+            page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart").click()
+            expect(page.locator("#advancedRunStatus")).to_contain_text("Live run")
+            expect(page.locator("#advancedRunStatus")).to_contain_text(fixture_execution)
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("Actual fill premium ₹99")
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("Remaining 2")
+            expect(page.locator("#advancedRunChart")).to_contain_text("Verified spot candles unavailable")
+            expect(page.locator("#runStreamPanel")).to_be_hidden()
+            expect(page.locator("#advancedTradeActions")).to_be_hidden()
+            page.locator("#advancedBack").click()
+            page.unroute("**/api/workspace/trading/runs",live_runs_fixture)
+            page.unroute("**/api/workspace/trading/chart",live_chart_fixture)
             page.locator("#tradingMode").select_option("paper")
             expect(page.locator("#chartForm")).to_be_hidden()
             assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
