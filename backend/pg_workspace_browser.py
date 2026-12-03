@@ -288,6 +288,27 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             expect(page.locator("#chartForm")).to_be_hidden()
             assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
+            # Synthetic broker renderer evidence: never contact an actual account.
+            page.evaluate("""()=>{const sel=$('growwSelect');sel.append(new Option('GROWW-FIXTURE','g-fixture'));sel.value='g-fixture';
+             const r={provider:'groww',account_id:'g-fixture',account_ucc_matched:true,observed_at:'fixture',complete:false,
+              reports:{holdings:{ok:true,data:[{symbol:'HOLD-FIX',quantity:2,average_price:'100'}]},margin:{ok:true,data:{clear_cash:'1200'}},
+              positions_cash:{ok:true,data:[{symbol:'CASH-FIX',quantity:1,realised_pnl:'-10'}]},positions_fno:{ok:false,error:'fixture_missing'}}};
+             if(!renderBrokerPortfolio('groww',r,'g-fixture'))throw Error('fixture rejected');}""")
+            expect(page.locator("#portfolioGroww")).to_contain_text("UCC matched")
+            expect(page.locator("#portfolioGroww")).to_contain_text("₹1200")
+            expect(page.locator("#portfolioGroww")).to_contain_text("Partial report")
+            expect(page.locator("#portfolioGroww")).to_contain_text("F&O positions · Unavailable")
+            page.locator("#portfolioGroww summary").filter(has_text="Cash positions").click()
+            expect(page.locator("#portfolioGroww")).to_contain_text("realised pnl: -10")
+            page.evaluate("""()=>{if(renderBrokerPortfolio('groww',{provider:'groww',account_id:'wrong'},'g-fixture'))throw Error('cross-account report accepted');}""")
+            expect(page.locator("#portfolioGroww")).not_to_contain_text("₹1200")
+            page.evaluate("""()=>{const sel=$('kotakSelect');sel.append(new Option('KOTAK-FIXTURE','k-fixture'));sel.value='k-fixture';
+             renderKotak({provider:'kotak',account_id:'k-fixture',observed_at:'fixture',complete:false,reports:{
+              holdings:{ok:true,count:1,data:[{symbol:'K-FIX',quantity:1,market_value:'210'}]},limits:{ok:true,data:{Net:'500'}}}});}""")
+            expect(page.locator("#portfolioKotak")).to_contain_text("Account identity not independently verified")
+            expect(page.locator("#portfolioKotak")).to_contain_text("₹500")
+            page.evaluate("clearKotakReport();clearGroww()")
+            expect(page.locator("#portfolioKotak")).not_to_contain_text("₹500")
             # Exercise the actual read-only status renderer with synthetic renewal evidence.
             page.evaluate("""()=>renderKotak({complete:true,observed_at:'fixture',session_renewed:true,reports:{holdings:{ok:false},limits:{ok:false},positions:{ok:false},orders:{ok:false},trades:{ok:false}}})""")
             expect(page.locator("#kotakResult")).to_contain_text("Saved read-only session renewed")

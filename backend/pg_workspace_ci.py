@@ -189,6 +189,7 @@ def exercise_workspace(pools,directory):
             with client() as anonymous:post(anonymous,kp,body,401)
             fetch.assert_not_called()
             r=post(o,kp,body)
+            assert r["account_id"]==ka
             assert r["reports"]["holdings"]["count"]==201 and len(r["reports"]["holdings"]["data"])==200
             assert r["reports"]["holdings"]["truncated"] and not r["live_orders_enabled"]
             fetch.assert_called_once_with("kotak-fixture-only","+919000000000","KOTAKFIXTURE","123456","654321")
@@ -238,6 +239,7 @@ def exercise_workspace(pools,directory):
             with client() as anonymous:post(anonymous,gp,{"id":ga},401)
             fetch.assert_not_called()
             r=post(o,gp,{"id":ga})
+            assert r["account_id"]==ga
             fetch.assert_called_once_with("groww-fixture-only","GROWWFIXTURE")
             assert r["reports"]["holdings"]["count"]==201 and r["reports"]["holdings"]["truncated"]
             assert len(r["reports"]["holdings"]["data"])==200 and not r["execution_eligible"]
