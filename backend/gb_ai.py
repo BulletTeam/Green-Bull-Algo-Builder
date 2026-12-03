@@ -2,10 +2,11 @@
 import re
 from gb_ai_validation import current_rule, replay
 from gb_ai_quant import features
+from gb_ai_walkforward import walkforward
 
 HELP = ('Hey GB', 'Hey GB help', 'Hey GB research', 'Hey GB risk',
-        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE')
-PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk|backtest)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
+        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE', 'Hey GB walkforward', 'Hey GB walkforward NSE:RELIANCE')
+PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk|backtest|walkforward)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
 
 
 def parse_command(command, context):
@@ -32,11 +33,11 @@ def reply(task, selection, research=None):
                   voice_enabled=False, live=False, execution_eligible=False, commands=list(HELP),
                   task=task, instrument=selection, evidence=[], source=None, as_of=None,
                   research_version='v5_foundation', rule_analysis=None, validation=None,
-                  quant_features=None)
+                  quant_features=None, walkforward=None)
     if task == 'unsupported':
         result['message'] = 'Unsupported command. GB AI cannot place orders or change settings.'
     elif task == 'help':
-        result['message'] = 'Hey! Use a supported research, risk or backtest command. The AI model and voice service are not connected.'
+        result['message'] = 'Hey! Use a supported research, risk, backtest or walkforward command. The AI model and voice service are not connected.'
     elif selection is None:
         result['message'] = 'Select an instrument or include an exact exchange:symbol.'
     else:
@@ -46,6 +47,8 @@ def reply(task, selection, research=None):
             raise ValueError('invalid_research_scope')
         result['source'] = research['source']
         bars = research['bars']
+        if task == 'walkforward':
+            result['walkforward'] = walkforward(bars)
         if task == 'backtest':
             result['validation'] = replay(bars)
         if task in ('research','backtest'):

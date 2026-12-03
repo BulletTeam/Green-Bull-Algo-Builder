@@ -119,6 +119,9 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#gbResult")).to_contain_text("Quant X-Ray")
             expect(page.locator("#gbResult")).to_contain_text("Downside deviation")
             expect(page.locator("#gbResult")).to_contain_text("Unavailable")
+            page.locator("#gbWalkforward").click()
+            expect(page.locator("#gbValidationResult")).to_contain_text("Chronological walk-forward")
+            expect(page.locator("#gbValidationResult")).to_contain_text("at least 146 observations required")
             page.locator("#gbClose").click()
             expect(page.locator("#gbValidation")).to_be_hidden()
             expect(page.locator("#gbValidationResult")).to_be_empty()
@@ -178,7 +181,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
             expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)
             expect(page.locator("#users")).to_contain_text("alice")
-            expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 2",timeout=15000)
+            expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 208",timeout=15000)
             expect(page.locator("#marketStatus")).to_contain_text("Not live")
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors

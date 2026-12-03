@@ -5,7 +5,7 @@ AI_HTML = """
 <p>Green Bull AI · Hey GB</p><p id="gbContext"></p>
 <p>Read-only command assistant. AI model and voice activation are not connected. No microphone access.</p>
 <form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
-<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button></div>
+<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button></div>
 <div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
@@ -42,6 +42,26 @@ function drawGBValidation(v){
  }
  for(const warning of v.limitations)host.append(node('p',warning));
 }
+function drawGBWalkforward(v){
+ const host=$('gbValidationResult');host.replaceChildren();$('gbValidation').hidden=false;
+ if(v.live!==false||v.execution_eligible!==false||v.point_in_time_verified!==false)throw Error('Invalid walk-forward scope');
+ host.append(node('h4','Chronological walk-forward'),node('p','Stored observations: '+v.history_count+' / cap '+v.history_cap),
+  node('p','ER threshold candidates: '+v.thresholds.join(', ')+' · '+v.train_periods+' training periods · '+v.embargo_periods+' embargo · '+v.test_periods+' test periods per fold · '+v.horizon_observations+' observations/period · '+v.cost_bps_per_side+' illustrative bps per side'));
+ if(v.status==='insufficient_history')host.append(node('p','Insufficient history · at least '+v.minimum_history+' observations required. No performance estimated.'));
+ else{
+  const metrics=node('div','');metrics.className='research-grid';
+  for(const [key,label] of [['tested_periods','Test periods'],['active_periods','Active periods'],['net_return_pct','Test-only net return %'],['benchmark_return_pct','Rolling always-long test benchmark %'],['excess_return_pp','Excess return (pp)'],['endpoint_drawdown_pct','Endpoint drawdown %'],['active_win_rate_pct','Active win rate %']]){
+   const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',v.metrics[key]??'Unavailable'));metrics.append(box);
+  }
+  host.append(metrics);
+  const wrap=node('div','');wrap.className='gb-replay-scroll';const table=node('table',''),head=node('thead',''),hr=node('tr',''),body=node('tbody','');
+  const cols=[['train_start','Train signal start'],['train_end','Train exit'],['test_signal_start','Test signal start'],['test_entry_start','Test entry'],['test_end','Test exit'],['threshold','Frozen ER threshold'],['active_periods','Active periods'],['train_return_pct','Train net %'],['test_return_pct','Test net %'],['benchmark_return_pct','Test benchmark %']];
+  for(const [,label] of cols)hr.append(node('th',label));head.append(hr);
+  for(const f of v.folds){const row=node('tr','');for(const [key] of cols)row.append(node('td',f[key]??'Unavailable'));body.append(row);}
+  table.append(head,body);wrap.append(table);host.append(wrap);
+ }
+ for(const warning of v.limitations)host.append(node('p',warning));
+}
 function resetGB(){
  gbRevision++;clearGBValidation();$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
 }
@@ -57,7 +77,7 @@ $('gbLauncher').onclick=openGB;
 $('gbResearchOpen').onclick=openGB;
 $('gbBacktestOpen').onclick=()=>{openGB();$('gbCommand').value='Hey GB backtest';$('gbForm').requestSubmit();};
 $('gbClose').onclick=resetGB;
-for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
+for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest'],['gbWalkforward','Hey GB walkforward']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
 $('gbCommand').oninput=()=>{gbRevision++;clearGBValidation();$('gbResult').replaceChildren();$('gbSubmit').disabled=false;};
 $('gbForm').onsubmit=async e=>{
  e.preventDefault();if($('workspace').hidden||$('gbPanel').hidden)return;
@@ -81,6 +101,7 @@ $('gbForm').onsubmit=async e=>{
    result.append(grid);
   }
   if(r.validation)drawGBValidation(r.validation);
+  if(r.walkforward)drawGBWalkforward(r.walkforward);
   for(const warning of r.limitations||[])result.append(node('p',warning));
   if(r.task==='help'||r.task==='unsupported'){const list=node('ul','');for(const cmd of r.commands)list.append(node('li',cmd));result.append(list);}
  }catch(e){if(gen===epoch&&rev===gbRevision){clearGBValidation();$('gbResult').textContent=e.message;}}
