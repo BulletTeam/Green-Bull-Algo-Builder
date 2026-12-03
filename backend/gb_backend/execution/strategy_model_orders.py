@@ -52,15 +52,26 @@ def model_legs(trades):
         for index,lg in enumerate(legs):
             marked=lg["exit_is_mark"]
             if type(marked) is not bool:raise ValueError("invalid leg mark")
+            # Partial basket exits use the same explicit exit evidence as
+            # single legs. Existing all-or-nothing leg snapshots stay readable.
+            if "exit_details" in lg:
+                if not isinstance(lg["exit_details"],list) or not 1<=len(lg["exit_details"])<=128:
+                    raise ValueError("invalid basket exit evidence")
+                rem=lg["rem"]
+                if type(rem) is not int or rem<0 or (rem>0)!=marked:
+                    raise ValueError("invalid basket remaining lots")
+                exit_details=lg["exit_details"]
+            else:
+                rem=lg["lots"] if marked else 0
+                exit_details=[{"kind":"mark" if marked else "exit","minute":lg["exit_minute"],
+                               "quantity":lg["qty"],"price":lg["exit"]}]
             yield {"date":t["date"],"case_index":t["case_index"],
                    "basket_entry_minute":t["entry_minute"],"basket_leg_index":index,
                    "side":f"{lg['act']} {lg['opt']} {lg['strike']}",
                    "option_type":lg["opt"],"option_strike":lg["strike"],"expiry":lg["expiry"],
                    "in":lg["in"],"entry_minute":lg["entry_minute"],"entry":lg["entry"],
                    "qty":lg["qty"],"lot_size":lg["lot_size"],"open":marked,
-                   "rem":lg["lots"] if marked else 0,"reason":lg["why"],
-                   "exit_details":[{"kind":"mark" if marked else "exit","minute":lg["exit_minute"],
-                                    "quantity":lg["qty"],"price":lg["exit"]}]}
+                   "rem":rem,"reason":lg["why"],"exit_details":exit_details}
 
 def model_orders(run_id,snapshot,contracts,exchange):
     if exchange not in ("NSE","BSE") or not isinstance(contracts,list) or len(contracts)>10000:
