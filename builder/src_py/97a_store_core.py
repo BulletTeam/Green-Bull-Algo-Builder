@@ -80,6 +80,7 @@ def default_profile_parts():
                   "default_brokerage": 20, "default_slip": 0.5, "default_charges_pct": 0.15},
         "brokers": {"active": "upstox",
                     "upstox": {"client_id": "", "api_key": "", "api_secret": "", "access_token": "", "updated_at": ""},
+                    "groww": {"ucc": "", "access_token": "", "updated_at": ""},
                     "flattrade": {"user_id": "", "api_key": "", "api_secret": "", "token": "", "updated_at": ""},
                     "kotak": {"consumer_key": "", "mobile": "", "ucc": "", "token": "", "updated_at": ""},
                     "dhan": {"client_id": "", "access_token": "", "updated_at": ""},

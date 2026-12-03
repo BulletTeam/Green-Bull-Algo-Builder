@@ -11450,6 +11450,7 @@ def default_profile_parts():
                   "default_brokerage": 20, "default_slip": 0.5, "default_charges_pct": 0.15},
         "brokers": {"active": "upstox",
                     "upstox": {"client_id": "", "api_key": "", "api_secret": "", "access_token": "", "updated_at": ""},
+                    "groww": {"ucc": "", "access_token": "", "updated_at": ""},
                     "flattrade": {"user_id": "", "api_key": "", "api_secret": "", "token": "", "updated_at": ""},
                     "kotak": {"consumer_key": "", "mobile": "", "ucc": "", "token": "", "updated_at": ""},
                     "dhan": {"client_id": "", "access_token": "", "updated_at": ""},
@@ -13714,7 +13715,36 @@ class UpstoxFeed:
         return st, (d if isinstance(d, list) else [])
 
 
-LIVE_FEEDS = {"upstox": UpstoxFeed}
+def groww_local_credentials(uid):
+    if STORE is None:
+        raise ValueError("Groww requires the owner-scoped local profile vault")
+    try:
+        profile = STORE.get_profile_secret(uid)["brokers"]["groww"]
+        token, ucc = profile["access_token"], profile["ucc"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Configure Groww UCC and access token in Profile Hub") from None
+    import re
+    if not isinstance(ucc, str) or not re.fullmatch(r"[A-Za-z0-9]{1,64}", ucc) or not isinstance(token, str) or not token.strip():
+        raise ValueError("Configure Groww UCC and access token in Profile Hub")
+    return token, ucc
+
+
+def make_groww_feed(uid):
+    import sys
+    from pathlib import Path
+    backend = Path(__file__).resolve().parent.parent / "backend"
+    if not (backend / "groww_builder_feed.py").is_file():
+        raise ValueError("Groww paper requires the full Green Bull repository, not the standalone Builder file")
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    try:
+        from groww_builder_feed import GrowwPaperFeed
+    except ImportError:
+        raise ValueError("Groww paper backend dependencies unavailable") from None
+    return GrowwPaperFeed(lambda: groww_local_credentials(uid))
+
+
+LIVE_FEEDS = {"upstox": UpstoxFeed, "groww": make_groww_feed}
 
 
 def paper_provider(name):
@@ -13726,7 +13756,11 @@ def paper_provider(name):
 
 
 def paper_feed_binding(sess):
-    return {"provider": paper_provider(sess.get("feed")), "owner": sess["_uid"], "instrument": sess["inst"]}
+    binding = {"provider": paper_provider(sess.get("feed")), "owner": sess["_uid"], "instrument": sess["inst"]}
+    if binding["provider"] == "groww":
+        _, ucc = groww_local_credentials(binding["owner"])
+        binding["account_fingerprint"] = hashlib.sha256((str(binding["owner"]) + "\0groww\0" + ucc).encode()).hexdigest()
+    return binding
 
 
 def make_feed(name, uid=None):
@@ -13734,6 +13768,8 @@ def make_feed(name, uid=None):
     cls = LIVE_FEEDS[name]
     src = DATA.get("src") or {}
     uid = get_current_user() if uid is None else uid
+    if name == "groww":
+        return cls(uid)
     feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), name + "_token.txt"))
     if STORE is not None:
         feed.token_fn = lambda: profile_token(uid, name)
@@ -13769,7 +13805,8 @@ class LiveState:
         self.fetched = {tuple(k) for k in cache["fetched"]}
 
     def pick_expiry(self, today):
-        st, cons = self.feed.contracts(self.key)
+        strict = getattr(self.feed, "strict_complete", False) is True
+        st, cons = self.feed.contracts(self.key, min_dte=self.min_dte) if strict else self.feed.contracts(self.key)
         if st != 200 or not cons:
             raise ValueError("কন্ট্র্যাক্ট তালিকা আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
         self.select_contracts(cons, today)
@@ -13793,7 +13830,15 @@ class LiveState:
 
     def refresh(self, now):
         today = now // 1440
-        if self.contracts is None:
+        strict = getattr(self.feed, "strict_complete", False) is True
+        if strict:
+            self.feed.set_minute(now)
+            previous = (self.expiry, self.contracts)
+            self.pick_expiry(today)
+            if previous[1] is not None and previous != (self.expiry, self.contracts):
+                self.expiry, self.contracts = previous
+                raise ValueError("Groww contract mapping changed; review the saved position")
+        elif self.contracts is None:
             self.pick_expiry(today)
         st, rows = self.feed.spot_today(self.key)
         if st != 200:
@@ -13812,7 +13857,14 @@ class LiveState:
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
         self.fetched.update(keep.intersection(self.contracts))
-        self.fetched -= far          # দাম অনেক সরে গেলে পুরনো দূরের স্ট্রাইক আর পোল নয়
+        if strict:
+            # The strategy re-evaluates today's history. Do not reuse stale
+            # option series for a previously observed contract.
+            self.fetched.update(self.opt)
+            if len(self.fetched) > 24:
+                raise ValueError("Groww paper contract budget exceeded")
+        else:
+            self.fetched -= far          # দাম অনেক সরে গেলে পুরনো দূরের স্ট্রাইক আর পোল নয়
         ks = sorted(self.fetched)
 
         def one(k):
@@ -13820,12 +13872,25 @@ class LiveState:
                 return k, 0, []
             st, r = self.feed.option_today(self.contracts[k][0])
             return k, st, r
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        staged = {}
+        with ThreadPoolExecutor(max_workers=1 if strict else 4) as ex:
             for k, st, r in ex.map(one, ks):
                 if st == 200:
-                    self.opt[k] = paper_feed_rows(r, now)
+                    rows = paper_feed_rows(r, now)
+                    if strict and (not rows or rows[-1][0] != self.spot[-1][0]):
+                        return False
+                    if strict:
+                        staged[k] = rows
+                    else:
+                        self.opt[k] = rows
+                elif strict:
+                    return False
                 elif st:
                     self.last_err = "অপশন %s %s: status %s" % (k[0], k[1], st)
+        if strict:
+            if not staged:
+                return False
+            self.opt.update(staged)
         return True
 
     def build(self, Dh, now):
@@ -13867,10 +13932,14 @@ def live_selftest(inst, provider="upstox"):
     try:
         feed = make_feed(provider)
         has = feed.has_token()
-        ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — প্রোফাইল হাবে Upstox Access Token দিন")
+        ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — নির্বাচিত ব্রোকারের প্রোফাইল যাচাই করুন")
         if not has:
             return {"checks": out, "all_ok": False}
         state = LiveState(feed, inst, 0, 0)
+        if getattr(feed, "strict_complete", False) is True:
+            minute = ist_now()[0]
+            feed.set_minute(minute)
+            state.pick_expiry(minute // 1440)
 
         st, rows = feed.spot_today(state.key)
         rows = paper_feed_rows(rows, ist_now()[0])
@@ -13918,6 +13987,10 @@ def paper_live(sess):
         return
     sess["feed_binding"] = binding
     feed = make_feed(binding["provider"], binding["owner"])
+    strict = getattr(feed, "strict_complete", False) is True
+    if strict and paper_feed_binding(sess) != binding:
+        sess.update(status="interrupted", msg="Groww account changed before feed start")
+        return
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if "_feed_cache" in sess:
@@ -13959,7 +14032,13 @@ def paper_live(sess):
                     LS.hold_keys = set()
             else:
                 LS.hold_keys = set()
+            if strict and paper_feed_binding(sess) != binding:
+                sess.update(status="interrupted", msg="Groww account changed; saved position retained")
+                return
             ok = LS.refresh(now)
+            if strict and paper_feed_binding(sess) != binding:
+                sess.update(status="interrupted", msg="Groww account changed; saved position retained")
+                return
             sess["feed_failures"] = fails = 0
         except ValueError as e:
             sess["msg"] = "ফিড ত্রুটি: %s" % e
@@ -13971,6 +14050,9 @@ def paper_live(sess):
                 paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
             lim = int(sess.get("kill_feed") or 0)
             if lim and fails >= lim and sess.get("open"):
+                if strict:
+                    sess.update(status="interrupted", msg="Groww feed unavailable; saved position retained without simulated exit")
+                    return
                 paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
                 break
             checkpoint_replay(sess)
@@ -13987,6 +14069,21 @@ def paper_live(sess):
                 break
             sleeper(30)
             continue
+        if strict:
+            if clock()[0] != now:
+                sess.update(status="interrupted", msg="Groww sample exceeded its minute; saved position retained")
+                return
+            # Index volume can be absent. Do not run conditions depending on
+            # volume or VWAP when no actual volume is available.
+            def uses_volume(value):
+                if isinstance(value, dict):
+                    return any(uses_volume(v) for v in value.values())
+                if isinstance(value, (list, tuple)):
+                    return any(uses_volume(v) for v in value)
+                return isinstance(value, str) and value in ("volume", "volsma", "vwap", "rvol")
+            if any(r[5] is None for r in LS.spot) and uses_volume(sess["settings"]["cases"]):
+                sess.update(status="interrupted", msg="Groww index volume unavailable for the selected strategy")
+                return
         Dl = LS.build(D, now)
         if restoring:
             matched = clean(paper_eval(Dl, sess["settings"], last_now)) == clean(sess["today"])
@@ -17786,7 +17883,7 @@ function drawPaperForm() {
     stp.addEventListener('change', () => PP.step = parseInt(stp.value));
     box.append(F('শুরু', a), F('শেষ', b), F('টিক-ধাপ', stp), F('গতি', sp));
   } else {
-    const pv = h('select', {}, h('option', {value: ''}, 'ডেটা ব্রোকার বাছুন'), h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'groww', disabled: true}, 'Groww (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'kotak', disabled: true}, 'Kotak (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
+    const pv = h('select', {}, h('option', {value: ''}, 'ডেটা ব্রোকার বাছুন'), h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'groww'}, 'Groww (পরীক্ষামূলক পেপার)'), h('option', {value: 'kotak', disabled: true}, 'Kotak (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
     pv.value = PP.feed;
     pv.addEventListener('change', () => { PP.feed = pv.value; PP.test = null; drawPaperForm(); });
     const bn = h('input', {type: 'number', value: PP.band, min: 1, max: 8}); bn.addEventListener('change', () => PP.band = parseInt(bn.value) || 3);
@@ -18556,6 +18653,7 @@ BROKERS.kotak[1].push(['session_id','Session ID (optional)',1]);
 BROKERS.fyers=['FYERS',[['app_id','App ID'],['api_secret','App Secret',1],['access_token','Access Token',1],['refresh_token','Refresh Token (optional)',1]]];
 BROKERS.breeze=['ICICI Breeze',[['api_key','API Key',1],['api_secret','API Secret',1],['session_token','API Session Token',1]]];
 BROKERS.shoonya=['Shoonya',[['user_id','User ID'],['vendor_code','Vendor Code'],['api_key','API Key',1],['token','Session Token',1]]];
+BROKERS.groww=['Groww',[['ucc','Groww UCC'],['access_token','Read-only access token (paper)',1]]];
 /* ---------- Alerts Center ---------- */
 const AL = {tab: 'active', rules: null, ev: null, kind: '', draft: null, meta: null};
 const AL_DESC = (r) => { const c = r.cond || {}; const m = {price: () => 'দাম ' + (c.op || '>') + ' ' + c.value, rsi: () => 'RSI(' + (c.n || 14) + ') ' + (c.op || '>') + ' ' + c.value, ema_cross: () => 'EMA' + (c.fast || 20) + '/' + (c.slow || 50) + (c.dir === 'down' ? ' নিচে-ক্রস' : ' উপরে-ক্রস'),

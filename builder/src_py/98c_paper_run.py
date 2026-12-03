@@ -19,6 +19,10 @@ def paper_live(sess):
         return
     sess["feed_binding"] = binding
     feed = make_feed(binding["provider"], binding["owner"])
+    strict = getattr(feed, "strict_complete", False) is True
+    if strict and paper_feed_binding(sess) != binding:
+        sess.update(status="interrupted", msg="Groww account changed before feed start")
+        return
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if "_feed_cache" in sess:
@@ -60,7 +64,13 @@ def paper_live(sess):
                     LS.hold_keys = set()
             else:
                 LS.hold_keys = set()
+            if strict and paper_feed_binding(sess) != binding:
+                sess.update(status="interrupted", msg="Groww account changed; saved position retained")
+                return
             ok = LS.refresh(now)
+            if strict and paper_feed_binding(sess) != binding:
+                sess.update(status="interrupted", msg="Groww account changed; saved position retained")
+                return
             sess["feed_failures"] = fails = 0
         except ValueError as e:
             sess["msg"] = "ফিড ত্রুটি: %s" % e
@@ -72,6 +82,9 @@ def paper_live(sess):
                 paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
             lim = int(sess.get("kill_feed") or 0)
             if lim and fails >= lim and sess.get("open"):
+                if strict:
+                    sess.update(status="interrupted", msg="Groww feed unavailable; saved position retained without simulated exit")
+                    return
                 paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
                 break
             checkpoint_replay(sess)
@@ -88,6 +101,21 @@ def paper_live(sess):
                 break
             sleeper(30)
             continue
+        if strict:
+            if clock()[0] != now:
+                sess.update(status="interrupted", msg="Groww sample exceeded its minute; saved position retained")
+                return
+            # Index volume can be absent. Do not run conditions depending on
+            # volume or VWAP when no actual volume is available.
+            def uses_volume(value):
+                if isinstance(value, dict):
+                    return any(uses_volume(v) for v in value.values())
+                if isinstance(value, (list, tuple)):
+                    return any(uses_volume(v) for v in value)
+                return isinstance(value, str) and value in ("volume", "volsma", "vwap", "rvol")
+            if any(r[5] is None for r in LS.spot) and uses_volume(sess["settings"]["cases"]):
+                sess.update(status="interrupted", msg="Groww index volume unavailable for the selected strategy")
+                return
         Dl = LS.build(D, now)
         if restoring:
             matched = clean(paper_eval(Dl, sess["settings"], last_now)) == clean(sess["today"])
