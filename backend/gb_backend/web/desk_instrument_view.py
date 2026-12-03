@@ -277,6 +277,32 @@ async function readRunChart(){
      node('p','Gross realized P&L ₹'+e.realized_gross+' · Fees excluded · Selected run only'));
    for(const l of e.legs)out.append(node('p',l.contract.symbol+' · Confirmed entry '+l.entry_quantity+
       ' · Remaining '+l.remaining_quantity+' · '+l.state));
+   if(e.pending_bindings.length){
+    const status=node('p','Read-only lookup of saved broker references. No order is sent or cancelled.');
+    status.setAttribute('role','status');
+    const select=node('select','');select.setAttribute('aria-label','Pending broker order reference');
+    for(const id of e.pending_bindings)select.append(new Option(id,id));
+    const reconcile=node('button','Reconcile selected order');reconcile.type='button';
+    reconcile.onclick=async()=>{
+     if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
+     const attempt=select.value;reconcile.disabled=true;select.disabled=true;btn.disabled=true;
+     status.textContent='Reading the original execution account…';
+     try{
+      const result=await api('/api/workspace/trading/reconcile',{run_id:item.run_id,attempt_id:attempt});
+      if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
+      if(result.run_id!==item.run_id||result.attempt_id!==attempt||result.execution_mode!=='live'||
+         result.source!=='live_run_broker_evidence'||result.live_orders_enabled!==false)
+       throw Error('Unexpected reconciliation response');
+      await readRunChart();
+     }catch(error){
+      if(gen===epoch&&rev===runChartRevision&&runChartSelection===item){
+       status.textContent='Reconciliation unavailable: '+error.message+' · Saved evidence retained';
+       reconcile.disabled=false;select.disabled=false;btn.disabled=false;
+      }
+     }
+    };
+    out.append(select,reconcile,status);
+   }
    if(!r.markers.length)out.append(node('p','No confirmed actual fills'));
    for(const m of r.markers){
     const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',
