@@ -73,9 +73,11 @@ class ChartsMixin:
         with self.workspace(token) as (c,owner):
             key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
             result=self.chart_sessions.snapshot(key,rev)
-            from pg_paper_checkpoints import read_chart
-            evidence=read_chart(c,owner,run_id)
-            if evidence["execution_mode"]=="live":
+            mode=q(c,"SELECT execution_mode FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r",
+                   u=owner,r=run_id).scalar()
+            if mode=="live":
+                from pg_paper_checkpoints import read_chart
+                evidence=read_chart(c,owner,run_id)
                 result.update(execution_mode="live",run_checkpoint=True,
                     marker_source="groww_order_trade_observation",
                     markers=evidence["markers"],
