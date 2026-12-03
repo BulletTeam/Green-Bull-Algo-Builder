@@ -520,3 +520,5 @@ The Paper tab uses the same local checkpoint worker for replay and Upstox live-f
 Owner-profile feed access is reloaded on restart. Ad-hoc Telegram credentials entered for one session are memory-only. External alert delivery is best effort. No real broker order is submitted.
 
 The Paper tab’s Upstox connection test requires an eligible expiry, a usable call contract, and spot and call candles dated today in IST through the current minute. The displayed latest candle times help users assess the feed on their own device. A successful connection check does not exercise process restart.
+
+After restarting a live-feed paper simulation with a committed tick, the Paper tab shows the latest recovery check in the session and its history. It identifies the checkpoint time in IST, whether a position was open, the saved day P&L, and the outcome of comparing the previous simulated trade book against refreshed data.

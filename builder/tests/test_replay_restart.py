@@ -85,7 +85,7 @@ def fixture(directory, phase):
         loaded = gb.STORE.get_session("local_admin", listing["id"])
         assert gb.STORE.get_session("different-owner", listing["id"]) is None
         Path(directory, "observed.json").write_text(json.dumps(
-            {k:loaded[k] for k in ("status", "open", "closed", "events", "today", "now")}))
+            {k:loaded.get(k) for k in ("status", "open", "closed", "events", "today", "now", "feed_recovery")}))
 
 
 class RestartTests(unittest.TestCase):
@@ -130,7 +130,12 @@ class RestartTests(unittest.TestCase):
             self.run_phase(crashed, prefix + "feed-resume")
             self.run_phase(baseline, prefix + "feed-baseline")
             result = json.loads(Path(crashed, "observed.json").read_text())
-            self.assertEqual(result, json.loads(Path(baseline, "observed.json").read_text()))
+            baseline_result = json.loads(Path(baseline, "observed.json").read_text())
+            self.assertIsNone(baseline_result.pop("feed_recovery"))
+            report = result.pop("feed_recovery")
+            self.assertEqual(report, dict(result="matched", checkpoint_minute=3441,
+                                          observed_minute=3442, day_pnl=5, had_position=True))
+            self.assertEqual(result, baseline_result)
             self.assertEqual(result["status"], "done")
             self.assertEqual([e["k"] for e in result["events"]], ["ENTRY", "EXIT"])
             self.assertEqual(len(result["closed"]), 1)
@@ -162,6 +167,9 @@ class RestartTests(unittest.TestCase):
                 self.run_phase(directory, phase)
                 saved = json.loads(Path(directory, "observed.json").read_text())
                 self.assertEqual(saved["status"], "interrupted")
+                self.assertEqual(saved["feed_recovery"]["result"],
+                                 "time_gap" if phase == "feed-gap" else "revised")
+                self.assertEqual(saved["feed_recovery"]["checkpoint_minute"], saved["now"])
                 self.assertTrue(saved["open"]["open"])
                 self.assertEqual(saved["closed"], [])
                 self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])

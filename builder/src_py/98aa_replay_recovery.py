@@ -109,6 +109,11 @@ def start_replay_supervisor(directory):
             REPLAY_STORE.archived(uid)
             continue
         sess["_uid"] = uid
+        if sess["status"] == "running" and sess["mode"] == "live" and sess.get("now"):
+            sess["feed_recovery"] = {
+                "checkpoint_minute": sess["now"], "result": "unchecked",
+                "had_position": bool(sess.get("open")), "day_pnl": sess.get("day_pnl"),
+            }
         if not owner["is_active"]:
             sess["status"] = "stopped"
         if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
