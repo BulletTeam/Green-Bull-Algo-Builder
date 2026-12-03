@@ -161,6 +161,29 @@ def exercise_observed_orders(pools,u,v):
     try:GrowwMixin.read_groww_basket_state(host,u,account,[legs[0],dict(legs[1],entry_binding=binding_id)])
     except ValueError:pass
     else:raise AssertionError("duplicate basket binding accepted")
+    # A lost submission acknowledgement can be recovered from an original
+    # reference without creating another order or changing earlier bindings.
+    recover_id=uuid.uuid4()
+    recover_terms=execution_binding(dict(terms,symbol="RECOVERTEST",reference="GBFIXTURE004",
+                                          order_id="FIXTURERECOVER"))
+    original={k:v for k,v in recover_terms.items() if k!="order_id"}
+    recovered=dict(observation(1,"CANCELLED",4),order_binding=recover_terms,
+        reference=recover_terms["reference"],order_id=recover_terms["order_id"],
+        fills=[dict(fill_id="RECOVER1",exchange_trade_id="RT1",exchange_order_id="REXORDER",
+                    quantity=1,price="99",timestamp=stamp.isoformat())])
+    def recovery_transport(owner,mid,expected):
+        assert (owner,mid)==(u,account)
+        return recovered
+    host.read_bound_groww_order_execution=recovery_transport
+    result=GrowwMixin.recover_groww_order_observation(host,u,account,recover_id,original)
+    assert result["version"]==1 and result["observation"]["filled_quantity"]==1
+    assert GrowwMixin.recover_groww_order_observation(host,u,account,recover_id,original)==result
+    with w.workspace(u) as c:
+        assert read_observed_order(c,u,recover_id)["terms"]==recover_terms
+    try:
+        GrowwMixin.recover_groww_order_observation(host,u,account,recover_id,dict(original,quantity=2))
+    except ValueError:pass
+    else:raise AssertionError("changed recovery terms accepted")
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 

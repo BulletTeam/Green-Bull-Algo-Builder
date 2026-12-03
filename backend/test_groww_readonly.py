@@ -322,3 +322,71 @@ class ExactExecutionTests(unittest.TestCase):
             project_observed_basket(account,[legs[0],dict(legs[1],entry=dict(e2,observation=forged))])
         with self.assertRaisesRegex(ValueError,"account mismatch"):
             project_observed_basket(account,[legs[0],dict(legs[1],entry=dict(e2,account_id=uuid4()))])
+
+
+    def test_reference_only_recovery_never_resends(self):
+        from groww_readonly import recover_order_execution
+        original={k:v for k,v in self.expected.items() if k!="order_id"}
+        def recovery(rows):
+            s=Mock()
+            s.request.side_effect=[profile(),ok(**self.status())]+[
+                profile(),ok(**self.status()),ok(**self.detail()),ok(trade_list=rows),
+                ok(**self.detail()),ok(**self.status()),profile()]
+            return s
+        s=recovery([self.fill(qty=2)])
+        result=recover_order_execution(s,"token-fixture","TEST",original,clock=lambda:self.now)
+        self.assertEqual(result["order_binding"],self.expected)
+        self.assertEqual(result["filled_quantity"],2)
+        self.assertTrue(all(c.args[0]=="GET" for c in s.request.call_args_list))
+        s=Mock();s.request.side_effect=[profile(),ok(**self.status(order_reference_id="WRONGREF"))]
+        with self.assertRaisesRegex(NeoError,"identity_mismatch"):
+            recover_order_execution(s,"token-fixture","TEST",original,clock=lambda:self.now)
+        self.assertEqual(s.request.call_count,2)
+        s=Mock();s.request.side_effect=[profile(),Response({},404)]
+        with self.assertRaises(NeoError):
+            recover_order_execution(s,"token-fixture","TEST",original,clock=lambda:self.now)
+        self.assertEqual(s.request.call_count,2)
+
+    def test_mutation_transport_is_closed_and_single_attempt_in_fixtures(self):
+        from unittest.mock import patch
+        from groww_readonly import submit_limit_order,cancel_limit_order
+        original={k:v for k,v in self.expected.items() if k!="order_id"}
+        s=Mock()
+        for fn,terms in ((submit_limit_order,original),(cancel_limit_order,self.expected)):
+            with self.assertRaisesRegex(NeoError,"live_mutations_disabled"):
+                fn(s,"token-fixture","TEST",terms,clock=lambda:self.now)
+        s.request.assert_not_called()
+        with patch("groww_readonly.LIVE_MUTATIONS_CERTIFIED",True):
+            s=Mock();s.request.side_effect=[profile(),ok(**self.status())]
+            ack=submit_limit_order(s,"token-fixture","TEST",original,clock=lambda:self.now)
+            self.assertEqual(ack["state"],"awaiting_reconciliation")
+            self.assertFalse(ack["confirmed_fill"])
+            self.assertEqual(s.request.call_count,2)
+            call=s.request.call_args
+            self.assertEqual(call.args[:2],("POST","https://api.groww.in/v1/order/create"))
+            self.assertEqual(json.loads(call.kwargs["data"]),dict(
+                trading_symbol="TEST",quantity=4,price=100,validity="DAY",exchange="NSE",
+                segment="CASH",product="MIS",order_type="LIMIT",transaction_type="BUY",
+                order_reference_id="GBFIXTURE001"))
+            self.assertFalse(call.kwargs["allow_redirects"])
+            for bad in (Response({},429),Response({},500),ok(**self.status(order_reference_id="WRONGREF"))):
+                s=Mock();s.request.side_effect=[profile(),bad]
+                with self.assertRaisesRegex(NeoError,"submission_outcome_unknown"):
+                    submit_limit_order(s,"token-fixture","TEST",original,clock=lambda:self.now)
+                self.assertEqual(s.request.call_count,2)
+            s=Mock();s.request.return_value=profile("OTHER")
+            with self.assertRaisesRegex(NeoError,"account_mismatch"):
+                submit_limit_order(s,"token-fixture","TEST",original,clock=lambda:self.now)
+            self.assertEqual(s.request.call_count,1)
+            s=self.fixture([self.fill(qty=2)])
+            calls=list(s.request.side_effect)
+            s.request.side_effect=calls+[profile(),ok(groww_order_id="ORDER1",order_status="CANCELLED")]
+            ack=cancel_limit_order(s,"token-fixture","TEST",self.expected,clock=lambda:self.now)
+            self.assertEqual(ack["state"],"awaiting_reconciliation")
+            self.assertFalse(ack["confirmed_fill"])
+            self.assertEqual(s.request.call_args.args[:2],("POST","https://api.groww.in/v1/order/cancel"))
+            self.assertEqual(json.loads(s.request.call_args.kwargs["data"]),dict(segment="CASH",groww_order_id="ORDER1"))
+            s=self.fixture([self.fill(qty=4)],"COMPLETED",4)
+            with self.assertRaisesRegex(NeoError,"execution_cancel_not_open"):
+                cancel_limit_order(s,"token-fixture","TEST",self.expected,clock=lambda:self.now)
+            self.assertTrue(all(c.args[0]=="GET" for c in s.request.call_args_list))
