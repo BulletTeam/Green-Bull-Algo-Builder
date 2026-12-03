@@ -113,7 +113,7 @@ class _MarketStatusState extends State<MarketStatus> {
           },
           child: const Text('Secure Private Desk'),
         ),
-        const Text('HTTPS Login (8443) · আলাদা ব্রাউজারে খুলবে। Local Builder এই লগইনে সুরক্ষিত নয়।'),
+        const Text('HTTPS Login (8443) · অ্যাপের ভিতরে Trading workspace। বৈধ TLS certificate আবশ্যক। Local Builder এই লগইনে সুরক্ষিত নয়।'),
         OutlinedButton(
           onPressed: busy ? null : () => refresh(false),
           child: const Text('অবস্থা দেখুন'),

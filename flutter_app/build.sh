@@ -22,6 +22,7 @@ app = tree.getroot().find('application')
 app.set(f'{{{uri}}}networkSecurityConfig', '@xml/network_security_config')
 app.set(f'{{{uri}}}label', 'Green Bull')
 ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.BuilderActivity', f'{{{uri}}}exported': 'false'})
+ET.SubElement(app, 'activity', {f'{{{uri}}}name': '.SecureDeskActivity', f'{{{uri}}}exported': 'false'})
 tree.write(path, encoding='utf-8', xml_declaration=True)
 PY
 dart "$src/tool/check_api.dart"
