@@ -165,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/update/status":
                 return self._json({"running": UPD["running"], "log": UPD["log"][-60:], "started": UPD["started"]})
             if u.path == "/api/paper/status":
-                return self._json(clean(paper_status()))
+                return self._json(clean(paper_status(parse_qs(u.query).get("id",[None])[0])))
             if u.path.startswith("/api/profile/"):
                 bd = {k: v[0] for k, v in parse_qs(u.query).items()}
                 if bd.get("include_secrets") == "1":
