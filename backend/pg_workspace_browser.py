@@ -306,7 +306,9 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#tradingStartStatus")).to_contain_text("warm-up source not configured")
             expect(page.locator("#tradingStart")).to_be_disabled()
             # Real stored run from the earlier PostgreSQL worker integration.
-            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(2)
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(4)
+            expect(page.locator("#tradingRuns article").filter(has_text="EXECUTION-FIXTURE")).to_contain_text("done")
+            expect(page.locator("#tradingRuns article").filter(has_text="RISK-FIXTURE")).to_contain_text("interrupted")
             expect(page.locator("#tradingRuns article").filter(has_text="STOP-FIXTURE")).to_contain_text("stopped")
             expect(page.locator("#tradingRuns").get_by_role("button",name="Stop strategy")).to_have_count(0)
             page.locator("#tradingRuns article").filter(has_text="CHART-FIXTURE").get_by_role("button",name="Show Trades on Chart").click()
