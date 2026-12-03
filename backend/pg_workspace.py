@@ -36,7 +36,8 @@ from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
 from routing_preferences import parse as parse_routing, public as public_routing
 from dedicated_feed_worker import FeedKey
-from groww_chart_transport import chart_factory
+from groww_chart_transport import chart_factory, market_chart_factory
+from groww_market_window import market_window_seconds
 from chart_sessions import CHART_INTERVALS
 from groww_stream import GrowwLtpSnapshots
 import json
@@ -384,6 +385,12 @@ class WorkspaceMixin:
             FOR SHARE OF v""",u=owner,i=account).mappings().first()
 
     def start_groww_chart(self,token,b):
+        return self._start_groww_chart(token,b,market_window=False)
+
+    def start_groww_market_chart(self,token,b):
+        return self._start_groww_chart(token,b,market_window=True)
+
+    def _start_groww_chart(self,token,b,*,market_window):
         mid=uid(b["id"])
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         subscription={k:b[k] for k in ("exchange","segment","exchange_token")}
@@ -403,14 +410,23 @@ class WorkspaceMixin:
                 status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
                 if status is None:raise Denied("connect_saved_broker_first")
                 access=status.access
-                seconds=min(seconds,int((status.expires_at-self.groww_sessions.clock()).total_seconds()))
-                if seconds<5:raise Denied("connect_saved_broker_first")
-            else:access=profile["access_token"]
+                now=self.groww_sessions.clock()
+                if market_window:
+                    try:seconds=market_window_seconds(now,status.expires_at)
+                    except ValueError as exc:raise Denied(str(exc)) from None
+                else:
+                    seconds=min(seconds,int((status.expires_at-now).total_seconds()))
+                    if seconds<5:raise Denied("connect_saved_broker_first")
+            else:
+                if market_window:raise Denied("verified_saved_session_required")
+                access=profile["access_token"]
             key=FeedKey(owner,mid,"groww")
             rev=self.groww_sessions.revision(bytes(row["groww_session"] or envelope))
-            factory=chart_factory(access,row["canonical_account_id"],seconds=seconds)
-            started=self.chart_sessions.start(key,rev,instrument,interval,factory)
-        return {"started":started,"mode":"bounded_diagnostic","max_session_seconds":seconds,
+            mode="market_window_observation" if market_window else "bounded_diagnostic"
+            transport=market_chart_factory if market_window else chart_factory
+            factory=transport(access,row["canonical_account_id"],seconds=seconds)
+            started=self.chart_sessions.start(key,rev,instrument,interval,factory,mode=mode)
+        return {"started":started,"mode":mode,"max_session_seconds":seconds,
                 "execution_eligible":False,"live_orders_enabled":False}
 
     def groww_chart_snapshot(self,token,b):
@@ -420,7 +436,7 @@ class WorkspaceMixin:
             if row is None:raise Denied("not_found")
             result=self.chart_sessions.snapshot(FeedKey(owner,mid,"groww"),
                 self.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"])))
-            return {**result,"mode":"bounded_diagnostic","live_orders_enabled":False}
+            return {"mode":"bounded_diagnostic",**result,"live_orders_enabled":False}
 
     def stop_groww_chart(self,token,b):
         mid=uid(b["id"])
@@ -456,6 +472,8 @@ class WorkspaceMixin:
                     v=value, u=owner, i=mid, e=envelope, prior=prior)
                 if changed.rowcount != 1:
                     raise Denied("stale_or_missing")
+                # Stop the old revision before releasing the credential row lock.
+                self.chart_sessions.invalidate(owner=owner,account=mid)
             access=expiry=None
             try:
                 if saved:
