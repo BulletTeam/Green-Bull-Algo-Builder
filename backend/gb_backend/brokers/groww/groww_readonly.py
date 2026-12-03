@@ -306,6 +306,118 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
             "observed_at":ended.astimezone(dt.timezone.utc).isoformat(),
             "atomic_snapshot":False,"execution_eligible":False,"live_orders_enabled":False}
 
+def recover_order_execution(session,token,expected_ucc,expected,*,clock=None):
+    """Resolve a previously recorded reference without ever resending an order.
+
+    All original terms must have been retained by the trusted caller. An
+    absent/ambiguous reference is NOT evidence that a submission failed.
+    """
+    if not isinstance(expected,dict) or "order_id" in expected:
+        raise NeoError("invalid_execution_binding")
+    # Validate all terms before network access; placeholder is never sent.
+    terms=execution_binding(dict(expected,order_id="UNRESOLVED"))
+    clock=clock or (lambda:dt.datetime.now(dt.timezone.utc))
+    started=clock()
+    if (not isinstance(started,dt.datetime) or started.utcoffset() is None or
+            started.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()!=terms["session_day"]):
+        raise NeoError("execution_session_day_mismatch")
+    headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
+    ucc=client_code(expected_ucc)
+    profile=payload(session,headers,"/user/detail")
+    if not hmac.compare_digest(client_code(profile.get("ucc")),ucc):
+        raise NeoError("account_mismatch")
+    active=profile.get("active_segments")
+    if not isinstance(active,list) or terms["segment"] not in active:
+        raise NeoError("execution_segment_not_active")
+    body=payload(session,headers,"/order/status/reference/"+terms["reference"],{"segment":terms["segment"]})
+    if body.get("order_reference_id")!=terms["reference"]:
+        raise NeoError("execution_order_identity_mismatch")
+    terms["order_id"]=_order_id(body.get("groww_order_id"))
+    evidence=read_order_execution(session,token,ucc,terms,clock=clock)
+    ended=clock()
+    if not 0<=(ended-started).total_seconds()<=60:
+        raise NeoError("execution_observation_stale")
+    return evidence
+
+
+# Development transport. No UI, worker or environment option can enable this
+# gate. Changing it requires a separate reviewed certification change.
+LIVE_MUTATIONS_CERTIFIED=False
+
+def _mutation_ack(response,terms,*,creation):
+    """An acknowledgement is never fill/cancellation evidence."""
+    body=response.get("payload") if isinstance(response,dict) else None
+    if not isinstance(body,dict) or response.get("status")!="SUCCESS":
+        raise NeoError("submission_outcome_unknown")
+    try:oid=_order_id(body.get("groww_order_id"))
+    except NeoError:raise NeoError("submission_outcome_unknown") from None
+    if (creation and body.get("order_reference_id")!=terms["reference"]
+            or not creation and oid!=terms["order_id"]
+            or not isinstance(body.get("order_status"),str)
+            or not re.fullmatch(r"[A-Z_]{1,40}",body["order_status"])):
+        raise NeoError("submission_outcome_unknown")
+    return dict(reference=terms["reference"],order_id=oid,broker_status=body["order_status"],
+                state="awaiting_reconciliation",confirmed_fill=False,execution_eligible=False)
+
+
+def _post_mutation(session,token,ucc,terms,action,*,clock=None):
+    """Single attempt only, never auto-retry. Caller must journal BEFORE send.
+
+    Production is intentionally closed. Even a successful response must be
+    reconciled through the existing exact-order trade reader. The currently
+    immutable observation ledger does not support modifying order terms.
+    """
+    if not LIVE_MUTATIONS_CERTIFIED:raise NeoError("live_mutations_disabled")
+    clock=clock or (lambda:dt.datetime.now(dt.timezone.utc))
+    now=clock()
+    if (not isinstance(now,dt.datetime) or now.utcoffset() is None or
+            now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()!=terms["session_day"]):
+        raise NeoError("execution_session_day_mismatch")
+    headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json",
+             "Content-Type":"application/json","X-API-VERSION":"1.0"}
+    profile=payload(session,headers,"/user/detail")
+    if not hmac.compare_digest(client_code(profile.get("ucc")),client_code(ucc)):
+        raise NeoError("account_mismatch")
+    if not isinstance(profile.get("active_segments"),list) or terms["segment"] not in profile["active_segments"]:
+        raise NeoError("execution_segment_not_active")
+    if action=="create":
+        # Use a decimal JSON number rather than a binary float conversion.
+        body=dict(trading_symbol=terms["symbol"],quantity=terms["quantity"],
+                  validity="DAY",exchange=terms["exchange"],segment=terms["segment"],
+                  product=terms["product"],order_type="LIMIT",
+                  transaction_type=terms["side"].upper(),order_reference_id=terms["reference"])
+        raw=json.dumps(body,separators=(",",":"))[:-1]+',"price":'+terms["limit_price"]+'}'
+    elif action=="cancel":
+        raw=json.dumps(dict(segment=terms["segment"],groww_order_id=terms["order_id"]),separators=(",",":"))
+    else:raise NeoError("unsupported_execution_mutation")
+    try:
+        response=request(session,"POST",BASE+"/order/"+action,headers,data=raw)
+        return _mutation_ack(response,terms,creation=action=="create")
+    except NeoError:
+        # Even HTTP failures/timeouts may follow acceptance at the broker.
+        # Do not invent a rejection, refund, fill or safe-to-retry state.
+        raise NeoError("submission_outcome_unknown") from None
+
+
+def submit_limit_order(session,token,ucc,expected,*,clock=None):
+    """Closed production candidate for a previously journaled DAY limit order."""
+    if not LIVE_MUTATIONS_CERTIFIED:raise NeoError("live_mutations_disabled")
+    if not isinstance(expected,dict) or "order_id" in expected:
+        raise NeoError("invalid_execution_binding")
+    terms=execution_binding(dict(expected,order_id="UNRESOLVED"))
+    return _post_mutation(session,token,ucc,terms,"create",clock=clock)
+
+
+def cancel_limit_order(session,token,ucc,expected,*,clock=None):
+    """Closed production candidate; reconcile exact order before cancel."""
+    if not LIVE_MUTATIONS_CERTIFIED:raise NeoError("live_mutations_disabled")
+    terms=execution_binding(expected)
+    evidence=read_order_execution(session,token,ucc,terms,clock=clock)
+    if evidence["state"] not in ("accepted","partially_filled"):
+        raise NeoError("execution_cancel_not_open")
+    return _post_mutation(session,token,ucc,terms,"cancel",clock=clock)
+
+
 def fetch_reports(session,token,expected_ucc):
     expected_ucc=client_code(expected_ucc)
     token=secret(token)
