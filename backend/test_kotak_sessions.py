@@ -1,7 +1,7 @@
 import unittest
 import uuid
 from desk_auth import Denied
-from kotak_sessions import KotakSessions,TTL,COOLDOWN,CAPACITY
+from kotak_sessions import KotakSessions,TTL,COOLDOWN,CAPACITY,RENEW_GRACE
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -64,3 +64,36 @@ class Tests(unittest.TestCase):
         self.put(auto=True)
         self.now=TTL
         self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
+
+    def test_expired_auto_claim_once_without_session_material(self):
+        self.put(auto=True)
+        self.now=TTL
+        with self.assertRaisesRegex(Denied,"kotak_session_required"):self.take()
+        self.assertFalse(self.s.entries)
+        self.assertNotIn("fixture",repr(self.s.expired_auto))
+        self.assertTrue(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+        self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+
+    def test_no_renewal_after_explicit_revocation_manual_or_grace(self):
+        for kind in ("manual","stop","rotation","grace"):
+            with self.subTest(kind=kind):
+                self.s=KotakSessions(lambda:self.now)
+                self.now=0
+                self.put(auto=kind!="manual")
+                self.now=TTL
+                if kind=="stop":self.s.discard(owner=self.owner,account=self.account)
+                if kind=="rotation":
+                    self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,b"changed"))
+                if kind=="grace":self.now+=RENEW_GRACE
+                self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+
+    def test_expiry_marker_survives_normal_logout_but_not_logout_all(self):
+        self.put(auto=True)
+        self.now=TTL
+        self.s.discard(token=self.token)
+        self.assertTrue(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+        self.now=0
+        self.put(auto=True)
+        self.now=TTL
+        self.s.discard(owner=self.owner)
+        self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
