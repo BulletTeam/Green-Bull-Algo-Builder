@@ -12,6 +12,48 @@ from .shared import (
 
 
 class GrowwMixin:
+
+    def read_bound_groww_order_execution(self,owner,account_id,expected):
+        """Trusted host-only read for the independently chosen execution account.
+
+        Caller must obtain expected from an immutable broker-order binding,
+        not a historical Paper order or a browser request. Ordinary logout
+        is not a worker revocation. Never refresh or substitute a credential.
+        """
+        from uuid import UUID
+        from groww_readonly import read_order_execution
+        import requests
+        if not isinstance(owner,UUID) or not isinstance(account_id,UUID):
+            raise ValueError("trusted execution account required")
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        def binding():
+            with self.paper_worker_workspace(owner) as c:
+                row=q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+                    FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                    ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                    WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'""",
+                    u=owner,i=account_id).mappings().first()
+                if row is None or row["groww_session"] is None:
+                    raise Denied("connect_saved_broker_first")
+                envelope=bytes(row["envelope"]);issued=bytes(row["groww_session"])
+                status=self.groww_sessions.read(owner,account_id,envelope,issued)
+                if status is None:raise Denied("connect_saved_broker_first")
+                return row["canonical_account_id"],envelope,issued,status
+        try:
+            ucc,envelope,issued,status=binding()
+            with requests.Session() as session:
+                session.trust_env=False
+                evidence=read_order_execution(session,status.access,ucc,expected)
+            after=binding()
+            if after[:3]!=(ucc,envelope,issued):
+                raise Denied("stale_or_missing")
+            return {**evidence,"account_id":str(account_id)}
+        except NeoError as exc:
+            raise Denied("groww_"+str(exc)) from None
+        finally:
+            shared.GROWW_FETCH_LOCK.release()
+
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
         exchange=b.get("valuation_exchange")
