@@ -41,7 +41,7 @@ def list_runs(c,owner):
 
 def request_stop(c,owner,run_id):
     """Persist an idempotent, owner-scoped request, not an execution acknowledgement."""
-    row=q(c,"""SELECT status,stop_requested FROM gb_private.strategy_runs
+    row=q(c,"""SELECT status,stop_requested,snapshot->'stop_observed' AS stop_observed FROM gb_private.strategy_runs
                WHERE owner_id=:u AND run_id=:r FOR UPDATE""",u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     requested=row["stop_requested"]
@@ -50,7 +50,7 @@ def request_stop(c,owner,run_id):
                WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id)
         requested=True
     return {"run_id":str(run_id),"checkpoint_status":row["status"],"stop_requested":requested,
-            "worker_acknowledged":row["status"] in ("stopped","interrupted"),
+            "worker_acknowledged":requested and row["stop_observed"] is True and row["status"] in ("stopped","interrupted"),
             "live_orders_enabled":False}
 
 def checkpoint_chart(row,run_id):

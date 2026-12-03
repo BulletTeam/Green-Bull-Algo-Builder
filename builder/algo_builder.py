@@ -14166,7 +14166,7 @@ def paper_live(sess):
         slot["stop"]=True
         # Do not invent an exit or discard a previously modeled open position.
         has_position=bool(sess.get("open")) or any(t.get("open") for t in sess.get("today",[]))
-        sess.update(status="interrupted" if has_position else "stopped",
+        sess.update(stop_observed=True,status="interrupted" if has_position else "stopped",
                     msg="Stop observed; saved position retained" if has_position else "Stop observed; paper run stopped")
         return True
 
