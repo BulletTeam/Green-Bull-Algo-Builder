@@ -108,3 +108,30 @@ class ModelOrders(unittest.TestCase):
         self.assertTrue(first.keys()<=final.keys())
         self.assertEqual({r["event"]["basket_leg_index"] for r in final.values()},{0,1})
         self.assertEqual(sum(r["side"]=="buy" for r in final.values()),2)
+
+    def test_basket_partial_exit_uses_same_order_evidence(self):
+        self.contracts.append(dict(self.contracts[0],option_type="PE",groww_symbol="NSE-FIXTURE-PE",exchange_token="101"))
+        legs=[]
+        for typ in ("CE","PE"):
+            legs.append(dict(act="BUY",opt=typ,strike=24000,expiry="2026-12-10",
+                qty=130,lots=2,lot_size=65,entry_minute=self.start,entry=100,
+                exit_minute=self.start+1,exit=105,exit_is_mark=True,why="OPEN",
+                rem=1 if typ=="CE" else 2,
+                exit_details=([dict(kind="exit",minute=self.start+1,quantity=65,price=104)]
+                              if typ=="CE" else [])+
+                             [dict(kind="mark",minute=self.start+1,quantity=65 if typ=="CE" else 130,price=105)],
+                **{"in":"09:16"}))
+        self.s["today"]=[dict(basket=True,date="2026-12-03",case_index=0,
+                             entry_minute=self.start,open=True,legs=legs)]
+        first=self.plan()
+        self.assertEqual([d["event"]["phase"] for d in first.values()],["entry","partial","entry"])
+        legs[0]["exit_details"][-1]["price"]=110
+        self.assertEqual(first,self.plan())
+        legs[0]["rem"]=2
+        with self.assertRaisesRegex(ValueError,"remaining quantity mismatch"):self.plan()
+        legs[0]["rem"]=1
+        legs[0]["exit_details"][-1].update(kind="exit",price=110)
+        legs[0].update(rem=0,exit_is_mark=False)
+        final=self.plan()
+        self.assertTrue(first.keys()<=final.keys())
+        self.assertEqual(len(final),4)
