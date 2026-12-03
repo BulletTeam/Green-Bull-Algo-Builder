@@ -13540,7 +13540,7 @@ def paper_tick(sess, D, now):
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
-    b = int(np.searchsorted(D.t, now, "right"))
+    b = int(np.searchsorted(D.t, now, "left" if getattr(D,"_strict_paper",False) else "right"))
     sp = [[int(D.t[k] % 1440), float(D.c[k])] for k in range(a, b)]
     if len(sp) > 400:
         sp = sp[::len(sp) // 400 + 1] + [sp[-1]]
@@ -13825,7 +13825,7 @@ def start_replay_supervisor(directory):
         if sess["status"] != "running":
             archive_replay(sess)
             continue
-        sess["_prev"] = {_tkey(t): (bool(t["open"]), len(t.get("legs") or [None]))
+        sess["_prev"] = {_tkey(t): (bool(t["open"]), paper_progress_count(t))
                          for t in sess["today"]}
         launch_replay(sess, dataset, recovering=True)
 
@@ -14150,10 +14150,12 @@ class LiveState:
     def key_expiry(self, key):
         return self.expiry if len(key)==2 else dt.date.fromisoformat(key[2])
 
-    def checkpoint(self):
+    def checkpoint(self,through=None):
+        # A catch-up checkpoint must never contain candles from its future.
         result = {"expiry": self.expiry.isoformat() if self.expiry else None,
                   "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
-                  "options": [[*k, rows] for k, rows in self.opt.items()],
+                  "options": [[*k, rows if through is None else [r for r in rows if r[0]<through]]
+                              for k, rows in self.opt.items()],
                   "fetched": list(self.fetched)}
         if self.expiry_count==2:
             result["next_expiry"] = self.next_expiry.isoformat() if self.next_expiry else None
@@ -14305,7 +14307,10 @@ class LiveState:
         today = now // 1440
         i0 = int(np.searchsorted(Dh.day, today - 30, "left"))
         i1 = int(np.searchsorted(Dh.day, today, "left"))
-        a = np.array(self.spot, dtype="float64")
+        strict=getattr(self.feed,"strict_complete",False) is True
+        spot=[r for r in self.spot if r[0]<now] if strict else self.spot
+        if not spot:raise ValueError("No completed spot candle for requested minute")
+        a = np.array(spot, dtype="float64")
         t = np.r_[Dh.t[i0:i1], a[:, 0].astype("int64")]
         V = Data()
         V._bars, V._cache = {}, {}
@@ -14317,6 +14322,7 @@ class LiveState:
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
         V.opt_liq, V.opt_contract_lot = {}, {}
         for contract_key, rows in self.opt.items():
+            if strict:rows=[r for r in rows if r[0]<now]
             if not rows:
                 continue
             typ,stk=contract_key[:2]
@@ -14383,6 +14389,22 @@ def live_selftest(inst, provider="upstox"):
     return {"checks": out, "all_ok": all(c["ok"] for c in out)}
 
 
+PAPER_RECOVERY_MAX_GAP=30
+
+
+def paper_recovery_minutes(last,now,*,bound,restoring):
+    """Only authenticated Paper recovery may replay a bounded missed interval.
+    Live broker execution must never reuse this synthetic catch-up rule.
+    """
+    if last<0:return (now,)
+    if last//1440!=now//1440 or now<last:
+        raise ValueError("Paper minute boundary changed")
+    gap=now-last
+    allowed=PAPER_RECOVERY_MAX_GAP if bound and restoring else 1
+    if gap>allowed:raise ValueError("Paper recovery time gap")
+    return range(last+1,now+1)
+
+
 def paper_live(sess):
     """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
     D = sess.get("_data") or DATA["D"]
@@ -14426,6 +14448,7 @@ def paper_live(sess):
     sleeper = sess.get("_sleep") or (sess["_wake"].wait if "_wake" in sess else isleep)
     last_now = sess.get("now") or -1
     restoring = last_now >= 0
+    bound=binding.get("authority")=="postgresql"
     fails = sess.get("feed_failures", 0)
     def bound_stop():
         if binding.get("authority")!="postgresql":return False
@@ -14441,7 +14464,13 @@ def paper_live(sess):
         if bound_stop():return
         now, sec = clock()
         mod = now % 1440
-        if now // 1440 != sess.get("feed_day", now // 1440) or (last_now >= 0 and not last_now <= now <= last_now + 1):
+        try:
+            if now // 1440 != sess.get("feed_day", now // 1440):
+                raise ValueError("Paper session day changed")
+            minutes=paper_recovery_minutes(last_now,now,bound=bound,restoring=restoring)
+            if restoring and bound and now%1440>=sq:
+                raise ValueError("Recovery square-off boundary reached")
+        except ValueError:
             if restoring:
                 sess["feed_recovery"].update(result="time_gap", observed_minute=now)
             sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
@@ -14519,37 +14548,54 @@ def paper_live(sess):
             if any(r[5] is None for r in LS.spot) and uses_volume(sess["settings"]["cases"]):
                 sess.update(status="interrupted", msg="Groww index volume unavailable for the selected strategy")
                 return
-        Dl = LS.build(D, now)
         if restoring:
-            matched = clean(paper_eval(Dl, sess["settings"], last_now)) == clean(sess["today"])
+            # Evaluate the previous checkpoint with only candles that had
+            # completed then. Current full-day bars may include missed minutes.
+            old_view=LS.build(D,last_now) if bound else LS.build(D,now)
+            matched = clean(paper_eval(old_view, sess["settings"], last_now)) == clean(sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
                 return
-            restoring = False
         if bound_stop():return
-        bound=binding.get("authority")=="postgresql"
         if bound:
-            # Stage the existing evaluator; publish only after atomic order
-            # ledger and checkpoint commit. Never discard prior positions.
-            candidate={k:(v if k.startswith("_") else copy.deepcopy(v)) for k,v in sess.items()}
-            candidate["_prev"]=copy.deepcopy(sess.get("_prev",{}))
-            today=paper_tick(candidate,Dl,now)
-            candidate["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
-            candidate["chart_spot"]=feed.spot_identity()
-            candidate["_feed_cache"]={**LS.checkpoint(),"binding":binding}
-            candidate["msg"]="Running · committed paper model evidence"
-            try:
-                replay_store_for(sess).save(candidate,model_contracts=feed.mapping["options"],exchange=feed.exchange)
-            except (ValueError,KeyError,TypeError):
-                sess.update(status="interrupted",msg="Model execution validation or risk policy rejected the tick; saved state retained")
-                return
-            with PLOCK:sess.update(candidate)
-            if sess.get("_killnow"):
-                sess.pop("_killnow")
-                sess.update(status="interrupted",msg="Paper loss limit reached; committed position retained for review",killed=True)
-                return
+            # A recovered Paper worker replays missed completed minutes one at
+            # a time, never inserting historical events in a single later tick.
+            # Each synthetic tick is version-fenced and committed separately.
+            recovering=restoring
+            catchup=bool(recovering and now>last_now+1)
+            for step in minutes:
+                if bound_stop():return
+                if paper_feed_binding(sess)!=binding:
+                    sess.update(status="interrupted",msg="Bound broker session changed; saved position retained")
+                    return
+                Dl=LS.build(D,step)
+                candidate={k:(v if k.startswith("_") else copy.deepcopy(v)) for k,v in sess.items()}
+                candidate["_prev"]=copy.deepcopy(sess.get("_prev",{}))
+                today=paper_tick(candidate,Dl,step)
+                candidate["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<step]
+                candidate["chart_spot"]=feed.spot_identity()
+                candidate["_feed_cache"]={**LS.checkpoint(through=step),"binding":binding}
+                if recovering:
+                    candidate["feed_recovery"].update(result=("catching_up" if step<now else
+                                      "caught_up" if catchup else "matched"),replayed_through=step,
+                                      synthetic_only=True)
+                candidate["msg"]="Running · committed paper model evidence"
+                try:
+                    replay_store_for(sess).save(candidate,model_contracts=feed.mapping["options"],exchange=feed.exchange)
+                except (ValueError,KeyError,TypeError):
+                    sess.update(status="interrupted",msg="Model execution validation or risk policy rejected the tick; saved state retained")
+                    return
+                with PLOCK:sess.update(candidate)
+                last_now=step
+                if sess.get("_killnow"):
+                    sess.pop("_killnow")
+                    sess.update(status="interrupted",msg="Paper loss limit reached; committed position retained for review",killed=True)
+                    return
+            restoring=False
         else:
+            restoring=False
+            Dl=LS.build(D,now)
             today=paper_tick(sess,Dl,now)
             if sess.get("_killnow"):
                 paper_kill_finish(sess,today,sess.pop("_killnow"))
@@ -14634,8 +14680,10 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
         raise ValueError("Saved strategy, route or historical data changed")
     now=(clock or ist_now)()[0];last=sess.get("now")
     if (sess.get("feed_day")!=now//1440 or now%1440>=hm(sess["settings"]["general"]["sqoff"])
-            or type(last) is not int or (last and not last<=now<=last+1)):
+            or type(last) is not int or last<0):
         raise ValueError("Recovery time gap; retain checkpoint for review")
+    if last:
+        paper_recovery_minutes(last,now,bound=True,restoring=True)
     if last and (not isinstance(sess.get("_feed_cache"),dict)
                  or sess["_feed_cache"].get("binding")!=binding):
         raise ValueError("Missing saved feed evidence")
