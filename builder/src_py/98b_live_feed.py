@@ -313,12 +313,17 @@ class LiveState:
         _spot_finish(V, lambda *x: None, view=True)
         ex = day_int(self.expiry.isoformat())
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
+        V.opt_liq, V.opt_contract_lot = {}, {}
         lo = hi = None
         for (typ, stk), rows in self.opt.items():
             if not rows:
                 continue
             b = np.array(rows, dtype="float64")
-            V.opt[(ex, typ, float(stk))] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
+            key=(ex,typ,float(stk))
+            V.opt[key] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
+            V.opt_liq[key] = (b[:,5].copy() if b.shape[1]>5 else None,None,1)
+            if self.contracts[(typ,stk)][1]:
+                V.opt_contract_lot[key] = int(self.contracts[(typ,stk)][1])
             lo = int(b[0, 0]) if lo is None else min(lo, int(b[0, 0]))
             hi = int(b[-1, 0]) if hi is None else max(hi, int(b[-1, 0]))
             if self.contracts[(typ, stk)][1]:
