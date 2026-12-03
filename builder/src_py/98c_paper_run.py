@@ -27,6 +27,7 @@ def paper_live(sess):
     LS.slot = slot
     if binding.get("authority")=="postgresql":
         LS.basket_offsets=bound_basket_offsets(sess["settings"])
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -72,7 +73,8 @@ def paper_live(sess):
             for _o in sess.get("today",[]):
                 if not _o.get("open"):continue
                 if _o.get("basket"):
-                    LS.hold_keys.update((lg["opt"],float(lg["strike"])) for lg in _o["legs"] if lg.get("exit_is_mark"))
+                    LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
+                                        for lg in _o["legs"] if lg.get("exit_is_mark"))
                 else:
                     _p=_o["side"].split()
                     if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
@@ -270,7 +272,7 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
 
 def bound_basket_offsets(st):
     """Use the existing basket engine; reject features it cannot model faithfully
-    with the currently bound near-expiry complete-minute feed."""
+    with the currently bound complete-minute feed."""
     offsets=set()
     for case in st["cases"]:
         if not case["on"] or len(case["legs"])<2:continue
@@ -280,12 +282,12 @@ def bound_basket_offsets(st):
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
         for leg in case["legs"]:
-            if leg["exp"]!="near" or leg["strike"]["mode"]!="offset":
-                raise ValueError("Basket runtime requires near-expiry fixed strike offsets")
+            if leg["exp"] not in ("near","next") or leg["strike"]["mode"]!="offset":
+                raise ValueError("Basket runtime requires listed near/next expiry fixed strike offsets")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
                     or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
                 raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
-            offsets.add((leg["opt"],int(leg["strike"]["off"])))
+            offsets.add((leg["opt"],int(leg["strike"]["off"]),leg["exp"]))
     return sorted(offsets)
 
 
