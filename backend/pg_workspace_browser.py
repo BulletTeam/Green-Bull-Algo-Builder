@@ -44,6 +44,33 @@ def exercise_browser(pools,directory,root):
             login("alice")
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
+            # Synthetic UI-only routing fixture: exercise rendering and the exact
+            # selected account/revision body without contacting a real broker.
+            page.evaluate("""()=>renderPaperFeed([{id:'fixture-upstox',provider:'upstox',account:'UPSTOX',configured:true}],{data_mode:'own',data_account_id:'fixture-upstox',revision:9})""")
+            expect(page.locator("#paperFeedForm")).to_be_hidden()
+            expect(page.locator("#paperFeedSource")).to_contain_text("Feed check unsupported")
+            page.evaluate("""()=>renderPaperFeed([{id:'fixture-groww',provider:'groww',account:'GROWW',configured:true}],{data_mode:'own',data_account_id:'fixture-groww',revision:10})""")
+            expect(page.locator("#paperFeedForm")).to_be_visible()
+            requests=[]
+            def paper_fixture(route):
+                requests.append(route.request.post_data_json)
+                route.fulfill(json={"data_account_id":"fixture-groww","routing_revision":10,
+                    "spot_ready":True,"option_ready":False,"expiry":"2026-12-10","options":[],
+                    "paper_ready":False,"execution_eligible":False,"live_orders_enabled":False})
+            page.route("**/api/workspace/paper/feed-probe",paper_fixture)
+            page.locator("#paperFeedSymbol").fill("NIFTY")
+            page.locator("#paperFeedToken").fill("26000")
+            page.locator("#paperFeedForm button").click()
+            expect(page.locator("#paperFeedResult")).to_contain_text("Spot sample: Available")
+            expect(page.locator("#paperFeedResult")).to_contain_text("Option sample: Missing or incomplete")
+            expect(page.locator("#paperFeedResult")).to_contain_text("strategy not started")
+            assert requests==[{"id":"fixture-groww","routing_revision":10,"exchange":"NSE",
+                              "spot_symbol":"NIFTY","spot_token":"26000","min_dte":0}]
+            page.locator("#paperFeedToken").fill("26001")
+            expect(page.locator("#paperFeedResult")).to_be_empty()
+            page.unroute("**/api/workspace/paper/feed-probe")
+            page.evaluate("clearPaperFeed()")
+            expect(page.locator("#paperFeedForm")).to_be_hidden()
             page.locator('#holding [name=symbol]').fill("BROWSER")
             page.locator('#holding [name=quantity]').fill("5")
             page.locator('#holding [name=average_price]').fill("12.5")
