@@ -2,9 +2,10 @@
 from datetime import date
 from uuid import uuid4
 import unittest
+import copy
 from unittest.mock import MagicMock, patch
 from decimal import Decimal
-from gb_backend.execution.strategy_model_orders import model_orders, commit_model_orders
+from gb_backend.execution.strategy_model_orders import model_orders, commit_model_orders, verify_model_checkpoint
 
 class ModelOrders(unittest.TestCase):
     def setUp(self):
@@ -135,3 +136,79 @@ class ModelOrders(unittest.TestCase):
         final=self.plan()
         self.assertTrue(first.keys()<=final.keys())
         self.assertEqual(len(final),4)
+
+    def test_recovery_reconciles_open_runner_without_replaying_prior_fills(self):
+        owner,account=uuid4(),uuid4()
+        module="gb_backend.execution.strategy_model_orders"
+        c=MagicMock()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        states={}
+        def filled(_c,_owner,event):
+            state={"state":"simulated_filled","filled_quantity":event.quantity,
+                   "filled_notional":str(Decimal(event.price)*event.quantity),
+                   "request_id":str(event.request_id),"account_id":str(account),
+                   "remaining_quantity":0,"execution_mode":"paper",
+                   "synthetic_only":True,"live_orders_enabled":False}
+            states[event.request_id]=state
+            return state
+        with patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}), \
+             patch(module+".record_paper_event",side_effect=filled):
+            summary=commit_model_orders(c,owner,self.run,account,
+                 {"execution_started_minute":self.start},self.s,self.contracts,"NSE")
+        self.s["execution_evidence"]=summary
+        rows=[dict(request_id=rid,account_id=account,segment="FNO",symbol=d["contract"]["groww_symbol"],
+                   exchange="NSE",side=d["side"],quantity=d["quantity"],limit_price=Decimal(d["price"]),
+                   contract_identity=d["contract"],model_event=d["event"]) for rid,d in self.plan().items()]
+        c.reset_mock()
+        c.execute.return_value.mappings.return_value.all.return_value=rows
+        with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
+             patch(module+".begin_paper_intent") as begin, patch(module+".record_paper_event") as fill:
+            verified=verify_model_checkpoint(c,owner,self.run,account,self.s,self.contracts,"NSE")
+            self.assertEqual(verified,summary)
+            self.assertEqual(verified["open_legs"][0]["qty"],65)
+            begin.assert_not_called();fill.assert_not_called()
+            self.assertFalse(any("INSERT" in str(call.args[0]) for call in c.execute.call_args_list))
+            # Missing historical evidence cannot be repaired by a new simulated fill.
+            c.execute.return_value.mappings.return_value.all.return_value=rows[:-1]
+            with self.assertRaisesRegex(ValueError,"missing an order"):
+                verify_model_checkpoint(c,owner,self.run,account,self.s,self.contracts,"NSE")
+            c.execute.return_value.mappings.return_value.all.return_value=rows
+            tampered=copy.deepcopy(self.s)
+            tampered["execution_evidence"]["open_legs"][0]["qty"]=130
+            with self.assertRaisesRegex(ValueError,"position or marker"):
+                verify_model_checkpoint(c,owner,self.run,account,tampered,self.contracts,"NSE")
+            rid=rows[0]["request_id"];states[rid]["synthetic_only"]=False
+            with self.assertRaisesRegex(ValueError,"scope or provenance"):
+                verify_model_checkpoint(c,owner,self.run,account,self.s,self.contracts,"NSE")
+            states[rid]["synthetic_only"]=True
+            begin.assert_not_called();fill.assert_not_called()
+
+        # After a verified recovery, only the next new exit is committed;
+        # prior entry/partial event IDs and quantities are unchanged.
+        candidate=copy.deepcopy(self.s)
+        candidate["now"]+=1
+        candidate["today"][0]["open"]=False
+        candidate["today"][0]["rem"]=0
+        candidate["today"][0]["exit_details"][-1].update(kind="exit",minute=self.start+2,price=110)
+        with patch(module+".read_paper_intent",side_effect=lambda _c,_o,rid:states[rid]), \
+             patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}) as begin, \
+             patch(module+".record_paper_event",side_effect=filled) as fill:
+            final=commit_model_orders(c,owner,self.run,account,self.s,candidate,self.contracts,"NSE")
+        self.assertEqual(final["open_legs"],[])
+        self.assertEqual(final["committed_orders"],3)
+        self.assertEqual(final["committed_markers"][:2],summary["committed_markers"])
+        begin.assert_called_once();fill.assert_called_once()
+
+    def test_uninitialized_recovery_rejects_unexpected_order_or_open_position(self):
+        c=MagicMock()
+        owner,account=uuid4(),uuid4()
+        initial=dict(now=0,execution_started_minute=self.start,closed=[],today=[],open=None)
+        c.execute.return_value.scalar.return_value=None
+        self.assertIsNone(verify_model_checkpoint(c,owner,self.run,account,initial,self.contracts,"NSE"))
+        c.execute.return_value.scalar.return_value=1
+        with self.assertRaisesRegex(ValueError,"uninitialized run"):
+            verify_model_checkpoint(c,owner,self.run,account,initial,self.contracts,"NSE")
+        c.execute.return_value.scalar.return_value=None
+        initial["today"]=[self.t]
+        with self.assertRaisesRegex(ValueError,"uninitialized run"):
+            verify_model_checkpoint(c,owner,self.run,account,initial,self.contracts,"NSE")

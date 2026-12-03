@@ -191,6 +191,7 @@ class PgPaperCheckpoints:
         self.lock=Lock()
         self.run_id=None
         self.version=None
+        self.recovery_pending=False
 
     def _scope(self,sess):
         if (sess.get("_uid")!=str(self.owner) or sess.get("execution_mode")!="paper"
@@ -241,14 +242,18 @@ class PgPaperCheckpoints:
                 # feed itself still requires the active-owner authorization.
                 with self.auth.workspaces.workspace(self.owner) as c:
                     if model_contracts is not None:
-                        from gb_backend.execution.strategy_model_orders import commit_model_orders
+                        from gb_backend.execution.strategy_model_orders import commit_model_orders,verify_model_checkpoint
                         row=q(c,"""SELECT snapshot,stop_requested,status,version
                             FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r FOR UPDATE""",
                             u=self.owner,r=run_id).mappings().first()
                         if (row is None or row["version"]!=self.version or row["status"]!="running"
                                 or row["stop_requested"]):
                             raise ValueError("model checkpoint no longer active")
-                        summary=commit_model_orders(c,self.owner,run_id,UUID(self.binding["execution_account_id"]),
+                        account=UUID(self.binding["execution_account_id"])
+                        if self.recovery_pending:
+                            verify_model_checkpoint(c,self.owner,run_id,account,
+                                                    row["snapshot"],model_contracts,exchange)
+                        summary=commit_model_orders(c,self.owner,run_id,account,
                             row["snapshot"],json.loads(raw),model_contracts,exchange)
                         snapshot["execution_evidence"]=summary
                         raw=encode()
@@ -260,7 +265,9 @@ class PgPaperCheckpoints:
                         status=sess["status"],snapshot=raw).scalar()
                     if version is None:raise RuntimeError("paper checkpoint conflict")
                 self.version=version
-                if model_contracts is not None:sess["execution_evidence"]=summary
+                if model_contracts is not None:
+                    sess["execution_evidence"]=summary
+                    self.recovery_pending=False
 
     def claim_recovery(self,sess,version):
         with self.lock:
@@ -280,6 +287,7 @@ class PgPaperCheckpoints:
                      RETURNING version""",u=self.owner,r=run_id,v=version,ttl=RECOVERY_SECONDS).scalar()
                 if new is None:raise Denied("recovery_not_available")
             self.run_id,self.version=run_id,new
+            self.recovery_pending=True
 
     def stop_requested(self):
         # Every loop boundary is a database-clock heartbeat, with version fencing.

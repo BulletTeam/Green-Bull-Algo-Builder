@@ -152,7 +152,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     if len(result)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
     return result
 
-def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,exchange):
+def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,exchange,*,verify_only=False):
     # The caller locks and version-checks the strategy row in this transaction.
     c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":"intent:"+str(owner)})
     desired=model_orders(run_id,snapshot,contracts,exchange)
@@ -162,6 +162,8 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
     old={r["request_id"]:r for r in rows}
     if len(rows)>MAX_ORDERS or not old.keys()<=desired.keys():
         raise ValueError("previous model order disappeared")
+    if verify_only and old.keys()!=desired.keys():
+        raise ValueError("saved model ledger missing an order")
     previous_minute=previous.get("now") or snapshot["execution_started_minute"]
     if previous.get("execution_started_minute")!=snapshot["execution_started_minute"]:
         raise ValueError("model start boundary changed")
@@ -182,6 +184,7 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
                 raise ValueError("previous model order revised")
             state=read_paper_intent(c,owner,rid)
         else:
+            if verify_only:raise ValueError("saved model ledger missing an order")
             if d["event"]["minute"]<previous_minute:
                 raise ValueError("late historical model event")
             c.execute(text("""INSERT INTO gb_private.order_intents(
@@ -199,6 +202,12 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
                 raise ValueError("model order blocked by configured policy")
             state=record_paper_event(c,owner,SimulationEvent(owner,account,rid,
                     uuid5(rid,"paper-model-fill"),0,"fill",i.quantity,i.limit_price))
+        if verify_only and (not isinstance(state,dict) or state.get("execution_mode")!="paper"
+                or state.get("synthetic_only") is not True
+                or state.get("live_orders_enabled") is not False
+                or state.get("request_id")!=str(rid) or state.get("account_id")!=str(account)
+                or state.get("remaining_quantity")!=0):
+            raise ValueError("saved model fill scope or provenance mismatch")
         if (state is None or state["state"]!="simulated_filled" or state["filled_quantity"]!=i.quantity
                 or Decimal(state["filled_notional"])!=Decimal(i.limit_price)*i.quantity):
             raise ValueError("model order ledger does not reconcile")
@@ -221,7 +230,30 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
             }
         else:
             positions[key]["qty"] -= filled
-    return {"source":"paper_model_ledger","committed_orders":len(desired),
+    summary={"source":"paper_model_ledger","committed_orders":len(desired),
             "open_legs":[leg for leg in positions.values() if leg["qty"] > 0],
             "committed_markers":committed_markers,
             "synthetic_only":True,"live_orders_enabled":False}
+
+
+    if verify_only and previous.get("execution_evidence")!=summary:
+        raise ValueError("saved model position or marker evidence changed")
+    return summary
+
+
+def verify_model_checkpoint(c,owner,run_id,account,snapshot,contracts,exchange):
+    """Read and reconcile every prior committed intent, fill and position.
+
+    Called inside the existing version-fenced checkpoint transaction before
+    any next model order. A missing historical event is never recreated.
+    """
+    if not snapshot.get("now"):
+        # The initial unexecuted run is permitted only with no prior orders.
+        c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":"intent:"+str(owner)})
+        exists=c.execute(text("""SELECT 1 FROM gb_private.order_intents
+            WHERE owner_id=:u AND strategy_run_id=:r LIMIT 1"""),
+            {"u":owner,"r":run_id}).scalar()
+        if exists or snapshot.get("closed") or snapshot.get("today") or snapshot.get("open"):
+            raise ValueError("uninitialized run contains prior orders or positions")
+        return None
+    return commit_model_orders(c,owner,run_id,account,snapshot,snapshot,contracts,exchange,verify_only=True)

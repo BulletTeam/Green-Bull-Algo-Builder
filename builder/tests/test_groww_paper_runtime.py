@@ -243,3 +243,98 @@ class GrowwBuilderTests(unittest.TestCase):
         raw["rules"]={"reentry_max":1}
         with self.assertRaisesRegex(ValueError,"Partial basket targets"):
             result(te+3)
+
+    def test_same_day_open_position_recovery_catches_up_each_completed_minute(self):
+        import copy
+        import hashlib
+        import json
+        from uuid import uuid4
+        from unittest.mock import Mock
+        first=self.minute
+        target=first+4  # More than the old one-minute recovery bound.
+        owner=str(uuid4())
+        route={"live_orders_enabled":False,"source_role":"primary",
+               "providers":{"data_account_id":"groww"}}
+        binding={"authority":"postgresql","provider":"groww","owner":owner,
+                 "instrument":"N50","route":route}
+        history=gb.Data()
+        history.t=gb.np.array([first-1442,first-1441],dtype="int64")
+        history.o=history.c=gb.np.array([24000.,24000.])
+        history.h=history.o+1;history.l=history.o-1;history.v=gb.np.array([10.,10.])
+        history.day=history.t//1440;history.du=gb.np.unique(history.day)
+        history.base=1;history.opt={};history.exp_range={};history.exp_lot={}
+        raw={"general":{"tf":1,"sqoff":"09:25","win_from":"09:15","win_to":"09:17",
+                        "max_trades":1,"lots":2,"slip":0,"brokerage":0,"charges_pct":0},
+             "cases":[{"name":"Recovery","trigger":"time","entry_time":"09:16",
+                       "entry":[],"exit":[],"time_stop":4,
+                       "strike":{"mode":"offset","off":0},"sl":{"mode":"none"},"tp":{"mode":"none"}}]}
+        original=self.feed.candle_reader
+        def read(session,token,ucc,**kw):
+            result=original(session,token,ucc,**kw)
+            if kw["segment"]=="FNO":
+                result["rows"]=[(r[0],100.,101.,99.,100.,10) for r in result["rows"]]
+            return result
+        self.feed.candle_reader=read
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(raw)
+            self.state.basket_offsets=gb.bound_basket_offsets(st)
+            self.state.basket_dynamic=gb.bound_basket_dynamic(st)
+            self.assertTrue(self.state.refresh(first))
+            D=self.state.build(history,first)
+            sess=dict(id=str(uuid4()),name="Recovery",_uid=owner,mode="live",execution_mode="paper",
+                      status="running",live_orders_enabled=False,inst="N50",feed="groww",
+                      settings=st,band=0,feed_binding=binding,feed_day=first//1440,
+                      execution_started_minute=first-2,now=0,closed=[],today=[],open=None,
+                      events=[],spot=[],mtm=[],day_pnl=0)
+            sess["_checkpoint_store"]=Mock()  # suppress legacy alerts in fixture
+            gb.paper_tick(sess,D,first)
+            self.assertTrue(sess["open"]["open"])
+            saved=copy.deepcopy({k:v for k,v in sess.items() if not k.startswith("_")})
+            saved["_feed_cache"]={**self.state.checkpoint(),"binding":binding}
+            saved.update(replay_data_sha256=gb.replay_dataset_digest(history),
+                         strategy_revision=hashlib.sha256(json.dumps(st,sort_keys=True,
+                         separators=(",",":"),allow_nan=False).encode()).hexdigest())
+            # New transport object simulates process restart; same exact account.
+            fresh=GrowwPaperFeed(lambda:("fixture-token","FIXTURE"),catalog_loader=catalog,
+                                candle_reader=read,session_factory=Session,pause=lambda _:None)
+            store=Mock()
+            saved_steps=[]
+            def save(candidate,**kwargs):
+                for row in candidate["chart_bars"]:
+                    self.assertLess(row[0],candidate["now"])
+                for row in candidate["_feed_cache"]["options"]:
+                    self.assertTrue(all(bar[0]<candidate["now"] for bar in row[-1]))
+                saved_steps.append(copy.deepcopy({k:v for k,v in candidate.items() if not k.startswith("_")}))
+            store.save.side_effect=save
+            store.stop_requested.return_value=False
+            # Exercise the actual recovery entrypoint and evaluator loop without
+            # spawning a background thread or accessing any broker/database.
+            resumed={}
+            def launch(s,dataset,recovering=False):
+                self.assertTrue(recovering)
+                s["_slot"]={"stop":False}
+                resumed.update(s=s)
+                s["_data"]=dataset
+                s["_sleep"]=lambda _ : s["_slot"].update(stop=True)
+                gb.paper_live(s)
+            with patch.object(gb,"launch_replay",side_effect=launch):
+                gb.recover_bound_paper_run(owner,route,fresh,store,history,saved,7,
+                                           clock=lambda:(target,59))
+            store.claim_recovery.assert_called_once()
+            self.assertEqual([s["now"] for s in saved_steps],list(range(first+1,target+1)))
+            self.assertEqual(saved_steps[-1]["feed_recovery"]["result"],"caught_up")
+            self.assertTrue(saved_steps[-1]["feed_recovery"]["synthetic_only"])
+            self.assertFalse(saved_steps[-1]["live_orders_enabled"])
+            self.assertIsNone(saved_steps[-1]["open"])
+            self.assertEqual([e["k"] for e in saved_steps[-1]["events"]],["ENTRY","EXIT"])
+            self.assertEqual(saved_steps[-1]["today"][0]["exit_details"][-1]["minute"],first+3)
+            self.assertEqual(saved_steps[-1]["today"][0]["qty"],saved["open"]["qty"])
+
+    def test_recovery_window_rejects_nonrecovery_cross_day_and_unbounded_gap(self):
+        m=self.minute
+        self.assertEqual(list(gb.paper_recovery_minutes(m,m+4,bound=True,restoring=True)),
+                         list(range(m+1,m+5)))
+        for end,bound,restoring in [(m+4,True,False),(m+4,False,True),
+                                     (m+31,True,True),(m+1440,True,True),(m-1,True,True)]:
+            with self.assertRaises(ValueError):
+                gb.paper_recovery_minutes(m,end,bound=bound,restoring=restoring)

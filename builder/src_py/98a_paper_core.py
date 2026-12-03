@@ -114,7 +114,7 @@ def paper_tick(sess, D, now):
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
-    b = int(np.searchsorted(D.t, now, "right"))
+    b = int(np.searchsorted(D.t, now, "left" if getattr(D,"_strict_paper",False) else "right"))
     sp = [[int(D.t[k] % 1440), float(D.c[k])] for k in range(a, b)]
     if len(sp) > 400:
         sp = sp[::len(sp) // 400 + 1] + [sp[-1]]

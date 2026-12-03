@@ -29,3 +29,55 @@ class Tests(unittest.TestCase):
         with self.assertRaises(Denied):checkpoint_chart(row,uuid4())
         row["execution_mode"]="live"
         with self.assertRaises(Denied):checkpoint_chart(row,rid)
+
+
+    def test_recovered_tick_reconciles_prior_ledger_before_any_commit(self):
+        import copy
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock,patch
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,account,rid=uuid4(),uuid4(),uuid4()
+        route={"live_orders_enabled":False,"execution_account_id":str(account)}
+        saved={"id":str(rid),"execution_mode":"paper","mode":"live","live_orders_enabled":False,
+               "status":"running","now":100,"closed":[],"today":[],"open":None,
+               "feed_binding":{"owner":str(owner),"route":route}}
+        candidate=dict(copy.deepcopy(saved),_uid=str(owner),now=101)
+        row=dict(snapshot=saved,stop_requested=False,status="running",version=8)
+        c=MagicMock()
+        c.execute.return_value.mappings.return_value.first.return_value=row
+        c.execute.return_value.scalar.return_value=9
+        outcomes=[]
+        @contextmanager
+        def transaction(u):
+            self.assertEqual(u,owner)
+            try:yield c
+            except BaseException:
+                outcomes.append("rollback")
+                raise
+            else:outcomes.append("commit")
+        auth=SimpleNamespace(workspaces=SimpleNamespace(workspace=transaction))
+        store=PgPaperCheckpoints(auth,owner,route)
+        store.run_id=rid;store.version=8;store.recovery_pending=True
+        module="gb_backend.execution.strategy_model_orders"
+        summary={"source":"paper_model_ledger","open_legs":[]}
+        with patch(module+".verify_model_checkpoint",side_effect=ValueError("missing evidence")) as verify, \
+             patch(module+".commit_model_orders") as commit:
+            with self.assertRaisesRegex(ValueError,"missing evidence"):
+                store.save(candidate,model_contracts=[],exchange="NSE")
+            verify.assert_called_once()
+            commit.assert_not_called()
+            self.assertEqual(store.version,8)
+            self.assertTrue(store.recovery_pending)
+            self.assertNotIn("execution_evidence",candidate)
+        with patch(module+".verify_model_checkpoint") as verify, \
+             patch(module+".commit_model_orders",return_value=summary) as commit:
+            order=MagicMock()
+            order.attach_mock(verify,"verify")
+            order.attach_mock(commit,"commit")
+            store.save(candidate,model_contracts=[],exchange="NSE")
+            self.assertEqual([call[0] for call in order.mock_calls],["verify","commit"])
+            self.assertEqual(candidate["execution_evidence"],summary)
+            self.assertEqual(store.version,9)
+            self.assertFalse(store.recovery_pending)
+        self.assertEqual(outcomes,["rollback","commit"])
