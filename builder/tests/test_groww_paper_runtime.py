@@ -93,3 +93,32 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(restored.contracts[("CE",24000.)][1],65)
         with self.assertRaisesRegex(ValueError,"expiry selection changed"):
             gb.LiveState(self.feed,"N50",0,0).restore(saved)
+        # Build the same dataset the authenticated supervisor hands to the
+        # existing basket evaluator; equal strikes remain distinct by expiry.
+        history=gb.Data()
+        history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+        history.o=history.c=gb.np.array([24000.,24000.])
+        history.h=history.o+1
+        history.l=history.o-1
+        history.v=gb.np.array([10.,10.])
+        history.day=history.t//1440
+        history.base=1
+        D=restored.build(history,self.minute+1)
+        near,far=map(gb.day_int,("2026-12-10","2026-12-17"))
+        self.assertEqual(D.expiries,[near,far])
+        self.assertEqual(D.opt_contract_lot[(near,"CE",24000.)],65)
+        self.assertEqual(D.opt_contract_lot[(far,"CE",24000.)],75)
+        raw={"entry":{"time":"09:16","max_dte":30},
+             "exit":{"time":"09:17"},
+             "general":{"slip":0,"brokerage":0,"charges_pct":0},
+             "legs":[dict(act="SELL",opt="CE",exp=0,lots=1,strike={"mode":"atm","val":0}),
+                     dict(act="BUY",opt="CE",exp=1,lots=1,strike={"mode":"atm","val":0})]}
+        result=gb.sell_backtest(D,raw,only_day=self.minute//1440,now=self.minute+1)
+        self.assertEqual(len(result["trades"]),1)
+        legs=result["trades"][0]["legs"]
+        self.assertEqual({(l["expiry"],l["qty"],l["lot_size"]) for l in legs},
+                         {("2026-12-10",65,65),("2026-12-17",75,75)})
+        self.assertTrue(all(l["liquidity"]["lot_status"]=="matches_stored_contract" for l in legs))
+        del D.opt_contract_lot[(far,"CE",24000.)]
+        with self.assertRaisesRegex(ValueError,"Exact basket contract lot unavailable"):
+            gb.sell_backtest(D,raw,only_day=self.minute//1440,now=self.minute+1)
