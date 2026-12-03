@@ -375,7 +375,7 @@ def exercise_browser(pools,directory,root):
                                        execution_account_id=fixture_execution,providers={"data_account_id":"groww"}),
                     execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
                         account_id=fixture_execution,execution_mode="live",live_orders_enabled=False,
-                        recorded_attempts=1,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0",
+                        session_day="2026-12-03",recorded_attempts=1,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0",
                         legs=[dict(contract=dict(symbol="NIFTYTEST"),entry_quantity=2,
                                    remaining_quantity=2,state="open")]),
                     markers=[dict(id="actual-fixture",kind="entry",time_ms=1796272200000,
@@ -394,6 +394,23 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#runStreamPanel")).to_be_visible()
             marker_ms=1796272200000
             candle_ms=marker_ms//60000*60000
+            def live_history_fixture(route):
+                assert route.request.post_data_json=={"run_id":fixture_run}
+                route.fulfill(json=dict(run_id=fixture_run,data_account_id=fixture_data,
+                    execution_account_id=fixture_execution,execution_mode="live",session_day="2026-12-03",
+                    live_orders_enabled=False,source="groww_completed_minute_history",
+                    marker_source="groww_order_trade_observation",run_checkpoint=True,
+                    instrument=["NSE","CASH","26000"],interval_seconds=60,
+                    continuity_verified=False,expected_minutes=375,missing_minutes=374,matched_markers=1,
+                    chart=dict(generation="history",closed=[dict(start_ms=candle_ms,open=24000,high=24002,low=23999,close=24001)],current=None),
+                    markers=[dict(kind="entry",time_ms=candle_ms+12000,source="groww_order_trade_observation",
+                                  contract_label="BUY NIFTYTEST",quantity=2,premium="99")]))
+            page.route("**/api/workspace/trading/history",live_history_fixture)
+            page.get_by_role("button",name="Load session history").click()
+            expect(page.locator("#advancedRunChart")).to_contain_text("Missing 374")
+            expect(page.locator("#advancedRunChart [data-actual-marker]")).to_have_count(1)
+            expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(0)
+            page.unroute("**/api/workspace/trading/history",live_history_fixture)
             def live_stream_fixture(route):
                 action=route.request.url.rsplit("/",1)[-1]
                 assert route.request.post_data_json=={"run_id":fixture_run}
