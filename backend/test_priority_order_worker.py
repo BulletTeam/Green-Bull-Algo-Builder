@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 from time import monotonic, sleep
 from uuid import uuid4
-from priority_order_worker import Intent, PriorityOrderWorker
+from priority_order_worker import Intent, PriorityOrderWorker, SimulationEvent
 
 
 class Tests(unittest.TestCase):
@@ -81,5 +81,78 @@ class Tests(unittest.TestCase):
         self.assertFalse(m['live_orders_enabled'])
         for kwargs in ({'quantity':True},{'limit_price':'NaN'},{'priority':True},{'side':'bad'}):
             with self.assertRaises(ValueError):self.intent(**kwargs)
+
+    def accepted(self, **kwargs):
+        w=self.worker()
+        i=self.intent(**kwargs)
+        w.submit(i);w.start();self.drain(w)
+        return w,i
+
+    def event(self,i,kind,version=0,**kwargs):
+        return SimulationEvent(i.owner,i.account,i.request_id,uuid4(),version,kind,**kwargs)
+
+    def test_partial_fill_and_cancel_preserve_quantity(self):
+        w,i=self.accepted(quantity=5)
+        first=self.event(i,'fill',quantity=2,price='99.50')
+        r=w.simulate_event(first)
+        self.assertEqual((r['state'],r['filled_quantity'],r['remaining_quantity'],r['filled_notional']),
+                         ('simulated_partially_filled',2,3,'199.00'))
+        self.assertEqual(w.simulate_event(first),r)
+        self.assertEqual(w.simulate_event(self.event(i,'cancel',1))['state'],'simulated_cancelled')
+        self.assertEqual(w.status(i.request_id)['filled_quantity'],2)
+        with self.assertRaises(ValueError):w.simulate_event(self.event(i,'fill',2,quantity=1,price='99'))
+        self.assertFalse(w.status(i.request_id)['live_orders_enabled'])
+
+    def test_unknown_requires_explicit_reconciliation(self):
+        w,i=self.accepted(quantity=4)
+        w.simulate_event(self.event(i,'unknown'))
+        with self.assertRaisesRegex(ValueError,'invalid fill'):
+            w.simulate_event(self.event(i,'fill',1,quantity=1,price='100'))
+        r=w.simulate_event(self.event(i,'reconcile_fill',1,quantity=1,price='100'))
+        self.assertEqual(r['state'],'simulated_unknown')
+        self.assertEqual(w.simulate_event(self.event(i,'confirm_open',2))['state'],'simulated_partially_filled')
+        r=w.simulate_event(self.event(i,'fill',3,quantity=3,price='100'))
+        self.assertEqual((r['state'],r['filled_quantity'],r['remaining_quantity']),('simulated_filled',4,0))
+
+    def test_scope_idempotency_and_stale_version(self):
+        w,i=self.accepted()
+        e=self.event(i,'unknown')
+        with self.assertRaisesRegex(ValueError,'scope'):
+            w.simulate_event(replace(e,account=uuid4()))
+        r=w.simulate_event(e)
+        with self.assertRaisesRegex(ValueError,'idempotency'):
+            w.simulate_event(replace(e,kind='cancel'))
+        with self.assertRaisesRegex(ValueError,'stale'):
+            w.simulate_event(self.event(i,'confirm_cancelled'))
+        self.assertEqual(w.status(i.request_id),r)
+
+    def test_limit_and_overfill_rejected_without_mutation(self):
+        for side,price in (('buy','101'),('sell','99')):
+            w,i=self.accepted(side=side)
+            old=w.status(i.request_id)
+            for event in (self.event(i,'fill',quantity=3,price='100'),
+                          self.event(i,'fill',quantity=1,price=price)):
+                with self.assertRaises(ValueError):w.simulate_event(event)
+                self.assertEqual(w.status(i.request_id),old)
+
+    def test_queued_blocked_and_rejected_not_fillable(self):
+        w=self.worker()
+        i=self.intent(quantity=20)
+        w.submit(i)
+        with self.assertRaises(ValueError):w.simulate_event(self.event(i,'fill',quantity=1,price='100'))
+        w.start();self.drain(w)
+        with self.assertRaises(ValueError):w.simulate_event(self.event(i,'fill',quantity=1,price='100'))
+        w,i=self.accepted()
+        self.assertEqual(w.simulate_event(self.event(i,'reject'))['state'],'simulated_rejected')
+        with self.assertRaises(ValueError):w.simulate_event(self.event(i,'unknown',1))
+
+    def test_unknown_cancel_preserves_book(self):
+        w,i=self.accepted(quantity=4)
+        w.simulate_event(self.event(i,'fill',quantity=1,price='100'))
+        w.simulate_event(self.event(i,'unknown',1))
+        r=w.simulate_event(self.event(i,'confirm_cancelled',2))
+        self.assertEqual((r['state'],r['filled_quantity'],r['filled_notional']),('simulated_cancelled',1,'100'))
+        self.assertTrue(r['synthetic_only'] and not r['execution_eligible'])
+
 
 if __name__=='__main__':unittest.main()
