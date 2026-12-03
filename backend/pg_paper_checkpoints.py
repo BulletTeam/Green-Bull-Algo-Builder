@@ -13,6 +13,7 @@ from sqlalchemy import text
 from desk_auth import Denied
 
 MAX_CHECKPOINT_BYTES=8*1024*1024
+RECOVERY_SECONDS=180
 
 def q(c,s,/,**p):return c.execute(text(s),p)
 
@@ -31,13 +32,44 @@ IST_SHIFT_MS=19800000
 
 def list_runs(c,owner):
     rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
+                  status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
                   snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
-                  ORDER BY updated_at DESC,run_id LIMIT 101""",u=owner).mappings().all()
+                  ORDER BY updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
     return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
         "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
         "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
-        "stop_requested":r["stop_requested"]}
+        "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
         for r in rows[:100]],"truncated":len(rows)>100,"live_orders_enabled":False}
+
+def recovery_candidate(c,owner,run_id,version):
+    """Read the private candidate; only a later versioned CAS can claim it."""
+    if type(version) is not int or not 1<=version<9223372036854775807:
+        raise ValueError("invalid checkpoint version")
+    row=q(c,"""SELECT snapshot,route_binding,instrument,strategy_id,strategy_revision,dataset_digest,
+               execution_mode,status,stop_requested,version,
+               updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS expired
+               FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+          u=owner,r=run_id,ttl=RECOVERY_SECONDS).mappings().first()
+    if row is None:raise Denied("not_found")
+    if row["version"]!=version or row["status"]!="running" or not row["expired"]:
+        raise Denied("recovery_not_available")
+    if row["execution_mode"]!="paper":raise Denied("recovery_not_available")
+    return dict(row)
+
+def interrupt_expired(c,owner,run_id,version):
+    """Release an orphan only by explicit owner action; preserve all model evidence."""
+    row=recovery_candidate(c,owner,run_id,version)
+    s=copy.deepcopy(row["snapshot"])
+    s.update(status="interrupted",msg="Expired worker checkpoint retained for review",
+             recovery_disposition="owner_interrupted_expired")
+    v=q(c,"""UPDATE gb_private.strategy_runs SET snapshot=CAST(:p AS jsonb),
+          status='interrupted',version=version+1,updated_at=clock_timestamp()
+          WHERE owner_id=:u AND run_id=:r AND status='running' AND version=:v
+          AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) RETURNING version""",
+          p=json.dumps(s,allow_nan=False),u=owner,r=run_id,v=version,ttl=RECOVERY_SECONDS).scalar()
+    if v is None:raise Denied("recovery_not_available")
+    return {"run_id":str(run_id),"checkpoint_status":"interrupted","version":v,
+            "live_orders_enabled":False}
 
 def request_stop(c,owner,run_id):
     """Persist an idempotent, owner-scoped request, not an execution acknowledgement."""
@@ -175,14 +207,35 @@ class PgPaperCheckpoints:
                     if version is None:raise RuntimeError("paper checkpoint conflict")
                 self.version=version
 
+    def claim_recovery(self,sess,version):
+        with self.lock:
+            run_id=self._scope(sess)
+            if self.run_id is not None:raise ValueError("paper run already bound")
+            with self.auth.paper_worker_workspace(self.owner) as c:
+                row=recovery_candidate(c,self.owner,run_id,version)
+                if (row["stop_requested"] or row["route_binding"]!=self.binding
+                        or row["dataset_digest"]!=sess["replay_data_sha256"]
+                        or str(row["strategy_id"])!=sess["strategy_id"]
+                        or row["strategy_revision"]!=sess["strategy_revision"]
+                        or row["instrument"]!=sess["inst"]):
+                    raise Denied("recovery_not_available")
+                new=q(c,"""UPDATE gb_private.strategy_runs SET version=version+1,updated_at=clock_timestamp()
+                     WHERE owner_id=:u AND run_id=:r AND version=:v AND status='running'
+                     AND NOT stop_requested AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
+                     RETURNING version""",u=self.owner,r=run_id,v=version,ttl=RECOVERY_SECONDS).scalar()
+                if new is None:raise Denied("recovery_not_available")
+            self.run_id,self.version=run_id,new
+
     def stop_requested(self):
+        # Every loop boundary is a database-clock heartbeat, with version fencing.
+        # A stale process cannot renew after another process has claimed its run.
         with self.lock:
             if self.run_id is None:raise ValueError("paper run not initialized")
             with self.auth.workspaces.workspace(self.owner) as c:
-                row=q(c,"""SELECT status,version,stop_requested FROM gb_private.strategy_runs
-                          WHERE owner_id=:u AND run_id=:r""",u=self.owner,r=self.run_id).mappings().first()
-                if row is None or row["status"]!="running" or row["version"]!=self.version:
-                    raise RuntimeError("paper checkpoint conflict")
+                row=q(c,"""UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()
+                       WHERE owner_id=:u AND run_id=:r AND status='running' AND version=:v
+                       RETURNING stop_requested""",u=self.owner,r=self.run_id,v=self.version).mappings().first()
+                if row is None:raise RuntimeError("paper checkpoint conflict")
                 return row["stop_requested"]
 
     def cancel(self,owner,sid):

@@ -204,6 +204,47 @@ def start_bound_paper_run(owner, route, feed, store, dataset, instrument, strate
         return _paper_start(payload,trusted=trusted)
 
 
+def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,clock=None,sleeper=None):
+    """Reclaim the same Paper run only when its original inputs still match.
+    Never reconstruct a new run, change mode, skip a minute or invent a fill.
+    """
+    sess=copy.deepcopy(snapshot)
+    if (sess.get("status")!="running" or sess.get("execution_mode")!="paper"
+            or sess.get("mode")!="live" or sess.get("live_orders_enabled") is not False
+            or sess.get("inst") not in LIVE_KEYS or getattr(dataset,"base",None)!=1
+            or getattr(feed,"strict_complete",False) is not True):
+        raise ValueError("Invalid saved Paper run")
+    binding={"authority":"postgresql","provider":"groww","owner":owner,
+             "instrument":sess["inst"],"route":route}
+    if (sess.get("feed_binding")!=binding
+            or sess.get("replay_data_sha256")!=replay_dataset_digest(dataset)
+            or sess.get("strategy_revision")!=hashlib.sha256(json.dumps(sess["settings"],
+                 sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()):
+        raise ValueError("Saved strategy, route or historical data changed")
+    now=(clock or ist_now)()[0];last=sess.get("now")
+    if (sess.get("feed_day")!=now//1440 or now%1440>=hm(sess["settings"]["general"]["sqoff"])
+            or type(last) is not int or (last and not last<=now<=last+1)):
+        raise ValueError("Recovery time gap; retain checkpoint for review")
+    if last and (not isinstance(sess.get("_feed_cache"),dict)
+                 or sess["_feed_cache"].get("binding")!=binding):
+        raise ValueError("Missing saved feed evidence")
+    sess.update(_uid=owner,_bound_feed=feed,_checkpoint_store=store,_route_binding=binding)
+    if last:
+        sess["feed_recovery"]={"checkpoint_minute":last,"result":"unchecked",
+                               "had_position":bool(sess.get("open")),"day_pnl":sess.get("day_pnl")}
+    sess["_prev"]={_tkey(t):(bool(t["open"]),len(t.get("legs") or [None])) for t in sess["today"]}
+    if clock is not None:sess.update(_clock=clock,_sleep=sleeper or (lambda _:None))
+    if paper_feed_binding(sess)!=binding:raise ValueError("Saved feed unavailable")
+    with PAPER_CONTROL:
+        active=[(key,slot) for key,slot in REPLAY_SLOTS.items() if slot["thread"] and slot["thread"].is_alive()]
+        if len(active)>=16 or any(key[0]==owner and slot["sess"]["mode"]=="live" for key,slot in active):
+            raise ValueError("Paper worker still active")
+        # Claim last, after all local checks. The database version fences older processes.
+        store.claim_recovery(sess,version)
+        launch_replay(sess,dataset,recovering=True)
+    return sess["id"]
+
+
 def _paper_start(payload, *, trusted=None):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")

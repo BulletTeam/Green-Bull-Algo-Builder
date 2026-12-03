@@ -632,6 +632,37 @@ def exercise_workspace(pools,directory):
                 slot=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==sid)
                 try:
                     assert waiting.wait(5)
+                    # Simulate process shutdown without finalizing the durable run.
+                    recover_path="/api/workspace/trading/recover"
+                    interrupt_path="/api/workspace/trading/interrupt"
+                    initial=fresh.bound_paper_run(new.cookies[COOKIE],sid)
+                    body={"run_id":sid,"version":initial["version"]}
+                    post(new,recover_path,body,400)
+                    post(new,interrupt_path,body,400)
+                    slot.update(shutdown=True,stop=True)
+                    release.set();slot["thread"].join(10)
+                    assert not slot["thread"].is_alive()
+                    with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                        c.execute(text("UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()-interval '4 minutes' WHERE run_id=:r"),{"r":sid})
+                    assert next(x for x in new.get(runs).json()["items"] if x["run_id"]==sid)["recovery_candidate"]
+                    post(a,recover_path,body,404)
+                    post(a,interrupt_path,body,404)
+                    post(new,recover_path,{**body,"version":body["version"]+1},400)
+                    waiting.clear();release.clear()
+                    fresh.paper_warmup=lambda inst:(gb,D)
+                    actual_recover=fresh.recover_bound_paper_run
+                    def timed_recover(token,b):
+                        return actual_recover(token,b,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
+                         patch.object(fresh,"recover_bound_paper_run",side_effect=timed_recover):
+                        resumed=post(new,recover_path,body)
+                        assert resumed["run_id"]==sid
+                        assert waiting.wait(5)
+                        post(new,recover_path,body,400)
+                        post(new,interrupt_path,body,400)
+                    del fresh.paper_warmup
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],sid)["version"]==body["version"]+1
+                    assert not next(x for x in new.get(runs).json()["items"] if x["run_id"]==sid)["recovery_candidate"]
                     post(a,stop_path,{"run_id":sid},404)
                     post(new,stop_path,{"run_id":sid,"owner_id":"forged"},400)
                     requested=post(new,stop_path,{"run_id":sid})

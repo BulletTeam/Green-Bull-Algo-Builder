@@ -554,6 +554,32 @@ class WorkspaceMixin:
         except IntegrityError:
             raise Denied("paper_run_already_active") from None
 
+    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
+        from pg_paper_checkpoints import recovery_candidate,PgPaperCheckpoints
+        run_id=uid(b["run_id"]);version=b["version"]
+        with self.workspace(token) as (c,owner):
+            row=recovery_candidate(c,owner,run_id,version)
+        if row["stop_requested"]:raise Denied("recovery_not_available")
+        loader=getattr(self,"paper_warmup",None)
+        if not callable(loader):raise Denied("warmup_unavailable")
+        route=row["route_binding"];role=route["source_role"]
+        request={"id":route["data_account_id" if role=="primary" else "backup_account_id"],
+                 "routing_revision":route["revision"],"source_role":role}
+        if route["scope"]=="temporary_override":
+            request["route_override"]={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")}
+        actual_owner,binding,feed=self._bind_paper_worker(token,request)
+        if actual_owner!=owner or binding!=route:raise Denied("recovery_not_available")
+        engine,dataset=loader(row["instrument"])
+        store=PgPaperCheckpoints(self,owner,binding)
+        sid=engine.recover_bound_paper_run(str(owner),binding,feed,store,dataset,row["snapshot"],version,
+                                          clock=clock,sleeper=sleeper)
+        return {"run_id":sid,"execution_mode":"paper","live_orders_enabled":False}
+
+    def interrupt_bound_paper_run(self,token,b):
+        from pg_paper_checkpoints import interrupt_expired
+        with self.workspace(token) as (c,owner):
+            return interrupt_expired(c,owner,uid(b["run_id"]),b["version"])
+
     def bound_paper_runs(self,token):
         from pg_paper_checkpoints import list_runs
         with self.workspace(token) as (c,owner):
