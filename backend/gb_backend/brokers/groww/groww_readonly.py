@@ -258,7 +258,7 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
             if when.astimezone(ist).date()!=day:raise NeoError("execution_fill_day_mismatch")
             fills.append({"fill_id":fid,"exchange_trade_id":xid,"exchange_order_id":_order_id(row.get("exchange_order_id")),
                           "quantity":_exact_qty(row.get("quantity"),positive=True),
-                          "price":format(_exact_price(row.get("price")),"f"),
+                          "price":format(_exact_price(row.get("price")).normalize(),"f"),
                           "timestamp":when.isoformat()})
         if len(rows)<TRADE_PAGE_SIZE:break
     else:raise NeoError("execution_trade_page_limit")
