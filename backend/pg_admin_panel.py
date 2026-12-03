@@ -14,6 +14,7 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <h3>Watchlist</h3><form id="watch"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><button>Add symbol</button></form><div id="watchlist"></div>
 <h3>Broker configuration · read-only connections</h3><p>Saved automatic login profiles are encrypted. Anyone who compromises the server and its vault key could use these credentials. Save only your own authorized account; Kotak MPIN and TOTP seed together grant sensitive access. Remove token to erase the saved profile.</p><div id="brokerConnections" role="status"></div><button id="connectBrokers" hidden>Connect saved brokers</button><div id="brokers"></div><form id="brokerToken"><label>Assigned account<select name="id" id="brokerSelect" required></select></label><label>Access token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><button>Save encrypted token</button></form>
 <h3>Market data and order broker · Saved preferences</h3><p>Choose data and execution separately. Central Groww is a planned internal feed, not active. Saving does not start any feed or trading.</p><form id="routingForm" hidden><label>Data mode<select name="data_mode" id="routingMode"><option value="own">Own assigned broker</option><option value="central_groww">Central Groww (planned, inactive)</option></select></label><label id="routingPrimaryLabel">Primary data account<select name="data_account_id" id="routingPrimary"></select></label><label>Backup data account<select name="backup_account_id" id="routingBackup"></select></label><label>Order execution account<select name="execution_account_id" id="routingExecution" required></select></label><button>Save routing preferences</button></form><div id="routingStatus" role="status"></div>
+<div id="paperFeedCheck"><h3>Paper Trading · Data source check</h3><p>Checks completed spot and matching CE/PE candles from your saved primary data account. No strategy starts and no orders are sent. Only Groww checks are implemented here; unsupported sources never fall back automatically.</p><p id="paperFeedSource" role="status">Select and save your own primary data account first.</p><form id="paperFeedForm" hidden><label>Exchange<select id="paperFeedExchange"><option>NSE</option><option>BSE</option></select></label><label>Exact catalog underlying symbol<input id="paperFeedSymbol" maxlength="80" required></label><label>Exact underlying exchange token<input id="paperFeedToken" inputmode="numeric" pattern="[0-9]{1,20}" required></label><label>Minimum days to expiry<input id="paperFeedDte" type="number" min="0" max="365" step="1" value="0" required></label><button type="submit">Check selected paper data source</button></form><div id="paperFeedResult" role="status"></div></div>
 <h3>Execution safety · Live routing disabled</h3><p>Configure illustrative cash order preview limits. Emergency latch is sticky; no unlock or broker cancellation is available in this build.</p><div id="safety"></div><form id="safetyForm" hidden><label>Assigned account<select name="id" id="safetySelect" required></select></label><label>Maximum quantity<input name="max_quantity" type="number" min="1" max="999999999" required></label><label>Maximum gross order value (INR)<input name="max_gross" inputmode="decimal" required></label><button>Save preview limits</button></form>
 <h3>Order intent journal · Never sent to broker</h3><p>Recorded cash order previews are immutable. This is not a live order book.</p><button id="intentRefresh">Refresh journal</button><div id="intentJournal"></div>
 <form id="brokerProfile" hidden><label>Assigned supported account<select name="id" id="profileSelect" required></select></label><label>API key / consumer token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><label>TOTP secret (Base32 seed, not a six-digit code)<input name="totp_secret" type="password" autocomplete="off" required maxlength="256"></label><div id="kotakProfileFields" hidden><label>Kotak registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24"></label><label>Kotak MPIN<input name="mpin" type="password" autocomplete="off" maxlength="6"></label></div><label><input type="checkbox" id="profileConsent" required> I authorize encrypted storage and automatic read-only broker login after signing in; this replaces the current saved token/profile.</label><button>Save encrypted automatic login</button></form>
@@ -29,11 +30,52 @@ JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
 let routingRevision=0,centralSharingRevision=0;
+let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false;
+function invalidatePaperFeed(){
+ paperFeedGeneration++;$('paperFeedResult').replaceChildren();
+}
+function clearPaperFeed(){
+ invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').reset();
+ $('paperFeedForm').hidden=true;$('paperFeedSource').textContent='Select and save your own primary data account first.';
+}
+function renderPaperFeed(accounts,r){
+ clearPaperFeed();
+ const account=r.data_mode==='own'&&accounts.find(a=>a.id===r.data_account_id);
+ if(!account||!r.revision)return;
+ $('paperFeedSource').textContent=account.provider+' · '+account.account;
+ if(account.provider!=='groww'){$('paperFeedSource').textContent+=' · Feed check unsupported';return;}
+ if(!account.configured){$('paperFeedSource').textContent+=' · Save and connect your broker profile first';return;}
+ paperFeedSelection={id:account.id,routing_revision:r.revision};
+ $('paperFeedForm').hidden=false;
+}
+$('paperFeedForm').oninput=invalidatePaperFeed;
+$('paperFeedForm').onchange=invalidatePaperFeed;
+$('paperFeedForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(!paperFeedSelection||paperFeedBusy)return;
+ invalidatePaperFeed();
+ const gen=epoch,rev=paperFeedGeneration,btn=$('paperFeedForm').querySelector('button');
+ const body={...paperFeedSelection,exchange:$('paperFeedExchange').value,spot_symbol:$('paperFeedSymbol').value.trim(),
+  spot_token:$('paperFeedToken').value.trim(),min_dte:Number($('paperFeedDte').value)};
+ paperFeedBusy=true;btn.disabled=true;$('paperFeedResult').textContent='Checking completed candles…';
+ try{
+  const r=await api('/api/workspace/paper/feed-probe',body);
+  if(gen!==epoch||rev!==paperFeedGeneration)return;
+  if(r.data_account_id!==body.id||r.routing_revision!==body.routing_revision||r.paper_ready!==false||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Unexpected feed check response');
+  const out=$('paperFeedResult');out.replaceChildren(
+    node('p','Spot sample: '+(r.spot_ready?'Available':'Missing or incomplete')),
+    node('p','Option sample: '+(r.option_ready?'Available':'Missing or incomplete')),
+    node('p','Expiry: '+(r.expiry||'Unavailable')),
+    node('p','Read-only sample; strategy not started. Live orders disabled.'));
+  for(const o of Array.isArray(r.options)?r.options:[])out.append(node('p',o.option_type+' '+o.strike+' · '+(o.ready?'Available':'Missing or incomplete')+' · Missing minutes: '+o.missing_minutes));
+ }catch(err){if(gen===epoch&&rev===paperFeedGeneration)$('paperFeedResult').textContent=err.message;}
+ finally{paperFeedBusy=false;btn.disabled=false;}
+};
 function clearCentralSharing(){centralSharingRevision=0;$('centralSharingForm').reset();$('centralSharingForm').hidden=true;$('centralSharingStatus').textContent='';}
 async function centralSharing(){const gen=epoch;try{const r=await api('/api/admin/data-sharing');if(gen!==epoch)return;centralSharingRevision=r.revision;$('centralSharingRequested').value=r.requested?'on':'off';$('centralSharingForm').hidden=false;$('centralSharingStatus').textContent=(r.requested?'Sharing requested':'Sharing off')+' · Inactive (feed not enabled)';}catch(e){if(gen===epoch){clearCentralSharing();$('centralSharingStatus').textContent=e.message;}}}
 $('centralSharingForm').onsubmit=async e=>{e.preventDefault();const gen=epoch,btn=$('centralSharingForm').querySelector('button');if($('admin').hidden||!confirm('Save internal sharing preference? No live feed or orders will start.'))return;btn.disabled=true;try{await api('/api/admin/data-sharing',{requested:$('centralSharingRequested').value==='on',revision:centralSharingRevision});if(gen===epoch)await centralSharing();}catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}};
 function routingMode(){const own=$('routingMode').value==='own';$('routingPrimaryLabel').hidden=!own;$('routingPrimary').required=own;$('routingPrimary').disabled=!own;}
-function clearRouting(){routingRevision=0;$('routingForm').reset();$('routingForm').hidden=true;for(const id of ['routingPrimary','routingBackup','routingExecution'])$(id).replaceChildren();$('routingStatus').textContent='';routingMode();}
+function clearRouting(){clearPaperFeed();routingRevision=0;$('routingForm').reset();$('routingForm').hidden=true;for(const id of ['routingPrimary','routingBackup','routingExecution'])$(id).replaceChildren();$('routingStatus').textContent='';routingMode();}
 function renderRouting(accounts,r){
  routingRevision=r.revision;$('routingMode').value=r.data_mode;
  for(const [id,value] of [['routingPrimary',r.data_account_id],['routingBackup',r.backup_account_id],['routingExecution',r.execution_account_id]]){
@@ -41,7 +83,7 @@ function renderRouting(accounts,r){
   for(const a of accounts){const option=node('option',a.provider+' · '+a.account+(a.configured?' · Token stored':' · No token'));option.value=a.id;sel.append(option);}
   sel.value=value||'';
  }
- routingMode();$('routingForm').hidden=!accounts.length;$('routingStatus').textContent=r.revision?'Preferences saved · inactive · live orders disabled':'No saved routing preferences · live orders disabled';
+ routingMode();renderPaperFeed(accounts,r);$('routingForm').hidden=!accounts.length;$('routingStatus').textContent=r.revision?'Preferences saved · inactive · live orders disabled':'No saved routing preferences · live orders disabled';
 }
 function stopKotakUI(){clearTimeout(kotakTimer);kotakTimer=null;kotakId=null;$('kotakAuto').checked=false;$('kotakControls').hidden=true;}
 function scheduleKotak(){clearTimeout(kotakTimer);if(kotakId&&$('kotakAuto').checked&&!document.hidden&&!kotakBusy)kotakTimer=setTimeout(refreshKotak,60000);}
@@ -272,7 +314,8 @@ $('kotakFetch').onsubmit=async e=>{
  }catch(e){kotakError(e,gen);}
  finally{body.mpin='';body.totp='';body.mobile='';kotakBusy=false;btn.disabled=false;}
 };
-$('routingMode').onchange=routingMode;
+$('routingMode').onchange=()=>{routingMode();clearPaperFeed();};
+for(const id of ['routingPrimary','routingBackup','routingExecution'])$(id).onchange=clearPaperFeed;
 $('routingForm').onsubmit=async e=>{
  e.preventDefault();const gen=epoch,btn=$('routingForm').querySelector('button');
  if(!confirm('Save these inactive routing preferences? No orders will be sent.'))return;
