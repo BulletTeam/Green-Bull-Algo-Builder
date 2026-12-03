@@ -421,6 +421,28 @@ def exercise_workspace(pools,directory):
                 deadline=time.monotonic()+2
                 while not post(new,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
                 assert post(new,chart_read,{"id":ga})["chart"] is None
+            probe_path="/api/workspace/paper/feed-probe"
+            route=post(new,routing,{"data_mode":"own","data_account_id":ga,"backup_account_id":None,
+                "execution_account_id":ka,"revision":0})
+            probe_body=dict(id=ga,routing_revision=route["revision"],exchange="NSE",
+                spot_symbol="NIFTY",spot_token="26000",min_dte=0)
+            with patch("pg_workspace.groww_paper_probe_once",return_value={
+                "provider":"groww","mode":"read_only_paper_probe","spot_ready":True,"option_ready":True}) as probe:
+                with client() as anonymous:post(anonymous,probe_path,probe_body,401)
+                post(a,probe_path,probe_body,400)
+                post(new,probe_path,{**probe_body,"routing_revision":route["revision"]+1},400)
+                post(new,probe_path,{**probe_body,"id":ka},400)
+                probe.assert_not_called()
+                checked=post(new,probe_path,probe_body)
+                assert checked["data_account_id"]==ga and checked["spot_ready"]
+                assert not checked["paper_ready"] and not checked["execution_eligible"] and not checked["live_orders_enabled"]
+                assert "synthetic-issued-token" not in str(checked)
+                probe.assert_called_once_with("synthetic-issued-token","GROWWFIXTURE","NSE","NIFTY","26000",groww_time,0)
+                alternate=post(new,routing,{"data_mode":"own","data_account_id":ka,"backup_account_id":ga,
+                    "execution_account_id":ga,"revision":route["revision"]})
+                blocked=post(new,probe_path,{**probe_body,"id":ka,"routing_revision":alternate["revision"]},400)
+                assert blocked["error"]=="paper_feed_probe_unsupported"
+                probe.assert_called_once()
             kotak.assert_called_once()
             o.cookies.update(new.cookies)
         post(o,"/api/workspace/brokers/clear",{"id":ga})
