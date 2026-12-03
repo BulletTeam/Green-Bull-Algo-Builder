@@ -141,3 +141,15 @@ class GrowwBuilderTests(unittest.TestCase):
             self.state.refresh(self.minute+1)
         self.assertEqual(self.state.opt,before)
         self.assertEqual(self.calls,["NSE-NIFTY"])
+
+    def test_single_leg_dynamic_window_uses_bound_feed(self):
+        st=gb.default_settings()
+        st["cases"][0]["strike"].update(mode="prem",prem=100,search_steps=2)
+        self.assertEqual(gb.bound_basket_offsets(st | {"cases":[dict(st["cases"][0],legs=[gb.leg_from_case(st["cases"][0])])]}),[])
+        st["cases"][0]["legs"]=[gb.leg_from_case(st["cases"][0])]
+        self.assertEqual(gb.bound_basket_dynamic(st),[("CE",2,"near")])
+        st["cases"][0]["legs"][0]["strike"]["mode"]="delta"
+        self.assertEqual(gb.bound_basket_dynamic(st),[("CE",2,"near")])
+        st["cases"][0]["legs"][0]["strike"]["delta"]=2
+        with self.assertRaisesRegex(ValueError,"Invalid single-leg dynamic"):
+            gb.bound_basket_offsets(st)
