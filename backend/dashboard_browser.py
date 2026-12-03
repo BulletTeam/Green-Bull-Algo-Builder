@@ -359,6 +359,27 @@ def main():
                 page.locator('#app-panel').get_by_role('button',name='Close',exact=True).click()
                 assert page.evaluate("caches.keys().then(k=>k.length)")==0
                 print('LOCAL APP BROWSER PASS: worker registered, no CacheStorage, status panel',flush=True)
+                # Reporting-only counts: one trade per result, including baskets and missing evidence.
+                counts=page.evaluate("""() => {
+                  const positive={state:'volume_observed_depth_unknown',volume:100};
+                  const zero={state:'zero_volume',volume:0};
+                  const trades=[{liquidity:positive,exit_details:[{},{}],net:123},{liquidity:zero,net:-5},{net:40},
+                    {basket:true,legs:[{liquidity:positive},{liquidity:positive}]},
+                    {basket:true,legs:[{liquidity:positive},{liquidity:zero}]},
+                    {basket:true,legs:[{liquidity:positive},{}]},
+                    {basket:true,legs:[]},{liquidity:{state:'volume_observed_depth_unknown',volume:0}}];
+                  const snapshot=JSON.stringify(trades);
+                  const result=tradeLiquidityCounts(trades);
+                  if(JSON.stringify(trades)!==snapshot)throw Error('Report mutated trades');
+                  const box=renderTradeLiquiditySummary(trades);box.id='liq-count-fixture';document.body.append(box);
+                  return result;
+                }""")
+                assert counts=={'total':8,'observed':2,'zero':2,'unknown':4},counts
+                summary=page.locator('#liq-count-fixture')
+                expect(summary).to_contain_text('Total trades')
+                expect(summary).to_contain_text('No trades removed')
+                expect(summary.locator('.kpi b')).to_have_text(['8','2','2','4'])
+                page.evaluate("document.querySelector('#liq-count-fixture').remove()")
                 # Exercise the actual detail renderer with synthetic per-event evidence.
                 page.evaluate("""() => {
                   const ev={volume:100,oi:200,candle_time:'09:15',contract_lot_size:65,state:'volume_observed_depth_unknown',estimated_entry_slippage:65};
