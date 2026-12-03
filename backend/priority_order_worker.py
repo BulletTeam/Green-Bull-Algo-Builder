@@ -36,11 +36,42 @@ class Intent:
             raise ValueError('invalid price')
 
 
+@dataclass(frozen=True)
+class SimulationEvent:
+    """Explicit synthetic fixture; never a broker acknowledgement or trade."""
+    owner: UUID
+    account: UUID
+    request_id: UUID
+    event_id: UUID
+    expected_version: int
+    kind: str
+    quantity: int = 0
+    price: str | None = None
+
+    def __post_init__(self):
+        if not all(isinstance(v, UUID) for v in (self.owner,self.account,self.request_id,self.event_id)):
+            raise ValueError('invalid event scope')
+        if type(self.expected_version) is not int or not 0 <= self.expected_version <= 128:
+            raise ValueError('invalid event version')
+        if self.kind not in ('fill','cancel','reject','unknown','confirm_open',
+                             'confirm_cancelled','confirm_rejected','reconcile_fill'):
+            raise ValueError('invalid simulation event')
+        if self.kind in ('fill','reconcile_fill'):
+            if type(self.quantity) is not int or not 1 <= self.quantity <= 999999999:
+                raise ValueError('invalid fixture quantity')
+            if (not isinstance(self.price,str) or not re.fullmatch(r'[0-9]{1,14}(?:\.[0-9]{1,6})?',self.price)
+                    or Decimal(self.price)<=0):
+                raise ValueError('invalid fixture price')
+        elif type(self.quantity) is not int or self.quantity != 0 or self.price is not None:
+            raise ValueError('unexpected fixture fill fields')
+
+
 class PriorityOrderWorker:
     """Internal, one owner/account, simulated cash limit-order decisions.
 
-    No network, broker callback, fill, or durable execution ledger. Every result
-    remains non-executable. Records are bounded and never silently evicted.
+    No network, broker callback, real fill, or durable execution ledger.
+    Lifecycle events are explicit synthetic fixtures, never inferred fills.
+    Every result remains non-executable. Records are bounded, never silently evicted.
     """
     def __init__(self, owner, account, *, max_quantity=None, max_gross=None,
                  capacity=64, record_limit=1024, max_age_ms=500, clock=monotonic_ns):
@@ -95,7 +126,8 @@ class PriorityOrderWorker:
                 raise ValueError('worker capacity reached')
             now = self.clock()
             self.sequence += 1
-            record = dict(intent=intent, enqueued=now, state='queued', reason=None, queue_ms=None, decision_ms=None)
+            record = dict(intent=intent, enqueued=now, state='queued', reason=None, queue_ms=None, decision_ms=None,
+                          version=0, filled_quantity=0, filled_notional=Decimal(0), events={})
             self.records[intent.request_id] = record
             heappush(self.queue, (intent.priority, self.sequence, intent.request_id))
             self.cv.notify_all()
@@ -103,13 +135,75 @@ class PriorityOrderWorker:
 
     @staticmethod
     def _public(record):
-        return {k: record[k] for k in ('state', 'reason', 'queue_ms', 'decision_ms')} | {
-            'request_id': str(record['intent'].request_id), 'execution_eligible': False, 'live_orders_enabled': False}
+        return {k: record[k] for k in ('state', 'reason', 'queue_ms', 'decision_ms','version','filled_quantity')} | {
+            'request_id': str(record['intent'].request_id),
+            'remaining_quantity':record['intent'].quantity-record['filled_quantity'],
+            'filled_notional':format(record['filled_notional'],'f'),
+            'synthetic_only':True,'execution_eligible': False, 'live_orders_enabled': False}
 
     def status(self, request_id):
         with self.cv:
             record = self.records.get(request_id)
             return self._public(record) if record is not None else None
+
+    def simulate_event(self,event):
+        """Apply an explicit fixture after the risk decision, with no broker I/O."""
+        if type(event) is not SimulationEvent or (event.owner,event.account)!=(self.owner,self.account):
+            raise ValueError('scope mismatch')
+        with self.cv:
+            record=self.records.get(event.request_id)
+            if record is None:
+                raise ValueError('unknown request')
+            old=record['events'].get(event.event_id)
+            if old is not None:
+                if old!=event:raise ValueError('event idempotency conflict')
+                return self._public(record)
+            if self.closed:raise ValueError('worker unavailable')
+            if record['version']!=event.expected_version:raise ValueError('stale event version')
+            if len(record['events'])>=128:raise ValueError('event capacity reached')
+            state=record['state']
+            qty=record['filled_quantity']
+            notional=record['filled_notional']
+            intent=record['intent']
+            open_states=('simulated_accepted','simulated_partially_filled')
+            kind=event.kind
+            if kind=='fill' and state not in open_states:
+                raise ValueError('invalid fill transition')
+            if kind=='reconcile_fill' and state!='simulated_unknown':
+                raise ValueError('reconciliation required')
+            if kind in ('fill','reconcile_fill'):
+                price=Decimal(event.price)
+                limit=Decimal(intent.limit_price)
+                if qty+event.quantity>intent.quantity:
+                    raise ValueError('fixture overfill')
+                if (intent.side=='buy' and price>limit) or (intent.side=='sell' and price<limit):
+                    raise ValueError('fixture limit violation')
+                qty+=event.quantity
+                with localcontext() as ctx:
+                    ctx.prec=40
+                    notional+=price*event.quantity
+                if qty==intent.quantity:
+                    state='simulated_filled'
+                elif kind=='fill':
+                    state='simulated_partially_filled'
+                # Incomplete reconcile_fill stays unknown until explicit confirmation.
+            elif kind=='unknown' and state in open_states:
+                state='simulated_unknown'
+            elif kind=='cancel' and state in open_states:
+                state='simulated_cancelled'
+            elif kind=='reject' and state=='simulated_accepted' and qty==0:
+                state='simulated_rejected'
+            elif kind=='confirm_open' and state=='simulated_unknown':
+                state='simulated_partially_filled' if qty else 'simulated_accepted'
+            elif kind=='confirm_cancelled' and state=='simulated_unknown':
+                state='simulated_cancelled'
+            elif kind=='confirm_rejected' and state=='simulated_unknown' and qty==0:
+                state='simulated_rejected'
+            else:
+                raise ValueError('invalid simulation transition')
+            record.update(state=state,filled_quantity=qty,filled_notional=notional,version=record['version']+1)
+            record['events'][event.event_id]=event
+            return self._public(record)
 
     def _decide(self, record, now):
         intent = record['intent']
