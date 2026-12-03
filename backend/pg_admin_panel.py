@@ -556,13 +556,13 @@ form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned;
 $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 let chartGeneration=0,chartTimer=null,chartRenderer=null;
-function clearChart(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent='';}
+function clearChart(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
 function chartAccounts(accounts){
  const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
  for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
  if(Array.from($('chartAccount').options).some(o=>o.value===prior))$('chartAccount').value=prior;
  $('chartForm').hidden=!$('chartAccount').options.length;
- if($('chartForm').hidden)$('chartStatus').textContent='No configured Groww account';
+ $('chartStatus').textContent=$('chartForm').hidden?'No configured Groww account':'';
 }
 function drawChart(result){
  const data=result.chart;

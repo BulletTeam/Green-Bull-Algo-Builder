@@ -310,6 +310,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
             page.locator("#advancedBack").click()
             expect(page.locator("#advancedRunChart")).to_be_empty()
+            expect(page.locator("#chartStatus")).to_have_text("No configured Groww account")
             page.locator("#tradingMode").select_option("live")
             expect(page.locator("#tradingStatus")).to_contain_text("Live execution disabled")
             expect(page.locator("#tradingRuns")).to_be_empty()
