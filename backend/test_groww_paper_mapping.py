@@ -74,3 +74,27 @@ class Tests(unittest.TestCase):
         self.assertFalse(after['execution_eligible'])
         with self.assertRaisesRegex(ValueError,'timezone_required'):
             current_expiry_choices(catalog,now=datetime(2026,12,3),**args)
+
+    def test_two_expiries_are_explicit_and_keep_contract_lots(self):
+        rows = (spot(),option(),option('PE','101'),
+                option('CE','102','2026-12-17',lot_size_raw='75'),
+                option('PE','103','2026-12-17',lot_size_raw='75'))
+        self.assertEqual(len(self.resolve(*rows)['options']),2)
+        result=self.resolve(*rows,expiry_count=2)
+        self.assertEqual(result['expiries'],['2026-12-10','2026-12-17'])
+        self.assertEqual([(o['expiry'],o['lot_size']) for o in result['options']],
+                         [('2026-12-10',65)]*2+[('2026-12-17',75)]*2)
+        self.assertFalse(result['execution_eligible'])
+        self.assertFalse(result['master_date_verified'])
+
+    def test_two_expiries_fail_closed(self):
+        near=(spot(),option(),option('PE','101'))
+        with self.assertRaisesRegex(ValueError,'insufficient_listed_expiries'):
+            self.resolve(*near,expiry_count=2)
+        with self.assertRaisesRegex(ValueError,'incomplete_option_sides'):
+            self.resolve(*near,option('CE','102','2026-12-17'),
+                         option('CE','103','2026-12-24'),option('PE','104','2026-12-24'),
+                         expiry_count=2)
+        for n in (0,3,True,'2'):
+            with self.assertRaisesRegex(ValueError,'invalid_expiry_count'):
+                self.resolve(*near,expiry_count=n)
