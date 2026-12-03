@@ -44,6 +44,19 @@ def exercise_browser(pools,directory,root):
             login("alice")
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
+            # Real authenticated page: existing functional panels are grouped,
+            # navigation targets stay unique, and mobile does not overflow.
+            expect(page.locator("#deskNavigation a")).to_have_count(8)
+            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(8)
+            assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
+            assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("link",name="Data routing",exact=True).click()
+            assert page.evaluate("location.hash")=="#deskRouting"
+            page.set_viewport_size({"width":1366,"height":768})
+            assert page.evaluate("getComputedStyle(document.getElementById('deskPanels')).gridTemplateColumns.split(' ').length")==2
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width":390,"height":844})
             # Synthetic UI-only routing fixture: exercise rendering and the exact
             # selected account/revision body without contacting a real broker.
             page.evaluate("""()=>renderPaperFeed([{id:'fixture-upstox',provider:'upstox',account:'UPSTOX',configured:true}],{data_mode:'own',data_account_id:'fixture-upstox',revision:9})""")
@@ -74,16 +87,64 @@ def exercise_browser(pools,directory,root):
             page.locator('#holding [name=symbol]').fill("BROWSER")
             page.locator('#holding [name=quantity]').fill("5")
             page.locator('#holding [name=average_price]').fill("12.5")
-            page.locator('#holding button').click()
+            page.locator("#holdingSave").click()
             expect(page.locator("#holdings")).to_contain_text("BROWSER",timeout=15000)
             row=page.locator("#holdings article").filter(has_text="BROWSER")
             row.get_by_role("button",name="Edit").click()
+            expect(page.locator("#holdingSave")).to_have_text("Update holding")
+            page.locator("#holdingCancel").click()
+            expect(page.locator("#holdingSave")).to_have_text("Save holding")
+            expect(page.locator('#holding [name=id]')).to_have_value("")
+            expect(page.locator('#holding [name=revision]')).to_have_value("")
+            row.get_by_role("button",name="Edit").click()
+            # Wait for initial authenticated load (including broker connection attempts)
+            # before measuring requests caused by portfolio writes.
+            expect(page.locator("#connectBrokers")).to_be_enabled()
+            # Real save/refresh must not request unrelated broker/chart/routing APIs.
+            portfolio_requests=[]
+            def track_portfolio(request):
+                if "/api/workspace/" in request.url:
+                    portfolio_requests.append(request.url.split("/api/workspace/")[1])
+            page.on("request",track_portfolio)
             page.locator('#holding [name=quantity]').fill("6")
-            page.locator('#holding button').click()
+            page.locator("#holdingSave").click()
             expect(row).to_contain_text("6.000000",timeout=15000)
+            expect(page.locator('#holding [name=id]')).to_have_value("")
+            expect(page.locator('#holding [name=revision]')).to_have_value("")
+            expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
             page.locator('#watch [name=symbol]').fill("BROWSER")
             page.locator('#watch button').click()
             expect(page.locator("#watchlist")).to_contain_text("BROWSER")
+            expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+            page.remove_listener("request",track_portfolio)
+            assert set(portfolio_requests)<={"holdings/save","holdings","watchlist","watchlist/add"},portfolio_requests
+            assert "holdings/save" in portfolio_requests and "watchlist/add" in portfolio_requests
+            def portfolio_error(route):
+                route.fulfill(status=503,json={"error":"fixture_unavailable"})
+            page.route("**/api/workspace/holdings",portfolio_error)
+            page.locator("#portfolioRefresh").click()
+            expect(page.locator("#portfolioStatus")).to_contain_text("Portfolio unavailable")
+            expect(page.locator("#holdings")).to_be_empty()
+            expect(page.locator("#holdingCancel")).to_be_hidden()
+            page.unroute("**/api/workspace/holdings",portfolio_error)
+            page.locator("#portfolioRefresh").click()
+            expect(page.locator("#holdings")).to_contain_text("BROWSER")
+            # Exercise actual owner-scoped removal for both record types.
+            page.locator('#holding [name=symbol]').fill("DELETEFIX")
+            page.locator('#holding [name=quantity]').fill("1")
+            page.locator('#holding [name=average_price]').fill("10")
+            page.locator("#holdingSave").click()
+            expect(page.locator("#holdings")).to_contain_text("DELETEFIX")
+            page.locator('#watch [name=symbol]').fill("DELETEFIX")
+            page.locator('#watch button').click()
+            expect(page.locator("#watchlist")).to_contain_text("DELETEFIX")
+            page.once("dialog",lambda d:d.accept())
+            page.locator("#holdings article").filter(has_text="DELETEFIX").get_by_role("button",name="Remove").click()
+            expect(page.locator("#holdings")).not_to_contain_text("DELETEFIX")
+            page.once("dialog",lambda d:d.accept())
+            page.locator("#watchlist article").filter(has_text="DELETEFIX").get_by_role("button",name="Remove").click()
+            expect(page.locator("#watchlist")).not_to_contain_text("DELETEFIX")
+            expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
             # Real authenticated preview endpoint, no real instrument/order or broker call.
             page.locator("#watchlist").get_by_role("button",name="NSE BROWSER",exact=True).click()
             expect(page.locator("#instrumentHome")).to_be_visible()
@@ -215,6 +276,9 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#brokers")).to_have_text("No assigned account",timeout=15000)
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert "BROWSER" not in page.locator("#watchlist").inner_text()
+            expect(page.locator("#holdingSave")).to_be_enabled()
+            expect(page.locator("#holdingCancel")).to_be_hidden()
+            expect(page.locator("#holdings")).not_to_have_attribute("aria-busy","true")
             expect(page.locator("#admin")).to_be_hidden()
             logout()
             login("owner")

@@ -20,3 +20,7 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 4. Update README.md, builder/ARCHITECTURE.md and DEVELOPMENT_STATUS.md for each meaningful change. Record exact branch/PR, actual test evidence and remaining steps. Never label a pending CI run as passed or an unmerged PR as delivered. Do not put secrets in docs, commits or logs.
 5. Push development changes for CI; merge only after required checks on the exact head pass and the diff is reviewed. If CI fails, investigate and retest. Keep production changes separately authorized.
 6. On every handover, include the latest verified main/PR status and the next specific task. A new chat should resume from these files and current GitHub evidence without asking the user to repeat established requirements.
+
+## Page-by-page completion
+
+Use one named page/scope at a time. Before touching a page, inspect its existing UI, backend/API, schema, auth, edge cases and tests. Do not repeat completed code or switch to a different page while the active page's checks or fixable acceptance criteria are outstanding. Update the architecture with exact UI entrypoints, endpoint/data flow, permissions, state/error behavior, responsive design and verified tests. Mark only tested scope complete; list external dependencies separately. If blocked by an external requirement, document the precise blocker and retain the active scope until the user changes priority or it is resolved. No prototype APK delivery in place of working features.
