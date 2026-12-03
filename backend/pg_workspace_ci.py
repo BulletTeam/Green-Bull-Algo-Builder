@@ -369,8 +369,7 @@ def exercise_workspace(pools,directory):
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
             assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
             assert opened.call_count==4
-        # A new desk runtime shares saved profiles and app sessions, but starts with
-        # empty broker caches. Count actual adapter calls per account and runtime.
+        # Groww survives a new runtime; Kotak must establish a new read session.
         fresh = PgIdentity(pools["identity"], pools["workspace"], pools["account"], load_key(directory))
         fresh.groww_sessions.clock = lambda: groww_time
         fresh_app = create_app(None, origin, auth=fresh)
@@ -386,14 +385,25 @@ def exercise_workspace(pools,directory):
             assert post(o, connect, {"id": ga})["status"] == "connected_read_only"
             for account_id in (ga, ka):
                 assert post(o, connect, {"id": account_id})["status"] == "session_retained"
-                assert post(new, connect, {"id": account_id})["status"] == "connected_read_only"
+                expected = "session_retained" if account_id == ga else "connected_read_only"
+                assert post(new, connect, {"id": account_id})["status"] == expected
             post(new, "/api/auth/logout", {})
             post(new, "/api/auth/login", {"username": "owner", "password": "ci-fixture-password-123"})
             for account_id in (ga, ka):
                 assert post(new, connect, {"id": account_id})["status"] == "session_retained"
-            assert groww.call_count == 2 and all(call.args[2] is None for call in groww.call_args_list)
+            groww.assert_called_once()
+            assert groww.call_args.args[2] is None
+            with fresh.workspace(new.cookies[COOKIE]) as (c, owner):
+                blob = c.execute(text("SELECT groww_session FROM gb_private.broker_credentials WHERE account_id=:i"),
+                                 {"i": ga}).scalar_one()
+                assert blob and b"synthetic-issued-token" not in bytes(blob)
+            assert post(new, gp, {"id": ga})["account_ucc_matched"]
+            assert groww.call_args.args[2] == "synthetic-issued-token"
             kotak.assert_called_once()
-            o.cookies.update(new.cookies)
+            post(new, "/api/auth/logout-all", {})
+            post(o, "/api/auth/login", {"username":"owner","password":"ci-fixture-password-123"})
+            assert post(o, connect, {"id":ga})["status"] == "connected_read_only"
+            assert groww.call_args.args[2] is None
         post(o,"/api/workspace/brokers/clear",{"id":ga})
         post(o,"/api/workspace/brokers/clear",{"id":ka})
         post(o,connect,{"id":ga},404)

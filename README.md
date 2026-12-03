@@ -527,4 +527,8 @@ During a live-feed paper run, each evaluated minute must follow the previous one
 
 ### Saved broker sessions across Private Desk restarts
 
-Saved Groww sessions now recognize absolute Unix expiry supplied as integer seconds or milliseconds as well as ISO dates. The earlier of reported expiry and the next 06:00 IST cutoff still applies. A new Private Desk process reauthenticates each saved broker on the first connection. Ordinary app logout and sign-in can reuse the new process’s valid broker sessions. Kotak’s local reuse limit remains 900 seconds.
+Saved Groww sessions now recognize absolute Unix expiry supplied as integer seconds or milliseconds as well as ISO dates. The earlier of reported expiry and the next 06:00 IST cutoff still applies. Before core_012, a new Private Desk process reauthenticated each saved broker on the first connection. Ordinary app logout and sign-in can reuse the new process’s valid broker sessions. Kotak’s local reuse limit remains 900 seconds.
+
+### Groww issued-session reuse after restart
+
+With database migration core_012, a saved automatic Groww profile can reuse its previously verified issued token after a Private Desk restart. The authenticated service reads an owner/account/credential-bound encrypted value from PostgreSQL. The original expiry and daily cutoff apply. A retained status reports the last verification time; a portfolio refresh checks the broker account again. Ordinary logout retains the token. Logout All, user deactivation, credential replacement/removal and failed portfolio verification invalidate reuse. Kotak retains its existing 15-minute process-local policy. Apply the migration before starting the updated service.

@@ -192,10 +192,11 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
                 query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=actor["uid"])
             else:
                 query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE digest=:d",d=token_digest(token))
+            if all_sessions:
+                self.clear_issued_sessions(actor["uid"])
             self.audit(c,actor["uid"],"logout_all" if all_sessions else "logout")
         self.kotak_sessions.discard(owner=actor["uid"]) if all_sessions else self.kotak_sessions.discard(token=token)
         if all_sessions:
-            self.groww_sessions.discard(owner=actor["uid"])
             self.chart_sessions.invalidate(owner=actor["uid"])
 
     def deactivate(self,token,name):
@@ -207,11 +208,16 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             if not row:raise Denied("forbidden")
             query(c,"UPDATE gb_identity.users SET active=false WHERE uid=:u",u=row[0])
             query(c,"UPDATE gb_identity.sessions SET revoked_at=clock_timestamp() WHERE uid=:u AND revoked_at IS NULL",u=row[0])
+            self.clear_issued_sessions(row[0])
             self.audit(c,actor["uid"],"deactivate",name)
         self.kotak_sessions.discard(owner=row[0])
-        self.groww_sessions.discard(owner=row[0])
         self.chart_sessions.invalidate(owner=row[0])
         return {"ok":True}
+
+    def clear_issued_sessions(self, owner):
+        with self.workspaces.workspace(owner) as c:
+            query(c, """UPDATE gb_private.broker_credentials SET groww_session=NULL
+                WHERE owner_id=:u AND groww_session IS NOT NULL""", u=owner)
 
     def admin_users(self,token,after=""):
         if after:after=username(after)
@@ -303,7 +309,6 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
     def dispose(self):
         self.chart_sessions.close()
         self.kotak_sessions.discard()
-        self.groww_sessions.discard()
         self.identity.dispose();self.workspaces.dispose()
         if self.accounts:self.accounts.dispose()
         if self.market_reader:self.market_reader.dispose()
