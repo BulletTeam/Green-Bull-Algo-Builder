@@ -289,6 +289,7 @@ def exercise_workspace(pools,directory):
         # Authenticated chart routes; synthetic SDK callback only, real owner/session checks.
         import time
         chart_start="/api/workspace/charts/groww/start"
+        market_start="/api/workspace/charts/groww/market-start"
         chart_read="/api/workspace/charts/groww/snapshot"
         chart_stop="/api/workspace/charts/groww/stop"
         chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=60)
@@ -315,6 +316,9 @@ def exercise_workspace(pools,directory):
             post(b,chart_stop,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_start,chart_body,401)
             post(o,chart_start,{**chart_body,'interval_seconds':1},400)
+            post(a,market_start,chart_body,404)
+            with client() as anonymous:post(anonymous,market_start,chart_body,401)
+            assert post(o,market_start,chart_body,400)["error"]=="outside_nominal_market_window"
             factory.assert_not_called()
             assert post(o,chart_start,chart_body)["started"]
             assert not post(o,chart_start,chart_body)["started"]
