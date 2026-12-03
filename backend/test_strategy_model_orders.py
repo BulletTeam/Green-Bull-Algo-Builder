@@ -47,6 +47,31 @@ class ModelOrders(unittest.TestCase):
         self.assertEqual(summary["open_legs"],[dict(act="BUY",opt="CE",strike=24000.,
             expiry="2026-12-10",qty=65,lot_size=65,premium=100.5)])
 
+        markers=summary["committed_markers"]
+        self.assertEqual([m["kind"] for m in markers],["entry","partial"])
+        self.assertEqual([m["quantity"] for m in markers],[130,65])
+        self.assertEqual([m["premium"] for m in markers],[100.5,104.5])
+        self.assertEqual({m["id"] for m in markers},{str(k) for k in self.plan()})
+        # The owner-scoped chart consumes committed evidence, not the mutable
+        # model trade list. Invalid evidence must not fall back to model markers.
+        from gb_backend.strategy.pg_paper_checkpoints import checkpoint_chart
+        snapshot=dict(self.s,id=str(self.run),execution_mode="paper",execution_evidence=summary)
+        row=dict(snapshot=snapshot,execution_mode="paper",instrument="N50",
+                 route_binding={},status="running",version=1)
+        snapshot["today"]=[]
+        chart=checkpoint_chart(row,self.run)
+        self.assertEqual(chart["marker_source"],"paper_model_ledger")
+        self.assertEqual([m["quantity"] for m in chart["markers"]],[130,65])
+        snapshot["today"]=[self.t]
+        markers[1]["id"]=markers[0]["id"]
+        chart=checkpoint_chart(row,self.run)
+        self.assertEqual(chart["marker_source"],"unavailable")
+        self.assertEqual(chart["markers"],[])
+        del summary["committed_markers"]
+        chart=checkpoint_chart(row,self.run)
+        self.assertEqual(chart["marker_source"],"legacy_model_snapshot")
+        self.assertEqual(len(chart["markers"]),2)
+
     def test_reject_retroactive_or_wrong_contract(self):
         self.s["execution_started_minute"]+=1
         with self.assertRaises(ValueError):self.plan()
