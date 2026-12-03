@@ -20,6 +20,9 @@ from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
 from gb_ai import parse_command, reply
 from gb_ai_walkforward import MAX_HISTORY
+from gb_ai_journal import snapshot, evaluate
+from gb_ai_scorecard import summarize_outcomes, LIMIT as SCORECARD_LIMIT
+from gb_ai_validation import HORIZON
 
 IST=ZoneInfo("Asia/Kolkata")
 NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
@@ -154,7 +157,97 @@ def coverage(pool):
             "batches":[{**dict(b),"created_at":b["created_at"].isoformat()} for b in batches],"live":False,
             "note":"Stored Yahoo observations; registered catalog is not a current exchange universe. Multiple revisions count separately; not session completeness."}
 
+def public_journal(row):
+    p=row["payload"]
+    return dict(entry_id=str(row["entry_id"]),symbol=row["symbol"],exchange=row["exchange"],
+                instrument_id=str(row["instrument_id"]),isin=p["instrument"]["isin"],
+                recorded_day=row["recorded_day"].isoformat(),created_at=row["created_at"].isoformat(),
+                evidence_digest=row["evidence_digest"],rule=p["rule"],
+                source=p["source"],evidence_count=len(p["evidence"]),
+                horizon_observations=p["horizon_observations"],execution_eligible=False)
+
+
 class MarketMixin:
+    def record_gb_analysis(self,token,body):
+        # Only a server-calculated read-only snapshot; never accepts a client verdict/date.
+        research=self.instrument_research(token,body)
+        payload,digest=snapshot(research)
+        instrument_id=uuid.UUID(research["instrument"]["id"])
+        with self.workspace(token) as (c,owner):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="gb-ai-journal:"+str(owner))
+            day=q(c,"SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date").scalar_one()
+            existing=q(c,"""SELECT * FROM gb_private.gb_ai_journal
+                WHERE owner_id=:u AND instrument_id=:i AND recorded_day=:d""",
+                u=owner,i=instrument_id,d=day).mappings().first()
+            if existing:
+                return dict(public_journal(existing),already_recorded=True)
+            if q(c,"SELECT count(*) FROM gb_private.gb_ai_journal WHERE owner_id=:u",u=owner).scalar_one()>=1000:
+                raise Denied("journal_limit")
+            row=q(c,"""INSERT INTO gb_private.gb_ai_journal(owner_id,entry_id,instrument_id,symbol,exchange,
+                recorded_day,evidence_digest,payload) VALUES(:u,:id,:i,:s,:e,:d,:h,CAST(:p AS jsonb)) RETURNING *""",
+                u=owner,id=uuid.uuid4(),i=instrument_id,s=research["symbol"],e=research["exchange"],d=day,h=digest,
+                p=json.dumps(payload)).mappings().one()
+            return dict(public_journal(row),already_recorded=False)
+
+    def gb_analysis_journal(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT * FROM gb_private.gb_ai_journal WHERE owner_id=:u
+                ORDER BY created_at DESC,entry_id LIMIT 101""",u=owner).mappings().all()
+            return dict(items=[public_journal(r) for r in rows[:100]],truncated=len(rows)>100,execution_eligible=False)
+
+    def gb_analysis_scorecard(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT * FROM gb_private.gb_ai_journal WHERE owner_id=:u
+                ORDER BY created_at DESC,entry_id LIMIT :n""",u=owner,n=SCORECARD_LIMIT+1).mappings().all()
+            truncated=len(rows)>SCORECARD_LIMIT
+            rows=rows[:SCORECARD_LIMIT]
+            outcomes=[]
+            if rows:
+                if self.market_reader is None:raise Denied("market_service_unavailable")
+                inputs=json.dumps([dict(entry_id=str(r["entry_id"]),instrument_id=str(r["instrument_id"]),
+                                        recorded_day=r["recorded_day"].isoformat()) for r in rows])
+                # Single bounded market query; same read snapshot for all selected entries.
+                with self.market_reader.transaction() as mc:
+                    observations=q(mc,"""SELECT j.entry_id,o.trade_day,o.open,o.high,o.low,o.close
+                        FROM jsonb_to_recordset(CAST(:inputs AS jsonb))
+                            AS j(entry_id uuid,instrument_id uuid,recorded_day date)
+                        CROSS JOIN LATERAL (
+                            SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close
+                            FROM gb_market.daily_observations WHERE instrument_id=j.instrument_id
+                            AND provider='yahoo' AND trade_day>j.recorded_day AND trade_day<:today
+                            AND observed_at<=now()
+                            ORDER BY trade_day ASC,observed_at DESC LIMIT :n
+                        ) o ORDER BY j.entry_id,o.trade_day""",
+                        inputs=inputs,today=dt.datetime.now(IST).date(),n=HORIZON+1).mappings().all()
+                by_id={r["entry_id"]:[] for r in rows}
+                for x in observations:
+                    by_id[x["entry_id"]].append({"day":x["trade_day"].isoformat(),
+                        **{k:str(x[k]) for k in ("open","high","low","close")}})
+                outcomes=[evaluate(r["payload"],r["recorded_day"],by_id[r["entry_id"]]) for r in rows]
+            return dict(summarize_outcomes(outcomes),truncated=truncated,scope="latest_100_saved",
+                        evaluated_at=dt.datetime.now(dt.timezone.utc).isoformat())
+
+    def evaluate_gb_analysis(self,token,body):
+        try:
+            entry=uuid.UUID(body["entry_id"])
+        except (TypeError,ValueError,AttributeError):
+            raise ValueError("invalid entry")
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT * FROM gb_private.gb_ai_journal WHERE owner_id=:u AND entry_id=:id""",
+                  u=owner,id=entry).mappings().first()
+            if row is None:raise Denied("not_found")
+            if self.market_reader is None:raise Denied("market_service_unavailable")
+            with self.market_reader.transaction() as mc:
+                observations=q(mc,"""SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close
+                    FROM gb_market.daily_observations WHERE instrument_id=:i AND provider='yahoo'
+                    AND trade_day>:recorded AND trade_day<:today AND observed_at<=now()
+                    ORDER BY trade_day ASC,observed_at DESC LIMIT :n""",i=row["instrument_id"],
+                    recorded=row["recorded_day"],today=dt.datetime.now(IST).date(),n=HORIZON+1).mappings().all()
+            bars=[{"day":x["trade_day"].isoformat(),**{k:str(x[k]) for k in ("open","high","low","close")}}
+                  for x in observations]
+            return dict(entry=public_journal(row),outcome=evaluate(row["payload"],row["recorded_day"],bars),
+                        execution_eligible=False)
+
     def gb_ai_command(self,token,body):
         with self.identity.transaction() as c:
             self.principal(c,token)

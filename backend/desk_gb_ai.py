@@ -6,7 +6,7 @@ AI_HTML = """
 <p>Read-only command assistant. AI model and voice activation are not connected. No microphone access.</p>
 <form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button></div>
-<div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
+<article id="gbJournal"><h3>Analysis Journal · Self Evaluation</h3><p>Save a server-calculated historical rule snapshot, then evaluate observations strictly after the capture date. Not an AI forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Analysis Outcome Scorecard</h4><p>Descriptive evaluation of saved rules, not model prediction accuracy.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
 AI_CSS = """
@@ -18,7 +18,64 @@ AI_CSS = """
 #gbResult{overflow-wrap:anywhere}#gbResult p{margin:8px 0}#gbResult ul{padding-left:22px}#gbValidation{border:1px solid #367762;border-radius:8px;padding:12px;margin-top:12px}#gbValidationResult{overflow-wrap:anywhere}.gb-replay-scroll{overflow-x:auto;max-width:100%}.gb-replay-scroll table{border-collapse:collapse;width:100%;font-size:12px}.gb-replay-scroll th,.gb-replay-scroll td{padding:7px;text-align:left;border-bottom:1px solid #394052;white-space:nowrap}
 """
 AI_JS = r"""
-let gbRevision=0;
+let gbRevision=0,gbJournalRevision=0;
+function journalActive(gen,rev){return gen===epoch&&rev===gbJournalRevision&&!$('gbPanel').hidden&&!$('workspace').hidden;}
+function journalEntry(p){return p.exchange+' '+p.symbol+' · '+p.rule.signal+' · evidence '+p.rule.as_of+' · captured '+p.recorded_day;}
+async function loadScorecard(gen,rev){
+ const host=$('gbScorecardResult');host.textContent='Evaluating saved outcomes…';
+ try{
+  const data=await api('/api/workspace/gb-ai/scorecard');
+  if(!journalActive(gen,rev))return;
+  if(data.execution_eligible!==false||data.point_in_time_verified!==false||data.scope!=='latest_100_saved')throw Error('Invalid scorecard scope');
+  host.replaceChildren(node('p','Latest saved entries · '+data.evaluated_at+(data.truncated?' · truncated to 100':'')));
+  const grid=node('div','');grid.className='research-grid';
+  for(const [label,value] of [['Saved entries',data.counts.saved],['Pending outcomes',data.counts.pending],['Completed outcomes',data.counts.completed],['Active long periods',data.counts.active],['Cash abstentions',data.counts.cash],['Profitable active',data.counts.profitable_active],['Nonprofitable active',data.counts.nonprofitable_active],['Active profitability %',data.active_profit_rate_pct],['Mean rule return %',data.mean_rule_return_pct],['Mean excess return (pp)',data.mean_excess_return_pp]]){
+   const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',value??'Unavailable'));grid.append(box);
+  }
+  host.append(grid);
+  for(const warning of data.limitations)host.append(node('p',warning));
+ }catch(e){if(journalActive(gen,rev))host.textContent=e.message;}
+}
+async function loadJournal(){
+ const gen=epoch,rev=++gbJournalRevision,host=$('gbJournalResult');host.textContent='Loading journal…';
+ loadScorecard(gen,rev);
+ try{
+  const data=await api('/api/workspace/gb-ai/journal');
+  if(!journalActive(gen,rev))return;
+  if(data.execution_eligible!==false)throw Error('Invalid journal scope');
+  host.replaceChildren(node('p',data.items.length+' saved entries'+(data.truncated?' (latest 100)':'')));
+  for(const entry of data.items){
+   const card=node('article','');card.append(node('p',journalEntry(entry)),node('p','Rule: '+entry.rule.rule+' · '+entry.evidence_count+' evidence observations'));
+   const btn=node('button','Evaluate outcome');btn.type='button';btn.onclick=async()=>{
+    if(!journalActive(gen,rev))return;
+    btn.disabled=true;out.textContent='Checking subsequent observations…';
+    try{
+     const r=await api('/api/workspace/gb-ai/journal/evaluate',{entry_id:entry.entry_id});
+     if(!journalActive(gen,rev))return;
+     if(r.execution_eligible!==false||r.entry.entry_id!==entry.entry_id)throw Error('Invalid evaluation scope');
+     const v=r.outcome;out.replaceChildren(node('p',v.status.replaceAll('_',' ')+' · '+v.observed_count+'/'+v.required_count+' observations'));
+     if(v.metrics)out.append(node('p',v.entry_day+' → '+v.exit_day+' · rule '+v.metrics.rule_return_pct+'% · comparator '+v.metrics.benchmark_return_pct+'%'));
+     for(const warning of v.limitations)out.append(node('p',warning));
+    }catch(e){if(journalActive(gen,rev))out.textContent=e.message;}
+    finally{btn.disabled=false;}
+   };
+   const out=node('div','');card.append(btn,out);host.append(card);
+  }
+ }catch(e){if(journalActive(gen,rev))host.textContent=e.message;}
+}
+$('gbLoadJournal').onclick=()=>{$('gbSaveAnalysis').disabled=!instrumentSelection;loadJournal();};
+$('gbSaveAnalysis').onclick=async()=>{
+ if(!instrumentSelection||$('gbPanel').hidden||$('workspace').hidden)return;
+ const gen=epoch,rev=++gbJournalRevision,selection={...instrumentSelection},host=$('gbJournalResult');
+ $('gbSaveAnalysis').disabled=true;$('gbScorecardResult').replaceChildren();host.textContent='Saving historical evidence…';
+ try{
+  const p=await api('/api/workspace/gb-ai/journal',selection);
+  if(!journalActive(gen,rev))return;
+  if(p.execution_eligible!==false||p.symbol!==selection.symbol||p.exchange!==selection.exchange)throw Error('Invalid saved snapshot');
+  host.textContent=(p.already_recorded?'First snapshot already saved today: ':'Saved: ')+journalEntry(p);
+ }catch(e){if(journalActive(gen,rev))host.textContent=e.message;}
+ finally{if(journalActive(gen,rev))$('gbSaveAnalysis').disabled=!instrumentSelection;}
+};
 function clearGBValidation(){$('gbValidation').hidden=true;$('gbValidationResult').replaceChildren();}
 function drawGBValidation(v){
  const host=$('gbValidationResult');host.replaceChildren();$('gbValidation').hidden=false;
@@ -77,12 +134,13 @@ function drawGBWalkforward(v){
  for(const warning of v.limitations)host.append(node('p',warning));
 }
 function resetGB(){
- gbRevision++;clearGBValidation();$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
+ gbRevision++;gbJournalRevision++;$('gbScorecardResult').replaceChildren();$('gbJournalResult').replaceChildren();$('gbSaveAnalysis').disabled=true;clearGBValidation();$('gbPanel').hidden=true;$('gbForm').reset();$('gbResult').replaceChildren();$('gbContext').textContent='';$('gbSubmit').disabled=false;
 }
 function openGB(){
  if($('workspace').hidden)return;
  resetGB();$('gbPanel').hidden=false;
  const c=instrumentSelection;
+ $('gbSaveAnalysis').disabled=!c;
  $('gbContext').textContent=c?'Instrument context: '+c.exchange+' '+c.symbol:'Desk context · use an exact exchange:symbol';
  $('gbCommand').value=c?'Hey GB research':'Hey GB';
  $('gbPanel').scrollIntoView({block:'start'});$('gbCommand').focus();
