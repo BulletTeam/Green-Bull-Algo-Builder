@@ -1,0 +1,51 @@
+import unittest
+from datetime import date,timedelta
+from gb_ai_walkforward import walkforward, MIN_HISTORY, MAX_HISTORY
+
+
+def rows(n, price=lambda i:100+i):
+    return [dict(day=(date(2020,1,1)+timedelta(days=i)).isoformat(),
+                 open=str(price(i)),high=str(price(i)),low=str(price(i)),close=str(price(i))) for i in range(n)]
+
+
+class Tests(unittest.TestCase):
+    def test_minimum(self):
+        self.assertEqual(MIN_HISTORY,146)
+        self.assertIsNone(walkforward(rows(145))['metrics'])
+        self.assertEqual(len(walkforward(rows(146))['folds']),1)
+
+    def test_uptrend(self):
+        r=walkforward(rows(206))
+        self.assertEqual(len(r['folds']),3)
+        self.assertEqual(r['metrics']['tested_periods'],18)
+        self.assertEqual(r['metrics']['active_win_rate_pct'],'100.0000')
+        self.assertEqual(r['metrics']['excess_return_pp'],'0.0000')
+        self.assertTrue(all(f['threshold']=='0.50' for f in r['folds']))
+        self.assertFalse(r['execution_eligible'])
+        self.assertFalse(r['point_in_time_verified'])
+
+    def test_flat(self):
+        r=walkforward(rows(146,lambda i:100))
+        self.assertEqual(r['metrics']['net_return_pct'],'0.0000')
+        self.assertIsNone(r['metrics']['active_win_rate_pct'])
+        self.assertEqual(r['metrics']['active_periods'],0)
+
+    def test_no_test_leakage(self):
+        a=walkforward(rows(146))['folds'][0]
+        b=walkforward(rows(146,lambda i:100+i if i<115 else 400-i))['folds'][0]
+        self.assertEqual(a['threshold'],b['threshold'])
+        self.assertEqual(a['train_return_pct'],b['train_return_pct'])
+        self.assertNotEqual(a['test_return_pct'],b['test_return_pct'])
+        self.assertLess(a['train_end'],a['test_signal_start'])
+
+    def test_folds_nonoverlap(self):
+        f=walkforward(rows(206))['folds']
+        self.assertTrue(all(a['test_end']==b['test_entry_start'] for a,b in zip(f,f[1:])))
+        self.assertTrue(all(a['test_end']<b['test_end'] for a,b in zip(f,f[1:])))
+
+    def test_bad_history(self):
+        a=rows(146);a[120]['day']=a[119]['day']
+        with self.assertRaises(ValueError):walkforward(a)
+        with self.assertRaises(ValueError):walkforward(rows(MAX_HISTORY+1))
+
+if __name__=='__main__':unittest.main()

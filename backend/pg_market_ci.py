@@ -1,5 +1,6 @@
 """Disposable real PG + production SQLite schema fixture."""
 import hashlib
+from datetime import date,timedelta
 import sqlite3
 from sqlalchemy import text
 from starlette.testclient import TestClient
@@ -71,6 +72,12 @@ def exercise_market(pools,root):
             assert bt.json()["validation"]["cost_sensitivity"]==[]
             assert len(bt.json()["quant_features"])==6
             assert all(v is None for v in bt.json()["quant_features"].values())
+            wf=c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREA","context":None})
+            assert wf.status_code==200,wf.text
+            assert wf.json()["walkforward"]["status"]=="insufficient_history"
+            assert wf.json()["walkforward"]["history_count"]==2
+            assert wf.json()["walkforward"]["metrics"] is None
+            assert wf.json()["walkforward"]["execution_eligible"] is False
             assert c.post(command,json={"command":"Hey GB buy NSE:FIXTUREA","context":None}).json()["task"]=="unsupported"
             assert c.post(command,json={"command":"Hey GB","context":{"owner_id":"fake"}}).status_code==400
             assert c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["status"]=="no_history"
@@ -78,4 +85,21 @@ def exercise_market(pools,root):
             assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE","owner_id":"fake"}).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/admin/data-center",json={}).status_code==405
+        # Separate fixture on FIXTUREB after the original no-history assertions.
+        with sqlite3.connect(path) as db:
+            db.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',?,?,?,?,1000,NULL,NULL,NULL,'2025-10-01T18:00:00+05:30')",
+                           [("INE000B01002",(date(2025,1,1)+timedelta(days=i)).isoformat(),100+i,100+i,100+i,100+i) for i in range(266)])
+        extended=read_plan(path,"daily",["INE000B01002"],"2025-01-01","2025-09-30")
+        assert apply_plan(pool,extended,report(extended)["sha256"])["state"]=="imported"
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        full=c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None})
+        assert full.status_code==200,full.text
+        v=full.json()["walkforward"]
+        assert v["history_count"]==266 and v["status"]=="walkforward_replay" and len(v["folds"])==5
+        assert v["metrics"]["tested_periods"]==30 and v["metrics"]["excess_return_pp"]=="0.0000"
+        assert v["bootstrap"]["status"]=="historical_resampling" and v["bootstrap"]["sample_periods"]==30
+        assert v["bootstrap"]["metrics"]["excess_p95_pp"]=="0.0000"
+        assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)

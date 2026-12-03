@@ -1,0 +1,98 @@
+"""Bounded chronological threshold selection, never live or point-in-time verified."""
+from decimal import Decimal as D, localcontext
+from instrument_research import summarize, MAX_BARS
+from gb_ai_validation import _er14, WARMUP, HORIZON, COST
+from gb_ai_bootstrap import simulate
+
+MAX_HISTORY = 1000
+TRAIN = 12
+GAP = 1
+TEST = 6
+THRESHOLDS = (D('0.20'), D('0.30'), D('0.50'))
+MIN_HISTORY = WARMUP + (TRAIN + GAP + TEST)*HORIZON + 1
+
+
+def _fmt(x):
+    if abs(x) > D('1e18'):
+        raise ValueError('replay magnitude exceeds display bounds')
+    return format(x.quantize(D('0.0001')), 'f')
+
+
+def walkforward(rows):
+    if len(rows) > MAX_HISTORY:
+        raise ValueError('too many walk-forward bars')
+    for i in range(0, len(rows), MAX_BARS):
+        summarize(rows[i:i+MAX_BARS])
+        if i and rows[i]['day'] <= rows[i-1]['day']:
+            raise ValueError('invalid day order')
+    result = dict(status='insufficient_history', version='v5_walkforward_er_grid_v1',
+                  live=False, execution_eligible=False, point_in_time_verified=False,
+                  history_count=len(rows), minimum_history=MIN_HISTORY, history_cap=MAX_HISTORY,
+                  train_periods=TRAIN, embargo_periods=GAP, test_periods=TEST,
+                  horizon_observations=HORIZON, cost_bps_per_side=10,
+                  thresholds=[str(t) for t in THRESHOLDS], folds=[], metrics=None, bootstrap=None,
+                  limitations=['Retrospective chronological folds on latest stored revisions, not verified point-in-time data.',
+                               'Fixed illustrative candidate grid and costs; no claim of independent external validation.',
+                               'One full period embargo; no test data in threshold selection.',
+                               'Unverified corporate actions, session coverage, fills and liquidity; no annualization.'])
+    if len(rows) < MIN_HISTORY:
+        return result
+    with localcontext() as ctx:
+        ctx.prec = 50
+        closes = [D(str(r['close'])) for r in rows]
+        opens = [D(str(r['open'])) for r in rows]
+        periods = []
+        for entry in range(WARMUP, len(rows)-HORIZON, HORIZON):
+            exit_ = entry+HORIZON
+            past = closes[entry-WARMUP:entry]
+            trend = sum(past[-20:])/20 > sum(past)/50
+            er = _er14(past)
+            factor = opens[exit_]*(1-COST)/(opens[entry]*(1+COST))
+            periods.append((entry,exit_,trend,er,factor))
+        def score(ps, threshold):
+            equity = D(1)
+            for _,_,trend,er,factor in ps:
+                if trend and er >= threshold:
+                    equity *= factor
+            return equity
+        equity = benchmark = peak = D(1)
+        drawdown = D(0)
+        active = wins = tested = 0
+        pairs = []
+        for start in range(TRAIN+GAP, len(periods)-TEST+1, TEST):
+            train = periods[start-GAP-TRAIN:start-GAP]
+            test = periods[start:start+TEST]
+            # Deterministic tie-break: prefer the higher threshold (less permissive).
+            chosen = max(THRESHOLDS,key=lambda t:(score(train,t),t))
+            train_score = score(train,chosen)
+            fold_equity = fold_benchmark = D(1)
+            fold_active = 0
+            for _,_,trend,er,factor in test:
+                take = trend and er >= chosen
+                actual = factor if take else D(1)
+                pairs.append((actual,factor))
+                active += int(take)
+                wins += int(take and factor>1)
+                fold_active += int(take)
+                fold_equity *= actual
+                fold_benchmark *= factor
+                equity *= actual
+                benchmark *= factor
+                peak = max(peak,equity)
+                drawdown = max(drawdown,1-equity/peak)
+                tested += 1
+            result['folds'].append(dict(train_start=rows[train[0][0]-1]['day'],
+                                        train_end=rows[train[-1][1]]['day'],
+                                        test_signal_start=rows[test[0][0]-1]['day'],
+                                        test_entry_start=rows[test[0][0]]['day'],
+                                        test_end=rows[test[-1][1]]['day'],
+                                        threshold=str(chosen),active_periods=fold_active,
+                                        train_return_pct=_fmt((train_score-1)*100),
+                                        test_return_pct=_fmt((fold_equity-1)*100),
+                                        benchmark_return_pct=_fmt((fold_benchmark-1)*100)))
+        result.update(status='walkforward_replay',bootstrap=simulate(pairs),metrics=dict(
+            tested_periods=tested,active_periods=active,
+            net_return_pct=_fmt((equity-1)*100),benchmark_return_pct=_fmt((benchmark-1)*100),
+            excess_return_pp=_fmt((equity-benchmark)*100),endpoint_drawdown_pct=_fmt(drawdown*100),
+            active_win_rate_pct=_fmt(D(wins)*100/active) if active else None))
+    return result

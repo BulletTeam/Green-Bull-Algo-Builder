@@ -19,6 +19,7 @@ from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
 from gb_ai import parse_command, reply
+from gb_ai_walkforward import MAX_HISTORY
 
 IST=ZoneInfo("Asia/Kolkata")
 NAMESPACE=uuid.UUID("638c34b3-ec9a-4a9b-a9a1-65167b458c73")
@@ -158,10 +159,11 @@ class MarketMixin:
         with self.identity.transaction() as c:
             self.principal(c,token)
         task,selection=parse_command(body["command"],body["context"])
-        data=self.instrument_research(token,selection) if task in ("research","risk","backtest") and selection else None
+        data=self.instrument_research(token,selection,history_limit=MAX_HISTORY if task=="walkforward" else MAX_BARS) if task in ("research","risk","backtest","walkforward") and selection else None
         return reply(task,selection,data)
 
-    def instrument_research(self,token,body):
+    def instrument_research(self,token,body,*,history_limit=MAX_BARS):
+        if history_limit not in (MAX_BARS,MAX_HISTORY):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
         symbol,exchange=body["symbol"],body["exchange"]
@@ -186,12 +188,12 @@ class MarketMixin:
                 FROM gb_market.daily_observations WHERE instrument_id=:i AND provider='yahoo'
                   AND trade_day<:today AND observed_at<=now()
                 ORDER BY trade_day DESC,observed_at DESC LIMIT :n""",
-                i=match["instrument_id"],today=dt.datetime.now(IST).date(),n=MAX_BARS).mappings().all()
+                i=match["instrument_id"],today=dt.datetime.now(IST).date(),n=history_limit).mappings().all()
         bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None}
               for x in reversed(rows)]
-        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics={**summarize(bars),**risk_metrics(bars)})
+        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics={**summarize(bars[-MAX_BARS:]),**risk_metrics(bars[-MAX_BARS:])})
         return result
 
     def market_status(self,token):
