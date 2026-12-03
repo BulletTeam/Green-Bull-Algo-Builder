@@ -74,6 +74,11 @@ def exercise_market(pools,root):
             assert bt.json()["validation"]["metrics"] is None and bt.json()["rule_analysis"] is None
             assert bt.json()["validation"]["execution_eligible"] is False
             assert bt.json()["validation"]["cost_sensitivity"]==[]
+            lens=c.post(command,json={"command":"Hey GB structure NSE:FIXTUREA","context":None})
+            assert lens.status_code==200,lens.text
+            v=lens.json()["structure_analysis"]
+            assert v["observations"]==2 and v["execution_eligible"] is False
+            assert all(x is None for x in v["metrics"].values())
             assert len(bt.json()["quant_features"])==6
             assert all(v is None for v in bt.json()["quant_features"].values())
             wf=c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREA","context":None})
@@ -128,6 +133,12 @@ def exercise_market(pools,root):
         assert audit["regime"]=="BULL_CALM" and audit["scope"]=="instrument_only"
         assert audit["quality"]["observations"]==252 and audit["metrics"]["ma_window"]==200
         assert audit["quality"]["session_coverage_verified"] is False
+        lens=c.post(command,json={"command":"Hey GB structure NSE:FIXTUREB","context":None})
+        assert lens.status_code==200,lens.text
+        v=lens.json()["structure_analysis"]
+        assert v["observations"]==120 and v["metrics"]["volume_ratio5_50"]=="1.0000"
+        assert v["metrics"]["amihud60_scaled"] is not None and v["metrics"]["ou_beta60"] is not None
+        assert v["execution_eligible"] is False and v["live"] is False
         assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401
