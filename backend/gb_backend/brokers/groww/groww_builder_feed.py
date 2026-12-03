@@ -97,7 +97,9 @@ class GrowwPaperFeed:
         with self.session_factory() as session:
             return parse(download(session))[0]
 
-    def contracts(self, key, *, min_dte=0):
+    def contracts(self, key, *, min_dte=0, expiry_count=1):
+        # Failed selection must not leave old contracts eligible for reads.
+        self.mapping = None
         if key not in INDEX_KEYS:
             raise ValueError('Groww underlying unsupported')
         if self.now is None:
@@ -114,11 +116,16 @@ class GrowwPaperFeed:
                  == (self.exchange,'CASH',symbol,'INDEX')]
         if len(spots)!=1:
             raise ValueError('Groww exact index identity unavailable')
-        self.mapping = resolve_options(self.catalog,exchange=self.exchange,spot_symbol=symbol,
-                                      spot_token=spots[0]['exchange_token'],as_of=self.now.date(),min_dte=min_dte)
-        options=self.mapping['options']
-        if len({o['lot_size'] for o in options}) != 1:
+        mapping = resolve_options(self.catalog,exchange=self.exchange,spot_symbol=symbol,
+                                  spot_token=spots[0]['exchange_token'],as_of=self.now.date(),
+                                  min_dte=min_dte,expiry_count=expiry_count)
+        options=mapping['options']
+        lots_by_expiry={}
+        for o in options:
+            lots_by_expiry.setdefault(o['expiry'],set()).add(o['lot_size'])
+        if any(len(lots)!=1 for lots in lots_by_expiry.values()):
             raise ValueError('inconsistent lot size at selected expiry')
+        self.mapping=mapping
         return 200,[{'expiry':o['expiry'],'strike_price':o['strike'],'instrument_type':o['option_type'],
                      'instrument_key':o['groww_symbol'],'lot_size':o['lot_size']} for o in options]
 
