@@ -65,3 +65,31 @@ class GrowwBuilderTests(unittest.TestCase):
     def test_make_feed_uses_selected_owner(self):
         with patch.dict(gb.LIVE_FEEDS,{'groww':lambda uid:('fixture',uid)}):
             self.assertEqual(gb.make_feed('groww','alice'),('fixture','alice'))
+
+    def test_two_expiry_same_strike_and_recovery(self):
+        rows=catalog()
+        for side,token in (("CE","102"),("PE","103")):
+            far=dict(rows["NSE-FIXTURE-"+side],groww_symbol="NSE-FAR-"+side,
+                     exchange_token=token,expiry_date_raw="2026-12-17",lot_size_raw="75")
+            rows[far["groww_symbol"]]=far
+        self.feed.catalog_loader=lambda:rows
+        self.state.expiry_count=2
+        self.state.basket_offsets=[("CE",0,"near"),("CE",0,"next")]
+        self.assertTrue(self.state.refresh(self.minute))
+        far_key=("CE",24000.,"2026-12-17")
+        self.assertIn(far_key,self.state.opt)
+        self.assertIn(("CE",24000.),self.state.opt)
+        self.assertEqual(self.state.contracts[far_key],("NSE-FAR-CE",75))
+        self.assertIn("NSE-FAR-CE",self.calls)
+        saved=self.state.checkpoint()
+        restored=gb.LiveState(self.feed,"N50",0,0)
+        restored.expiry_count=2
+        restored.basket_offsets=self.state.basket_offsets
+        restored.slot={"stop":False}
+        restored.restore(saved)
+        restored.hold_keys={far_key}
+        self.assertTrue(restored.refresh(self.minute+1))
+        self.assertEqual(len(restored.opt[far_key]),3)
+        self.assertEqual(restored.contracts[("CE",24000.)][1],65)
+        with self.assertRaisesRegex(ValueError,"expiry selection changed"):
+            gb.LiveState(self.feed,"N50",0,0).restore(saved)
