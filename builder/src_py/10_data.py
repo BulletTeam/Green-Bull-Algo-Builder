@@ -66,6 +66,50 @@ def _opt_finish(D, log):
     log("অপশন ডেটা: %d এক্সপায়ারি, %d কন্ট্র্যাক্ট" % (len(D.expiries), len(D.opt)))
 
 
+def option_liquidity(D, key, entry_minute, quantity, model_lot, slip):
+    """Historical evidence for the exact option, strictly before the entry.
+    Volume and OI are provider-reported raw values, not executable depth.
+    """
+    recorded = getattr(D, "opt_contract_lot", {}).get(key)
+    result = dict(lot_size=int(model_lot), contract_lot_size=int(recorded) if recorded else None,
+                  quantity=int(quantity), volume=None, oi=None, candle_time=None,
+                  volume_unit="provider_reported", state="unknown", bid_ask_spread=None,
+                  executable_depth=None, slippage_per_unit=float(slip),
+                  estimated_entry_slippage=round(float(slip)*int(quantity),2),
+                  liquidity_verified=False, execution_eligible=False)
+    if recorded is None or recorded != model_lot:
+        result["lot_status"] = "unknown" if recorded is None else "mismatch"
+    else:
+        result["lot_status"] = "matches_stored_contract"
+    series = getattr(D, "opt_liq", {}).get(key)
+    ct = D.opt.get(key)
+    if series is None or ct is None:
+        return result
+    volume, oi, interval = series
+    if interval != 1:
+        return result  # Unknown CSV candle interval: cannot establish completion.
+    t = int(entry_minute)-1
+    if t//1440 != int(entry_minute)//1440:
+        return result
+    j = int(np.searchsorted(ct[0], t))
+    if j >= len(ct[0]) or int(ct[0][j]) != t:
+        return result
+    result["candle_time"] = hm_str(t)
+    def valid(a, positive=False):
+        if a is None or j >= len(a):
+            return None
+        v = float(a[j])
+        if not np.isfinite(v) or v < 0 or v != int(v) or (positive and v == 0):
+            return None
+        return int(v)
+    result["volume"] = valid(volume)
+    # Older ingesters sometimes encoded missing OI as zero.
+    result["oi"] = valid(oi, positive=True)
+    if result["volume"] is not None:
+        result["state"] = "zero_volume" if result["volume"] == 0 else "volume_observed_depth_unknown"
+    return result
+
+
 def load_data(spot_csv, opt_dir, log=print):
     D = Data()
     D._bars = {}
@@ -90,12 +134,14 @@ def load_data(spot_csv, opt_dir, log=print):
     _spot_finish(D, log)
 
     D.opt = {}
+    D.opt_liq = {}
+    D.opt_contract_lot = {}
     D.strikes = {}
     D.exp_lot = {}
     D.exp_range = {}
     D.expiries = []
     files = sorted(glob.glob(os.path.join(opt_dir, "*.csv.gz")) + glob.glob(os.path.join(opt_dir, "*.csv")))
-    want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close"}
+    want = {"datetime", "expiry", "type", "strike", "lot", "open", "high", "low", "close", "volume", "oi", "open_interest"}
     for f in files:
         try:
             df = pd.read_csv(f, usecols=lambda c: c.strip().lower() in want)
@@ -110,10 +156,21 @@ def load_data(spot_csv, opt_dir, log=print):
         df["strike"] = df["strike"].astype(float)
         for (ex, typ, stk), g in df.groupby(["ex", "type", "strike"], sort=False):
             g = g.sort_values("t").drop_duplicates("t")
-            D.opt[(int(ex), str(typ), float(stk))] = (
+            key = (int(ex), str(typ), float(stk))
+            D.opt[key] = (
                 g["t"].to_numpy("int64"), g["open"].to_numpy("float64"),
                 g["high"].to_numpy("float64"), g["low"].to_numpy("float64"),
                 g["close"].to_numpy("float64"))
+            lot_values = pd.to_numeric(g["lot"], errors="coerce")
+            lots = lot_values.unique()
+            if len(lots)==1 and np.isfinite(lots[0]) and lots[0]>0 and lots[0]==int(lots[0]):
+                D.opt_contract_lot[key] = int(lots[0])
+            else:
+                D.opt_contract_lot.pop(key,None)
+            def column(name):
+                return pd.to_numeric(g[name],errors="coerce").to_numpy("float64") if name in g else None
+            # CSV has no authoritative candle interval metadata.
+            D.opt_liq[key] = (column("volume"),column("oi" if "oi" in g else "open_interest"),None)
         for ex, g in df.groupby("ex"):
             ex = int(ex)
             D.exp_lot[ex] = int(g["lot"].mode().iloc[0])
@@ -172,6 +229,8 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
     _spot_finish(D, log)
 
     D.opt = {}
+    D.opt_liq = {}
+    D.opt_contract_lot = {}
     D.strikes = {}
     D.exp_lot = {}
     D.exp_range = {}
@@ -183,8 +242,11 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                             (inst, day_str(day0), day_str(day1 + 45))).fetchall()
             lo_t, hi_t = day0 * 1440, (day1 + 1) * 1440
             used=0
+            cols={row[1] for row in oc.execute("PRAGMA table_info(obars)")}
+            volume_col="v" if "v" in cols else "NULL"
+            oi_col="oi" if "oi" in cols else "NULL"
             for n, (cid, ex_s, typ, stk, lot) in enumerate(ks, 1):
-                query="SELECT t,o,h,l,c FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
+                query=f"SELECT t,o,h,l,c,{volume_col},{oi_col} FROM obars WHERE cid=? AND t>=? AND t<? ORDER BY t"
                 args=(cid,lo_t,hi_t)
                 if option_limit is not None:
                     query+=" LIMIT ?"
@@ -195,12 +257,17 @@ def _load_db_raw(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, opt
                     raise ValueError("Option candle budget exceeded; choose a shorter date range")
                 if not r:
                     continue
-                b = np.array(r, dtype="int64")
+                b = np.array([row[:5] for row in r], dtype="int64")
                 ex = day_int(ex_s)
-                D.opt[(ex, str(typ), float(stk))] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
-                                                    b[:, 3] / 100.0, b[:, 4] / 100.0)
+                key = (ex, str(typ), float(stk))
+                D.opt[key] = (b[:, 0].copy(), b[:, 1] / 100.0, b[:, 2] / 100.0,
+                              b[:, 3] / 100.0, b[:, 4] / 100.0)
+                D.opt_liq[key] = (np.array([row[5] for row in r],dtype="float64") if "v" in cols else None,
+                                  np.array([row[6] for row in r],dtype="float64") if "oi" in cols else None,1)
                 if lot:
                     D.exp_lot[ex] = int(lot)
+                    if isinstance(lot,(int,float)) and lot>0 and int(lot)==lot:
+                        D.opt_contract_lot[key] = int(lot)
                 lo, hi = int(b[0, 0]), int(b[-1, 0])
                 if ex in D.exp_range:
                     lo, hi = min(lo, D.exp_range[ex][0]), max(hi, D.exp_range[ex][1])
@@ -225,7 +292,7 @@ def load_db(db_dir, inst, d0=None, d1=None, log=print, spot_only=False, option_l
             pth = os.path.join(db_dir, fn)
             stt = os.stat(pth) if os.path.exists(pth) else None
             sig.append("%s:%s:%s" % (fn, stt.st_size if stt else 0, int(stt.st_mtime) if stt else 0))
-        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v1" % (inst, d0, d1)).encode()).hexdigest()[:12]
+        key = hashlib.md5(("|".join(sig) + "|%s|%s|%s|v2-option-liquidity" % (inst, d0, d1)).encode()).hexdigest()[:12]
         cdir = os.path.join(db_dir, "cache")
         cf = os.path.join(cdir, "D_%s_%s.pkl" % (inst, key))
     except Exception:
