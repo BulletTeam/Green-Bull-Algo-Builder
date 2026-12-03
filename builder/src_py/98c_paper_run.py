@@ -26,6 +26,8 @@ def paper_live(sess):
         now, sec = clock()
         mod = now % 1440
         if now // 1440 != sess.get("feed_day", now // 1440) or (restoring and not last_now <= now <= last_now + 1):
+            if restoring:
+                sess["feed_recovery"].update(result="time_gap", observed_minute=now)
             sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
             return
         if mod < OPEN_MIN + 1:
@@ -73,10 +75,13 @@ def paper_live(sess):
             sleeper(30)
             continue
         Dl = LS.build(D, now)
-        if restoring and clean(paper_eval(Dl, sess["settings"], last_now)) != clean(sess["today"]):
-            sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
-            return
-        restoring = False
+        if restoring:
+            matched = clean(paper_eval(Dl, sess["settings"], last_now)) == clean(sess["today"])
+            sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
+            if not matched:
+                sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
+                return
+            restoring = False
         today = paper_tick(sess, Dl, now)
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))

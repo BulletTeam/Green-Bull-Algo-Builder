@@ -82,7 +82,7 @@ function drawSeries(cv, ys, ts, marks, zero) {
 function drawPaperStat() {
   const root = $('#pp-stat'); if (!root) return;
   const P = PP.last;
-  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done]);
+  const sig = JSON.stringify([P && P.status, P && P.msg, P && P.now, P && P.stats && P.stats.n, P && P.live_pnl, P && P.open && P.open.net, P && P.events && P.events.length, P && P.mtm && P.mtm.length, PP.stopping, P && P.days_done, P && P.feed_recovery]);
   if (sig === PP.sig) return; PP.sig = sig;
   root.innerHTML = '';
   if (!P) return;
@@ -94,6 +94,17 @@ function drawPaperStat() {
     h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ' : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (P.msg || '') + (P.mode === 'replay' && P.n_days ? ' | দিন ' + P.days_done + '/' + P.n_days : '')), stopBtn)));
+  if (P.feed_recovery) {
+    const r = P.feed_recovery;
+    // Builder stores IST wall-clock minutes relative to the epoch.
+    const stamp = minute => new Date(minute * 60000).toISOString().slice(0, 16).replace('T', ' ') + ' IST';
+    const result = {matched: 'আগের ট্রেডের হিসাব মিলেছে', revised: 'আগের ট্রেডের হিসাব বদলেছে',
+      time_gap: 'ফিডের সময় মেলেনি', unchecked: 'আগের হিসাব যাচাই হয়নি'};
+    const info = ['সংরক্ষিত টিক ' + stamp(r.checkpoint_minute), r.had_position ? 'পজিশন খোলা ছিল' : 'খোলা পজিশন ছিল না'];
+    if (r.day_pnl != null) info.push('তখন দিনের P&L ' + inr(r.day_pnl));
+    if (r.observed_minute != null) info.push('ফিড পরীক্ষা ' + stamp(r.observed_minute));
+    root.append(h('h3', {}, 'সর্বশেষ পেপার রিস্টার্ট'), h('b', {}, result[r.result]), h('p', {}, info.join(' · ')));
+  }
   root.append(h('div', {class: 'kpis'},
     h('div', {class: 'kpi hero ' + (P.live_pnl >= 0 ? 'up' : 'dn')}, h('small', {}, 'মোট P&L (খোলা ট্রেড সহ)'), h('b', {class: cls(P.live_pnl)}, inr(P.live_pnl))),
     [['বন্ধ ট্রেড', st.n], ['Win%', st.win.toFixed(0) + '%'], ['PF', f2(st.pf)], ['সর্বোচ্চ DD', inr(st.dd)]].map(([k, v]) => h('div', {class: 'kpi'}, h('small', {}, k), h('b', {}, String(v))))));
