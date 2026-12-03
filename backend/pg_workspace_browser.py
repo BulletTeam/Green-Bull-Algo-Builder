@@ -95,6 +95,7 @@ def exercise_browser(pools,directory,root):
             page.locator("#holdingCancel").click()
             expect(page.locator("#holdingSave")).to_have_text("Save holding")
             expect(page.locator('#holding [name=id]')).to_have_value("")
+            expect(page.locator('#holding [name=revision]')).to_have_value("")
             row.get_by_role("button",name="Edit").click()
             # Wait for initial authenticated load (including broker connection attempts)
             # before measuring requests caused by portfolio writes.
@@ -108,6 +109,8 @@ def exercise_browser(pools,directory,root):
             page.locator('#holding [name=quantity]').fill("6")
             page.locator("#holdingSave").click()
             expect(row).to_contain_text("6.000000",timeout=15000)
+            expect(page.locator('#holding [name=id]')).to_have_value("")
+            expect(page.locator('#holding [name=revision]')).to_have_value("")
             expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
             page.locator('#watch [name=symbol]').fill("BROWSER")
             page.locator('#watch button').click()

@@ -575,3 +575,5 @@ Acceptance: real disposable PostgreSQL/TLS browser regression covers create/edit
 #### Portfolio acceptance correction (PR #78)
 
 Exact-head ff2a90c98f481494449c908628e605e311c9b8f6: integrated CI 47105086812 failed in PostgreSQL/TLS browser job 144248654242 because the old `#holding button` selector became ambiguous after adding Cancel. Both Python offline jobs, Mongo recovery and PostgreSQL workspace API CRUD/revision/isolation checks passed before browser failure. Corrected selectors to #holdingSave; added actual holding/watchlist removal assertions, reset edit state after failed reads, generation guards on stale row actions and epoch-scoped mutation cleanup on logout. New head CI must pass before merging; do not change active page. Verified live valuation remains external to this manual-record scope.
+
+Explicitly clear hidden holding ID and revision after edit/cancel/save/logout: HTML form.reset() alone can retain dynamically assigned hidden input defaults. Browser acceptance checks both fields after cancel and successful save, then creates a separate DELETEFIX holding to verify no accidental overwrite. New exact-head CI pending.

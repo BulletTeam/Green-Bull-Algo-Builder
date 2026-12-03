@@ -161,7 +161,7 @@ async function users(after=''){
 }
 let portfolioGeneration=0,portfolioMutation=null;
 function resetPortfolioEdit(){
- $('holding').reset();$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
+ const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
 }
 $('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
 async function portfolioRefresh(){
