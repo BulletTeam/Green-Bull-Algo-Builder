@@ -417,6 +417,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart")).to_contain_text("Actual-fill position payoff")
             expect(page.locator("#advancedRunChart")).to_contain_text("assumed 20% IV")
             expect(page.locator("#advancedRunChart canvas")).to_have_count(2)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Run payoff expands mobile page width"
             page.unroute("**/api/workspace/trading/history",live_history_fixture)
             def live_stream_fixture(route):
                 action=route.request.url.rsplit("/",1)[-1]
