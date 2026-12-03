@@ -477,7 +477,10 @@ def exercise_workspace(pools,directory):
                 assert checked["route_binding"]["providers"]=={"data_account_id":"groww","execution_account_id":"kotak"}
                 assert not checked["paper_ready"] and not checked["execution_eligible"] and not checked["live_orders_enabled"]
                 assert "synthetic-issued-token" not in str(checked)
-                probe.assert_called_once_with("synthetic-issued-token","GROWWFIXTURE","NSE","NIFTY","26000",groww_time,0)
+                from unittest.mock import ANY
+                probe.assert_called_once_with("synthetic-issued-token","GROWWFIXTURE","NSE","NIFTY","26000",groww_time,0,
+                                              credential_reader=ANY)
+                assert probe.call_args.kwargs["credential_reader"]()==("synthetic-issued-token","GROWWFIXTURE")
                 alternate=post(new,routing,{"data_mode":"own","data_account_id":ka,"backup_account_id":ga,
                     "execution_account_id":ga,"revision":route["revision"]})
                 blocked=post(new,probe_path,{**probe_body,"id":ka,"routing_revision":alternate["revision"]},400)
@@ -499,11 +502,52 @@ def exercise_workspace(pools,directory):
                 post(new,probe_path,{**body3,"route_override":{**override,"backup_account_id":ga}},400)
                 post(new,probe_path,{**body3,"source_role":"automatic"},400)
                 assert probe.call_count==count
-                def changed_route(*args):
+                def changed_route(*args,**kwargs):
                     post(new,routing,{**override,"data_mode":"own","revision":alternate["revision"]})
                     return {"spot_ready":True}
                 probe.side_effect=changed_route
                 assert post(new,probe_path,body3,400)["error"]=="stale_or_missing"
+            # The actual GrowwPaperFeed consumed by the Builder now accepts
+            # PostgreSQL-bound credentials, without using local profile files.
+            # Mock only public catalog and broker transport, not the vault/owner DB.
+            from test_groww_builder_feed import catalog,Session
+            from groww_paper_candles import EPOCH,bounds
+            from desk_auth import Denied
+            current=new.get(routing).json()
+            worker_body={"id":ga,"routing_revision":current["revision"]}
+            try:
+                fresh.bind_paper_worker_feed(a.cookies[COOKIE],worker_body)
+                raise AssertionError("cross-owner worker binding")
+            except Denied:pass
+            binding,feed=fresh.bind_paper_worker_feed(new.cookies[COOKIE],worker_body)
+            assert binding["execution_account_id"]==ka and not binding["live_orders_enabled"]
+            assert "synthetic-issued-token" not in str(binding)
+            feed.catalog_loader=catalog;feed.session_factory=Session;feed.pause=lambda _:None
+            minute=int((datetime(2026,12,3,9,17)-EPOCH).total_seconds()/60)
+            feed.set_minute(minute);feed.contracts("NSE_INDEX|Nifty 50")
+            def candles(session,token,**kw):
+                assert token=="synthetic-issued-token"
+                lo,hi=bounds(kw["now"])
+                first=int((lo-EPOCH).total_seconds()/60)
+                count=int((hi-lo).total_seconds()/60)
+                return {"rows":[(first+i,24000,24001,23999,24000,10) for i in range(count)],"missing_minutes":0}
+            with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token") as verify, \
+                 patch("groww_builder_feed._fetch_verified",side_effect=candles) as candle:
+                # The browser token can expire/revoke without killing the
+                # server-owned data credential. Explicit logout-all differs.
+                post(new,"/api/auth/logout",{})
+                assert new.get(routing).status_code==401
+                assert len(feed.spot_today("NSE_INDEX|Nifty 50")[1])==2
+                assert len(feed.option_today("NSE-FIXTURE-CE")[1])==2
+                assert verify.call_count==1 and candle.call_count==2
+                post(new,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+                post(new,"/api/auth/logout-all",{})
+                try:feed.option_today("NSE-FIXTURE-PE");raise AssertionError("revoked worker read")
+                except ValueError as exc:assert "binding invalidated" in str(exc)
+                assert candle.call_count==2
+                post(new,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
+                # A later sign-in must not revive the revoked old feed.
+                assert not feed.has_token()
             kotak.assert_called_once()
             o.cookies.update(new.cookies)
         post(o,"/api/workspace/brokers/clear",{"id":ga})

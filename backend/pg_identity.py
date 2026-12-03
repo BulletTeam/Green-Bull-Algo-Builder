@@ -282,6 +282,19 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             with self.workspaces.workspace(actor["uid"]) as w:
                 yield w,actor["uid"]
 
+    @contextmanager
+    def paper_worker_workspace(self,owner):
+        """Server-trusted owner only, not an HTTP principal or user-supplied ID.
+        Ordinary logout does not revoke an existing worker binding; account
+        deactivation and explicit issued-session revocation still take effect.
+        """
+        if not isinstance(owner,uuid.UUID):raise ValueError("trusted owner required")
+        with self.identity.transaction() as c:
+            active=query(c,"SELECT uid FROM gb_identity.users WHERE uid=:u AND active FOR SHARE",
+                         u=owner).scalar()
+            if active is None:raise Denied("authentication_required")
+            with self.workspaces.workspace(owner) as w:yield w
+
     def notes(self,token):
         with self.workspace(token) as (c,uid):
             rows=query(c,"""SELECT memory_id,payload,created_at FROM gb_private.ai_memory

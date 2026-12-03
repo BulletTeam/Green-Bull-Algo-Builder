@@ -3,7 +3,8 @@ import re
 import uuid
 from decimal import Decimal, localcontext
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from contextlib import contextmanager
 from desk_auth import Denied,username
 from broker_vault import encrypt_token,decrypt_token,encrypt_profile,decrypt_profile
 from groww_auth import exchange as groww_exchange,totp_code
@@ -47,16 +48,22 @@ from groww_stream import GrowwLtpSnapshots
 from paper_feed_probe import selected_source, sample_groww
 from groww_paper_candles import bounds as paper_candle_bounds, fetch as fetch_paper_candles
 from groww_paper_mapping import resolve_options
+from groww_builder_feed import GrowwPaperFeed
 from groww_instruments import download as download_groww_catalog, parse as parse_groww_catalog
 
-def groww_paper_probe_once(access,ucc,exchange,spot_symbol,spot_token,now,min_dte):
+def groww_paper_probe_once(access,ucc,exchange,spot_symbol,spot_token,now,min_dte,*,credential_reader=None):
     import requests
     paper_candle_bounds(now)
     with requests.Session() as session:
         session.trust_env=False
         catalog,_=parse_groww_catalog(download_groww_catalog(session))
         def read(ex,seg,symbol):
-            return fetch_paper_candles(session,access,ucc,exchange=ex,segment=seg,groww_symbol=symbol,now=now)
+            if credential_reader is not None and credential_reader()!=(access,ucc):
+                raise ValueError("paper source changed")
+            sample=fetch_paper_candles(session,access,ucc,exchange=ex,segment=seg,groww_symbol=symbol,now=now)
+            if credential_reader is not None and credential_reader()!=(access,ucc):
+                raise ValueError("paper source changed")
+            return sample
         return sample_groww(catalog,exchange=exchange,spot_symbol=spot_symbol,spot_token=spot_token,
             now=now,min_dte=min_dte,read=read,resolve=resolve_options,bounds=paper_candle_bounds)
 
@@ -429,6 +436,88 @@ class WorkspaceMixin:
             WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'
             FOR SHARE OF v""",u=owner,i=account).mappings().first()
 
+    @staticmethod
+    @contextmanager
+    def _paper_transport_guard():
+        # Same process-wide authenticated broker budget as existing read probes.
+        if not GROWW_FETCH_LOCK.acquire(blocking=False):
+            raise ValueError("Groww paper transport busy")
+        try:yield
+        finally:GROWW_FETCH_LOCK.release()
+
+    def _paper_route_selection(self,c,owner,mid,rev,role,override):
+        saved=q(c,"""SELECT data_mode,data_account_id,backup_account_id,execution_account_id,revision
+            FROM gb_private.routing_preferences WHERE owner_id=:u""",u=owner).mappings().first()
+        if saved is None:raise Denied("select_own_data_account_first")
+        if saved["revision"]!=rev:raise Denied("stale_or_missing")
+        route=resolve_probe_route(saved,rev,override)
+        try:selected_source(route,mid,role)
+        except ValueError:raise Denied("select_own_data_account_first") from None
+        # Validate every account in the explicit route, even the accounts
+        # not contacted during this read-only preflight.
+        providers={}
+        for field in ("data_account_id","backup_account_id","execution_account_id"):
+            account=route[field]
+            if account is None:continue
+            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
+                u=owner,i=account).scalar()
+            if provider is None:raise Denied("not_found")
+            providers[field]=provider
+        binding={**public_routing(route),"source_role":role,"scope":"temporary_override" if override is not None else "saved_default",
+                 "providers":providers}
+        provider=providers["data_account_id" if role=="primary" else "backup_account_id"]
+        if provider!="groww":raise Denied("paper_feed_probe_unsupported")
+        row=self._chart_account(c,owner,mid)
+        if row is None:raise Denied("connect_saved_broker_first")
+        envelope=bytes(row["envelope"])
+        status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+        if status is None:raise Denied("connect_saved_broker_first")
+        return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status,binding
+
+
+    def _bound_paper_credentials(self,owner,mid,ucc,envelope,issued):
+        """Trusted in-process callback. No browser token or persisted plaintext.
+        A replaced/expired/revoked issued session requires explicit rebind;
+        never silently switch to another session after a revocation.
+        """
+        guard=Lock()
+        invalid=False
+        def credentials():
+            nonlocal invalid
+            with guard:
+                if invalid:raise ValueError("paper credential binding invalidated")
+                try:
+                    with self.paper_worker_workspace(owner) as c:
+                        row=self._chart_account(c,owner,mid)
+                        if (row is None or row["canonical_account_id"]!=ucc
+                                or bytes(row["envelope"])!=envelope
+                                or row["groww_session"] is None
+                                or bytes(row["groww_session"])!=issued):
+                            raise ValueError("paper credential binding changed")
+                        status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+                        if status is None:raise ValueError("paper broker session expired")
+                        return status.access,ucc
+                except (Denied,SQLAlchemyError,ValueError):
+                    invalid=True
+                    raise ValueError("paper credential binding invalidated; reconcile before rebind") from None
+        return credentials
+
+    def bind_paper_worker_feed(self,token,b):
+        """Internal server-worker entrypoint; never exposed as an HTTP response.
+        The authenticated owner chooses a route once, and the actual Builder
+        GrowwPaperFeed rechecks the pinned account/session for every sample.
+        """
+        if not isinstance(b,dict) or not {"id","routing_revision"}<=set(b)<={"id","routing_revision","source_role","route_override"}:
+            raise ValueError("invalid paper binding fields")
+        mid=uid(b["id"]);rev=revision(b["routing_revision"])
+        role=b.get("source_role","primary");override=b.get("route_override")
+        if role not in ("primary","backup") or ("route_override" in b and override is None):
+            raise Denied("invalid_route_override")
+        with self.workspace(token) as (c,owner):
+            ucc,envelope,issued,_,binding=self._paper_route_selection(c,owner,mid,rev,role,override)
+        credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+        return binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+
     def paper_feed_probe(self,token,b):
         mid=uid(b["id"])
         rev=revision(b["routing_revision"])
@@ -445,33 +534,7 @@ class WorkspaceMixin:
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
 
         def selected(c,owner):
-            saved=q(c,"""SELECT data_mode,data_account_id,backup_account_id,execution_account_id,revision
-                FROM gb_private.routing_preferences WHERE owner_id=:u""",u=owner).mappings().first()
-            if saved is None:raise Denied("select_own_data_account_first")
-            if saved["revision"]!=rev:raise Denied("stale_or_missing")
-            route=resolve_probe_route(saved,rev,override)
-            try:selected_source(route,mid,role)
-            except ValueError:raise Denied("select_own_data_account_first") from None
-            # Validate every account in the explicit route, even the accounts
-            # not contacted during this read-only preflight.
-            providers={}
-            for field in ("data_account_id","backup_account_id","execution_account_id"):
-                account=route[field]
-                if account is None:continue
-                provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
-                    u=owner,i=account).scalar()
-                if provider is None:raise Denied("not_found")
-                providers[field]=provider
-            binding={**public_routing(route),"source_role":role,"scope":"temporary_override" if override is not None else "saved_default",
-                     "providers":providers}
-            provider=providers["data_account_id" if role=="primary" else "backup_account_id"]
-            if provider!="groww":raise Denied("paper_feed_probe_unsupported")
-            row=self._chart_account(c,owner,mid)
-            if row is None:raise Denied("connect_saved_broker_first")
-            envelope=bytes(row["envelope"])
-            status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
-            if status is None:raise Denied("connect_saved_broker_first")
-            return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status,binding
+            return self._paper_route_selection(c,owner,mid,rev,role,override)
 
         if not GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
@@ -479,7 +542,9 @@ class WorkspaceMixin:
                 ucc,envelope,issued,status,binding=selected(c,owner)
                 now=self.groww_sessions.clock()
             try:
-                result=groww_paper_probe_once(status.access,ucc,exchange,spot_symbol,spot_token,now,min_dte)
+                credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+                result=groww_paper_probe_once(status.access,ucc,exchange,spot_symbol,spot_token,now,min_dte,
+                    credential_reader=credentials)
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("paper_feed_broker_unavailable") from None

@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from contextlib import contextmanager
 from datetime import datetime
 from groww_paper_candles import IST,EPOCH,bounds
 from groww_builder_feed import GrowwPaperFeed
@@ -129,3 +130,15 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'unavailable'):
                 self.feed.spot_today(self.key)
             fetch.assert_not_called()
+
+
+    def test_shared_transport_guard_prevents_broker_io_when_busy(self):
+        self.feed.contracts(self.key)
+        @contextmanager
+        def busy():
+            raise ValueError("transport busy")
+            yield
+        self.feed.transport_guard=busy
+        with self.assertRaisesRegex(ValueError,"transport busy"):
+            self.feed.spot_today(self.key)
+        self.assertFalse(self.calls)
