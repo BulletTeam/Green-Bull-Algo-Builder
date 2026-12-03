@@ -2619,10 +2619,18 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             lots = max(1, int(G["capital"] * float(cfg["size"]["risk_pct"]) / 100.0 // X["basket_sl"]))
         mult = lots
         legs = []
+        later_expiry=any(lg["ex"]!=ex for lg in legs0)
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
-            legs.append(dict(lg, side=side, qty=lg["lots"] * mult * lot, entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
+            leg_lot=lot
+            if later_expiry:
+                key=(lg["ex"],lg["opt"],float(lg["strike"]))
+                exact=getattr(D,"opt_contract_lot",{}).get(key)
+                if strict and not exact:
+                    raise ValueError("Exact basket contract lot unavailable")
+                leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
+            legs.append(dict(lg, side=side, lot_size=int(leg_lot), qty=lg["lots"] * mult * int(leg_lot), entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
                              t_in=int(lg["ct"][0][lg["j0"]]), t_out=None, why=None, last=raw_e, sl_px=None, tp_px=None, orig=raw_e, re_left=int(R["reentry_max"])))
             L = legs[-1]
             if L["sl"] > 0:
@@ -2633,6 +2641,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
             margin = float(cfg["margin"]["flat_hedged"] if has_h else cfg["margin"]["flat_naked"]) * mult * max(1, max(x["lots"] for x in legs if x["act"] == "SELL") if any(x["act"] == "SELL" for x in legs) else 1)
+        if later_expiry:
+            # No cross-expiry hedge credit in the illustrative margin model.
+            # Actual broker margin remains unknown and is not certified here.
+            margin=sum(float(cfg["margin"].get("flat_naked") or
+                             cfg["margin"]["pct"]/100.0*spot*x["lot_size"])*x["qty"]/x["lot_size"]
+                       if x["act"]=="SELL" else x["entry_raw"]*x["qty"] for x in legs)
         sl_b, tp_b = X["basket_sl"] * mult, X["basket_tp"] * mult
         lock_at, lock_to = X["lock_at"] * mult, X["lock_to"] * mult
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
@@ -2824,10 +2838,11 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
             key=(x["ex"],x["opt"],float(x["strike"]))
-            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
-            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
+            leg_lot=x["lot_size"]
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],leg_lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
-                         "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "qty": int(x["qty"]), "lots": int(x["qty"]//leg_lot), "lot_size": int(leg_lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
@@ -14014,27 +14029,50 @@ class LiveState:
         self.key = LIVE_KEYS[inst]
         self.contracts = None       # নির্বাচিত এক্সপায়ারির কন্ট্র্যাক্ট: {(typ, strike): (ikey, lot)}
         self.expiry = None
+        self.next_expiry = None
+        self.expiry_count = 1
         self.spot = []
         self.opt = {}               # (typ, strike) -> rows
         self.fetched = set()
         self.last_err = ""
 
+    def contract_key(self, typ, strike, expiry=None):
+        # Keep legacy near-expiry keys byte-compatible. Far legs carry the
+        # full expiry date so equal strikes never overwrite one another.
+        if expiry is None or (self.expiry and expiry == self.expiry.isoformat()):
+            return (typ,float(strike))
+        return (typ,float(strike),expiry)
+
+    def key_expiry(self, key):
+        return self.expiry if len(key)==2 else dt.date.fromisoformat(key[2])
+
     def checkpoint(self):
-        return {"expiry": self.expiry.isoformat() if self.expiry else None,
-                "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
-                "options": [[*k, rows] for k, rows in self.opt.items()],
-                "fetched": list(self.fetched)}
+        result = {"expiry": self.expiry.isoformat() if self.expiry else None,
+                  "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
+                  "options": [[*k, rows] for k, rows in self.opt.items()],
+                  "fetched": list(self.fetched)}
+        if self.expiry_count==2:
+            result["next_expiry"] = self.next_expiry.isoformat() if self.next_expiry else None
+        return result
 
     def restore(self, cache):
         if cache["expiry"]:
             self.expiry = dt.date.fromisoformat(cache["expiry"])
-            self.contracts = {(typ, strike): (key, lot) for typ, strike, key, lot in cache["contracts"]}
-        self.opt = {(typ, strike): rows for typ, strike, rows in cache["options"]}
+            self.next_expiry = dt.date.fromisoformat(cache["next_expiry"]) if cache.get("next_expiry") else None
+            if (self.expiry_count==2)!=(self.next_expiry is not None) or (self.next_expiry and self.next_expiry<=self.expiry):
+                raise ValueError("Saved paper expiry selection changed")
+            self.contracts = {tuple(row[:-2]): tuple(row[-2:]) for row in cache["contracts"]}
+        self.opt = {tuple(row[:-1]): row[-1] for row in cache["options"]}
         self.fetched = {tuple(k) for k in cache["fetched"]}
+        if not (set(self.opt)|self.fetched)<=set(self.contracts or {}):
+            raise ValueError("Saved paper option mapping unavailable")
 
     def pick_expiry(self, today):
         strict = getattr(self.feed, "strict_complete", False) is True
-        st, cons = self.feed.contracts(self.key, min_dte=self.min_dte) if strict else self.feed.contracts(self.key)
+        if strict and self.expiry_count==2:
+            st, cons = self.feed.contracts(self.key, min_dte=self.min_dte, expiry_count=2)
+        else:
+            st, cons = self.feed.contracts(self.key, min_dte=self.min_dte) if strict else self.feed.contracts(self.key)
         if st != 200 or not cons:
             raise ValueError("কন্ট্র্যাক্ট তালিকা আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
         self.select_contracts(cons, today)
@@ -14053,18 +14091,24 @@ class LiveState:
         ex = [e for e in sorted(by) if e >= tgt]
         if not ex:
             raise ValueError("আজ বা পরের কোনো এক্সপায়ারি পাওয়া যায়নি")
+        if self.expiry_count==2 and len(ex)<2:
+            raise ValueError("Next expiry unavailable")
         self.expiry = ex[0]
-        self.contracts = by[self.expiry]
+        self.next_expiry = ex[1] if self.expiry_count==2 else None
+        self.contracts = dict(by[self.expiry])
+        if self.next_expiry:
+            self.contracts.update({(typ,stk,self.next_expiry.isoformat()):value
+                                   for (typ,stk),value in by[self.next_expiry].items()})
 
     def refresh(self, now):
         today = now // 1440
         strict = getattr(self.feed, "strict_complete", False) is True
         if strict:
             self.feed.set_minute(now)
-            previous = (self.expiry, self.contracts)
+            previous = (self.expiry, self.next_expiry, self.contracts)
             self.pick_expiry(today)
-            if previous[1] is not None and previous != (self.expiry, self.contracts):
-                self.expiry, self.contracts = previous
+            if previous[2] is not None and previous != (self.expiry, self.next_expiry, self.contracts):
+                self.expiry, self.next_expiry, self.contracts = previous
                 raise ValueError("Groww contract mapping changed; review the saved position")
         elif self.contracts is None:
             self.pick_expiry(today)
@@ -14074,7 +14118,7 @@ class LiveState:
         self.spot = paper_feed_rows(rows, now)
         if not self.spot or self.spot[-1][0] < now - 1:
             return False
-        strikes = sorted({k[1] for k in self.contracts})
+        strikes = sorted({k[1] for k in self.contracts if len(k)==2})
         last = self.spot[-1][4]
         i = int(np.argmin(np.abs(np.array(strikes) - last)))
         for j in range(max(0, i - self.band), min(len(strikes), i + self.band + 1)):
@@ -14085,19 +14129,23 @@ class LiveState:
             # Include each fixed-offset leg for every completed spot sample.
             # This covers historical signal reference changes and distant hedges.
             # The existing 24-contract budget still fails closed.
-            for typ,off in getattr(self,"basket_offsets",()):
-                grid=np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
+            for typ,off,expiry_role in getattr(self,"basket_offsets",()):
+                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                if expiry is None:raise ValueError("Basket expiry unavailable")
+                grid=np.array(sorted(k[1] for k in self.contracts
+                                     if k[0]==typ and self.key_expiry(k)==expiry))
                 if not len(grid):raise ValueError("Basket option side unavailable")
                 for row in self.spot:
-                    atm=int(np.argmin(np.abs(grid-row[1])))
                     for ref in (row[1],row[4]):
                         atm=int(np.argmin(np.abs(grid-ref)))
                         k=atm+(off if typ=="CE" else -off)
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
-                        self.fetched.add((typ,float(grid[k])))
+                        self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
-        far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
+        if strict and not keep<=set(self.contracts):
+            raise ValueError("Open paper contract missing from mapped expiries")
+        far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if not strict else set()
         self.fetched.update(keep.intersection(self.contracts))
         if strict:
             # The strategy re-evaluates today's history. Do not reuse stale
@@ -14149,30 +14197,29 @@ class LiveState:
         _spot_finish(V, lambda *x: None, view=True)
         if getattr(self.feed,"strict_complete",False) is True and getattr(Dh,"base",None)==1:
             V.base=1
-        ex = day_int(self.expiry.isoformat())
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
         V.opt_liq, V.opt_contract_lot = {}, {}
-        lo = hi = None
-        for (typ, stk), rows in self.opt.items():
+        for contract_key, rows in self.opt.items():
             if not rows:
                 continue
+            typ,stk=contract_key[:2]
+            ex=day_int(self.key_expiry(contract_key).isoformat())
             b = np.array(rows, dtype="float64")
             key=(ex,typ,float(stk))
             V.opt[key] = (b[:, 0].astype("int64"), b[:, 1], b[:, 2], b[:, 3], b[:, 4])
             V.opt_liq[key] = (b[:,5].copy() if b.shape[1]>5 else None,None,1)
-            if self.contracts[(typ,stk)][1]:
-                V.opt_contract_lot[key] = int(self.contracts[(typ,stk)][1])
-            lo = int(b[0, 0]) if lo is None else min(lo, int(b[0, 0]))
-            hi = int(b[-1, 0]) if hi is None else max(hi, int(b[-1, 0]))
-            if self.contracts[(typ, stk)][1]:
-                V.exp_lot[ex] = self.contracts[(typ, stk)][1]
-        if lo is not None:
-            V.exp_range[ex] = (lo, hi)
+            lot=self.contracts[contract_key][1]
+            if lot:
+                V.opt_contract_lot[key] = int(lot)
+                V.exp_lot[ex] = lot
+            lo,hi=V.exp_range.get(ex,(int(b[0,0]),int(b[-1,0])))
+            V.exp_range[ex]=(min(lo,int(b[0,0])),max(hi,int(b[-1,0])))
         _opt_finish(V, lambda *x: None)
         V._strict_paper=getattr(self.feed,"strict_complete",False) is True
         if V._strict_paper and getattr(self,"basket_offsets",()):
-            V._basket_catalog_strikes={(ex,typ):np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
-                for typ in ("CE","PE")}
+            V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
+                np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
+                for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
         return V
 
 
@@ -14248,6 +14295,7 @@ def paper_live(sess):
     LS.slot = slot
     if binding.get("authority")=="postgresql":
         LS.basket_offsets=bound_basket_offsets(sess["settings"])
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -14293,7 +14341,8 @@ def paper_live(sess):
             for _o in sess.get("today",[]):
                 if not _o.get("open"):continue
                 if _o.get("basket"):
-                    LS.hold_keys.update((lg["opt"],float(lg["strike"])) for lg in _o["legs"] if lg.get("exit_is_mark"))
+                    LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
+                                        for lg in _o["legs"] if lg.get("exit_is_mark"))
                 else:
                     _p=_o["side"].split()
                     if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
@@ -14491,7 +14540,7 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
 
 def bound_basket_offsets(st):
     """Use the existing basket engine; reject features it cannot model faithfully
-    with the currently bound near-expiry complete-minute feed."""
+    with the currently bound complete-minute feed."""
     offsets=set()
     for case in st["cases"]:
         if not case["on"] or len(case["legs"])<2:continue
@@ -14501,12 +14550,12 @@ def bound_basket_offsets(st):
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
         for leg in case["legs"]:
-            if leg["exp"]!="near" or leg["strike"]["mode"]!="offset":
-                raise ValueError("Basket runtime requires near-expiry fixed strike offsets")
+            if leg["exp"] not in ("near","next") or leg["strike"]["mode"]!="offset":
+                raise ValueError("Basket runtime requires listed near/next expiry fixed strike offsets")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
                     or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
                 raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
-            offsets.add((leg["opt"],int(leg["strike"]["off"])))
+            offsets.add((leg["opt"],int(leg["strike"]["off"]),leg["exp"]))
     return sorted(offsets)
 
 
