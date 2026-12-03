@@ -1,5 +1,5 @@
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
 function paperPoll() {
   clearInterval(PP.timer);
@@ -18,7 +18,7 @@ function paperPoll() {
 function renderPaper() {
   const root = window.PP_ROOT || $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
-    h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = Upstox থেকে আজকের বাজার।'),
+    h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   api('/api/paper/status').then(r => { PP.last = r.sess; PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run) paperPoll(); });
@@ -40,12 +40,14 @@ function drawPaperForm() {
     stp.addEventListener('change', () => PP.step = parseInt(stp.value));
     box.append(F('শুরু', a), F('শেষ', b), F('টিক-ধাপ', stp), F('গতি', sp));
   } else {
-    const pv = h('select', {}, h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
+    const pv = h('select', {}, h('option', {value: ''}, 'ডেটা ব্রোকার বাছুন'), h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'groww', disabled: true}, 'Groww (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'kotak', disabled: true}, 'Kotak (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
+    pv.value = PP.feed;
+    pv.addEventListener('change', () => { PP.feed = pv.value; PP.test = null; drawPaperForm(); });
     const bn = h('input', {type: 'number', value: PP.band, min: 1, max: 8}); bn.addEventListener('change', () => PP.band = parseInt(bn.value) || 3);
     const out = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
     const showTest = () => { out.innerHTML = !PP.test ? '' : PP.test === 'run' ? 'টেস্ট চলছে…' : PP.test.checks.map(c => (c.ok ? '✅ ' : '❌ ') + c.name + ' — ' + String(c.detail).replace(/</g, '&lt;')).join('<br>') + (PP.test.all_ok ? '<br><b>স্পট ও ATM কলের আজকের ক্যান্ডেল পাওয়া গেছে।</b>' : '<br><b style="color:#f5c542">কিছু ধাপ ব্যর্থ। ছুটি/বাজার বন্ধে ক্যান্ডেল ০ স্বাভাবিক; নয়তো এই লেখা আমাকে পাঠান।</b>'); };
     box.append(F('ব্রোকার ফিড', pv), F('ATM-এর দুই পাশে স্ট্রাইক', bn),
-      h('button', {class: 'btn s', on: {click: async () => { PP.test = 'run'; showTest(); try { PP.test = await api('/api/live/test', {inst: (META.info.inst || 'N50')}); } catch (e) { PP.test = {checks: [{name: 'ত্রুটি', ok: false, detail: String(e)}]}; } showTest(); }}}, '🔌 লাইভ কানেকশন টেস্ট'), out);
+      h('button', {class: 'btn s', on: {click: async () => { if (!PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; } const source = PP.feed; PP.test = 'run'; showTest(); try { const result = await api('/api/live/test', {inst: (META.info.inst || 'N50'), provider: source}); if (source === PP.feed && out.isConnected) PP.test = result; } catch (e) { if (source === PP.feed && out.isConnected) PP.test = {checks: [{name: 'ত্রুটি', ok: false, detail: String(e)}]}; } if (out.isConnected) showTest(); }}}, '🔌 লাইভ কানেকশন টেস্ট'), out);
     showTest();
   }
   const kl = h('input', {type: 'number', min: 0, placeholder: '0 = প্রোফাইল ডিফল্ট', value: PP.kill_loss || ''}); kl.addEventListener('change', () => PP.kill_loss = parseFloat(kl.value) || 0);
@@ -55,7 +57,8 @@ function drawPaperForm() {
     box.append(F('ফিড টানা ব্যর্থ হলে বন্ধ (বার)', kf), profStrip());
   }
   box.append(h('button', {class: 'btn g', on: {click: async () => {
-    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: 'upstox', inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
+    if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
+    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
     if (r.error) { alert(r.error); return; }
     PP.last = {running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
@@ -91,7 +94,7 @@ function drawPaperStat() {
   const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
     : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {}); PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); }}}, '✕ সেশন বন্ধ করুন');
   root.append(h('div', {class: 'card', style: 'border-color:' + col}, h('div', {class: 'body'},
-    h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ' : 'রিপ্লে'),
+    h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ · ' + (P.feed || 'উৎস অযাচাইকৃত') : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (P.msg || '') + (P.mode === 'replay' && P.n_days ? ' | দিন ' + P.days_done + '/' + P.n_days : '')), stopBtn)));
   if (P.feed_recovery) {
@@ -99,7 +102,7 @@ function drawPaperStat() {
     // Builder stores IST wall-clock minutes relative to the epoch.
     const stamp = minute => new Date(minute * 60000).toISOString().slice(0, 16).replace('T', ' ') + ' IST';
     const result = {matched: 'আগের ট্রেডের হিসাব মিলেছে', revised: 'আগের ট্রেডের হিসাব বদলেছে',
-      time_gap: 'ফিডের সময় মেলেনি', unchecked: 'আগের হিসাব যাচাই হয়নি'};
+      time_gap: 'ফিডের সময় মেলেনি', source_unverified: 'ফিডের উৎস মেলেনি', unchecked: 'আগের হিসাব যাচাই হয়নি'};
     const info = ['সংরক্ষিত টিক ' + stamp(r.checkpoint_minute), r.had_position ? 'পজিশন খোলা ছিল' : 'খোলা পজিশন ছিল না'];
     if (r.day_pnl != null) info.push('তখন দিনের P&L ' + inr(r.day_pnl));
     if (r.observed_minute != null) info.push('ফিড পরীক্ষা ' + stamp(r.observed_minute));
