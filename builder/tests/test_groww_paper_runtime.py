@@ -286,6 +286,7 @@ class GrowwBuilderTests(unittest.TestCase):
                       settings=st,band=0,feed_binding=binding,feed_day=first//1440,
                       execution_started_minute=first-2,now=0,closed=[],today=[],open=None,
                       events=[],spot=[],mtm=[],day_pnl=0)
+            sess["_checkpoint_store"]=Mock()  # suppress legacy alerts in fixture
             gb.paper_tick(sess,D,first)
             self.assertTrue(sess["open"]["open"])
             saved=copy.deepcopy({k:v for k,v in sess.items() if not k.startswith("_")})
