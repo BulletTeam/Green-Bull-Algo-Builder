@@ -534,6 +534,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
             trades.append({
                 "date": day_str(d), "case": cs["name"], "side": "%s %s %d" % (cs["action"], cs["opt"], stk),
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
+                "option_type":cs["opt"],"option_strike":float(stk),"entry_minute":int(te),"case_index":int(ci),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
                 "lot_size": int(lot), "liquidity": entry_evidence, "exit_details":exit_details,

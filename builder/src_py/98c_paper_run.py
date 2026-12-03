@@ -139,16 +139,32 @@ def paper_live(sess):
                 return
             restoring = False
         if bound_stop():return
-        today = paper_tick(sess, Dl, now)
-        if binding.get("authority")=="postgresql":
-            # Persist actual completed spot candles from this very sample,
-            # not a reconstructed OHLC series or a second provider.
-            with PLOCK:
-                sess["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
-                sess["chart_spot"]=feed.spot_identity()
-        if sess.get("_killnow"):
-            paper_kill_finish(sess, today, sess.pop("_killnow"))
-            break
+        bound=binding.get("authority")=="postgresql"
+        if bound:
+            # Stage the existing evaluator; publish only after atomic order
+            # ledger and checkpoint commit. Never discard prior positions.
+            candidate={k:(v if k.startswith("_") else copy.deepcopy(v)) for k,v in sess.items()}
+            candidate["_prev"]=copy.deepcopy(sess.get("_prev",{}))
+            today=paper_tick(candidate,Dl,now)
+            candidate["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
+            candidate["chart_spot"]=feed.spot_identity()
+            candidate["_feed_cache"]={**LS.checkpoint(),"binding":binding}
+            candidate["msg"]="Running · committed paper model evidence"
+            try:
+                replay_store_for(sess).save(candidate,model_contracts=feed.mapping["options"],exchange=feed.exchange)
+            except (ValueError,KeyError,TypeError):
+                sess.update(status="interrupted",msg="Model execution validation or risk policy rejected the tick; saved state retained")
+                return
+            with PLOCK:sess.update(candidate)
+            if sess.get("_killnow"):
+                sess.pop("_killnow")
+                sess.update(status="interrupted",msg="Paper loss limit reached; committed position retained for review",killed=True)
+                return
+        else:
+            today=paper_tick(sess,Dl,now)
+            if sess.get("_killnow"):
+                paper_kill_finish(sess,today,sess.pop("_killnow"))
+                break
         sess["msg"] = "চলছে | ফিড %.1fs | স্ট্রাইক %d | %s" % (sess["feed_secs"], len(LS.fetched), LS.last_err)
         last_now = now
         if mod >= sq:
@@ -158,7 +174,7 @@ def paper_live(sess):
             paper_finalize_day(sess, today)
             sess.update(status="done", msg="আজকের সেশন শেষ")
             break
-        if "_slot" in sess:
+        if "_slot" in sess and not bound:
             sess["_feed_cache"] = {**LS.checkpoint(), "binding": binding}
             checkpoint_replay(sess)
         sleeper(max(1, 60 - sec + 3))
@@ -212,6 +228,7 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     sess=copy.deepcopy(snapshot)
     if (sess.get("status")!="running" or sess.get("execution_mode")!="paper"
             or sess.get("mode")!="live" or sess.get("live_orders_enabled") is not False
+            or type(sess.get("execution_started_minute")) is not int
             or sess.get("inst") not in LIVE_KEYS or getattr(dataset,"base",None)!=1
             or getattr(feed,"strict_complete",False) is not True):
         raise ValueError("Invalid saved Paper run")
@@ -311,7 +328,9 @@ def _paper_start(payload, *, trusted=None):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
     if trusted is not None or REPLAY_STORE is not None:
         if mode == "live":
-            sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
+            started_minute=(sess.get("_clock") or ist_now)()[0]
+            sess["feed_day"] = started_minute // 1440
+            if trusted is not None:sess["execution_started_minute"]=int(started_minute)
         sess["replay_data_sha256"] = replay_dataset_digest(D)
         # Completed runs already reside in the durable session archive.
         for key,slot in list(REPLAY_SLOTS.items()):

@@ -124,6 +124,7 @@ def checkpoint_chart(row,run_id):
             markers.append(marker("entry",0,minute,qty,premium))
             exited=0
             for j,e in enumerate(t.get("exit_details",[])[:128],1):
+                if e.get("kind")=="mark":continue
                 when,quantity,price=e["minute"],e["quantity"],e["price"]
                 if (type(when) is not int or not minute<=when<=now or type(quantity) is not int or
                         not 0<quantity<=qty-exited or not numeric(price) or price<=0):continue
@@ -136,6 +137,7 @@ def checkpoint_chart(row,run_id):
         "route_binding":row["route_binding"],"checkpoint_status":row["status"],
         "version":row["version"],"observed_minute":now,"bars":bars,"markers":markers,
         "markers_truncated":truncated,"source":"checkpoint_completed_spot",
+        "execution_evidence":s.get("execution_evidence"),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
 def read_chart(c,owner,run_id):
@@ -165,7 +167,7 @@ class PgPaperCheckpoints:
             raise ValueError("paper run identity changed")
         return run_id
 
-    def save(self,sess,new=False):
+    def save(self,sess,new=False,*,model_contracts=None,exchange=None):
         with self.lock:
             run_id=self._scope(sess)
             snapshot={k:v for k,v in sess.items() if not k.startswith("_")}
@@ -175,10 +177,14 @@ class PgPaperCheckpoints:
                 if type(x).__module__.split(".")[0]=="numpy" and hasattr(x,"item"):
                     return x.item()
                 raise TypeError("unsupported checkpoint value")
-            raw=json.dumps(snapshot,default=default,allow_nan=False,separators=(",",":"))
-            if len(raw.encode("utf-8"))>MAX_CHECKPOINT_BYTES:
-                raise ValueError("paper checkpoint size exceeded")
+            def encode():
+                raw=json.dumps(snapshot,default=default,allow_nan=False,separators=(",",":"))
+                if len(raw.encode("utf-8"))>MAX_CHECKPOINT_BYTES:
+                    raise ValueError("paper checkpoint size exceeded")
+                return raw
+            raw=encode()
             if new:
+                if model_contracts is not None:raise ValueError("invalid initial model tick")
                 if self.run_id is not None or sess["status"]!="running":raise ValueError("invalid new run")
                 route=self.binding
                 with self.auth.paper_worker_workspace(self.owner) as c:
@@ -198,6 +204,18 @@ class PgPaperCheckpoints:
                 # Permit final state persistence after owner deactivation; the
                 # feed itself still requires the active-owner authorization.
                 with self.auth.workspaces.workspace(self.owner) as c:
+                    if model_contracts is not None:
+                        from gb_backend.execution.strategy_model_orders import commit_model_orders
+                        row=q(c,"""SELECT snapshot,stop_requested,status,version
+                            FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r FOR UPDATE""",
+                            u=self.owner,r=run_id).mappings().first()
+                        if (row is None or row["version"]!=self.version or row["status"]!="running"
+                                or row["stop_requested"]):
+                            raise ValueError("model checkpoint no longer active")
+                        summary=commit_model_orders(c,self.owner,run_id,UUID(self.binding["execution_account_id"]),
+                            row["snapshot"],json.loads(raw),model_contracts,exchange)
+                        snapshot["execution_evidence"]=summary
+                        raw=encode()
                     version=q(c,"""UPDATE gb_private.strategy_runs
                         SET snapshot=CAST(:snapshot AS jsonb),status=:status,version=version+1,
                             updated_at=clock_timestamp()
@@ -206,6 +224,7 @@ class PgPaperCheckpoints:
                         status=sess["status"],snapshot=raw).scalar()
                     if version is None:raise RuntimeError("paper checkpoint conflict")
                 self.version=version
+                if model_contracts is not None:sess["execution_evidence"]=summary
 
     def claim_recovery(self,sess,version):
         with self.lock:
