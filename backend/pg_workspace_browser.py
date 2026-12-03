@@ -299,8 +299,10 @@ def exercise_browser(pools,directory,root):
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             # Real stored run from the earlier PostgreSQL worker integration.
-            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(1)
-            page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart").click()
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(2)
+            expect(page.locator("#tradingRuns article").filter(has_text="STOP-FIXTURE")).to_contain_text("stopped")
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Stop strategy")).to_have_count(0)
+            page.locator("#tradingRuns article").filter(has_text="CHART-FIXTURE").get_by_role("button",name="Show Trades on Chart").click()
             expect(page.locator("#instrumentAdvanced")).to_be_visible()
             expect(page.locator("#advancedRunStatus")).to_contain_text("Paper model")
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)

@@ -563,7 +563,7 @@ def exercise_workspace(pools,directory):
                 with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
                     started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
                         engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
-                        band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
+                        name="CHART-FIXTURE",band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
                 matches=[s for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"]]
                 assert len(matches)==1
                 matches[0]["thread"].join(10)
@@ -590,6 +590,36 @@ def exercise_workspace(pools,directory):
                     fresh.bound_paper_run(a.cookies[COOKIE],started["run_id"])
                     raise AssertionError("cross-owner checkpoint read")
                 except Denied:pass
+                # Exercise a real second supervisor run waiting for market open.
+                # The stop request is persisted via HTTP and observed by the worker.
+                from threading import Event
+                waiting,release=Event(),Event()
+                def wait_before_open(_):
+                    waiting.set()
+                    release.wait(10)
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
+                    stopped=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                        engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                        name="STOP-FIXTURE",band=0,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                sid=stopped["run_id"]
+                stop_path="/api/workspace/trading/stop"
+                slot=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==sid)
+                try:
+                    assert waiting.wait(5)
+                    post(a,stop_path,{"run_id":sid},404)
+                    post(new,stop_path,{"run_id":sid,"owner_id":"forged"},400)
+                    requested=post(new,stop_path,{"run_id":sid})
+                    assert requested["stop_requested"] and not requested["worker_acknowledged"]
+                    assert post(new,stop_path,{"run_id":sid})==requested
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],sid)["checkpoint_status"]=="running"
+                finally:
+                    release.set()
+                    slot["thread"].join(10)
+                assert not slot["thread"].is_alive()
+                final=fresh.bound_paper_run(new.cookies[COOKIE],sid)
+                assert final["checkpoint_status"]=="stopped" and final["stop_requested"]
+                assert final["snapshot"]["today"]==[] and final["snapshot"]["closed"]==[]
+                assert post(new,stop_path,{"run_id":sid})["worker_acknowledged"]
             # This suite deliberately performs many logins. Give this new
             # regression its own quota in the disposable CI database, as the
             # runtime runner does between suites. Never change production limits.

@@ -30,13 +30,28 @@ def read_run(c,owner,run_id):
 IST_SHIFT_MS=19800000
 
 def list_runs(c,owner):
-    rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,
+    rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
                   snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
                   ORDER BY updated_at DESC,run_id LIMIT 101""",u=owner).mappings().all()
     return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
         "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
-        "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat()}
+        "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
+        "stop_requested":r["stop_requested"]}
         for r in rows[:100]],"truncated":len(rows)>100,"live_orders_enabled":False}
+
+def request_stop(c,owner,run_id):
+    """Persist an idempotent, owner-scoped request, not an execution acknowledgement."""
+    row=q(c,"""SELECT status,stop_requested FROM gb_private.strategy_runs
+               WHERE owner_id=:u AND run_id=:r FOR UPDATE""",u=owner,r=run_id).mappings().first()
+    if row is None:raise Denied("not_found")
+    requested=row["stop_requested"]
+    if row["status"]=="running" and not requested:
+        q(c,"""UPDATE gb_private.strategy_runs SET stop_requested=true
+               WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id)
+        requested=True
+    return {"run_id":str(run_id),"checkpoint_status":row["status"],"stop_requested":requested,
+            "worker_acknowledged":row["status"] in ("stopped","interrupted"),
+            "live_orders_enabled":False}
 
 def checkpoint_chart(row,run_id):
     """Use only persisted sample and model trade evidence. Never query a broker."""
@@ -159,6 +174,16 @@ class PgPaperCheckpoints:
                         status=sess["status"],snapshot=raw).scalar()
                     if version is None:raise RuntimeError("paper checkpoint conflict")
                 self.version=version
+
+    def stop_requested(self):
+        with self.lock:
+            if self.run_id is None:raise ValueError("paper run not initialized")
+            with self.auth.workspaces.workspace(self.owner) as c:
+                row=q(c,"""SELECT status,version,stop_requested FROM gb_private.strategy_runs
+                          WHERE owner_id=:u AND run_id=:r""",u=self.owner,r=self.run_id).mappings().first()
+                if row is None or row["status"]!="running" or row["version"]!=self.version:
+                    raise RuntimeError("paper checkpoint conflict")
+                return row["stop_requested"]
 
     def cancel(self,owner,sid):
         with self.lock:

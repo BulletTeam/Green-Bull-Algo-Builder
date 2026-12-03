@@ -534,6 +534,11 @@ class WorkspaceMixin:
         with self.workspace(token) as (c,owner):
             return list_runs(c,owner)
 
+    def stop_bound_paper_run(self,token,b):
+        from pg_paper_checkpoints import request_stop
+        with self.workspace(token) as (c,owner):
+            return request_stop(c,owner,uid(b["run_id"]))
+
     def bound_paper_chart(self,token,b):
         from pg_paper_checkpoints import read_chart
         with self.workspace(token) as (c,owner):
