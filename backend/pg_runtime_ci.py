@@ -216,6 +216,10 @@ def exercise_observed_orders(pools,u,v):
         try:stage_live_order_attempt(c,u,run_id,attempt_id,leg_id,0,dict(original,quantity=5),catalog)
         except ValueError:pass
         else:raise AssertionError("changed attempt accepted")
+        try:stage_live_order_attempt(c,u,run_id,exit_id,leg_id,1,
+            dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2),catalog)
+        except ValueError as exc:assert "awaiting reconciliation" in str(exc)
+        else:raise AssertionError("exit staged before confirmed entry")
     run_terms=execution_binding(dict(original,order_id="ACTUALFIXTURE"))
     actual=dict(observation(2,"CANCELLED",4),order_binding=run_terms,
         reference=run_terms["reference"],order_id=run_terms["order_id"],
@@ -240,11 +244,68 @@ def exercise_observed_orders(pools,u,v):
         assert len(chart["markers"])==1 and chart["markers"][0]["source"]=="groww_order_trade_observation"
         assert chart["markers"][0]["premium"]=="99" and chart["markers"][0]["quantity"]==2
         assert chart["markers"][0]["time_ms"]==int(stamp.timestamp()*1000)
+        try:stage_live_order_attempt(c,u,run_id,exit_id,leg_id,1,
+            dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=3,limit_price="110"),catalog)
+        except ValueError as exc:assert "over-exit" in str(exc)
+        else:raise AssertionError("exit exceeded confirmed entry quantity")
         stage_live_order_attempt(c,u,run_id,exit_id,leg_id,1,
             dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2,limit_price="110"),catalog)
         state=read_live_run_state(c,u,run_id)
         assert state["state"]=="awaiting_reconciliation" and state["pending_bindings"]==[str(exit_id)]
         assert state["legs"][0]["remaining_quantity"]==2 and len(state["markers"])==1
+        try:stage_live_order_attempt(c,u,run_id,uuid.uuid4(),leg_id,2,
+            dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
+        except ValueError as exc:assert "awaiting reconciliation" in str(exc)
+        else:raise AssertionError("second exit staged before prior exit settled")
+    from contextlib import contextmanager
+    @contextmanager
+    def authenticated(token):
+        owner={"owner":u,"other":v}[token]
+        with w.workspace(owner) as c:yield c,owner
+    host.workspace=authenticated
+    host.recover_groww_run_attempt=lambda *args:GrowwMixin.recover_groww_run_attempt(host,*args)
+    host.observe_groww_order=lambda *args:GrowwMixin.observe_groww_order(host,*args)
+    closing=dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2,limit_price="110")
+    closing_terms=execution_binding(dict(closing,order_id="FIXTURERUNEXIT"))
+    close_fill=dict(observation(2,"OPEN",5),order_binding=closing_terms,
+        reference=closing_terms["reference"],order_id=closing_terms["order_id"],
+        quantity=2,filled_quantity=1,remaining_quantity=1,filled_notional="110",
+        fills=[dict(fill_id="RUNEXIT1",exchange_trade_id="RUNEXITTRADE1",exchange_order_id="RUNEXITEX",
+             quantity=1,price="110",timestamp=(stamp+timedelta(minutes=4)).isoformat())])
+    calls=[]
+    def close_transport(owner,mid,expected):
+        assert (owner,mid)==(u,account)
+        assert expected==(closing if not calls else closing_terms)
+        calls.append(expected)
+        return close_fill
+    host.read_bound_groww_order_execution=close_transport
+    body=dict(run_id=str(run_id),attempt_id=str(exit_id))
+    for token,b in (("other",body),("owner",dict(body,run_id=str(uuid.uuid4()))),
+                    ("owner",dict(body,attempt_id=str(attempt_id)))):
+        try:GrowwMixin.reconcile_live_run_attempt(host,token,b)
+        except Denied:pass
+        else:raise AssertionError("unauthorized or terminal reconciliation")
+    assert not calls
+    result=GrowwMixin.reconcile_live_run_attempt(host,"owner",body)
+    assert result["pending_bindings"]==[str(exit_id)] and not result["live_orders_enabled"]
+    with w.workspace(u) as c:
+        state=read_live_run_state(c,u,run_id)
+        assert state["legs"][0]["remaining_quantity"]==1 and state["realized_gross"]=="11"
+    close_fill=dict(close_fill,broker_status="COMPLETED",state="filled",filled_quantity=2,
+        remaining_quantity=0,filled_notional="220",observed_at=(stamp+timedelta(minutes=6)).isoformat(),
+        fills=close_fill["fills"]+[dict(fill_id="RUNEXIT2",exchange_trade_id="RUNEXITTRADE2",
+             exchange_order_id="RUNEXITEX",quantity=1,price="110",
+             timestamp=(stamp+timedelta(minutes=5)).isoformat())])
+    result=GrowwMixin.reconcile_live_run_attempt(host,"owner",body)
+    assert result["state"]=="flat" and result["pending_bindings"]==[] and len(calls)==2
+    with w.workspace(u) as c:
+        state=read_live_run_state(c,u,run_id)
+        assert state["legs"][0]["remaining_quantity"]==0 and state["realized_gross"]=="22"
+        assert len(read_chart(c,u,run_id)["markers"])==3
+        try:stage_live_order_attempt(c,u,run_id,uuid.uuid4(),leg_id,2,
+            dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
+        except ValueError as exc:assert "over-exit" in str(exc)
+        else:raise AssertionError("closed leg exited again")
     with w.workspace(v) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
         for fn,ident in ((read_live_attempt,attempt_id),(read_chart,run_id)):
