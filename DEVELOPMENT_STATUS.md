@@ -1,5 +1,9 @@
 # Green Bull — development handover and backlog
 
+## Current verified release position (supersedes older snapshots below)
+
+PR #75 multi-paper replay merged at `63d3bcd77625648005c1aa7021b5fdf632ba12ef`. PR #69 bounded Kotak read-only renewal merged at `91cb0e0e88bd488513c7c68b544ae1149b669a57`; exact-head [integrated CI 47094723234](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47094723234) and Android workflow passed. PR #76 is a simulation journal candidate, not production order execution. New merged-head CI is required. Focus next on end-to-end integration: selected owner account and route revision to existing paper engine, real read-only market-hour verification, strategy/session lifecycle separate from UI, then execution ledger and risk integration. No additional prototype APK delivery requested. No real order activation, production migration or live release claim. The two existing vault authorities must not be silently bridged or copied. Backtest liquidity remains reporting only.
+
 Baseline verified 2026-12-03: PR #61 merged into main at `8ccc4126a8a71902d34281bf3b524410ba1b840f`. This is a snapshot, not a substitute for reading current main and open PRs. Update this file with every subsequent meaningful change.
 
 ## Current development slice
@@ -152,6 +156,10 @@ Extend the existing local_start.py paired foreground service supervisor with exp
 ### Concurrent paper replay sessions
 
 Existing Builder supervisor now keys paper sessions and SQLite checkpoints by owner plus run ID, with transactional migration of prior owner-only checkpoint rows. Each session retains its own settings, state, selected feed and trade archive. Explicit session status/stop/reset and owner-scoped session chooser added; ambiguous legacy control requests are rejected. Up to four active paper runs per owner and sixteen per service for new starts, with at most one live-data paper run per owner pending shared-feed/rate-budget integration. Historical replays can run concurrently; existing evaluation lock still serializes backtest calculations. Independent stop and restart use the existing durable supervisor, not a duplicate worker. Added checkpoint migration/isolation and actual two-worker synthetic stop/crash/recovery regression cases. Generated Builder refreshed mechanically from changed source inputs; clean build, integration tests and Android review build pending. No production migration performed, no live orders enabled, no change to backtest trade selection, sizing or P&L. Separate strategy-specific PostgreSQL broker-account binding and simultaneous live-data strategies remain pending. PR #69 remains draft.
+
+### Kotak bounded renewal — integrated candidate (P0-03)
+
+PR #75 was merged at `63d3bcd77625648005c1aa7021b5fdf632ba12ef` after its exact-head integrated Python 3.11/3.13, PostgreSQL and Mongo recovery jobs and Android workflow passed. Existing multi-replay changes are retained. PR #69 is synchronized with that main, retaining the existing 900-second local session cap. An owner-scoped, single-use expiry marker (120-second grace) allows an authenticated refresh of an explicitly opted-in automatic profile to attempt reauthentication once, after rechecking account identity and credential envelope under the fetch lock; explicit revocation or grace expiry cannot renew. The UI distinguishes successful renewal from ordinary refresh. Added HTTP checks for owner isolation, renewal, cooldown, stop and expired grace, and a synthetic browser rendering assertion. New exact-head CI is pending; earlier CI does not certify this candidate. No unattended renewal, real broker validation, verified full-day session, strategy/account authority consolidation, deployment or real-order activation. Prioritize real integrated runtime and release readiness rather than additional prototype APK work.
 
 ### Durable simulation journal (P0-05 development candidate)
 

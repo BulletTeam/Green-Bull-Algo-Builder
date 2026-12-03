@@ -221,6 +221,12 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             expect(page.locator("#chartForm")).to_be_hidden()
             assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
+            # Exercise the actual read-only status renderer with synthetic renewal evidence.
+            page.evaluate("""()=>renderKotak({complete:true,observed_at:'fixture',session_renewed:true,reports:{holdings:{ok:false},limits:{ok:false},positions:{ok:false},orders:{ok:false},trades:{ok:false}}})""")
+            expect(page.locator("#kotakResult")).to_contain_text("Saved read-only session renewed")
+            page.evaluate("""()=>renderKotak({complete:false,observed_at:'fixture',session_renewed:false,reports:{}})""")
+            expect(page.locator("#kotakResult")).not_to_contain_text("Saved read-only session renewed")
+            page.evaluate("document.getElementById('kotakResult').replaceChildren()")
             # Synthetic renderer fixture, never passed off as broker observations.
             page.evaluate("""()=>{const host=document.createElement('div');host.id='chartFixture';document.body.append(host);
               const c=new DeskCandleChart(host);const t=1796200020000;
