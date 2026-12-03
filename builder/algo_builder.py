@@ -14160,7 +14160,18 @@ def paper_live(sess):
     last_now = sess.get("now") or -1
     restoring = last_now >= 0
     fails = sess.get("feed_failures", 0)
+    def bound_stop():
+        if binding.get("authority")!="postgresql":return False
+        if not replay_store_for(sess).stop_requested():return False
+        slot["stop"]=True
+        # Do not invent an exit or discard a previously modeled open position.
+        has_position=bool(sess.get("open")) or any(t.get("open") for t in sess.get("today",[]))
+        sess.update(stop_observed=True,status="interrupted" if has_position else "stopped",
+                    msg="Stop observed; saved position retained" if has_position else "Stop observed; paper run stopped")
+        return True
+
     while not slot["stop"]:
+        if bound_stop():return
         now, sec = clock()
         mod = now % 1440
         if now // 1440 != sess.get("feed_day", now // 1440) or (last_now >= 0 and not last_now <= now <= last_now + 1):
@@ -14216,7 +14227,7 @@ def paper_live(sess):
             sleeper(20)
             continue
         sess["feed_secs"] = round(time.time() - t_net, 1)
-        if slot["stop"]:
+        if slot["stop"] or bound_stop():
             break
         if not ok:
             sess["msg"] = "বর্তমান বা আগের মিনিটের স্পট ক্যান্ডেলের অপেক্ষা"
@@ -14249,6 +14260,7 @@ def paper_live(sess):
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
                 return
             restoring = False
+        if bound_stop():return
         today = paper_tick(sess, Dl, now)
         if binding.get("authority")=="postgresql":
             # Persist actual completed spot candles from this very sample,

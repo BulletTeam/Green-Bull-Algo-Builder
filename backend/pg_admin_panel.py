@@ -261,7 +261,21 @@ async function refreshTradingRuns(){
   for(const i of rows){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);
    const open=node('button','Show Trades on Chart');open.type='button';
-   open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);$('tradingRuns').append(row);
+   open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
+   if(i.status==='running'){
+    const stop=node('button',i.stop_requested?'Stop requested':'Stop strategy');stop.type='button';stop.disabled=i.stop_requested===true;
+    stop.onclick=async()=>{
+     if(gen!==epoch||rev!==tradingRevision||!confirm('Request stop? Saved positions will be retained.'))return;
+     stop.disabled=true;
+     try{
+      const result=await api('/api/workspace/trading/stop',{run_id:i.run_id});
+      if(gen!==epoch||rev!==tradingRevision)return;
+      if(result.run_id!==i.run_id||result.live_orders_enabled!==false)throw Error('Unexpected stop response');
+      await refreshTradingRuns();
+     }catch(e){if(gen===epoch&&rev===tradingRevision){stop.disabled=false;$('tradingStatus').textContent=e.message;}}
+    };row.append(stop);
+   }
+   $('tradingRuns').append(row);
   }
   $('tradingStatus').textContent=(rows.length?rows.length+' saved paper runs':'No saved paper runs')+(r.truncated?' · list limited':'')+' · Checkpoint state, worker liveness not checked';
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
