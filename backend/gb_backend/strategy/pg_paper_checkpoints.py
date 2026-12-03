@@ -137,12 +137,42 @@ def checkpoint_chart(row,run_id):
                 exited+=quantity
                 markers.append(marker("exit" if exited==qty else "partial",j,when,quantity,price))
         except (KeyError,TypeError,ValueError,OverflowError):continue
+    # New checkpoints carry the same reconciled synthetic fill evidence as
+    # open-position payoff. Never supplement it with uncommitted model marks.
+    evidence=s.get("execution_evidence")
+    marker_source="legacy_model_snapshot"
+    if isinstance(evidence,dict) and "committed_markers" in evidence:
+        marker_source="unavailable"
+        markers=[];truncated=False
+        fills=evidence["committed_markers"]
+        if (evidence.get("source")=="paper_model_ledger" and evidence.get("synthetic_only") is True
+                and evidence.get("live_orders_enabled") is False and isinstance(fills,list)
+                and len(fills)<=1000 and evidence.get("committed_orders")==len(fills)):
+            seen=set()
+            for fill in fills:
+                try:
+                    ident=fill["id"];when=fill["minute"];qty=fill["quantity"]
+                    label=fill["contract_label"];premium=fill["premium"];kind=fill["kind"]
+                    if (not isinstance(ident,str) or str(UUID(ident))!=ident or ident in seen
+                            or fill["source"]!="paper_model_ledger" or kind not in ("entry","partial","exit")
+                            or type(now) is not int or type(when) is not int
+                            or not 0<when<now or when//1440!=now//1440
+                            or type(qty) is not int or qty<=0 or not isinstance(label,str)
+                            or not 0<len(label)<=100 or not numeric(premium) or premium<=0):
+                        raise ValueError("invalid committed marker")
+                    seen.add(ident)
+                    markers.append({"id":ident,"kind":kind,"time_ms":when*60000-IST_SHIFT_MS,
+                        "contract_label":label,"quantity":qty,"premium":premium,"source":"paper_model_ledger"})
+                except (KeyError,TypeError,ValueError,AttributeError):
+                    markers=[];break
+            if len(markers)==len(fills):
+                marker_source="paper_model_ledger"
     if len(markers)>400:truncated=True;markers=markers[-400:]
     markers.sort(key=lambda m:m["time_ms"])
     return {"run_id":str(run_id),"execution_mode":"paper","instrument":row["instrument"],
         "route_binding":row["route_binding"],"checkpoint_status":row["status"],
         "version":row["version"],"observed_minute":now,"bars":bars,"markers":markers,
-        "markers_truncated":truncated,"source":"checkpoint_completed_spot",
+        "markers_truncated":truncated,"marker_source":marker_source,"source":"checkpoint_completed_spot",
         "execution_evidence":s.get("execution_evidence"),
         "worker_liveness":"not_checked","live_orders_enabled":False}
 
