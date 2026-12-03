@@ -157,6 +157,7 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
     if previous.get("now") and snapshot["now"] not in (previous["now"],previous["now"]+1):
         raise ValueError("model checkpoint gap")
     positions = {}
+    committed_markers = []
     for rid,d in sorted(desired.items(),key=lambda pair:(pair[1]["event"]["minute"],pair[1]["event"]["event_index"],str(pair[0]))):
         contract=d["contract"]
         i=Intent(owner,account,rid,contract["groww_symbol"],exchange,d["side"],d["quantity"],d["price"])
@@ -192,6 +193,14 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
             raise ValueError("model order ledger does not reconcile")
         key = d["event"]["trade_key"]
         filled = state["filled_quantity"]
+        committed_markers.append({
+            "id": str(rid), "kind": d["event"]["phase"],
+            "minute": d["event"]["minute"],
+            "contract_label": f"{i.side.upper()} {contract['option_type']} {contract['strike']} {contract['expiry']}",
+            "quantity": filled,
+            "premium": float(Decimal(state["filled_notional"]) / filled),
+            "source": "paper_model_ledger",
+        })
         if d["event"]["phase"] == "entry":
             positions[key] = {
                 "act": i.side.upper(), "opt": contract["option_type"],
@@ -203,4 +212,5 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
             positions[key]["qty"] -= filled
     return {"source":"paper_model_ledger","committed_orders":len(desired),
             "open_legs":[leg for leg in positions.values() if leg["qty"] > 0],
+            "committed_markers":committed_markers,
             "synthetic_only":True,"live_orders_enabled":False}
