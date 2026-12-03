@@ -1,5 +1,7 @@
 # Green Bull Algo Builder
 
+**Development handover:** Read [AGENTS.md](AGENTS.md) and [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
+
 - `backend/` — FastAPI + SQLite (ডেটা নামানো, পরে ব্যাকটেস্ট)
 - `flutter_app/` — Flutter অ্যাপ (পরে)
 

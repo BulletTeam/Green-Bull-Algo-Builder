@@ -1,0 +1,46 @@
+# Green Bull — development handover and backlog
+
+Baseline verified 2026-12-03: PR #61 merged into main at `8ccc4126a8a71902d34281bf3b524410ba1b840f`. This is a snapshot, not a substitute for reading current main and open PRs. Update this file with every subsequent meaningful change.
+
+## Latest verified delivery
+
+- PRs #1–#60 merged before #61; #61 adds opt-in read-only Groww market-window observation using the existing SDK relay and verified saved session. Default 120-second diagnostic remains. Nominal weekday window 09:15–15:30 IST, capped by verified expiry; no exchange holiday calendar or guaranteed continuity.
+- PR #61 exact tested head: `8b9fa8666ef3a64551e559af443725a3dbde83ff`. [CI run 47074776356](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47074776356): offline Python 3.11/3.13, PostgreSQL runtime integration and Mongo paper recovery passed; record-tested-build skipped. No real market/account or physical Android device test claimed.
+- No real-order activation. No production database migration performed.
+
+## Requirements that must survive chat changes
+
+See [AGENTS.md](AGENTS.md). Most importantly, broker selection is independent, user-configurable and never permanently paired. Groww and Kotak are adapter examples, not mandated defaults. App login, broker session validity and strategy lifecycle are separate.
+
+## Existing components — extend, do not rebuild
+
+| Component | Evidence / remaining caveat |
+|---|---|
+| Vault, secure auth, owner isolation, RLS, PostgreSQL provisioning | Existing code and synthetic CI. Production migration and security review outstanding. |
+| Saved broker profiles, TOTP, ordinary logout reuse | PRs #31–36, #59–60. Groww verified expiry-bound restart persistence core_012; Kotak bounded 900s process-local reuse only. |
+| Independent workspace routing preferences | PR #39; backend/routing_preferences.py, pg_workspace.py. Selection only; per-strategy runtime binding not complete. Existing central_groww preference is disabled, not a default or shared entitlement. |
+| Market data engine, dedicated workers, RAM cache, gap tracking | backend/market_data_engine.py and related modules; PRs #40–42, #61. Read-only, not verified lossless or continuous actual market operation. |
+| Paper worker and durable recovery | PRs #34–35, #54–58; SQLite/Mongo recovery. Builder LIVE_FEEDS currently only Upstox; do not rewrite existing checkpoint supervisor. |
+| Execution safety and intent journal | PRs #24–25; backend/execution_safety.py, order_intents.py, priority_order_worker.py. Preview/simulation only, real routing disabled. |
+| GB AI v5 | PRs #45–53; fixed research rules, risk, walk-forward, journal, scorecard, regime/liquidity/structure; no actual model/voice or calibrated prediction. |
+| Android | PRs #1–2, #11; debug build workflow, local WebView and HTTPS browser entry; not full native app. |
+
+## Pending work (priority order, re-check evidence first)
+
+| ID | Status at baseline | Task / acceptance |
+|---|---|---|
+| P0-01 | NEXT / partial | Broker-independent paper feed binding: reuse existing Builder Feed interface and recovery; select an authorized provider/account at strategy start, add Groww adapter with actual spot/contract/option data validation, no silent fallback or synthetic fills. Verify Upstox regression, stale data, gaps, ownership, restart; other providers visibly unsupported until adapter verified. |
+| P0-02 | partial | Provider capability registry and per-strategy independent data/backup/execution selection, explicit account/route revision binding, supported instrument mapping. Same provider or distinct providers supported. Data fallback never changes execution account. Avoid duplicating workspace routing preferences. |
+| P0-03 | partial | Session renewal/recovery for supported adapters, especially Kotak: retain existing 900s cap until verified; no invented expiry; no dependence on UI presence. Broker denial, expired credentials and uncertain state block new actions; maintain strategy state and reconcile. Test revocation and ordinary logout. |
+| P0-04 | partial | Full provider-neutral market service: verified exchange calendar, actual market-hours transport, bounded reconnect/backoff, authorized backfill, gap handling, resource limits, correct symbol/expiry/strike/lot/tick mapping. Extend #61; no automatic live orders. |
+| P0-05 | partial | Cross-broker simulated execution, durable idempotent lifecycle, uncertain submission recovery, partial fills, cancellations, rejections, broker reconciliation and latency metrics. Bind execution account to strategy/position; no blind retries or silent rerouting. |
+| P0-06 | partial | Live risk prerequisites: account/margin/permission checks, exposure and MTM loss controls, emergency exit policy, kill switch, stale feed and network outage rules, operator authorization and compliance verification. Keep live routing disabled until end-to-end certification and explicit activation. |
+| P1-01 | partial | Server-owned multi-strategy supervisor, OS restart/service lifecycle, checkpoint recovery and Android background behavior. Existing paper checkpoint recovery retained. |
+| P1-02 | partial | Production PostgreSQL backup/restore rehearsal, service-account grants and migration/cutover with explicit approval; core_012, market_002 baseline. No destructive source changes. |
+| P1-03 | partial | Full security, integration, performance, browser and actual device validation. Rebuild generated Builder when applicable; document exact tests, verify CI and real-market tests separately. |
+| P1-04 | partial | Responsive instrument home, verified mini/full chart, indicator and drawing tools, live paper markers, complete order UI, native Flutter app and signed release APK. |
+| P2-01 | partial | GB AI v4/v5 integration, verified multi-year point-in-time history, fundamental/derivative and benchmark research, transaction costs, independent validation, prospective monitoring and genuine model/voice integration. |
+
+## Resume instruction
+
+Read AGENTS.md and this file, then verify main/open PR/CI and source. Start P0-01 unless a newer merged change has completed it. Update the table and exact evidence before ending the next development slice. If a chat limit is reached, start a new chat with the repository URL and "Read AGENTS.md and DEVELOPMENT_STATUS.md, verify GitHub and continue the next pending item." No prior chat transcript is required to recover this baseline.
