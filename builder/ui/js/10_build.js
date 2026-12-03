@@ -219,6 +219,17 @@ function legCard(ci, k) {
   if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
   else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
   else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
+  if (lg.strike.mode === 'prem' || lg.strike.mode === 'delta') {
+    const range = h('input', {type:'number', min:0, max:45, step:1, value:lg.strike.search_steps ?? 45, 'aria-label':'ATM strike search steps'});
+    range.addEventListener('change', () => {
+      const n = Number(range.value);
+      if (!range.value.trim() || !Number.isInteger(n) || n<0 || n>45) {
+        range.value = lg.strike.search_steps ?? 45; return;
+      }
+      setp(p + '.strike.search_steps', n);
+    });
+    box.append(F('ATM search ± strikes', range), h('div', {class:'note'}, 'Same search range in Backtest and Paper. Paper needs complete candles for the window; its total 24-contract budget is not silently widened or truncated.'));
+  }
   box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
   if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
   box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));

@@ -122,3 +122,22 @@ class GrowwBuilderTests(unittest.TestCase):
         del D.opt_contract_lot[(far,"CE",24000.)]
         with self.assertRaisesRegex(ValueError,"Exact basket contract lot unavailable"):
             gb.sell_backtest(D,raw,only_day=self.minute//1440,now=self.minute+1)
+
+    def test_dynamic_window_fetches_all_candidates_and_honors_budget(self):
+        rows=catalog()
+        for i in range(1,25):
+            item=dict(rows["NSE-FIXTURE-CE"],groww_symbol="NSE-CE-"+str(i),
+                      exchange_token=str(200+i),strike_price_raw=str(24000+i*50))
+            rows[item["groww_symbol"]]=item
+        self.feed.catalog_loader=lambda:rows
+        self.state.basket_dynamic=[("CE",2,"near")]
+        self.assertTrue(self.state.refresh(self.minute))
+        self.assertEqual({k for k in self.state.opt if k[0]=="CE"},
+                         {("CE",24000.),("CE",24050.),("CE",24100.)})
+        before=dict(self.state.opt)
+        self.state.basket_dynamic=[("CE",45,"near")]
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError,"contract budget exceeded"):
+            self.state.refresh(self.minute+1)
+        self.assertEqual(self.state.opt,before)
+        self.assertEqual(self.calls,["NSE-NIFTY"])

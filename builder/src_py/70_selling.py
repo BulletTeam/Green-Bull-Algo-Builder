@@ -119,7 +119,8 @@ def sell_norm(raw):
             s = lg.get("strike") or {}
             d["legs"].append({"act": "SELL" if str(lg.get("act", "SELL")).upper() == "SELL" else "BUY",
                               "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
-                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0)},
+                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
+                                         "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
                               "be": lg.get("be"), "trail": lg.get("trail")})
@@ -160,11 +161,26 @@ def _find_ct(D, ex, typ, stk, te):
     return ct, j
 
 
+def basket_search_steps(value):
+    if (type(value) not in (int,float) or not math.isfinite(value)
+            or value!=int(value) or not 0<=value<=45):
+        raise ValueError("Basket strike search steps must be an integer from 0 to 45")
+    return int(value)
+
+
+def basket_strike_window(strikes, spot, steps):
+    steps=basket_search_steps(steps)
+    if not len(strikes):return strikes
+    atm=int(np.argmin(np.abs(np.asarray(strikes)-spot)))
+    return strikes[max(0,atm-steps):atm+steps+1]
+
+
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     mode, val = spec["mode"], float(spec["val"])
-    # For a bound basket, fixed offsets must be resolved against the full
-    # verified strike catalog, not the subset of candles downloaded today.
-    grid=getattr(D,"_basket_catalog_strikes",{}) if mode=="atm" else {}
+    # Bound baskets resolve all strike modes against the actual catalog.
+    # Historical datasets use their stored strike grid.
+    grid=getattr(D,"_basket_catalog_strikes",{})
+    strict_catalog=bool(getattr(D,"_strict_paper",False) and (ex,typ) in grid)
     stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
     if stk is None or not len(stk):
         return None
@@ -177,12 +193,17 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
         return float(stk[int(np.argmin(np.abs(stk - tgt)))])
     cand = []
     T = _T_years(ex, te)
-    for s_ in stk[max(0, atm - 45): atm + 46]:
+    for s_ in basket_strike_window(stk,spot,spec.get("search_steps",45)):
         r = _find_ct(D, ex, typ, s_, te)
-        if r is None:
+        # Dynamic selection cannot compare a future candle to entry-time data.
+        if r is None or r[0][0][r[1]]!=te:
+            if strict_catalog:
+                raise ValueError("Incomplete dynamic strike candidate window")
             continue
         pr = float(r[0][1][r[1]])
-        if pr <= 0:
+        if not math.isfinite(pr) or pr<=0:
+            if strict_catalog:
+                raise ValueError("Invalid dynamic strike candidate premium")
             continue
         cand.append((float(s_), pr))
     if not cand:
@@ -194,8 +215,11 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     ps = np.array([c[1] for c in cand])
     iv = bs_iv(ps, spot, ks, T, typ)
     dl = np.abs(bs_greeks(spot, ks, T, np.where(np.isfinite(iv), iv, 0.2), typ)["delta"])
-    dl = np.where(np.isfinite(iv), dl, 9.0)
-    return float(ks[int(np.argmin(np.abs(dl - val)))])
+    valid=np.isfinite(iv)&np.isfinite(dl)
+    if not np.any(valid):
+        if strict_catalog:raise ValueError("No valid implied volatility for delta selection")
+        return None
+    return float(ks[valid][int(np.argmin(np.abs(dl[valid]-val)))])
 
 
 def sell_margin(legs, spot, cfg, lot):
@@ -300,6 +324,8 @@ def unified_to_sell_cfg(st, cs):
     for lg in cs["legs"]:
         sk = lg["strike"]
         spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        if sk["mode"] in ("prem","delta"):
+            spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
         sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
         tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
         if lg["action"] == "SELL" and tp > 0:

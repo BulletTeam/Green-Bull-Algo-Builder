@@ -2275,7 +2275,8 @@ def sell_norm(raw):
             s = lg.get("strike") or {}
             d["legs"].append({"act": "SELL" if str(lg.get("act", "SELL")).upper() == "SELL" else "BUY",
                               "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
-                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0)},
+                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
+                                         "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
                               "be": lg.get("be"), "trail": lg.get("trail")})
@@ -2316,11 +2317,26 @@ def _find_ct(D, ex, typ, stk, te):
     return ct, j
 
 
+def basket_search_steps(value):
+    if (type(value) not in (int,float) or not math.isfinite(value)
+            or value!=int(value) or not 0<=value<=45):
+        raise ValueError("Basket strike search steps must be an integer from 0 to 45")
+    return int(value)
+
+
+def basket_strike_window(strikes, spot, steps):
+    steps=basket_search_steps(steps)
+    if not len(strikes):return strikes
+    atm=int(np.argmin(np.abs(np.asarray(strikes)-spot)))
+    return strikes[max(0,atm-steps):atm+steps+1]
+
+
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     mode, val = spec["mode"], float(spec["val"])
-    # For a bound basket, fixed offsets must be resolved against the full
-    # verified strike catalog, not the subset of candles downloaded today.
-    grid=getattr(D,"_basket_catalog_strikes",{}) if mode=="atm" else {}
+    # Bound baskets resolve all strike modes against the actual catalog.
+    # Historical datasets use their stored strike grid.
+    grid=getattr(D,"_basket_catalog_strikes",{})
+    strict_catalog=bool(getattr(D,"_strict_paper",False) and (ex,typ) in grid)
     stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
     if stk is None or not len(stk):
         return None
@@ -2333,12 +2349,17 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
         return float(stk[int(np.argmin(np.abs(stk - tgt)))])
     cand = []
     T = _T_years(ex, te)
-    for s_ in stk[max(0, atm - 45): atm + 46]:
+    for s_ in basket_strike_window(stk,spot,spec.get("search_steps",45)):
         r = _find_ct(D, ex, typ, s_, te)
-        if r is None:
+        # Dynamic selection cannot compare a future candle to entry-time data.
+        if r is None or r[0][0][r[1]]!=te:
+            if strict_catalog:
+                raise ValueError("Incomplete dynamic strike candidate window")
             continue
         pr = float(r[0][1][r[1]])
-        if pr <= 0:
+        if not math.isfinite(pr) or pr<=0:
+            if strict_catalog:
+                raise ValueError("Invalid dynamic strike candidate premium")
             continue
         cand.append((float(s_), pr))
     if not cand:
@@ -2350,8 +2371,11 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     ps = np.array([c[1] for c in cand])
     iv = bs_iv(ps, spot, ks, T, typ)
     dl = np.abs(bs_greeks(spot, ks, T, np.where(np.isfinite(iv), iv, 0.2), typ)["delta"])
-    dl = np.where(np.isfinite(iv), dl, 9.0)
-    return float(ks[int(np.argmin(np.abs(dl - val)))])
+    valid=np.isfinite(iv)&np.isfinite(dl)
+    if not np.any(valid):
+        if strict_catalog:raise ValueError("No valid implied volatility for delta selection")
+        return None
+    return float(ks[valid][int(np.argmin(np.abs(dl[valid]-val)))])
 
 
 def sell_margin(legs, spot, cfg, lot):
@@ -2456,6 +2480,8 @@ def unified_to_sell_cfg(st, cs):
     for lg in cs["legs"]:
         sk = lg["strike"]
         spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
+        if sk["mode"] in ("prem","delta"):
+            spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
         sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
         tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
         if lg["action"] == "SELL" and tp > 0:
@@ -14141,6 +14167,19 @@ class LiveState:
                         k=atm+(off if typ=="CE" else -off)
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
+            # Dynamic selection needs every candidate in the same window the
+            # evaluator uses. Include historical spot references as the worker
+            # replays today's completed minutes. Never truncate to fit budget.
+            for typ,steps,expiry_role in getattr(self,"basket_dynamic",()):
+                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                if expiry is None:raise ValueError("Basket expiry unavailable")
+                grid=np.array(sorted(k[1] for k in self.contracts
+                                     if k[0]==typ and self.key_expiry(k)==expiry))
+                if not len(grid):raise ValueError("Basket option side unavailable")
+                for row in self.spot:
+                    for ref in (row[1],row[4]):
+                        for stk in basket_strike_window(grid,ref,steps):
+                            self.fetched.add(self.contract_key(typ,stk,expiry.isoformat()))
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         if strict and not keep<=set(self.contracts):
@@ -14216,7 +14255,7 @@ class LiveState:
             V.exp_range[ex]=(min(lo,int(b[0,0])),max(hi,int(b[-1,0])))
         _opt_finish(V, lambda *x: None)
         V._strict_paper=getattr(self.feed,"strict_complete",False) is True
-        if V._strict_paper and getattr(self,"basket_offsets",()):
+        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
                 for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
@@ -14295,7 +14334,8 @@ def paper_live(sess):
     LS.slot = slot
     if binding.get("authority")=="postgresql":
         LS.basket_offsets=bound_basket_offsets(sess["settings"])
-        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets) else 1
+        LS.basket_dynamic=bound_basket_dynamic(sess["settings"])
+        LS.expiry_count=2 if any(exp=="next" for _,_,exp in LS.basket_offsets+LS.basket_dynamic) else 1
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -14550,13 +14590,27 @@ def bound_basket_offsets(st):
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
         for leg in case["legs"]:
-            if leg["exp"] not in ("near","next") or leg["strike"]["mode"]!="offset":
-                raise ValueError("Basket runtime requires listed near/next expiry fixed strike offsets")
+            sk=leg["strike"]
+            if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
+                raise ValueError("Unsupported basket expiry or strike selection")
+            if sk["mode"] in ("prem","delta"):
+                basket_search_steps(sk.get("search_steps",45))
+                target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid basket dynamic strike target")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
                     or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
                 raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
-            offsets.add((leg["opt"],int(leg["strike"]["off"]),leg["exp"]))
+            if sk["mode"]=="offset":
+                offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
+
+
+def bound_basket_dynamic(st):
+    """Only call after bound_basket_offsets has validated the strategy."""
+    return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+                   for case in st["cases"] if case["on"] and len(case["legs"])>=2
+                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
 
 
 def _paper_start(payload, *, trusted=None):
@@ -16468,6 +16522,17 @@ function legCard(ci, k) {
   if (lg.strike.mode === 'offset') box.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
   else if (lg.strike.mode === 'prem') box.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', 'লেগ প্রিমিয়াম', 5)));
   else box.append(F('|ডেল্টা| ≈', numCtl(p + '.strike.delta', 'লেগ ডেল্টা', 0.05)));
+  if (lg.strike.mode === 'prem' || lg.strike.mode === 'delta') {
+    const range = h('input', {type:'number', min:0, max:45, step:1, value:lg.strike.search_steps ?? 45, 'aria-label':'ATM strike search steps'});
+    range.addEventListener('change', () => {
+      const n = Number(range.value);
+      if (!range.value.trim() || !Number.isInteger(n) || n<0 || n>45) {
+        range.value = lg.strike.search_steps ?? 45; return;
+      }
+      setp(p + '.strike.search_steps', n);
+    });
+    box.append(F('ATM search ± strikes', range), h('div', {class:'note'}, 'Same search range in Backtest and Paper. Paper needs complete candles for the window; its total 24-contract budget is not silently widened or truncated.'));
+  }
   box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
   if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
   box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
