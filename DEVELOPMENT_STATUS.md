@@ -6,6 +6,10 @@ Baseline verified 2026-12-03: PR #61 merged into main at `8ccc4126a8a71902d34281
 
 PR #62 (persistent handover) merged at `b0e8d950d3623c66241968c1b26c029c6f080fdb`; four main CI jobs passed. Branch `dev/groww-paper-candle-validation`: P0-01 candle validation candidate, seven local synthetic unit tests passed; full CI not yet verified. Next: verify actual candle API semantics and instrument mapping, then wire user-selected paper feed without modifying the existing Upstox path.
 
+## Current verified progress — instrument mapping slice
+
+PR #63 merged at `a4319aa0837a4079862bb296afabac1d1cddae08`. [CI run 47076352446](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47076352446): all four principal jobs passed; record-tested-build skipped. Branch `dev/groww-paper-instrument-mapping`: nine local mapping tests passed; full CI not yet verified. P0-01 remains partial. Next: verify actual catalog/REST response and bind selected provider/account to the paper feed interface with recovery regressions. No permanent broker pairing.
+
 ## Latest verified delivery
 
 - PRs #1–#60 merged before #61; #61 adds opt-in read-only Groww market-window observation using the existing SDK relay and verified saved session. Default 120-second diagnostic remains. Nominal weekday window 09:15–15:30 IST, capped by verified expiry; no exchange holiday calendar or guaranteed continuity.
@@ -53,3 +57,8 @@ Read AGENTS.md and this file, then verify main/open PR/CI and source. Start P0-0
 ### Groww completed-minute candle validation (P0-01 foundation)
 
 Added backend/groww_paper_candles.py as a read-only adapter candidate. It uses the existing UCC verification and bounded GET helper with Groww's documented /historical/candles endpoint (https://groww.in/trade-api/docs/curl/backtesting). It validates one-minute OHLC, volume, ordered unique timestamps, the nominal IST session range and excludes the incomplete boundary minute. Missing candles are counted, not fabricated; unavailable CASH volume remains null. The assumed naive timestamp convention is IST. Seven local unit tests on synthetic rows passed; exact source and test Git blob hashes verified. No actual API requests, instrument-master validation, holiday calendar, runtime broker selection, candle freshness guarantee, Builder paper integration or live orders. Continue P0-01 with verified instrument mapping and provider-independent paper binding; do not mark P0-01 complete.
+
+
+### Groww paper instrument mapping (P0-01)
+
+Added backend/groww_paper_mapping.py using the existing parsed Groww instrument CSV catalog (https://groww.in/trade-api/docs/curl/instruments). Resolve only an explicitly supplied CASH index identity and same-exchange FNO options whose underlying symbol and token both match. Select the earliest expiry satisfying the requested minimum days to expiry; validate decimal strike/tick and integral positive lot size, reject conflicting/duplicate identities and incomplete CE/PE sides instead of silently choosing another expiry. The returned mapping is not a verified current master or execution authorization. Nine local synthetic tests passed and uploaded source/test blob hashes matched. No live catalog or account calls were performed; actual index type and alias representation must be checked against real catalog before wiring. No changes to existing Upstox feed, broker selection or generated Builder. P0-01 remains partial: verify actual catalog and candle API, then connect the selected owner-scoped provider/account to the existing paper engine and checkpoint recovery.
