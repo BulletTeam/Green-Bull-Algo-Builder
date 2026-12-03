@@ -370,12 +370,28 @@ def exercise_workspace(pools,directory):
             assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
             assert opened.call_count==2
             kotak_seconds[0]+=900
-            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            post(a,refresh,{"id":ka},404)
+            assert opened.call_count==2
+            renewed=post(o,refresh,{"id":ka})
+            assert renewed["session_renewed"] is True and renewed["refresh_available"]
             assert opened.call_count==3
+            post(o,refresh,{"id":ka},429)
+            assert opened.call_count==3
+            kotak_seconds[0]+=900
+            assert post(o,stop,{"id":ka})["ok"]
+            post(o,refresh,{"id":ka},400)
+            assert opened.call_count==3
+            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            assert opened.call_count==4
+            kotak_seconds[0]+=1020
+            post(o,refresh,{"id":ka},400)
+            assert opened.call_count==4
+            assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
+            assert opened.call_count==5
             post(o,"/api/auth/logout-all",{})
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
             assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
-            assert opened.call_count==4
+            assert opened.call_count==6
         # Groww survives a new runtime; Kotak must establish a new read session.
         groww_time=datetime(2026,12,3,4,0,tzinfo=timezone.utc)
         fresh = PgIdentity(pools["identity"], pools["workspace"], pools["account"], load_key(directory))

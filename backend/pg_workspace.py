@@ -342,8 +342,17 @@ class WorkspaceMixin:
             if mode=="refresh":
                 try:entry=self.kotak_sessions.take(token,mid,owner,envelope)
                 except Denied as exc:
-                    if exc.code!="kotak_session_required" or not self.kotak_sessions.claim_expired_auto(owner,mid,envelope):
+                    if exc.code!="kotak_session_required":
                         raise
+                    # Recheck the authenticated account under the fetch lock
+                    # before consuming the marker or attempting a broker login.
+                    with self.workspace(token) as (c,after):
+                        current=account(c,after)
+                        if (after!=owner or current is None or
+                            current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
+                            raise Denied("stale_or_missing")
+                        if not self.kotak_sessions.claim_expired_auto(owner,mid,envelope):
+                            raise Denied("kotak_session_required")
                     # Only a naturally expired, previously opted-in automatic
                     # session gets one reauthentication attempt. No blind retry.
                     mode="auto"
