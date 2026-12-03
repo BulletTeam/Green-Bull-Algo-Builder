@@ -289,7 +289,7 @@ def _run_contract(instrument,terms,catalog):
     if expiry<date.fromisoformat(terms["session_day"]):raise ValueError("expired contract")
     def number(k):
         raw=row[k+"_raw"]
-        if not isinstance(raw,str) or not re.fullmatch(r"[0-9]{1,12}(?:\\.[0-9]{1,6})?",raw):
+        if not isinstance(raw,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?",raw):
             raise ValueError("invalid run contract number")
         n=Decimal(raw)
         if n<=0:raise ValueError("invalid run contract number")
