@@ -91,12 +91,37 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#holdings")).to_contain_text("BROWSER",timeout=15000)
             row=page.locator("#holdings article").filter(has_text="BROWSER")
             row.get_by_role("button",name="Edit").click()
+            expect(page.locator("#holdingSave")).to_have_text("Update holding")
+            page.locator("#holdingCancel").click()
+            expect(page.locator("#holdingSave")).to_have_text("Save holding")
+            expect(page.locator('#holding [name=id]')).to_have_value("")
+            row.get_by_role("button",name="Edit").click()
+            # Real save/refresh must not request unrelated broker/chart/routing APIs.
+            portfolio_requests=[]
+            def track_portfolio(request):
+                if "/api/workspace/" in request.url:
+                    portfolio_requests.append(request.url.split("/api/workspace/")[1])
+            page.on("request",track_portfolio)
             page.locator('#holding [name=quantity]').fill("6")
             page.locator('#holding button').click()
             expect(row).to_contain_text("6.000000",timeout=15000)
+            expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
             page.locator('#watch [name=symbol]').fill("BROWSER")
             page.locator('#watch button').click()
             expect(page.locator("#watchlist")).to_contain_text("BROWSER")
+            expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+            page.remove_listener("request",track_portfolio)
+            assert set(portfolio_requests)<={"holdings/save","holdings","watchlist","watchlist/add"},portfolio_requests
+            assert "holdings/save" in portfolio_requests and "watchlist/add" in portfolio_requests
+            def portfolio_error(route):
+                route.fulfill(status=503,json={"error":"fixture_unavailable"})
+            page.route("**/api/workspace/holdings",portfolio_error)
+            page.locator("#portfolioRefresh").click()
+            expect(page.locator("#portfolioStatus")).to_contain_text("Portfolio unavailable")
+            expect(page.locator("#holdings")).to_be_empty()
+            page.unroute("**/api/workspace/holdings",portfolio_error)
+            page.locator("#portfolioRefresh").click()
+            expect(page.locator("#holdings")).to_contain_text("BROWSER")
             # Real authenticated preview endpoint, no real instrument/order or broker call.
             page.locator("#watchlist").get_by_role("button",name="NSE BROWSER",exact=True).click()
             expect(page.locator("#instrumentHome")).to_be_visible()
