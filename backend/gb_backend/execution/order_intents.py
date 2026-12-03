@@ -18,25 +18,30 @@ def public_intent(row):
             "execution_eligible":False,"live_orders_enabled":False}
 
 
-def apply_order_transition(record,event):
-    """Shared deterministic lifecycle for normalized, authenticated events.
-    No adapter, persistence, network, event idempotency or execution authority.
-    Callers validate scope, evidence and versions before committing a transition.
-    Exact instrument identity is validated by the caller; synthetic transition is shared.
+def reduce_execution_transition(record,event):
+    """Pure mode-neutral reducer of already normalized execution evidence.
+
+    Adapter/ledger callers must authenticate source, scope, event identity,
+    ordering and version before calling. This function cannot authorize,
+    transmit, persist or attest an order. No synthetic event is broker proof.
     """
     state=record['state']
     qty=record['filled_quantity']
     notional=record['filled_notional']
     intent=record['intent']
-    open_states=('simulated_accepted','simulated_partially_filled')
+    open_states=('accepted','partially_filled')
     kind=event.kind
     if kind=='fill' and state not in open_states:
         raise ValueError('invalid fill transition')
-    if kind=='reconcile_fill' and state!='simulated_unknown':
+    if kind=='reconcile_fill' and state!='unknown':
         raise ValueError('reconciliation required')
     if kind in ('fill','reconcile_fill'):
+        if type(event.quantity) is not int or event.quantity<=0:
+            raise ValueError('invalid fill quantity')
         price=Decimal(event.price)
         limit=Decimal(intent.limit_price)
+        if not price.is_finite() or price<=0:
+            raise ValueError('invalid fill price')
         if qty+event.quantity>intent.quantity:
             raise ValueError('fixture overfill')
         if (intent.side=='buy' and price>limit) or (intent.side=='sell' and price<limit):
@@ -46,24 +51,41 @@ def apply_order_transition(record,event):
             ctx.prec=40
             notional+=price*event.quantity
         if qty==intent.quantity:
-            state='simulated_filled'
+            state='filled'
         elif kind=='fill':
-            state='simulated_partially_filled'
+            state='partially_filled'
         # Incomplete reconcile_fill stays unknown until explicit confirmation.
     elif kind=='unknown' and state in open_states:
-        state='simulated_unknown'
+        state='unknown'
     elif kind=='cancel' and state in open_states:
-        state='simulated_cancelled'
-    elif kind=='reject' and state=='simulated_accepted' and qty==0:
-        state='simulated_rejected'
-    elif kind=='confirm_open' and state=='simulated_unknown':
-        state='simulated_partially_filled' if qty else 'simulated_accepted'
-    elif kind=='confirm_cancelled' and state=='simulated_unknown':
-        state='simulated_cancelled'
-    elif kind=='confirm_rejected' and state=='simulated_unknown' and qty==0:
-        state='simulated_rejected'
+        state='cancelled'
+    elif kind=='reject' and state=='accepted' and qty==0:
+        state='rejected'
+    elif kind=='confirm_open' and state=='unknown':
+        state='partially_filled' if qty else 'accepted'
+    elif kind=='confirm_cancelled' and state=='unknown':
+        state='cancelled'
+    elif kind=='confirm_rejected' and state=='unknown' and qty==0:
+        state='rejected'
     else:
+        raise ValueError('invalid execution transition')
+    return dict(record,state=state,filled_quantity=qty,filled_notional=notional,
+                version=record['version']+1)
+
+
+def apply_order_transition(record,event):
+    """Existing Paper adapter compatibility boundary.
+
+    Paper state labels and persisted event format remain unchanged. Never
+    accept a Live record here, even if its numerical values match Paper.
+    A future verified broker adapter must call the same pure reducer only
+    after independent authentication, reconciliation and Live authorization.
+    """
+    state=record['state']
+    if record.get('execution_mode','paper')!='paper':
+        raise ValueError('paper execution mode required')
+    if not state.startswith('simulated_'):
         raise ValueError('invalid simulation transition')
-    updated=dict(record,state=state,filled_quantity=qty,filled_notional=notional,
-                 version=record['version']+1)
+    updated=reduce_execution_transition(dict(record,state=state[len('simulated_'):]),event)
+    updated['state']='simulated_'+updated['state']
     return updated

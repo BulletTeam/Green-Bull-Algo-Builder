@@ -123,7 +123,7 @@ def sell_norm(raw):
                                          "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
-                              "be": lg.get("be"), "trail": lg.get("trail")})
+                              "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
@@ -288,7 +288,7 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
         out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
-                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail")})
+                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail"),"tg":lg.get("tg")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
         for typ in ("CE", "PE"):
@@ -332,7 +332,8 @@ def unified_to_sell_cfg(st, cs):
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
-                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None,
+                     "tg":lg.get("tg")})
     bk = cs["basket"]
 
     def _bk(k, d):
@@ -418,6 +419,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
+    if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"] or R["reentry_max"]):
+        raise ValueError("Partial basket targets with automatic adjustment, hedge or re-entry are not supported yet")
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -507,6 +510,10 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 L["sl_px"] = raw_e * (1 + L["sl"] / 100.0) if L["act"] == "SELL" else max(raw_e * (1 - L["sl"] / 100.0), 0.05)
             if L["tp"] > 0:
                 L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
+            if (L.get("tg") or {}).get("on"):
+                L["partial_plan"]=partial_target_plan(L["tg"],L["qty"]//L["lot_size"],raw_e,side,L["sl_px"],L["tp_px"])
+                L["partial_records"]=[]
+                L["remaining_qty"]=L["qty"]
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -574,6 +581,29 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                         hit = ("SL", min(x["sl_px"], o_))
                     elif x["tp_px"] is not None and h_ >= x["tp_px"]:
                         hit = ("TP", max(x["tp_px"], o_))
+                # Preserve the basket's existing SL-first convention.
+                # Target-based stop adjustment applies from the next candle.
+                if "partial_plan" in x and (hit is None or (hit[0]=="TP" and hit[1]==x["tp_px"])):
+                    booked=[]
+                    for p,n,tag in x["partial_plan"][len(x["partial_records"]):]:
+                        if (h_>=p if x["side"]==1 else l_<=p):
+                            fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
+                            q=n*x["lot_size"]
+                            x["partial_records"].append((q,fill,t,tag))
+                            x["remaining_qty"]-=q
+                            booked.append((p,tag))
+                            events.append("%s %s %s %s × %d" % (hm_str(t%1440),x["opt"],int(x["strike"]),tag,n))
+                        else:break
+                    if hit is None:
+                        for p,tag in booked:
+                            tg=x["tg"];action=tg["a1"] if tag=="T1" else tg["a2"]
+                            mode=action["mode"];level=None
+                            if mode=="be":level=x["entry_raw"]
+                            elif mode=="lock":level=x["entry_raw"]*(1+x["side"]*action["val"]/100)
+                            elif mode=="t1":level=x["partial_plan"][0][0]
+                            if level is not None and level>0:
+                                old=x["sl_px"]
+                                x["sl_px"]=level if old is None else (max(old,level) if x["side"]==1 else min(old,level))
                 if hit:
                     x["open"] = False
                     x["exit_raw"] = hit[1]
@@ -620,8 +650,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             mtm = 0.0
             for x in all_legs:
                 px = x["exit"] if not x["open"] else x["last"]
-                if not x["open"]:
-                    mtm += (x["exit"] - x["entry"]) * x["side"] * x["qty"] * (-1 if False else 1)
+                if "partial_records" in x:
+                    mtm+=sum((p-x["side"]*slip-x["entry"])*x["side"]*q for q,p,_,_ in x["partial_records"])
+                    mtm+=(px-x["entry"])*x["side"]*x["remaining_qty"]
                 else:
                     mtm += (px - x["entry"]) * x["side"] * x["qty"]
             # side: SELL=-1 → (px-entry)*(-1) = entry-px  ✓.  BUY=+1 ✓
@@ -703,20 +734,39 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         gross = costs = turn = 0.0
         ltxt = []
         for x in all_legs:
-            g = (x["exit"] - x["entry"]) * x["side"] * x["qty"]
-            gross += g
-            costs += 2 * brk
-            turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
             key=(x["ex"],x["opt"],float(x["strike"]))
             leg_lot=x["lot_size"]
+            marked=bool(x.get("exit_is_mark",False))
+            remaining=x.get("remaining_qty",x["qty"])
+            exits=[]
+            if "partial_records" in x:
+                for q,p,t,tag in x["partial_records"]:
+                    exits.append(dict(kind="exit",why=tag,minute=int(t),quantity=int(q),
+                                      price=round(p-x["side"]*slip,2)))
+                exits.append(dict(kind="mark" if marked else "exit",why=x["why"],minute=int(x["t_out"]),
+                                  quantity=int(remaining),price=round(x["exit"],2)))
+                for event in exits:
+                    event["lots"]=event["quantity"]//leg_lot
+                    event["time"]=hm_str(event["minute"]%1440)
+                    event["liquidity"]=option_liquidity(D,key,event["minute"],event["quantity"],leg_lot,slip)
+                parts=[(q,p-x["side"]*slip) for q,p,_,_ in x["partial_records"]]+[(remaining,x["exit"])]
+                g=sum((p-x["entry"])*x["side"]*q for q,p in parts)
+                costs+=(1+len(parts))*brk
+                turn+=sum((x["entry"] if x["act"]=="SELL" else p)*q for q,p in parts)
+            else:
+                g=(x["exit"]-x["entry"])*x["side"]*x["qty"]
+                costs+=2*brk
+                turn+=(x["entry"] if x["act"]=="SELL" else x["exit"])*x["qty"]
+            gross+=g
             evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
-            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],leg_lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],remaining,leg_lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
                          "qty": int(x["qty"]), "lots": int(x["qty"]//leg_lot), "lot_size": int(leg_lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
-                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
+                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         costs += chg / 100.0 * turn
         net = gross - costs
         reason = done_reason or "Square-off"

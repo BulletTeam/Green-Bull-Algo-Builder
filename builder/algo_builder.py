@@ -972,6 +972,30 @@ def deep_merge(base, inc):
     return out
 
 
+def normalize_partial_targets(raw,name="Strategy"):
+    tg=deep_merge(default_case()["tg"],raw or {})
+    tg["on"] = bool(tg.get("on"))
+    if tg.get("unit") not in ("pct", "pts", "rr"):
+        tg["unit"] = "pct"
+    for k in ("t1", "t2"):
+        tg[k]["val"] = float(tg[k].get("val", 0) or 0)
+        tg[k]["qty"] = min(max(float(tg[k].get("qty", 0) or 0), 1.0), 99.0)
+    tg["t2"]["on"] = bool(tg["t2"].get("on"))
+    if tg["on"] and tg["t1"]["val"] <= 0:
+        raise ValueError("%s: Target 1-এর মান ০-র বেশি হতে হবে" % name)
+    if tg["on"] and tg["t2"]["on"] and tg["t2"]["val"] <= tg["t1"]["val"]:
+        raise ValueError("%s: Target 2 অবশ্যই Target 1-এর চেয়ে বড় হতে হবে" % name)
+    tg["a1"]["val"] = float(tg["a1"].get("val", 0) or 0)
+    if tg["a1"].get("mode") not in ("none", "be", "lock"):
+        tg["a1"]["mode"] = "be"
+    if tg["a2"].get("mode") not in ("none", "t1", "be"):
+        tg["a2"]["mode"] = "t1"
+    if tg["on"] and not all(math.isfinite(float(v)) for v in
+            (tg["t1"]["val"],tg["t1"]["qty"],tg["t2"]["val"],tg["t2"]["qty"],tg["a1"]["val"])):
+        raise ValueError("Invalid partial target number")
+    return tg
+
+
 def norm_settings(inp):
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
@@ -1052,23 +1076,12 @@ def norm_settings(inp):
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid dynamic strike target")
             c["legs"] = [leg_from_case(c)]
-        tg = c["tg"]
-        tg["on"] = bool(tg.get("on"))
-        if tg.get("unit") not in ("pct", "pts", "rr"):
-            tg["unit"] = "pct"
-        for k in ("t1", "t2"):
-            tg[k]["val"] = float(tg[k].get("val", 0) or 0)
-            tg[k]["qty"] = min(max(float(tg[k].get("qty", 0) or 0), 1.0), 99.0)
-        tg["t2"]["on"] = bool(tg["t2"].get("on"))
-        if tg["on"] and tg["t1"]["val"] <= 0:
-            raise ValueError("%s: Target 1-এর মান ০-র বেশি হতে হবে" % c["name"])
-        if tg["on"] and tg["t2"]["on"] and tg["t2"]["val"] <= tg["t1"]["val"]:
-            raise ValueError("%s: Target 2 অবশ্যই Target 1-এর চেয়ে বড় হতে হবে" % c["name"])
-        tg["a1"]["val"] = float(tg["a1"].get("val", 0) or 0)
-        if tg["a1"].get("mode") not in ("none", "be", "lock"):
-            tg["a1"]["mode"] = "be"
-        if tg["a2"].get("mode") not in ("none", "t1", "be"):
-            tg["a2"]["mode"] = "t1"
+        c["tg"]=normalize_partial_targets(c["tg"],c["name"])
+        if len(c["legs"])>1:
+            for lg in c["legs"]:
+                lg["tg"]=normalize_partial_targets(lg["tg"],c["name"])
+        else:
+            c["legs"]=[leg_from_case(c)]
         for part in ("entry", "exit"):
             for s in c[part]:
                 if s["l"] not in SRC_IDS or s["l"] == "number":
@@ -1410,6 +1423,39 @@ SRC_CACHE = {}
 ADV_CACHE = {}
 
 
+def partial_target_plan(tg,L,raw_e,side,sl0,tp):
+    """Shared whole-lot T1/T2 allocation; always retain a runner."""
+    books = []
+    if tg.get("on") and L >= 2:
+        unit = tg.get("unit", "pct")
+        def tpx(v):
+            if unit == "pct":
+                return raw_e * (1 + side * v / 100)
+            if unit == "pts":
+                return raw_e + side * v
+            if unit == "rr" and sl0 is not None:
+                return raw_e + side * v * abs(raw_e - sl0)
+            return None
+        spec = [("T1", float(tg["t1"]["val"]), float(tg["t1"]["qty"]))]
+        if tg["t2"].get("on"):
+            spec.append(("T2", float(tg["t2"]["val"]), float(tg["t2"]["qty"])))
+        left = L - 1
+        for tag, v, q in spec:
+            if left <= 0:
+                break
+            p = tpx(v)
+            if p is None or p <= 0:
+                continue
+            if books and (p - books[-1][0]) * side <= 0:
+                continue
+            if tp is not None and (p - tp) * side >= 0:
+                continue
+            n = max(1, min(int(L * q / 100.0 + 0.4999), left))     # ৩ লটের ৫০% = ১ লট
+            books.append([p, n, tag])
+            left -= n
+    return books
+
+
 def backtest(D, raw, light=False, progress=None, now=None):
     st = norm_settings(raw)
     G = st["general"]
@@ -1558,35 +1604,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
         elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
             L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
         tg = cs.get("tg", {})
-        books = []
-        if tg.get("on") and L >= 2:
-            unit = tg.get("unit", "pct")
-
-            def tpx(v):
-                if unit == "pct":
-                    return raw_e * (1 + side * v / 100)
-                if unit == "pts":
-                    return raw_e + side * v
-                if unit == "rr" and sl0 is not None:
-                    return raw_e + side * v * abs(raw_e - sl0)
-                return None
-            spec = [("T1", float(tg["t1"]["val"]), float(tg["t1"]["qty"]))]
-            if tg["t2"].get("on"):
-                spec.append(("T2", float(tg["t2"]["val"]), float(tg["t2"]["qty"])))
-            left = L - 1
-            for tag, v, q in spec:
-                if left <= 0:
-                    break
-                p = tpx(v)
-                if p is None or p <= 0:
-                    continue
-                if books and (p - books[-1][0]) * side <= 0:
-                    continue
-                if tp is not None and (p - tp) * side >= 0:
-                    continue
-                n = max(1, min(int(L * q / 100.0 + 0.4999), left))     # ৩ লটের ৫০% = ১ লট
-                books.append([p, n, tag])
-                left -= n
+        books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
         a1, a2 = tg.get("a1", {}), tg.get("a2", {})
         tr = cs["trail"]
         tmode = tr.get("mode", "none")
@@ -2281,7 +2299,7 @@ def sell_norm(raw):
                                          "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
-                              "be": lg.get("be"), "trail": lg.get("trail")})
+                              "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
@@ -2446,7 +2464,7 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
         out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
-                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail")})
+                    "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail"),"tg":lg.get("tg")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
         for typ in ("CE", "PE"):
@@ -2490,7 +2508,8 @@ def unified_to_sell_cfg(st, cs):
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
-                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None})
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None,
+                     "tg":lg.get("tg")})
     bk = cs["basket"]
 
     def _bk(k, d):
@@ -2576,6 +2595,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
+    if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"] or R["reentry_max"]):
+        raise ValueError("Partial basket targets with automatic adjustment, hedge or re-entry are not supported yet")
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -2665,6 +2686,10 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 L["sl_px"] = raw_e * (1 + L["sl"] / 100.0) if L["act"] == "SELL" else max(raw_e * (1 - L["sl"] / 100.0), 0.05)
             if L["tp"] > 0:
                 L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
+            if (L.get("tg") or {}).get("on"):
+                L["partial_plan"]=partial_target_plan(L["tg"],L["qty"]//L["lot_size"],raw_e,side,L["sl_px"],L["tp_px"])
+                L["partial_records"]=[]
+                L["remaining_qty"]=L["qty"]
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -2732,6 +2757,29 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                         hit = ("SL", min(x["sl_px"], o_))
                     elif x["tp_px"] is not None and h_ >= x["tp_px"]:
                         hit = ("TP", max(x["tp_px"], o_))
+                # Preserve the basket's existing SL-first convention.
+                # Target-based stop adjustment applies from the next candle.
+                if "partial_plan" in x and (hit is None or (hit[0]=="TP" and hit[1]==x["tp_px"])):
+                    booked=[]
+                    for p,n,tag in x["partial_plan"][len(x["partial_records"]):]:
+                        if (h_>=p if x["side"]==1 else l_<=p):
+                            fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
+                            q=n*x["lot_size"]
+                            x["partial_records"].append((q,fill,t,tag))
+                            x["remaining_qty"]-=q
+                            booked.append((p,tag))
+                            events.append("%s %s %s %s × %d" % (hm_str(t%1440),x["opt"],int(x["strike"]),tag,n))
+                        else:break
+                    if hit is None:
+                        for p,tag in booked:
+                            tg=x["tg"];action=tg["a1"] if tag=="T1" else tg["a2"]
+                            mode=action["mode"];level=None
+                            if mode=="be":level=x["entry_raw"]
+                            elif mode=="lock":level=x["entry_raw"]*(1+x["side"]*action["val"]/100)
+                            elif mode=="t1":level=x["partial_plan"][0][0]
+                            if level is not None and level>0:
+                                old=x["sl_px"]
+                                x["sl_px"]=level if old is None else (max(old,level) if x["side"]==1 else min(old,level))
                 if hit:
                     x["open"] = False
                     x["exit_raw"] = hit[1]
@@ -2778,8 +2826,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             mtm = 0.0
             for x in all_legs:
                 px = x["exit"] if not x["open"] else x["last"]
-                if not x["open"]:
-                    mtm += (x["exit"] - x["entry"]) * x["side"] * x["qty"] * (-1 if False else 1)
+                if "partial_records" in x:
+                    mtm+=sum((p-x["side"]*slip-x["entry"])*x["side"]*q for q,p,_,_ in x["partial_records"])
+                    mtm+=(px-x["entry"])*x["side"]*x["remaining_qty"]
                 else:
                     mtm += (px - x["entry"]) * x["side"] * x["qty"]
             # side: SELL=-1 → (px-entry)*(-1) = entry-px  ✓.  BUY=+1 ✓
@@ -2861,20 +2910,39 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         gross = costs = turn = 0.0
         ltxt = []
         for x in all_legs:
-            g = (x["exit"] - x["entry"]) * x["side"] * x["qty"]
-            gross += g
-            costs += 2 * brk
-            turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
             key=(x["ex"],x["opt"],float(x["strike"]))
             leg_lot=x["lot_size"]
+            marked=bool(x.get("exit_is_mark",False))
+            remaining=x.get("remaining_qty",x["qty"])
+            exits=[]
+            if "partial_records" in x:
+                for q,p,t,tag in x["partial_records"]:
+                    exits.append(dict(kind="exit",why=tag,minute=int(t),quantity=int(q),
+                                      price=round(p-x["side"]*slip,2)))
+                exits.append(dict(kind="mark" if marked else "exit",why=x["why"],minute=int(x["t_out"]),
+                                  quantity=int(remaining),price=round(x["exit"],2)))
+                for event in exits:
+                    event["lots"]=event["quantity"]//leg_lot
+                    event["time"]=hm_str(event["minute"]%1440)
+                    event["liquidity"]=option_liquidity(D,key,event["minute"],event["quantity"],leg_lot,slip)
+                parts=[(q,p-x["side"]*slip) for q,p,_,_ in x["partial_records"]]+[(remaining,x["exit"])]
+                g=sum((p-x["entry"])*x["side"]*q for q,p in parts)
+                costs+=(1+len(parts))*brk
+                turn+=sum((x["entry"] if x["act"]=="SELL" else p)*q for q,p in parts)
+            else:
+                g=(x["exit"]-x["entry"])*x["side"]*x["qty"]
+                costs+=2*brk
+                turn+=(x["entry"] if x["act"]=="SELL" else x["exit"])*x["qty"]
+            gross+=g
             evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
-            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],leg_lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],remaining,leg_lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
                          "qty": int(x["qty"]), "lots": int(x["qty"]//leg_lot), "lot_size": int(leg_lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
-                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
+                         "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"],
+                         **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         costs += chg / 100.0 * turn
         net = gross - costs
         reason = done_reason or "Square-off"
@@ -13417,13 +13485,21 @@ def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
 
+def paper_progress_count(t):
+    legs=t.get("legs") or [None]
+    if not t.get("basket"):
+        return len(legs)
+    return len(legs)+sum(1 for lg in legs for e in lg.get("exit_details",[])
+                         if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
     cur = {}
     for t in today:
         k = _tkey(t)
-        nl = len(t["legs"]) if t.get("legs") else 1
+        nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         if k not in prev:
             paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
@@ -14567,7 +14643,7 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     if last:
         sess["feed_recovery"]={"checkpoint_minute":last,"result":"unchecked",
                                "had_position":bool(sess.get("open")),"day_pnl":sess.get("day_pnl")}
-    sess["_prev"]={_tkey(t):(bool(t["open"]),len(t.get("legs") or [None])) for t in sess["today"]}
+    sess["_prev"]={_tkey(t):(bool(t["open"]),paper_progress_count(t)) for t in sess["today"]}
     if clock is not None:sess.update(_clock=clock,_sleep=sleeper or (lambda _:None))
     if paper_feed_binding(sess)!=binding:raise ValueError("Saved feed unavailable")
     with PAPER_CONTROL:
@@ -14603,6 +14679,8 @@ def bound_basket_offsets(st):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
+        if bk.get("reentry") and any(lg["tg"].get("on") for lg in case["legs"]):
+            raise ValueError("Partial basket targets with re-entry are not supported yet")
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -14613,8 +14691,8 @@ def bound_basket_offsets(st):
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
-                raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
+                    or leg["trail"]["mode"] not in ("none","pct")):
+                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
@@ -16323,8 +16401,8 @@ function lotPlan(L, tg) {
   spec.forEach(([tag, q]) => { if (left <= 0) return; const n = Math.max(1, Math.min(Math.floor(L * q / 100 + 0.4999), left)); parts.push([tag, n]); left -= n; });
   return {parts, runner: L - parts.reduce((a, x) => a + x[1], 0)};
 }
-function tgBlock(c, p) {
-  const tg = c.tg, L = S.general.lots, box = h('div', {class: 'tgbox'});
+function tgBlock(c, p, L=S.general.lots) {
+  const tg = c.tg, box = h('div', {class: 'tgbox'});
   box.append(h('div', {class: 'tgh'}, '🎯 আংশিক প্রফিট বুকিং (Scale-out)'));
   box.append(FC('চালু: Target ছুঁলে কিছু লট বেচে SL সরান', chkCtl(p + '.tg.on', () => renderBuild())));
   if (!tg.on) { box.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'যেমন ২ লটে T1-এ ১ লট বেচে SL এন্ট্রিতে আনলে ঝুঁকিহীন রানার বাকি থাকে। লট কমপক্ষে ২ লাগবে।')); return [box]; }
@@ -16555,6 +16633,7 @@ function legCard(ci, k) {
   if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
+  box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
   box.append(h('button', {class: 'btn d s', on: {click: () => { c.legs.splice(k, 1); if (c.legs.length === 1) backToSingle(c); persist(); renderBuild(); }}}, '🗑 লেগ মুছুন'));
   return box;
 }
@@ -16676,7 +16755,7 @@ function caseCard(ci) {
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking-এর সাথে auto-adjust/hedge/re-entry এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
@@ -16709,7 +16788,7 @@ function caseCard(ci) {
     FC('Breakeven (লাভ এত % হলে SL = এন্ট্রি)', chkCtl(p + '.be.on', () => renderBuild())),
     c.be.on ? F('BE ট্রিগার %', numCtl(p + '.be.val', c.name + ' BE %', 1)) : null,
     F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5))].filter(Boolean));
-  body.append(...tgBlock(c, p));
+  if (!isMulti(c)) body.append(...tgBlock(c, p));
   body.append(h('div', {style: 'flex:1 1 100%;display:flex;gap:8px'},
     h('button', {class: 'btn s', on: {click: () => { S.cases.splice(ci + 1, 0, JSON.parse(JSON.stringify(c))); S.cases[ci + 1].name += ' copy'; persist(); renderBuild(); }}}, '⎘ কপি'),
     h('button', {class: 'btn d s', on: {click: () => { if (S.cases.length > 1 || confirm('শেষ Case মুছবেন?')) { S.cases.splice(ci, 1); persist(); renderBuild(); } }}}, '🗑 মুছুন')));
@@ -16842,7 +16921,9 @@ const liqDetailRows = t => {
     for (const l of t.legs) {
       const name=l.act+' '+l.opt+' '+l.strike;
       rows.push(row(name,l.expiry,'Entry',l.in,l.entry,l.lots,l.lot_size,l.qty,l.liquidity));
-      rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
+      if(Array.isArray(l.exit_details)&&l.exit_details.length){
+        for(const e of l.exit_details) rows.push(row(name,l.expiry,e.kind==='mark'?'MTM (not exit)':e.why||'Exit',e.time,e.price,e.lots,l.lot_size,e.quantity,e.liquidity));
+      } else rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
     }
   } else {
     rows.push(row(t.side,t.expiry,'Entry',t.in,t.entry,t.lots,t.lot_size,t.qty,t.liquidity));

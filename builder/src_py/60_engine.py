@@ -65,6 +65,39 @@ SRC_CACHE = {}
 ADV_CACHE = {}
 
 
+def partial_target_plan(tg,L,raw_e,side,sl0,tp):
+    """Shared whole-lot T1/T2 allocation; always retain a runner."""
+    books = []
+    if tg.get("on") and L >= 2:
+        unit = tg.get("unit", "pct")
+        def tpx(v):
+            if unit == "pct":
+                return raw_e * (1 + side * v / 100)
+            if unit == "pts":
+                return raw_e + side * v
+            if unit == "rr" and sl0 is not None:
+                return raw_e + side * v * abs(raw_e - sl0)
+            return None
+        spec = [("T1", float(tg["t1"]["val"]), float(tg["t1"]["qty"]))]
+        if tg["t2"].get("on"):
+            spec.append(("T2", float(tg["t2"]["val"]), float(tg["t2"]["qty"])))
+        left = L - 1
+        for tag, v, q in spec:
+            if left <= 0:
+                break
+            p = tpx(v)
+            if p is None or p <= 0:
+                continue
+            if books and (p - books[-1][0]) * side <= 0:
+                continue
+            if tp is not None and (p - tp) * side >= 0:
+                continue
+            n = max(1, min(int(L * q / 100.0 + 0.4999), left))     # ৩ লটের ৫০% = ১ লট
+            books.append([p, n, tag])
+            left -= n
+    return books
+
+
 def backtest(D, raw, light=False, progress=None, now=None):
     st = norm_settings(raw)
     G = st["general"]
@@ -213,35 +246,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
         elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
             L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
         tg = cs.get("tg", {})
-        books = []
-        if tg.get("on") and L >= 2:
-            unit = tg.get("unit", "pct")
-
-            def tpx(v):
-                if unit == "pct":
-                    return raw_e * (1 + side * v / 100)
-                if unit == "pts":
-                    return raw_e + side * v
-                if unit == "rr" and sl0 is not None:
-                    return raw_e + side * v * abs(raw_e - sl0)
-                return None
-            spec = [("T1", float(tg["t1"]["val"]), float(tg["t1"]["qty"]))]
-            if tg["t2"].get("on"):
-                spec.append(("T2", float(tg["t2"]["val"]), float(tg["t2"]["qty"])))
-            left = L - 1
-            for tag, v, q in spec:
-                if left <= 0:
-                    break
-                p = tpx(v)
-                if p is None or p <= 0:
-                    continue
-                if books and (p - books[-1][0]) * side <= 0:
-                    continue
-                if tp is not None and (p - tp) * side >= 0:
-                    continue
-                n = max(1, min(int(L * q / 100.0 + 0.4999), left))     # ৩ লটের ৫০% = ১ লট
-                books.append([p, n, tag])
-                left -= n
+        books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
         a1, a2 = tg.get("a1", {}), tg.get("a2", {})
         tr = cs["trail"]
         tmode = tr.get("mode", "none")

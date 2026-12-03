@@ -188,7 +188,9 @@ function clear(){ epoch++;clearTradingRuns();portfolioGeneration++;portfolioMuta
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false;
 function updateTradingStart(){
- $('tradingStart').disabled=tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||$('tradingMode').value!=='paper';
+ const live=$('tradingMode').value==='live';
+ $('tradingStart').textContent=live?'Start Live strategy (disabled)':'Start Paper strategy';
+ $('tradingStart').disabled=live||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value;
 }
 function clearTradingTemplates(){
  tradingTemplates=[];tradingWarmup=false;tradingStarting=false;
@@ -199,7 +201,7 @@ function clearTradingTemplates(){
 $('tradingTemplate').onchange=updateTradingStart;
 $('tradingStart').onclick=async()=>{
  const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
- if(!template||!route||$('tradingStart').disabled)return;
+ if($('tradingMode').value!=='paper'||!template||!route||$('tradingStart').disabled)return;
  if(!confirm('Start a new simulated Paper run for '+template.name+'?'))return;
  const gen=epoch;tradingStarting=true;updateTradingStart();
  try{
@@ -218,9 +220,8 @@ function clearTradingRuns(){
 }
 async function refreshTradingRuns(){
  const gen=epoch,rev=++tradingRevision,mode=$('tradingMode').value,btn=$('tradingRefresh');
- $('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=mode==='live';$('tradingStartPanel').hidden=mode==='live';updateTradingStart();
- if(mode==='live'){$('tradingStatus').textContent='Live execution disabled. Same Trading workspace; no real runs available.';btn.disabled=false;return;}
- btn.disabled=true;$('tradingStatus').textContent='Loading saved paper runs…';
+ $('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=false;$('tradingStartPanel').hidden=false;updateTradingStart();
+ btn.disabled=true;$('tradingStatus').textContent=mode==='live'?'Live execution disabled. Loading shared strategy setup…':'Loading saved paper runs…';
  try{
   const r=await api('/api/workspace/trading/runs');
   if(gen!==epoch||rev!==tradingRevision)return;
@@ -235,6 +236,11 @@ async function refreshTradingRuns(){
   if(!tradingWarmup)$('tradingStartStatus').textContent='Host one-minute warm-up source not configured.';
   else if(!tradingTemplates.length)$('tradingStartStatus').textContent='No eligible saved strategy templates.';
   updateTradingStart();
+  if(mode==='live'){
+   $('tradingStatus').textContent='Live execution disabled. Shared strategy and data route setup only; no real runs or broker orders.';
+   $('tradingStartStatus').textContent='Live requires verified broker execution adapter, reconciliation, risk checks and explicit activation approval.';
+   return;
+  }
   const rows=r.items.filter(i=>i.execution_mode===mode);
   for(const i of rows){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);
