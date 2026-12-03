@@ -263,6 +263,38 @@ function appendRunPayoff(out,r){
    spot,legs:positions,expiry:near.ex,T_days:near.T_days,rf:.07,atm_iv:20},runPayoffScenario);
 
 }
+function appendActualRunPayoff(host,h){
+ const p=h.payoff_basis;
+ if(!p||p.source!=='confirmed_run_fill_basis'||p.run_id!==h.run_id||p.account_id!==h.execution_account_id||
+    p.session_day!==h.session_day||p.live_orders_enabled!==false||p.execution_eligible!==false||p.fees_included!==false)
+  throw Error('Unexpected actual payoff scope');
+ host.replaceChildren(node('h3','Actual-fill position payoff'));
+ const reasons={pending_reconciliation:'Pending orders must be reconciled before a position scenario.',
+  flat:'No remaining confirmed open quantity in this run.',spot_unavailable:'Completed spot observation unavailable.',
+  spot_precedes_fill:'Latest completed spot observation precedes a recorded fill.',
+  expiry_horizon_unavailable:'Open leg expiry has passed at the observation anchor.'};
+ if(p.state!=='scenario_available'){
+  host.append(node('p',reasons[p.state]||'Payoff unavailable'));return;
+ }
+ if(!drawRunPayoff){host.append(node('p','Payoff renderer unavailable'));return;}
+ const last=h.chart.closed.at(-1);
+ if(!last||p.anchor_ms!==last.start_ms+60000||p.spot!==Number(last.close)||
+    !Number.isFinite(p.spot)||p.spot<=0||p.assumed_iv_pct!==20||p.assumed_rate!==.07||
+    !Array.isArray(p.legs)||!p.legs.length||p.legs.length>32)throw Error('Invalid actual payoff basis');
+ const legs=p.legs.map(l=>({...l,strike:Number(l.strike),premium:Number(l.premium),ex:l.expiry,lots:l.qty/l.lot_size,
+     delta:'–',theta:'–',vega:'–'}));
+ if(legs.some(l=>!['BUY','SELL'].includes(l.act)||!['CE','PE'].includes(l.opt)||
+    !Number.isSafeInteger(l.qty)||l.qty<=0||!Number.isSafeInteger(l.lot_size)||l.lot_size<=0||
+    !Number.isFinite(l.strike)||l.strike<=0||!Number.isFinite(l.premium)||l.premium<=0||
+    !Number.isFinite(l.T_days)||l.T_days<=0))throw Error('Invalid actual payoff leg');
+ const near=legs.reduce((a,b)=>a.T_days<=b.T_days?a:b),box=node('div','');
+ const anchor=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(p.anchor_ms));
+ host.append(node('p','Confirmed remaining fills at historical spot observation '+anchor+' IST. Open legs only; actual entry cost, assumed 20% IV and 7% rate. Not current MTM, market IV, realized P&L or margin. Fees excluded.'),box);
+ const scenario={spot:0,iv:0,day:0};
+ drawRunPayoff(box,{recordedEntry:true,date:p.session_day,spot:p.spot,legs,expiry:near.ex,T_days:near.T_days,
+    rf:p.assumed_rate,atm_iv:p.assumed_iv_pct},scenario);
+}
+
 async function readRunChart(){
  const item=runChartSelection;if(!item||$('workspace').hidden)return;
  clearTimeout(runChartTimer);runChartTimer=null;
@@ -290,9 +322,9 @@ async function readRunChart(){
     'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
     'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
    if(runChartRoute){
-    const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div','');
+    const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div',''),payoff=node('div','');
     historyButton.type='button';historyStatus.setAttribute('role','status');
-    historyHost.append(historyButton,historyStatus,plot);
+    historyHost.append(historyButton,historyStatus,plot,payoff);
     let historyRenderer=null;
     historyButton.onclick=async()=>{
      if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
@@ -314,12 +346,13 @@ async function readRunChart(){
        throw Error('Unexpected actual run history scope');
       if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
       historyRenderer.update(h);
+      appendActualRunPayoff(payoff,h);
       historyStatus.textContent=h.session_day+' IST · '+h.chart.closed.length+'/'+h.expected_minutes+
        ' completed minutes · Missing '+h.missing_minutes+' · '+h.matched_markers+
        '/'+h.markers.length+' displayed fills match candles · Historical observations, no verified continuity';
      }catch(error){
       if(gen===epoch&&rev===runChartRevision&&runChartSelection===item){
-       historyRenderer=null;plot.replaceChildren();
+       historyRenderer=null;plot.replaceChildren();payoff.replaceChildren();
        historyStatus.textContent='History unavailable: '+error.message+' · Actual fill details retained';
       }
      }finally{if(gen===epoch&&rev===runChartRevision&&runChartSelection===item)historyButton.disabled=false;}
