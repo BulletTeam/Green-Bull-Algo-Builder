@@ -107,6 +107,35 @@ class GrowwMixin:
             attempt=read_live_attempt(c,owner,attempt_id)
         return self.recover_groww_order_observation(owner,attempt["account_id"],attempt_id,attempt["terms"])
 
+    def reconcile_live_run_attempt(self,token,b):
+        """Authenticated read-only broker reconciliation, never a resend.
+
+        Browser chooses only a pending attempt already associated with the
+        selected run. Account, order ID and original terms come from storage.
+        One observation per request bounds the provider work.
+        """
+        from gb_backend.execution.pg_order_lifecycle import read_live_attempt,read_live_run_state,read_observed_order
+        run_id=uid(b["run_id"]);attempt_id=uid(b["attempt_id"])
+        with self.workspace(token) as (c,owner):
+            attempt=read_live_attempt(c,owner,attempt_id)
+            if attempt["run_id"]!=run_id:raise Denied("not_found")
+            state=read_live_run_state(c,owner,run_id)
+            if str(attempt_id) not in state["pending_bindings"]:
+                raise Denied("attempt_not_pending")
+            try:read_observed_order(c,owner,attempt_id)
+            except Denied:known=False
+            else:known=True
+        # No DB lock is held across network requests. Existing credential
+        # checks, immutable identity and append-only ledger fence the result.
+        if known:self.observe_groww_order(owner,attempt_id)
+        else:self.recover_groww_run_attempt(owner,attempt_id)
+        with self.workspace(token) as (c,after):
+            if after!=owner:raise Denied("stale_or_missing")
+            state=read_live_run_state(c,owner,run_id)
+        return dict(run_id=str(run_id),attempt_id=str(attempt_id),state=state["state"],
+                    pending_bindings=state["pending_bindings"],execution_mode="live",
+                    source="live_run_broker_evidence",execution_eligible=False,live_orders_enabled=False)
+
     def read_groww_leg_state(self,owner,account_id,entry_binding,exit_bindings):
         """Trusted host-only selected-order projection, never order authority."""
         from gb_backend.execution.pg_order_lifecycle import read_observed_leg_state
