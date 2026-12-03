@@ -549,7 +549,27 @@ def exercise_workspace(pools,directory):
             gb._spot_finish(D,lambda *args:None,view=True)
             D.base=1
             strategy_id=str(uuid4())
-            settings={"general":{"tf":1,"sqoff":"09:17"},"cases":[]}
+            settings={"general":{"tf":1,"sqoff":"09:17"},"ind":{},"cases":[]}
+            # Explicit template selection, not a resumed historical session.
+            source_id=uuid4()
+            import json
+            snapshot={"records":{"strategies":[{"strategy_id":strategy_id,"name":"CHART-FIXTURE",
+                 "inst":"N50","deleted_at":None,"settings_json":json.dumps(settings)}]}}
+            with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                c.execute(text("""INSERT INTO gb_private.legacy_imports(source_id,legacy_user,owner_id,snapshot_hash,payload)
+                    VALUES(:s,'ci-paper',:u,:h,'{}'::jsonb)"""),{"s":source_id,"u":owner,"h":"a"*64})
+                c.execute(text("""INSERT INTO gb_private.legacy_history(source_id,legacy_user,owner_id,category,snapshot_hash,payload)
+                    VALUES(:s,'ci-paper',:u,'app_history',:h,CAST(:p AS jsonb))"""),
+                    {"s":source_id,"u":owner,"h":"b"*64,"p":json.dumps(snapshot)})
+            start_path="/api/workspace/trading/start"
+            start_body={"source_id":str(source_id),"strategy_id":strategy_id,"snapshot_hash":"b"*64,"route":worker_body}
+            assert not a.get("/api/workspace/trading/templates").json()["items"] or all(
+                t["source_id"]!=str(source_id) for t in a.get("/api/workspace/trading/templates").json()["items"])
+            post(a,start_path,start_body,404)
+            post(new,start_path,{**start_body,"snapshot_hash":"c"*64},404)
+            post(new,start_path,{**start_body,"execution_mode":"live"},400)
+            post(new,start_path,start_body,400)
+            assert not new.get("/api/workspace/trading/templates").json()["warmup_configured"]
             with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
                  patch("groww_builder_feed._fetch_verified",side_effect=candles):
                 # Use a fixture transport explicitly on the authenticated feed.
@@ -560,10 +580,16 @@ def exercise_workspace(pools,directory):
                     actual.session_factory=Session
                     actual.pause=lambda _:None
                     return owner,route,actual
-                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
-                    started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
-                        engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
-                        name="CHART-FIXTURE",band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
+                from uuid import uuid5
+                expected_strategy=str(uuid5(source_id,strategy_id))
+                fresh.paper_warmup=lambda inst:(gb,D)
+                actual_start=fresh.start_bound_paper_run
+                def timed_start(*args,**kwargs):
+                    return actual_start(*args,**kwargs,band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
+                     patch.object(fresh,"start_bound_paper_run",side_effect=timed_start):
+                    started=post(new,start_path,start_body)
+                del fresh.paper_warmup
                 matches=[s for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"]]
                 assert len(matches)==1
                 matches[0]["thread"].join(10)
@@ -571,7 +597,7 @@ def exercise_workspace(pools,directory):
                 saved=fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
                 assert saved["checkpoint_status"]=="done",saved
                 assert saved["snapshot"]["now"]==minute and saved["snapshot"]["execution_mode"]=="paper"
-                assert saved["snapshot"]["strategy_id"]==strategy_id and saved["version"]>=2
+                assert saved["snapshot"]["strategy_id"]==expected_strategy and saved["version"]>=2
                 assert saved["snapshot"]["feed_binding"]["route"]["execution_account_id"]==ka
                 assert "synthetic-issued-token" not in str(saved) and not saved["live_orders_enabled"]
                 runs="/api/workspace/trading/runs"

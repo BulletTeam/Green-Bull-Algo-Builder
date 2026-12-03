@@ -76,6 +76,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/trading/runs']='bound_paper_runs'
         post_ops['/api/workspace/trading/chart']=('bound_paper_chart',{'run_id'})
         post_ops['/api/workspace/trading/stop']=('stop_bound_paper_run',{'run_id'})
+        if hasattr(auth,'start_paper_template'):
+            get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
+            post_ops['/api/workspace/trading/start']=('start_paper_template',{'source_id','strategy_id','snapshot_hash','route'})
     if operational and hasattr(auth,'paper_feed_probe'):
         post_ops['/api/workspace/paper/feed-probe']=('paper_feed_probe',
             {'id','routing_revision','exchange','spot_symbol','spot_token','min_dte'})

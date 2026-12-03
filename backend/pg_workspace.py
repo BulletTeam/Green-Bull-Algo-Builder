@@ -529,6 +529,31 @@ class WorkspaceMixin:
             str(uid(strategy_id)),settings,name=name,band=band,clock=clock,sleeper=sleeper)
         return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
 
+    def paper_strategy_templates(self,token):
+        from pg_paper_start import templates
+        with self.workspace(token) as (c,owner):
+            return {**templates(c,owner),"warmup_configured":callable(getattr(self,"paper_warmup",None)),
+                    "live_orders_enabled":False}
+
+    def start_paper_template(self,token,b):
+        from pg_paper_start import selected_template
+        # Resolve the explicitly selected immutable strategy under owner RLS.
+        with self.workspace(token) as (c,owner):
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            if q(c,"SELECT 1 FROM gb_private.strategy_runs WHERE owner_id=:u AND status='running'",u=owner).scalar():
+                raise Denied("paper_run_already_active")
+        loader=getattr(self,"paper_warmup",None)
+        if not callable(loader):raise Denied("warmup_unavailable")
+        route=b["route"]
+        if not isinstance(route,dict):raise Denied("invalid_route_override")
+        # Validate selected broker before loading history; start revalidates it.
+        self._bind_paper_worker(token,route)
+        engine,dataset=loader(template["instrument"])
+        try:
+            return self.start_bound_paper_run(token,route,engine=engine,dataset=dataset,**template)
+        except IntegrityError:
+            raise Denied("paper_run_already_active") from None
+
     def bound_paper_runs(self,token):
         from pg_paper_checkpoints import list_runs
         with self.workspace(token) as (c,owner):

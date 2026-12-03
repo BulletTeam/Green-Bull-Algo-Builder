@@ -298,6 +298,9 @@ def exercise_browser(pools,directory,root):
             logout()
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            expect(page.locator("#tradingTemplate option")).to_have_count(2)
+            expect(page.locator("#tradingStartStatus")).to_contain_text("warm-up source not configured")
+            expect(page.locator("#tradingStart")).to_be_disabled()
             # Real stored run from the earlier PostgreSQL worker integration.
             expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(2)
             expect(page.locator("#tradingRuns article").filter(has_text="STOP-FIXTURE")).to_contain_text("stopped")
