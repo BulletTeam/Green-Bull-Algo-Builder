@@ -13210,9 +13210,15 @@ def paper_eval(D, settings, now):
     day = now // 1440
     G["from"] = G["to"] = day_str(day)
     tf = int(float(G["tf"]))
+    global BASE_TF
     with RUN_LOCK:
-        V = paper_view(D, now, tf)
-        return backtest(V, st, light="trades", now=now)["trades"]
+        previous_base = BASE_TF
+        try:
+            BASE_TF = D.base
+            V = paper_view(D, now, tf)
+            return backtest(V, st, light="trades", now=now)["trades"]
+        finally:
+            BASE_TF = previous_base
 
 
 def _tkey(t):
@@ -13306,7 +13312,7 @@ def paper_kill_finish(sess, today, why):
         sess["kill_why"] = why
     paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
     paper_finalize_day(sess, today)
-    PAPER["stop"] = True
+    sess.get("_slot", PAPER)["stop"] = True
 
 
 def paper_finalize_day(sess, today):
@@ -13319,7 +13325,8 @@ def paper_finalize_day(sess, today):
     if sess.get("mode") == "live" and sess.get("_uid"):
         net = float(sum(t["net"] for t in done))
         send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
-    paper_save(sess)
+    if "_slot" not in sess:
+        paper_save(sess)
 
 
 def paper_save(sess):
@@ -13335,7 +13342,8 @@ def paper_save(sess):
 
 
 def paper_replay(sess):
-    D = DATA["D"]
+    D = sess.get("_data") or DATA["D"]
+    slot = sess.get("_slot", PAPER)
     st = sess["settings"]
     G = st["general"]
     tf = int(float(G["tf"]))
@@ -13345,32 +13353,197 @@ def paper_replay(sess):
     sess["n_days"] = len(days)
     step = max(int(sess.get("step", tf)), 1)
     delay = float(sess.get("delay", 0))
-    for d in days:
-        if PAPER["stop"]:
+    for d in days[sess.get("days_done", 0):]:
+        if slot["stop"]:
             break
         now = d * 1440 + OPEN_MIN + tf
+        if sess.get("now") and sess["now"] // 1440 == d:
+            now = sess["now"] + step
         end = d * 1440 + sq
-        today = []
-        while now < end and not PAPER["stop"]:
+        while now < end and not slot["stop"]:
             today = paper_tick(sess, D, now)
             if sess.get("_killnow"):
-                break
+                paper_kill_finish(sess, today, sess.pop("_killnow"))
+                return
+            checkpoint_replay(sess)
             if delay:
-                time.sleep(delay)
+                if "_wake" in sess:
+                    sess["_wake"].wait(delay)
+                else:
+                    time.sleep(delay)
             now += step
-        if sess.get("_killnow"):
-            paper_kill_finish(sess, today, sess.pop("_killnow"))
-            break
-        if PAPER["stop"]:
+        if slot["stop"]:
             break
         today = paper_tick(sess, D, end)
+        if sess.get("_killnow"):
+            paper_kill_finish(sess, today, sess.pop("_killnow"))
+            return
         paper_finalize_day(sess, today)
+        checkpoint_replay(sess)
 
 
 # ---------------------------------------------------------------------
 #  লাইভ ফিড (মাল্টি-ব্রোকার কাঠামো)। ব্রোকার-নির্ভর অংশ শুধু Feed ক্লাসে; পেপার ইঞ্জিন একই থাকে।
 #  এখন শুধু Upstox ডেটা-ফিড আছে। অন্য ব্রোকার = নতুন Feed ক্লাস (spot_today / contracts / option_today) + LIVE_FEEDS-এ নাম।
 # ---------------------------------------------------------------------
+# Durable Builder paper replay snapshots. The local supervisor owns the DB
+# for its entire lifetime, including publication of completed session archives.
+class PaperReplayStore:
+    def __init__(self, directory):
+        import fcntl
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        self.guard = open(os.path.join(directory, "replay-worker.lock"), "a+b")
+        try:
+            fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            path = os.path.join(directory, "paper_replays.db")
+            self.db = sqlite3.connect(path, check_same_thread=False)
+            os.chmod(path, 0o600)
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS runs "
+                            "(owner TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+        except BaseException:
+            if hasattr(self, "db"):
+                self.db.close()
+            self.guard.close()
+            raise
+        self.lock = threading.Lock()
+        self.cancelled = set()
+
+    def save(self, sess, new=False):
+        snapshot = {k: v for k, v in sess.items() if not k.startswith("_")}
+        with self.lock, self.db:
+            if sess["_uid"] in self.cancelled:
+                snapshot["status"] = "stopped"
+            sql = "INSERT INTO runs VALUES (?, ?)" if new else "UPDATE runs SET snapshot=? WHERE owner=?"
+            raw = json.dumps(clean(snapshot), allow_nan=False)
+            cursor = self.db.execute(sql, (sess["_uid"], raw) if new else (raw, sess["_uid"]))
+            if cursor.rowcount != 1:
+                raise RuntimeError("Replay checkpoint missing")
+
+    def cancel(self, uid):
+        with self.lock, self.db:
+            row = self.db.execute("SELECT snapshot FROM runs WHERE owner=?", (uid,)).fetchone()
+            if row:
+                snapshot = json.loads(row[0])
+                snapshot["status"] = "stopped"
+                self.db.execute("UPDATE runs SET snapshot=? WHERE owner=?", (json.dumps(snapshot), uid))
+                self.cancelled.add(uid)
+
+    def pending(self):
+        with self.lock:
+            return [(uid, json.loads(raw)) for uid, raw in self.db.execute("SELECT * FROM runs")]
+
+    def archived(self, uid):
+        with self.lock, self.db:
+            self.cancelled.discard(uid)
+            self.db.execute("DELETE FROM runs WHERE owner=?", (uid,))
+
+    def close(self):
+        self.db.close()
+        self.guard.close()
+
+
+REPLAY_STORE = None
+
+
+def replay_dataset_digest(D):
+    digest = hashlib.sha256()
+    def add_array(a):
+        a = np.ascontiguousarray(a)
+        digest.update(str((a.shape, a.dtype.str)).encode())
+        digest.update(memoryview(a).cast('B'))
+    for a in (D.t, D.o, D.h, D.l, D.c, D.v):
+        add_array(a)
+    for key in sorted(D.opt):
+        digest.update(repr(key).encode())
+        for a in D.opt[key]:
+            add_array(a)
+    digest.update(repr(sorted(D.exp_lot.items())).encode())
+    digest.update(repr(sorted(D.exp_range.items())).encode())
+    return digest.hexdigest()
+
+
+def replay_slot(uid):
+    return REPLAY_SLOTS.setdefault(uid, {"sess": None, "thread": None, "stop": False})
+
+
+def checkpoint_replay(sess):
+    if "_slot" in sess:
+        REPLAY_STORE.save(sess)
+
+
+def archive_replay(sess):
+    public = {k: v for k, v in sess.items() if not k.startswith("_")}
+    STORE.save_session(sess["_uid"], public)
+    REPLAY_STORE.archived(sess["_uid"])
+
+
+def start_replay_supervisor(directory):
+    global REPLAY_STORE
+    REPLAY_STORE = PaperReplayStore(directory)
+    pending = REPLAY_STORE.pending()
+    dataset = DATA["D"]
+    digest = replay_dataset_digest(dataset) if pending else None
+    for uid, sess in pending:
+        owner = STORE.get_user(uid)
+        if owner is None:
+            REPLAY_STORE.archived(uid)
+            continue
+        sess["_uid"] = uid
+        if not owner["is_active"]:
+            sess["status"] = "stopped"
+        if sess["status"] == "running" and (sess["replay_data_sha256"] != digest
+                or sess["inst"] != (DATA.get("src") or {}).get("inst", "")):
+            sess.update(status="error", msg="Replay workspace changed before recovery")
+        if sess["status"] != "running":
+            archive_replay(sess)
+            continue
+        sess["_prev"] = {_tkey(t): (bool(t["open"]), len(t.get("legs") or [None]))
+                         for t in sess["today"]}
+        launch_replay(sess, dataset, recovering=True)
+
+
+def launch_replay(sess, dataset, recovering=False):
+    slot = replay_slot(sess["_uid"])
+    wake = threading.Event()
+    sess.update(_slot=slot, _wake=wake, _data=dataset)
+    if not recovering:
+        REPLAY_STORE.save(sess, new=True)
+    slot.update(sess=sess, stop=False, shutdown=False)
+
+    def run():
+        try:
+            paper_replay(sess)
+        except Exception as exc:
+            traceback.print_exc()
+            sess.update(status="error", msg=str(exc))
+        with PAPER_CONTROL:
+            if slot["shutdown"] and sess["status"] == "running" and not sess.get("killed"):
+                return
+            if sess["status"] == "running":
+                sess["status"] = "stopped" if slot["stop"] else "done"
+            checkpoint_replay(sess)
+            archive_replay(sess)
+            sess.pop("_data", None)
+
+    slot["thread"] = threading.Thread(target=run, daemon=True)
+    slot["thread"].start()
+
+
+def stop_replay_supervisor():
+    global REPLAY_STORE
+    with PAPER_CONTROL:
+        slots = list(REPLAY_SLOTS.values())
+        for slot in slots:
+            if slot["thread"] and slot["thread"].is_alive():
+                slot.update(shutdown=True, stop=True)
+                slot["sess"]["_wake"].set()
+    for slot in slots:
+        if slot["thread"]:
+            slot["thread"].join()
+    REPLAY_SLOTS.clear()
+    REPLAY_STORE.close()
+    REPLAY_STORE = None
 LIVE_KEYS = {"BN": "NSE_INDEX|Nifty Bank", "N50": "NSE_INDEX|Nifty 50", "FIN": "NSE_INDEX|Nifty Fin Service",
              "SEN": "BSE_INDEX|SENSEX"}
 
@@ -13718,6 +13891,7 @@ def paper_live(sess):
         sleeper(max(1, 60 - sec + 3))
 
 
+REPLAY_SLOTS = {}
 PAPER_CONTROL = threading.RLock()
 
 
@@ -13729,6 +13903,10 @@ def paper_start(payload):
 def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
+    uid = get_current_user()
+    owner_slot = REPLAY_SLOTS.get(uid)
+    if owner_slot and owner_slot["thread"] and owner_slot["thread"].is_alive():
+        raise ValueError("আগে চলমান পেপার সেশন থামান")
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
@@ -13738,7 +13916,6 @@ def _paper_start(payload):
     if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
     D = DATA["D"]
-    uid = get_current_user()
     try:
         pf = STORE.get_profile_secret(uid)["prefs"]
     except Exception:
@@ -13759,6 +13936,11 @@ def _paper_start(payload):
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
+    if mode == "replay" and REPLAY_STORE is not None:
+        sess["replay_data_sha256"] = replay_dataset_digest(D)
+        launch_replay(sess, D)
+        return sid
+    REPLAY_SLOTS.pop(uid, None)
     PAPER["stop"] = False
     PAPER["sess"] = sess
 
@@ -13782,8 +13964,10 @@ def _paper_start(payload):
 
 
 def paper_status():
-    sess = PAPER["sess"]
-    if not sess or sess.get("_uid") != get_current_user():
+    owner = get_current_user()
+    slot = REPLAY_SLOTS.get(owner, PAPER)
+    sess = slot["sess"]
+    if not sess or sess.get("_uid") != owner:
         return {"sess": None}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
@@ -13795,28 +13979,34 @@ def paper_status():
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
-    out["running"] = bool(PAPER["thread"] is not None and PAPER["thread"].is_alive())
+    out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out}
 
 
 def paper_control(action, session_id=None):
     with PAPER_CONTROL:
         owner = get_current_user()
-        session = PAPER["sess"]
-        running = PAPER["thread"] is not None and PAPER["thread"].is_alive()
+        slot = REPLAY_SLOTS.get(owner, PAPER)
+        session = slot["sess"]
+        running = slot["thread"] is not None and slot["thread"].is_alive()
         if action == "load":
             loaded = STORE.get_session(owner, session_id)
             if not loaded:
                 return {"error": "সেশন নেই"}, 404
             if running:
                 return {"error": "আগে চলমান সেশন থামান"}, 400
-            PAPER["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+            slot["sess"] = dict(loaded, _uid=owner, today=[], open=None)
         elif session and session.get("_uid") != owner:
             return {"error": "সেশন নেই"}, 404
         elif action == "stop":
-            PAPER["stop"] = True
+            if running and session and "_wake" in session:
+                # Commit cancellation independently of an in-flight tick.
+                REPLAY_STORE.cancel(owner)
+            slot["stop"] = True
+            if running and session and "_wake" in session:
+                session["_wake"].set()
         elif action == "reset" and not running:
-            PAPER["sess"] = None
+            slot["sess"] = None
         else:
             return {"error": "আগে থামান"}, 400
         return {"ok": True}, 200
@@ -14116,7 +14306,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         if any(j.get('status') in ('queued','running') for j in list(JOBS.values())):
                             return self._json({"error":"A job is queued or running"},409)
-                        if PAPER.get("thread") is not None and PAPER["thread"].is_alive():
+                        if any(slot.get("thread") and slot["thread"].is_alive()
+                               for slot in [PAPER, *REPLAY_SLOTS.copy().values()]):
                             return self._json({"error":"Stop paper trading before changing workspace"},409)
                         workspace=body.get("workspace") or "market"
                         d0,d1=body.get("from"),body.get("to")
@@ -14386,12 +14577,16 @@ def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = server_factory((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
+    if isinstance(STORE, SQLiteStore):
+        start_replay_supervisor(ad)
     start_paper_worker()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nবন্ধ।")
     finally:
+        if REPLAY_STORE is not None:
+            stop_replay_supervisor()
         stop_paper_worker()
         srv.server_close()
 

@@ -50,12 +50,16 @@ def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = server_factory((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
+    if isinstance(STORE, SQLiteStore):
+        start_replay_supervisor(ad)
     start_paper_worker()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nবন্ধ।")
     finally:
+        if REPLAY_STORE is not None:
+            stop_replay_supervisor()
         stop_paper_worker()
         srv.server_close()
 
