@@ -301,7 +301,33 @@ def exercise_observed_orders(pools,u,v):
     with w.workspace(u) as c:
         state=read_live_run_state(c,u,run_id)
         assert state["legs"][0]["remaining_quantity"]==0 and state["realized_gross"]=="22"
-        assert len(read_chart(c,u,run_id)["markers"])==3
+        chart=read_chart(c,u,run_id)
+        assert len(chart["markers"])==3 and chart["chart_spot_available"] is True
+        assert chart["chart_spot"]==dict(exchange="NSE",segment="CASH",exchange_token="1",
+                                        trading_symbol="NIFTY",groww_symbol="NSE-NIFTY")
+        from gb_backend.workspace.charts import ChartsMixin
+        from gb_backend.execution.pg_order_lifecycle import live_chart_spot
+        from copy import deepcopy
+        bad=deepcopy(state);bad["legs"][0]["contract_identity"]["underlying_symbol"]="BANKNIFTY"
+        try:live_chart_spot(bad,"N50")
+        except ValueError:pass
+        else:raise AssertionError("foreign underlying accepted")
+        # Exercise exact route/session scope with a fixture credential reader.
+        from types import SimpleNamespace
+        from groww_paper_candles import IST
+        from datetime import datetime
+        now=datetime(2026,12,3,10,10,tzinfo=IST)
+        fake=SimpleNamespace(groww_sessions=SimpleNamespace(clock=lambda:now))
+        def select_route(c,who,mid,revision,role,override):
+            assert (who,mid,revision,role,override)==(u,account,1,"primary",None)
+            return "FIXTURE",b"envelope",b"issued",SimpleNamespace(access="fixture"),route
+        fake._paper_route_selection=select_route
+        key,rev,inst,status,ucc,_=ChartsMixin._run_observation_scope(fake,c,u,run_id)
+        assert key.owner==u and key.account==account and inst==("NSE","CASH","1")
+        fake.groww_sessions.clock=lambda:now+timedelta(days=1)
+        try:ChartsMixin._run_observation_scope(fake,c,u,run_id)
+        except Denied:pass
+        else:raise AssertionError("different day live chart accepted")
         try:stage_live_order_attempt(c,u,run_id,uuid.uuid4(),leg_id,2,
             dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
         except ValueError as exc:assert "over-exit" in str(exc)
