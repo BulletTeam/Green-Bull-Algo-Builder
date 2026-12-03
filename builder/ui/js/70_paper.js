@@ -1,16 +1,29 @@
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
+function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
+function updatePaperSessions(r) {
+  PP.last=r.sess; PP.sessions=r.sessions||[];
+  if(PP.last) PP.selected=PP.last.id||PP.selected;
+  const root=$('#pp-active'); if(!root)return;
+  root.replaceChildren();
+  if(!PP.sessions.length)return;
+  const select=h('select',{'aria-label':'Paper session'},PP.sessions.map(s=>h('option',{value:s.id},(s.name||s.id)+' · '+s.status)));
+  select.value=PP.selected;
+  select.onchange=()=>{PP.selected=select.value;PP.generation++;PP.sig='';paperPoll();};
+  root.append(h('div',{class:'note'},'Paper sessions · '+PP.sessions.filter(s=>s.running).length+' running'),select);
+}
 function paperPoll() {
   clearInterval(PP.timer);
   const tick = async () => {
     if ($('#t-paper').hidden || (window.PP_ROOT && !PP_ROOT.isConnected)) { clearInterval(PP.timer); return; }
     try {
-      const r = await api('/api/paper/status'); PP.last = r.sess;
+      const gen=PP.generation;
+      const r = await api(paperStatusPath()); if(gen!==PP.generation)return; updatePaperSessions(r);
       const rn = ppRun();
       if (PP.run !== rn) { PP.run = rn; PP.stopping = false; drawPaperForm(); loadPaperList(); }
       drawPaperStat();
-      if (!rn) clearInterval(PP.timer);
+      if (!rn && !PP.sessions.some(s=>s.running)) clearInterval(PP.timer);
     } catch (e) {}
   };
   PP.timer = setInterval(tick, PP.stopping ? 600 : 1500); tick();
@@ -20,12 +33,14 @@ function renderPaper() {
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
     h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
-    h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
-  api('/api/paper/status').then(r => { PP.last = r.sess; PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run) paperPoll(); });
+    h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
+  const gen=++PP.generation;
+  PP.selected='';
+  api(paperStatusPath()).then(r => { if(gen!==PP.generation)return; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
-  if (ppRun()) return;
+  if (PP.sessions.filter(s=>s.running).length>=4) {f.append(h('div',{class:'note'},'4 paper sessions running. Stop one before starting another.'));return;}
   const i = META.info, dEnd = i.spot_to, d0 = new Date(dEnd); d0.setDate(d0.getDate() - 28);
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
@@ -60,7 +75,8 @@ function drawPaperForm() {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
     const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
     if (r.error) { alert(r.error); return; }
-    PP.last = {running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
+    PP.selected=r.id; PP.generation++;
+    PP.last = {id:r.id,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
     drawPaperForm(); drawPaperStat(); paperPoll();
   }}}, '▶ পেপার শুরু'));
   f.append(h('div', {class: 'card'}, box));
@@ -91,8 +107,8 @@ function drawPaperStat() {
   if (!P) return;
   const st = P.stats, run = P.running;
   const col = {running: '#26c281', done: '#8fb7ff', interrupted: '#f5c542', stopped: '#f5c542', error: '#ff5d5d'}[P.status] || '#8b96a8';
-  const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
-    : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {}); PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); }}}, '✕ সেশন বন্ধ করুন');
+  const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {id:P.id}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
+    : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {id:P.id}); PP.selected=''; PP.generation++; PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); paperPoll(); }}}, '✕ সেশন বন্ধ করুন');
   root.append(h('div', {class: 'card', style: 'border-color:' + col}, h('div', {class: 'body'},
     h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ · ' + (P.feed || 'উৎস অযাচাইকৃত') : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
@@ -154,7 +170,7 @@ async function loadPaperList() {
     const box = h('div', {class: 'card'}, h('div', {class: 'body'}));
     l.slice(0, 8).forEach(x => box.firstChild.append(h('div', {style: 'flex:1 1 100%;display:flex;align-items:center;gap:8px;justify-content:space-between'},
       h('div', {style: 'font-size:12.5px'}, h('b', {}, (x.mode === 'live' ? '🟢 ' : '🔁 ') + (x.from || '').slice(5) + ' → ' + (x.to || '').slice(5)), h('div', {class: 'note', style: 'margin:0', html: x.n + ' ট্রেড | ' + pn(x.net)})),
-      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/paper/load', {id: x.id}); if (r.error) alert(r.error); else { PP.sig = ''; const s = await api('/api/paper/status'); PP.last = s.sess; drawPaperStat(); window.scrollTo(0, 0); } }}}, 'খুলুন'))));
+      h('button', {class: 'btn s', on: {click: async () => { const r = await api('/api/paper/load', {id: x.id}); if (r.error) alert(r.error); else { PP.sig = ''; PP.selected=x.id;PP.generation++;const s = await api(paperStatusPath()); updatePaperSessions(s); drawPaperStat(); window.scrollTo(0, 0); } }}}, 'খুলুন'))));
     root.append(box);
   } catch (e) {}
 }
