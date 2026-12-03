@@ -1740,6 +1740,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
         sell_turn = 0.0
         wsum = 0.0
         ltxt = []
+        exit_events = []
         raw_w = 0.0
         for (q_l, p_l, t_l, why) in legs:
             raw_w += p_l * q_l
@@ -1750,10 +1751,12 @@ def backtest(D, raw, light=False, progress=None, now=None):
             sell_turn += (ex_eff if side == 1 else entry_eff) * q_
             wsum += ex_eff * q_
             ltxt.append(dict(q=int(q_l), px=round(ex_eff, 2), t=hm_str(t_l), why=why))
+            exit_events.append(dict(minute=int(t_l), lots=int(q_l), quantity=int(q_), price=round(ex_eff,2),
+                                    kind="mark" if why=="OPEN" else "exit"))
         costs += G["charges_pct"] / 100.0 * sell_turn
         exit_eff = (legs[0][1] - side * slip) if len(legs) == 1 else (wsum / qty if qty else 0.0)
         return dict(exit_t=int(t[exit_idx]), exit_px=float(px), entry_eff=entry_eff, exit_eff=exit_eff,
-                    reason=reason, qty=qty, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
+                    reason=reason, qty=qty, exit_events=exit_events, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
                     bars=int(exit_idx - j + 1), mae=float(mae / raw_e * 100) if raw_e else 0.0,
                     mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
                     rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
@@ -1859,12 +1862,18 @@ def backtest(D, raw, light=False, progress=None, now=None):
                     continue
                 spot_px = float(B.c[ii])
             r = run_trade(cs, xs, ct, j, te, day_end, lot)
+            key=(ex,cs["opt"],float(stk))
+            entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
+            exit_details=[]
+            for event in r["exit_events"]:
+                evidence=option_liquidity(D,key,event["minute"],event["quantity"],lot,slip)
+                exit_details.append({**event,"time":hm_str(event["minute"]),"liquidity":evidence})
             trades.append({
                 "date": day_str(d), "case": cs["name"], "side": "%s %s %d" % (cs["action"], cs["opt"], stk),
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
-                "lot_size": int(lot), "liquidity": option_liquidity(D,(ex,cs["opt"],float(stk)),min(te,int(ct[0][j])),r["qty"],lot,slip),
+                "lot_size": int(lot), "liquidity": entry_evidence, "exit_details":exit_details,
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),
@@ -2797,6 +2806,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
+            x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
             x["t_out"] = t_end
             x["why"] = done_reason or "Square-off"
@@ -2807,9 +2817,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             gross += g
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
-            evidence=option_liquidity(D,(x["ex"],x["opt"],float(x["strike"])),x["t_in"],x["qty"],lot,slip)
+            key=(x["ex"],x["opt"],float(x["strike"]))
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
                          "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn
@@ -16201,6 +16214,36 @@ const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '�
 const liqText = l => !l ? 'Unknown' : (l.state === 'zero_volume' ? 'Zero volume' : l.state === 'volume_observed_depth_unknown' ? 'Depth unknown' : l.state === 'basket_depth_unknown' ? 'Check each leg' : 'Unknown');
 const liqLots = t => liqNum(t.lots) + ' × ' + liqNum(t.lot_size) + (t.liquidity?.lot_status === 'mismatch' ? ' (mismatch)' : t.liquidity?.lot_status === 'unknown' ? ' (unverified)' : '');
 const liqVol = l => liqNum(l?.volume) + (l?.candle_time && /^\d{2}:\d{2}$/.test(l.candle_time) ? ' @ ' + l.candle_time : '');
+const liqDetailRows = t => {
+  const row = (contract, expiry, kind, time, price, lots, size, qty, l) => [
+    contract, expiry, kind, time, liqNum(price), liqNum(lots), liqNum(size),
+    liqNum(l?.contract_lot_size), liqNum(qty), liqVol(l), liqNum(l?.oi), liqText(l),
+    liqNum(l?.estimated_entry_slippage)];
+  const rows=[];
+  if (t.basket && Array.isArray(t.legs)) {
+    for (const l of t.legs) {
+      const name=l.act+' '+l.opt+' '+l.strike;
+      rows.push(row(name,l.expiry,'Entry',l.in,l.entry,l.lots,l.lot_size,l.qty,l.liquidity));
+      rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
+    }
+  } else {
+    rows.push(row(t.side,t.expiry,'Entry',t.in,t.entry,t.lots,t.lot_size,t.qty,t.liquidity));
+    const exits=Array.isArray(t.exit_details)?t.exit_details:[];
+    if(exits.length) {
+      for(const e of exits) rows.push(row(t.side,t.expiry,e.kind==='mark'?'MTM (not exit)':'Exit',e.time,e.price,e.lots,t.lot_size,e.quantity,e.liquidity));
+    } else {
+      // Old result: do not attribute entry volume to exit or invent exit quantity.
+      rows.push(row(t.side,t.expiry,t.open?'MTM (not exit)':'Exit',t.out,t.exit,null,t.lot_size,null,null));
+    }
+  }
+  return rows;
+};
+function tradeLiquidityDetails(t) {
+  const head=['Contract','Expiry','Event','Time','Premium ₹','Lots','Model lot','Stored lot','Qty','Prev volume','OI','Liquidity','Modeled slip ₹'];
+  const table=h('table',{},h('thead',{},h('tr',{},head.map(x=>h('th',{},x)))),
+    h('tbody',{},liqDetailRows(t).map(row=>h('tr',{},row.map(x=>h('td',{},String(x??'–')))))));
+  return h('div',{class:'scroll',style:'max-width:100%;margin:8px 0'},table);
+}
 const csvVal = (c, v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 const pn = (v, d) => '<span class="' + cls(v) + '">' + (d ? v.toFixed(d) : inr(v)) + '</span>';
 function grpTable(root, title, arr, note) {
@@ -16295,7 +16338,12 @@ function renderResults(res) {
   };
   if (N.adv && !N.adv.err) drawAdv(root, N.adv);
   per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
-  root.append(h('h3', {}, 'ট্রেড তালিকা'));
+  root.append(h('h3', {}, 'Daily Trade Details · প্রতিদিনের ট্রেড'));
+  const dates=Array.from(new Set(res.trades.map(t=>t.date))).sort();
+  const daySelect=h('select',{'aria-label':'Trade date'},h('option',{value:''},'All trade dates'),
+    dates.map(d=>h('option',{value:d},d)));
+  const countLabel=h('span',{style:'font-size:12px'},res.trades.length+' trades');
+  root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
   const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
   root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
     h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openChart(n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
@@ -16304,6 +16352,15 @@ function renderResults(res) {
   const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +
     res.trades.map((t, k) => '<tr data-i="' + k + '" style="cursor:pointer"><td>' + (k + 1) + '</td><td>' + t.date + '</td><td>' + t.side + '</td><td>' + t.in + '</td><td>' + t.out + '</td><td>' + t.entry + '</td><td>' + t.exit + '</td><td>' + liqLots(t) + '</td><td>' + liqNum(t.qty) + '</td><td>' + liqVol(t.liquidity) + '</td><td>' + liqNum(t.liquidity?.oi) + '</td><td>' + liqText(t.liquidity) + '</td><td>' + legTxt(t) + '</td><td>' + t.mae + '</td><td>' + t.mfe + '</td><td>' + (t.r == null ? '–' : t.r) + '</td><td class="' + cls(t.net) + '">' + Math.round(t.net) + '</td></tr>').join('') + '</table>'});
   tb.addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) openChart(parseInt(r.dataset.i)); });
+  daySelect.addEventListener('change',()=>{
+    let count=0;
+    for(const row of tb.querySelectorAll('tr[data-i]')){
+      const visible=!daySelect.value||res.trades[Number(row.dataset.i)].date===daySelect.value;
+      row.style.display=visible?'':'none';
+      if(visible)count++;
+    }
+    countLabel.textContent=count+' trades';
+  });
   root.append(tb);
 }
 
@@ -16588,7 +16645,8 @@ async function openChart(i) {
       [['ইন', T.in + ' @ ' + T.entry], ['আউট', T.out + ' @ ' + T.exit], ['কারণ', T.reason], ['হোল্ড', T.hold + ' মি'], ['MAE', T.mae + '%'], ['MFE', T.mfe + '%'], ['R', T.r == null ? '–' : T.r]]
         .map(([k, v]) => h('span', {style: 'font-size:11px;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px'}, k + ' ', h('b', {}, String(v))))),
     (T.legs && !T.basket) ? h('div', {style: 'margin-top:8px;font-size:11px;color:#8b96a8'}, 'আংশিক বুকিং: ', T.legs.map(l => h('span', {style: 'display:inline-block;margin:2px 6px 0 0;background:#1b2330;border:1px solid #2a3445;border-radius:6px;padding:2px 7px;color:#e8ebf0'}, l.why + ' ×' + l.q + ' লট @ ' + l.px + ' (' + l.t + ')'))) : null));
-  ov.append(h('div', {class:'note'}, 'Lots × model lot: ' + liqLots(T) + ' · Qty: ' + liqNum(T.qty) + ' · Previous volume: ' + liqVol(T.liquidity) + ' · OI: ' + liqNum(T.liquidity?.oi) + ' · ' + liqText(T.liquidity) + ' · Fixed entry slippage ₹' + liqNum(T.liquidity?.estimated_entry_slippage) + ' · Not execution verified'));
+  ov.append(h('section',{id:'tradeLiquidityDetails',style:'margin:8px 10px'},h('h3',{},'Trade Details · Entry / Exit liquidity & quantity'),
+    tradeLiquidityDetails(T),h('div',{class:'note'},'Previous completed minute only. Volume/OI are provider-reported, not order-book depth. Stored lot differs from model lot when marked; no execution verification. MTM rows are not actual exits.')));
   if (T.basket) {
     ov.append(h('div', {class: 'scroll', style: 'margin:8px 10px', html: '<table><tr><th>লেগ</th><th>স্ট্রাইক</th><th>Lots × size</th><th>Qty</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>P&L</th><th>কারণ</th></tr>' +
       T.legs.map(l => '<tr><td>' + l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : '') + '</td><td>' + l.strike + '</td><td>' + liqLots(l) + '</td><td>' + liqNum(l.qty) + '</td><td>' + liqVol(l.liquidity) + '</td><td>' + liqNum(l.liquidity?.oi) + '</td><td>' + liqText(l.liquidity) + '</td><td>' + l.in + '</td><td>' + l.out + '</td><td>' + l.entry + '</td><td>' + l.exit + '</td><td style="color:' + (l.pnl >= 0 ? '#26c281' : '#ff5d5d') + '">' + Math.round(l.pnl) + '</td><td>' + l.why + '</td></tr>').join('') + '</table>'}));
