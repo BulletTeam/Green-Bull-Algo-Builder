@@ -1,6 +1,6 @@
 import unittest
 from uuid import uuid4
-from routing_preferences import parse, public
+from routing_preferences import parse, public, resolve_probe_route
 
 
 class Tests(unittest.TestCase):
@@ -37,5 +37,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(public(None)['revision'],0)
         self.assertIsNone(public(None)['execution_account_id'])
         self.assertEqual(public(parse({**self.body,'execution_account_id':self.a}))['execution_account_id'],self.a)
+
+    def test_temporary_override_keeps_saved_route(self):
+        saved=parse({**self.body,"revision":1})
+        override={"data_account_id":self.b,"backup_account_id":self.a,"execution_account_id":self.c}
+        actual=resolve_probe_route(saved,1,override)
+        self.assertEqual(public(actual)["data_account_id"],self.b)
+        self.assertEqual(public(saved)["data_account_id"],self.a)
+        self.assertEqual(public(actual)["execution_account_id"],self.c)
+        for invalid in ({**override,"owner_id":self.a},{**override,"backup_account_id":self.b},
+                        {**override,"execution_account_id":None}):
+            with self.assertRaises(ValueError):resolve_probe_route(saved,1,invalid)
+        with self.assertRaisesRegex(ValueError,"stale_or_missing"):resolve_probe_route(saved,2,override)
 
 if __name__ == '__main__':unittest.main()
