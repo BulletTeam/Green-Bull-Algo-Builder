@@ -10,6 +10,8 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 - Private feeds stay owner-scoped. Shared feeds require separately verified provider/exchange entitlements; never repurpose personal credentials for cross-user sharing.
 - Brand: Green Bull AI / GB AI; planned wake phrase: Hey GB. Desktop: compact instrument home with key information visible in one screen where practical; mobile: responsive scrolling. Quant research must distinguish actual, simulated, missing and prospective data.
 
+- Backtest liquidity is reporting only: never reject, remove, resize, or alter simulated trades/P&L based on liquidity evidence. Show aggregate counts at the top of Daily Trade Details and individual entry/exit evidence. Distinguish observed positive historical volume, observed zero volume, and unknown data. Historical volume is not a live fill guarantee; future real orders must still pass separate risk/liquidity gates.
+
 ## Work protocol
 
 1. Fetch current main SHA, recent and open PRs, and CI for their exact head SHAs. Read relevant source and tests. Do not assume a tracker item remains missing or duplicate existing modules. Use small coherent changes and existing abstractions.
