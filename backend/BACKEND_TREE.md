@@ -10,7 +10,7 @@ Canonical implementation now lives under `backend/gb_backend/`. The existing fla
 - `gb_backend/brokers/upstox/`: `upstox.py`.
 - `gb_backend/market_data/`: `chart_sessions.py`, `dedicated_feed_worker.py`, `feed_failover.py`, `live_tick_cache.py`, `market_data_engine.py`, `observation_candles.py`, `observation_gaps.py`, `paper_feed_probe.py`.
 - `gb_backend/strategy/`: `pg_paper_start.py`, `pg_paper_checkpoints.py`, `strategy_dispatch.py`.
-- `gb_backend/execution/`: `execution_safety.py`, `order_intents.py`, `order_latency.py`, `pg_order_lifecycle.py`, `priority_order_worker.py`.
+- `gb_backend/execution/`: `execution_safety.py`, `order_intents.py`, `order_latency.py`, `pg_order_lifecycle.py`, `priority_order_worker.py`, `strategy_model_orders.py` (separate actual broker-observation evidence and synthetic model event handling).
 - `gb_backend/security/`: `broker_vault.py`, `credential_vault.py`, `desk_auth.py`.
 - `gb_backend/database/`: `pg_runtime.py`, `pg_provision.py`, `pg_market.py`, `pg_index_minutes.py`, `pg_identity.py`.
 - `gb_backend/web/`: `desk_chart_view.py`, `desk_gb_ai.py`, `desk_instrument_view.py`, `desk_identity_api.py`, `pg_identity_api.py`.
