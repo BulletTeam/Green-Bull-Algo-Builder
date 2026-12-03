@@ -5,12 +5,15 @@ No orders, central sharing, secret persistence or automatic account substitution
 """
 from datetime import datetime, timedelta, timezone
 from threading import Lock
+from hashlib import sha256
+import hmac
 import re
 import time
 
 from groww_instruments import download, parse
 from groww_paper_mapping import resolve_options
-from groww_paper_candles import bounds, fetch, IST, EPOCH
+from groww_paper_candles import bounds, _fetch_verified, IST, EPOCH
+from groww_sdk_probe import verify_account
 from kotak_readonly import NeoError
 
 # Explicit known underlying identities; never guess a token or substitute an index.
@@ -32,7 +35,7 @@ class GrowwPaperFeed:
     name = 'Groww'
     strict_complete = True
 
-    def __init__(self, credentials, *, catalog_loader=None, candle_reader=fetch,
+    def __init__(self, credentials, *, catalog_loader=None, candle_reader=None,
                  session_factory=_session, pause=time.sleep):
         self.credentials = credentials
         self.catalog_loader = catalog_loader or self._catalog
@@ -41,6 +44,8 @@ class GrowwPaperFeed:
         self.pause = pause
         self.lock = Lock()
         self.now = None
+        self._sample_digest = None
+        self._sample_verified = False
         self.catalog = None
         self.catalog_day = None
         self.mapping = None
@@ -64,8 +69,27 @@ class GrowwPaperFeed:
     def set_minute(self, minute):
         if type(minute) is not int:
             raise ValueError('invalid paper minute')
-        self.now = (EPOCH+timedelta(minutes=minute)).replace(tzinfo=IST)
-        bounds(self.now)
+        now = (EPOCH+timedelta(minutes=minute)).replace(tzinfo=IST)
+        bounds(now)
+        with self.lock:
+            if self.now is not None and now < self.now:
+                raise ValueError('Groww paper minute moved backwards')
+            if now != self.now:
+                self.now = now
+                self._sample_digest = None
+                self._sample_verified = False
+
+    def _sample_credential(self):
+        token, ucc = self._credential()
+        if ucc != self.account:
+            raise ValueError('Groww account changed')
+        digest = sha256(token.encode('utf-8')).digest()
+        if self._sample_digest is None:
+            self._sample_digest = digest
+        elif not hmac.compare_digest(self._sample_digest,digest):
+            self._sample_verified = False
+            raise ValueError('Groww credentials changed within paper minute')
+        return token,ucc
 
     def _catalog(self):
         with self.session_factory() as session:
@@ -100,20 +124,31 @@ class GrowwPaperFeed:
         if self.mapping is None:
             raise ValueError('Groww contract mapping required')
         with self.lock:
-            token,ucc=self._credential()
-            if ucc!=self.account:
-                raise ValueError('Groww account changed')
+            token,ucc=self._sample_credential()
             try:
                 with self.session_factory() as session:
-                    data=self.candle_reader(session,token,ucc,exchange=self.exchange,segment=segment,
-                                            groww_symbol=symbol,now=self.now)
+                    if self.candle_reader is None:
+                        # Every minute and every changed credential starts with
+                        # account verification. Reuse only within the pinned sample.
+                        if not self._sample_verified:
+                            verify_account(session,token,ucc)
+                            if self._sample_credential()!=(token,ucc):
+                                raise ValueError('Groww credentials changed during verification')
+                            self._sample_verified = True
+                        data=_fetch_verified(session,token,exchange=self.exchange,segment=segment,
+                                             groww_symbol=symbol,now=self.now)
+                    else:
+                        # Explicit injected reader is responsible for its own verification.
+                        data=self.candle_reader(session,token,ucc,exchange=self.exchange,segment=segment,
+                                                groww_symbol=symbol,now=self.now)
             except (NeoError, ValueError):
+                self._sample_verified = False
                 raise ValueError('Groww candle request unavailable or invalid') from None
             finally:
                 self.pause(.35)
-            # Reject changed credentials during I/O. Same-account renewal can be
-            # retried on a subsequent minute, but never mix samples silently.
-            if self._credential()!=(token,ucc):
+            # Reject rotation between spot and options as well as during I/O.
+            if self._sample_credential()!=(token,ucc):
+                self._sample_verified = False
                 raise ValueError('Groww credentials changed during sample')
             start,end=bounds(self.now)
             expected=int((end-start)//timedelta(minutes=1))
