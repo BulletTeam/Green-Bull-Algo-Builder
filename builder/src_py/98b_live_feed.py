@@ -361,6 +361,19 @@ class LiveState:
                         k=atm+(off if typ=="CE" else -off)
                         if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
                         self.fetched.add(self.contract_key(typ,grid[k],expiry.isoformat()))
+            # Dynamic selection needs every candidate in the same window the
+            # evaluator uses. Include historical spot references as the worker
+            # replays today's completed minutes. Never truncate to fit budget.
+            for typ,steps,expiry_role in getattr(self,"basket_dynamic",()):
+                expiry=self.next_expiry if expiry_role=="next" else self.expiry
+                if expiry is None:raise ValueError("Basket expiry unavailable")
+                grid=np.array(sorted(k[1] for k in self.contracts
+                                     if k[0]==typ and self.key_expiry(k)==expiry))
+                if not len(grid):raise ValueError("Basket option side unavailable")
+                for row in self.spot:
+                    for ref in (row[1],row[4]):
+                        for stk in basket_strike_window(grid,ref,steps):
+                            self.fetched.add(self.contract_key(typ,stk,expiry.isoformat()))
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         if strict and not keep<=set(self.contracts):
@@ -436,7 +449,7 @@ class LiveState:
             V.exp_range[ex]=(min(lo,int(b[0,0])),max(hi,int(b[-1,0])))
         _opt_finish(V, lambda *x: None)
         V._strict_paper=getattr(self.feed,"strict_complete",False) is True
-        if V._strict_paper and getattr(self,"basket_offsets",()):
+        if V._strict_paper and (getattr(self,"basket_offsets",()) or getattr(self,"basket_dynamic",())):
             V._basket_catalog_strikes={(day_int(expiry.isoformat()),typ):
                 np.array(sorted(k[1] for k in self.contracts if k[0]==typ and self.key_expiry(k)==expiry))
                 for expiry in (self.expiry,self.next_expiry) if expiry is not None for typ in ("CE","PE")}
