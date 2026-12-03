@@ -6,7 +6,19 @@ def paper_live(sess):
     inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
     if inst not in LIVE_KEYS:
         raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
-    feed = make_feed(sess.get("feed", "upstox"), sess["_uid"])
+    try:
+        binding = paper_feed_binding(sess)
+        if sess.get("now") and sess.get("feed_binding") != binding:
+            raise ValueError("paper source binding missing or changed")
+        if "_feed_cache" in sess and sess["_feed_cache"].get("binding") != binding:
+            raise ValueError("paper checkpoint source binding missing or changed")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        if "feed_recovery" in sess:
+            sess["feed_recovery"]["result"] = "source_unverified"
+        sess.update(status="interrupted", msg="পেপার ফিডের উৎস যাচাই হয়নি। শেষ সংরক্ষিত পজিশন ও হিসাব অপরিবর্তিত।")
+        return
+    sess["feed_binding"] = binding
+    feed = make_feed(binding["provider"], binding["owner"])
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
     if "_feed_cache" in sess:
@@ -95,7 +107,7 @@ def paper_live(sess):
             sess.update(status="done", msg="আজকের সেশন শেষ")
             break
         if "_slot" in sess:
-            sess["_feed_cache"] = LS.checkpoint()
+            sess["_feed_cache"] = {**LS.checkpoint(), "binding": binding}
             checkpoint_replay(sess)
         sleeper(max(1, 60 - sec + 3))
 
@@ -119,6 +131,7 @@ def _paper_start(payload):
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
+    provider = paper_provider(payload.get("feed")) if mode == "live" else None
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
@@ -140,9 +153,11 @@ def _paper_start(payload):
             "now": 0, "day": "", "days_done": 0, "n_days": 0,
             "from": payload.get("from") or day_str(int(D.du[-1])), "to": payload.get("to") or day_str(int(D.du[-1])),
             "step": int(payload.get("step") or st["general"]["tf"]), "delay": float(payload.get("delay") or 0),
-            "feed": payload.get("feed", "upstox"), "band": int(payload.get("band") or 3),
+            "feed": provider, "band": int(payload.get("band") or 3),
             "kill_loss": float(payload.get("kill_loss") or 0), "kill_feed": int(payload.get("kill_feed") or 0),
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
+    if mode == "live":
+        sess["feed_binding"] = paper_feed_binding(sess)
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
     if REPLAY_STORE is not None:
@@ -161,7 +176,8 @@ def _paper_start(payload):
                 paper_replay(sess)
             else:
                 paper_live(sess)
-            sess["status"] = "stopped" if PAPER["stop"] else "done"
+            if sess["status"] == "running":
+                sess["status"] = "stopped" if PAPER["stop"] else "done"
         except Exception as e:
             traceback.print_exc()
             sess["status"] = "error"
