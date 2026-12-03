@@ -2,6 +2,10 @@
 
 Baseline verified 2026-12-03: PR #61 merged into main at `8ccc4126a8a71902d34281bf3b524410ba1b840f`. This is a snapshot, not a substitute for reading current main and open PRs. Update this file with every subsequent meaningful change.
 
+## Current development slice
+
+PR #62 (persistent handover) merged at `b0e8d950d3623c66241968c1b26c029c6f080fdb`; four main CI jobs passed. Branch `dev/groww-paper-candle-validation`: P0-01 candle validation candidate, seven local synthetic unit tests passed; full CI not yet verified. Next: verify actual candle API semantics and instrument mapping, then wire user-selected paper feed without modifying the existing Upstox path.
+
 ## Latest verified delivery
 
 - PRs #1–#60 merged before #61; #61 adds opt-in read-only Groww market-window observation using the existing SDK relay and verified saved session. Default 120-second diagnostic remains. Nominal weekday window 09:15–15:30 IST, capped by verified expiry; no exchange holiday calendar or guaranteed continuity.
@@ -44,3 +48,8 @@ See [AGENTS.md](AGENTS.md). Most importantly, broker selection is independent, u
 ## Resume instruction
 
 Read AGENTS.md and this file, then verify main/open PR/CI and source. Start P0-01 unless a newer merged change has completed it. Update the table and exact evidence before ending the next development slice. If a chat limit is reached, start a new chat with the repository URL and "Read AGENTS.md and DEVELOPMENT_STATUS.md, verify GitHub and continue the next pending item." No prior chat transcript is required to recover this baseline.
+
+
+### Groww completed-minute candle validation (P0-01 foundation)
+
+Added backend/groww_paper_candles.py as a read-only adapter candidate. It uses the existing UCC verification and bounded GET helper with Groww's documented /historical/candles endpoint (https://groww.in/trade-api/docs/curl/backtesting). It validates one-minute OHLC, volume, ordered unique timestamps, the nominal IST session range and excludes the incomplete boundary minute. Missing candles are counted, not fabricated; unavailable CASH volume remains null. The assumed naive timestamp convention is IST. Seven local unit tests on synthetic rows passed; exact source and test Git blob hashes verified. No actual API requests, instrument-master validation, holiday calendar, runtime broker selection, candle freshness guarantee, Builder paper integration or live orders. Continue P0-01 with verified instrument mapping and provider-independent paper binding; do not mark P0-01 complete.
