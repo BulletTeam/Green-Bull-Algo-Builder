@@ -153,10 +153,17 @@ function renderBrokerPortfolio(provider,r,id){
   const value=funds?.ok?funds.data?.[key]:null;
   card.append(node('span',label),node('strong',value==null?'Unavailable':'₹'+value));grid.append(card);
  }
+ const totals=r.portfolio_totals||{};
+ for(const [key,label] of (provider==='groww'?[['holding_cost','Reported holding cost'],['realised_cash','Reported cash realised P&L'],['realised_fno','Reported F&O realised P&L']]:[['holding_market_value','Reported holding market value']])){
+  const t=totals[key],card=node('div','');card.className='research-metric';
+  card.append(node('span',label),node('strong',t?.state==='reported'&&t.value!=null?'₹'+t.value:t?.state==='not_applicable'?'Not applicable':'Unavailable'));
+  if(t?.state==='reported')card.append(node('span',t.rows+' report rows'));
+  grid.append(card);
+ }
  host.append(grid);
  for(const [key,label,cols] of [
   ['holdings','Holdings',provider==='groww'?['symbol','isin','quantity','average_price']:['symbol','segment','quantity','average_price','market_value']],
-  ...(provider==='groww'?[['positions_cash','Cash positions',['symbol','product','quantity','net_price','realised_pnl']],['positions_fno','F&O positions',['symbol','product','quantity','net_price','realised_pnl']]]:[['positions','Positions',['symbol','segment','product','quantity']]])]){
+  ...(provider==='groww'?[['positions_cash','Cash positions',['symbol','exchange','product','quantity','net_price','realised_pnl']],['positions_fno','F&O positions',['symbol','exchange','product','quantity','net_price','realised_pnl']]]:[['positions','Positions',['symbol','segment','product','quantity']]])]){
   const item=reports[key],details=node('details','');const rows=item?.ok&&Array.isArray(item.data)?item.data:null;
   details.append(node('summary',label+' · '+(rows===null?(item?.applicable===false?'Segment not active':'Unavailable'):(item.count??rows.length)+' reported'+(item.truncated||item.complete===false?' · partial':''))));
   if(rows!==null){
@@ -165,7 +172,7 @@ function renderBrokerPortfolio(provider,r,id){
   }else details.append(node('p',item?.error||'Report unavailable'));
   host.append(details);
  }
- host.append(node('p',provider==='groww'?'Realised P&L shown only when supplied per position; live/unrealized and account total P&L unavailable.':'Market value shown only as supplied per holding; independently verified account valuation and P&L unavailable.'));
+ host.append(node('p',provider==='groww'?'Realised P&L totals cover complete reported position rows per segment, not the full account. Live/unrealized and account total P&L unavailable.':'Market value sums complete reported holding rows, not a verified live valuation. Independently verified account P&L unavailable.'));
  return true;
 }
 function invalidateConnections(){clearGroww();clearKotakReport();stopKotakUI();connectRevision++;$('brokerConnections').replaceChildren();connectItems=[];$('connectBrokers').hidden=true;$('connectBrokers').disabled=false;}

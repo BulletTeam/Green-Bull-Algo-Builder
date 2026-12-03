@@ -291,11 +291,15 @@ def exercise_browser(pools,directory,root):
             # Synthetic broker renderer evidence: never contact an actual account.
             page.evaluate("""()=>{const sel=$('growwSelect');sel.append(new Option('GROWW-FIXTURE','g-fixture'));sel.value='g-fixture';
              const r={provider:'groww',account_id:'g-fixture',account_ucc_matched:true,observed_at:'fixture',complete:false,
+              portfolio_totals:{holding_cost:{state:'reported',value:'200',rows:1},realised_cash:{state:'reported',value:'-10',rows:1},realised_fno:{state:'unavailable',value:null}},
               reports:{holdings:{ok:true,data:[{symbol:'HOLD-FIX',quantity:2,average_price:'100'}]},margin:{ok:true,data:{clear_cash:'1200'}},
               positions_cash:{ok:true,data:[{symbol:'CASH-FIX',quantity:1,realised_pnl:'-10'}]},positions_fno:{ok:false,error:'fixture_missing'}}};
              if(!renderBrokerPortfolio('groww',r,'g-fixture'))throw Error('fixture rejected');}""")
             expect(page.locator("#portfolioGroww")).to_contain_text("UCC matched")
             expect(page.locator("#portfolioGroww")).to_contain_text("₹1200")
+            expect(page.locator("#portfolioGroww")).to_contain_text("₹200")
+            expect(page.locator("#portfolioGroww")).to_contain_text("₹-10")
+            expect(page.locator("#portfolioGroww")).to_contain_text("Reported F&O realised P&L")
             expect(page.locator("#portfolioGroww")).to_contain_text("Partial report")
             expect(page.locator("#portfolioGroww")).to_contain_text("F&O positions · Unavailable")
             page.locator("#portfolioGroww summary").filter(has_text="Cash positions").click()
