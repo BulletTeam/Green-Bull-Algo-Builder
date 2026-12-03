@@ -34,7 +34,7 @@ class DeskCandleChart {
   if(id!==this.identity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
   if(result.run_checkpoint===true&&Array.isArray(result.markers)){
-   this.markers=result.markers.filter(m=>m.source==='paper_model'&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
+   this.markers=result.markers.filter(m=>['paper_model','paper_model_ledger'].includes(m.source)&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
   }
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();this.render();
  }
