@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install test dependencies
-        run: python -m pip install -r backend/requirements.txt httpx httpx2 alembic sqlalchemy numpy pandas cryptography
+        run: python -m pip install -r backend/requirements.txt httpx httpx2 alembic sqlalchemy numpy pandas cryptography 'psycopg[binary]'
       - name: Rebuild and syntax check
         run: |
           python builder/make.py
