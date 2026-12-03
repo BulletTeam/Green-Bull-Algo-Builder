@@ -463,10 +463,18 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             lots = max(1, int(G["capital"] * float(cfg["size"]["risk_pct"]) / 100.0 // X["basket_sl"]))
         mult = lots
         legs = []
+        later_expiry=any(lg["ex"]!=ex for lg in legs0)
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
-            legs.append(dict(lg, side=side, qty=lg["lots"] * mult * lot, entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
+            leg_lot=lot
+            if later_expiry:
+                key=(lg["ex"],lg["opt"],float(lg["strike"]))
+                exact=getattr(D,"opt_contract_lot",{}).get(key)
+                if strict and not exact:
+                    raise ValueError("Exact basket contract lot unavailable")
+                leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
+            legs.append(dict(lg, side=side, lot_size=int(leg_lot), qty=lg["lots"] * mult * int(leg_lot), entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
                              t_in=int(lg["ct"][0][lg["j0"]]), t_out=None, why=None, last=raw_e, sl_px=None, tp_px=None, orig=raw_e, re_left=int(R["reentry_max"])))
             L = legs[-1]
             if L["sl"] > 0:
@@ -477,6 +485,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
             margin = float(cfg["margin"]["flat_hedged"] if has_h else cfg["margin"]["flat_naked"]) * mult * max(1, max(x["lots"] for x in legs if x["act"] == "SELL") if any(x["act"] == "SELL" for x in legs) else 1)
+        if later_expiry:
+            # No cross-expiry hedge credit in the illustrative margin model.
+            # Actual broker margin remains unknown and is not certified here.
+            margin=sum(float(cfg["margin"].get("flat_naked") or
+                             cfg["margin"]["pct"]/100.0*spot*x["lot_size"])*x["qty"]/x["lot_size"]
+                       if x["act"]=="SELL" else x["entry_raw"]*x["qty"] for x in legs)
         sl_b, tp_b = X["basket_sl"] * mult, X["basket_tp"] * mult
         lock_at, lock_to = X["lock_at"] * mult, X["lock_to"] * mult
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
@@ -668,10 +682,11 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
             key=(x["ex"],x["opt"],float(x["strike"]))
-            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
-            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
+            leg_lot=x["lot_size"]
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],leg_lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],leg_lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
-                         "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "qty": int(x["qty"]), "lots": int(x["qty"]//leg_lot), "lot_size": int(leg_lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
