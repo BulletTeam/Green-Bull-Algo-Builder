@@ -44,7 +44,13 @@ class GrowwMixin:
             ucc,envelope,issued,status=binding()
             with requests.Session() as session:
                 session.trust_env=False
-                evidence=read_order_execution(session,status.access,ucc,expected)
+                # The trusted journal may retain a reference before the broker
+                # returns its ID. Resolve that reference read-only, never resend.
+                if "order_id" not in expected:
+                    from groww_readonly import recover_order_execution
+                    evidence=recover_order_execution(session,status.access,ucc,expected)
+                else:
+                    evidence=read_order_execution(session,status.access,ucc,expected)
             after=binding()
             if after[:3]!=(ucc,envelope,issued):
                 raise Denied("stale_or_missing")
@@ -71,6 +77,26 @@ class GrowwMixin:
         evidence=self.read_bound_groww_order_execution(owner,account,bound["terms"])
         with self.paper_worker_workspace(owner) as c:
             saved=record_observed_order(c,owner,binding_id,account,evidence)
+        return {"binding_id":str(binding_id),"version":saved["version"],
+                "observation":saved["observation"],"live_orders_enabled":False}
+
+    def recover_groww_order_observation(self,owner,account_id,binding_id,expected):
+        """Trusted host-only recovery of an original retained reference.
+
+        No browser input, no new order, no assumption that a missing order
+        is safe to retry. Persist recovered identity and evidence atomically.
+        """
+        from gb_backend.execution.pg_order_lifecycle import bind_observed_order,record_observed_order
+        from groww_readonly import execution_binding
+        if not isinstance(expected,dict) or "order_id" in expected:
+            raise ValueError("original reference terms required")
+        evidence=self.read_bound_groww_order_execution(owner,account_id,expected)
+        terms=execution_binding(evidence["order_binding"])
+        if execution_binding(dict(expected,order_id=terms["order_id"]))!=terms:
+            raise ValueError("recovered order terms changed")
+        with self.paper_worker_workspace(owner) as c:
+            bind_observed_order(c,owner,account_id,binding_id,terms)
+            saved=record_observed_order(c,owner,binding_id,account_id,evidence)
         return {"binding_id":str(binding_id),"version":saved["version"],
                 "observation":saved["observation"],"live_orders_enabled":False}
 
