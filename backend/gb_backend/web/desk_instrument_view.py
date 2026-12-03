@@ -34,6 +34,14 @@ INSTRUMENT_CSS = """
 .instrument-mini{border:1px solid #394052;border-radius:8px;padding:12px;background:#131722;color:#d1d4dc}
 .trade-actions{display:flex;gap:8px}.trade-actions button{flex:1;margin-right:0;color:#fff;font-weight:600}
 .sell-ticket{background:#bd3446}.buy-ticket{background:#087e69}.instrument-link{background:transparent;color:#a5e6b5;border:0;text-decoration:underline;padding:4px;margin:0;text-align:left}
+/* Keep the shared payoff tables/canvases inside their mobile chart column.
+   Each analysis region is an independent flow root, so long text or chart
+   sizing cannot cover neighboring reconciliation and stream controls. */
+#instrumentAdvanced,#advancedRunPanel,#advancedRunChart,#advancedRunMarkers,#runStreamPanel,#runStreamChart{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#advancedRunChart,#advancedRunMarkers,#runStreamPanel{display:flow-root;overflow-x:auto}
+#advancedRunChart canvas,#runStreamChart canvas{display:block;max-width:100%}
+#advancedRunChart table{max-width:100%;overflow-wrap:normal}
+#advancedRunChart input[type=range]{min-width:0;max-width:100%}
 #workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
 """
 INSTRUMENT_CSS += """
