@@ -1,4 +1,4 @@
-"""Fail-closed cash limit-order preview safety checks. No execution authority."""
+"""Shared fail-closed configured order limits; no execution authority."""
 from decimal import Decimal
 
 def describe(row):
@@ -7,7 +7,11 @@ def describe(row):
             "emergency_latched":bool(row and row["emergency_latched"]),
             "live_orders_enabled":False}
 
-def assess(policy,quantity,gross):
+def policy_blockers(policy,quantity,gross):
+    """Common paper/live-intent policy, independent of execution adapter.
+    Callers must supply validated order quantities and exact Decimal gross.
+    Live readiness and broker evidence are separate additional gates.
+    """
     blockers=[]
     if policy["emergency_latched"]:blockers.append("emergency_latched")
     if policy["max_quantity"] is None or policy["max_gross"] is None:
@@ -15,6 +19,10 @@ def assess(policy,quantity,gross):
     else:
         if quantity>policy["max_quantity"]:blockers.append("quantity_limit_exceeded")
         if gross>Decimal(policy["max_gross"]):blockers.append("gross_limit_exceeded")
+    return blockers
+
+def assess(policy,quantity,gross):
+    blockers=policy_blockers(policy,quantity,gross)
     return {"configured_limits_pass":not blockers,
             "policy_blockers":blockers,
             "execution_eligible":False,

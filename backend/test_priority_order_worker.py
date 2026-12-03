@@ -7,6 +7,8 @@ from dataclasses import replace
 from time import monotonic, sleep
 from uuid import uuid4
 from priority_order_worker import Intent, PriorityOrderWorker, SimulationEvent
+from execution_safety import assess
+from decimal import Decimal
 
 
 class Tests(unittest.TestCase):
@@ -55,6 +57,24 @@ class Tests(unittest.TestCase):
         w.submit(a);w.submit(b);w.set_limits(5,'1000');w.start();self.drain(w)
         self.assertEqual(w.status(a.request_id)['reason'],'quantity_limit_exceeded')
         self.assertEqual(w.status(b.request_id)['reason'],'gross_limit_exceeded')
+
+    def test_preview_and_paper_worker_share_configured_limits(self):
+        # Compare identical valid intents and policy snapshots. This is not
+        # a live execution test; broker readiness remains separately blocked.
+        for quantity,price,limit,gross in ((10,"100",10,"1000"),(11,"100",10,"1000"),
+                (2,"500.01",10,"1000"),(2,"100",None,None),(2,"100",10,None)):
+            with self.subTest(quantity=quantity,price=price,limit=limit,gross=gross):
+                w=self.worker(max_quantity=limit,max_gross=gross)
+                i=self.intent(quantity=quantity,limit_price=price)
+                preview=assess(dict(max_quantity=limit,max_gross=gross,emergency_latched=False),
+                               quantity,Decimal(price)*quantity)
+                w.submit(i);w.start();self.drain(w)
+                state=w.status(i.request_id)
+                self.assertEqual(state["reason"],next(iter(preview["policy_blockers"]),None))
+                self.assertEqual(state["state"]=="simulated_accepted",preview["configured_limits_pass"])
+                self.assertFalse(preview["execution_eligible"])
+                self.assertFalse(state["execution_eligible"])
+                w.close()
 
     def test_stale_and_unconfigured(self):
         w=self.worker(max_gross=None);a=self.intent();w.submit(a);self.now+=501000000
