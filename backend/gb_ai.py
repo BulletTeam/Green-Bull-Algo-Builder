@@ -1,6 +1,7 @@
 """GB AI read-only command foundation; no model, microphone or order execution."""
 import re
 from gb_ai_validation import current_rule, replay
+from gb_ai_quant import features
 
 HELP = ('Hey GB', 'Hey GB help', 'Hey GB research', 'Hey GB risk',
         'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE')
@@ -30,7 +31,8 @@ def reply(task, selection, research=None):
     result = dict(brand='GB AI', mode='deterministic_read_only', model_connected=False,
                   voice_enabled=False, live=False, execution_eligible=False, commands=list(HELP),
                   task=task, instrument=selection, evidence=[], source=None, as_of=None,
-                  research_version='v5_foundation', rule_analysis=None, validation=None)
+                  research_version='v5_foundation', rule_analysis=None, validation=None,
+                  quant_features=None)
     if task == 'unsupported':
         result['message'] = 'Unsupported command. GB AI cannot place orders or change settings.'
     elif task == 'help':
@@ -48,6 +50,7 @@ def reply(task, selection, research=None):
             result['validation'] = replay(bars)
         if task in ('research','backtest'):
             result['rule_analysis'] = current_rule(bars)
+            result['quant_features'] = features(bars)
         if not bars:
             result['message'] = 'No usable stored history: '+research['status']+'.'
         else:

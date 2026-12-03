@@ -1,6 +1,7 @@
 """GB AI v5: bounded retrospective replay, never an executable recommendation."""
 from decimal import Decimal as D, localcontext
 from instrument_research import summarize
+from gb_ai_quant import cost_sensitivity
 
 RULE = 'v5_sma20_50_v4_kaufman14_v1'
 COST = D('0.001')  # Illustrative 10 bps per side, not a broker tariff.
@@ -37,7 +38,7 @@ def replay(rows):
                   execution_eligible=False, point_in_time_verified=False,
                   cost_bps_per_side=10, horizon_observations=HORIZON,
                   warmup_observations=WARMUP, sample_count=0, active_count=0,
-                  metrics=None, periods=[], limitations=[
+                  metrics=None, periods=[], cost_sensitivity=[], limitations=[
                       'Retrospective fixed-rule replay, not historical AI model predictions.',
                       'Latest stored revisions; point-in-time data, corporate actions and session coverage unverified.',
                       'Next observed open to open; illustrative costs, no fill or liquidity guarantee.',
@@ -52,6 +53,7 @@ def replay(rows):
         strategy = benchmark = peak = D(1)
         maxdd = D(0)
         wins = active = 0
+        fills = []
         def fmt(v):
             return format(v.quantize(D('0.0001')), 'f')
         for entry in range(WARMUP, len(rows)-HORIZON, HORIZON):
@@ -59,6 +61,7 @@ def replay(rows):
             bullish, er = _signal(closes[:entry])
             # Always-long benchmark and active rule share dates/cost convention.
             factor = opens[exit_]*(1-COST)/(opens[entry]*(1+COST))
+            fills.append((bullish,opens[entry],opens[exit_]))
             actual = factor if bullish else D(1)
             strategy *= actual
             benchmark *= factor
@@ -73,6 +76,7 @@ def replay(rows):
                                           strategy_index=fmt(strategy*100),benchmark_index=fmt(benchmark*100)))
         n = len(result['periods'])
         result.update(status='historical_replay',sample_count=n,active_count=active,
+                      cost_sensitivity=cost_sensitivity(fills),
                       metrics=dict(strategy_return_pct=fmt((strategy-1)*100),
                                    benchmark_return_pct=fmt((benchmark-1)*100),
                                    excess_return_pp=fmt((strategy-benchmark)*100),
