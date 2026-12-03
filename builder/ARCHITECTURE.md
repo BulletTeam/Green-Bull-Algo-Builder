@@ -1,5 +1,7 @@
 # Green Bull Algo Builder — কোড-মানচিত্র
 
+**Development handover:** Read [AGENTS.md](../AGENTS.md) and [DEVELOPMENT_STATUS.md](../DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
+
 **নিয়ম:** `algo_builder.py` জেনারেটেড, হাতে এডিট করবেন না। এডিট করুন `src_py/` ও `ui/`-এর ছোট ফাইলে, তারপর `python make.py`।
 ফাইল সাজানো ক্রমে (নামের সংখ্যা) জোড়া লাগে; প্রতিটি ফাইল একটাই কাজ করে।
 
