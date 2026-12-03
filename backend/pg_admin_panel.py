@@ -152,18 +152,18 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();}
-function clear(){ epoch++;portfolioGeneration++;resetPortfolioEdit();$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;portfolioGeneration++;portfolioMutation=null;resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
  const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
  for(const u of r.items){const row=node('article',u.username+' · '+u.role+' · '+(u.active?'Active':'Inactive'));if(u.role!=='owner'){const btn=node('button',u.active?'Deactivate':'Reactivate');btn.onclick=async()=>{if(gen!==epoch||!confirm(btn.textContent+' '+u.username+'?'))return;btn.disabled=true;try{await api('/api/admin/'+(u.active?'deactivate':'reactivate'),{username:u.username});if(gen===epoch)await users(after);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn);}$('users').append(row);}
  cursor=r.next;$('next').hidden=!cursor;
 }
-let portfolioGeneration=0,portfolioMutation=false;
+let portfolioGeneration=0,portfolioMutation=null;
 function resetPortfolioEdit(){
  $('holding').reset();$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
 }
-$('holdingCancel').onclick=resetPortfolioEdit;
+$('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
 async function portfolioRefresh(){
  const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
  btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';
@@ -176,13 +176,13 @@ async function portfolioRefresh(){
   for(const id of ['holdings','watchlist'])$(id).replaceChildren();
   function remove(row,path,body){
    const btn=node('button','Remove');
-   btn.onclick=async()=>{if(gen!==epoch||portfolioMutation||!confirm('Remove?'))return;
+   btn.onclick=async()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation||!confirm('Remove?'))return;
     await portfolioWrite(path,body,btn,body.id===$('holding').elements.id.value?resetPortfolioEdit:()=>{},'Record removed');};
    row.append(btn);
   }
   for(const i of h.items){
    const row=node('article','');row.append(instrumentLink(i,gen),document.createTextNode(' · '+i.quantity+' @ ₹'+i.average_price));
-   const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||portfolioMutation)return;
+   const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation)return;
     for(const k of ['id','revision','symbol','exchange','quantity','average_price'])$('holding').elements[k].value=i[k];
     $('holdingSave').textContent='Update holding';$('holdingCancel').hidden=false;$('holding').elements.quantity.focus();};
    row.append(edit);remove(row,'/api/workspace/holdings/delete',{id:i.id,revision:i.revision});$('holdings').append(row);
@@ -194,6 +194,7 @@ async function portfolioRefresh(){
  }catch(e){if(gen===epoch&&rev===portfolioGeneration){
    for(const id of ['holdings','watchlist'])$(id).replaceChildren();
    updateInstrumentContext([],instrumentAccounts,instrumentRouting);
+   resetPortfolioEdit();
    $('portfolioStatus').textContent='Portfolio unavailable: '+e.message+' · Retry refresh';
  }}finally{if(gen===epoch&&rev===portfolioGeneration){
    btn.disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');
@@ -201,10 +202,10 @@ async function portfolioRefresh(){
 }
 async function portfolioWrite(path,body,btn,done,message){
  if(portfolioMutation)return;
- const gen=epoch;portfolioMutation=true;btn.disabled=true;
+ const gen=epoch,mutation={};portfolioMutation=mutation;btn.disabled=true;
  try{await api(path,body);if(gen!==epoch)return;done();await portfolioRefresh();if(gen===epoch)msg(message);}
  catch(e){if(gen===epoch){$('portfolioStatus').textContent='Save/remove failed: '+e.message+' · Refresh before retrying';msg(e.message);}}
- finally{portfolioMutation=false;btn.disabled=false;}
+ finally{if(gen===epoch&&portfolioMutation===mutation){portfolioMutation=null;btn.disabled=false;}}
 }
 $('portfolioRefresh').onclick=portfolioRefresh;
 async function operational(){
