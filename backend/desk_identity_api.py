@@ -72,6 +72,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/routing']='routing_preferences'
         post_ops['/api/workspace/routing']=('save_routing_preferences',FIELDS)
 
+    if operational and hasattr(auth,'paper_feed_probe'):
+        post_ops['/api/workspace/paper/feed-probe']=('paper_feed_probe',
+            {'id','routing_revision','exchange','spot_symbol','spot_token','min_dte'})
+
     if operational and hasattr(auth,'safety_policies'):
         get_ops['/api/workspace/safety']='safety_policies'
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})

@@ -40,6 +40,22 @@ from groww_chart_transport import chart_factory, market_chart_factory
 from groww_market_window import market_window_seconds
 from chart_sessions import CHART_INTERVALS
 from groww_stream import GrowwLtpSnapshots
+from paper_feed_probe import selected_source, sample_groww
+from groww_paper_candles import bounds as paper_candle_bounds, fetch as fetch_paper_candles
+from groww_paper_mapping import resolve_options
+from groww_instruments import download as download_groww_catalog, parse as parse_groww_catalog
+
+def groww_paper_probe_once(access,ucc,exchange,spot_symbol,spot_token,now,min_dte):
+    import requests
+    paper_candle_bounds(now)
+    with requests.Session() as session:
+        session.trust_env=False
+        catalog,_=parse_groww_catalog(download_groww_catalog(session))
+        def read(ex,seg,symbol):
+            return fetch_paper_candles(session,access,ucc,exchange=ex,segment=seg,groww_symbol=symbol,now=now)
+        return sample_groww(catalog,exchange=exchange,spot_symbol=spot_symbol,spot_token=spot_token,
+            now=now,min_dte=min_dte,read=read,resolve=resolve_options,bounds=paper_candle_bounds)
+
 import json
 
 # One interactive broker fetch at a time per process; no queued retries.
@@ -383,6 +399,53 @@ class WorkspaceMixin:
             ON a.owner_id=v.owner_id AND a.account_id=v.account_id
             WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'
             FOR SHARE OF v""",u=owner,i=account).mappings().first()
+
+    def paper_feed_probe(self,token,b):
+        mid=uid(b["id"])
+        rev=revision(b["routing_revision"])
+        exchange,spot_symbol,spot_token,min_dte=(b[k] for k in ("exchange","spot_symbol","spot_token","min_dte"))
+        if (exchange not in ("NSE","BSE") or not isinstance(spot_symbol,str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,79}",spot_symbol)
+                or not isinstance(spot_token,str) or not re.fullmatch(r"[0-9]{1,20}",spot_token)
+                or type(min_dte) is not int or not 0<=min_dte<=365):
+            raise Denied("invalid_instrument")
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+
+        def selected(c,owner):
+            route=q(c,"""SELECT data_mode,data_account_id,revision FROM gb_private.routing_preferences
+                WHERE owner_id=:u""",u=owner).mappings().first()
+            try:selected_source(route,mid)
+            except ValueError:raise Denied("select_own_data_account_first") from None
+            if route["revision"]!=rev:raise Denied("stale_or_missing")
+            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
+                u=owner,i=mid).scalar()
+            if provider is None:raise Denied("not_found")
+            if provider!="groww":raise Denied("paper_feed_probe_unsupported")
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("connect_saved_broker_first")
+            envelope=bytes(row["envelope"])
+            status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+            if status is None:raise Denied("connect_saved_broker_first")
+            return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status
+
+        if not GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                ucc,envelope,issued,status=selected(c,owner)
+                now=self.groww_sessions.clock()
+            try:
+                result=groww_paper_probe_once(status.access,ucc,exchange,spot_symbol,spot_token,now,min_dte)
+            except NeoError as exc:
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("paper_feed_broker_unavailable") from None
+            except ValueError:raise Denied("paper_feed_sample_invalid") from None
+            with self.workspace(token) as (c,after):
+                if after!=owner:raise Denied("stale_or_missing")
+                current=selected(c,after)
+                if current[:3]!=(ucc,envelope,issued):raise Denied("stale_or_missing")
+            return {**result,"data_account_id":str(mid),"routing_revision":rev,
+                "sample_requested_at":now.isoformat(),"paper_ready":False,"execution_eligible":False,"live_orders_enabled":False}
+        finally:GROWW_FETCH_LOCK.release()
 
     def start_groww_chart(self,token,b):
         return self._start_groww_chart(token,b,market_window=False)
