@@ -22,7 +22,7 @@ def _resolve_option_groups(catalog, *, exchange, spot_symbol, spot_token, as_of,
     """Caller explicitly supplies the exact CASH index identity, never a guessed alias.
 
     Catalog must come from groww_instruments.parse; freshness is not established.
-    Return the earliest eligible expiry with matching underlying symbol AND token.
+    Group eligible listed expiries with matching underlying symbol AND token.
     """
     if exchange not in ('NSE', 'BSE') or not isinstance(spot_symbol, str) or not spot_symbol or not isinstance(spot_token, str) or not re.fullmatch(r'[0-9]{1,20}', spot_token):
         raise ValueError('invalid_underlying_identity')
@@ -66,15 +66,32 @@ def _resolve_option_groups(catalog, *, exchange, spot_symbol, spot_token, as_of,
     return spots[0]['groww_symbol'], groups
 
 
-def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0):
+def resolve_options(catalog, *, exchange, spot_symbol, spot_token, as_of, min_dte=0,
+                    expiry_count=1):
+    """Resolve the first one or two listed expiries without skipping gaps.
+
+    One remains the default for all existing callers. Two is an explicit
+    opt-in for a future calendar/diagonal paper basket. A missing or
+    incomplete second expiry must not silently become a same-expiry basket.
+    """
+    if type(expiry_count) is not int or expiry_count not in (1, 2):
+        raise ValueError('invalid_expiry_count')
     spot, groups = _resolve_option_groups(catalog, exchange=exchange, spot_symbol=spot_symbol,
                                          spot_token=spot_token, as_of=as_of, min_dte=min_dte)
-    expiry = min(groups)
-    options = groups[expiry]
-    if {x['option_type'] for x in options} != {'CE','PE'}:
-        raise ValueError('incomplete_option_sides')
-    return {'spot_groww_symbol':spot, 'expiry':expiry.isoformat(),
-            'options':options, 'master_date_verified':False, 'execution_eligible':False}
+    selected = sorted(groups)[:expiry_count]
+    if len(selected) != expiry_count:
+        raise ValueError('insufficient_listed_expiries')
+    options = []
+    for expiry in selected:
+        group = groups[expiry]
+        if {x['option_type'] for x in group} != {'CE','PE'}:
+            raise ValueError('incomplete_option_sides')
+        options.extend(group)
+    result = {'spot_groww_symbol':spot, 'expiry':selected[0].isoformat(),
+              'options':options, 'master_date_verified':False, 'execution_eligible':False}
+    if expiry_count == 2:
+        result['expiries'] = [expiry.isoformat() for expiry in selected]
+    return result
 
 
 def current_expiry_choices(catalog, *, exchange, spot_symbol, spot_token, now):
