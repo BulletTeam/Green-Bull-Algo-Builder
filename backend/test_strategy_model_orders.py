@@ -2,7 +2,9 @@
 from datetime import date
 from uuid import uuid4
 import unittest
-from gb_backend.execution.strategy_model_orders import model_orders
+from unittest.mock import MagicMock, patch
+from decimal import Decimal
+from gb_backend.execution.strategy_model_orders import model_orders, commit_model_orders
 
 class ModelOrders(unittest.TestCase):
     def setUp(self):
@@ -30,6 +32,20 @@ class ModelOrders(unittest.TestCase):
         final=self.plan()
         self.assertEqual(len(final),3)
         self.assertTrue(first.keys()<=final.keys())
+
+    def test_remaining_position_uses_reconciled_fill_not_mark(self):
+        c=MagicMock()
+        c.execute.return_value.mappings.return_value.all.return_value=[]
+        def filled(_c,_owner,event):
+            return {"state":"simulated_filled","filled_quantity":event.quantity,
+                    "filled_notional":str(Decimal(event.price)*event.quantity)}
+        module="gb_backend.execution.strategy_model_orders"
+        with patch(module+".begin_paper_intent",return_value={"state":"simulated_accepted"}), \
+             patch(module+".record_paper_event",side_effect=filled):
+            summary=commit_model_orders(c,uuid4(),self.run,uuid4(),
+                {"execution_started_minute":self.start},self.s,self.contracts,"NSE")
+        self.assertEqual(summary["open_legs"],[dict(act="BUY",opt="CE",strike=24000.,
+            expiry="2026-12-10",qty=65,lot_size=65,premium=100.5)])
 
     def test_reject_retroactive_or_wrong_contract(self):
         self.s["execution_started_minute"]+=1

@@ -688,3 +688,7 @@ Uses the existing Groww catalog parser and exact underlying resolver, exposing m
 ## Recorded entry payoff and catalog refresh
 
 openPayoff loads public catalog metadata on first open, respects a session opt-out, and asks for a new date when a manual date disappears. openChart builds an entry-time snapshot from stored single-option or basket legs. Later entries are excluded. The existing drawPayoff accepts a local container, snapshot and slider state. Mixed-expiry projections use an explicitly assumed 20% volatility and 7% rate. The results view makes no quote request for this chart.
+
+## Open Paper position payoff
+
+commit_model_orders projects remaining quantities per trade identity after verifying cumulative fill quantity and notional against the PostgreSQL lifecycle. It saves open_legs in the same owner-scoped checkpoint transaction. The authenticated run chart uses the checked-in Builder renderer with local slider state. Older checkpoints and missing or stale spot samples have explicit unavailable states. No new route, provider connection or schema change.

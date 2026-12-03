@@ -298,3 +298,7 @@ Uses the existing Groww catalog parser and exact underlying resolver, exposing m
 ## Recorded entry payoff and catalog refresh
 
 #94 and #96 merged; main 45e0c9a. Branch dev/recorded-entry-payoff adds automatic first-open public catalog lookup and recorded historical entry payoff. Local clean Builder build, payoff math, recorded-entry checks and three historical Python tests passed. Desktop/mobile Chromium flow runs in CI. Current quote-based valuation, exchange session validation, run-bound fill-driven payoff, advanced Paper execution, operator-signed candidate and device verification are outstanding.
+
+## Open Paper position payoff
+
+#97 merged to main at 7edfaaf after integrated and Flutter PR CI passed. dev/run-open-paper-payoff extends the same payoff renderer to reconciled open Paper legs on Show Trades on Chart. Tests cover a partial exit with an MTM mark, a flat basket through real PostgreSQL, and a signed-in chart with an open-position fixture. Broker fill adapters, advanced Paper basket selection and exchange-verified current valuations are outstanding.

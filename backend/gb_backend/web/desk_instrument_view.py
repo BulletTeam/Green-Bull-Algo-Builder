@@ -1,4 +1,6 @@
 """Authenticated desk instrument navigation and non-executable order tickets."""
+from pathlib import Path
+
 INSTRUMENT_HTML = """
 <section id="instrumentHome" hidden><div class="research-top"><button id="instrumentBack" type="button">← Workspace</button>
 <div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div><div class="trade-actions research-trade"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></div>
@@ -58,7 +60,25 @@ INSTRUMENT_CSS += """
  #instrumentHome:not([hidden]){padding-bottom:86px}
 }
 """
-INSTRUMENT_JS = r"""
+# Serve the same checked-in renderer as the standalone Builder. Backend-only
+# deployments can still use chart and order history without the Builder assets.
+_payoff_asset = Path(__file__).resolve().parents[3] / "builder/ui/js/50_sell_lab.js"
+_payoff_view = r"""
+const inr = n => '₹'+Math.round(n).toLocaleString('en-IN'), pn = inr;
+function h(tag,attrs,...children){
+ const e=document.createElement(tag);
+ for(const [key,value] of Object.entries(attrs||{})) e.setAttribute(key,value);
+ e.append(...children.flat(Infinity));return e;
+}
+function tbl(headers,rows){
+ const table=h('table',{},h('thead',{},h('tr',{},headers.map(v=>h('th',{},v)))),
+     h('tbody',{},rows.map(row=>h('tr',{},row.map(v=>h('td',{},String(v??'–')))))));
+ return h('div',{style:'overflow-x:auto'},table);
+}
+"""
+_run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
+                 +"\nreturn drawPayoff;})()") if _payoff_asset.is_file() else "null"
+INSTRUMENT_JS = "const drawRunPayoff="+_run_renderer+";\n" + r"""
 let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
 let researchRevision=0,researchData=null,researchRange=60;
@@ -209,6 +229,30 @@ function clearRunChart(){
  $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;
  $('advancedTradeActions').hidden=false;$('advancedBack').textContent='← Instrument';
 }
+let runPayoffScenario={run:null,spot:0,iv:0,day:0};
+function appendRunPayoff(out,r){
+ const legs=r.execution_evidence?.source==='paper_model_ledger' ? r.execution_evidence.open_legs : null;
+ if(!Array.isArray(legs)){out.append(node('p','Open-position payoff unavailable for this checkpoint.'));return;}
+ if(!legs.length){out.append(node('p','No open simulated position'));return;}
+ const spot=r.bars.at(-1)?.close;
+ const age=r.observed_minute-(r.bars.at(-1)?.start_ms/60000+330);
+ if(!drawRunPayoff||!Number.isFinite(spot)||spot<=0||age!==1){
+  out.append(node('p','Payoff unavailable without a completed spot bar at this checkpoint.'));return;
+ }
+ const positions=legs.map(l=>({...l,ex:l.expiry,lots:l.qty/l.lot_size,delta:'–',theta:'–',vega:'–',
+   T_days:(Date.parse(l.expiry+'T15:30:00Z')/60000-r.observed_minute)/1440}));
+ if(positions.some(l=>!Number.isFinite(l.T_days)||l.T_days<0)){
+  out.append(node('p','Expiry horizon unavailable for this checkpoint.'));return;
+ }
+ const near=positions.reduce((a,b)=>a.T_days<=b.T_days?a:b);
+ const box=node('div','');
+ out.append(node('h3','Open Paper position payoff'),node('p','Simulated fills at the checkpoint. Model assumes 20% IV and a 7% annual rate. Closed legs and fees excluded.'),box);
+ if(runPayoffScenario.run!==r.run_id)runPayoffScenario={run:r.run_id,spot:0,iv:0,day:0};
+ runPayoffScenario.day=Math.min(runPayoffScenario.day,Math.floor(near.T_days));
+ drawRunPayoff(box,{recordedEntry:true,date:new Date(r.observed_minute*60000).toISOString().slice(0,10),
+   spot,legs:positions,expiry:near.ex,T_days:near.T_days,rf:.07,atm_iv:20},runPayoffScenario);
+
+}
 async function readRunChart(){
  const item=runChartSelection;if(!item||$('workspace').hidden)return;
  clearTimeout(runChartTimer);runChartTimer=null;
@@ -228,6 +272,7 @@ async function readRunChart(){
   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
   if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')
    out.append(node('p','Committed simulated orders: '+r.execution_evidence.committed_orders+' · Not broker fills'));
+  appendRunPayoff(out,r);
   if(!r.markers.length)out.append(node('p','No saved trade markers'));
   for(const m of r.markers){
    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.time_ms));

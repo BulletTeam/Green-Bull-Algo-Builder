@@ -318,8 +318,25 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
             expect(page.locator("#advancedTradeActions")).to_be_hidden()
             expect(page.locator("#advancedRunMarkers")).to_contain_text("No saved trade markers")
+            # Inject only execution evidence; the signed-in run, route and chart
+            # still come from the PostgreSQL integration fixture.
+            def open_payoff_fixture(route):
+                response=route.fetch()
+                data=response.json()
+                from datetime import date,timedelta
+                expiry=(date(1970,1,1)+timedelta(days=data["observed_minute"]//1440+7)).isoformat()
+                data["observed_minute"]=data["bars"][-1]["start_ms"]//60000+331
+                data["execution_evidence"]={"source":"paper_model_ledger","committed_orders":2,
+                    "open_legs":[dict(act="BUY",opt="CE",strike=24000,expiry=expiry,
+                                      lot_size=65,qty=65,premium=100.5)]}
+                route.fulfill(response=response,json=data)
+            page.route("**/api/workspace/trading/chart",open_payoff_fixture)
             page.locator("#advancedRunRefresh").click()
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("Open Paper position payoff")
+            expect(page.locator("#advancedRunMarkers canvas")).to_have_count(2)
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("1 / 65")
+            page.unroute("**/api/workspace/trading/chart",open_payoff_fixture)
             page.locator("#advancedBack").click()
             expect(page.locator("#advancedRunChart")).to_be_empty()
             expect(page.locator("#chartStatus")).to_have_text("No configured Groww account")
