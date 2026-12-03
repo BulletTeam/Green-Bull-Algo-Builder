@@ -9,10 +9,10 @@ from pg_provision import DEFAULT_DIR
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
-    # Transitional historical input only; never use a browser supplied path.
-    if os.environ.get("GB_PAPER_WARMUP_DIR"):
-        from pg_paper_start import HistoricalWarmup
-        auth.paper_warmup=HistoricalWarmup(os.environ["GB_PAPER_WARMUP_DIR"])
+    # Explicit enablement; runtime reads only PostgreSQL, never local archives.
+    if os.environ.get("GB_PAPER_WARMUP")=="postgresql":
+        from pg_paper_start import PostgresWarmup
+        auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
         try:yield

@@ -2,15 +2,14 @@
 PostgreSQL remains the sole runtime authority. Archived sessions are never resumed.
 """
 import json
-import sqlite3
 import sys
-from contextlib import closing
-from datetime import datetime,timedelta
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID,uuid5
 from sqlalchemy import text
 from desk_auth import Denied
 from groww_paper_candles import IST
+from pg_index_minutes import SOURCE
 
 INSTRUMENTS=("N50","BN","SEN")
 
@@ -53,27 +52,27 @@ def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     return {"strategy_id":str(uuid5(source_id,strategy_id)),"settings":settings,
             "instrument":row["inst"],"name":row["name"]}
 
-class HistoricalWarmup:
-    """Host-configured existing spot archive only, opened SQLite mode=ro.
-    No SQLite runtime writes, no option archive, no fabricated candles or futures volume.
-    Uses existing Builder Data and spot preparation, without the global loader cache.
+class PostgresWarmup:
+    """Read only the explicitly imported historical source from gb_market.
+    No fallback to local files, no use of daily bars, no new DB connection role.
     """
-    def __init__(self,directory):
-        self.path=Path(directory).expanduser().absolute()/"gb.db"
+    def __init__(self,pool,*,clock=lambda:datetime.now(IST)):
+        if pool.service!="reader":raise ValueError("Market reader required")
+        self.pool,self.clock=pool,clock
 
     def __call__(self,instrument):
         if instrument not in INSTRUMENTS:raise Denied("invalid_instrument")
-        if self.path.is_symlink() or not self.path.is_file():raise Denied("warmup_unavailable")
-        today=datetime.now(IST).date()
-        local=datetime.now(IST)
+        local=self.clock().astimezone(IST);today=local.date()
         if today.weekday()>=5 or local.hour*60+local.minute>=930:raise Denied("market_session_closed")
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder")) if str(Path(__file__).resolve().parents[1]/"builder") not in sys.path else None
+        builder=str(Path(__file__).resolve().parents[1]/"builder")
+        if builder not in sys.path:sys.path.insert(0,builder)
         import algo_builder as gb
         day=gb.day_int(today.isoformat())
-        with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
-            db.execute("PRAGMA query_only=ON")
-            rows=db.execute("""SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<?
-                ORDER BY t LIMIT 12001""",(instrument,(day-30)*1440,day*1440)).fetchall()
+        with self.pool.transaction() as db:
+            rows=db.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+                WHERE instrument=:inst AND source=:source AND minute>=:lo AND minute<:hi
+                ORDER BY minute LIMIT 12001"""),
+                {"inst":instrument,"source":SOURCE,"lo":(day-30)*1440,"hi":day*1440}).all()
         if not rows or len(rows)>12000 or any(r[5] is None for r in rows):raise Denied("warmup_unavailable")
         np=gb.np
         a=np.array(rows,dtype="float64")
