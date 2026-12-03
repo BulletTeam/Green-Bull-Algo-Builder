@@ -13752,6 +13752,9 @@ class LiveState:
         st, cons = self.feed.contracts(self.key)
         if st != 200 or not cons:
             raise ValueError("কন্ট্র্যাক্ট তালিকা আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
+        self.select_contracts(cons, today)
+
+    def select_contracts(self, cons, today):
         by = {}
         for c in cons:
             try:
@@ -13847,26 +13850,35 @@ def live_selftest(inst, provider="upstox"):
         ck("ব্রোকার টোকেন", has, "প্রোফাইল/টোকেন-ফাইলে পাওয়া গেছে" if has else "নেই — প্রোফাইল হাবে Upstox Access Token দিন")
         if not has:
             return {"checks": out, "all_ok": False}
-        key = LIVE_KEYS[inst]
-        st, rows = feed.spot_today(key)
-        ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", st == 200 and len(rows) > 0,
-           "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ((" — " + UpstoxFeed.why(feed.last_body)) if st != 200 else " (বাজার বন্ধ/ছুটি হলে ০ স্বাভাবিক)")))
-        st, cons = feed.contracts(key)
-        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", st == 200 and len(cons) > 0, "status %s, %d কন্ট্র্যাক্ট%s" % (st, len(cons), (" — " + UpstoxFeed.why(feed.last_body)) if st != 200 else ""))
-        if cons:
-            ex = sorted({_exp_date(c.get("expiry")) for c in cons if c.get("expiry") is not None})
-            ck("এক্সপায়ারি", bool(ex), ", ".join(str(e) for e in ex[:4]))
-            if rows:
-                last = rows[-1][4]
-                e0 = ex[0]
-                cs = [c for c in cons if _exp_date(c.get("expiry")) == e0 and c.get("instrument_type") == "CE"]
-                if cs:
-                    c = min(cs, key=lambda c: abs(float(c["strike_price"]) - last))
-                    st2, r2 = feed.option_today(c["instrument_key"])
-                    ck("অপশন (ATM CE) ১-মিনিট", st2 == 200 and len(r2) > 0, "%s স্ট্রাইক %s: status %s, %d বার" % (e0, c["strike_price"], st2, len(r2)))
+        state = LiveState(feed, inst, 0, 0)
+
+        def current_bars(rows):
+            minute, _ = ist_now()
+            return [row for row in rows if minute // 1440 == row[0] // 1440 and row[0] <= minute]
+
+        st, rows = feed.spot_today(state.key)
+        rows = current_bars(rows)
+        spot_ok = st == 200 and bool(rows)
+        ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", spot_ok,
+           "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
+        st, cons = feed.contracts(state.key)
+        ck("চলতি অপশন কন্ট্র্যাক্ট তালিকা", st == 200 and bool(cons), "status %s, %d কন্ট্র্যাক্ট" % (st, len(cons)))
+        if st == 200 and cons:
+            state.select_contracts(cons, ist_now()[0] // 1440)
+            ck("এক্সপায়ারি", True, state.expiry.isoformat())
+        calls = [k for k in state.contracts or {} if k[0] == "CE" and math.isfinite(k[1])]
+        name = "অপশন (ATM CE) ১-মিনিট"
+        if spot_ok and calls:
+            strike = min(calls, key=lambda k: abs(k[1] - rows[-1][4]))
+            st, bars = feed.option_today(state.contracts[strike][0])
+            bars = current_bars(bars)
+            ck(name, st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
+               (state.expiry, strike[1], st, len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
+        else:
+            ck(name, False, "আজকের স্পট বা নির্বাচিত এক্সপায়ারির কল কন্ট্র্যাক্ট পাওয়া যায়নি")
     except Exception as e:
         ck("ত্রুটি", False, "%s: %s" % (type(e).__name__, e))
-    return {"checks": out, "all_ok": all(c["ok"] for c in out) and len(out) >= 3}
+    return {"checks": out, "all_ok": all(c["ok"] for c in out)}
 
 
 def paper_live(sess):
@@ -17738,7 +17750,7 @@ function drawPaperForm() {
     const pv = h('select', {}, h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
     const bn = h('input', {type: 'number', value: PP.band, min: 1, max: 8}); bn.addEventListener('change', () => PP.band = parseInt(bn.value) || 3);
     const out = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
-    const showTest = () => { out.innerHTML = !PP.test ? '' : PP.test === 'run' ? 'টেস্ট চলছে…' : PP.test.checks.map(c => (c.ok ? '✅ ' : '❌ ') + c.name + ' — ' + String(c.detail).replace(/</g, '&lt;')).join('<br>') + (PP.test.all_ok ? '<br><b>সব ঠিক — লাইভ শুরু করা যায়।</b>' : '<br><b style="color:#f5c542">কিছু ধাপ ব্যর্থ। ছুটি/বাজার বন্ধে ক্যান্ডেল ০ স্বাভাবিক; নয়তো এই লেখা আমাকে পাঠান।</b>'); };
+    const showTest = () => { out.innerHTML = !PP.test ? '' : PP.test === 'run' ? 'টেস্ট চলছে…' : PP.test.checks.map(c => (c.ok ? '✅ ' : '❌ ') + c.name + ' — ' + String(c.detail).replace(/</g, '&lt;')).join('<br>') + (PP.test.all_ok ? '<br><b>স্পট ও ATM কলের আজকের ক্যান্ডেল পাওয়া গেছে।</b>' : '<br><b style="color:#f5c542">কিছু ধাপ ব্যর্থ। ছুটি/বাজার বন্ধে ক্যান্ডেল ০ স্বাভাবিক; নয়তো এই লেখা আমাকে পাঠান।</b>'); };
     box.append(F('ব্রোকার ফিড', pv), F('ATM-এর দুই পাশে স্ট্রাইক', bn),
       h('button', {class: 'btn s', on: {click: async () => { PP.test = 'run'; showTest(); try { PP.test = await api('/api/live/test', {inst: (META.info.inst || 'N50')}); } catch (e) { PP.test = {checks: [{name: 'ত্রুটি', ok: false, detail: String(e)}]}; } showTest(); }}}, '🔌 লাইভ কানেকশন টেস্ট'), out);
     showTest();
