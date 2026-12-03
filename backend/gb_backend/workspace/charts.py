@@ -131,12 +131,14 @@ class ChartsMixin:
                   for t,o,h,l,cl,vol in sample["rows"]]
             times={bar["start_ms"] for bar in bars}
             matched=sum((m["time_ms"]//60000*60000 in times) for m in fresh["markers"])
+            from gb_backend.execution.pg_order_lifecycle import live_run_payoff_basis
+            payoff=live_run_payoff_basis(fresh["execution_evidence"],bars)
             return dict(run_id=str(run_id),execution_mode="live",data_account_id=str(key.account),
                 execution_account_id=fresh["execution_evidence"]["account_id"],instrument=list(inst),
                 interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
                 source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
                 markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],
-                matched_markers=matched,expected_minutes=sample["expected_minutes"],
+                payoff_basis=payoff,matched_markers=matched,expected_minutes=sample["expected_minutes"],
                 missing_minutes=sample["missing_minutes"],
                 chart=dict(generation=str(run_id)+":history",closed=bars,current=None),
                 continuity_verified=False,execution_eligible=False,live_orders_enabled=False)
