@@ -80,6 +80,12 @@ class GrowwMixin:
         with self.paper_worker_workspace(owner) as c:
             return read_observed_leg_state(c,owner,account_id,entry_binding,exit_bindings)
 
+    def read_groww_basket_state(self,owner,account_id,legs):
+        """Trusted host-only combined actual-fill position and chart evidence."""
+        from gb_backend.execution.pg_order_lifecycle import read_observed_basket_state
+        with self.paper_worker_workspace(owner) as c:
+            return read_observed_basket_state(c,owner,account_id,legs)
+
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
         exchange=b.get("valuation_exchange")
