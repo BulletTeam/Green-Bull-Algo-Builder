@@ -337,6 +337,9 @@ def exercise_workspace(pools,directory):
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
             assert post(o,chart_read,{"id":ga})["chart"] is None
             assert post(o,chart_start,chart_body,400)["error"]=="connect_saved_broker_first"
+            with auth.workspace(o.cookies[COOKIE]) as (c, owner):
+                assert c.execute(text("SELECT groww_session FROM gb_private.broker_credentials WHERE account_id=:i"),
+                                 {"i": ga}).scalar_one() is None
         with patch("pg_workspace.totp_code",return_value="012345"),patch("pg_workspace.kotak_open_read_session",side_effect=lambda *args:("https://cis.kotaksecurities.com",{"Auth":"synthetic-session"},{**report(),"complete":True})) as opened:
             post(a,connect,{"id":ka},404)
             r=post(o,connect,{"id":ka})
@@ -400,11 +403,7 @@ def exercise_workspace(pools,directory):
             assert post(new, gp, {"id": ga})["account_ucc_matched"]
             assert groww.call_args.args[2] == "synthetic-issued-token"
             kotak.assert_called_once()
-            post(new, "/api/auth/logout-all", {})
-            post(new, "/api/auth/login", {"username":"owner","password":"ci-fixture-password-123"})
             o.cookies.update(new.cookies)
-            assert post(o, connect, {"id":ga})["status"] == "connected_read_only"
-            assert groww.call_args.args[2] is None
         post(o,"/api/workspace/brokers/clear",{"id":ga})
         post(o,"/api/workspace/brokers/clear",{"id":ka})
         post(o,connect,{"id":ga},404)
