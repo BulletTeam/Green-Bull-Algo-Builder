@@ -343,6 +343,11 @@ def exercise_browser(pools,directory,root):
             page.locator("#tradingMode").select_option("live")
             expect(page.locator("#tradingStatus")).to_contain_text("Live execution disabled")
             expect(page.locator("#tradingRuns")).to_be_empty()
+            expect(page.locator("#tradingStartPanel")).to_be_visible()
+            expect(page.locator("#paperFeedCheck")).to_be_visible()
+            expect(page.locator("#tradingTemplate option")).to_have_count(2)
+            expect(page.locator("#tradingStart")).to_be_disabled()
+            expect(page.locator("#tradingStart")).to_contain_text("Start Live strategy")
             page.locator("#tradingMode").select_option("paper")
             expect(page.locator("#chartForm")).to_be_hidden()
             assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
