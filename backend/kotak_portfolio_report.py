@@ -1,5 +1,5 @@
 """Private, standalone offline HTML rendering of normalized Kotak reports."""
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, localcontext
 from html import escape
 import os
 from pathlib import Path
@@ -12,6 +12,54 @@ COLUMNS = {
     "trades": ("order_id","symbol","quantity","filled_quantity"),
 }
 LIMIT_FIELDS=("Net","MarginUsed","CollateralValue")
+
+def reported_amount(item, fields, identity, *, nonnegative=False):
+    """Exact total of complete normalized report rows, not a live valuation."""
+    unavailable={"state":"unavailable","value":None,"rows":None}
+    if not isinstance(item,dict):return unavailable
+    if item.get("applicable") is False:return dict(unavailable,state="not_applicable")
+    if item.get("ok") is not True:return unavailable
+    rows=item.get("data")
+    if (not isinstance(rows,list) or len(rows)>10000 or item.get("complete") is False
+            or item.get("truncated") is True or item.get("count",len(rows))!=len(rows)):
+        return dict(unavailable,state="incomplete")
+    def amount(v):
+        if type(v) not in (str,int) or len(str(v))>48:raise ValueError
+        n=Decimal(v)
+        if (not n.is_finite() or abs(n)>Decimal("1e15") or
+                not -18<=n.as_tuple().exponent<=18 or (nonnegative and n<0)):
+            raise ValueError
+        return n
+    seen=set()
+    with localcontext() as ctx:
+        ctx.prec=80
+        total=Decimal(0)
+        try:
+            for row in rows:
+                key=tuple(row[k] for k in identity)
+                if any(not isinstance(k,str) or not k for k in key) or key in seen:raise ValueError
+                seen.add(key)
+                value=Decimal(1)
+                for field in fields:value*=amount(row[field])
+                total+=value
+        except (KeyError,TypeError,ValueError,InvalidOperation):
+            return dict(unavailable,state="missing_or_invalid_evidence",rows=len(rows))
+        return {"state":"reported","value":format(total,"f"),"rows":len(rows)}
+
+
+def portfolio_totals(report):
+    books=report.get("reports",{})
+    result={"source":"broker_report_rows","live":False,"account_total_pnl":None}
+    if report.get("provider")=="groww" and report.get("account_ucc_matched") is True:
+        result["holding_cost"]=reported_amount(books.get("holdings"),("quantity","average_price"),("isin",),nonnegative=True)
+        for segment in ("cash","fno"):
+            result["realised_"+segment]=reported_amount(books.get("positions_"+segment),
+                ("realised_pnl",),("exchange","symbol","product"))
+    elif report.get("provider")=="kotak":
+        result["holding_market_value"]=reported_amount(books.get("holdings"),("market_value",),
+            ("segment","symbol"),nonnegative=True)
+    return result
+
 
 def esc(value):
     return escape(str(value),quote=True)
@@ -41,8 +89,9 @@ def render(report):
             parts.append("<p>No records returned.</p>")
         else:
             if kind=="holdings":
-                total=sum((Decimal(r["market_value"]) for r in rows),Decimal(0))
-                parts.append("<p>Holdings returned: "+str(len(rows))+" · Reported market value sum: ₹"+esc(format(total,"f"))+"</p>")
+                total=portfolio_totals(report)["holding_market_value"]
+                label="₹"+esc(total["value"]) if total["value"] is not None else "Unavailable"
+                parts.append("<p>Holdings returned: "+str(len(rows))+" · Reported market value sum: "+label+"</p>")
             cols=COLUMNS[kind]
             parts.append('<div class="scroll"><table><thead><tr>'+''.join("<th>"+esc(k.replace("_"," ").title())+"</th>" for k in cols)+"</tr></thead><tbody>")
             for row in rows:

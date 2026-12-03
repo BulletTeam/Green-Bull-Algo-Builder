@@ -13,6 +13,7 @@ from threading import Lock
 from kotak_quotes import attach_quotes
 from groww_readonly import fetch_reports as groww_reports,client_code
 from groww_quotes import attach as attach_groww_quotes
+from kotak_portfolio_report import portfolio_totals
 GROWW_FETCH_LOCK=Lock()
 
 def groww_saved_fetch_once(profile,ucc,cached=None):
@@ -408,6 +409,7 @@ class WorkspaceMixin:
             report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
             report["session_renewed"]=renewed and session_ok
             report["account_id"]=str(mid)
+            report["portfolio_totals"]=portfolio_totals(report)
             for kind,item in report["reports"].items():
                 if item["ok"] and kind!="limits":
                     item["count"]=len(item["data"])
@@ -590,6 +592,7 @@ class WorkspaceMixin:
                             raise Denied("stale_or_missing")
                     else:replace_session(c,None)
             report["account_id"]=str(mid)
+            report["portfolio_totals"]=portfolio_totals(report)
             for item in report["reports"].values():
                 if item["ok"] and isinstance(item["data"],list):
                     item["count"]=len(item["data"])

@@ -190,6 +190,7 @@ def exercise_workspace(pools,directory):
             fetch.assert_not_called()
             r=post(o,kp,body)
             assert r["account_id"]==ka
+            assert r["portfolio_totals"]["holding_market_value"]["value"] is None
             assert r["reports"]["holdings"]["count"]==201 and len(r["reports"]["holdings"]["data"])==200
             assert r["reports"]["holdings"]["truncated"] and not r["live_orders_enabled"]
             fetch.assert_called_once_with("kotak-fixture-only","+919000000000","KOTAKFIXTURE","123456","654321")
@@ -240,10 +241,23 @@ def exercise_workspace(pools,directory):
             fetch.assert_not_called()
             r=post(o,gp,{"id":ga})
             assert r["account_id"]==ga
+            assert r["portfolio_totals"]["holding_cost"]["value"] is None
+            assert r["portfolio_totals"]["account_total_pnl"] is None
             fetch.assert_called_once_with("groww-fixture-only","GROWWFIXTURE")
             assert r["reports"]["holdings"]["count"]==201 and r["reports"]["holdings"]["truncated"]
             assert len(r["reports"]["holdings"]["data"])==200 and not r["execution_eligible"]
             assert "groww-fixture-only" not in str(r)
+        def full_report():
+            return {**groww_report(),"reports":{
+                "holdings":{"ok":True,"complete":True,"data":[{"isin":"FIXTURE"+str(i),"quantity":2,"average_price":"1.25"} for i in range(201)]},
+                "positions_cash":{"ok":True,"complete":True,"data":[{"symbol":"TEST","exchange":"NSE","product":"CNC","realised_pnl":"-2.5"}]},
+                "positions_fno":{"ok":False,"applicable":False}}}
+        with patch("pg_workspace.groww_fetch_once",side_effect=lambda *args:full_report()):
+            r=post(o,gp,{"id":ga})
+            assert r["reports"]["holdings"]["truncated"] and len(r["reports"]["holdings"]["data"])==200
+            assert r["portfolio_totals"]["holding_cost"]=={"state":"reported","value":"502.50","rows":201}
+            assert r["portfolio_totals"]["realised_cash"]["value"]=="-2.5"
+            assert r["portfolio_totals"]["realised_fno"]["state"]=="not_applicable"
         with patch("pg_workspace.groww_fetch_once",side_effect=NeoError("account_mismatch")):
             assert post(o,gp,{"id":ga},400)["error"]=="groww_account_mismatch"
         def changed(*args):
