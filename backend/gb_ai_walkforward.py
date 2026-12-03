@@ -58,6 +58,7 @@ def walkforward(rows):
         equity = benchmark = peak = D(1)
         drawdown = D(0)
         active = wins = tested = 0
+        fold_counts = dict(ahead=0, tied=0, behind=0)
         pairs = []
         for start in range(TRAIN+GAP, len(periods)-TEST+1, TEST):
             train = periods[start-GAP-TRAIN:start-GAP]
@@ -81,17 +82,25 @@ def walkforward(rows):
                 peak = max(peak,equity)
                 drawdown = max(drawdown,1-equity/peak)
                 tested += 1
+            relative = 'tied'
+            if fold_equity > fold_benchmark:
+                relative = 'ahead'
+            elif fold_equity < fold_benchmark:
+                relative = 'behind'
+            fold_counts[relative] += 1
             result['folds'].append(dict(train_start=rows[train[0][0]-1]['day'],
                                         train_end=rows[train[-1][1]]['day'],
                                         test_signal_start=rows[test[0][0]-1]['day'],
                                         test_entry_start=rows[test[0][0]]['day'],
                                         test_end=rows[test[-1][1]]['day'],
                                         threshold=str(chosen),active_periods=fold_active,
+                                        benchmark_comparison=relative,
+                                        excess_return_pp=_fmt((fold_equity-fold_benchmark)*100),
                                         train_return_pct=_fmt((train_score-1)*100),
                                         test_return_pct=_fmt((fold_equity-1)*100),
                                         benchmark_return_pct=_fmt((fold_benchmark-1)*100)))
         result.update(status='walkforward_replay',bootstrap=simulate(pairs),metrics=dict(
-            tested_periods=tested,active_periods=active,
+            tested_periods=tested,active_periods=active,fold_counts=fold_counts,
             net_return_pct=_fmt((equity-1)*100),benchmark_return_pct=_fmt((benchmark-1)*100),
             excess_return_pp=_fmt((equity-benchmark)*100),endpoint_drawdown_pct=_fmt(drawdown*100),
             active_win_rate_pct=_fmt(D(wins)*100/active) if active else None))
