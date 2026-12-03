@@ -153,12 +153,17 @@ def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
     uid = get_current_user()
-    owner_slot = REPLAY_SLOTS.get(uid)
-    if owner_slot and owner_slot["thread"] and owner_slot["thread"].is_alive():
-        raise ValueError("আগে চলমান পেপার সেশন থামান")
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
+    active=[(key,slot) for key,slot in REPLAY_SLOTS.items() if slot["thread"] and slot["thread"].is_alive()]
+    own=[slot for key,slot in active if key[0]==uid]
+    if len(active)>=16 or len(own)>=4:
+        raise ValueError("Paper session limit reached (4 per user, 16 per service)")
+    # Historical replays may coexist; avoid duplicate live polling until the
+    # shared provider feed and rate-budget integration is available.
+    if mode=="live" and any(slot["sess"]["mode"]=="live" for slot in own):
+        raise ValueError("Only one live-data paper session per owner is supported")
     provider = paper_provider(payload.get("feed")) if mode == "live" else None
     st = norm_settings(payload["settings"])
     if st["general"].get("chart") == "prem":
@@ -192,9 +197,12 @@ def _paper_start(payload):
         if mode == "live":
             sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
         sess["replay_data_sha256"] = replay_dataset_digest(D)
+        # Completed runs already reside in the durable session archive.
+        for key,slot in list(REPLAY_SLOTS.items()):
+            if key[0]==uid and (not slot["thread"] or not slot["thread"].is_alive()):
+                REPLAY_SLOTS.pop(key)
         launch_replay(sess, D)
         return sid
-    REPLAY_SLOTS.pop(uid, None)
     PAPER["stop"] = False
     PAPER["sess"] = sess
 
@@ -218,12 +226,24 @@ def _paper_start(payload):
     return sid
 
 
-def paper_status():
+def owner_paper_slots(owner):
+    return [(key[1],slot) for key,slot in REPLAY_SLOTS.items() if key[0]==owner]
+
+
+def paper_status(session_id=None):
     owner = get_current_user()
-    slot = REPLAY_SLOTS.get(owner, PAPER)
-    sess = slot["sess"]
-    if not sess or sess.get("_uid") != owner:
-        return {"sess": None}
+    with PAPER_CONTROL:
+        slots=owner_paper_slots(owner)
+        summaries=[{"id":sid,"name":slot["sess"].get("name",sid),"mode":slot["sess"].get("mode"),
+                    "status":slot["sess"].get("status"),"running":bool(slot["thread"] and slot["thread"].is_alive())}
+                   for sid,slot in slots if slot["sess"]]
+        slot=dict(slots).get(session_id) if session_id is not None else (slots[-1][1] if slots else PAPER)
+        if slot is None and not slots and PAPER["sess"] and PAPER["sess"].get("id")==session_id:
+            slot=PAPER
+        if slot is None:return {"sess":None,"sessions":summaries}
+        sess=slot["sess"]
+        if not sess or sess.get("_uid")!=owner:
+            return {"sess":None,**({"sessions":summaries} if summaries else {})}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
         closed = list(sess["closed"])
@@ -235,13 +255,34 @@ def paper_status():
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
     out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
-    return {"sess": out}
+    return {"sess": out,"sessions":summaries}
 
 
 def paper_control(action, session_id=None):
     with PAPER_CONTROL:
         owner = get_current_user()
-        slot = REPLAY_SLOTS.get(owner, PAPER)
+        slots=owner_paper_slots(owner)
+        if action=="load" and (slots or globals().get("REPLAY_STORE") is not None):
+            loaded=STORE.get_session(owner,session_id)
+            if not loaded:return {"error":"সেশন নেই"},404
+            key=(owner,session_id)
+            if key in REPLAY_SLOTS and REPLAY_SLOTS[key]["thread"] and REPLAY_SLOTS[key]["thread"].is_alive():
+                return {"error":"আগে চলমান সেশন থামান"},400
+            for other,existing in list(REPLAY_SLOTS.items()):
+                if other[0]==owner and (not existing["thread"] or not existing["thread"].is_alive()):
+                    REPLAY_SLOTS.pop(other)
+            REPLAY_SLOTS[key]={"sess":{"today":[],"open":None,**loaded,"_uid":owner},"thread":None,"stop":False}
+            return {"ok":True},200
+        if action!="load" and session_id is not None:
+            slot=dict(slots).get(session_id)
+            if slot is None:
+                if slots or not PAPER["sess"] or PAPER["sess"].get("id")!=session_id:
+                    return {"error":"সেশন নেই"},404
+                slot=PAPER
+        elif len(slots)>1:
+            return {"error":"Select the exact paper session"},400
+        else:
+            slot=slots[0][1] if slots else PAPER
         session = slot["sess"]
         running = slot["thread"] is not None and slot["thread"].is_alive()
         if action == "load":
@@ -256,12 +297,15 @@ def paper_control(action, session_id=None):
         elif action == "stop":
             if running and session and "_wake" in session:
                 # Commit cancellation independently of an in-flight tick.
-                REPLAY_STORE.cancel(owner)
+                REPLAY_STORE.cancel(owner,session["id"])
             slot["stop"] = True
             if running and session and "_wake" in session:
                 session["_wake"].set()
         elif action == "reset" and not running:
-            slot["sess"] = None
+            if session and (owner,session["id"]) in REPLAY_SLOTS:
+                REPLAY_SLOTS.pop((owner,session["id"]))
+            else:
+                slot["sess"] = None
         else:
             return {"error": "আগে থামান"}, 400
         return {"ok": True}, 200
