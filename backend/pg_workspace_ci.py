@@ -401,7 +401,8 @@ def exercise_workspace(pools,directory):
             assert groww.call_args.args[2] == "synthetic-issued-token"
             kotak.assert_called_once()
             post(new, "/api/auth/logout-all", {})
-            post(o, "/api/auth/login", {"username":"owner","password":"ci-fixture-password-123"})
+            post(new, "/api/auth/login", {"username":"owner","password":"ci-fixture-password-123"})
+            o.cookies.update(new.cookies)
             assert post(o, connect, {"id":ga})["status"] == "connected_read_only"
             assert groww.call_args.args[2] is None
         post(o,"/api/workspace/brokers/clear",{"id":ga})
