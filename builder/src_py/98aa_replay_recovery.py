@@ -72,6 +72,14 @@ def replay_dataset_digest(D):
         digest.update(repr(key).encode())
         for a in D.opt[key]:
             add_array(a)
+    if getattr(D,"opt_liq",{}) or getattr(D,"opt_contract_lot",{}):
+        digest.update(b"option-liquidity-v1")
+        for key,(volume,oi,interval) in sorted(getattr(D,"opt_liq",{}).items()):
+            digest.update(repr((key,interval)).encode())
+            for a in (volume,oi):
+                if a is None:digest.update(b"missing")
+                else:add_array(a)
+        digest.update(repr(sorted(getattr(D,"opt_contract_lot",{}).items())).encode())
     digest.update(repr(sorted(D.exp_lot.items())).encode())
     digest.update(repr(sorted(D.exp_range.items())).encode())
     return digest.hexdigest()
