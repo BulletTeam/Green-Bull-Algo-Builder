@@ -5,6 +5,11 @@ on:
   pull_request:
     paths: ['flutter_app/**', 'backend/**', 'builder/**', '.github/workflows/flutter-apk.yml']
   workflow_dispatch:
+    inputs:
+      signed_candidate:
+        description: 'Build an operator-signed release-mode test candidate (not production deployment)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,16 +27,61 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
-      - run: flutter_app/build.sh
-      - name: Record APK provenance
-        run: |
-          printf 'source_commit=%s\nmode=debug-local-client\nbackend_bundled=false\nlive_orders_enabled=false\n' "$GITHUB_SHA" > flutter_app/build/build-info.txt
-          (cd flutter_app/build && sha256sum green-bull-debug.apk > SHA256SUMS)
+      - run: flutter_app/build.sh --ci-test
+      - name: Record release-mode build verification (no APK distribution)
+        run: printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: green-bull-debug-apk
+          name: green-bull-release-ci-verification
+          path: flutter_app/build/release-verification.txt
+          if-no-files-found: error
+  signed-candidate:
+    needs: android
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_candidate && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: android-release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require integrated tests on exact source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/data-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].head_sha' | grep -Fx "$GITHUB_SHA"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+      - name: Build with operator-managed release certificate
+        env:
+          GB_ANDROID_KEYSTORE_B64: ${{ secrets.GB_ANDROID_KEYSTORE_B64 }}
+          GB_ANDROID_KEY_ALIAS: ${{ secrets.GB_ANDROID_KEY_ALIAS }}
+          GB_ANDROID_STORE_PASSWORD: ${{ secrets.GB_ANDROID_STORE_PASSWORD }}
+          GB_ANDROID_KEY_PASSWORD: ${{ secrets.GB_ANDROID_KEY_PASSWORD }}
+          GB_ANDROID_CERT_SHA256: ${{ vars.GB_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${GB_ANDROID_KEYSTORE_B64:?Configure release signing environment}"
+          export GB_ANDROID_KEYSTORE="$(mktemp "$RUNNER_TEMP/gb-release.XXXXXX")"
+          trap 'rm -f "$GB_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$GB_ANDROID_KEYSTORE_B64" | base64 --decode > "$GB_ANDROID_KEYSTORE"
+          unset GB_ANDROID_KEYSTORE_B64
+          flutter_app/build.sh --release
+          printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-bull-signed-release-test-candidate
           path: |
-            flutter_app/build/green-bull-debug.apk
-            flutter_app/build/build-info.txt
+            flutter_app/build/green-bull-release.apk
+            flutter_app/build/release-verification.txt
             flutter_app/build/SHA256SUMS
           if-no-files-found: error
