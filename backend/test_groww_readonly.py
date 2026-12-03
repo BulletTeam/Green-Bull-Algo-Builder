@@ -138,3 +138,41 @@ class ExactExecutionTests(unittest.TestCase):
         s=Mock();s.request.return_value=profile("OTHER")
         with self.assertRaisesRegex(NeoError,"account_mismatch"):self.read(s)
         self.assertEqual(s.request.call_count,1)
+
+    def test_bound_host_rechecks_owner_account_and_issued_session(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.groww import GrowwMixin
+        from desk_auth import Denied
+        owner,account=uuid4(),uuid4()
+        c=Mock()
+        scopes=[]
+        @contextmanager
+        def workspace(u):
+            scopes.append(u)
+            yield c
+        host=SimpleNamespace(broker_key=b"fixture",paper_worker_workspace=workspace,
+                             groww_sessions=Mock())
+        host.groww_sessions.read.return_value=SimpleNamespace(access="token-fixture")
+        row=dict(canonical_account_id="TEST",envelope=b"fixture-envelope",groww_session=b"fixture-issued")
+        def query(*args,**kw):
+            self.assertEqual((kw["u"],kw["i"]),(owner,account))
+            return c
+        for changed in (False,True):
+            c.mappings.return_value.first.side_effect=[row,dict(row,groww_session=b"changed") if changed else row]
+            with patch("gb_backend.workspace.groww.q",side_effect=query), \
+                 patch("groww_readonly.read_order_execution",return_value={"live_orders_enabled":False}) as reader, \
+                 patch("requests.Session") as transport:
+                transport.return_value.__enter__.return_value=Mock()
+                if changed:
+                    with self.assertRaises(Denied):
+                        GrowwMixin.read_bound_groww_order_execution(host,owner,account,self.expected)
+                else:
+                    result=GrowwMixin.read_bound_groww_order_execution(host,owner,account,self.expected)
+                    self.assertEqual(result["account_id"],str(account))
+                    self.assertFalse(result["live_orders_enabled"])
+                reader.assert_called_once()
+                self.assertEqual(reader.call_args.args[1:],("token-fixture","TEST",self.expected))
+        self.assertEqual(scopes,[owner]*4)
