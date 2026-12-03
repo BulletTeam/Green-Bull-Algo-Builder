@@ -1,76 +1,9 @@
-"""Bounded development PostgreSQL pools. Not connected to the legacy HTTP app.
-Only server-trusted authenticated UUIDs may be passed to workspace(). Never expose
-these connections or SQL execution directly to a client.
-"""
-from contextlib import contextmanager
-from uuid import UUID
+"""Compatibility entry point; implementation lives in gb_backend.database.pg_runtime."""
+import importlib as _importlib
+import sys as _sys
 
-from sqlalchemy import URL, create_engine, event, text
-from sqlalchemy.exc import DisconnectionError
-
-SERVICES={
-    "identity":("gb_core","gb_identity_login","gb_identity_runtime"),
-    "workspace":("gb_core","gb_workspace_login","gb_core_runtime"),
-    "account":("gb_core","gb_account_login","gb_account_admin"),
-    "ingest":("gb_market","gb_ingest_login","gb_market_ingest"),
-    "reader":("gb_market","gb_reader_login","gb_market_reader"),
-}
-
-class RuntimePool:
-    def __init__(self,service,password,*,port=5433,pool_size=2):
-        if service not in SERVICES or not isinstance(password,str) or not password:
-            raise ValueError("Invalid runtime configuration")
-        if not 1<=pool_size<=4 or not 1<=port<=65535:
-            raise ValueError("Invalid pool bounds")
-        self.service=service
-        db,login,group=SERVICES[service]
-        self._engine=create_engine(URL.create("postgresql+psycopg",username=login,
-                    password=password,host="127.0.0.1",port=port,database=db),
-                    pool_size=pool_size,max_overflow=0,pool_timeout=5,pool_pre_ping=True,
-                    pool_reset_on_return="rollback",hide_parameters=True,
-                    connect_args={"connect_timeout":5})
-        @event.listens_for(self._engine,"checkout")
-        def check(conn,record,proxy):
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("""SELECT current_database(),current_user,session_user,
-                        current_setting('gb.user_id',true),
-                        rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls
-                        FROM pg_roles WHERE rolname=current_user""")
-                    row=cur.fetchone()
-                    if not row or tuple(row[:3])!=(db,login,login) or row[3] not in (None,"") or tuple(row[4:])!=(True,True,False,False,False,False,False):
-                        raise DisconnectionError("Unexpected runtime identity or leaked scope")
-                    cur.execute("""SELECT rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls
-                        FROM pg_roles WHERE rolname<>current_user AND pg_has_role(current_user,oid,'MEMBER')""")
-                    if cur.fetchall()!=[(group,False,False,False,False,False,False)]:
-                        raise DisconnectionError("Unexpected runtime role membership")
-                conn.rollback()
-            except Exception:
-                conn.rollback()
-                raise
-
-    @contextmanager
-    def _transaction(self,uid=None):
-        with self._engine.begin() as conn:
-            conn.exec_driver_sql("SET LOCAL statement_timeout='15s'")
-            conn.exec_driver_sql("SET LOCAL lock_timeout='3s'")
-            conn.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout='15s'")
-            conn.exec_driver_sql("SET LOCAL search_path=pg_catalog")
-            if self.service=="reader":
-                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-            if uid is not None:
-                conn.execute(text("SELECT set_config('gb.user_id',:uid,true)"),{"uid":str(uid)})
-            yield conn
-
-    def transaction(self):
-        if self.service=="workspace":
-            raise ValueError("Workspace requires trusted user scope")
-        return self._transaction()
-
-    def workspace(self,trusted_uid):
-        if self.service!="workspace" or not isinstance(trusted_uid,UUID):
-            raise ValueError("Workspace requires a server-authenticated UUID")
-        return self._transaction(trusted_uid)
-
-    def dispose(self):
-        self._engine.dispose()
+if __name__ == "__main__":
+    import runpy as _runpy
+    _runpy.run_module("gb_backend.database.pg_runtime", run_name="__main__", alter_sys=True)
+else:
+    _sys.modules[__name__] = _importlib.import_module("gb_backend.database.pg_runtime")

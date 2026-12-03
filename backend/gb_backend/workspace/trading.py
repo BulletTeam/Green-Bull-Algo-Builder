@@ -1,0 +1,237 @@
+"""Owner-scoped trading workspace operations."""
+from . import shared
+from .shared import (
+    re,
+    IntegrityError,
+    SQLAlchemyError,
+    contextmanager,
+    Denied,
+    NeoError,
+    Lock,
+    public_routing,
+    resolve_probe_route,
+    selected_source,
+    GrowwPaperFeed,
+    q,
+    uid,
+    revision,
+)
+
+
+class TradingMixin:
+    @staticmethod
+    @contextmanager
+    def _paper_transport_guard():
+        # Same process-wide authenticated broker budget as existing read probes.
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):
+            raise ValueError("Groww paper transport busy")
+        try:yield
+        finally:shared.GROWW_FETCH_LOCK.release()
+
+
+    def _paper_route_selection(self,c,owner,mid,rev,role,override):
+        saved=q(c,"""SELECT data_mode,data_account_id,backup_account_id,execution_account_id,revision
+            FROM gb_private.routing_preferences WHERE owner_id=:u""",u=owner).mappings().first()
+        if saved is None:raise Denied("select_own_data_account_first")
+        if saved["revision"]!=rev:raise Denied("stale_or_missing")
+        route=resolve_probe_route(saved,rev,override)
+        try:selected_source(route,mid,role)
+        except ValueError:raise Denied("select_own_data_account_first") from None
+        # Validate every account in the explicit route, even the accounts
+        # not contacted during this read-only preflight.
+        providers={}
+        for field in ("data_account_id","backup_account_id","execution_account_id"):
+            account=route[field]
+            if account is None:continue
+            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
+                u=owner,i=account).scalar()
+            if provider is None:raise Denied("not_found")
+            providers[field]=provider
+        binding={**public_routing(route),"source_role":role,"scope":"temporary_override" if override is not None else "saved_default",
+                 "providers":providers}
+        provider=providers["data_account_id" if role=="primary" else "backup_account_id"]
+        if provider!="groww":raise Denied("paper_feed_probe_unsupported")
+        row=self._chart_account(c,owner,mid)
+        if row is None:raise Denied("connect_saved_broker_first")
+        envelope=bytes(row["envelope"])
+        status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+        if status is None:raise Denied("connect_saved_broker_first")
+        return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status,binding
+
+
+
+    def _bound_paper_credentials(self,owner,mid,ucc,envelope,issued):
+        """Trusted in-process callback. No browser token or persisted plaintext.
+        A replaced/expired/revoked issued session requires explicit rebind;
+        never silently switch to another session after a revocation.
+        """
+        guard=Lock()
+        invalid=False
+        def credentials():
+            nonlocal invalid
+            with guard:
+                if invalid:raise ValueError("paper credential binding invalidated")
+                try:
+                    with self.paper_worker_workspace(owner) as c:
+                        row=self._chart_account(c,owner,mid)
+                        if (row is None or row["canonical_account_id"]!=ucc
+                                or bytes(row["envelope"])!=envelope
+                                or row["groww_session"] is None
+                                or bytes(row["groww_session"])!=issued):
+                            raise ValueError("paper credential binding changed")
+                        status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+                        if status is None:raise ValueError("paper broker session expired")
+                        return status.access,ucc
+                except (Denied,SQLAlchemyError,ValueError):
+                    invalid=True
+                    raise ValueError("paper credential binding invalidated; reconcile before rebind") from None
+        return credentials
+
+
+    def _bind_paper_worker(self,token,b):
+        """Resolve the authenticated owner and pinned feed together."""
+        if not isinstance(b,dict) or not {"id","routing_revision"}<=set(b)<={"id","routing_revision","source_role","route_override"}:
+            raise ValueError("invalid paper binding fields")
+        mid=uid(b["id"]);rev=revision(b["routing_revision"])
+        role=b.get("source_role","primary");override=b.get("route_override")
+        if role not in ("primary","backup") or ("route_override" in b and override is None):
+            raise Denied("invalid_route_override")
+        with self.workspace(token) as (c,owner):
+            ucc,envelope,issued,_,binding=self._paper_route_selection(c,owner,mid,rev,role,override)
+        credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+        return owner,binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+
+
+    def bind_paper_worker_feed(self,token,b):
+        _,binding,feed=self._bind_paper_worker(token,b)
+        return binding,feed
+
+
+    def start_bound_paper_run(self,token,b,*,engine,dataset,instrument,strategy_id,settings,name=None,band=3,
+                              clock=None,sleeper=None):
+        """Trusted host call, not an HTTP route. Dataset/settings supplied by the host."""
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,binding,feed=self._bind_paper_worker(token,b)
+        store=PgPaperCheckpoints(self,owner,binding)
+        run_id=engine.start_bound_paper_run(str(owner),binding,feed,store,dataset,instrument,
+            str(uid(strategy_id)),settings,name=name,band=band,clock=clock,sleeper=sleeper)
+        return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
+
+
+    def paper_strategy_templates(self,token):
+        from pg_paper_start import templates
+        with self.workspace(token) as (c,owner):
+            return {**templates(c,owner),"warmup_configured":callable(getattr(self,"paper_warmup",None)),
+                    "live_orders_enabled":False}
+
+
+    def start_paper_template(self,token,b):
+        from pg_paper_start import selected_template
+        # Resolve the explicitly selected immutable strategy under owner RLS.
+        with self.workspace(token) as (c,owner):
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            if q(c,"SELECT 1 FROM gb_private.strategy_runs WHERE owner_id=:u AND status='running'",u=owner).scalar():
+                raise Denied("paper_run_already_active")
+        loader=getattr(self,"paper_warmup",None)
+        if not callable(loader):raise Denied("warmup_unavailable")
+        route=b["route"]
+        if not isinstance(route,dict):raise Denied("invalid_route_override")
+        # Validate selected broker before loading history; start revalidates it.
+        self._bind_paper_worker(token,route)
+        engine,dataset=loader(template["instrument"])
+        try:
+            return self.start_bound_paper_run(token,route,engine=engine,dataset=dataset,**template)
+        except IntegrityError:
+            raise Denied("paper_run_already_active") from None
+
+
+    def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
+        from pg_paper_checkpoints import recovery_candidate,PgPaperCheckpoints
+        run_id=uid(b["run_id"]);version=b["version"]
+        with self.workspace(token) as (c,owner):
+            row=recovery_candidate(c,owner,run_id,version)
+        if row["stop_requested"]:raise Denied("recovery_not_available")
+        loader=getattr(self,"paper_warmup",None)
+        if not callable(loader):raise Denied("warmup_unavailable")
+        route=row["route_binding"];role=route["source_role"]
+        request={"id":route["data_account_id" if role=="primary" else "backup_account_id"],
+                 "routing_revision":route["revision"],"source_role":role}
+        if route["scope"]=="temporary_override":
+            request["route_override"]={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")}
+        actual_owner,binding,feed=self._bind_paper_worker(token,request)
+        if actual_owner!=owner or binding!=route:raise Denied("recovery_not_available")
+        engine,dataset=loader(row["instrument"])
+        store=PgPaperCheckpoints(self,owner,binding)
+        sid=engine.recover_bound_paper_run(str(owner),binding,feed,store,dataset,row["snapshot"],version,
+                                          clock=clock,sleeper=sleeper)
+        return {"run_id":sid,"execution_mode":"paper","live_orders_enabled":False}
+
+
+    def interrupt_bound_paper_run(self,token,b):
+        from pg_paper_checkpoints import interrupt_expired
+        with self.workspace(token) as (c,owner):
+            return interrupt_expired(c,owner,uid(b["run_id"]),b["version"])
+
+
+    def bound_paper_runs(self,token):
+        from pg_paper_checkpoints import list_runs
+        with self.workspace(token) as (c,owner):
+            return list_runs(c,owner)
+
+
+    def stop_bound_paper_run(self,token,b):
+        from pg_paper_checkpoints import request_stop
+        with self.workspace(token) as (c,owner):
+            return request_stop(c,owner,uid(b["run_id"]))
+
+
+    def bound_paper_chart(self,token,b):
+        from pg_paper_checkpoints import read_chart
+        with self.workspace(token) as (c,owner):
+            return read_chart(c,owner,uid(b["run_id"]))
+
+
+    def bound_paper_run(self,token,run_id):
+        from pg_paper_checkpoints import read_run
+        with self.workspace(token) as (c,owner):
+            return read_run(c,owner,uid(run_id))
+
+
+    def paper_feed_probe(self,token,b):
+        mid=uid(b["id"])
+        rev=revision(b["routing_revision"])
+        role=b.get("source_role","primary")
+        override=b.get("route_override")
+        if role not in ("primary","backup") or ("route_override" in b and override is None):
+            raise Denied("invalid_route_override")
+        exchange,spot_symbol,spot_token,min_dte=(b[k] for k in ("exchange","spot_symbol","spot_token","min_dte"))
+        if (exchange not in ("NSE","BSE") or not isinstance(spot_symbol,str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,79}",spot_symbol)
+                or not isinstance(spot_token,str) or not re.fullmatch(r"[0-9]{1,20}",spot_token)
+                or type(min_dte) is not int or not 0<=min_dte<=365):
+            raise Denied("invalid_instrument")
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+
+        def selected(c,owner):
+            return self._paper_route_selection(c,owner,mid,rev,role,override)
+
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                ucc,envelope,issued,status,binding=selected(c,owner)
+                now=self.groww_sessions.clock()
+            try:
+                credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+                result=shared.groww_paper_probe_once(status.access,ucc,exchange,spot_symbol,spot_token,now,min_dte,
+                    credential_reader=credentials)
+            except NeoError as exc:
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("paper_feed_broker_unavailable") from None
+            except ValueError:raise Denied("paper_feed_sample_invalid") from None
+            with self.workspace(token) as (c,after):
+                if after!=owner:raise Denied("stale_or_missing")
+                current=selected(c,after)
+                if current[:3]!=(ucc,envelope,issued) or current[4]!=binding:raise Denied("stale_or_missing")
+            return {**result,"data_account_id":str(mid),"routing_revision":rev,"route_binding":binding,
+                "sample_requested_at":now.isoformat(),"paper_ready":False,"execution_eligible":False,"live_orders_enabled":False}
+        finally:shared.GROWW_FETCH_LOCK.release()

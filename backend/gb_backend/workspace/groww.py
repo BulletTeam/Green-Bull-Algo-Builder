@@ -1,0 +1,83 @@
+"""Owner-scoped groww workspace operations."""
+from . import shared
+from .shared import (
+    Denied,
+    decrypt_profile,
+    NeoError,
+    portfolio_totals,
+    q,
+    uid,
+    revision,
+)
+
+
+class GrowwMixin:
+    def groww_snapshot(self,token,b):
+        mid=uid(b["id"])
+        exchange=b.get("valuation_exchange")
+        if "valuation_exchange" in b and exchange not in ("NSE","BSE"):raise ValueError("invalid valuation exchange")
+        options={"valuation_exchange":exchange} if exchange else {}
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        def account(c,u):
+            return q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+              FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+              ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+              WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'""",
+              u=u,i=mid).mappings().first()
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                row=account(c,owner)
+                if row is None:raise Denied("not_found")
+                envelope=bytes(row["envelope"]);ucc=row["canonical_account_id"]
+            try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
+            except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+            saved=profile.get("auto_connect") is True
+            prior = row["groww_session"]
+            def replace_session(c, value):
+                changed = q(c, """UPDATE gb_private.broker_credentials SET groww_session=:v
+                    WHERE owner_id=:u AND account_id=:i AND envelope=:e
+                    AND groww_session IS NOT DISTINCT FROM CAST(:prior AS bytea)""",
+                    v=value, u=owner, i=mid, e=envelope, prior=prior)
+                if changed.rowcount != 1:
+                    raise Denied("stale_or_missing")
+                # Stop the old revision before releasing the credential row lock.
+                self.chart_sessions.invalidate(owner=owner,account=mid)
+            access=expiry=None
+            try:
+                if saved:
+                    retained=self.groww_sessions.read(owner,mid,envelope,prior)
+                    cached=retained.access if retained else None
+                    report,access,expiry=shared.groww_saved_fetch_once(profile,ucc,cached,**options)
+                else:report=shared.groww_fetch_once(profile["access_token"],ucc,**options)
+            except (ValueError,KeyError):
+                if prior is not None:
+                    with self.workspace(token) as (c,_):replace_session(c,None)
+                raise Denied("broker_vault_unavailable") from None
+            except NeoError as exc:
+                if prior is not None:
+                    with self.workspace(token) as (c,_):replace_session(c,None)
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("groww_"+str(exc)) from None
+            # Never expose a result unless the original owner/session/credential remain valid.
+            with self.workspace(token) as (c,after):
+                row=account(c,after)
+                if after!=owner or row is None or row["canonical_account_id"]!=ucc or bytes(row["envelope"])!=envelope:
+                    raise Denied("stale_or_missing")
+                if saved:
+                    if (report.get("account_ucc_matched") is True and report.get("complete") is True
+                            and not report.get("holdings_valuation",{}).get("broker_failure")):
+                        if cached is None:
+                            replace_session(c,self.groww_sessions.encode(owner,mid,envelope,access,expiry))
+                        elif row["groww_session"] != prior:
+                            raise Denied("stale_or_missing")
+                    else:replace_session(c,None)
+            report["account_id"]=str(mid)
+            report["portfolio_totals"]=portfolio_totals(report)
+            for item in report["reports"].values():
+                if item["ok"] and isinstance(item["data"],list):
+                    item["count"]=len(item["data"])
+                    item["truncated"]=item["count"]>200
+                    item["data"]=item["data"][:200]
+            return report
+        finally:shared.GROWW_FETCH_LOCK.release()

@@ -25,3 +25,7 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 ## Page-by-page completion
 
 Use one named page/scope at a time. Before touching a page, inspect its existing UI, backend/API, schema, auth, edge cases and tests. Do not repeat completed code or switch to a different page while the active page's checks or fixable acceptance criteria are outstanding. Update the architecture with exact UI entrypoints, endpoint/data flow, permissions, state/error behavior, responsive design and verified tests. Mark only tested scope complete; list external dependencies separately. If blocked by an external requirement, document the precise blocker and retain the active scope until the user changes priority or it is resolved. No prototype APK delivery in place of working features.
+
+## Backend organization
+
+Keep new implementation in the existing domain packages listed in `backend/BACKEND_TREE.md`; AI, provider-specific broker integrations, strategy, execution, market data, database, security and web services must remain separated. Do not create a second implementation in a flat compatibility entrypoint. Preserve actual module identity, owner isolation and shared locks. Keep Alembic migration history stable. Split large modules by responsibility with regression coverage rather than moving code into another monolith.

@@ -1,0 +1,147 @@
+"""Owner-scoped charts workspace operations."""
+from . import shared
+from .shared import (
+    Denied,
+    decrypt_profile,
+    FeedKey,
+    market_window_seconds,
+    CHART_INTERVALS,
+    GrowwLtpSnapshots,
+    q,
+    uid,
+    revision,
+)
+
+
+class ChartsMixin:
+    def _chart_account(self,c,owner,account):
+        return q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+            FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+            ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+            WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'
+            FOR SHARE OF v""",u=owner,i=account).mappings().first()
+
+
+    def _run_observation_scope(self,c,owner,run_id):
+        from datetime import date
+        from hashlib import sha256
+        from groww_paper_candles import IST
+        row=q(c,"""SELECT instrument,route_binding,snapshot,execution_mode
+            FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+            u=owner,r=run_id).mappings().first()
+        if row is None:raise Denied("not_found")
+        s=row["snapshot"];route=row["route_binding"];role=route["source_role"]
+        now=self.groww_sessions.clock()
+        day=(now.astimezone(IST).date()-date(1970,1,1)).days
+        if row["execution_mode"]!="paper" or s.get("feed_day")!=day:
+            raise Denied("run_observation_unavailable")
+        spot=s.get("chart_spot")
+        identity={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(row["instrument"])
+        if (not isinstance(spot,dict) or identity is None or
+                (spot.get("exchange"),spot.get("trading_symbol"))!=identity
+                or spot.get("segment")!="CASH" or spot.get("groww_symbol")!="-".join(identity)):
+            raise Denied("run_observation_unavailable")
+        sub={k:spot[k] for k in ("exchange","segment","exchange_token")}
+        GrowwLtpSnapshots([sub])
+        mid=uid(route["data_account_id" if role=="primary" else "backup_account_id"])
+        override={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
+        ucc,envelope,issued,status,binding=self._paper_route_selection(c,owner,mid,route["revision"],role,override)
+        if binding!=route:raise Denied("stale_or_missing")
+        rev=sha256(issued+run_id.bytes).hexdigest()
+        instrument=tuple(sub[k] for k in ("exchange","segment","exchange_token"))
+        return FeedKey(owner,mid,"groww"),rev,instrument,status,ucc,now
+
+
+    def start_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,inst,status,ucc,now=self._run_observation_scope(c,owner,run_id)
+            seconds=market_window_seconds(now,status.expires_at)
+            factory=shared.market_chart_factory(status.access,ucc,seconds=seconds)
+            started=self.chart_sessions.start(key,rev,inst,60,factory,mode="strategy_run_observation")
+        return {"run_id":str(run_id),"started":started,"max_session_seconds":seconds,
+                "data_account_id":str(key.account),"execution_eligible":False,"live_orders_enabled":False}
+
+
+    def read_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
+            result=self.chart_sessions.snapshot(key,rev)
+        return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
+                "execution_eligible":False,"live_orders_enabled":False}
+
+
+    def stop_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
+            stopped=self.chart_sessions.stop(key,rev)
+        return {"run_id":str(run_id),"stopped":stopped,"live_orders_enabled":False}
+
+
+    def start_groww_chart(self,token,b):
+        return self._start_groww_chart(token,b,market_window=False)
+
+
+    def start_groww_market_chart(self,token,b):
+        return self._start_groww_chart(token,b,market_window=True)
+
+
+    def _start_groww_chart(self,token,b,*,market_window):
+        mid=uid(b["id"])
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        subscription={k:b[k] for k in ("exchange","segment","exchange_token")}
+        instrument=tuple(subscription[k] for k in ("exchange","segment","exchange_token"))
+        GrowwLtpSnapshots([subscription])
+        interval=b["interval_seconds"]
+        if type(interval) is not int or interval not in CHART_INTERVALS:
+            raise Denied("invalid_interval")
+        with self.workspace(token) as (c,owner):
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("not_found")
+            envelope=bytes(row["envelope"])
+            try:profile=decrypt_profile(self.broker_key,owner,mid,"groww",envelope)
+            except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+            seconds=120
+            if profile.get("auto_connect") is True:
+                status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
+                if status is None:raise Denied("connect_saved_broker_first")
+                access=status.access
+                now=self.groww_sessions.clock()
+                if market_window:
+                    try:seconds=market_window_seconds(now,status.expires_at)
+                    except ValueError as exc:raise Denied(str(exc)) from None
+                else:
+                    seconds=min(seconds,int((status.expires_at-now).total_seconds()))
+                    if seconds<5:raise Denied("connect_saved_broker_first")
+            else:
+                if market_window:raise Denied("verified_saved_session_required")
+                access=profile["access_token"]
+            key=FeedKey(owner,mid,"groww")
+            rev=self.groww_sessions.revision(bytes(row["groww_session"] or envelope))
+            mode="market_window_observation" if market_window else "bounded_diagnostic"
+            transport=shared.market_chart_factory if market_window else shared.chart_factory
+            factory=transport(access,row["canonical_account_id"],seconds=seconds)
+            started=self.chart_sessions.start(key,rev,instrument,interval,factory,mode=mode)
+        return {"started":started,"mode":mode,"max_session_seconds":seconds,
+                "execution_eligible":False,"live_orders_enabled":False}
+
+
+    def groww_chart_snapshot(self,token,b):
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,owner):
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("not_found")
+            result=self.chart_sessions.snapshot(FeedKey(owner,mid,"groww"),
+                self.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"])))
+            return {"mode":"bounded_diagnostic",**result,"live_orders_enabled":False}
+
+
+    def stop_groww_chart(self,token,b):
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,owner):
+            if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i AND provider='groww'",
+                 u=owner,i=mid).scalar() is None:raise Denied("not_found")
+            stopped=self.chart_sessions.stop(FeedKey(owner,mid,"groww"))
+        return {"stopped":stopped,"live_orders_enabled":False}
