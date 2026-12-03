@@ -1,12 +1,17 @@
 """Bounded priority worker for simulated intent decisions only; never sends orders."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from decimal import Decimal, localcontext
 from heapq import heappop, heappush
 from threading import Condition, Thread
 from time import monotonic_ns
 from uuid import UUID
 import re
+import json
+import os
+import sqlite3
+import fcntl
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -66,15 +71,105 @@ class SimulationEvent:
             raise ValueError('unexpected fixture fill fields')
 
 
+class _DurableSimulation:
+    """Private, single-supervisor synthetic ledger; never a live-order store."""
+    def __init__(self, directory, owner, account):
+        path = Path(directory)
+        if path.is_symlink() or not path.is_dir() or path.stat().st_mode & 0o077:
+            raise PermissionError('private journal directory required')
+        self.fd = os.open(path / 'simulation.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        self.db = None
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            dbpath = path / 'simulation.db'
+            fd = os.open(dbpath, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                if os.fstat(fd).st_mode & 0o077:
+                    raise PermissionError('private journal database required')
+            finally:
+                os.close(fd)
+            self.db = sqlite3.connect(dbpath, timeout=2, check_same_thread=False)
+            self.db.execute('PRAGMA synchronous=FULL')
+            with self.db:
+                self.db.execute('CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, account TEXT NOT NULL, latched INTEGER NOT NULL)')
+                self.db.execute('CREATE TABLE IF NOT EXISTS orders (request_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)')
+                self.db.execute('INSERT OR IGNORE INTO scope VALUES(1,?,?,0)', (str(owner),str(account)))
+                scope = self.db.execute('SELECT owner,account,latched FROM scope WHERE id=1').fetchone()
+                if scope[:2] != (str(owner),str(account)):
+                    raise ValueError('journal scope mismatch')
+                self.latched = bool(scope[2])
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def encode(record):
+        return json.dumps({**record, 'intent':asdict(record['intent']),
+            'filled_notional':str(record['filled_notional']),
+            'events':[asdict(e) for e in record['events'].values()]},
+            default=str, allow_nan=False, separators=(',',':'))
+
+    @staticmethod
+    def typed(cls, raw, keys):
+        return cls(**{k:UUID(v) if k in keys else v for k,v in raw.items()})
+
+    def restore(self, owner, account, limit):
+        records = {}
+        changed = []
+        rows = self.db.execute('SELECT request_id,snapshot FROM orders LIMIT ?', (limit+1,)).fetchall()
+        if len(rows)>limit:
+            raise ValueError('journal record limit exceeded')
+        for rid, raw in rows:
+            r=json.loads(raw)
+            i=self.typed(Intent,r['intent'],('owner','account','request_id'))
+            if (i.owner,i.account,str(i.request_id))!=(owner,account,rid):
+                raise ValueError('journal scope mismatch')
+            events={}
+            for item in r['events']:
+                e=self.typed(SimulationEvent,item,('owner','account','request_id','event_id'))
+                if (e.owner,e.account,e.request_id)!=(owner,account,i.request_id) or e.event_id in events:
+                    raise ValueError('invalid journal event scope')
+                events[e.event_id]=e
+            r.update(intent=i,events=events,filled_notional=Decimal(r['filled_notional']))
+            if r['state']=='queued':
+                r.update(state='blocked',reason='restart_pending_not_replayed')
+                changed.append(r)
+            elif r['state'] in ('simulated_accepted','simulated_partially_filled'):
+                r.update(state='simulated_unknown',version=r['version']+1)
+                changed.append(r)
+            records[i.request_id]=r
+        self.save(changed)
+        return records
+
+    def save(self, records, latch=False):
+        with self.db:
+            for r in records:
+                self.db.execute('INSERT INTO orders VALUES(?,?) ON CONFLICT(request_id) DO UPDATE SET snapshot=excluded.snapshot',
+                                (str(r['intent'].request_id),self.encode(r)))
+            if latch:
+                self.db.execute('UPDATE scope SET latched=1 WHERE id=1')
+
+    def close(self):
+        try:
+            if self.db is not None:
+                self.db.close()
+                self.db=None
+        finally:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd=None
+
+
 class PriorityOrderWorker:
     """Internal, one owner/account, simulated cash limit-order decisions.
 
-    No network, broker callback, real fill, or durable execution ledger.
+    No network, broker callback, real fill, or real execution ledger.
     Lifecycle events are explicit synthetic fixtures, never inferred fills.
     Every result remains non-executable. Records are bounded, never silently evicted.
     """
     def __init__(self, owner, account, *, max_quantity=None, max_gross=None,
-                 capacity=64, record_limit=1024, max_age_ms=500, clock=monotonic_ns):
+                 capacity=64, record_limit=1024, max_age_ms=500, clock=monotonic_ns,
+                 journal_dir=None):
         if not isinstance(owner, UUID) or not isinstance(account, UUID):
             raise ValueError('invalid scope')
         if (type(capacity) is not int or type(record_limit) is not int
@@ -94,6 +189,26 @@ class PriorityOrderWorker:
         self.samples = deque(maxlen=1024)
         self.thread = Thread(target=self._run, daemon=True)
         self.set_limits(max_quantity, max_gross)
+        self.journal = None
+        self.journal_failed = False
+        if journal_dir is not None:
+            self.journal = _DurableSimulation(journal_dir, owner, account)
+            try:
+                self.records = self.journal.restore(owner, account, record_limit)
+                self.latched = self.journal.latched
+            except BaseException:
+                self.journal.close()
+                raise
+
+    def _persist(self, records, *, latch=False):
+        if self.journal is not None:
+            try:
+                self.journal.save(records, latch=latch)
+            except Exception:
+                self.journal_failed = True
+                self.closed = self.latched = True
+                self.cv.notify_all()
+                raise RuntimeError('simulation journal unavailable') from None
 
     def set_limits(self, quantity, gross):
         if quantity is not None and (type(quantity) is not int or not 1 <= quantity <= 999999999):
@@ -128,6 +243,7 @@ class PriorityOrderWorker:
             self.sequence += 1
             record = dict(intent=intent, enqueued=now, state='queued', reason=None, queue_ms=None, decision_ms=None,
                           version=0, filled_quantity=0, filled_notional=Decimal(0), events={})
+            self._persist([record])
             self.records[intent.request_id] = record
             heappush(self.queue, (intent.priority, self.sequence, intent.request_id))
             self.cv.notify_all()
@@ -201,9 +317,11 @@ class PriorityOrderWorker:
                 state='simulated_rejected'
             else:
                 raise ValueError('invalid simulation transition')
-            record.update(state=state,filled_quantity=qty,filled_notional=notional,version=record['version']+1)
-            record['events'][event.event_id]=event
-            return self._public(record)
+            updated=dict(record,state=state,filled_quantity=qty,filled_notional=notional,
+                         version=record['version']+1,events={**record['events'],event.event_id:event})
+            self._persist([updated])
+            self.records[event.request_id]=updated
+            return self._public(updated)
 
     def _decide(self, record, now):
         intent = record['intent']
@@ -237,28 +355,44 @@ class PriorityOrderWorker:
                 except Exception:
                     reason = 'simulation_failed'
                 end = self.clock()
-                record.update(state='simulated_accepted' if reason is None else 'blocked', reason=reason,
-                              queue_ms=max(0, now-record['enqueued'])/1e6, decision_ms=max(0, end-now)/1e6)
-                self.samples.append((record['queue_ms'], record['decision_ms']))
+                updated=dict(record,state='simulated_accepted' if reason is None else 'blocked', reason=reason,
+                             queue_ms=max(0, now-record['enqueued'])/1e6, decision_ms=max(0, end-now)/1e6)
+                try:
+                    self._persist([updated])
+                except RuntimeError:
+                    return
+                self.records[request_id]=updated
+                self.samples.append((updated['queue_ms'], updated['decision_ms']))
                 self.cv.notify_all()
 
-    def _block_pending(self, reason):
-        for _, _, request_id in self.queue:
-            self.records[request_id].update(state='blocked', reason=reason)
+    def _block_pending(self, reason, *, latch=False):
+        updates=[dict(self.records[rid],state='blocked',reason=reason) for _,_,rid in self.queue]
+        self._persist(updates,latch=latch)
+        for r in updates:
+            self.records[r['intent'].request_id]=r
         self.queue.clear()
         self.cv.notify_all()
 
     def emergency_stop(self):
         with self.cv:
             self.latched = True
-            self._block_pending('emergency_latched')
+            if self.closed:
+                raise ValueError('worker unavailable')
+            self._block_pending('emergency_latched',latch=True)
 
     def close(self):
-        with self.cv:
-            self.closed = True
-            self._block_pending('worker_closed')
-        if self.started:
-            self.thread.join(2)
+        try:
+            with self.cv:
+                if not self.closed:
+                    self.closed = True
+                    self.cv.notify_all()
+                    self._block_pending('worker_closed')
+        finally:
+            if self.started:
+                self.thread.join(2)
+            if not self.thread.is_alive() and self.journal is not None:
+                self.journal.close()
+                self.journal=None
         return not self.thread.is_alive()
 
     def metrics(self):
@@ -267,6 +401,7 @@ class PriorityOrderWorker:
                 values = sorted(s[i] for s in self.samples)
                 return values[(len(values)*p+99)//100-1] if values else None
             return {'pending': len(self.queue), 'record_count': len(self.records), 'sample_count': len(self.samples),
-                    'emergency_latched': self.latched,
+                    'emergency_latched': self.latched, 'journal_failed':self.journal_failed,
+                    'durable_simulation':self.journal is not None,
                     **{f'{name}_p{p}_ms': pct(i,p) for i,name in enumerate(('queue','decision')) for p in (50,95,99)},
                     'execution_eligible': False, 'live_orders_enabled': False}
