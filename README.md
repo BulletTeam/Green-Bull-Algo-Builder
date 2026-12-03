@@ -741,3 +741,7 @@ Uses the existing Groww catalog parser and exact underlying resolver, exposing m
 ## Recorded entry payoff and catalog refresh
 
 Open Payoff & Risk to load listed dates from the public Groww instrument catalog. This metadata lookup uses no trading account. A manual date survives refresh while listed. Daily Trade Details now opens an entry payoff for recorded option trades using their entry prices and quantities.
+
+## Open Paper position payoff
+
+Show Trades on Chart displays open-position payoff when a bound Paper run has reconciled simulated fills and a completed spot bar for the checkpoint. Partial exits reduce the displayed quantity. The chart lists per-leg entry costs; closed legs and fees are excluded.

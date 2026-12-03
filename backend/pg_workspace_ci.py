@@ -811,6 +811,7 @@ def exercise_workspace(pools,directory):
                         ("CE","sell"),("PE","sell"),("CE","buy"),("PE","buy")}
                 basket_chart=post(new,"/api/workspace/trading/chart",{"run_id":bs["id"]})
                 assert len(basket_chart["markers"])==4,basket_chart
+                assert basket_chart["execution_evidence"]["open_legs"]==[]
                 post(new,limits,{"id":ka,"max_quantity":1,"max_gross":"100000"})
                 blocked=launch_execution("RISK-FIXTURE",basket_settings)
                 assert blocked["checkpoint_status"]=="interrupted",blocked
