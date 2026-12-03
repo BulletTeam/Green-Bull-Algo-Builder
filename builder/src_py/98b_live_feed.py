@@ -124,15 +124,26 @@ class UpstoxFeed:
 LIVE_FEEDS = {"upstox": UpstoxFeed}
 
 
+def paper_provider(name):
+    if not isinstance(name, str) or not name:
+        raise ValueError("পেপার সেশনের জন্য ডেটা ব্রোকার নির্বাচন করুন")
+    if name not in LIVE_FEEDS:
+        raise ValueError("নির্বাচিত ব্রোকারের পেপার ফিড এখনো সমর্থিত নয়")
+    return name
+
+
+def paper_feed_binding(sess):
+    return {"provider": paper_provider(sess.get("feed")), "owner": sess["_uid"], "instrument": sess["inst"]}
+
+
 def make_feed(name, uid=None):
-    cls = LIVE_FEEDS.get(name)
-    if cls is None:
-        raise ValueError("এই ব্রোকারের ফিড এখনো নেই: %s" % name)
+    name = paper_provider(name)
+    cls = LIVE_FEEDS[name]
     src = DATA.get("src") or {}
     uid = get_current_user() if uid is None else uid
-    feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), "upstox_token.txt"))
+    feed = cls(os.path.join(src.get("db_dir") or os.getcwd(), name + "_token.txt"))
     if STORE is not None:
-        feed.token_fn = lambda: profile_token(uid, "upstox")
+        feed.token_fn = lambda: profile_token(uid, name)
     return feed
 
 
