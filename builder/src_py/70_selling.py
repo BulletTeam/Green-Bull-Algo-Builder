@@ -652,6 +652,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
+            x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
             x["t_out"] = t_end
             x["why"] = done_reason or "Square-off"
@@ -662,9 +663,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             gross += g
             costs += 2 * brk
             turn += (x["entry"] if x["act"] == "SELL" else x["exit"]) * x["qty"]
-            evidence=option_liquidity(D,(x["ex"],x["opt"],float(x["strike"])),x["t_in"],x["qty"],lot,slip)
+            key=(x["ex"],x["opt"],float(x["strike"]))
+            evidence=option_liquidity(D,key,x["t_in"],x["qty"],lot,slip)
+            exit_evidence=option_liquidity(D,key,x["t_out"],x["qty"],lot,slip)
             ltxt.append({"act": x["act"], "opt": x["opt"], "strike": x["strike"], "expiry": day_str(x["ex"]),
                          "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
+                         "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn

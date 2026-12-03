@@ -403,6 +403,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
         sell_turn = 0.0
         wsum = 0.0
         ltxt = []
+        exit_events = []
         raw_w = 0.0
         for (q_l, p_l, t_l, why) in legs:
             raw_w += p_l * q_l
@@ -413,10 +414,12 @@ def backtest(D, raw, light=False, progress=None, now=None):
             sell_turn += (ex_eff if side == 1 else entry_eff) * q_
             wsum += ex_eff * q_
             ltxt.append(dict(q=int(q_l), px=round(ex_eff, 2), t=hm_str(t_l), why=why))
+            exit_events.append(dict(minute=int(t_l), lots=int(q_l), quantity=int(q_), price=round(ex_eff,2),
+                                    kind="mark" if why=="OPEN" else "exit"))
         costs += G["charges_pct"] / 100.0 * sell_turn
         exit_eff = (legs[0][1] - side * slip) if len(legs) == 1 else (wsum / qty if qty else 0.0)
         return dict(exit_t=int(t[exit_idx]), exit_px=float(px), entry_eff=entry_eff, exit_eff=exit_eff,
-                    reason=reason, qty=qty, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
+                    reason=reason, qty=qty, exit_events=exit_events, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
                     bars=int(exit_idx - j + 1), mae=float(mae / raw_e * 100) if raw_e else 0.0,
                     mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
                     rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
@@ -522,12 +525,18 @@ def backtest(D, raw, light=False, progress=None, now=None):
                     continue
                 spot_px = float(B.c[ii])
             r = run_trade(cs, xs, ct, j, te, day_end, lot)
+            key=(ex,cs["opt"],float(stk))
+            entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
+            exit_details=[]
+            for event in r["exit_events"]:
+                evidence=option_liquidity(D,key,event["minute"],event["quantity"],lot,slip)
+                exit_details.append({**event,"time":hm_str(event["minute"]),"liquidity":evidence})
             trades.append({
                 "date": day_str(d), "case": cs["name"], "side": "%s %s %d" % (cs["action"], cs["opt"], stk),
                 "expiry": day_str(ex), "in": hm_str(te), "out": hm_str(r["exit_t"]),
                 "entry": round(r["entry_eff"], 2), "exit": round(r["exit_eff"], 2),
                 "reason": r["reason"], "lots": int(r["qty"] // max(lot, 1)), "qty": r["qty"],
-                "lot_size": int(lot), "liquidity": option_liquidity(D,(ex,cs["opt"],float(stk)),min(te,int(ct[0][j])),r["qty"],lot,slip),
+                "lot_size": int(lot), "liquidity": entry_evidence, "exit_details":exit_details,
                 "gross": round(r["gross"], 2), "costs": round(r["costs"], 2), "net": round(r["net"], 2),
                 "ret": round(r["ret"], 2), "spot": round(spot_px, 2), "bars": r["bars"],
                 "hold": max(int(D.base), int(r["exit_t"] - te)), "ib": int(ii), "mae": round(r["mae"], 2), "mfe": round(r["mfe"], 2),

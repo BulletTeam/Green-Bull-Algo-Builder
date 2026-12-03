@@ -359,6 +359,32 @@ def main():
                 page.locator('#app-panel').get_by_role('button',name='Close',exact=True).click()
                 assert page.evaluate("caches.keys().then(k=>k.length)")==0
                 print('LOCAL APP BROWSER PASS: worker registered, no CacheStorage, status panel',flush=True)
+                # Exercise the actual detail renderer with synthetic per-event evidence.
+                page.evaluate("""() => {
+                  const ev={volume:100,oi:200,candle_time:'09:15',contract_lot_size:65,state:'volume_observed_depth_unknown',estimated_entry_slippage:65};
+                  const ex={...ev,volume:50,candle_time:'09:20',estimated_entry_slippage:32.5};
+                  const t={side:'BUY CE 24000',expiry:'2026-12-10',in:'09:16',out:'09:22',entry:100,exit:110,lots:2,lot_size:65,qty:130,liquidity:ev,
+                    exit_details:[{kind:'exit',time:'09:21',price:108,lots:1,quantity:65,liquidity:ex},{kind:'mark',time:'09:22',price:112,lots:1,quantity:65,liquidity:null}]};
+                  const box=tradeLiquidityDetails(t);box.id='liq-fixture';document.body.append(box);
+                }""")
+                detail=page.locator('#liq-fixture tbody tr')
+                expect(detail).to_have_count(3)
+                expect(detail.nth(0)).to_contain_text('09:16')
+                expect(detail.nth(0)).to_contain_text('130')
+                expect(detail.nth(0)).to_contain_text('100 @ 09:15')
+                expect(detail.nth(1)).to_contain_text('50 @ 09:20')
+                expect(detail.nth(2)).to_contain_text('MTM (not exit)')
+                expect(detail.nth(2)).to_contain_text('Unknown')
+                page.evaluate("""() => {
+                  const l={act:'SELL',opt:'PE',strike:24000,expiry:'2026-12-17',in:'09:16',out:'09:21',entry:100,exit:90,lots:1,lot_size:50,qty:50,liquidity:null,exit_liquidity:{volume:0,state:'zero_volume'}};
+                  const box=tradeLiquidityDetails({basket:true,legs:[l]});box.id='liq-basket-fixture';document.body.append(box);
+                }""")
+                basket=page.locator('#liq-basket-fixture tbody tr')
+                expect(basket).to_have_count(2)
+                expect(basket.nth(0)).to_contain_text('2026-12-17')
+                expect(basket.nth(1)).to_contain_text('Zero volume')
+                page.evaluate("document.querySelector('#liq-fixture').remove();document.querySelector('#liq-basket-fixture').remove()")
+                print('TRADE DETAILS PASS: per-event and basket quantity/liquidity evidence',flush=True)
                 pages=page.evaluate("PAGES.map(p=>p[0])")
                 assert len(pages)==19
                 for tab in pages:
