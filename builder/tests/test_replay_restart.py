@@ -215,6 +215,27 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(gb.paper_provider("upstox"), "upstox")
         self.assertEqual(gb.paper_provider("groww"), "groww")
 
+    def test_multiple_checkpoints_same_owner_and_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dbpath=os.path.join(directory,"paper_replays.db")
+            with sqlite3.connect(dbpath) as db:
+                db.execute("CREATE TABLE runs(owner TEXT PRIMARY KEY,snapshot TEXT NOT NULL)")
+                db.execute("INSERT INTO runs VALUES(?,?)",("alice",json.dumps({"id":"old","status":"running"})))
+            store=gb.PaperReplayStore(directory)
+            try:
+                for sid in ("second","third"):
+                    store.save({"_uid":"alice","id":sid,"status":"running"},new=True)
+                store.cancel("alice","second")
+                store.save({"_uid":"alice","id":"second","status":"running"})
+                store.archived("alice","third")
+                self.assertEqual({s["id"]:s["status"] for _,s in store.pending()},
+                                 {"old":"running","second":"stopped"})
+            finally:store.close()
+            store=gb.PaperReplayStore(directory)
+            try:
+                self.assertEqual(len(store.pending()),2)
+            finally:store.close()
+
     def test_single_supervisor_and_owner_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
             store = gb.PaperReplayStore(directory)
@@ -222,9 +243,9 @@ class RestartTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     gb.PaperReplayStore(directory)
                 for owner in ("alice", "bob"):
-                    store.save({"_uid": owner, "status": "running"}, new=True)
-                store.cancel("alice")
-                store.save({"_uid": "alice", "status": "running"})
+                    store.save({"_uid": owner, "id":"run", "status": "running"}, new=True)
+                store.cancel("alice","run")
+                store.save({"_uid": "alice", "id":"run", "status": "running"})
                 self.assertEqual({u:s["status"] for u,s in store.pending()},
                                  {"alice":"stopped","bob":"running"})
             finally:
