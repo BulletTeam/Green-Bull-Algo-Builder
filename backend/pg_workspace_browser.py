@@ -402,6 +402,10 @@ def exercise_browser(pools,directory,root):
                     marker_source="groww_order_trade_observation",run_checkpoint=True,
                     instrument=["NSE","CASH","26000"],interval_seconds=60,
                     continuity_verified=False,expected_minutes=375,missing_minutes=374,matched_markers=1,
+                    payoff_basis=dict(source="confirmed_run_fill_basis",run_id=fixture_run,account_id=fixture_execution,
+                        session_day="2026-12-03",fees_included=False,execution_eligible=False,live_orders_enabled=False,
+                        state="scenario_available",spot=24001,anchor_ms=candle_ms+60000,assumed_iv_pct=20,assumed_rate=.07,
+                        legs=[dict(act="BUY",opt="CE",strike="25000",expiry="2026-12-10",qty=2,lot_size=65,premium="99",T_days=7)]),
                     chart=dict(generation="history",closed=[dict(start_ms=candle_ms,open=24000,high=24002,low=23999,close=24001)],current=None),
                     markers=[dict(kind="entry",time_ms=candle_ms+12000,source="groww_order_trade_observation",
                                   contract_label="BUY NIFTYTEST",quantity=2,premium="99")]))
@@ -410,6 +414,9 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart")).to_contain_text("Missing 374")
             expect(page.locator("#advancedRunChart [data-actual-marker]")).to_have_count(1)
             expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(0)
+            expect(page.locator("#advancedRunChart")).to_contain_text("Actual-fill position payoff")
+            expect(page.locator("#advancedRunChart")).to_contain_text("assumed 20% IV")
+            expect(page.locator("#advancedRunChart canvas")).to_have_count(2)
             page.unroute("**/api/workspace/trading/history",live_history_fixture)
             def live_stream_fixture(route):
                 action=route.request.url.rsplit("/",1)[-1]
