@@ -8,6 +8,19 @@ class Tests(unittest.TestCase):
         cutoff=datetime(2026,12,3,6,0,tzinfo=IST)
         self.assertEqual(groww_deadline(now,"2026-12-04T12:00:00+05:30"),cutoff)
         self.assertEqual(groww_deadline(now,"2026-12-02T21:00:00"),now+timedelta(hours=1))
+    def test_epoch_deadlines(self):
+        now = datetime(2026, 12, 2, 20, tzinfo=IST)
+        expiry = now + timedelta(hours=1)
+        seconds = int(expiry.timestamp())
+        self.assertEqual(groww_deadline(now, seconds), expiry)
+        self.assertEqual(groww_deadline(now, seconds * 1000 + 123),
+                         expiry + timedelta(milliseconds=123))
+        self.assertEqual(groww_deadline(now, seconds + 86400),
+                         now.replace(hour=6) + timedelta(days=1))
+        for invalid in (True, 3600, seconds * 10, seconds * 100, seconds * 1000000,
+                        int(now.timestamp()), float(seconds)):
+            self.assertIsNone(groww_deadline(now, invalid))
+
     def test_before_six_and_expired_unknown(self):
         now=datetime(2026,12,3,5,0,tzinfo=IST)
         self.assertEqual(groww_deadline(now,"2026-12-04T00:00:00+05:30"),now+timedelta(hours=1))

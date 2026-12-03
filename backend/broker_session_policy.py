@@ -15,12 +15,18 @@ def groww_deadline(now,expiry):
     """
     if not isinstance(now,datetime) or now.tzinfo is None:
         raise ValueError("aware current time required")
-    if not isinstance(expiry,str) or not 1<=len(expiry)<=128:
-        return None
     try:
-        exp=datetime.fromisoformat(expiry.replace("Z","+00:00"))
-        if exp.tzinfo is None:exp=exp.replace(tzinfo=IST)
-    except (ValueError,OverflowError):return None
+        if type(expiry) is int and 10**9 <= expiry < 10**10:
+            exp=datetime.fromtimestamp(expiry, UTC)
+        elif type(expiry) is int and 10**12 <= expiry < 10**13:
+            seconds, millis = divmod(expiry, 1000)
+            exp=datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=millis)
+        elif isinstance(expiry, str) and 1 <= len(expiry) <= 128:
+            exp=datetime.fromisoformat(expiry.replace("Z","+00:00"))
+            if exp.tzinfo is None:exp=exp.replace(tzinfo=IST)
+        else:
+            return None
+    except (ValueError,OverflowError,OSError):return None
     local=now.astimezone(IST)
     cutoff=local.replace(hour=6,minute=0,second=0,microsecond=0)
     if cutoff<=local:cutoff+=timedelta(days=1)

@@ -369,6 +369,31 @@ def exercise_workspace(pools,directory):
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
             assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
             assert opened.call_count==4
+        # A new desk runtime shares saved profiles and app sessions, but starts with
+        # empty broker caches. Count actual adapter calls per account and runtime.
+        fresh = PgIdentity(pools["identity"], pools["workspace"], pools["account"], load_key(directory))
+        fresh.groww_sessions.clock = lambda: groww_time
+        fresh_app = create_app(None, origin, auth=fresh)
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            new = stack.enter_context(TestClient(fresh_app, base_url=origin, headers={"Origin": origin}))
+            new.cookies.update(o.cookies)
+            groww = stack.enter_context(patch("pg_workspace.groww_saved_fetch_once", return_value=(
+                {**groww_report(), "complete": True}, "synthetic-issued-token",
+                int((groww_time + timedelta(hours=2)).timestamp()) * 1000)))
+            kotak = stack.enter_context(patch("pg_workspace.kotak_open_read_session", return_value=(
+                "https://cis.kotaksecurities.com", {"Auth": "synthetic-session"}, {**report(), "complete": True})))
+            assert post(o, connect, {"id": ga})["status"] == "connected_read_only"
+            for account_id in (ga, ka):
+                assert post(o, connect, {"id": account_id})["status"] == "session_retained"
+                assert post(new, connect, {"id": account_id})["status"] == "connected_read_only"
+            post(new, "/api/auth/logout", {})
+            post(new, "/api/auth/login", {"username": "owner", "password": "ci-fixture-password-123"})
+            for account_id in (ga, ka):
+                assert post(new, connect, {"id": account_id})["status"] == "session_retained"
+            assert groww.call_count == 2 and all(call.args[2] is None for call in groww.call_args_list)
+            kotak.assert_called_once()
+            o.cookies.update(new.cookies)
         post(o,"/api/workspace/brokers/clear",{"id":ga})
         post(o,"/api/workspace/brokers/clear",{"id":ka})
         post(o,connect,{"id":ga},404)
