@@ -202,6 +202,12 @@ def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,excha
                 raise ValueError("model order blocked by configured policy")
             state=record_paper_event(c,owner,SimulationEvent(owner,account,rid,
                     uuid5(rid,"paper-model-fill"),0,"fill",i.quantity,i.limit_price))
+        if verify_only and (not isinstance(state,dict) or state.get("execution_mode")!="paper"
+                or state.get("synthetic_only") is not True
+                or state.get("live_orders_enabled") is not False
+                or state.get("request_id")!=str(rid) or state.get("account_id")!=str(account)
+                or state.get("remaining_quantity")!=0):
+            raise ValueError("saved model fill scope or provenance mismatch")
         if (state is None or state["state"]!="simulated_filled" or state["filled_quantity"]!=i.quantity
                 or Decimal(state["filled_notional"])!=Decimal(i.limit_price)*i.quantity):
             raise ValueError("model order ledger does not reconcile")
