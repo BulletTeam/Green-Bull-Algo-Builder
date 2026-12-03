@@ -97,7 +97,7 @@ def paper_archive_trades(session):
 
 
 def paper_archive_state(session):
-    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery")
+    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why", "feed_recovery", "feed")
     state = {key: clean(session[key]) for key in keys if key in session}
     if "today" in state:
         state["today"] = [t for t in state["today"] if t["open"]]
