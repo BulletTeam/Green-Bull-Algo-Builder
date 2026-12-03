@@ -341,6 +341,13 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
         if (contract!=entry["contract"] or terms["side"]==entry["terms"]["side"]
                 or terms["product"]!=entry["terms"]["product"]):
             raise ValueError("live exit contract or side mismatch")
+        # Under the same owner lock, consume confirmed actual position, not
+        # requested entry quantity. Existing staged attempts remain idempotent.
+        from .order_intents import validate_confirmed_exit
+        state=read_live_run_state(c,owner,run_id)
+        leg=next(x for x in state["legs"] if x["leg_id"]==str(leg_id))
+        validate_confirmed_exit(leg["entry_side"],leg["remaining_quantity"],
+            terms["side"],terms["quantity"],pending=bool(leg["pending_bindings"]))
     q(c,"""INSERT INTO gb_private.broker_run_attempts(owner_id,run_id,account_id,attempt_id,
          leg_id,event_index,session_day,order_reference,terms,contract)
          VALUES(:u,:r,:a,:b,:leg,:idx,CAST(:d AS date),:ref,CAST(:t AS jsonb),CAST(:contract AS jsonb))""",
