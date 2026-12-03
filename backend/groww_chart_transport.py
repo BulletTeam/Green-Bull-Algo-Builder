@@ -78,15 +78,24 @@ class _Relay:
 
 
 def chart_factory(token, ucc, *, seconds=120, startup_seconds=15, child=sdk_child):
+    return _relay_factory(token, ucc, seconds, 120, startup_seconds, child)
+
+
+def market_chart_factory(token, ucc, *, seconds, startup_seconds=15, child=sdk_child):
+    from groww_market_window import MAX_MARKET_SECONDS
+    return _relay_factory(token, ucc, seconds, MAX_MARKET_SECONDS, startup_seconds, child)
+
+
+def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
     """Return an inbox factory for MarketDataEngine.start_groww(callback_mode=True).
 
     Only a trusted caller may obtain the token and bind it to a verified owner.
-    Bounded diagnostic sessions, not an all-day broker session manager.
+    One bounded observation window, not an automatic broker session manager.
     """
     import re
     if not isinstance(token,str) or not 1<=len(token)<=4096 or not isinstance(ucc,str) or not re.fullmatch('[A-Za-z0-9]{1,64}',ucc):
         raise ValueError('invalid broker credentials')
-    if type(seconds) is not int or not 5<=seconds<=120 or type(startup_seconds) is not int or not 1<=startup_seconds<=30:
+    if type(seconds) is not int or not 5<=seconds<=maximum or type(startup_seconds) is not int or not 1<=startup_seconds<=30:
         raise ValueError('invalid transport duration')
 
     # The entire diagnostic, including retries, shares one absolute deadline.
