@@ -10,6 +10,7 @@ from pg_identity import PgIdentity
 from desk_identity_api import create_app
 from pg_market import read_plan,report,apply_plan,coverage
 from gb_ai_journal import snapshot
+from gb_history_batch import prepare as prepare_history, execute as execute_history
 from equity_ingest import SCHEMA
 
 def exercise_market(pools,root):
@@ -92,8 +93,21 @@ def exercise_market(pools,root):
         with sqlite3.connect(path) as db:
             db.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',?,?,?,?,1000,NULL,NULL,NULL,'2025-10-01T18:00:00+05:30')",
                            [("INE000B01002",(date(2025,1,1)+timedelta(days=i)).isoformat(),100+i,100+i,100+i,100+i) for i in range(266)])
-        extended=read_plan(path,"daily",["INE000B01002"],"2025-01-01","2025-09-30")
-        assert apply_plan(pool,extended,report(extended)["sha256"])["state"]=="imported"
+        manifest,plans=prepare_history(path,["INE000B01002"],"2024-02-01","2025-09-30",
+            date(2026,1,1),read=read_plan,report=report)
+        assert manifest["observations"]==266 and len(plans)==2
+        assert all(w["observations"]>0 for w in manifest["windows"])
+        before=coverage(reader)["observations"]
+        try:
+            execute_history(manifest,plans,"wrong",report=report,apply=lambda p,h:apply_plan(pool,p,h))
+            raise AssertionError("Unapproved manifest accepted")
+        except ValueError:pass
+        assert coverage(reader)["observations"]==before
+        imported=execute_history(manifest,plans,manifest["sha256"],report=report,apply=lambda p,h:apply_plan(pool,p,h))
+        assert imported["state"]=="complete" and all(w["state"]=="imported" for w in imported["windows"])
+        retry=execute_history(manifest,plans,manifest["sha256"],report=report,apply=lambda p,h:apply_plan(pool,p,h))
+        assert retry["state"]=="complete" and all(w["state"]=="already_imported" for w in retry["windows"])
+        assert coverage(reader)["observations"]==before+266
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         full=c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None})
         assert full.status_code==200,full.text
