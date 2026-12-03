@@ -159,7 +159,7 @@ def start_replay_supervisor(directory):
         if sess["status"] != "running":
             archive_replay(sess)
             continue
-        sess["_prev"] = {_tkey(t): (bool(t["open"]), len(t.get("legs") or [None]))
+        sess["_prev"] = {_tkey(t): (bool(t["open"]), paper_progress_count(t))
                          for t in sess["today"]}
         launch_replay(sess, dataset, recovering=True)
 
