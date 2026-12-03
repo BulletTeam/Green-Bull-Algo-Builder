@@ -1,4 +1,8 @@
 import unittest
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
 from dataclasses import replace
 from time import monotonic, sleep
 from uuid import uuid4
@@ -153,6 +157,64 @@ class Tests(unittest.TestCase):
         r=w.simulate_event(self.event(i,'confirm_cancelled',2))
         self.assertEqual((r['state'],r['filled_quantity'],r['filled_notional']),('simulated_cancelled',1,'100'))
         self.assertTrue(r['synthetic_only'] and not r['execution_eligible'])
+
+    def test_durable_restart_dedup_reconcile_and_latch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w=self.worker(journal_dir=directory)
+            i=self.intent(quantity=5)
+            w.submit(i);w.start();self.drain(w)
+            e=self.event(i,'fill',quantity=2,price='99.50')
+            w.simulate_event(e)
+            with self.assertRaises(BlockingIOError):self.worker(journal_dir=directory)
+            w.close()
+            w=self.worker(journal_dir=directory)
+            r=w.status(i.request_id)
+            self.assertEqual((r['state'],r['version'],r['filled_quantity'],r['filled_notional']),
+                             ('simulated_unknown',2,2,'199.00'))
+            self.assertEqual(w.submit(i),r)
+            self.assertEqual(w.simulate_event(e),r)
+            with self.assertRaisesRegex(ValueError,'stale'):
+                w.simulate_event(self.event(i,'confirm_open',1))
+            w.simulate_event(self.event(i,'confirm_cancelled',2))
+            w.emergency_stop();w.close()
+            w=self.worker(journal_dir=directory)
+            self.assertTrue(w.metrics()['emergency_latched'])
+            self.assertEqual(w.status(i.request_id)['state'],'simulated_cancelled')
+            with self.assertRaisesRegex(ValueError,'unavailable'):w.submit(self.intent())
+            w.close()
+            with self.assertRaisesRegex(ValueError,'scope'):
+                PriorityOrderWorker(uuid4(),self.account,journal_dir=directory)
+
+    def test_abrupt_exit_never_replays_pending_intent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            i=self.intent()
+            script="""import sys,os
+from uuid import UUID
+from priority_order_worker import PriorityOrderWorker,Intent
+d,o,a,r=sys.argv[1:]
+w=PriorityOrderWorker(UUID(o),UUID(a),journal_dir=d,max_quantity=10,max_gross='1000')
+w.submit(Intent(UUID(o),UUID(a),UUID(r),'TEST','NSE','buy',2,'100'))
+os._exit(0)
+"""
+            subprocess.run([sys.executable,'-c',script,directory,str(i.owner),str(i.account),str(i.request_id)],
+                           cwd=Path(__file__).resolve().parent,check=True,timeout=10)
+            w=self.worker(journal_dir=directory)
+            r=w.submit(i)
+            self.assertEqual((r['state'],r['reason']),('blocked','restart_pending_not_replayed'))
+            self.assertEqual(w.metrics()['pending'],0)
+            w.close()
+
+    def test_journal_failure_blocks_new_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            w=self.worker(journal_dir=directory)
+            i=self.intent()
+            def fail(*args,**kwargs):raise OSError('fixture')
+            w.journal.save=fail
+            with self.assertRaisesRegex(RuntimeError,'journal unavailable'):w.submit(i)
+            self.assertIsNone(w.status(i.request_id))
+            self.assertTrue(w.metrics()['journal_failed'])
+            with self.assertRaisesRegex(ValueError,'unavailable'):w.submit(self.intent())
+            w.close()
 
 
 if __name__=='__main__':unittest.main()
