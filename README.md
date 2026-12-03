@@ -745,3 +745,8 @@ Open Payoff & Risk to load listed dates from the public Groww instrument catalog
 ## Open Paper position payoff
 
 Show Trades on Chart displays open-position payoff when a bound Paper run has reconciled simulated fills and a completed spot bar for the checkpoint. Partial exits reduce the displayed quantity. The chart lists per-leg entry costs; closed legs and fees are excluded.
+
+
+## Reconciled Paper chart markers — issue #95
+
+PR #98 merged at `7b1074993467e30236193e3b0d9e6524f339be2e` after exact-head integrated CI 47155156537 and Android CI 47155156609 passed. Merged-head workflows 47157280789 and 47157282163 were in progress when this follow-up was prepared. Development branch `dev/reconciled-paper-chart-evidence` records stable per-intent chart markers only after reconciling simulated filled quantity and notional, in the same checkpoint transaction as open-leg payoff. The owner-scoped chart prefers this evidence, labels simulated versus legacy model markers, rejects malformed new evidence without model fallback, and retains the existing chart renderer and 400-marker display bound. Old checkpoints remain readable and explicitly labeled. Unit regression added; dedicated PostgreSQL integration assertion could not be updated through the connector and remains outstanding. Fresh exact-head CI required. No schema change, live broker order, production migration, deployment or claim of real fill certification. The underlying evaluator still produces modeled candle fills: this is not full authoritative event-driven Paper/Live parity.

@@ -273,10 +273,13 @@ async function readRunChart(){
   if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')
    out.append(node('p','Committed simulated orders: '+r.execution_evidence.committed_orders+' · Not broker fills'));
   appendRunPayoff(out,r);
+  if(r.marker_source==='paper_model_ledger')out.append(node('p','Markers: reconciled simulated fill ledger · Not broker fills'));
+  else if(r.marker_source==='unavailable')out.append(node('p','Committed marker evidence unavailable; no model fallback'));
+  else out.append(node('p','Markers: legacy model snapshot · Not reconciled fills'));
   if(!r.markers.length)out.append(node('p','No saved trade markers'));
   for(const m of r.markers){
    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.time_ms));
-   out.append(node('p',time+' IST · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Model premium ₹'+m.premium));
+   out.append(node('p',time+' IST · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+(m.source==='paper_model_ledger'?' · Simulated fill premium ₹':' · Model premium ₹')+m.premium));
   }
   out.append(node('p','Only exact candle timestamps are marked on the underlying chart. Option premiums are not plotted on the spot price axis.'+(r.markers_truncated?' · Marker list limited.':'')));
   if(r.checkpoint_status==='running')runChartTimer=setTimeout(()=>{if(gen===epoch&&rev===runChartRevision)readRunChart();},5000);

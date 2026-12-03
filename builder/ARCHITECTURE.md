@@ -692,3 +692,8 @@ openPayoff loads public catalog metadata on first open, respects a session opt-o
 ## Open Paper position payoff
 
 commit_model_orders projects remaining quantities per trade identity after verifying cumulative fill quantity and notional against the PostgreSQL lifecycle. It saves open_legs in the same owner-scoped checkpoint transaction. The authenticated run chart uses the checked-in Builder renderer with local slider state. Older checkpoints and missing or stale spot samples have explicit unavailable states. No new route, provider connection or schema change.
+
+
+## Reconciled Paper chart markers — issue #95
+
+PR #98 merged at `7b1074993467e30236193e3b0d9e6524f339be2e` after exact-head integrated CI 47155156537 and Android CI 47155156609 passed. Merged-head workflows 47157280789 and 47157282163 were in progress when this follow-up was prepared. Development branch `dev/reconciled-paper-chart-evidence` records stable per-intent chart markers only after reconciling simulated filled quantity and notional, in the same checkpoint transaction as open-leg payoff. The owner-scoped chart prefers this evidence, labels simulated versus legacy model markers, rejects malformed new evidence without model fallback, and retains the existing chart renderer and 400-marker display bound. Old checkpoints remain readable and explicitly labeled. Unit regression added; dedicated PostgreSQL integration assertion could not be updated through the connector and remains outstanding. Fresh exact-head CI required. No schema change, live broker order, production migration, deployment or claim of real fill certification. The underlying evaluator still produces modeled candle fills: this is not full authoritative event-driven Paper/Live parity.
