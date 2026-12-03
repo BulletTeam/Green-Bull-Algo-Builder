@@ -142,3 +142,34 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"transport busy"):
             self.feed.spot_today(self.key)
         self.assertFalse(self.calls)
+
+    def test_explicit_two_expiry_feed_and_exact_option_reads(self):
+        rows=catalog()
+        for side,token in (('CE','102'),('PE','103')):
+            near=rows['NSE-FIXTURE-'+side]
+            far=dict(near,groww_symbol='NSE-FAR-'+side,exchange_token=token,
+                     expiry_date_raw='2026-12-17',lot_size_raw='75')
+            rows[far['groww_symbol']]=far
+        self.feed.catalog_loader=lambda:rows
+        _,near=self.feed.contracts(self.key)
+        self.assertEqual(len(near),2)
+        with self.assertRaisesRegex(ValueError,'option mapping mismatch'):
+            self.feed.option_today('NSE-FAR-CE')
+        _,both=self.feed.contracts(self.key,expiry_count=2)
+        self.assertEqual({(c['expiry'],c['lot_size']) for c in both},
+                         {('2026-12-10',65),('2026-12-17',75)})
+        self.assertEqual(len(self.feed.option_today('NSE-FAR-CE')[1]),2)
+        self.assertEqual(self.calls[-1][2]['groww_symbol'],'NSE-FAR-CE')
+        self.feed.contracts(self.key)
+        with self.assertRaisesRegex(ValueError,'option mapping mismatch'):
+            self.feed.option_today('NSE-FAR-CE')
+
+    def test_failed_expiry_selection_invalidates_mapping(self):
+        self.feed.contracts(self.key)
+        with self.assertRaisesRegex(ValueError,'insufficient_listed_expiries'):
+            self.feed.contracts(self.key,expiry_count=2)
+        with self.assertRaisesRegex(ValueError,'option mapping mismatch'):
+            self.feed.option_today('NSE-FIXTURE-CE')
+        with self.assertRaisesRegex(ValueError,'spot mapping mismatch'):
+            self.feed.spot_today(self.key)
+        self.assertFalse(self.calls)
