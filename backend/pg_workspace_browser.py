@@ -358,6 +358,14 @@ def exercise_browser(pools,directory,root):
                     name="ACTUAL-RENDERER-FIXTURE",execution_mode="live",status="interrupted",
                     version=1,stop_requested=True,recovery_candidate=False)],"truncated":False,
                     "live_orders_enabled":False})
+            fixture_attempt="00000000-0000-4000-8000-000000000004"
+            pending=[fixture_attempt]
+            def live_reconcile_fixture(route):
+                assert route.request.post_data_json=={"run_id":fixture_run,"attempt_id":fixture_attempt}
+                pending.clear()
+                route.fulfill(json=dict(run_id=fixture_run,attempt_id=fixture_attempt,
+                    state="open",pending_bindings=[],execution_mode="live",
+                    source="live_run_broker_evidence",execution_eligible=False,live_orders_enabled=False))
             def live_chart_fixture(route):
                 assert route.request.post_data_json=={"run_id":fixture_run}
                 route.fulfill(json=dict(run_id=fixture_run,instrument="N50",execution_mode="live",
@@ -366,7 +374,7 @@ def exercise_browser(pools,directory,root):
                                        execution_account_id=fixture_execution),
                     execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
                         account_id=fixture_execution,execution_mode="live",live_orders_enabled=False,
-                        recorded_attempts=1,pending_bindings=[],state="open",realized_gross="0",
+                        recorded_attempts=1,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0",
                         legs=[dict(contract=dict(symbol="NIFTYTEST"),entry_quantity=2,
                                    remaining_quantity=2,state="open")]),
                     markers=[dict(id="actual-fixture",kind="entry",time_ms=1796272200000,
@@ -384,6 +392,11 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart")).to_contain_text("Verified spot candles unavailable")
             expect(page.locator("#runStreamPanel")).to_be_hidden()
             expect(page.locator("#advancedTradeActions")).to_be_hidden()
+            page.route("**/api/workspace/trading/reconcile",live_reconcile_fixture)
+            page.get_by_role("button",name="Reconcile selected order").click()
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("Pending reconciliation: 0")
+            expect(page.get_by_role("button",name="Reconcile selected order")).to_have_count(0)
+            page.unroute("**/api/workspace/trading/reconcile",live_reconcile_fixture)
             page.locator("#advancedBack").click()
             page.unroute("**/api/workspace/trading/runs",live_runs_fixture)
             page.unroute("**/api/workspace/trading/chart",live_chart_fixture)
