@@ -59,13 +59,21 @@ def _tkey(t):
     return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
 
+def paper_progress_count(t):
+    legs=t.get("legs") or [None]
+    if not t.get("basket"):
+        return len(legs)
+    return len(legs)+sum(1 for lg in legs for e in lg.get("exit_details",[])
+                         if e.get("kind")=="exit" and e.get("why") in ("T1","T2"))
+
+
 def paper_diff(sess, today, now):
     """আগের টিকের সাথে তুলনা করে ঘটনা-লগ (ENTRY / PARTIAL / EXIT) বানায়।"""
     prev = sess.get("_prev", {})
     cur = {}
     for t in today:
         k = _tkey(t)
-        nl = len(t["legs"]) if t.get("legs") else 1
+        nl = paper_progress_count(t)
         cur[k] = (bool(t["open"]), nl)
         if k not in prev:
             paper_event(sess, now, "ENTRY", "%s %s | ইন %s @ %.2f | %d লট" % (t["case"], t["side"], t["in"], t["entry"], t["lots"]))
