@@ -190,6 +190,23 @@ def reconcile_order_observation(binding,account_id,current,previous=None):
     return current
 
 
+def validate_confirmed_exit(entry_side,remaining_quantity,side,quantity,*,pending=False):
+    """Common Paper/Live close guard, independent of transport or price.
+
+    The caller must use authenticated leg-scoped evidence. A pending order
+    cannot grant capacity for a subsequent new exit. Never round quantities.
+    """
+    if (entry_side not in ("buy","sell") or side not in ("buy","sell")
+            or type(remaining_quantity) is not int or not 0<=remaining_quantity<=999999999
+            or type(quantity) is not int or not 0<quantity<=999999999
+            or type(pending) is not bool):
+        raise ValueError("invalid confirmed exit quantity")
+    if pending:raise ValueError("prior leg order awaiting reconciliation")
+    if side==entry_side or quantity>remaining_quantity:
+        raise ValueError("wrong side or over-exit of confirmed position")
+    return quantity
+
+
 def apply_position_fill(position,*,phase,side,quantity,notional):
     """Mode-neutral accounting for one explicitly identified strategy leg.
 
@@ -218,9 +235,8 @@ def apply_position_fill(position,*,phase,side,quantity,notional):
             p["remaining_quantity"]+=quantity
             p["entry_notional"]+=notional
         else:
-            if side==p["side"] or quantity>p["remaining_quantity"]:
-                raise ValueError("wrong side or over-exit of confirmed position")
-            p["remaining_quantity"]-=quantity
+            p["remaining_quantity"]-=validate_confirmed_exit(
+                p["side"],p["remaining_quantity"],side,quantity)
             p["exit_notional"]+=notional
     return p
 
