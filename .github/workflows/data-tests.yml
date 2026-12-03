@@ -41,6 +41,7 @@ jobs:
           python -m unittest discover -s builder/tests -v
           node backend/test_data_center_ui.js
           node backend/test_broker_settings_ui.js
+          node backend/test_payoff_workspace_ui.js
       - name: Integrated AI smoke checks
         run: python backend/ai_v4_smoke.py
       - name: Mobile Chromium browser test
