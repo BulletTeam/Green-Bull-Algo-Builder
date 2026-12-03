@@ -590,6 +590,60 @@ class WorkspaceMixin:
         with self.workspace(token) as (c,owner):
             return request_stop(c,owner,uid(b["run_id"]))
 
+    def _run_observation_scope(self,c,owner,run_id):
+        from datetime import date
+        from hashlib import sha256
+        from groww_paper_candles import IST
+        row=q(c,"""SELECT instrument,route_binding,snapshot,execution_mode
+            FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
+            u=owner,r=run_id).mappings().first()
+        if row is None:raise Denied("not_found")
+        s=row["snapshot"];route=row["route_binding"];role=route["source_role"]
+        now=self.groww_sessions.clock()
+        day=(now.astimezone(IST).date()-date(1970,1,1)).days
+        if row["execution_mode"]!="paper" or s.get("feed_day")!=day:
+            raise Denied("run_observation_unavailable")
+        spot=s.get("chart_spot")
+        identity={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(row["instrument"])
+        if (not isinstance(spot,dict) or identity is None or
+                (spot.get("exchange"),spot.get("trading_symbol"))!=identity
+                or spot.get("segment")!="CASH" or spot.get("groww_symbol")!="-".join(identity)):
+            raise Denied("run_observation_unavailable")
+        sub={k:spot[k] for k in ("exchange","segment","exchange_token")}
+        GrowwLtpSnapshots([sub])
+        mid=uid(route["data_account_id" if role=="primary" else "backup_account_id"])
+        override={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")} if route["scope"]=="temporary_override" else None
+        ucc,envelope,issued,status,binding=self._paper_route_selection(c,owner,mid,route["revision"],role,override)
+        if binding!=route:raise Denied("stale_or_missing")
+        rev=sha256(issued+run_id.bytes).hexdigest()
+        instrument=tuple(sub[k] for k in ("exchange","segment","exchange_token"))
+        return FeedKey(owner,mid,"groww"),rev,instrument,status,ucc,now
+
+    def start_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,inst,status,ucc,now=self._run_observation_scope(c,owner,run_id)
+            seconds=market_window_seconds(now,status.expires_at)
+            factory=market_chart_factory(status.access,ucc,seconds=seconds)
+            started=self.chart_sessions.start(key,rev,inst,60,factory,mode="strategy_run_observation")
+        return {"run_id":str(run_id),"started":started,"max_session_seconds":seconds,
+                "data_account_id":str(key.account),"execution_eligible":False,"live_orders_enabled":False}
+
+    def read_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
+            result=self.chart_sessions.snapshot(key,rev)
+        return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
+                "execution_eligible":False,"live_orders_enabled":False}
+
+    def stop_run_observation(self,token,b):
+        run_id=uid(b["run_id"])
+        with self.workspace(token) as (c,owner):
+            key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
+            stopped=self.chart_sessions.stop(key,rev)
+        return {"run_id":str(run_id),"stopped":stopped,"live_orders_enabled":False}
+
     def bound_paper_chart(self,token,b):
         from pg_paper_checkpoints import read_chart
         with self.workspace(token) as (c,owner):

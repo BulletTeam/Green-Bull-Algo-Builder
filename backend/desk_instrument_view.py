@@ -15,7 +15,7 @@ INSTRUMENT_HTML = """
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
 <p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
 <div id="advancedChartMount"></div>
-<div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div></div>
+<div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
 <section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
 <p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
@@ -156,9 +156,54 @@ function openTicket(side,origin){
  $('ticketPreview').disabled=!instrumentAccounts.length;
  showInstrumentPage('orderTicket');
 }
-let runChartSelection=null,runChartRevision=0,runChartRenderer=null;
+let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runChartTimer=null;
+let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null;
+function clearRunStream(){
+ runStreamRevision++;clearTimeout(runStreamTimer);runStreamTimer=null;runStreamRenderer=null;
+ $('runStreamChart').replaceChildren();$('runStreamStatus').textContent='';
+ $('runStreamStart').disabled=false;$('runStreamStop').disabled=true;
+}
+async function runStream(action,expected=null){
+ const item=runChartSelection;if(!item||$('workspace').hidden)return;
+ if(expected!==null&&expected!==runStreamRevision)return;
+ clearTimeout(runStreamTimer);runStreamTimer=null;
+ const gen=epoch,rev=action==='read'?runStreamRevision:++runStreamRevision;
+ const current=()=>gen===epoch&&rev===runStreamRevision&&runChartSelection===item;
+ if(action!=='read'){$('runStreamStart').disabled=true;$('runStreamStop').disabled=true;}
+ try{
+  const r=await api('/api/workspace/trading/stream/'+action,{run_id:item.run_id});
+  if(!current())return;
+  if(r.run_id!==item.run_id||r.live_orders_enabled!==false)throw Error('Unexpected stream identity');
+  if(action==='start'){
+   $('runStreamStatus').textContent='Connecting to verified run data account…';$('runStreamStop').disabled=false;
+   await runStream('read',rev);return;
+  }
+  if(action==='stop'){
+   if(!r.stopped)throw Error('Stream stopping; retry stop');
+   clearRunStream();$('runStreamStatus').textContent='Observations stopped';return;
+  }
+  if(r.chart){
+   if(!runStreamRenderer)runStreamRenderer=new DeskCandleChart($('runStreamChart'));
+   runStreamRenderer.update(r);
+   const second=r.chart.last_observed_second;
+   $('runStreamStatus').textContent='Observed only · '+(second?'1s O/H/L/C '+[second.open,second.high,second.low,second.close].join(' / '):'Waiting for observation')+
+     ' · No verified continuity · Account '+r.data_account_id;
+  }else{
+   runStreamRenderer=null;$('runStreamChart').replaceChildren();
+   $('runStreamStatus').textContent='No recent observation · '+r.state;
+  }
+  if(['receiving','connecting','stopping'].includes(r.state)){
+   $('runStreamStop').disabled=false;runStreamTimer=setTimeout(()=>runStream('read',rev),2000);
+  }else{$('runStreamStart').disabled=false;$('runStreamStop').disabled=true;}
+ }catch(e){
+  if(current()){runStreamRenderer=null;$('runStreamChart').replaceChildren();$('runStreamStatus').textContent=e.message;
+   $('runStreamStart').disabled=false;$('runStreamStop').disabled=false;}
+ }
+}
+$('runStreamStart').onclick=()=>runStream('start');
+$('runStreamStop').onclick=()=>runStream('stop');
 function clearRunChart(){
- runChartRevision++;runChartSelection=null;runChartRenderer=null;
+ runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer=null;
  $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
  $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
  $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;
@@ -166,6 +211,7 @@ function clearRunChart(){
 }
 async function readRunChart(){
  const item=runChartSelection;if(!item||$('workspace').hidden)return;
+ clearTimeout(runChartTimer);runChartTimer=null;
  const gen=epoch,rev=++runChartRevision,btn=$('advancedRunRefresh');btn.disabled=true;
  $('advancedRunStatus').textContent='Reading saved run checkpoint…';
  try{
@@ -186,6 +232,7 @@ async function readRunChart(){
    out.append(node('p',time+' IST · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Model premium ₹'+m.premium));
   }
   out.append(node('p','Only exact candle timestamps are marked on the underlying chart. Option premiums are not plotted on the spot price axis.'+(r.markers_truncated?' · Marker list limited.':'')));
+  if(r.checkpoint_status==='running')runChartTimer=setTimeout(()=>{if(gen===epoch&&rev===runChartRevision)readRunChart();},5000);
  }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===runChartRevision)btn.disabled=false;}
 }

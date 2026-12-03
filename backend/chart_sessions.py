@@ -15,7 +15,7 @@ class ChartSessions:
         self.closed=False
 
     def start(self,key,revision,instrument,interval,factory,*,mode='bounded_diagnostic'):
-        if mode not in ('bounded_diagnostic','market_window_observation'):
+        if mode not in ('bounded_diagnostic','market_window_observation','strategy_run_observation'):
             raise ValueError('invalid_chart_mode')
         if type(interval) is not int or interval not in CHART_INTERVALS:
             raise ValueError('invalid_interval')
@@ -48,10 +48,10 @@ class ChartSessions:
             return {'state':status['state'] if status else 'inactive','instrument':list(instrument),
                     'interval_seconds':interval,'mode':mode,'chart':chart,'execution_eligible':False}
 
-    def stop(self,key):
+    def stop(self,key,revision=None):
         with self.lock:
             current=self.sessions.get(key)
-            if current is None:return True
+            if current is None or (revision is not None and current[0]!=revision):return True
             stopped=self.engine.stop(key,current[0],timeout=.1)
             if stopped:del self.sessions[key]
             return stopped

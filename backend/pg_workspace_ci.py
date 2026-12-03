@@ -649,6 +649,43 @@ def exercise_workspace(pools,directory):
                 assert chart["run_id"]==started["run_id"] and chart["execution_mode"]=="paper"
                 assert chart["instrument"]=="N50" and chart["route_binding"]["execution_account_id"]==ka
                 assert len(chart["bars"])==2 and chart["bars"][0]["close"]==24000
+                assert saved["snapshot"]["chart_spot"]["exchange_token"]=="26000"
+                run_stream="/api/workspace/trading/stream/"
+                rb={"run_id":started["run_id"]}
+                def run_factory(*args,**kwargs):
+                    assert args==("synthetic-issued-token","GROWWFIXTURE")
+                    def open_feed(inbox):
+                        class ExactFeed:
+                            def subscribe_ltp(self,instruments,on_data_received):
+                                assert instruments==[{"exchange":"NSE","segment":"CASH","exchange_token":"26000"}]
+                                self.callback=on_data_received
+                            def get_ltp(self):return self.data
+                        f=ExactFeed();inbox.subscribe(f)
+                        stamp=time.time_ns()//1000000
+                        f.data={"ltp":{"NSE":{"CASH":{"26000":{"tsInMillis":stamp,"ltp":24001}}}}}
+                        f.callback(None)
+                        return lambda:None
+                    return open_feed
+                with patch("pg_workspace.market_chart_factory",side_effect=run_factory) as factory:
+                    post(a,run_stream+"start",rb,404)
+                    post(a,run_stream+"read",rb,404)
+                    post(new,run_stream+"start",{**rb,"exchange_token":"2885"},400)
+                    factory.assert_not_called()
+                    assert post(new,run_stream+"start",rb)["started"]
+                    deadline=time.monotonic()+1.5
+                    observed=post(new,run_stream+"read",rb)
+                    while not observed["chart"] and time.monotonic()<deadline:
+                        time.sleep(.01);observed=post(new,run_stream+"read",rb)
+                    assert observed["mode"]=="strategy_run_observation" and observed["run_id"]==rb["run_id"]
+                    assert observed["chart"]["current"]["interval_ms"]==60000
+                    assert observed["chart"]["last_observed_second"]["interval_ms"]==1000
+                    assert observed["chart"]["current"]["close"]=="24001"
+                    assert observed["data_account_id"]==ga and not observed["execution_eligible"]
+                    assert post(new,chart_read,{"id":ga})["chart"] is None
+                    post(a,run_stream+"stop",rb,404)
+                    deadline=time.monotonic()+2
+                    while not post(new,run_stream+"stop",rb)["stopped"] and time.monotonic()<deadline:time.sleep(.01)
+                    assert post(new,run_stream+"read",rb)["chart"] is None
                 assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
                 assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
                 assert not a.get(runs).json()["items"]
