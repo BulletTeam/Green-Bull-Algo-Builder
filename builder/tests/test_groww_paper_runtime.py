@@ -141,3 +141,59 @@ class GrowwBuilderTests(unittest.TestCase):
             self.state.refresh(self.minute+1)
         self.assertEqual(self.state.opt,before)
         self.assertEqual(self.calls,["NSE-NIFTY"])
+
+    def test_single_leg_dynamic_window_uses_bound_feed(self):
+        st=gb.default_settings()
+        st["cases"][0]["strike"].update(mode="prem",prem=100,search_steps=2)
+        self.assertEqual(gb.bound_basket_offsets(st | {"cases":[dict(st["cases"][0],legs=[gb.leg_from_case(st["cases"][0])])]}),[])
+        st["cases"][0]["legs"]=[gb.leg_from_case(st["cases"][0])]
+        self.assertEqual(gb.bound_basket_dynamic(st),[("CE",2,"near")])
+        st["cases"][0]["legs"][0]["strike"]["mode"]="delta"
+        self.assertEqual(gb.bound_basket_dynamic(st),[("CE",2,"near")])
+        st["cases"][0]["legs"][0]["strike"]["delta"]=2
+        with self.assertRaisesRegex(ValueError,"Invalid single-leg dynamic"):
+            gb.bound_basket_offsets(st)
+
+    def test_single_leg_backtest_and_paper_select_same_premium(self):
+        rows=catalog()
+        far=dict(rows["NSE-FIXTURE-CE"],groww_symbol="NSE-CE-PLUS",
+                 exchange_token="102",strike_price_raw="24100")
+        rows[far["groww_symbol"]]=far
+        self.feed.catalog_loader=lambda:rows
+        original=self.feed.candle_reader
+        def read(session,token,ucc,**kw):
+            result=original(session,token,ucc,**kw)
+            if kw["segment"]=="FNO":
+                price=100 if kw["groww_symbol"]=="NSE-CE-PLUS" else 150
+                result["rows"]=[(r[0],price,price+1,price-1,price,10) for r in result["rows"]]
+            return result
+        self.feed.candle_reader=read
+        raw={"general":{"tf":1,"sqoff":"09:17","win_from":"09:15","win_to":"09:17",
+                        "max_trades":1,"lots":1},
+             "cases":[{"name":"Premium","trigger":"time","entry_time":"09:16",
+                       "entry":[],"exit":[],"time_stop":1,
+                       "strike":{"mode":"prem","prem":100,"search_steps":1},
+                       "sl":{"mode":"none"},"tp":{"mode":"none"}}]}
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(raw)
+            self.state.basket_offsets=gb.bound_basket_offsets(st)
+            self.state.basket_dynamic=gb.bound_basket_dynamic(st)
+            self.assertTrue(self.state.refresh(self.minute+1))
+            history=gb.Data()
+            history.t=gb.np.array([self.minute-1442,self.minute-1441],dtype="int64")
+            history.o=history.c=gb.np.array([24000.,24000.])
+            history.h=history.o+1
+            history.l=history.o-1
+            history.v=gb.np.array([10.,10.])
+            history.day=history.t//1440
+            history.base=1
+            D=self.state.build(history,self.minute+1)
+            date=gb.day_str(self.minute//1440)
+            st["general"]["from"]=st["general"]["to"]=date
+            back=gb.backtest(D,st,light="trades")["trades"]
+            paper=gb.paper_eval(D,st,self.minute+1)
+            self.assertEqual(len(back),1)
+            self.assertEqual(len(paper),1)
+            self.assertEqual(back[0]["option_strike"],24100.)
+            self.assertEqual(back[0]["option_strike"],paper[0]["option_strike"])
+            self.assertEqual(back[0]["qty"],paper[0]["qty"])
