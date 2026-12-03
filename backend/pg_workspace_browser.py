@@ -292,6 +292,7 @@ def exercise_browser(pools,directory,root):
             page.evaluate("""()=>{const sel=$('growwSelect');sel.append(new Option('GROWW-FIXTURE','g-fixture'));sel.value='g-fixture';
              const r={provider:'groww',account_id:'g-fixture',account_ucc_matched:true,observed_at:'fixture',complete:false,
               portfolio_totals:{holding_cost:{state:'reported',value:'200',rows:1},realised_cash:{state:'reported',value:'-10',rows:1},realised_fno:{state:'unavailable',value:null}},
+              holdings_valuation:{exchange:'NSE',state:'complete_recent_quotes',covered:1,total:1,observed_at:'fixture',market_value:'250',unrealized_difference:'50',items:[{symbol:'HOLD-FIX',isin:'INE000A01001',state:'recent_at_snapshot',ltp:'125',broker_time:'fixture'}]},
               reports:{holdings:{ok:true,data:[{symbol:'HOLD-FIX',quantity:2,average_price:'100'}]},margin:{ok:true,data:{clear_cash:'1200'}},
               positions_cash:{ok:true,data:[{symbol:'CASH-FIX',quantity:1,realised_pnl:'-10'}]},positions_fno:{ok:false,error:'fixture_missing'}}};
              if(!renderBrokerPortfolio('groww',r,'g-fixture'))throw Error('fixture rejected');}""")
@@ -300,6 +301,10 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#portfolioGroww")).to_contain_text("₹200")
             expect(page.locator("#portfolioGroww")).to_contain_text("₹-10")
             expect(page.locator("#portfolioGroww")).to_contain_text("Reported F&O realised P&L")
+            expect(page.locator("#portfolioGroww")).to_contain_text("Holding value: ₹250")
+            expect(page.locator("#portfolioGroww")).to_contain_text("Illustrative unrealized difference: ₹50")
+            page.locator("#portfolioGroww summary").filter(has_text="Individual quote evidence").click()
+            expect(page.locator("#portfolioGroww")).to_contain_text("INE000A01001")
             expect(page.locator("#portfolioGroww")).to_contain_text("Partial report")
             expect(page.locator("#portfolioGroww")).to_contain_text("F&O positions · Unavailable")
             page.locator("#portfolioGroww summary").filter(has_text="Cash positions").click()

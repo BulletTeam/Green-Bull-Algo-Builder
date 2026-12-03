@@ -237,6 +237,8 @@ def exercise_workspace(pools,directory):
             post(b,gp,{"id":ga},404)
             post(o,gp,{"id":ka},404)
             post(o,gp,{"id":ga,"ucc":"FORGED"},400)
+            post(o,gp,{"id":ga,"valuation_exchange":"MCX"},400)
+            post(a,gp,{"id":ga,"valuation_exchange":"NSE"},404)
             with client() as anonymous:post(anonymous,gp,{"id":ga},401)
             fetch.assert_not_called()
             r=post(o,gp,{"id":ga})
@@ -258,6 +260,10 @@ def exercise_workspace(pools,directory):
             assert r["portfolio_totals"]["holding_cost"]=={"state":"reported","value":"502.50","rows":201}
             assert r["portfolio_totals"]["realised_cash"]["value"]=="-2.5"
             assert r["portfolio_totals"]["realised_fno"]["state"]=="not_applicable"
+        with patch("pg_workspace.groww_fetch_once",side_effect=lambda *args,**kw:full_report()) as fetch:
+            r=post(o,gp,{"id":ga,"valuation_exchange":"BSE"})
+            fetch.assert_called_once_with("groww-fixture-only","GROWWFIXTURE",valuation_exchange="BSE")
+            assert r["account_id"]==ga
         with patch("pg_workspace.groww_fetch_once",side_effect=NeoError("account_mismatch")):
             assert post(o,gp,{"id":ga},400)["error"]=="groww_account_mismatch"
         def changed(*args):
