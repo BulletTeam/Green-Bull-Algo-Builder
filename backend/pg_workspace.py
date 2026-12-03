@@ -106,7 +106,11 @@ class WorkspaceMixin:
     def holdings(self,token):
         with self.workspace(token) as (c,u):
             rows=q(c,"SELECT id,symbol,exchange,quantity,average_price,revision FROM gb_private.manual_holdings ORDER BY exchange,symbol LIMIT 101").mappings().all()
-            return {"source":"manual_unverified","items":[{**dict(r),"id":str(r["id"]),"quantity":str(r["quantity"]),"average_price":str(r["average_price"])} for r in rows[:100]],"truncated":len(rows)>100}
+            result={"source":"manual_unverified","items":[{**dict(r),"id":str(r["id"]),"quantity":str(r["quantity"]),"average_price":str(r["average_price"])} for r in rows[:100]],"truncated":len(rows)>100}
+            # Owner-scoped holdings and their stored-price evidence share one response.
+            if hasattr(self,"manual_holding_valuation"):
+                result["valuation"]=self.manual_holding_valuation(rows[:100],result["truncated"])
+            return result
     def save_holding(self,token,b):
         sym,ex=ticker(b["symbol"],b["exchange"])
         qty,px=positive(b["quantity"]),positive(b["average_price"])

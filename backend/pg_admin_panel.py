@@ -10,7 +10,7 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <main><h1>Green Bull Private Desk</h1><p>Development workspace · Live order routing disabled</p><p id="message" role="status"></p>
 <section id="auth"><h2>Sign in / Invite-only registration</h2><form id="login"><label>Username<input name="username" required autocomplete="username"></label><label>Password<input type="password" name="password" required autocomplete="current-password"></label><button>Sign in</button></form>
 <form id="signup"><label>Username<input name="username" required></label><label>New password<input type="password" name="password" minlength="12" required autocomplete="new-password"></label><label>Invitation<input name="invite" required autocomplete="off"></label><button>Register</button></form></section>
-<section id="workspace" hidden><h2 id="principal"></h2><button id="logout">Sign out</button><button id="logoutAll">Sign out all sessions</button><button id="gbLauncher" type="button">GB AI · Hey GB</button><nav id="deskNavigation" aria-label="Workspace sections"><a href="#deskPortfolio">Portfolio</a><a href="#deskBrokers">Brokers &amp; security</a><a href="#deskRouting">Data routing</a><a href="#deskPaper">Paper data</a><a href="#deskExecution">Execution &amp; risk</a><a href="#deskCharts">Charts</a><a href="#deskReports">Broker reports</a><a href="#deskArchive">History</a></nav><div id="deskPanels"><div class="desk-panel" id="deskPortfolio" role="region" aria-label="Portfolio and watchlist"><header class="desk-panel-head"><span>PORTFOLIO</span><h3>Holdings &amp; watchlist</h3><p>Manual records · not broker verified</p></header><div class="portfolio-toolbar"><button id="portfolioRefresh" type="button">Refresh portfolio</button><p id="portfolioStatus" role="status">Checking manual records…</p></div><h4>Manual holdings · not broker verified</h4><form id="holding"><input type="hidden" name="id"><input type="hidden" name="revision"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><label>Quantity<input name="quantity" inputmode="decimal" required></label><label>Average price (INR)<input name="average_price" inputmode="decimal" required></label><div class="portfolio-actions"><button id="holdingSave">Save holding</button><button id="holdingCancel" type="button" hidden>Cancel edit</button></div></form><div id="holdings"></div>
+<section id="workspace" hidden><h2 id="principal"></h2><button id="logout">Sign out</button><button id="logoutAll">Sign out all sessions</button><button id="gbLauncher" type="button">GB AI · Hey GB</button><nav id="deskNavigation" aria-label="Workspace sections"><a href="#deskPortfolio">Portfolio</a><a href="#deskBrokers">Brokers &amp; security</a><a href="#deskRouting">Data routing</a><a href="#deskPaper">Paper data</a><a href="#deskExecution">Execution &amp; risk</a><a href="#deskCharts">Charts</a><a href="#deskReports">Broker reports</a><a href="#deskArchive">History</a></nav><div id="deskPanels"><div class="desk-panel" id="deskPortfolio" role="region" aria-label="Portfolio and watchlist"><header class="desk-panel-head"><span>PORTFOLIO</span><h3>Holdings &amp; watchlist</h3><p>Manual records · not broker verified</p></header><div class="portfolio-toolbar"><button id="portfolioRefresh" type="button">Refresh portfolio</button><p id="portfolioStatus" role="status">Checking manual records…</p></div><div id="portfolioValuation" class="research-grid" aria-label="Stored close illustration"></div><p id="portfolioValuationNote" class="portfolio-note">Stored close illustration only · not broker verified or live P&amp;L</p><h4>Manual holdings · not broker verified</h4><form id="holding"><input type="hidden" name="id"><input type="hidden" name="revision"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><label>Quantity<input name="quantity" inputmode="decimal" required></label><label>Average price (INR)<input name="average_price" inputmode="decimal" required></label><div class="portfolio-actions"><button id="holdingSave">Save holding</button><button id="holdingCancel" type="button" hidden>Cancel edit</button></div></form><div id="holdings"></div>
 <h3>Watchlist</h3><form id="watch"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><button>Add symbol</button></form><div id="watchlist"></div>
 </div><div class="desk-panel" id="deskBrokers" role="region" aria-label="Broker accounts and security"><header class="desk-panel-head"><span>ACCOUNT SECURITY</span><h3>Broker configuration</h3><p>Read-only connections · encrypted profiles</p></header><p>Saved automatic login profiles are encrypted. Anyone who compromises the server and its vault key could use these credentials. Save only your own authorized account; Kotak MPIN and TOTP seed together grant sensitive access. Remove token to erase the saved profile.</p><div id="brokerConnections" role="status"></div><button id="connectBrokers" hidden>Connect saved brokers</button><div id="brokers"></div><form id="brokerToken"><label>Assigned account<select name="id" id="brokerSelect" required></select></label><label>Access token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><button>Save encrypted token</button></form>
 <form id="brokerProfile" hidden><label>Assigned supported account<select name="id" id="profileSelect" required></select></label><label>API key / consumer token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><label>TOTP secret (Base32 seed, not a six-digit code)<input name="totp_secret" type="password" autocomplete="off" required maxlength="256"></label><div id="kotakProfileFields" hidden><label>Kotak registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24"></label><label>Kotak MPIN<input name="mpin" type="password" autocomplete="off" maxlength="6"></label></div><label><input type="checkbox" id="profileConsent" required> I authorize encrypted storage and automatic read-only broker login after signing in; this replaces the current saved token/profile.</label><button>Save encrypted automatic login</button></form></div><div class="desk-panel" id="deskRouting" role="region" aria-label="Independent data and execution preferences"><header class="desk-panel-head"><span>ROUTING</span><h3>Market data and order broker</h3><p>Saved preferences · inactive until integrated</p></header><p>Choose data and execution separately. Central Groww is a planned internal feed, not active. Saving does not start any feed or trading.</p><form id="routingForm" hidden><label>Data mode<select name="data_mode" id="routingMode"><option value="own">Own assigned broker</option><option value="central_groww">Central Groww (planned, inactive)</option></select></label><label id="routingPrimaryLabel">Primary data account<select name="data_account_id" id="routingPrimary"></select></label><label>Backup data account<select name="backup_account_id" id="routingBackup"></select></label><label>Order execution account<select name="execution_account_id" id="routingExecution" required></select></label><button>Save routing preferences</button></form><div id="routingStatus" role="status"></div>
@@ -40,7 +40,8 @@ CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;fo
 #deskBrokers #brokerProfile{margin-top:16px;padding-top:12px;border-top:1px solid #34513d}
 #deskPanels input,#deskPanels select{min-width:0;max-width:100%}
 .portfolio-toolbar,.portfolio-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-#portfolioStatus{color:#b4c7ba;font-size:13px;margin:4px 0}
+#portfolioStatus,.portfolio-note{color:#b4c7ba;font-size:13px;margin:4px 0}
+#portfolioValuation{margin:8px 0}.holding-value{width:100%;font-size:12px;color:#b4c7ba}
 #deskPortfolio article{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #deskPortfolio article button:not(.instrument-link){font-size:13px;padding:6px 9px}
 #holdingCancel{background:#263c30;color:#e7f4ea}
@@ -152,7 +153,7 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();}
-function clear(){ epoch++;portfolioGeneration++;portfolioMutation=null;resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 async function users(after=''){
  const gen=epoch;const r=await api('/api/admin/users?after='+encodeURIComponent(after));if(gen!==epoch)return;$('users').replaceChildren();
@@ -160,13 +161,26 @@ async function users(after=''){
  cursor=r.next;$('next').hidden=!cursor;
 }
 let portfolioGeneration=0,portfolioMutation=null;
+function clearPortfolioValuation(){
+ $('portfolioValuation').replaceChildren();$('portfolioValuationNote').textContent='Stored close illustration only · not broker verified or live P&L';
+}
+function renderPortfolioValuation(v){
+ clearPortfolioValuation();
+ if(!v)return new Map();
+ const box=$('portfolioValuation'),money=x=>x==null?'Unavailable':'₹'+x;
+ for(const [label,value] of [['Manual cost',v.invested_cost],['Stored-close value',v.market_value],['Illustrative unrealized difference',v.unrealized_difference]]){
+  const card=node('div','');card.className='research-metric';card.append(node('span',label),node('strong',money(value)));box.append(card);
+ }
+ $('portfolioValuationNote').textContent=v.covered+' / '+v.total+' priced · '+(v.as_of?'Stored close '+v.as_of:'No same-day complete valuation')+' · Not broker verified or live P&L; corporate actions and costs unverified';
+ return new Map((v.items||[]).map(x=>[x.id,x]));
+}
 function resetPortfolioEdit(){
  const f=$('holding');f.reset();f.elements.id.value='';f.elements.revision.value='';$('holdingSave').textContent='Save holding';$('holdingCancel').hidden=true;
 }
 $('holdingCancel').onclick=()=>{if(!portfolioMutation)resetPortfolioEdit();};
 async function portfolioRefresh(){
  const gen=epoch,rev=++portfolioGeneration,btn=$('portfolioRefresh');
- btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';
+ btn.disabled=true;$('portfolioStatus').textContent='Checking manual records…';clearPortfolioValuation();
  for(const id of ['holdings','watchlist'])$(id).setAttribute('aria-busy','true');
  try{
   const [h,w]=await Promise.all([api('/api/workspace/holdings'),api('/api/workspace/watchlist')]);
@@ -180,8 +194,11 @@ async function portfolioRefresh(){
     await portfolioWrite(path,body,btn,body.id===$('holding').elements.id.value?resetPortfolioEdit:()=>{},'Record removed');};
    row.append(btn);
   }
+  const values=renderPortfolioValuation(h.valuation);
   for(const i of h.items){
    const row=node('article','');row.append(instrumentLink(i,gen),document.createTextNode(' · '+i.quantity+' @ ₹'+i.average_price));
+   const v=values.get(i.id);
+   if(v){const detail=node('p',v.state==='stored_close'?'Stored close '+v.day+' · ₹'+v.close+' · Value ₹'+v.market_value+' · Illustrative difference ₹'+v.unrealized_difference:'Stored close unavailable · '+v.state.replaceAll('_',' '));detail.className='holding-value';row.append(detail);}
    const edit=node('button','Edit');edit.onclick=()=>{if(gen!==epoch||rev!==portfolioGeneration||portfolioMutation)return;
     for(const k of ['id','revision','symbol','exchange','quantity','average_price'])$('holding').elements[k].value=i[k];
     $('holdingSave').textContent='Update holding';$('holdingCancel').hidden=false;$('holding').elements.quantity.focus();};
@@ -194,7 +211,7 @@ async function portfolioRefresh(){
  }catch(e){if(gen===epoch&&rev===portfolioGeneration){
    for(const id of ['holdings','watchlist'])$(id).replaceChildren();
    updateInstrumentContext([],instrumentAccounts,instrumentRouting);
-   resetPortfolioEdit();
+   clearPortfolioValuation();resetPortfolioEdit();
    $('portfolioStatus').textContent='Portfolio unavailable: '+e.message+' · Retry refresh';
  }}finally{if(gen===epoch&&rev===portfolioGeneration){
    btn.disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');

@@ -125,6 +125,7 @@ def exercise_browser(pools,directory,root):
             page.locator("#portfolioRefresh").click()
             expect(page.locator("#portfolioStatus")).to_contain_text("Portfolio unavailable")
             expect(page.locator("#holdings")).to_be_empty()
+            expect(page.locator("#portfolioValuation")).to_be_empty()
             expect(page.locator("#holdingCancel")).to_be_hidden()
             page.unroute("**/api/workspace/holdings",portfolio_error)
             page.locator("#portfolioRefresh").click()
@@ -145,6 +146,8 @@ def exercise_browser(pools,directory,root):
             page.locator("#watchlist article").filter(has_text="DELETEFIX").get_by_role("button",name="Remove").click()
             expect(page.locator("#watchlist")).not_to_contain_text("DELETEFIX")
             expect(page.locator("#portfolioStatus")).to_contain_text("Not broker verified")
+            expect(page.locator("#portfolioValuationNote")).to_contain_text("Not broker verified or live P&L")
+            expect(page.locator("#portfolioValuation")).to_contain_text("Unavailable")
             # Real authenticated preview endpoint, no real instrument/order or broker call.
             page.locator("#watchlist").get_by_role("button",name="NSE BROWSER",exact=True).click()
             expect(page.locator("#instrumentHome")).to_be_visible()

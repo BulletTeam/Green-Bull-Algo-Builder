@@ -11,10 +11,11 @@ import sqlite3
 import sys
 import uuid
 from contextlib import closing
-from decimal import Decimal,ROUND_HALF_EVEN
+from decimal import Decimal,ROUND_HALF_EVEN,localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
@@ -168,7 +169,72 @@ def public_journal(row):
                 horizon_observations=p["horizon_observations"],execution_eligible=False)
 
 
+def value_manual_holdings(pool, rows, truncated=False):
+    """Bounded illustration from exact catalog matches and completed stored closes.
+    No broker identity/position confirmation, live quote or realized P&L.
+    """
+    source="stored_yahoo_daily"
+    with localcontext() as ctx:
+        ctx.prec=64
+        items=[]
+        total_cost=Decimal(0)
+        for r in rows:
+            cost=Decimal(r["quantity"])*Decimal(r["average_price"])
+            total_cost+=cost
+            items.append(dict(id=str(r["id"]),cost=format(cost,"f"),state="market_unavailable",
+                day=None,close=None,market_value=None,unrealized_difference=None,isin=None))
+        result=dict(source=source,live=False,broker_verified=False,execution_eligible=False,
+                    items=items,covered=0,total=len(rows),truncated=truncated,
+                    invested_cost=None if truncated else format(total_cost,"f"),
+                    market_value=None,unrealized_difference=None,as_of=None)
+        if not rows:return dict(result,state="empty")
+        if pool is None:return dict(result,state="market_unavailable")
+        inputs=json.dumps([dict(id=str(r["id"]),symbol=r["symbol"],exchange=r["exchange"]) for r in rows])
+        try:
+            with pool.transaction() as c:
+                prices=q(c,"""SELECT h.id,m.matches,m.isin,o.trade_day,o.close
+                  FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS h(id uuid,symbol text,exchange text)
+                  LEFT JOIN LATERAL (
+                    SELECT count(*) AS matches,min(x.instrument_id::text)::uuid AS instrument_id,min(x.isin) AS isin
+                    FROM (SELECT instrument_id,isin FROM gb_market.instruments
+                          WHERE exchange=h.exchange AND symbol=h.symbol LIMIT 2) x
+                  ) m ON true
+                  LEFT JOIN LATERAL (
+                    SELECT trade_day,close FROM gb_market.daily_observations
+                    WHERE m.matches=1 AND m.isin IS NOT NULL AND instrument_id=m.instrument_id
+                      AND provider='yahoo' AND trade_day<:today AND observed_at<=now()
+                    ORDER BY trade_day DESC,observed_at DESC LIMIT 1
+                  ) o ON true""",p=inputs,today=dt.datetime.now(IST).date()).mappings().all()
+        except SQLAlchemyError:
+            return dict(result,state="market_unavailable")
+        by_id={str(r["id"]):r for r in prices}
+        days=set();value=Decimal(0)
+        for item,r in zip(items,rows):
+            p=by_id.get(item["id"])
+            if p is None or p["matches"]!=1 or p["isin"] is None:
+                item["state"]="ambiguous_catalog" if p is not None and p["matches"]>1 else "catalog_unavailable"
+                continue
+            item["isin"]=p["isin"]
+            if p["close"] is None:
+                item["state"]="no_history"
+                continue
+            close=p["close"];v=Decimal(r["quantity"])*close;value+=v
+            day=p["trade_day"].isoformat();days.add(day)
+            item.update(state="stored_close",day=day,close=format(close,"f"),market_value=format(v,"f"),
+                        unrealized_difference=format(v-Decimal(item["cost"]),"f"))
+            result["covered"]+=1
+        complete=result["covered"]==len(rows) and len(days)==1 and not truncated
+        if complete:
+            result.update(state="same_day_stored_close",market_value=format(value,"f"),
+                          unrealized_difference=format(value-total_cost,"f"),as_of=next(iter(days)))
+        else:result["state"]="partial_or_mixed_dates"
+        return result
+
+
 class MarketMixin:
+    def manual_holding_valuation(self,rows,truncated):
+        return value_manual_holdings(self.market_reader,rows,truncated)
+
     def record_gb_analysis(self,token,body):
         # Only a server-calculated read-only snapshot; never accepts a client verdict/date.
         research=self.instrument_research(token,body)

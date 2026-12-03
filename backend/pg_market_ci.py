@@ -99,6 +99,25 @@ def exercise_market(pools,root):
             assert c.post(research,json={"symbol":"MISSING","exchange":"NSE"}).json()["status"]=="catalog_unavailable"
             assert c.post(research,json={"symbol":"FIXTUREA","exchange":"NSE","owner_id":"fake"}).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
+        # Verify valuation through the existing authenticated holdings API.
+        assert c.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
+        save="/api/workspace/holdings/save";get="/api/workspace/holdings"
+        holding=c.post(save,json={"symbol":"FIXTUREA","exchange":"NSE","quantity":"2","average_price":"100"})
+        assert holding.status_code==200,holding.text
+        v=c.get(get).json()["valuation"]
+        from decimal import Decimal
+        assert v["state"]=="same_day_stored_close" and v["as_of"]=="2026-01-06"
+        assert Decimal(v["invested_cost"])==200 and Decimal(v["market_value"])==210
+        assert Decimal(v["unrealized_difference"])==10 and not v["live"] and not v["broker_verified"]
+        missing=c.post(save,json={"symbol":"FIXTUREB","exchange":"NSE","quantity":"1","average_price":"80"})
+        assert missing.status_code==200,missing.text
+        v=c.get(get).json()["valuation"]
+        assert v["covered"]==1 and v["total"]==2 and v["market_value"] is None and v["unrealized_difference"] is None
+        assert {x["state"] for x in v["items"]}=={"stored_close","no_history"}
+        for response in (holding,missing):
+            assert c.post("/api/workspace/holdings/delete",json={"id":response.json()["id"],"revision":response.json()["revision"]}).status_code==200
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(get).status_code==401
         assert c.post("/api/admin/data-center",json={}).status_code==405
         # Separate fixture on FIXTUREB after the original no-history assertions.
         with sqlite3.connect(path) as db:
