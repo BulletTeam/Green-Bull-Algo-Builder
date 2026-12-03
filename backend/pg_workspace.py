@@ -328,6 +328,7 @@ class WorkspaceMixin:
         if not KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
             entry=None
+            renewed=False
             if mode=="auto":
                 # Check retained status under the same fetch lock as authentication.
                 with self.workspace(token) as (c,after):
@@ -339,7 +340,15 @@ class WorkspaceMixin:
                     if remaining is not None:
                         return {"session_retained":True,"remaining_seconds":remaining,"refresh_available":True}
             if mode=="refresh":
-                entry=self.kotak_sessions.take(token,mid,owner,envelope)
+                try:entry=self.kotak_sessions.take(token,mid,owner,envelope)
+                except Denied as exc:
+                    if exc.code!="kotak_session_required" or not self.kotak_sessions.claim_expired_auto(owner,mid,envelope):
+                        raise
+                    # Only a naturally expired, previously opted-in automatic
+                    # session gets one reauthentication attempt. No blind retry.
+                    mode="auto"
+                    renewed=True
+            if mode=="refresh":
                 try:consumer=decrypt_token(self.broker_key,owner,mid,"kotak",envelope)
                 except (ValueError,KeyError):
                     self.kotak_sessions.discard(owner=owner,account=mid)
@@ -384,6 +393,7 @@ class WorkspaceMixin:
                 raise
             if not session_ok:self.kotak_sessions.discard(owner=owner,account=mid)
             report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
+            report["session_renewed"]=renewed and session_ok
             for kind,item in report["reports"].items():
                 if item["ok"] and kind!="limits":
                     item["count"]=len(item["data"])
