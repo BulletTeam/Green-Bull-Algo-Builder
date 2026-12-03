@@ -25,7 +25,7 @@ def paper_live(sess):
     while not slot["stop"]:
         now, sec = clock()
         mod = now % 1440
-        if now // 1440 != sess.get("feed_day", now // 1440) or (restoring and not last_now <= now <= last_now + 1):
+        if now // 1440 != sess.get("feed_day", now // 1440) or (last_now >= 0 and not last_now <= now <= last_now + 1):
             if restoring:
                 sess["feed_recovery"].update(result="time_gap", observed_minute=now)
             sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
@@ -69,8 +69,10 @@ def paper_live(sess):
         if slot["stop"]:
             break
         if not ok:
-            sess["msg"] = "আজকের স্পট ক্যান্ডেল নেই (ছুটি/বাজার বন্ধ?)"
+            sess["msg"] = "বর্তমান বা আগের মিনিটের স্পট ক্যান্ডেলের অপেক্ষা"
             if mod > sq + 5:
+                if last_now >= 0:
+                    sess.update(status="interrupted", msg="শেষ টিকের পর সাম্প্রতিক স্পট ক্যান্ডেল পাওয়া যায়নি।")
                 break
             sleeper(30)
             continue
