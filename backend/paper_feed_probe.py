@@ -3,8 +3,11 @@ from decimal import Decimal
 from datetime import datetime, timedelta
 
 
-def selected_source(route, requested):
-    if route is None or route['data_mode'] != 'own' or route['data_account_id'] != requested:
+def selected_source(route, requested, role="primary"):
+    if role not in ("primary","backup"):
+        raise ValueError("invalid_source_role")
+    field="data_account_id" if role=="primary" else "backup_account_id"
+    if route is None or route['data_mode'] != 'own' or requested is None or route.get(field) != requested:
         raise ValueError('select_own_data_account_first')
     return requested
 

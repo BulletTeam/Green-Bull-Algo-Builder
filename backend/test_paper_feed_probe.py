@@ -9,6 +9,12 @@ class Tests(unittest.TestCase):
         for route in (None,{'data_mode':'central_groww','data_account_id':'a'},{'data_mode':'own','data_account_id':'b'}):
             with self.assertRaises(ValueError):selected_source(route,'a')
 
+    def test_explicit_backup_is_not_automatic_fallback(self):
+        route={"data_mode":"own","data_account_id":"a","backup_account_id":"b"}
+        self.assertEqual(selected_source(route,"b","backup"),"b")
+        for role,account in (("primary","b"),("backup","a"),("automatic","b")):
+            with self.assertRaises(ValueError):selected_source(route,account,role)
+
     def probe(self, missing=None, common=True):
         start = datetime(2026,12,3,9,15)
         end = start+timedelta(minutes=1)

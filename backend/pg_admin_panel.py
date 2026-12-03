@@ -14,7 +14,7 @@ HTML="""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpor
 <h3>Watchlist</h3><form id="watch"><label>Symbol<input name="symbol" required></label><label>Exchange<select name="exchange"><option>NSE</option><option>BSE</option></select></label><button>Add symbol</button></form><div id="watchlist"></div>
 </div><div class="desk-panel" id="deskBrokers" role="region" aria-label="Broker accounts and security"><header class="desk-panel-head"><span>ACCOUNT SECURITY</span><h3>Broker configuration</h3><p>Read-only connections · encrypted profiles</p></header><p>Saved automatic login profiles are encrypted. Anyone who compromises the server and its vault key could use these credentials. Save only your own authorized account; Kotak MPIN and TOTP seed together grant sensitive access. Remove token to erase the saved profile.</p><div id="brokerConnections" role="status"></div><button id="connectBrokers" hidden>Connect saved brokers</button><div id="brokers"></div><form id="brokerToken"><label>Assigned account<select name="id" id="brokerSelect" required></select></label><label>Access token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><button>Save encrypted token</button></form>
 <form id="brokerProfile" hidden><label>Assigned supported account<select name="id" id="profileSelect" required></select></label><label>API key / consumer token<input name="access_token" type="password" autocomplete="off" required maxlength="4096"></label><label>TOTP secret (Base32 seed, not a six-digit code)<input name="totp_secret" type="password" autocomplete="off" required maxlength="256"></label><div id="kotakProfileFields" hidden><label>Kotak registered mobile<input name="mobile" type="tel" autocomplete="off" maxlength="24"></label><label>Kotak MPIN<input name="mpin" type="password" autocomplete="off" maxlength="6"></label></div><label><input type="checkbox" id="profileConsent" required> I authorize encrypted storage and automatic read-only broker login after signing in; this replaces the current saved token/profile.</label><button>Save encrypted automatic login</button></form></div><div class="desk-panel" id="deskRouting" role="region" aria-label="Independent data and execution preferences"><header class="desk-panel-head"><span>ROUTING</span><h3>Market data and order broker</h3><p>Saved preferences · inactive until integrated</p></header><p>Choose data and execution separately. Central Groww is a planned internal feed, not active. Saving does not start any feed or trading.</p><form id="routingForm" hidden><label>Data mode<select name="data_mode" id="routingMode"><option value="own">Own assigned broker</option><option value="central_groww">Central Groww (planned, inactive)</option></select></label><label id="routingPrimaryLabel">Primary data account<select name="data_account_id" id="routingPrimary"></select></label><label>Backup data account<select name="backup_account_id" id="routingBackup"></select></label><label>Order execution account<select name="execution_account_id" id="routingExecution" required></select></label><button>Save routing preferences</button></form><div id="routingStatus" role="status"></div>
-</div><div class="desk-panel" id="deskPaper" role="region" aria-label="Paper trading data check"><div id="paperFeedCheck"><header class="desk-panel-head"><span>PAPER TRADING</span><h3>Data source check</h3><p>Read-only candle check · does not start a strategy</p></header><p>Checks completed spot and matching CE/PE candles from your saved primary data account. No strategy starts and no orders are sent. Only Groww checks are implemented here; unsupported sources never fall back automatically.</p><p id="paperFeedSource" role="status">Select and save your own primary data account first.</p><form id="paperFeedForm" hidden><label>Exchange<select id="paperFeedExchange"><option>NSE</option><option>BSE</option></select></label><label>Exact catalog underlying symbol<input id="paperFeedSymbol" maxlength="80" required></label><label>Exact underlying exchange token<input id="paperFeedToken" inputmode="numeric" pattern="[0-9]{1,20}" required></label><label>Minimum days to expiry<input id="paperFeedDte" type="number" min="0" max="365" step="1" value="0" required></label><button type="submit">Check selected paper data source</button></form><div id="paperFeedResult" role="status"></div></div>
+</div><div class="desk-panel" id="deskPaper" role="region" aria-label="Paper trading data check"><div id="paperFeedCheck"><header class="desk-panel-head"><span>PAPER TRADING</span><h3>Data source check</h3><p>Read-only candle check · does not start a strategy</p></header><p>Checks completed spot and matching CE/PE candles on the selected primary or backup data account. Test a temporary route without changing saved defaults. No strategy starts and no orders are sent. Only Groww checks are implemented here; unsupported sources never fall back automatically.</p><div id="paperRouteControls" hidden><label>Route for this check<select id="paperRouteMode"><option value="saved">Saved default</option><option value="override">Temporary strategy route</option></select></label><div id="paperRouteOverride" hidden><label>Primary data account<select id="paperRoutePrimary"></select></label><label>Backup data account<select id="paperRouteBackup"></select></label><label>Execution account (not contacted)<select id="paperRouteExecution"></select></label></div><label>Data account to check<select id="paperRouteRole"><option value="primary">Primary</option><option value="backup">Backup (explicit check)</option></select></label></div><p id="paperFeedSource" role="status">Select and save your own primary data account first.</p><form id="paperFeedForm" hidden><label>Exchange<select id="paperFeedExchange"><option>NSE</option><option>BSE</option></select></label><label>Exact catalog underlying symbol<input id="paperFeedSymbol" maxlength="80" required></label><label>Exact underlying exchange token<input id="paperFeedToken" inputmode="numeric" pattern="[0-9]{1,20}" required></label><label>Minimum days to expiry<input id="paperFeedDte" type="number" min="0" max="365" step="1" value="0" required></label><button type="submit">Check selected paper data source</button></form><div id="paperFeedResult" role="status"></div></div>
 </div><div class="desk-panel" id="deskExecution" role="region" aria-label="Order intent journal and risk"><header class="desk-panel-head"><span>EXECUTION &amp; RISK</span><h3>Execution safety</h3><p>Preview only · Live routing disabled</p></header><p>Configure illustrative cash order preview limits. Emergency latch is sticky; no unlock or broker cancellation is available in this build.</p><div id="safety"></div><form id="safetyForm" hidden><label>Assigned account<select name="id" id="safetySelect" required></select></label><label>Maximum quantity<input name="max_quantity" type="number" min="1" max="999999999" required></label><label>Maximum gross order value (INR)<input name="max_gross" inputmode="decimal" required></label><button>Save preview limits</button></form>
 <h3>Order intent journal · Never sent to broker</h3><p>Recorded cash order previews are immutable. This is not a live order book.</p><button id="intentRefresh">Refresh journal</button><div id="intentJournal"></div>
 
@@ -63,24 +63,48 @@ JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
 let routingRevision=0,centralSharingRevision=0;
-let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false;
+let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false,paperRouteAccounts=[],paperRouteDefault=null;
 function invalidatePaperFeed(){
  paperFeedGeneration++;$('paperFeedResult').replaceChildren();
 }
 function clearPaperFeed(){
- invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').reset();
- $('paperFeedForm').hidden=true;$('paperFeedSource').textContent='Select and save your own primary data account first.';
+ invalidatePaperFeed();paperFeedSelection=null;paperRouteAccounts=[];paperRouteDefault=null;$('paperFeedForm').reset();
+ $('paperFeedForm').hidden=true;$('paperRouteControls').hidden=true;$('paperRouteOverride').hidden=true;
+ $('paperRouteMode').value='saved';$('paperRouteRole').value='primary';
+ for(const id of ['paperRoutePrimary','paperRouteBackup','paperRouteExecution'])$(id).replaceChildren();
+ $('paperFeedSource').textContent='Select and save your own primary data account first.';
 }
-function renderPaperFeed(accounts,r){
- clearPaperFeed();
- const account=r.data_mode==='own'&&accounts.find(a=>a.id===r.data_account_id);
- if(!account||!r.revision)return;
- $('paperFeedSource').textContent=account.provider+' · '+account.account;
+function selectPaperRoute(){
+ invalidatePaperFeed();paperFeedSelection=null;$('paperFeedForm').hidden=true;
+ const r=paperRouteDefault;if(!r||!r.revision)return;
+ const override=$('paperRouteMode').value==='override',role=$('paperRouteRole').value;
+ $('paperRouteOverride').hidden=!override;
+ const route=override?{data_account_id:$('paperRoutePrimary').value||null,backup_account_id:$('paperRouteBackup').value||null,
+                       execution_account_id:$('paperRouteExecution').value||null}:r;
+ if((!override&&r.data_mode!=='own')||!route.data_account_id||!route.execution_account_id||
+    route.data_account_id===route.backup_account_id){
+  $('paperFeedSource').textContent='Select independent assigned data and execution accounts; central feed is inactive.';return;
+ }
+ const account=paperRouteAccounts.find(a=>a.id===(role==='primary'?route.data_account_id:route.backup_account_id));
+ const execution=paperRouteAccounts.find(a=>a.id===route.execution_account_id);
+ if(!account||!execution){$('paperFeedSource').textContent='Selected data or execution account unavailable';return;}
+ $('paperFeedSource').textContent=role+' · '+account.provider+' · '+account.account+' | Execution: '+execution.provider+' · '+execution.account+' (not contacted)';
  if(account.provider!=='groww'){$('paperFeedSource').textContent+=' · Feed check unsupported';return;}
  if(!account.configured){$('paperFeedSource').textContent+=' · Save and connect your broker profile first';return;}
- paperFeedSelection={id:account.id,routing_revision:r.revision};
+ paperFeedSelection={id:account.id,routing_revision:r.revision,...(role==='backup'?{source_role:role}:{}),...(override?{route_override:route}:{})};
  $('paperFeedForm').hidden=false;
 }
+function renderPaperFeed(accounts,r){
+ clearPaperFeed();if(!r.revision||!accounts.length)return;
+ paperRouteAccounts=accounts;paperRouteDefault=r;$('paperRouteControls').hidden=false;
+ for(const [id,value] of [['paperRoutePrimary',r.data_account_id],['paperRouteBackup',r.backup_account_id],['paperRouteExecution',r.execution_account_id]]){
+  const sel=$(id),empty=node('option',id==='paperRouteBackup'?'None':'Select assigned account');empty.value='';sel.append(empty);
+  for(const a of accounts){const o=node('option',a.provider+' · '+a.account);o.value=a.id;sel.append(o);}
+  sel.value=value||'';
+ }
+ selectPaperRoute();
+}
+for(const id of ['paperRouteMode','paperRouteRole','paperRoutePrimary','paperRouteBackup','paperRouteExecution'])$(id).onchange=selectPaperRoute;
 $('paperFeedForm').oninput=invalidatePaperFeed;
 $('paperFeedForm').onchange=invalidatePaperFeed;
 $('paperFeedForm').onsubmit=async e=>{
@@ -95,7 +119,12 @@ $('paperFeedForm').onsubmit=async e=>{
   const r=await api('/api/workspace/paper/feed-probe',body);
   if(gen!==epoch||rev!==paperFeedGeneration)return;
   if(r.data_account_id!==body.id||r.routing_revision!==body.routing_revision||r.paper_ready!==false||r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Unexpected feed check response');
+  const binding=r.route_binding;
+  const expected=body.route_override||paperRouteDefault;
+  if(!binding||binding.source_role!==(body.source_role||'primary')||binding.execution_account_id!==expected.execution_account_id||
+     binding.data_account_id!==expected.data_account_id||binding.backup_account_id!==(expected.backup_account_id||null))throw Error('Unexpected route binding');
   const out=$('paperFeedResult');out.replaceChildren(
+    node('p','Checked '+binding.source_role+' data · Execution account unchanged; not contacted'),
     node('p','Spot sample: '+(r.spot_ready?'Available':'Missing or incomplete')),
     node('p','Option sample: '+(r.option_ready?'Available':'Missing or incomplete')),
     node('p','Expiry: '+(r.expiry||'Unavailable')),

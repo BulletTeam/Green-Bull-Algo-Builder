@@ -41,3 +41,16 @@ def public(row):
         result[k] = str(result[k]) if result[k] is not None else None
     return {**result, 'central_provider': 'groww' if result['data_mode'] == 'central_groww' else None,
             'central_feed_enabled': False, 'routing_active': False, 'live_orders_enabled': False}
+
+
+OVERRIDE_FIELDS={'data_account_id','backup_account_id','execution_account_id'}
+
+def resolve_probe_route(saved, revision, override=None):
+    """One read-only run preflight; does not write or activate a route."""
+    if saved is None or saved["revision"]!=revision:
+        raise ValueError("stale_or_missing")
+    if override is None:
+        return dict(saved)
+    if not isinstance(override,dict) or set(override)!=OVERRIDE_FIELDS:
+        raise ValueError("invalid_route_override")
+    return parse({**override,"data_mode":"own","revision":revision})

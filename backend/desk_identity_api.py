@@ -159,7 +159,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
-                         or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'}))
+                         or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
+                         or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
                 return response(await run_in_threadpool(getattr(auth,method),token,body))
             if admin_panel and path=='/api/admin/reactivate' and set(body)=={'username'}:

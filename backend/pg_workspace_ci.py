@@ -473,6 +473,8 @@ def exercise_workspace(pools,directory):
                 probe.assert_not_called()
                 checked=post(new,probe_path,probe_body)
                 assert checked["data_account_id"]==ga and checked["spot_ready"]
+                assert checked["route_binding"]["execution_account_id"]==ka
+                assert checked["route_binding"]["providers"]=={"data_account_id":"groww","execution_account_id":"kotak"}
                 assert not checked["paper_ready"] and not checked["execution_eligible"] and not checked["live_orders_enabled"]
                 assert "synthetic-issued-token" not in str(checked)
                 probe.assert_called_once_with("synthetic-issued-token","GROWWFIXTURE","NSE","NIFTY","26000",groww_time,0)
@@ -481,6 +483,27 @@ def exercise_workspace(pools,directory):
                 blocked=post(new,probe_path,{**probe_body,"id":ka,"routing_revision":alternate["revision"]},400)
                 assert blocked["error"]=="paper_feed_probe_unsupported"
                 probe.assert_called_once()
+                # Backup is checked only by an explicit selection. Execution remains unchanged.
+                body2={**probe_body,"routing_revision":alternate["revision"],"source_role":"backup"}
+                check=post(new,probe_path,body2)
+                assert check["route_binding"]["source_role"]=="backup"
+                assert check["route_binding"]["execution_account_id"]==ga
+                override={"data_account_id":ga,"backup_account_id":ka,"execution_account_id":ka}
+                body3={**probe_body,"routing_revision":alternate["revision"],"route_override":override}
+                check=post(new,probe_path,body3)
+                assert check["route_binding"]["scope"]=="temporary_override"
+                assert check["route_binding"]["execution_account_id"]==ka
+                assert new.get(routing).json()==alternate
+                count=probe.call_count
+                post(new,probe_path,{**body3,"route_override":{**override,"execution_account_id":mid}},404)
+                post(new,probe_path,{**body3,"route_override":{**override,"backup_account_id":ga}},400)
+                post(new,probe_path,{**body3,"source_role":"automatic"},400)
+                assert probe.call_count==count
+                def changed_route(*args):
+                    post(new,routing,{**override,"data_mode":"own","revision":alternate["revision"]})
+                    return {"spot_ready":True}
+                probe.side_effect=changed_route
+                assert post(new,probe_path,body3,400)["error"]=="stale_or_missing"
             kotak.assert_called_once()
             o.cookies.update(new.cookies)
         post(o,"/api/workspace/brokers/clear",{"id":ga})

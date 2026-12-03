@@ -38,7 +38,7 @@ def groww_fetch_once(access_token,ucc,*,valuation_exchange=None):
 
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
-from routing_preferences import parse as parse_routing, public as public_routing
+from routing_preferences import parse as parse_routing, public as public_routing, resolve_probe_route
 from dedicated_feed_worker import FeedKey
 from groww_chart_transport import chart_factory, market_chart_factory
 from groww_market_window import market_window_seconds
@@ -432,6 +432,10 @@ class WorkspaceMixin:
     def paper_feed_probe(self,token,b):
         mid=uid(b["id"])
         rev=revision(b["routing_revision"])
+        role=b.get("source_role","primary")
+        override=b.get("route_override")
+        if role not in ("primary","backup") or ("route_override" in b and override is None):
+            raise Denied("invalid_route_override")
         exchange,spot_symbol,spot_token,min_dte=(b[k] for k in ("exchange","spot_symbol","spot_token","min_dte"))
         if (exchange not in ("NSE","BSE") or not isinstance(spot_symbol,str)
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,79}",spot_symbol)
@@ -441,26 +445,38 @@ class WorkspaceMixin:
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
 
         def selected(c,owner):
-            route=q(c,"""SELECT data_mode,data_account_id,revision FROM gb_private.routing_preferences
-                WHERE owner_id=:u""",u=owner).mappings().first()
-            try:selected_source(route,mid)
+            saved=q(c,"""SELECT data_mode,data_account_id,backup_account_id,execution_account_id,revision
+                FROM gb_private.routing_preferences WHERE owner_id=:u""",u=owner).mappings().first()
+            if saved is None:raise Denied("select_own_data_account_first")
+            if saved["revision"]!=rev:raise Denied("stale_or_missing")
+            route=resolve_probe_route(saved,rev,override)
+            try:selected_source(route,mid,role)
             except ValueError:raise Denied("select_own_data_account_first") from None
-            if route["revision"]!=rev:raise Denied("stale_or_missing")
-            provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
-                u=owner,i=mid).scalar()
-            if provider is None:raise Denied("not_found")
+            # Validate every account in the explicit route, even the accounts
+            # not contacted during this read-only preflight.
+            providers={}
+            for field in ("data_account_id","backup_account_id","execution_account_id"):
+                account=route[field]
+                if account is None:continue
+                provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",
+                    u=owner,i=account).scalar()
+                if provider is None:raise Denied("not_found")
+                providers[field]=provider
+            binding={**public_routing(route),"source_role":role,"scope":"temporary_override" if override is not None else "saved_default",
+                     "providers":providers}
+            provider=providers["data_account_id" if role=="primary" else "backup_account_id"]
             if provider!="groww":raise Denied("paper_feed_probe_unsupported")
             row=self._chart_account(c,owner,mid)
             if row is None:raise Denied("connect_saved_broker_first")
             envelope=bytes(row["envelope"])
             status=self.groww_sessions.read(owner,mid,envelope,row["groww_session"])
             if status is None:raise Denied("connect_saved_broker_first")
-            return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status
+            return row["canonical_account_id"],envelope,bytes(row["groww_session"]),status,binding
 
         if not GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
         try:
             with self.workspace(token) as (c,owner):
-                ucc,envelope,issued,status=selected(c,owner)
+                ucc,envelope,issued,status,binding=selected(c,owner)
                 now=self.groww_sessions.clock()
             try:
                 result=groww_paper_probe_once(status.access,ucc,exchange,spot_symbol,spot_token,now,min_dte)
@@ -471,8 +487,8 @@ class WorkspaceMixin:
             with self.workspace(token) as (c,after):
                 if after!=owner:raise Denied("stale_or_missing")
                 current=selected(c,after)
-                if current[:3]!=(ucc,envelope,issued):raise Denied("stale_or_missing")
-            return {**result,"data_account_id":str(mid),"routing_revision":rev,
+                if current[:3]!=(ucc,envelope,issued) or current[4]!=binding:raise Denied("stale_or_missing")
+            return {**result,"data_account_id":str(mid),"routing_revision":rev,"route_binding":binding,
                 "sample_requested_at":now.isoformat(),"paper_ready":False,"execution_eligible":False,"live_orders_enabled":False}
         finally:GROWW_FETCH_LOCK.release()
 
