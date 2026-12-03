@@ -145,6 +145,7 @@ def paper_live(sess):
             # not a reconstructed OHLC series or a second provider.
             with PLOCK:
                 sess["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
+                sess["chart_spot"]=feed.spot_identity()
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
             break

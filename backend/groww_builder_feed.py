@@ -160,6 +160,13 @@ class GrowwPaperFeed:
                 return 200,[]
             return 200,rows
 
+    def spot_identity(self):
+        if self.mapping is None or self.catalog is None:raise ValueError("Groww spot mapping required")
+        row=self.catalog.get(self.mapping["spot_groww_symbol"])
+        if row is None or row["segment"]!="CASH" or row["instrument_type"]!="INDEX":
+            raise ValueError("Groww index identity unavailable")
+        return {k:row[k] for k in ("exchange","segment","exchange_token","trading_symbol","groww_symbol")}
+
     def spot_today(self,key):
         if key not in INDEX_KEYS or INDEX_KEYS[key][0]!=self.exchange or self.mapping is None:
             raise ValueError('Groww spot mapping mismatch')

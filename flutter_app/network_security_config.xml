@@ -2,5 +2,11 @@
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
         <domain>127.0.0.1</domain>
+        <!-- Only loopback can use the operator's explicitly installed local CA.
+             Remote domains retain platform trust. -->
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
     </domain-config>
 </network-security-config>

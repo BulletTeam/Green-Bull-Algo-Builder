@@ -17,17 +17,20 @@ class _History:
         self.lock = Lock()
         self.generation = None
         self.bars = {}
+        self.seconds = {}
         self.gaps = {}
 
     def activate(self, generation):
         with self.lock:
             self.generation = generation
             self.bars.clear()
+            self.seconds.clear()
 
     def invalidate(self):
         with self.lock:
             self.generation = None
             self.bars.clear()
+            self.seconds.clear()
 
     def push(self, generation, rows):
         with self.lock:
@@ -41,6 +44,9 @@ class _History:
                     self.bars[key] = (ObservationCandles('groww_sdk_snapshot', *key, self.interval),
                                       deque(maxlen=self.limit))
                 acc, history = self.bars[key]
+                if key not in self.seconds:
+                    self.seconds[key]=ObservationCandles('groww_sdk_snapshot', *key, 1)
+                self.seconds[key].push(row)
                 closed = acc.push(row)
                 if key not in self.gaps:self.gaps[key] = ObservationGaps(self.interval*1000,self.limit)
                 self.gaps[key].observe(generation,row['broker_time_ms'])
@@ -53,7 +59,8 @@ class _History:
                 return None
             acc, history = self.bars[key]
             return {'generation': self.generation, 'closed': [dict(x) for x in history],
-                    'current': acc.snapshot(), 'gaps': self.gaps[key].snapshot(), 'execution_eligible': False}
+                    'current': acc.snapshot(), 'last_observed_second':self.seconds[key].snapshot(),
+                    'gaps': self.gaps[key].snapshot(), 'execution_eligible': False}
 
 
 class MarketDataEngine:
