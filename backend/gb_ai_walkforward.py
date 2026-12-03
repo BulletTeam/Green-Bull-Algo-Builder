@@ -2,6 +2,7 @@
 from decimal import Decimal as D, localcontext
 from instrument_research import summarize, MAX_BARS
 from gb_ai_validation import _er14, WARMUP, HORIZON, COST
+from gb_ai_bootstrap import simulate
 
 MAX_HISTORY = 1000
 TRAIN = 12
@@ -29,7 +30,7 @@ def walkforward(rows):
                   history_count=len(rows), minimum_history=MIN_HISTORY, history_cap=MAX_HISTORY,
                   train_periods=TRAIN, embargo_periods=GAP, test_periods=TEST,
                   horizon_observations=HORIZON, cost_bps_per_side=10,
-                  thresholds=[str(t) for t in THRESHOLDS], folds=[], metrics=None,
+                  thresholds=[str(t) for t in THRESHOLDS], folds=[], metrics=None, bootstrap=None,
                   limitations=['Retrospective chronological folds on latest stored revisions, not verified point-in-time data.',
                                'Fixed illustrative candidate grid and costs; no claim of independent external validation.',
                                'One full period embargo; no test data in threshold selection.',
@@ -57,6 +58,7 @@ def walkforward(rows):
         equity = benchmark = peak = D(1)
         drawdown = D(0)
         active = wins = tested = 0
+        pairs = []
         for start in range(TRAIN+GAP, len(periods)-TEST+1, TEST):
             train = periods[start-GAP-TRAIN:start-GAP]
             test = periods[start:start+TEST]
@@ -68,6 +70,7 @@ def walkforward(rows):
             for _,_,trend,er,factor in test:
                 take = trend and er >= chosen
                 actual = factor if take else D(1)
+                pairs.append((actual,factor))
                 active += int(take)
                 wins += int(take and factor>1)
                 fold_active += int(take)
@@ -87,7 +90,7 @@ def walkforward(rows):
                                         train_return_pct=_fmt((train_score-1)*100),
                                         test_return_pct=_fmt((fold_equity-1)*100),
                                         benchmark_return_pct=_fmt((fold_benchmark-1)*100)))
-        result.update(status='walkforward_replay',metrics=dict(
+        result.update(status='walkforward_replay',bootstrap=simulate(pairs),metrics=dict(
             tested_periods=tested,active_periods=active,
             net_return_pct=_fmt((equity-1)*100),benchmark_return_pct=_fmt((benchmark-1)*100),
             excess_return_pp=_fmt((equity-benchmark)*100),endpoint_drawdown_pct=_fmt(drawdown*100),

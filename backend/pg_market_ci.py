@@ -87,16 +87,18 @@ def exercise_market(pools,root):
         assert c.post("/api/admin/data-center",json={}).status_code==405
         # Separate fixture on FIXTUREB after the original no-history assertions.
         with sqlite3.connect(path) as db:
-            db.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',?,?,?,?,1000,NULL,NULL,NULL,'2025-07-01T18:00:00+05:30')",
-                           [("INE000B01002",(date(2025,1,1)+timedelta(days=i)).isoformat(),100+i,100+i,100+i,100+i) for i in range(206)])
-        extended=read_plan(path,"daily",["INE000B01002"],"2025-01-01","2025-07-31")
+            db.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',?,?,?,?,1000,NULL,NULL,NULL,'2025-10-01T18:00:00+05:30')",
+                           [("INE000B01002",(date(2025,1,1)+timedelta(days=i)).isoformat(),100+i,100+i,100+i,100+i) for i in range(266)])
+        extended=read_plan(path,"daily",["INE000B01002"],"2025-01-01","2025-09-30")
         assert apply_plan(pool,extended,report(extended)["sha256"])["state"]=="imported"
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         full=c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None})
         assert full.status_code==200,full.text
         v=full.json()["walkforward"]
-        assert v["history_count"]==206 and v["status"]=="walkforward_replay" and len(v["folds"])==3
-        assert v["metrics"]["tested_periods"]==18 and v["metrics"]["excess_return_pp"]=="0.0000"
+        assert v["history_count"]==266 and v["status"]=="walkforward_replay" and len(v["folds"])==5
+        assert v["metrics"]["tested_periods"]==30 and v["metrics"]["excess_return_pp"]=="0.0000"
+        assert v["bootstrap"]["status"]=="historical_resampling" and v["bootstrap"]["sample_periods"]==30
+        assert v["bootstrap"]["metrics"]["excess_p95_pp"]=="0.0000"
         assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401

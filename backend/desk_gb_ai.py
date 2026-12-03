@@ -42,6 +42,19 @@ function drawGBValidation(v){
  }
  for(const warning of v.limitations)host.append(node('p',warning));
 }
+function drawGBBootstrap(host,b){
+ host.append(node('h4','Monte Carlo · historical block resampling'));
+ if(!b){host.append(node('p','Unavailable until walk-forward history is sufficient.'));return;}
+ host.append(node('p','Completed test periods: '+b.sample_periods+' · Minimum: '+b.minimum_periods+' · '+b.paths+' scenarios · block length '+b.block_periods+' periods'));
+ if(b.status!=='historical_resampling')host.append(node('p','Simulation unavailable: '+b.status.replaceAll('_',' ')));
+ else{
+  const fields=[['return_p05_pct','Return P5 %'],['return_p50_pct','Return median %'],['return_p95_pct','Return P95 %'],['excess_p05_pp','Excess return P5 (pp)'],['excess_p95_pp','Excess return P95 (pp)'],['drawdown_p95_pct','Endpoint drawdown P95 %'],['loss_path_pct','Historical resampled loss paths %'],['outperform_path_pct','Historical resampled outperforming paths %']];
+  const grid=node('div','');grid.className='research-grid';
+  for(const [key,label] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',b.metrics[key]??'Unavailable'));grid.append(box);}
+  host.append(grid);
+ }
+ for(const warning of b.limitations)host.append(node('p',warning));
+}
 function drawGBWalkforward(v){
  const host=$('gbValidationResult');host.replaceChildren();$('gbValidation').hidden=false;
  if(v.live!==false||v.execution_eligible!==false||v.point_in_time_verified!==false)throw Error('Invalid walk-forward scope');
@@ -60,6 +73,7 @@ function drawGBWalkforward(v){
   for(const f of v.folds){const row=node('tr','');for(const [key] of cols)row.append(node('td',f[key]??'Unavailable'));body.append(row);}
   table.append(head,body);wrap.append(table);host.append(wrap);
  }
+ drawGBBootstrap(host,v.bootstrap);
  for(const warning of v.limitations)host.append(node('p',warning));
 }
 function resetGB(){
