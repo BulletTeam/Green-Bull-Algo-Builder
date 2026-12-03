@@ -237,9 +237,8 @@ async function refreshTradingRuns(){
   else if(!tradingTemplates.length)$('tradingStartStatus').textContent='No eligible saved strategy templates.';
   updateTradingStart();
   if(mode==='live'){
-   $('tradingStatus').textContent='Live execution disabled. Shared strategy and data route setup only; no real runs or broker orders.';
+   $('tradingStatus').textContent='Live execution disabled. Saved actual-order evidence is read-only.';
    $('tradingStartStatus').textContent='Live requires verified broker execution adapter, reconciliation, risk checks and explicit activation approval.';
-   return;
   }
   const rows=r.items.filter(i=>i.execution_mode===mode);
   for(const i of rows){
@@ -277,7 +276,7 @@ async function refreshTradingRuns(){
    }
    $('tradingRuns').append(row);
   }
-  $('tradingStatus').textContent=(rows.length?rows.length+' saved paper runs':'No saved paper runs')+(r.truncated?' · list limited':'')+' · Checkpoint state; expired heartbeat is not proof of process death';
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
 }
