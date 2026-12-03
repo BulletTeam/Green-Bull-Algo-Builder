@@ -522,3 +522,5 @@ Owner-profile feed access is reloaded on restart. Ad-hoc Telegram credentials en
 The Paper tab’s Upstox connection test requires an eligible expiry, a usable call contract, and spot and call candles dated today in IST through the current minute. The displayed latest candle times help users assess the feed on their own device. A successful connection check does not exercise process restart.
 
 After restarting a live-feed paper simulation with a committed tick, the Paper tab shows the latest recovery check in the session and its history. It identifies the checkpoint time in IST, whether a position was open, the saved day P&L, and the outcome of comparing the previous simulated trade book against refreshed data.
+
+During a live-feed paper run, each evaluated minute must follow the previous one. If the worker skips a minute or its clock moves backwards, the session history retains the last evaluated position and marks the run interrupted. When the latest spot candle is older than the previous minute, the worker waits for fresh data before evaluating. The connection test still reports today's candle availability and latest times.

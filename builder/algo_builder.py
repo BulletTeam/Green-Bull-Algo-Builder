@@ -13729,6 +13729,10 @@ def make_feed(name, uid=None):
     return feed
 
 
+def paper_feed_rows(rows, minute):
+    return [row for row in rows if row[0] // 1440 == minute // 1440 and row[0] <= minute]
+
+
 class LiveState:
     def __init__(self, feed, inst, band, min_dte):
         self.feed, self.inst, self.band, self.min_dte = feed, inst, band, min_dte
@@ -13783,8 +13787,8 @@ class LiveState:
         st, rows = self.feed.spot_today(self.key)
         if st != 200:
             raise ValueError("স্পট ক্যান্ডেল আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
-        self.spot = [r for r in rows if r[0] // 1440 == today]
-        if not self.spot:
+        self.spot = paper_feed_rows(rows, now)
+        if not self.spot or self.spot[-1][0] < now - 1:
             return False
         strikes = sorted({k[1] for k in self.contracts})
         last = self.spot[-1][4]
@@ -13808,7 +13812,7 @@ class LiveState:
         with ThreadPoolExecutor(max_workers=4) as ex:
             for k, st, r in ex.map(one, ks):
                 if st == 200:
-                    self.opt[k] = [x for x in r if x[0] // 1440 == today]
+                    self.opt[k] = paper_feed_rows(r, now)
                 elif st:
                     self.last_err = "অপশন %s %s: status %s" % (k[0], k[1], st)
         return True
@@ -13857,12 +13861,8 @@ def live_selftest(inst, provider="upstox"):
             return {"checks": out, "all_ok": False}
         state = LiveState(feed, inst, 0, 0)
 
-        def current_bars(rows):
-            minute, _ = ist_now()
-            return [row for row in rows if minute // 1440 == row[0] // 1440 and row[0] <= minute]
-
         st, rows = feed.spot_today(state.key)
-        rows = current_bars(rows)
+        rows = paper_feed_rows(rows, ist_now()[0])
         spot_ok = st == 200 and bool(rows)
         ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", spot_ok,
            "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
@@ -13876,7 +13876,7 @@ def live_selftest(inst, provider="upstox"):
         if spot_ok and calls:
             strike = min(calls, key=lambda k: abs(k[1] - rows[-1][4]))
             st, bars = feed.option_today(state.contracts[strike][0])
-            bars = current_bars(bars)
+            bars = paper_feed_rows(bars, ist_now()[0])
             ck(name, st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
                (state.expiry, strike[1], st, len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
         else:
@@ -13913,7 +13913,7 @@ def paper_live(sess):
     while not slot["stop"]:
         now, sec = clock()
         mod = now % 1440
-        if now // 1440 != sess.get("feed_day", now // 1440) or (restoring and not last_now <= now <= last_now + 1):
+        if now // 1440 != sess.get("feed_day", now // 1440) or (last_now >= 0 and not last_now <= now <= last_now + 1):
             if restoring:
                 sess["feed_recovery"].update(result="time_gap", observed_minute=now)
             sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
@@ -13957,8 +13957,10 @@ def paper_live(sess):
         if slot["stop"]:
             break
         if not ok:
-            sess["msg"] = "আজকের স্পট ক্যান্ডেল নেই (ছুটি/বাজার বন্ধ?)"
+            sess["msg"] = "বর্তমান বা আগের মিনিটের স্পট ক্যান্ডেলের অপেক্ষা"
             if mod > sq + 5:
+                if last_now >= 0:
+                    sess.update(status="interrupted", msg="শেষ টিকের পর সাম্প্রতিক স্পট ক্যান্ডেল পাওয়া যায়নি।")
                 break
             sleeper(30)
             continue

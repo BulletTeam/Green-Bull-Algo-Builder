@@ -35,8 +35,8 @@ def fixture(directory, phase):
             nonlocal minute
             # Initial launch reads the date once before starting the worker.
             value = 2 * 1440 + minute
-            if phase == "feed-baseline" and hasattr(clock, "started"):
-                minute += 1
+            if phase in ("feed-baseline", "feed-running-gap", "feed-stale") and hasattr(clock, "started"):
+                minute += 3 if phase == "feed-running-gap" else 1
             clock.started = True
             return value, 59
         gb.ist_now = clock
@@ -45,6 +45,8 @@ def fixture(directory, phase):
                 return 200, [dict(expiry="1970-01-04", strike_price=1, instrument_type="CE",
                                   instrument_key="fixture", lot_size=1)]
             def spot_today(self, key):
+                if phase == "feed-stale":
+                    return 200, [[2 * 1440 + 560, 1, 1, 1, 1, 1]]
                 return 200, [[int(t), 1, 1, 1, 1, 1] for t in d.t if t // 1440 == 2]
             option_today = spot_today
         def feed(name, uid):
@@ -69,8 +71,9 @@ def fixture(directory, phase):
             os._exit(42)
     gb.PaperReplayStore.save = save
     gb.start_replay_supervisor(checkpoint_dir)
-    if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline"):
-        gb.paper_start({"mode": "live" if live else "replay", "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
+    if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
+        gb.paper_start({**({"_test_clock": clock, "_test_sleep": lambda _: None}
+                           if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
                                      "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
                         "step": 1, "delay": 10 if phase == "stop" else 0})
     if phase == "stop":
@@ -139,6 +142,18 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(result["status"], "done")
             self.assertEqual([e["k"] for e in result["events"]], ["ENTRY", "EXIT"])
             self.assertEqual(len(result["closed"]), 1)
+
+    def test_uninterrupted_process_preserves_book_on_missing_minute(self):
+        for phase in ("feed-running-gap", "feed-stale"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                self.run_phase(directory, phase)
+                saved = json.loads(Path(directory, "observed.json").read_text())
+                self.assertEqual(saved["status"], "interrupted")
+                self.assertEqual(saved["now"], 3441)
+                self.assertTrue(saved["open"]["open"])
+                self.assertEqual(saved["closed"], [])
+                self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
+                self.assertIsNone(saved["feed_recovery"])
 
     def test_partial_archive_counts_intraday_trades_once(self):
         with tempfile.TemporaryDirectory() as directory:

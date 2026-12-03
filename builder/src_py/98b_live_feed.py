@@ -136,6 +136,10 @@ def make_feed(name, uid=None):
     return feed
 
 
+def paper_feed_rows(rows, minute):
+    return [row for row in rows if row[0] // 1440 == minute // 1440 and row[0] <= minute]
+
+
 class LiveState:
     def __init__(self, feed, inst, band, min_dte):
         self.feed, self.inst, self.band, self.min_dte = feed, inst, band, min_dte
@@ -190,8 +194,8 @@ class LiveState:
         st, rows = self.feed.spot_today(self.key)
         if st != 200:
             raise ValueError("স্পট ক্যান্ডেল আসেনি (status %s %s)" % (st, UpstoxFeed.why(getattr(self.feed, "last_body", {}))))
-        self.spot = [r for r in rows if r[0] // 1440 == today]
-        if not self.spot:
+        self.spot = paper_feed_rows(rows, now)
+        if not self.spot or self.spot[-1][0] < now - 1:
             return False
         strikes = sorted({k[1] for k in self.contracts})
         last = self.spot[-1][4]
@@ -215,7 +219,7 @@ class LiveState:
         with ThreadPoolExecutor(max_workers=4) as ex:
             for k, st, r in ex.map(one, ks):
                 if st == 200:
-                    self.opt[k] = [x for x in r if x[0] // 1440 == today]
+                    self.opt[k] = paper_feed_rows(r, now)
                 elif st:
                     self.last_err = "অপশন %s %s: status %s" % (k[0], k[1], st)
         return True
@@ -264,12 +268,8 @@ def live_selftest(inst, provider="upstox"):
             return {"checks": out, "all_ok": False}
         state = LiveState(feed, inst, 0, 0)
 
-        def current_bars(rows):
-            minute, _ = ist_now()
-            return [row for row in rows if minute // 1440 == row[0] // 1440 and row[0] <= minute]
-
         st, rows = feed.spot_today(state.key)
-        rows = current_bars(rows)
+        rows = paper_feed_rows(rows, ist_now()[0])
         spot_ok = st == 200 and bool(rows)
         ck("স্পট আজকের ১-মিনিট ক্যান্ডেল", spot_ok,
            "status %s, %d বার%s" % (st, len(rows), (", শেষ " + hm_str(rows[-1][0]) + " IST") if rows else ""))
@@ -283,7 +283,7 @@ def live_selftest(inst, provider="upstox"):
         if spot_ok and calls:
             strike = min(calls, key=lambda k: abs(k[1] - rows[-1][4]))
             st, bars = feed.option_today(state.contracts[strike][0])
-            bars = current_bars(bars)
+            bars = paper_feed_rows(bars, ist_now()[0])
             ck(name, st == 200 and bool(bars), "%s স্ট্রাইক %s: status %s, %d বার%s" %
                (state.expiry, strike[1], st, len(bars), (", শেষ " + hm_str(bars[-1][0]) + " IST") if bars else ""))
         else:
