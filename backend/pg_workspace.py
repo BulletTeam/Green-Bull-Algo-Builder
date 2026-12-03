@@ -502,11 +502,8 @@ class WorkspaceMixin:
                     raise ValueError("paper credential binding invalidated; reconcile before rebind") from None
         return credentials
 
-    def bind_paper_worker_feed(self,token,b):
-        """Internal server-worker entrypoint; never exposed as an HTTP response.
-        The authenticated owner chooses a route once, and the actual Builder
-        GrowwPaperFeed rechecks the pinned account/session for every sample.
-        """
+    def _bind_paper_worker(self,token,b):
+        """Resolve the authenticated owner and pinned feed together."""
         if not isinstance(b,dict) or not {"id","routing_revision"}<=set(b)<={"id","routing_revision","source_role","route_override"}:
             raise ValueError("invalid paper binding fields")
         mid=uid(b["id"]);rev=revision(b["routing_revision"])
@@ -516,7 +513,26 @@ class WorkspaceMixin:
         with self.workspace(token) as (c,owner):
             ucc,envelope,issued,_,binding=self._paper_route_selection(c,owner,mid,rev,role,override)
         credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
-        return binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+        return owner,binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+
+    def bind_paper_worker_feed(self,token,b):
+        _,binding,feed=self._bind_paper_worker(token,b)
+        return binding,feed
+
+    def start_bound_paper_run(self,token,b,*,engine,dataset,instrument,strategy_id,settings,name=None,band=3,
+                              clock=None,sleeper=None):
+        """Trusted host call, not an HTTP route. Dataset/settings supplied by the host."""
+        from pg_paper_checkpoints import PgPaperCheckpoints
+        owner,binding,feed=self._bind_paper_worker(token,b)
+        store=PgPaperCheckpoints(self,owner,binding)
+        run_id=engine.start_bound_paper_run(str(owner),binding,feed,store,dataset,instrument,
+            str(uid(strategy_id)),settings,name=name,band=band,clock=clock,sleeper=sleeper)
+        return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
+
+    def bound_paper_run(self,token,run_id):
+        from pg_paper_checkpoints import read_run
+        with self.workspace(token) as (c,owner):
+            return read_run(c,owner,uid(run_id))
 
     def paper_feed_probe(self,token,b):
         mid=uid(b["id"])

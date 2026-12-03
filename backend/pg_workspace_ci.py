@@ -531,6 +531,54 @@ def exercise_workspace(pools,directory):
                 first=int((lo-EPOCH).total_seconds()/60)
                 count=int((hi-lo).total_seconds()/60)
                 return {"rows":[(first+i,24000,24001,23999,24000,10) for i in range(count)],"missing_minutes":0}
+            # Launch the actual existing Builder supervisor with the same real
+            # PostgreSQL authority. Only broker transport and clock are fixtures.
+            import sys
+            from pathlib import Path
+            sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+            import algo_builder as gb
+            from uuid import uuid4
+            D=gb.Data()
+            previous=minute//1440-1
+            D.t=gb.np.arange(previous*1440+555,previous*1440+930,dtype="int64")
+            D.o=D.h=D.l=D.c=gb.np.full(len(D.t),24000.0)
+            D.v=gb.np.full(len(D.t),10.0)
+            D._bars,D._cache={},{}
+            D.opt,D.exp_lot,D.exp_range,D.strikes={}, {}, {}, {}
+            D.expiries=[]
+            gb._spot_finish(D,lambda *args:None,view=True)
+            D.base=1
+            strategy_id=str(uuid4())
+            settings={"general":{"tf":1,"sqoff":"09:17"},"cases":[]}
+            with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
+                 patch("groww_builder_feed._fetch_verified",side_effect=candles):
+                # Use a fixture transport explicitly on the authenticated feed.
+                with patch.object(fresh,"_bind_paper_worker",wraps=fresh._bind_paper_worker) as bind:
+                    original_bind=fresh._bind_paper_worker
+                    def fixture_bind(*args,**kw):
+                        owner,route,actual=original_bind(*args,**kw)
+                        actual.catalog_loader=catalog
+                        actual.session_factory=Session
+                        actual.pause=lambda _:None
+                        return owner,route,actual
+                    bind.side_effect=fixture_bind
+                    started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                        engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                        band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
+                 matches=[s for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"]]
+                assert len(matches)==1
+                matches[0]["thread"].join(10)
+                assert not matches[0]["thread"].is_alive()
+                saved=fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
+                assert saved["checkpoint_status"]=="done",saved
+                assert saved["snapshot"]["now"]==minute and saved["snapshot"]["execution_mode"]=="paper"
+                assert saved["snapshot"]["strategy_id"]==strategy_id and saved["version"]>=2
+                assert saved["snapshot"]["feed_binding"]["route"]["execution_account_id"]==ka
+                assert "synthetic-issued-token" not in str(saved) and not saved["live_orders_enabled"]
+                try:
+                    fresh.bound_paper_run(a.cookies[COOKIE],started["run_id"])
+                    raise AssertionError("cross-owner checkpoint read")
+                except Denied:pass
             # This suite deliberately performs many logins. Give this new
             # regression its own quota in the disposable CI database, as the
             # runtime runner does between suites. Never change production limits.
