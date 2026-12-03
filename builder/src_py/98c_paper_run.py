@@ -76,6 +76,7 @@ def paper_live(sess):
         sleeper(max(1, 60 - sec + 3))
 
 
+REPLAY_SLOTS = {}
 PAPER_CONTROL = threading.RLock()
 
 
@@ -87,6 +88,10 @@ def paper_start(payload):
 def _paper_start(payload):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
+    uid = get_current_user()
+    owner_slot = REPLAY_SLOTS.get(uid)
+    if owner_slot and owner_slot["thread"] and owner_slot["thread"].is_alive():
+        raise ValueError("আগে চলমান পেপার সেশন থামান")
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
@@ -96,7 +101,6 @@ def _paper_start(payload):
     if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
         raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
     D = DATA["D"]
-    uid = get_current_user()
     try:
         pf = STORE.get_profile_secret(uid)["prefs"]
     except Exception:
@@ -117,6 +121,11 @@ def _paper_start(payload):
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
+    if mode == "replay" and REPLAY_STORE is not None:
+        sess["replay_data_sha256"] = replay_dataset_digest(D)
+        launch_replay(sess, D)
+        return sid
+    REPLAY_SLOTS.pop(uid, None)
     PAPER["stop"] = False
     PAPER["sess"] = sess
 
@@ -140,8 +149,10 @@ def _paper_start(payload):
 
 
 def paper_status():
-    sess = PAPER["sess"]
-    if not sess or sess.get("_uid") != get_current_user():
+    owner = get_current_user()
+    slot = REPLAY_SLOTS.get(owner, PAPER)
+    sess = slot["sess"]
+    if not sess or sess.get("_uid") != owner:
         return {"sess": None}
     with PLOCK:
         out = {k: v for k, v in sess.items() if not k.startswith("_") and k not in ("settings", "closed")}
@@ -153,28 +164,34 @@ def paper_status():
     out["trades"] = allc
     out["equity"] = [round(x, 2) for x in np.cumsum([t["net"] for t in allc]).tolist()] if allc else []
     out["live_pnl"] = float(sum(t["net"] for t in allc) + (out["open"]["net"] if out.get("open") else 0.0))
-    out["running"] = bool(PAPER["thread"] is not None and PAPER["thread"].is_alive())
+    out["running"] = bool(slot["thread"] is not None and slot["thread"].is_alive())
     return {"sess": out}
 
 
 def paper_control(action, session_id=None):
     with PAPER_CONTROL:
         owner = get_current_user()
-        session = PAPER["sess"]
-        running = PAPER["thread"] is not None and PAPER["thread"].is_alive()
+        slot = REPLAY_SLOTS.get(owner, PAPER)
+        session = slot["sess"]
+        running = slot["thread"] is not None and slot["thread"].is_alive()
         if action == "load":
             loaded = STORE.get_session(owner, session_id)
             if not loaded:
                 return {"error": "সেশন নেই"}, 404
             if running:
                 return {"error": "আগে চলমান সেশন থামান"}, 400
-            PAPER["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+            slot["sess"] = dict(loaded, _uid=owner, today=[], open=None)
         elif session and session.get("_uid") != owner:
             return {"error": "সেশন নেই"}, 404
         elif action == "stop":
-            PAPER["stop"] = True
+            if running and session and "_wake" in session:
+                # Commit cancellation independently of an in-flight tick.
+                REPLAY_STORE.cancel(owner)
+            slot["stop"] = True
+            if running and session and "_wake" in session:
+                session["_wake"].set()
         elif action == "reset" and not running:
-            PAPER["sess"] = None
+            slot["sess"] = None
         else:
             return {"error": "আগে থামান"}, 400
         return {"ok": True}, 200

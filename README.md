@@ -506,3 +506,9 @@ Seven local numerical tests passed (short history, flat price, liquidity scaling
 ### Walk-forward benchmark comparison
 
 In the GB AI desk, open **Walk-forward** to see how many completed test folds finished ahead of, tied with, or behind the rolling always-long benchmark. The table includes each fold’s excess return in percentage points. A fold gets one vote regardless of its return magnitude.
+
+### Builder paper replay recovery
+
+With the default SQLite application store, start a historical strategy in the Paper tab as usual. Each local profile can run one replay. The server continues while the browser is closed. After restarting the Builder with the same data directory, instrument and historical data, interrupted replays resume automatically. Stop cancels recovery for that run. A changed historical dataset ends the interrupted run with error status. Existing archived sessions remain available in history.
+
+Recovery covers simulated replay trades and positions. Live-feed simulation, Mongo-backed sessions and broker orders use their existing paths. Restarting the Builder service itself is an operating-system responsibility.

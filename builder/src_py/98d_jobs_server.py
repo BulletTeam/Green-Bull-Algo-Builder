@@ -277,7 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         if any(j.get('status') in ('queued','running') for j in list(JOBS.values())):
                             return self._json({"error":"A job is queued or running"},409)
-                        if PAPER.get("thread") is not None and PAPER["thread"].is_alive():
+                        if any(slot.get("thread") and slot["thread"].is_alive()
+                               for slot in [PAPER, *REPLAY_SLOTS.copy().values()]):
                             return self._json({"error":"Stop paper trading before changing workspace"},409)
                         workspace=body.get("workspace") or "market"
                         d0,d1=body.get("from"),body.get("to")

@@ -40,9 +40,15 @@ def paper_eval(D, settings, now):
     day = now // 1440
     G["from"] = G["to"] = day_str(day)
     tf = int(float(G["tf"]))
+    global BASE_TF
     with RUN_LOCK:
-        V = paper_view(D, now, tf)
-        return backtest(V, st, light="trades", now=now)["trades"]
+        previous_base = BASE_TF
+        try:
+            BASE_TF = D.base
+            V = paper_view(D, now, tf)
+            return backtest(V, st, light="trades", now=now)["trades"]
+        finally:
+            BASE_TF = previous_base
 
 
 def _tkey(t):
@@ -136,7 +142,7 @@ def paper_kill_finish(sess, today, why):
         sess["kill_why"] = why
     paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
     paper_finalize_day(sess, today)
-    PAPER["stop"] = True
+    sess.get("_slot", PAPER)["stop"] = True
 
 
 def paper_finalize_day(sess, today):
@@ -149,7 +155,8 @@ def paper_finalize_day(sess, today):
     if sess.get("mode") == "live" and sess.get("_uid"):
         net = float(sum(t["net"] for t in done))
         send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
-    paper_save(sess)
+    if "_slot" not in sess:
+        paper_save(sess)
 
 
 def paper_save(sess):
@@ -165,7 +172,8 @@ def paper_save(sess):
 
 
 def paper_replay(sess):
-    D = DATA["D"]
+    D = sess.get("_data") or DATA["D"]
+    slot = sess.get("_slot", PAPER)
     st = sess["settings"]
     G = st["general"]
     tf = int(float(G["tf"]))
@@ -175,26 +183,33 @@ def paper_replay(sess):
     sess["n_days"] = len(days)
     step = max(int(sess.get("step", tf)), 1)
     delay = float(sess.get("delay", 0))
-    for d in days:
-        if PAPER["stop"]:
+    for d in days[sess.get("days_done", 0):]:
+        if slot["stop"]:
             break
         now = d * 1440 + OPEN_MIN + tf
+        if sess.get("now") and sess["now"] // 1440 == d:
+            now = sess["now"] + step
         end = d * 1440 + sq
-        today = []
-        while now < end and not PAPER["stop"]:
+        while now < end and not slot["stop"]:
             today = paper_tick(sess, D, now)
             if sess.get("_killnow"):
-                break
+                paper_kill_finish(sess, today, sess.pop("_killnow"))
+                return
+            checkpoint_replay(sess)
             if delay:
-                time.sleep(delay)
+                if "_wake" in sess:
+                    sess["_wake"].wait(delay)
+                else:
+                    time.sleep(delay)
             now += step
-        if sess.get("_killnow"):
-            paper_kill_finish(sess, today, sess.pop("_killnow"))
-            break
-        if PAPER["stop"]:
+        if slot["stop"]:
             break
         today = paper_tick(sess, D, end)
+        if sess.get("_killnow"):
+            paper_kill_finish(sess, today, sess.pop("_killnow"))
+            return
         paper_finalize_day(sess, today)
+        checkpoint_replay(sess)
 
 
 # ---------------------------------------------------------------------

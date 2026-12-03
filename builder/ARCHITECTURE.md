@@ -453,3 +453,9 @@ Seven local numerical tests passed (short history, flat price, liquidity scaling
 ### Walk-forward benchmark comparison
 
 The walk-forward replay compares compounded test equity with the rolling benchmark within each completed fold using Decimal values before display rounding. Each fold returns `benchmark_comparison` and `excess_return_pp`. The desk renders their counts from `metrics.fold_counts`. Insufficient history still returns null metrics. Training, threshold selection and bootstrap inputs are unchanged.
+
+### Builder historical paper replay recovery
+
+The SQLite Builder opens a single local replay supervisor before serving requests. An advisory process lock protects the checkpoint database in the application data directory. Each owner has one worker slot and one durable snapshot. After each simulated tick or completed day, one synchronous SQLite transaction replaces the cursor, settings, current trades, closed trades, events and equity history together. Incomplete writes leave the previous committed tick available. Secret and runtime fields are excluded. On restart, the worker binds the original owner, verifies the loaded instrument and the digest of the input arrays and contract metadata, rebuilds its trade comparison state from the current day, and advances past the committed tick or day.
+
+Stop persists cancellation before acknowledgment. A clean server shutdown wakes and joins workers while retaining their committed cursors. Completion writes terminal state before publishing the archive by owner and original session ID. Publication can be retried after a process crash using the same archive key. Paper replay has no broker order side effects. Legacy archives have no resumable cursors. The live-feed simulator and optional Mongo application backend retain their previous lifecycle.
