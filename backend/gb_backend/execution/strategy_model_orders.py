@@ -1,0 +1,159 @@
+"""Commit existing Builder single-leg model orders via the existing reducer.
+Only simulated evidence; never dispatch or imply actual broker fills.
+"""
+import json
+import re
+from datetime import date
+from decimal import Decimal,InvalidOperation
+from uuid import uuid5
+from sqlalchemy import text
+from .pg_order_lifecycle import begin_paper_intent,record_paper_event,read_paper_intent
+from .priority_order_worker import Intent,SimulationEvent
+
+EPOCH=date(1970,1,1)
+MAX_ORDERS=1000
+
+def positive(value):
+    if type(value) not in (int,float,str):raise ValueError("invalid model number")
+    try:n=Decimal(str(value))
+    except InvalidOperation:raise ValueError("invalid model number") from None
+    if not n.is_finite() or n<=0:raise ValueError("invalid model number")
+    return n
+
+def minute(day,clock):
+    d=date.fromisoformat(day)
+    if d.isoformat()!=day or not isinstance(clock,str) or not re.fullmatch(r"\d{2}:\d{2}",clock):
+        raise ValueError("invalid model time")
+    h,m=map(int,clock.split(":"))
+    if h>23 or m>59:raise ValueError("invalid model time")
+    return (d-EPOCH).days*1440+h*60+m
+
+def quantity(v,lot):
+    if type(v) is not int or not 0<v<=999999999 or v%lot:
+        raise ValueError("invalid model lot quantity")
+    return v
+
+def model_orders(run_id,snapshot,contracts,exchange):
+    if exchange not in ("NSE","BSE") or not isinstance(contracts,list) or len(contracts)>10000:
+        raise ValueError("invalid contract mapping")
+    now=snapshot["now"];start=snapshot["execution_started_minute"]
+    if type(now) is not int or type(start) is not int or not 0<start<=now or now//1440!=start//1440:
+        raise ValueError("invalid model session")
+    catalog={}
+    for item in contracts:
+        expiry=item["expiry"];exp=date.fromisoformat(expiry)
+        typ=item["option_type"];strike=positive(item["strike"]);lot=item["lot_size"]
+        symbol=item["groww_symbol"];token=item["exchange_token"]
+        if (exp.isoformat()!=expiry or typ not in ("CE","PE") or type(lot) is not int or not 1<=lot<=10**7
+                or not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol)
+                or not symbol.startswith(exchange+"-") or not isinstance(token,str)
+                or not re.fullmatch(r"[0-9]{1,20}",token)):
+            raise ValueError("invalid contract identity")
+        key=(expiry,typ,strike)
+        if key in catalog:raise ValueError("ambiguous contract")
+        catalog[key]={"data_provider":"groww","exchange":exchange,"segment":"FNO",
+                      "groww_symbol":symbol,"exchange_token":token,"expiry":expiry,
+                      "option_type":typ,"strike":format(strike.normalize(),"f"),
+                      "lot_size":lot,"tick_size":format(positive(item["tick_size"]).normalize(),"f")}
+    trades=snapshot["closed"]+snapshot["today"]
+    if len(trades)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
+    result={};trade_ids=set()
+    for t in trades:
+        side=t["side"].split()[0];typ=t["option_type"]
+        if side not in ("BUY","SELL") or t["side"].split()[1]!=typ:
+            raise ValueError("unsupported model leg")
+        contract=catalog.get((t["expiry"],typ,positive(t["option_strike"])))
+        if contract is None:raise ValueError("exact option identity missing")
+        lot=contract["lot_size"];qty=quantity(t["qty"],lot)
+        if t["lot_size"]!=lot or type(t["open"]) is not bool:
+            raise ValueError("model lot mismatch")
+        entry=t["entry_minute"]
+        if (type(entry) is not int or entry!=minute(t["date"],t["in"])
+                or not start<=entry<now or entry//1440!=now//1440):
+            raise ValueError("historical or unobserved model entry")
+        case=t["case_index"]
+        if type(case) is not int or case<0:raise ValueError("invalid case identity")
+        key=json.dumps([entry,case,side,contract["groww_symbol"],contract["expiry"]],separators=(",",":"))
+        if key in trade_ids:raise ValueError("ambiguous model trade")
+        trade_ids.add(key)
+        def add(phase,index,when,n,price,action):
+            if type(when) is not int or not entry<=when<now or when//1440!=now//1440:
+                raise ValueError("unobserved model event")
+            rid=uuid5(run_id,key+":"+str(index))
+            result[rid]={"contract":contract,"side":action,"quantity":quantity(n,lot),
+                        "price":format(positive(price).normalize(),"f"),
+                        "event":{"source":"paper_model","trade_key":key,"phase":phase,
+                                 "event_index":index,"minute":when}}
+        add("entry",0,entry,qty,t["entry"],side.lower())
+        exited=0;index=0;previous=entry;marked=False
+        for e in t["exit_details"]:
+            if e.get("kind")=="mark":
+                if marked or not t["open"] or e["quantity"]!=qty-exited:
+                    raise ValueError("invalid open model mark")
+                marked=True
+                continue
+            if marked or e.get("kind")!="exit" or e["minute"]<previous:
+                raise ValueError("invalid model exit sequence")
+            index+=1;previous=e["minute"];n=quantity(e["quantity"],lot);exited+=n
+            if exited>qty:raise ValueError("model over-exit")
+            add("exit" if exited==qty else "partial",index,previous,n,e["price"],
+                "sell" if side=="BUY" else "buy")
+        if t["open"]!=(exited<qty) or marked!=t["open"]:
+            raise ValueError("model position does not reconcile")
+        if t["open"] and t["rem"]*lot!=qty-exited:
+            raise ValueError("model remaining quantity mismatch")
+        if not t["open"] and t.get("reason")=="Day End":
+            raise ValueError("square-off candle not observed")
+    if len(result)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
+    return result
+
+def commit_model_orders(c,owner,run_id,account,previous,snapshot,contracts,exchange):
+    # The caller locks and version-checks the strategy row in this transaction.
+    c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":"intent:"+str(owner)})
+    desired=model_orders(run_id,snapshot,contracts,exchange)
+    rows=c.execute(text("""SELECT * FROM gb_private.order_intents
+        WHERE owner_id=:u AND strategy_run_id=:r ORDER BY request_id LIMIT 1001"""),
+        {"u":owner,"r":run_id}).mappings().all()
+    old={r["request_id"]:r for r in rows}
+    if len(rows)>MAX_ORDERS or not old.keys()<=desired.keys():
+        raise ValueError("previous model order disappeared")
+    previous_minute=previous.get("now") or snapshot["execution_started_minute"]
+    if previous.get("execution_started_minute")!=snapshot["execution_started_minute"]:
+        raise ValueError("model start boundary changed")
+    if previous.get("now") and snapshot["now"] not in (previous["now"],previous["now"]+1):
+        raise ValueError("model checkpoint gap")
+    for rid,d in sorted(desired.items(),key=lambda pair:(pair[1]["event"]["minute"],pair[1]["event"]["event_index"],str(pair[0]))):
+        contract=d["contract"]
+        i=Intent(owner,account,rid,contract["groww_symbol"],exchange,d["side"],d["quantity"],d["price"])
+        prior=old.get(rid)
+        if prior is not None:
+            if (prior["account_id"]!=account or prior["segment"]!="FNO"
+                    or prior["symbol"]!=i.symbol or prior["exchange"]!=exchange
+                    or prior["side"]!=i.side or prior["quantity"]!=i.quantity
+                    or prior["limit_price"]!=Decimal(i.limit_price)
+                    or prior["contract_identity"]!=contract or prior["model_event"]!=d["event"]):
+                raise ValueError("previous model order revised")
+            state=read_paper_intent(c,owner,rid)
+        else:
+            if d["event"]["minute"]<previous_minute:
+                raise ValueError("late historical model event")
+            c.execute(text("""INSERT INTO gb_private.order_intents(
+                owner_id,request_id,account_id,symbol,exchange,side,quantity,limit_price,
+                safety_at_record,segment,strategy_run_id,contract_identity,model_event)
+                VALUES(:u,:id,:a,:symbol,:exchange,:side,:qty,:price,
+                CAST(:safety AS jsonb),'FNO',:run,CAST(:contract AS jsonb),CAST(:event AS jsonb))"""),
+                {"u":owner,"id":rid,"a":account,"symbol":i.symbol,"exchange":exchange,
+                 "side":i.side,"qty":i.quantity,"price":Decimal(i.limit_price),"run":run_id,
+                 "contract":json.dumps(contract),"event":json.dumps(d["event"]),
+                 "safety":json.dumps({"execution_eligible":False,"live_orders_enabled":False,
+                    "source":"paper_model","policy_evidence":"order_execution_events version 0"})})
+            decision=begin_paper_intent(c,owner,rid)
+            if decision["state"]!="simulated_accepted":
+                raise ValueError("model order blocked by configured policy")
+            state=record_paper_event(c,owner,SimulationEvent(owner,account,rid,
+                    uuid5(rid,"paper-model-fill"),0,"fill",i.quantity,i.limit_price))
+        if (state is None or state["state"]!="simulated_filled" or state["filled_quantity"]!=i.quantity
+                or Decimal(state["filled_notional"])!=Decimal(i.limit_price)*i.quantity):
+            raise ValueError("model order ledger does not reconcile")
+    return {"source":"paper_model_ledger","committed_orders":len(desired),
+            "synthetic_only":True,"live_orders_enabled":False}

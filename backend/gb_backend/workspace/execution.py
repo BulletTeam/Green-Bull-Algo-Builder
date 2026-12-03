@@ -93,7 +93,7 @@ class ExecutionMixin:
             if row:
                 if not same_intent(row,preview):raise Denied("idempotency_conflict")
                 return public_intent(row)
-            if q(c,"SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u",u=u).scalar_one()>=1000:
+            if q(c,"SELECT count(*) FROM gb_private.order_intents WHERE owner_id=:u AND segment='CASH'",u=u).scalar_one()>=1000:
                 raise Denied("intent_journal_limit")
             row=q(c,"""INSERT INTO gb_private.order_intents(owner_id,request_id,account_id,symbol,exchange,side,
                   quantity,limit_price,safety_at_record) VALUES(:u,:r,:a,:s,:e,:side,:n,:p,CAST(:safety AS jsonb))
@@ -105,7 +105,7 @@ class ExecutionMixin:
 
     def order_intents(self,token):
         with self.workspace(token) as (c,u):
-            rows=q(c,"""SELECT * FROM gb_private.order_intents WHERE owner_id=:u
+            rows=q(c,"""SELECT * FROM gb_private.order_intents WHERE owner_id=:u AND segment='CASH'
                          ORDER BY created_at DESC,request_id LIMIT 101""",u=u).mappings().all()
             return {"items":[public_intent(row) for row in rows[:100]],"truncated":len(rows)>100,
                     "live_orders_enabled":False}
