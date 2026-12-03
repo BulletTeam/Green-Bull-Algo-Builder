@@ -47,7 +47,9 @@ const liqDetailRows = t => {
     for (const l of t.legs) {
       const name=l.act+' '+l.opt+' '+l.strike;
       rows.push(row(name,l.expiry,'Entry',l.in,l.entry,l.lots,l.lot_size,l.qty,l.liquidity));
-      rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
+      if(Array.isArray(l.exit_details)&&l.exit_details.length){
+        for(const e of l.exit_details) rows.push(row(name,l.expiry,e.kind==='mark'?'MTM (not exit)':e.why||'Exit',e.time,e.price,e.lots,l.lot_size,e.quantity,e.liquidity));
+      } else rows.push(row(name,l.expiry,l.exit_is_mark?'MTM (not exit)':'Exit',l.out,l.exit,l.lots,l.lot_size,l.qty,l.exit_liquidity));
     }
   } else {
     rows.push(row(t.side,t.expiry,'Entry',t.in,t.entry,t.lots,t.lot_size,t.qty,t.liquidity));
