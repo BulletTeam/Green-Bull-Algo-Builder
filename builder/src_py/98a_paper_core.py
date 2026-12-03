@@ -76,15 +76,22 @@ def paper_diff(sess, today, now):
     sess["_prev"] = cur
 
 
+def paper_notify(sess, callback, *args):
+    if "_slot" in sess:
+        sess.setdefault("_notifications", []).append((callback, args))
+    else:
+        callback(*args)
+
+
 def paper_event(sess, now, kind, msg):
     with PLOCK:
         sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
         del sess["events"][:-400]
     if kind in ("ENTRY", "EXIT", "PARTIAL", "KILL", "FEED_ERROR") and sess.get("mode") == "live":
         ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
-        tg_send(sess, "%s %s | %s" % (ic, kind, msg))
+        paper_notify(sess, tg_send, sess, "%s %s | %s" % (ic, kind, msg))
         if sess.get("_uid"):
-            send_alert(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            paper_notify(sess, send_alert, sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
 
 
 def paper_tick(sess, D, now):
@@ -154,7 +161,7 @@ def paper_finalize_day(sess, today):
         sess["today"], sess["open"] = [], None
     if sess.get("mode") == "live" and sess.get("_uid"):
         net = float(sum(t["net"] for t in done))
-        send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
+        paper_notify(sess, send_alert, sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
     if "_slot" not in sess:
         paper_save(sess)
 

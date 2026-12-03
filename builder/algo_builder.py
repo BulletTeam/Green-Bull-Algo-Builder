@@ -11461,6 +11461,19 @@ def default_profile_parts():
     }
 
 
+def paper_archive_trades(session):
+    # A stopped intraday session can contain completed trades in today's book.
+    return list(session.get("closed") or []) + [t for t in session.get("today") or [] if not t["open"]]
+
+
+def paper_archive_state(session):
+    keys = ("today", "open", "now", "day", "day_pnl", "days_done", "n_days", "msg", "killed", "kill_why")
+    state = {key: clean(session[key]) for key in keys if key in session}
+    if "today" in state:
+        state["today"] = [t for t in state["today"] if t["open"]]
+    return state
+
+
 class AppStore:
     """সব ব্যাকএন্ডের জন্য অভিন্ন ইন্টারফেস (কোনো রুট/ইঞ্জিন সরাসরি sqlite3 ছোঁয় না)"""
     ENGINE = "abstract"
@@ -12012,6 +12025,10 @@ class SQLiteStore(StoreCommon, AppStore):
             CREATE TABLE IF NOT EXISTS trade_sessions (session_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                 strategy_id TEXT, name TEXT, mode TEXT, inst TEXT, status TEXT, capital REAL, pnl REAL, from_date TEXT, to_date TEXT, trades_json TEXT,
                 events_json TEXT, settings_json TEXT, started_at TEXT, ended_at TEXT, PRIMARY KEY (user_id, session_id));
+            CREATE TABLE IF NOT EXISTS paper_archive_state (
+                user_id TEXT NOT NULL, session_id TEXT NOT NULL, state_json TEXT NOT NULL,
+                PRIMARY KEY(user_id, session_id), FOREIGN KEY(user_id, session_id)
+                REFERENCES trade_sessions(user_id, session_id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS ai_memory (mem_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, kind TEXT, symbol TEXT,
                 regime_tag TEXT, summary_json TEXT, keywords TEXT, created_at TEXT);
             CREATE TABLE IF NOT EXISTS ai_chat_log (msg_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE, thread_key TEXT, tab TEXT,
@@ -12329,22 +12346,25 @@ class SQLiteStore(StoreCommon, AppStore):
 
     # ---- ট্রেড-সেশন ----
     def save_session(self, uid, s, strategy_id=None):
-        closed = s.get("closed") or []
+        closed = paper_archive_trades(s)
         pnl = float(sum(t.get("net", 0) for t in closed))
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO trade_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (str(s["id"]), uid, strategy_id, s.get("name"), s.get("mode"), s.get("inst"), s.get("status"),
                              float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), pnl, s.get("from"), s.get("to"),
                              json.dumps(clean(closed), ensure_ascii=False), json.dumps(clean(s.get("events") or []), ensure_ascii=False),
                              json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), s.get("started"), s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)))
-            self.db.commit()
+            self.db.execute("INSERT OR REPLACE INTO paper_archive_state VALUES(?,?,?)",
+                            (uid, str(s["id"]), json.dumps(paper_archive_state(s))))
 
     def get_session(self, uid, sid):
         with self.lock:
             r = self.db.execute("SELECT * FROM trade_sessions WHERE session_id=? AND user_id=?", (str(sid), uid)).fetchone()
+            state = self.db.execute("SELECT state_json FROM paper_archive_state WHERE user_id=? AND session_id=?",
+                                    (uid, str(sid))).fetchone()
         if not r:
             return None
-        return {"id": r["session_id"], "name": r["name"], "mode": r["mode"], "inst": r["inst"], "status": r["status"], "from": r["from_date"], "to": r["to_date"],
+        return {**(json.loads(state[0]) if state else {}), "id": r["session_id"], "name": r["name"], "mode": r["mode"], "inst": r["inst"], "status": r["status"], "from": r["from_date"], "to": r["to_date"],
                 "closed": json.loads(r["trades_json"] or "[]"), "events": json.loads(r["events_json"] or "[]"), "settings": json.loads(r["settings_json"] or "{}"),
                 "started": r["started_at"], "ended": r["ended_at"], "pnl": r["pnl"]}
 
@@ -12484,6 +12504,13 @@ class MongoStore(StoreCommon, AppStore):
         return self.m[n]
 
     # ---- meta ----
+    def paper_checkpoint_dir(self, directory):
+        # A stable database identity survives credential and host alias changes.
+        key = "paper_checkpoint_namespace"
+        self._col("schema_meta").update_one({"_id": key},
+            {"$setOnInsert": {"val": uuid.uuid4().hex}}, upsert=True)
+        return os.path.join(directory, "mongo-paper", uuid.UUID(self._meta(key)).hex)
+
     def _meta(self, k, default=None):
         d = self._col("schema_meta").find_one({"_id": k})
         return d["val"] if d else default
@@ -12788,19 +12815,19 @@ class MongoStore(StoreCommon, AppStore):
 
     # ---- sessions ----
     def save_session(self, uid, s, strategy_id=None):
-        closed = s.get("closed") or []
+        closed = paper_archive_trades(s)
         key = uid + ":" + str(s["id"])
         self._col("trade_sessions").replace_one({"_id": key}, {"_id": key, "session_id": str(s["id"]), "user_id": uid, "strategy_id": strategy_id, "name": s.get("name"), "mode": s.get("mode"), "inst": s.get("inst"),
             "status": s.get("status"), "capital": float(((s.get("settings") or {}).get("general") or {}).get("capital") or 0), "pnl": float(sum(t.get("net", 0) for t in closed)),
             "from_date": s.get("from"), "to_date": s.get("to"), "trades_json": json.dumps(clean(closed), ensure_ascii=False), "events_json": json.dumps(clean(s.get("events") or []), ensure_ascii=False),
             "settings_json": json.dumps(clean(s.get("settings") or {}), ensure_ascii=False), "started_at": s.get("started"),
-            "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
+            "paper_state": paper_archive_state(s), "ended_at": s.get("ended") or (_now_iso() if s.get("status") not in ("running", None) else None)}, upsert=True)
 
     def get_session(self, uid, sid):
         d = self._col("trade_sessions").find_one({"_id": uid + ":" + str(sid)})
         if not d:
             return None
-        return {"id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
+        return {**d.get("paper_state", {}), "id": d["session_id"], "name": d["name"], "mode": d["mode"], "inst": d["inst"], "status": d["status"], "from": d["from_date"], "to": d["to_date"],
                 "closed": json.loads(d["trades_json"] or "[]"), "events": json.loads(d["events_json"] or "[]"), "settings": json.loads(d["settings_json"] or "{}"),
                 "started": d["started_at"], "ended": d["ended_at"], "pnl": d["pnl"]}
 
@@ -13246,15 +13273,22 @@ def paper_diff(sess, today, now):
     sess["_prev"] = cur
 
 
+def paper_notify(sess, callback, *args):
+    if "_slot" in sess:
+        sess.setdefault("_notifications", []).append((callback, args))
+    else:
+        callback(*args)
+
+
 def paper_event(sess, now, kind, msg):
     with PLOCK:
         sess["events"].append({"t": hm_str(now), "day": day_str(now // 1440), "k": kind, "msg": msg})
         del sess["events"][:-400]
     if kind in ("ENTRY", "EXIT", "PARTIAL", "KILL", "FEED_ERROR") and sess.get("mode") == "live":
         ic = {"ENTRY": "🟢", "EXIT": "🔴", "PARTIAL": "🟡", "KILL": "⛔", "FEED_ERROR": "⚠️"}[kind]
-        tg_send(sess, "%s %s | %s" % (ic, kind, msg))
+        paper_notify(sess, tg_send, sess, "%s %s | %s" % (ic, kind, msg))
         if sess.get("_uid"):
-            send_alert(sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
+            paper_notify(sess, send_alert, sess["_uid"], kind, "%s Green Bull %s" % (ic, kind), "%s | %s" % (sess.get("name", ""), msg))
 
 
 def paper_tick(sess, D, now):
@@ -13324,7 +13358,7 @@ def paper_finalize_day(sess, today):
         sess["today"], sess["open"] = [], None
     if sess.get("mode") == "live" and sess.get("_uid"):
         net = float(sum(t["net"] for t in done))
-        send_alert(sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
+        paper_notify(sess, send_alert, sess["_uid"], "EOD", "📊 Green Bull দিনশেষ", "%s | আজ %d ট্রেড, নেট ₹%+.0f | মোট ₹%+.0f" % (sess.get("name", ""), len(done), net, sum(t["net"] for t in sess["closed"])))
     if "_slot" not in sess:
         paper_save(sess)
 
@@ -13411,6 +13445,8 @@ class PaperReplayStore:
 
     def save(self, sess, new=False):
         snapshot = {k: v for k, v in sess.items() if not k.startswith("_")}
+        if "_feed_cache" in sess:
+            snapshot["_feed_cache"] = sess["_feed_cache"]
         with self.lock, self.db:
             if sess["_uid"] in self.cancelled:
                 snapshot["status"] = "stopped"
@@ -13470,6 +13506,11 @@ def replay_slot(uid):
 def checkpoint_replay(sess):
     if "_slot" in sess:
         REPLAY_STORE.save(sess)
+        for callback, args in sess.pop("_notifications", []):
+            try:
+                callback(*args)
+            except Exception:
+                traceback.print_exc()
 
 
 def archive_replay(sess):
@@ -13513,7 +13554,7 @@ def launch_replay(sess, dataset, recovering=False):
 
     def run():
         try:
-            paper_replay(sess)
+            (paper_live if sess["mode"] == "live" else paper_replay)(sess)
         except Exception as exc:
             traceback.print_exc()
             sess.update(status="error", msg=str(exc))
@@ -13525,6 +13566,7 @@ def launch_replay(sess, dataset, recovering=False):
             checkpoint_replay(sess)
             archive_replay(sess)
             sess.pop("_data", None)
+            sess.pop("_feed_cache", None)
 
     slot["thread"] = threading.Thread(target=run, daemon=True)
     slot["thread"].start()
@@ -13693,6 +13735,19 @@ class LiveState:
         self.fetched = set()
         self.last_err = ""
 
+    def checkpoint(self):
+        return {"expiry": self.expiry.isoformat() if self.expiry else None,
+                "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
+                "options": [[*k, rows] for k, rows in self.opt.items()],
+                "fetched": list(self.fetched)}
+
+    def restore(self, cache):
+        if cache["expiry"]:
+            self.expiry = dt.date.fromisoformat(cache["expiry"])
+            self.contracts = {(typ, strike): (key, lot) for typ, strike, key, lot in cache["contracts"]}
+        self.opt = {(typ, strike): rows for typ, strike, rows in cache["options"]}
+        self.fetched = {tuple(k) for k in cache["fetched"]}
+
     def pick_expiry(self, today):
         st, cons = self.feed.contracts(self.key)
         if st != 200 or not cons:
@@ -13733,11 +13788,12 @@ class LiveState:
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
+        self.fetched.update(keep.intersection(self.contracts))
         self.fetched -= far          # দাম অনেক সরে গেলে পুরনো দূরের স্ট্রাইক আর পোল নয়
         ks = sorted(self.fetched)
 
         def one(k):
-            if PAPER["stop"]:
+            if getattr(self, "slot", PAPER)["stop"]:
                 return k, 0, []
             st, r = self.feed.option_today(self.contracts[k][0])
             return k, st, r
@@ -13815,26 +13871,34 @@ def live_selftest(inst, provider="upstox"):
 
 def paper_live(sess):
     """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
-    D = DATA["D"]
+    D = sess.get("_data") or DATA["D"]
+    slot = sess.get("_slot", PAPER)
     G = sess["settings"]["general"]
     inst = sess.get("inst") or (DATA.get("src") or {}).get("inst") or ""
     if inst not in LIVE_KEYS:
         raise ValueError("লাইভের জন্য ইনডেক্স অজানা (%s)" % inst)
     feed = make_feed(sess.get("feed", "upstox"), sess["_uid"])
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
+    LS.slot = slot
+    if "_feed_cache" in sess:
+        LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
     sess["msg"] = "লাইভ ফিডের অপেক্ষা…"
     clock = sess.get("_clock") or ist_now
     def isleep(n):
         end = time.time() + n
-        while time.time() < end and not PAPER["stop"]:
+        while time.time() < end and not slot["stop"]:
             time.sleep(0.25)
-    sleeper = sess.get("_sleep") or isleep
-    last_now = -1
-    fails = 0
-    while not PAPER["stop"]:
+    sleeper = sess.get("_sleep") or (sess["_wake"].wait if "_wake" in sess else isleep)
+    last_now = sess.get("now") or -1
+    restoring = last_now >= 0
+    fails = sess.get("feed_failures", 0)
+    while not slot["stop"]:
         now, sec = clock()
         mod = now % 1440
+        if now // 1440 != sess.get("feed_day", now // 1440) or (restoring and not last_now <= now <= last_now + 1):
+            sess.update(status="interrupted", msg="ফিডে সময়ের ব্যবধান। শেষ সংরক্ষিত পজিশন ও হিসাব দেখানো হচ্ছে।")
+            return
         if mod < OPEN_MIN + 1:
             sess["msg"] = "বাজার খোলার অপেক্ষা (৯:১৫)…"
             sleeper(15)
@@ -13854,22 +13918,24 @@ def paper_live(sess):
             else:
                 LS.hold_keys = set()
             ok = LS.refresh(now)
-            fails = 0
+            sess["feed_failures"] = fails = 0
         except ValueError as e:
             sess["msg"] = "ফিড ত্রুটি: %s" % e
             if "টোকেন" in str(e):
                 raise
             fails += 1
+            sess["feed_failures"] = fails
             if fails == 3:
                 paper_event(sess, sess.get("now", 0), "FEED_ERROR", "ফিড টানা ৩ বার ব্যর্থ: %s" % e)
             lim = int(sess.get("kill_feed") or 0)
             if lim and fails >= lim and sess.get("open"):
                 paper_kill_finish(sess, list(sess.get("today") or []), "ফিড টানা %d বার ব্যর্থ — খোলা ট্রেড বন্ধ" % fails)
                 break
+            checkpoint_replay(sess)
             sleeper(20)
             continue
         sess["feed_secs"] = round(time.time() - t_net, 1)
-        if PAPER["stop"]:
+        if slot["stop"]:
             break
         if not ok:
             sess["msg"] = "আজকের স্পট ক্যান্ডেল নেই (ছুটি/বাজার বন্ধ?)"
@@ -13878,6 +13944,10 @@ def paper_live(sess):
             sleeper(30)
             continue
         Dl = LS.build(D, now)
+        if restoring and clean(paper_eval(Dl, sess["settings"], last_now)) != clean(sess["today"]):
+            sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
+            return
+        restoring = False
         today = paper_tick(sess, Dl, now)
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
@@ -13886,8 +13956,11 @@ def paper_live(sess):
         last_now = now
         if mod >= sq:
             paper_finalize_day(sess, today)
-            sess["msg"] = "আজকের সেশন শেষ"
+            sess.update(status="done", msg="আজকের সেশন শেষ")
             break
+        if "_slot" in sess:
+            sess["_feed_cache"] = LS.checkpoint()
+            checkpoint_replay(sess)
         sleeper(max(1, 60 - sec + 3))
 
 
@@ -13936,7 +14009,9 @@ def _paper_start(payload):
             "_uid": uid, "_tg": {"token": (payload.get("tg_token") or "").strip(), "chat": (payload.get("tg_chat") or "").strip()}}
     if payload.get("_test_clock"):
         sess["_clock"], sess["_sleep"] = payload["_test_clock"], payload["_test_sleep"]
-    if mode == "replay" and REPLAY_STORE is not None:
+    if REPLAY_STORE is not None:
+        if mode == "live":
+            sess["feed_day"] = (sess.get("_clock") or ist_now)()[0] // 1440
         sess["replay_data_sha256"] = replay_dataset_digest(D)
         launch_replay(sess, D)
         return sid
@@ -13995,7 +14070,7 @@ def paper_control(action, session_id=None):
                 return {"error": "সেশন নেই"}, 404
             if running:
                 return {"error": "আগে চলমান সেশন থামান"}, 400
-            slot["sess"] = dict(loaded, _uid=owner, today=[], open=None)
+            slot["sess"] = {"today": [], "open": None, **loaded, "_uid": owner}
         elif session and session.get("_uid") != owner:
             return {"error": "সেশন নেই"}, 404
         elif action == "stop":
@@ -14577,8 +14652,7 @@ def main(server_factory=ThreadingHTTPServer, public_origin=None, argv=None):
     print("প্রোফাইল-ডেটা: %s%s" % (os.path.join(ad, "gb_app.db"), ("  (মাইগ্রেট: %s)" % mg) if mg else ""))
     srv = server_factory((a.host, a.port), Handler)
     print("\nতৈরি! ব্রাউজারে খুলুন:  %s\n(বন্ধ করতে Ctrl+C)" % (public_origin or ("http://127.0.0.1:%d" % a.port)))
-    if isinstance(STORE, SQLiteStore):
-        start_replay_supervisor(ad)
+    start_replay_supervisor(STORE.paper_checkpoint_dir(ad) if isinstance(STORE, MongoStore) else ad)
     start_paper_worker()
     try:
         srv.serve_forever()
@@ -17708,11 +17782,11 @@ function drawPaperStat() {
   root.innerHTML = '';
   if (!P) return;
   const st = P.stats, run = P.running;
-  const col = {running: '#26c281', done: '#8fb7ff', stopped: '#f5c542', error: '#ff5d5d'}[P.status] || '#8b96a8';
+  const col = {running: '#26c281', done: '#8fb7ff', interrupted: '#f5c542', stopped: '#f5c542', error: '#ff5d5d'}[P.status] || '#8b96a8';
   const stopBtn = run ? h('button', {class: 'btn s', on: {click: async e => { PP.stopping = true; e.target.disabled = true; e.target.textContent = '… থামছে'; await api('/api/paper/stop', {}); paperPoll(); }}}, PP.stopping ? '… থামছে' : '■ থামান')
     : h('button', {class: 'btn s', on: {click: async () => { await api('/api/paper/reset', {}); PP.last = null; PP.sig = ''; PP.run = false; drawPaperStat(); loadPaperList(); }}}, '✕ সেশন বন্ধ করুন');
   root.append(h('div', {class: 'card', style: 'border-color:' + col}, h('div', {class: 'body'},
-    h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ' : 'রিপ্লে'),
+    h('div', {style: 'flex:1 1 100%'}, h('b', {style: 'color:' + col}, PP.stopping ? '… থামছে' : ({running: '● চলছে', done: '✔ শেষ', interrupted: '■ ফিডের ধারাবাহিকতা ভেঙেছে', stopped: '■ থামানো', error: '✕ ত্রুটি'}[P.status] || P.status)), h('span', {class: 'pill'}, P.mode === 'live' ? 'লাইভ' : 'রিপ্লে'),
       h('span', {class: 'pill'}, (P.day || '') + (P.now ? ' ' + String(Math.floor((P.now % 1440) / 60)).padStart(2, '0') + ':' + String(P.now % 60).padStart(2, '0') : ''))),
     h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, (P.msg || '') + (P.mode === 'replay' && P.n_days ? ' | দিন ' + P.days_done + '/' + P.n_days : '')), stopBtn)));
   root.append(h('div', {class: 'kpis'},

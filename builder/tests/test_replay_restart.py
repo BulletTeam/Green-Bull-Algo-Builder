@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,30 +13,64 @@ import algo_builder as gb
 
 
 def fixture(directory, phase):
-    gb.STORE = gb.SQLiteStore(os.path.join(directory, "app.db"))
+    if phase.startswith("mongo-"):
+        phase = phase.removeprefix("mongo-")
+        dbname = "gb_test_" + hashlib.sha256(directory.encode()).hexdigest()[:24]
+        gb.STORE = gb.MongoStore(uri=os.environ["GB_TEST_MONGO"], dbname=dbname, key_dir=directory)
+        checkpoint_dir = gb.STORE.paper_checkpoint_dir(directory)
+    else:
+        gb.STORE = gb.SQLiteStore(os.path.join(directory, "app.db"))
+        checkpoint_dir = directory
     d = gb.Data()
     d.du = gb.np.array([1, 2])
     d.t = gb.np.array([day * 1440 + 560 + i for day in d.du for i in range(3)])
     d.o = d.h = d.l = d.c = d.v = gb.np.ones(6)
     d.opt, d.exp_range, d.exp_lot = {}, {}, {}
-    gb.DATA.update(D=d, src={"inst": "TEST"})
+    live = phase.startswith("feed-")
+    gb.DATA.update(D=d, src={"inst": "N50" if live else "TEST"})
+    if live:
+        d.day = d.t // 1440
+        minute = 562 if phase in ("feed-resume", "feed-revised") else 565 if phase == "feed-gap" else 561
+        def clock():
+            nonlocal minute
+            # Initial launch reads the date once before starting the worker.
+            value = 2 * 1440 + minute
+            if phase == "feed-baseline" and hasattr(clock, "started"):
+                minute += 1
+            clock.started = True
+            return value, 59
+        gb.ist_now = clock
+        class Feed:
+            def contracts(self, key):
+                return 200, [dict(expiry="1970-01-04", strike_price=1, instrument_type="CE",
+                                  instrument_key="fixture", lot_size=1)]
+            def spot_today(self, key):
+                return 200, [[int(t), 1, 1, 1, 1, 1] for t in d.t if t // 1440 == 2]
+            option_today = spot_today
+        def feed(name, uid):
+            assert uid == "local_admin"
+            return Feed()
+        gb.make_feed = feed
+        gb.send_alert = lambda *args: None
     if phase == "changed":
         d.c[0] = 9
     def evaluate(data, settings, now):
         return [dict(date=gb.day_str(now // 1440), side="long", case="A", entry=1,
-                     lots=1, open=now % 1440 < 562, net=5, reason="close", exit=2,
+                     lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, reason="close", exit=2,
                      **{"in": "09:20"})]
     gb.paper_eval = evaluate
     gb.norm_settings = lambda value: value
     original = gb.PaperReplayStore.save
     def save(store, sess, new=False):
         original(store, sess, new)
+        if phase == "feed-crash" and sess.get("open"):
+            os._exit(42)
         if phase == "crash" and sess["days_done"] == 1 and sess.get("open"):
             os._exit(42)
     gb.PaperReplayStore.save = save
-    gb.start_replay_supervisor(directory)
-    if phase in ("crash", "baseline", "stop"):
-        gb.paper_start({"settings": {"general": {"tf": 5, "sqoff": "09:22", "capital": 100},
+    gb.start_replay_supervisor(checkpoint_dir)
+    if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline"):
+        gb.paper_start({"mode": "live" if live else "replay", "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
                                      "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
                         "step": 1, "delay": 10 if phase == "stop" else 0})
     if phase == "stop":
@@ -45,6 +80,12 @@ def fixture(directory, phase):
         slot["thread"].join(10)
         assert not slot["thread"].is_alive()
     gb.stop_replay_supervisor()
+    if live and phase != "feed-crash":
+        listing, = gb.STORE.list_sessions("local_admin")
+        loaded = gb.STORE.get_session("local_admin", listing["id"])
+        assert gb.STORE.get_session("different-owner", listing["id"]) is None
+        Path(directory, "observed.json").write_text(json.dumps(
+            {k:loaded[k] for k in ("status", "open", "closed", "events", "today", "now")}))
 
 
 class RestartTests(unittest.TestCase):
@@ -82,6 +123,48 @@ class RestartTests(unittest.TestCase):
             self.run_phase(directory, "crash", 42)
             self.run_phase(directory, "changed")
             self.assertEqual(self.results(directory)[0][1:3], ("error", 5))
+
+    def check_feed_recovery(self, prefix):
+        with tempfile.TemporaryDirectory() as crashed, tempfile.TemporaryDirectory() as baseline:
+            self.run_phase(crashed, prefix + "feed-crash", 42)
+            self.run_phase(crashed, prefix + "feed-resume")
+            self.run_phase(baseline, prefix + "feed-baseline")
+            result = json.loads(Path(crashed, "observed.json").read_text())
+            self.assertEqual(result, json.loads(Path(baseline, "observed.json").read_text()))
+            self.assertEqual(result["status"], "done")
+            self.assertEqual([e["k"] for e in result["events"]], ["ENTRY", "EXIT"])
+            self.assertEqual(len(result["closed"]), 1)
+
+    def test_partial_archive_counts_intraday_trades_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = gb.SQLiteStore(os.path.join(directory, "app.db"))
+            sess = dict(id="partial", closed=[dict(net=2)], status="stopped",
+                        today=[dict(open=False, net=3), dict(open=True, net=4)],
+                        open=dict(open=True, net=4))
+            for _ in range(2):
+                store.save_session("local_admin", sess)
+                sess = store.get_session("local_admin", "partial")
+            summary, = store.list_sessions("local_admin")
+            self.assertEqual((summary["n"], summary["net"]), (2, 5))
+            self.assertEqual(sess["today"], [sess["open"]])
+
+    def test_feed_restart(self):
+        self.check_feed_recovery("")
+
+    @unittest.skipUnless(os.environ.get("GB_TEST_MONGO"), "requires disposable MongoDB")
+    def test_mongo_feed_restart(self):
+        self.check_feed_recovery("mongo-")
+
+    def test_gapped_and_revised_feed_preserve_last_position(self):
+        for phase in ("feed-gap", "feed-revised"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                self.run_phase(directory, "feed-crash", 42)
+                self.run_phase(directory, phase)
+                saved = json.loads(Path(directory, "observed.json").read_text())
+                self.assertEqual(saved["status"], "interrupted")
+                self.assertTrue(saved["open"]["open"])
+                self.assertEqual(saved["closed"], [])
+                self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
 
     def test_single_supervisor_and_owner_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:

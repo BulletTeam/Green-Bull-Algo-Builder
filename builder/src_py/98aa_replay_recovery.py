@@ -23,6 +23,8 @@ class PaperReplayStore:
 
     def save(self, sess, new=False):
         snapshot = {k: v for k, v in sess.items() if not k.startswith("_")}
+        if "_feed_cache" in sess:
+            snapshot["_feed_cache"] = sess["_feed_cache"]
         with self.lock, self.db:
             if sess["_uid"] in self.cancelled:
                 snapshot["status"] = "stopped"
@@ -82,6 +84,11 @@ def replay_slot(uid):
 def checkpoint_replay(sess):
     if "_slot" in sess:
         REPLAY_STORE.save(sess)
+        for callback, args in sess.pop("_notifications", []):
+            try:
+                callback(*args)
+            except Exception:
+                traceback.print_exc()
 
 
 def archive_replay(sess):
@@ -125,7 +132,7 @@ def launch_replay(sess, dataset, recovering=False):
 
     def run():
         try:
-            paper_replay(sess)
+            (paper_live if sess["mode"] == "live" else paper_replay)(sess)
         except Exception as exc:
             traceback.print_exc()
             sess.update(status="error", msg=str(exc))
@@ -137,6 +144,7 @@ def launch_replay(sess, dataset, recovering=False):
             checkpoint_replay(sess)
             archive_replay(sess)
             sess.pop("_data", None)
+            sess.pop("_feed_cache", None)
 
     slot["thread"] = threading.Thread(target=run, daemon=True)
     slot["thread"].start()
