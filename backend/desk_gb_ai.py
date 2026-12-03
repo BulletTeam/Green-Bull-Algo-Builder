@@ -5,7 +5,7 @@ AI_HTML = """
 <p>Green Bull AI · Hey GB</p><p id="gbContext"></p>
 <p>Read-only command assistant. AI model and voice activation are not connected. No microphone access.</p>
 <form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
-<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button></div>
+<div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button></div>
 <article id="gbJournal"><h3>Analysis Journal · Self Evaluation</h3><p>Save a server-calculated historical rule snapshot, then evaluate observations strictly after the capture date. Not an AI forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Analysis Outcome Scorecard</h4><p>Descriptive evaluation of saved rules, not model prediction accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Auto-refresh scorecard every 60 seconds while this panel is open and the tab is visible</label><p>Reads stored observations only; does not import data or monitor after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
 """
@@ -172,7 +172,7 @@ $('gbLauncher').onclick=openGB;
 $('gbResearchOpen').onclick=openGB;
 $('gbBacktestOpen').onclick=()=>{openGB();$('gbCommand').value='Hey GB backtest';$('gbForm').requestSubmit();};
 $('gbClose').onclick=resetGB;
-for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest'],['gbWalkforward','Hey GB walkforward']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
+for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest'],['gbWalkforward','Hey GB walkforward'],['gbRegime','Hey GB regime']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
 $('gbCommand').oninput=()=>{gbRevision++;clearGBValidation();$('gbResult').replaceChildren();$('gbSubmit').disabled=false;};
 $('gbForm').onsubmit=async e=>{
  e.preventDefault();if($('workspace').hidden||$('gbPanel').hidden)return;
@@ -194,6 +194,17 @@ $('gbForm').onsubmit=async e=>{
    const grid=node('div','');grid.className='research-grid';
    for(const [key,label] of fields){const box=node('div','');box.className='research-metric';const value=r.quant_features[key];box.append(node('span',label),node('strong',value===true?'Yes':value===false?'No':value??'Unavailable'));grid.append(box);}
    result.append(grid);
+  }
+  if(r.regime_analysis){
+   const v=r.regime_analysis,q=v.quality;
+   if(v.scope!=='instrument_only'||v.live!==false||v.execution_eligible!==false)throw Error('Invalid regime scope');
+   result.append(node('h3','Instrument Regime · v4-derived'),node('p',v.regime??'Insufficient history · minimum 120 observations'),node('p','Sample: '+q.observations+' / '+v.history_cap+' observations · '+(q.first_day??'Unavailable')+' to '+(q.last_day??'Unavailable')));
+   const grid=node('div','');grid.className='research-grid';
+   const fields=[['Calendar age (days)',q.calendar_age_days],['Gaps > 7 calendar days',q.gaps_over_7_calendar_days],['Close moves ≥ 20%',q.close_jumps_ge_20_pct],['Missing volume',q.missing_volume],['Zero volume',q.zero_volume]];
+   if(v.metrics){const m=v.metrics;fields.push(['MA window (observations)',m.ma_window],['Above MA',m.above_ma?'Yes':'No'],['MA',m.ma],['Shifted SMA50 change %',m.slope50_pct],['20-return log volatility %',m.log_vol20_pct],['Median log volatility %',m.log_vol_median_pct],['70th percentile log volatility %',m.log_vol_p70_pct],['Sample peak drawdown %',m.drawdown_from_sample_peak_pct]);}
+   for(const [label,value] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',value??'Unavailable'));grid.append(box);}
+   result.append(node('h4','Historical Data Quality Audit'),node('p',q.review_required?'Review flags present · inspect source before interpreting regime.':'No configured review flags in the available sample; completeness not verified.'),grid);
+   for(const warning of v.limitations)result.append(node('p',warning));
   }
   if(r.validation)drawGBValidation(r.validation);
   if(r.walkforward)drawGBWalkforward(r.walkforward);
