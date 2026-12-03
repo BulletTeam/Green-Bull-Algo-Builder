@@ -285,9 +285,46 @@ async function readRunChart(){
    runChartRoute=r.chart_spot_available===true&&spot&&route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id']==='groww'?
     {data:account,execution:e.account_id,instrument:[spot.exchange,spot.segment,spot.exchange_token]}:null;
    $('runStreamPanel').hidden=!runChartRoute;
-   $('advancedRunChart').replaceChildren(node('p',runChartRoute?
-    'Start market observations below to overlay exact run fills on observed underlying candles. Earlier missing candles are not reconstructed.':
+   const historyHost=$('advancedRunChart');
+   historyHost.replaceChildren(node('p',runChartRoute?
+    'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
     'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
+   if(runChartRoute){
+    const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div','');
+    historyButton.type='button';historyStatus.setAttribute('role','status');
+    historyHost.append(historyButton,historyStatus,plot);
+    let historyRenderer=null;
+    historyButton.onclick=async()=>{
+     if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
+     historyButton.disabled=true;historyStatus.textContent='Reading original data account…';
+     try{
+      const h=await api('/api/workspace/trading/history',{run_id:item.run_id});
+      if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
+      if(h.run_id!==item.run_id||h.execution_mode!=='live'||h.live_orders_enabled!==false||
+         h.data_account_id!==historyRoute.data||h.execution_account_id!==historyRoute.execution||
+         JSON.stringify(h.instrument)!==JSON.stringify(historyRoute.instrument)||
+         h.session_day!==e.session_day||h.source!=='groww_completed_minute_history'||
+         h.marker_source!=='groww_order_trade_observation'||!Array.isArray(h.markers)||
+         h.markers.some(m=>m.source!=='groww_order_trade_observation')||
+         h.interval_seconds!==60||h.run_checkpoint!==true||h.continuity_verified!==false||
+         !Array.isArray(h.chart?.closed)||h.chart.current!==null||
+         !Number.isSafeInteger(h.expected_minutes)||!Number.isSafeInteger(h.missing_minutes)||
+         h.expected_minutes<1||h.expected_minutes>375||h.missing_minutes<0||
+         h.chart.closed.length+h.missing_minutes!==h.expected_minutes)
+       throw Error('Unexpected actual run history scope');
+      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
+      historyRenderer.update(h);
+      historyStatus.textContent=h.session_day+' IST · '+h.chart.closed.length+'/'+h.expected_minutes+
+       ' completed minutes · Missing '+h.missing_minutes+' · '+h.matched_markers+
+       '/'+h.markers.length+' displayed fills match candles · Historical observations, no verified continuity';
+     }catch(error){
+      if(gen===epoch&&rev===runChartRevision&&runChartSelection===item){
+       historyRenderer=null;plot.replaceChildren();
+       historyStatus.textContent='History unavailable: '+error.message+' · Actual fill details retained';
+      }
+     }finally{if(gen===epoch&&rev===runChartRevision&&runChartSelection===item)historyButton.disabled=false;}
+    };
+   }
    const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Actual broker fill evidence'),
      node('p','Recorded order references: '+e.recorded_attempts+' · Pending reconciliation: '+e.pending_bindings.length),
      node('p','Gross realized P&L ₹'+e.realized_gross+' · Fees excluded · Selected run only'));

@@ -22,7 +22,7 @@ class ChartsMixin:
             FOR SHARE OF v""",u=owner,i=account).mappings().first()
 
 
-    def _run_observation_scope(self,c,owner,run_id):
+    def _run_observation_scope(self,c,owner,run_id,*,history=False):
         from datetime import date
         from hashlib import sha256
         from groww_paper_candles import IST
@@ -35,10 +35,12 @@ class ChartsMixin:
         day=(now.astimezone(IST).date()-date(1970,1,1)).days
         if row["execution_mode"]=="live":
             from gb_backend.execution.pg_order_lifecycle import read_live_run_state,live_chart_spot
-            if s.get("session_day")!=now.astimezone(IST).date().isoformat():
+            session_day=date.fromisoformat(s["session_day"])
+            today=now.astimezone(IST).date()
+            if session_day>today or (not history and session_day!=today):
                 raise Denied("run_observation_unavailable")
             spot=live_chart_spot(read_live_run_state(c,owner,run_id),row["instrument"])
-        elif row["execution_mode"]=="paper" and s.get("feed_day")==day:
+        elif not history and row["execution_mode"]=="paper" and s.get("feed_day")==day:
             spot=s.get("chart_spot")
         else:raise Denied("run_observation_unavailable")
         identity={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(row["instrument"])
@@ -85,6 +87,60 @@ class ChartsMixin:
                     execution_account_id=evidence["execution_evidence"]["account_id"])
         return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
                 "execution_eligible":False,"live_orders_enabled":False}
+
+
+    def read_live_run_history(self,token,b):
+        """Read original run's underlying session with its pinned data account.
+
+        No interpolation, tick reconstruction, fallback or order mutations.
+        Today's incomplete candle is excluded.
+        """
+        from datetime import date,datetime,time
+        import requests
+        from groww_paper_candles import IST,bounds
+        from pg_paper_checkpoints import read_chart
+        from kotak_readonly import NeoError
+        run_id=uid(b["run_id"])
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):
+            raise Denied("rate_limited")
+        try:
+            with self.workspace(token) as (c,owner):
+                key,rev,inst,status,ucc,now=self._run_observation_scope(c,owner,run_id,history=True)
+                evidence=read_chart(c,owner,run_id)
+                session_day=date.fromisoformat(evidence["execution_evidence"]["session_day"])
+                spot=evidence["chart_spot"]
+            cutoff=now if session_day==now.astimezone(IST).date() else datetime.combine(session_day,time(15,30),tzinfo=IST)
+            bounds(cutoff)
+            try:
+                with requests.Session() as session:
+                    session.trust_env=False
+                    sample=shared.fetch_paper_candles(session,status.access,ucc,
+                        exchange=spot["exchange"],segment="CASH",groww_symbol=spot["groww_symbol"],now=cutoff)
+            except NeoError as exc:
+                if str(exc)=="rate_limited":raise Denied("rate_limited") from None
+                raise Denied("run_history_unavailable") from None
+            with self.workspace(token) as (c,after):
+                if after!=owner:raise Denied("stale_or_missing")
+                k2,r2,i2,s2,u2,_=self._run_observation_scope(c,owner,run_id,history=True)
+                fresh=read_chart(c,owner,run_id)
+                if (key,rev,inst,status.access,ucc)!=(k2,r2,i2,s2.access,u2) or (
+                    fresh["execution_evidence"]["session_day"]!=session_day.isoformat()
+                    or fresh["chart_spot"]!=spot or fresh["route_binding"]!=evidence["route_binding"]):
+                    raise Denied("stale_or_missing")
+            bars=[dict(start_ms=t*60000-19800000,open=o,high=h,low=l,close=cl,volume=vol)
+                  for t,o,h,l,cl,vol in sample["rows"]]
+            times={bar["start_ms"] for bar in bars}
+            matched=sum((m["time_ms"]//60000*60000 in times) for m in fresh["markers"])
+            return dict(run_id=str(run_id),execution_mode="live",data_account_id=str(key.account),
+                execution_account_id=fresh["execution_evidence"]["account_id"],instrument=list(inst),
+                interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
+                source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
+                markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],
+                matched_markers=matched,expected_minutes=sample["expected_minutes"],
+                missing_minutes=sample["missing_minutes"],
+                chart=dict(generation=str(run_id)+":history",closed=bars,current=None),
+                continuity_verified=False,execution_eligible=False,live_orders_enabled=False)
+        finally:shared.GROWW_FETCH_LOCK.release()
 
 
     def stop_run_observation(self,token,b):

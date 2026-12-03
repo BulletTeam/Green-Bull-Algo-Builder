@@ -332,6 +332,30 @@ def exercise_observed_orders(pools,u,v):
             dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
         except ValueError as exc:assert "over-exit" in str(exc)
         else:raise AssertionError("closed leg exited again")
+    # Prior session history uses the original run route and no browser-supplied date.
+    from unittest.mock import patch
+    from groww_paper_candles import EPOCH
+    fake.workspace=authenticated
+    fake._run_observation_scope=lambda *args,**kwargs:ChartsMixin._run_observation_scope(fake,*args,**kwargs)
+    minute=int((datetime(2026,12,3,10,0)-EPOCH).total_seconds()//60)
+    def historical(session,token,ucc,**kwargs):
+        assert session.trust_env is False and (token,ucc)==("fixture","FIXTURE")
+        assert kwargs==dict(exchange="NSE",segment="CASH",groww_symbol="NSE-NIFTY",
+                            now=datetime(2026,12,3,15,30,tzinfo=IST))
+        return dict(rows=[(minute,24000.,24002.,23999.,24001.,None)],
+                    expected_minutes=375,missing_minutes=374,continuity_verified=False,execution_eligible=False)
+    with patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=historical) as reader:
+        try:ChartsMixin.read_live_run_history(fake,"other",dict(run_id=str(run_id)))
+        except Denied:pass
+        else:raise AssertionError("cross-owner history allowed")
+        reader.assert_not_called()
+        history=ChartsMixin.read_live_run_history(fake,"owner",dict(run_id=str(run_id)))
+        assert history["session_day"]=="2026-12-03" and history["data_account_id"]==str(account)
+        assert history["missing_minutes"]==374
+        assert history["matched_markers"]==sum(stamp.timestamp()*1000<=m["time_ms"]<stamp.timestamp()*1000+60000 for m in history["markers"])
+        assert history["chart"]["closed"][0]["start_ms"]==int(stamp.timestamp()*1000)
+        assert not history["continuity_verified"] and not history["live_orders_enabled"]
+        assert len(history["markers"])==3 and reader.call_count==1
     with w.workspace(v) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
         for fn,ident in ((read_live_attempt,attempt_id),(read_chart,run_id)):

@@ -77,6 +77,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/trading/chart']=('bound_paper_chart',{'run_id'})
         if hasattr(auth,'reconcile_live_run_attempt'):
             post_ops['/api/workspace/trading/reconcile']=('reconcile_live_run_attempt',{'run_id','attempt_id'})
+        if hasattr(auth,'read_live_run_history'):
+            post_ops['/api/workspace/trading/history']=('read_live_run_history',{'run_id'})
         if hasattr(auth,'start_run_observation'):
             post_ops['/api/workspace/trading/stream/start']=('start_run_observation',{'run_id'})
             post_ops['/api/workspace/trading/stream/read']=('read_run_observation',{'run_id'})
