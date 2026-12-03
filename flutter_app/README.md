@@ -4,7 +4,7 @@
 
 Termux-এ repository-র backend ফোল্ডার থেকে `uvicorn app:app --host 127.0.0.1 --port 8000` চালান। এই পোর্ট market API-র জন্য খালি রাখতে হবে।
 
-Flutter 3.50.1, Android SDK, JDK ও Python 3 সহ Linux-এ `bash flutter_app/build.sh` চালালে একটি অস্থায়ী Android project-এ widget tests, analysis ও debug APK build হয়। আউটপুট `flutter_app/build/green-bull-debug.apk`। GitHub Actions-এ একই APK সফল build-এর artifacts-এ পাওয়া যায়।
+Flutter 3.50.1, Android SDK, JDK ও Python 3 সহ Linux-এ `bash flutter_app/build.sh` চালালে একটি অস্থায়ী Android project-এ widget tests ও analysis-এর পরে release-mode build হয়। Operator-managed signing configuration আবশ্যক; automatic CI কোনো APK বিতরণ করে না। নিচের release-only validation নির্দেশনা দেখুন।
 
 ## Local Android and Builder services
 
@@ -26,3 +26,10 @@ The market screen includes a separate Secure Private Desk button that invokes th
 ## Local service recovery and review APK
 
 Use `python backend/local_start.py both --restart-attempts 3` for explicit bounded foreground recovery of the local market and Builder pair. The default remains no restart. On an unexpected nonzero process exit, stop and reap both owned children before relaunching; clean exit, Ctrl-C, SIGTERM, launch failure or exhausted budget stops the launcher. This does not keep Termux alive across OS shutdown, guarantee data continuity, start live orders, or override paper checkpoint checks. Android CI also runs on backend/Builder changes and publishes the debug local-client APK with source commit metadata and SHA-256 checksum. It still requires the local backend services; it is not a standalone or signed production release.
+
+
+### Android release-only validation
+
+PR #92 modular backend merged at `ceb4443afe81535eb8ae8716d051bca5b6b7faa8`; exact-head integrated CI 47132767629 and Android CI 47132767611 passed. User explicitly no longer wants debug APKs. This change replaces the debug distribution build with release-mode Flutter analyze/test/compile and verifies APK signature, application ID and non-debuggable manifest. Automatic CI uses a disposable signing identity and uploads verification text only, never an installable test APK. The manual `signed_candidate` workflow on main requires a successful integrated workflow at the exact source commit, an operator-managed `android-release` environment, signing secrets and independently supplied expected certificate fingerprint. It produces an operator-signed **test candidate** with SHA-256 and source provenance, not a production-ready claim. No signing material is generated for the operator, exposed, committed or copied. Actual user signing setup, physical-device TLS/login/market/strategy validation and authorized backend deployment remain external prerequisites. The existing client requires the separate Termux services; no production migration or real orders. Unified authoritative Paper/Live strategy execution is still incomplete; existing paper model evaluation does not use the durable cash event ledger as its position authority. Do not mark complete on build success alone. Fresh CI required.
+
+For an authorized signed test candidate, configure GitHub environment `android-release` with secrets `GB_ANDROID_KEYSTORE_B64`, `GB_ANDROID_KEY_ALIAS`, `GB_ANDROID_STORE_PASSWORD`, `GB_ANDROID_KEY_PASSWORD` and variable `GB_ANDROID_CERT_SHA256` (the intended signing certificate's SHA-256). Use the existing intended release key; never paste it into chat or commit it. Manually dispatch Flutter Android APK on main with `signed_candidate=true` only after exact-main integrated tests pass. A separately signed app cannot update an existing install signed with a different key; plan the upgrade and preserve user data. The debug build is not a release fallback.
