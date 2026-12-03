@@ -67,7 +67,7 @@ def fixture(directory, phase):
         with sqlite3.connect(os.path.join(checkpoint_dir, "paper_replays.db")) as db:
             owner, raw = db.execute("SELECT owner,snapshot FROM runs").fetchone()
             saved = json.loads(raw)
-            saved["feed"] = "groww"
+            saved["feed"] = "kotak"
             db.execute("UPDATE runs SET snapshot=? WHERE owner=?", (json.dumps(saved), owner))
         gb.make_feed = lambda *args: (_ for _ in ()).throw(AssertionError("changed source must not open"))
     original = gb.PaperReplayStore.save
@@ -209,10 +209,11 @@ class RestartTests(unittest.TestCase):
             self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
 
     def test_explicit_supported_provider_required(self):
-        for name in (None, "", "groww", "kotak", [], True):
+        for name in (None, "", "kotak", [], True):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 gb.paper_provider(name)
         self.assertEqual(gb.paper_provider("upstox"), "upstox")
+        self.assertEqual(gb.paper_provider("groww"), "groww")
 
     def test_single_supervisor_and_owner_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
