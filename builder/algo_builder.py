@@ -1922,7 +1922,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
                      ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
                      mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
-                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0)
+                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0,
+                     case_index=int(ci),entry_minute=int(te_))
             trades.append(t)
     if mcases:
         trades.sort(key=lambda t: (t["date"], t["in"]))
@@ -2310,16 +2311,19 @@ def _find_ct(D, ex, typ, stk, te):
     if ct is None:
         return None
     j = int(np.searchsorted(ct[0], te))
-    if j >= len(ct[0]) or ct[0][j] - te > 10:
+    if j >= len(ct[0]) or ct[0][j] - te > 10 or (getattr(D,"_strict_paper",False) and ct[0][j]!=te):
         return None
     return ct, j
 
 
 def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
-    stk = D.strikes.get((ex, typ))
+    mode, val = spec["mode"], float(spec["val"])
+    # For a bound basket, fixed offsets must be resolved against the full
+    # verified strike catalog, not the subset of candles downloaded today.
+    grid=getattr(D,"_basket_catalog_strikes",{}) if mode=="atm" else {}
+    stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
     if stk is None or not len(stk):
         return None
-    mode, val = spec["mode"], float(spec["val"])
     atm = int(np.argmin(np.abs(stk - spot)))
     if mode == "atm":
         k = atm + (int(val) if typ == "CE" else -int(val))
@@ -2583,7 +2587,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         sqt = d * 1440 + sq_m
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
-        if now is not None and te > now:
+        strict=bool(getattr(D,"_strict_paper",False))
+        if now is not None and (te>now or (strict and te>=now)):
             continue
         # IV-ফিল্টার
         iv_now = ivh.get(d)
@@ -2633,7 +2638,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         tr_step, tr_lock = X["trail_step"] * mult, X["trail_lock"] * mult
         allt = np.unique(np.concatenate([x["ct"][0][(x["ct"][0] >= te) & (x["ct"][0] <= sqt)] for x in legs]))
         if now is not None:
-            allt = allt[allt <= now]
+            allt = allt[allt < now] if strict else allt[allt <= now]
         is_open_now = False
         peak = -1e18
         low = 1e18
@@ -2825,6 +2830,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          "qty": int(x["qty"]), "lots": int(x["qty"]//lot), "lot_size": int(lot), "liquidity": evidence,
                          "exit_liquidity":exit_evidence, "exit_is_mark":bool(x.get("exit_is_mark",False)),
                          "in": hm_str(x["t_in"] % 1440), "out": hm_str(x["t_out"] % 1440),
+                         "entry_minute":int(x["t_in"]),"exit_minute":int(x["t_out"]),
                          "entry": round(x["entry"], 2), "exit": round(x["exit"], 2), "pnl": round(g, 2), "why": x["why"], "role": x["role"]})
         costs += chg / 100.0 * turn
         net = gross - costs
@@ -13317,6 +13323,8 @@ def paper_view(D, now, tf, warm=25):
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
     V.opt_liq = getattr(D,"opt_liq",{})
     V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
+    V._strict_paper=getattr(D,"_strict_paper",False)
+    V._basket_catalog_strikes=getattr(D,"_basket_catalog_strikes",{})
     return V
 
 
@@ -13339,7 +13347,7 @@ def paper_eval(D, settings, now):
 
 
 def _tkey(t):
-    return (t["date"], t["in"], t["side"], t["case"])
+    return (t["date"], t["in"], t["side"], t["case"],t.get("case_index",-1))
 
 
 def paper_diff(sess, today, now):
@@ -14001,6 +14009,20 @@ class LiveState:
             for typ in ("CE", "PE"):
                 if (typ, strikes[j]) in self.contracts:
                     self.fetched.add((typ, strikes[j]))
+        if strict:
+            # Include each fixed-offset leg for every completed spot sample.
+            # This covers historical signal reference changes and distant hedges.
+            # The existing 24-contract budget still fails closed.
+            for typ,off in getattr(self,"basket_offsets",()):
+                grid=np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
+                if not len(grid):raise ValueError("Basket option side unavailable")
+                for row in self.spot:
+                    atm=int(np.argmin(np.abs(grid-row[1])))
+                    for ref in (row[1],row[4]):
+                        atm=int(np.argmin(np.abs(grid-ref)))
+                        k=atm+(off if typ=="CE" else -off)
+                        if not 0<=k<len(grid):raise ValueError("Basket offset unavailable")
+                        self.fetched.add((typ,float(grid[k])))
         from concurrent.futures import ThreadPoolExecutor
         keep = set(getattr(self, 'hold_keys', ()) or ())     # খোলা ট্রেডের কন্ট্র্যাক্ট কখনো বাদ নয়
         far = {k for k in self.fetched if k not in keep and abs(strikes.index(k[1]) - i) > self.band + 2} if self.fetched else set()
@@ -14075,6 +14097,10 @@ class LiveState:
         if lo is not None:
             V.exp_range[ex] = (lo, hi)
         _opt_finish(V, lambda *x: None)
+        V._strict_paper=getattr(self.feed,"strict_complete",False) is True
+        if V._strict_paper and getattr(self,"basket_offsets",()):
+            V._basket_catalog_strikes={(ex,typ):np.array(sorted(k[1] for k in self.contracts if k[0]==typ))
+                for typ in ("CE","PE")}
         return V
 
 
@@ -14148,6 +14174,8 @@ def paper_live(sess):
         return
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
+    if binding.get("authority")=="postgresql":
+        LS.basket_offsets=bound_basket_offsets(sess["settings"])
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -14189,15 +14217,14 @@ def paper_live(sess):
             continue
         t_net = time.time()
         try:
-            _o = sess.get('open')
-            if _o:
-                try:
-                    _p = _o['side'].split()
-                    LS.hold_keys = {(_p[1], float(_p[2]))}
-                except Exception:
-                    LS.hold_keys = set()
-            else:
-                LS.hold_keys = set()
+            LS.hold_keys=set()
+            for _o in sess.get("today",[]):
+                if not _o.get("open"):continue
+                if _o.get("basket"):
+                    LS.hold_keys.update((lg["opt"],float(lg["strike"])) for lg in _o["legs"] if lg.get("exit_is_mark"))
+                else:
+                    _p=_o["side"].split()
+                    if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
             if strict and paper_feed_binding(sess) != binding:
                 sess.update(status="interrupted", msg="Groww account changed; saved position retained")
                 return
@@ -14290,6 +14317,10 @@ def paper_live(sess):
                 break
         sess["msg"] = "চলছে | ফিড %.1fs | স্ট্রাইক %d | %s" % (sess["feed_secs"], len(LS.fetched), LS.last_err)
         last_now = now
+        if bound and mod==sq and any(t["open"] for t in today):
+            # The candle at square-off is not yet complete. Wait one sample.
+            sleeper(max(1,60-sec+3))
+            continue
         if mod >= sq:
             if binding.get("authority")=="postgresql" and any(t["open"] for t in today):
                 sess.update(status="interrupted",msg="Square-off not confirmed by available paper data; retained position")
@@ -14386,6 +14417,27 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     return sess["id"]
 
 
+def bound_basket_offsets(st):
+    """Use the existing basket engine; reject features it cannot model faithfully
+    with the currently bound near-expiry complete-minute feed."""
+    offsets=set()
+    for case in st["cases"]:
+        if not case["on"] or len(case["legs"])<2:continue
+        bk=case["basket"]
+        if bk.get("adjust") or bk.get("auto_hedge"):
+            raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
+        if st["general"]["size_mode"]!="fixed":
+            raise ValueError("Basket runtime currently requires fixed lot sizing")
+        for leg in case["legs"]:
+            if leg["exp"]!="near" or leg["strike"]["mode"]!="offset":
+                raise ValueError("Basket runtime requires near-expiry fixed strike offsets")
+            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
+                    or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
+                raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
+            offsets.add((leg["opt"],int(leg["strike"]["off"])))
+    return sorted(offsets)
+
+
 def _paper_start(payload, *, trusted=None):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
@@ -14415,8 +14467,10 @@ def _paper_start(payload, *, trusted=None):
                 BASE_TF=previous_base
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
-    if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
-        raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
+    if trusted is not None:
+        bound_basket_offsets(st)
+    elif any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        raise ValueError("Multi-leg market-data Paper requires the authenticated PostgreSQL Trading workspace")
     D = trusted["dataset"] if trusted is not None else DATA["D"]
     pf = {}
     if trusted is None:

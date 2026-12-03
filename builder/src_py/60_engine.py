@@ -585,7 +585,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
                      ret=round(100.0 * t["net"] / mg, 2) if mg else 0.0, bars=int(t["hold"] // max(int(D.base), 1)),
                      ib=max(int(np.searchsorted(B.e, te_, side="right")) - 1, 0), mae=round(abs(min(t.get("mtm_low") or 0, 0)) / mg * 100, 2) if mg else 0.0,
                      mfe=round(max(t.get("mtm_peak") or 0, 0) / mg * 100, 2) if mg else 0.0, rem=0, slx=None, tpx=None, slh=[], sl0=None, basket=True,
-                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0)
+                     rret=round(100.0 * t["net"] / mg, 2) if mg else 0.0,
+                     case_index=int(ci),entry_minute=int(te_))
             trades.append(t)
     if mcases:
         trades.sort(key=lambda t: (t["date"], t["in"]))

@@ -25,6 +25,8 @@ def paper_live(sess):
         return
     LS = LiveState(feed, inst, int(sess.get("band", 3)), int(G["min_dte"]))
     LS.slot = slot
+    if binding.get("authority")=="postgresql":
+        LS.basket_offsets=bound_basket_offsets(sess["settings"])
     if "_feed_cache" in sess:
         LS.restore(sess["_feed_cache"])
     sq = hm(G["sqoff"])
@@ -66,15 +68,14 @@ def paper_live(sess):
             continue
         t_net = time.time()
         try:
-            _o = sess.get('open')
-            if _o:
-                try:
-                    _p = _o['side'].split()
-                    LS.hold_keys = {(_p[1], float(_p[2]))}
-                except Exception:
-                    LS.hold_keys = set()
-            else:
-                LS.hold_keys = set()
+            LS.hold_keys=set()
+            for _o in sess.get("today",[]):
+                if not _o.get("open"):continue
+                if _o.get("basket"):
+                    LS.hold_keys.update((lg["opt"],float(lg["strike"])) for lg in _o["legs"] if lg.get("exit_is_mark"))
+                else:
+                    _p=_o["side"].split()
+                    if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
             if strict and paper_feed_binding(sess) != binding:
                 sess.update(status="interrupted", msg="Groww account changed; saved position retained")
                 return
@@ -167,6 +168,10 @@ def paper_live(sess):
                 break
         sess["msg"] = "চলছে | ফিড %.1fs | স্ট্রাইক %d | %s" % (sess["feed_secs"], len(LS.fetched), LS.last_err)
         last_now = now
+        if bound and mod==sq and any(t["open"] for t in today):
+            # The candle at square-off is not yet complete. Wait one sample.
+            sleeper(max(1,60-sec+3))
+            continue
         if mod >= sq:
             if binding.get("authority")=="postgresql" and any(t["open"] for t in today):
                 sess.update(status="interrupted",msg="Square-off not confirmed by available paper data; retained position")
@@ -263,6 +268,27 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     return sess["id"]
 
 
+def bound_basket_offsets(st):
+    """Use the existing basket engine; reject features it cannot model faithfully
+    with the currently bound near-expiry complete-minute feed."""
+    offsets=set()
+    for case in st["cases"]:
+        if not case["on"] or len(case["legs"])<2:continue
+        bk=case["basket"]
+        if bk.get("adjust") or bk.get("auto_hedge"):
+            raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
+        if st["general"]["size_mode"]!="fixed":
+            raise ValueError("Basket runtime currently requires fixed lot sizing")
+        for leg in case["legs"]:
+            if leg["exp"]!="near" or leg["strike"]["mode"]!="offset":
+                raise ValueError("Basket runtime requires near-expiry fixed strike offsets")
+            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
+                    or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
+                raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
+            offsets.add((leg["opt"],int(leg["strike"]["off"])))
+    return sorted(offsets)
+
+
 def _paper_start(payload, *, trusted=None):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
@@ -292,8 +318,10 @@ def _paper_start(payload, *, trusted=None):
                 BASE_TF=previous_base
     if st["general"].get("chart") == "prem":
         raise ValueError("পেপার ট্রেড এখন শুধু স্পট-সিগন্যাল মোডে চলে (প্রিমিয়াম-চার্ট মোডে নয়)")
-    if any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
-        raise ValueError("পেপার ট্রেড এখন শুধু একক-লেগ Case সমর্থন করে — মাল্টি-লেগ Case বন্ধ করে চালান (মাল্টি-লেগ ব্যাকটেস্টে পুরো চলে)")
+    if trusted is not None:
+        bound_basket_offsets(st)
+    elif any(c["on"] and len(c["legs"]) > 1 for c in st["cases"]):
+        raise ValueError("Multi-leg market-data Paper requires the authenticated PostgreSQL Trading workspace")
     D = trusted["dataset"] if trusted is not None else DATA["D"]
     pf = {}
     if trusted is None:
