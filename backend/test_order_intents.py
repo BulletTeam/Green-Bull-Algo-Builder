@@ -50,3 +50,25 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reduce_execution_transition(r,SimpleNamespace(kind="fill",quantity=n,price=p))
         self.assertEqual(r["filled_quantity"],0)
+
+
+    def test_shared_position_accounting_buy_sell_partial_and_overexit(self):
+        from decimal import Decimal
+        from order_intents import apply_position_fill,position_totals
+        for entry_side,exit_side,exit_price in [("buy","sell",110),("sell","buy",90)]:
+            p=apply_position_fill(None,phase="entry",side=entry_side,quantity=2,notional=Decimal(198))
+            p=apply_position_fill(p,phase="entry",side=entry_side,quantity=2,notional=Decimal(202))
+            closed=apply_position_fill(p,phase="exit",side=exit_side,quantity=1,notional=Decimal(exit_price))
+            totals=position_totals(closed)
+            self.assertEqual(totals,dict(entry_quantity=4,remaining_quantity=3,closed_quantity=1,
+                 average_entry_price=Decimal(100),remaining_cost=Decimal(300),realized_gross=Decimal(10)))
+            self.assertEqual(p["remaining_quantity"],4)
+            with self.assertRaisesRegex(ValueError,"over-exit"):
+                apply_position_fill(closed,phase="exit",side=exit_side,quantity=4,notional=Decimal(400))
+            with self.assertRaisesRegex(ValueError,"entry after"):
+                apply_position_fill(closed,phase="entry",side=entry_side,quantity=1,notional=Decimal(100))
+            flat=apply_position_fill(closed,phase="exit",side=exit_side,quantity=3,notional=Decimal(exit_price*3))
+            self.assertEqual(position_totals(flat)["realized_gross"],Decimal(40))
+            self.assertEqual(position_totals(flat)["remaining_quantity"],0)
+        with self.assertRaisesRegex(ValueError,"exit without"):
+            apply_position_fill(None,phase="exit",side="sell",quantity=1,notional=Decimal(100))

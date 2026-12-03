@@ -74,6 +74,12 @@ class GrowwMixin:
         return {"binding_id":str(binding_id),"version":saved["version"],
                 "observation":saved["observation"],"live_orders_enabled":False}
 
+    def read_groww_leg_state(self,owner,account_id,entry_binding,exit_bindings):
+        """Trusted host-only selected-order projection, never order authority."""
+        from gb_backend.execution.pg_order_lifecycle import read_observed_leg_state
+        with self.paper_worker_workspace(owner) as c:
+            return read_observed_leg_state(c,owner,account_id,entry_binding,exit_bindings)
+
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
         exchange=b.get("valuation_exchange")
