@@ -12,6 +12,7 @@ import os
 import sqlite3
 import fcntl
 from pathlib import Path
+from execution_safety import policy_blockers
 
 
 @dataclass(frozen=True)
@@ -330,16 +331,12 @@ class PriorityOrderWorker:
             return 'emergency_latched'
         if age < 0 or age > self.age_ns:
             return 'stale_intent'
-        if self.max_quantity is None or self.max_gross is None:
-            return 'risk_limits_unconfigured'
         with localcontext() as ctx:
             ctx.prec = 32
             gross = Decimal(intent.limit_price) * intent.quantity
-        if intent.quantity > self.max_quantity:
-            return 'quantity_limit_exceeded'
-        if gross > self.max_gross:
-            return 'gross_limit_exceeded'
-        return None
+        blockers=policy_blockers({"max_quantity":self.max_quantity,"max_gross":self.max_gross,
+                                  "emergency_latched":self.latched},intent.quantity,gross)
+        return blockers[0] if blockers else None
 
     def _run(self):
         while True:
