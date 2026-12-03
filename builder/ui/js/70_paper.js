@@ -40,7 +40,7 @@ function drawPaperForm() {
     stp.addEventListener('change', () => PP.step = parseInt(stp.value));
     box.append(F('শুরু', a), F('শেষ', b), F('টিক-ধাপ', stp), F('গতি', sp));
   } else {
-    const pv = h('select', {}, h('option', {value: ''}, 'ডেটা ব্রোকার বাছুন'), h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'groww', disabled: true}, 'Groww (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'kotak', disabled: true}, 'Kotak (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
+    const pv = h('select', {}, h('option', {value: ''}, 'ডেটা ব্রোকার বাছুন'), h('option', {value: 'upstox'}, 'Upstox'), h('option', {value: 'groww'}, 'Groww (পরীক্ষামূলক পেপার)'), h('option', {value: 'kotak', disabled: true}, 'Kotak (পেপার অ্যাডাপ্টার বাকি)'), h('option', {value: 'zerodha', disabled: true}, 'Zerodha (শীঘ্রই)'), h('option', {value: 'angel', disabled: true}, 'Angel One (শীঘ্রই)'), h('option', {value: 'dhan', disabled: true}, 'Dhan (শীঘ্রই)'));
     pv.value = PP.feed;
     pv.addEventListener('change', () => { PP.feed = pv.value; PP.test = null; drawPaperForm(); });
     const bn = h('input', {type: 'number', value: PP.band, min: 1, max: 8}); bn.addEventListener('change', () => PP.band = parseInt(bn.value) || 3);
