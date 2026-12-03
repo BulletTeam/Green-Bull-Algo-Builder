@@ -134,6 +134,33 @@ def exercise_observed_orders(pools,u,v):
     try:GrowwMixin.read_groww_leg_state(host,v,account,binding_id,[close_id])
     except Denied:pass
     else:raise AssertionError("cross-owner actual leg read")
+    # Read an independent second leg in the same owner-locked transaction;
+    # missing evidence is not a fill or complete basket.
+    second_id=uuid.uuid4()
+    second_terms=execution_binding(dict(terms,symbol="TEST2",reference="GBFIXTURE003",
+                                        order_id="FIXTURESECOND"))
+    GrowwMixin.bind_groww_order_observation(host,u,account,second_id,second_terms)
+    legs=[dict(leg_id=uuid.uuid4(),entry_binding=binding_id,exit_bindings=[close_id]),
+          dict(leg_id=uuid.uuid4(),entry_binding=second_id,exit_bindings=[])]
+    basket=GrowwMixin.read_groww_basket_state(host,u,account,legs)
+    assert basket["state"]=="awaiting_reconciliation" and len(basket["markers"])==4
+    second_observation=dict(observation(1,"CANCELLED",4),order_binding=second_terms,
+        reference=second_terms["reference"],order_id=second_terms["order_id"],
+        fills=[dict(fill_id="SECOND1",exchange_trade_id="ST1",exchange_order_id="SEXORDER",
+                    quantity=1,price="99",timestamp=stamp.isoformat())])
+    with w.workspace(u) as c:
+        record_observed_order(c,u,second_id,account,second_observation)
+    basket=GrowwMixin.read_groww_basket_state(host,u,account,legs)
+    assert basket["state"]=="open" and len(basket["markers"])==5
+    assert [x["remaining_quantity"] for x in basket["legs"]]==[2,1]
+    assert basket["realized_gross"]=="11" and not basket["live_orders_enabled"]
+    assert all(m["source"]=="groww_order_trade_observation" for m in basket["markers"])
+    try:GrowwMixin.read_groww_basket_state(host,v,account,legs)
+    except Denied:pass
+    else:raise AssertionError("cross-owner basket read")
+    try:GrowwMixin.read_groww_basket_state(host,u,account,[legs[0],dict(legs[1],entry_binding=binding_id)])
+    except ValueError:pass
+    else:raise AssertionError("duplicate basket binding accepted")
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 

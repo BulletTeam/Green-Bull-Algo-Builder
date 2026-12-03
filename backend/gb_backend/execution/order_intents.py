@@ -308,3 +308,60 @@ def project_observed_leg(account,entry,exits):
                 confirmed_quantity_for_review=0 if pending else totals["remaining_quantity"],
                 complete_account_position=False,fees_included=False,execution_eligible=False,
                 live_orders_enabled=False)
+
+
+
+def project_observed_basket(account,legs):
+    """Read-only combined accounting of explicitly selected actual-fill legs.
+
+    Reuse the single-leg reducer; never net quantities across contracts or
+    treat an order acknowledgement as a fill. The selected set is not a
+    registered strategy run, an account position or execution authority.
+    """
+    from datetime import datetime
+    from uuid import UUID
+    if not isinstance(account,UUID) or not isinstance(legs,list) or not 1<=len(legs)<=32:
+        raise ValueError("invalid observed basket scope")
+    seen_legs=set();seen_orders=set();seen_fills=set();seen_exchange=set()
+    results=[];markers=[];pending=[];day=None
+    for leg in legs:
+        if (not isinstance(leg,dict) or set(leg)!={"leg_id","entry","exits"}
+                or not isinstance(leg["leg_id"],UUID) or leg["leg_id"] in seen_legs):
+            raise ValueError("invalid or duplicate basket leg")
+        lid=leg["leg_id"];seen_legs.add(lid)
+        result=project_observed_leg(account,leg["entry"],leg["exits"])
+        session_day=result["contract"]["session_day"]
+        if day is not None and day!=session_day:
+            raise ValueError("basket session day mismatch")
+        day=session_day
+        for index,row in enumerate([leg["entry"]]+leg["exits"]):
+            bid=row["binding_id"]
+            if bid in seen_orders:raise ValueError("duplicate binding across basket legs")
+            seen_orders.add(bid)
+            if len(seen_orders)>512:raise ValueError("basket order capacity")
+            o=row["observation"]
+            if o is None:continue
+            for f in o["fills"]:
+                exid=(row["terms"]["exchange"],f["exchange_trade_id"])
+                if f["fill_id"] in seen_fills or exid in seen_exchange:
+                    raise ValueError("duplicate fill across basket legs")
+                seen_fills.add(f["fill_id"]);seen_exchange.add(exid)
+                if len(seen_fills)>4096:raise ValueError("basket fill capacity")
+                markers.append(dict(leg_id=str(lid),binding_id=str(bid),fill_id=f["fill_id"],
+                    exchange_trade_id=f["exchange_trade_id"],timestamp=f["timestamp"],
+                    quantity=f["quantity"],premium=f["price"],side=row["terms"]["side"],
+                    kind="entry" if index==0 else "exit",contract=result["contract"],
+                    source="groww_order_trade_observation"))
+        pending.extend(result["pending_bindings"])
+        results.append(dict(result,leg_id=str(lid)))
+    markers.sort(key=lambda m:(datetime.fromisoformat(m["timestamp"]),m["fill_id"]))
+    with localcontext() as ctx:
+        ctx.prec=40
+        gross=sum((Decimal(x["realized_gross"]) for x in results),Decimal(0))
+    return dict(source="selected_broker_basket_observations",account_id=str(account),
+        session_day=day,legs=results,markers=markers,pending_bindings=pending,
+        realized_gross=format(gross,"f"),
+        state="awaiting_reconciliation" if pending else "open" if any(
+            x["remaining_quantity"] for x in results) else "flat",
+        complete_account_position=False,fees_included=False,
+        execution_eligible=False,live_orders_enabled=False)

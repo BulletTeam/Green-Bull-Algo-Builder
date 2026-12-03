@@ -153,3 +153,29 @@ def read_observed_leg_state(c,owner,account,entry_binding,exit_bindings):
     def read(bid):
         return dict(read_observed_order(c,owner,bid),binding_id=bid)
     return project_observed_leg(account,read(entry_binding),[read(b) for b in exit_bindings])
+
+
+
+def read_observed_basket_state(c,owner,account,legs):
+    """Read all selected actual leg evidence under one owner transaction lock."""
+    from .order_intents import project_observed_basket
+    if not isinstance(account,UUID) or not isinstance(legs,list) or not 1<=len(legs)<=32:
+        raise ValueError("invalid observed basket scope")
+    seen=set();leg_ids=set()
+    for leg in legs:
+        if (not isinstance(leg,dict) or set(leg)!={"leg_id","entry_binding","exit_bindings"}
+                or not isinstance(leg["leg_id"],UUID) or leg["leg_id"] in leg_ids
+                or not isinstance(leg["exit_bindings"],list) or len(leg["exit_bindings"])>128):
+            raise ValueError("invalid observed basket leg")
+        leg_ids.add(leg["leg_id"])
+        for bid in [leg["entry_binding"]]+leg["exit_bindings"]:
+            if not isinstance(bid,UUID) or bid in seen:
+                raise ValueError("invalid or duplicate basket binding")
+            seen.add(bid)
+            if len(seen)>512:raise ValueError("basket order capacity")
+    _observed_scope(c,owner,legs[0]["entry_binding"])
+    def read(bid):
+        return dict(read_observed_order(c,owner,bid),binding_id=bid)
+    return project_observed_basket(account,[dict(leg_id=leg["leg_id"],
+        entry=read(leg["entry_binding"]),exits=[read(b) for b in leg["exit_bindings"]])
+        for leg in legs])

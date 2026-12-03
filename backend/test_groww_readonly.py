@@ -284,3 +284,41 @@ class ExactExecutionTests(unittest.TestCase):
                   fills=[dict(exit_fill,quantity=3)])
         with self.assertRaisesRegex(ValueError,"over-exit"):
             project_observed_leg(account,entry,[dict(close,terms=too_much,observation=over)])
+
+
+
+    def test_actual_basket_projection_independent_legs_and_markers(self):
+        from uuid import uuid4
+        from gb_backend.execution.order_intents import project_observed_basket
+        account=uuid4()
+        first={**self.read(self.fixture([self.fill(qty=2)],"CANCELLED",2)),
+               "account_id":str(account)}
+        t1=first["order_binding"]
+        t2=dict(t1,symbol="SECOND",reference="GBFIXTURE002",order_id="ORDER2")
+        f2=dict(first["fills"][0],fill_id="SECOND1",exchange_trade_id="SECONDTRADE",
+                exchange_order_id="SECONDORDER")
+        second=dict(first,order_binding=t2,reference=t2["reference"],order_id=t2["order_id"],fills=[f2])
+        e1=dict(binding_id=uuid4(),account_id=account,terms=t1,version=1,observation=first)
+        e2=dict(binding_id=uuid4(),account_id=account,terms=t2,version=1,observation=second)
+        legs=[dict(leg_id=uuid4(),entry=e1,exits=[]),dict(leg_id=uuid4(),entry=e2,exits=[])]
+        p=project_observed_basket(account,legs)
+        self.assertEqual(p["state"],"open")
+        self.assertEqual([x["remaining_quantity"] for x in p["legs"]],[2,2])
+        self.assertEqual({m["fill_id"] for m in p["markers"]},{first["fills"][0]["fill_id"],"SECOND1"})
+        self.assertTrue(all(m["source"]=="groww_order_trade_observation" for m in p["markers"]))
+        self.assertFalse(p["execution_eligible"])
+        self.assertFalse(p["live_orders_enabled"])
+        pending=dict(e2,version=None,observation=None)
+        q=project_observed_basket(account,[legs[0],dict(legs[1],entry=pending)])
+        self.assertEqual(q["state"],"awaiting_reconciliation")
+        self.assertEqual(len(q["markers"]),1)
+        self.assertEqual(q["pending_bindings"],[str(e2["binding_id"])])
+        with self.assertRaisesRegex(ValueError,"duplicate binding"):
+            project_observed_basket(account,[legs[0],dict(legs[1],entry=e1)])
+        with self.assertRaisesRegex(ValueError,"duplicate basket leg"):
+            project_observed_basket(account,[legs[0],dict(legs[1],leg_id=legs[0]["leg_id"])])
+        forged=dict(second,fills=[dict(f2,fill_id=first["fills"][0]["fill_id"])])
+        with self.assertRaisesRegex(ValueError,"duplicate fill across basket"):
+            project_observed_basket(account,[legs[0],dict(legs[1],entry=dict(e2,observation=forged))])
+        with self.assertRaisesRegex(ValueError,"account mismatch"):
+            project_observed_basket(account,[legs[0],dict(legs[1],entry=dict(e2,account_id=uuid4()))])
