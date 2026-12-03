@@ -62,6 +62,14 @@ def fixture(directory, phase):
                      **{"in": "09:20"})]
     gb.paper_eval = evaluate
     gb.norm_settings = lambda value: value
+    if phase == "feed-source-changed":
+        # Tamper only with the disposable checkpoint's provider identity.
+        with sqlite3.connect(os.path.join(checkpoint_dir, "paper_replays.db")) as db:
+            owner, raw = db.execute("SELECT owner,snapshot FROM runs").fetchone()
+            saved = json.loads(raw)
+            saved["feed"] = "groww"
+            db.execute("UPDATE runs SET snapshot=? WHERE owner=?", (json.dumps(saved), owner))
+        gb.make_feed = lambda *args: (_ for _ in ()).throw(AssertionError("changed source must not open"))
     original = gb.PaperReplayStore.save
     def save(store, sess, new=False):
         original(store, sess, new)
@@ -73,7 +81,7 @@ def fixture(directory, phase):
     gb.start_replay_supervisor(checkpoint_dir)
     if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
         gb.paper_start({**({"_test_clock": clock, "_test_sleep": lambda _: None}
-                           if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
+                           if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "feed": "upstox" if live else None, "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
                                      "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
                         "step": 1, "delay": 10 if phase == "stop" else 0})
     if phase == "stop":
@@ -188,6 +196,23 @@ class RestartTests(unittest.TestCase):
                 self.assertTrue(saved["open"]["open"])
                 self.assertEqual(saved["closed"], [])
                 self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
+
+    def test_changed_source_preserves_open_position(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_phase(directory, "feed-crash", 42)
+            self.run_phase(directory, "feed-source-changed")
+            saved = json.loads(Path(directory, "observed.json").read_text())
+            self.assertEqual(saved["status"], "interrupted")
+            self.assertEqual(saved["feed_recovery"]["result"], "source_unverified")
+            self.assertTrue(saved["open"]["open"])
+            self.assertEqual(saved["closed"], [])
+            self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
+
+    def test_explicit_supported_provider_required(self):
+        for name in (None, "", "groww", "kotak", [], True):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                gb.paper_provider(name)
+        self.assertEqual(gb.paper_provider("upstox"), "upstox")
 
     def test_single_supervisor_and_owner_checkpoints(self):
         with tempfile.TemporaryDirectory() as directory:
