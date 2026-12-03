@@ -59,7 +59,7 @@ def fixture(directory, phase):
         d.c[0] = 9
     def evaluate(data, settings, now):
         return [dict(date=gb.day_str(now // 1440), side="long", case="A", entry=1,
-                     lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, reason="close", exit=2,
+                     lots=1, open=now % 1440 < 562, net=6 if phase == "feed-revised" else 5, gross=6 if phase == "feed-revised" else 5, costs=0, reason="close", exit=2,
                      **{"in": "09:20"})]
     gb.paper_eval = evaluate
     gb.norm_settings = lambda value: value
