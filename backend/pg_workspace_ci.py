@@ -553,19 +553,18 @@ def exercise_workspace(pools,directory):
             with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
                  patch("groww_builder_feed._fetch_verified",side_effect=candles):
                 # Use a fixture transport explicitly on the authenticated feed.
-                with patch.object(fresh,"_bind_paper_worker",wraps=fresh._bind_paper_worker) as bind:
-                    original_bind=fresh._bind_paper_worker
-                    def fixture_bind(*args,**kw):
-                        owner,route,actual=original_bind(*args,**kw)
-                        actual.catalog_loader=catalog
-                        actual.session_factory=Session
-                        actual.pause=lambda _:None
-                        return owner,route,actual
-                    bind.side_effect=fixture_bind
+                original_bind=fresh._bind_paper_worker
+                def fixture_bind(*args,**kw):
+                    owner,route,actual=original_bind(*args,**kw)
+                    actual.catalog_loader=catalog
+                    actual.session_factory=Session
+                    actual.pause=lambda _:None
+                    return owner,route,actual
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
                     started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
                         engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
                         band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
-                 matches=[s for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"]]
+                matches=[s for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"]]
                 assert len(matches)==1
                 matches[0]["thread"].join(10)
                 assert not matches[0]["thread"].is_alive()
@@ -575,6 +574,18 @@ def exercise_workspace(pools,directory):
                 assert saved["snapshot"]["strategy_id"]==strategy_id and saved["version"]>=2
                 assert saved["snapshot"]["feed_binding"]["route"]["execution_account_id"]==ka
                 assert "synthetic-issued-token" not in str(saved) and not saved["live_orders_enabled"]
+                runs="/api/workspace/trading/runs"
+                cp="/api/workspace/trading/chart"
+                assert any(x["run_id"]==started["run_id"] for x in new.get(runs).json()["items"])
+                chart=post(new,cp,{"run_id":started["run_id"]})
+                assert chart["run_id"]==started["run_id"] and chart["execution_mode"]=="paper"
+                assert chart["instrument"]=="N50" and chart["route_binding"]["execution_account_id"]==ka
+                assert len(chart["bars"])==2 and chart["bars"][0]["close"]==24000
+                assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
+                assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
+                assert not a.get(runs).json()["items"]
+                post(a,cp,{"run_id":started["run_id"]},404)
+                post(new,cp,{"run_id":started["run_id"],"owner_id":"forged"},400)
                 try:
                     fresh.bound_paper_run(a.cookies[COOKIE],started["run_id"])
                     raise AssertionError("cross-owner checkpoint read")

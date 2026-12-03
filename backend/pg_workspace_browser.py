@@ -298,6 +298,22 @@ def exercise_browser(pools,directory,root):
             logout()
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
+            # Real stored run from the earlier PostgreSQL worker integration.
+            expect(page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart")).to_have_count(1)
+            page.locator("#tradingRuns").get_by_role("button",name="Show Trades on Chart").click()
+            expect(page.locator("#instrumentAdvanced")).to_be_visible()
+            expect(page.locator("#advancedRunStatus")).to_contain_text("Paper model")
+            expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
+            expect(page.locator("#advancedTradeActions")).to_be_hidden()
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("No saved trade markers")
+            page.locator("#advancedRunRefresh").click()
+            expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
+            page.locator("#advancedBack").click()
+            expect(page.locator("#advancedRunChart")).to_be_empty()
+            page.locator("#tradingMode").select_option("live")
+            expect(page.locator("#tradingStatus")).to_contain_text("Live execution disabled")
+            expect(page.locator("#tradingRuns")).to_be_empty()
+            page.locator("#tradingMode").select_option("paper")
             expect(page.locator("#chartForm")).to_be_hidden()
             assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
             # Synthetic broker renderer evidence: never contact an actual account.

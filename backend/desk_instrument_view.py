@@ -13,9 +13,10 @@ INSTRUMENT_HTML = """
 <article id="researchPosition" class="research-card"><h3>Manual holdings</h3><div id="instrumentHolding"></div><p>Broker-confirmed positions and P&amp;L not available yet.</p></article>
 </section>
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
-<p>Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
+<p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
 <div id="advancedChartMount"></div>
-<div class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
+<div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div></div>
+<div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
 <section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
 <p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
 <form id="ticketForm"><label>Execution broker account<select id="ticketAccount" required></select></label>
@@ -113,7 +114,7 @@ for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{r
 function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
- resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
  hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
  for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
 }
@@ -122,6 +123,7 @@ function updateInstrumentContext(holdings,accounts,routing){
 }
 function showInstrumentPage(id){
  if(!instrumentSelection||$('workspace').hidden)return;
+ clearRunChart();
  if(id!=='instrumentAdvanced')clearChart();
  ticketRevision++;hideInstrumentPages();$(id).hidden=false;
  $('workspace').classList.add('instrument-open');
@@ -141,7 +143,7 @@ function instrumentLink(item,generation){
  const btn=node('button',item.exchange+' '+item.symbol);btn.type='button';btn.className='instrument-link';
  btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
 }
-function backToWorkspace(){resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
+function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
 function openTicket(side,origin){
  if(!instrumentSelection||!['buy','sell'].includes(side))return;
  ticketSide=side;ticketOrigin=origin;$('ticketForm').reset();$('ticketResult').replaceChildren();
@@ -154,9 +156,51 @@ function openTicket(side,origin){
  $('ticketPreview').disabled=!instrumentAccounts.length;
  showInstrumentPage('orderTicket');
 }
+let runChartSelection=null,runChartRevision=0,runChartRenderer=null;
+function clearRunChart(){
+ runChartRevision++;runChartSelection=null;runChartRenderer=null;
+ $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
+ $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
+ $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;
+ $('advancedTradeActions').hidden=false;$('advancedBack').textContent='← Instrument';
+}
+async function readRunChart(){
+ const item=runChartSelection;if(!item||$('workspace').hidden)return;
+ const gen=epoch,rev=++runChartRevision,btn=$('advancedRunRefresh');btn.disabled=true;
+ $('advancedRunStatus').textContent='Reading saved run checkpoint…';
+ try{
+  const r=await api('/api/workspace/trading/chart',{run_id:item.run_id});
+  if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
+  if(r.run_id!==item.run_id||r.instrument!==item.instrument||r.execution_mode!==item.execution_mode||
+     r.execution_mode!=='paper'||r.live_orders_enabled!==false)throw Error('Unexpected run chart identity');
+  const route=r.route_binding||{},account=route.source_role==='backup'?route.backup_account_id:route.data_account_id;
+  $('advancedRunStatus').textContent='Paper model · '+r.instrument+' · '+r.checkpoint_status+' · Checkpoint '+r.version+
+    ' · Data account '+(account||'Unavailable')+' · Saved completed spot candles, not live fills or worker heartbeat';
+  if(!runChartRenderer)runChartRenderer=new DeskCandleChart($('advancedRunChart'));
+  runChartRenderer.update({instrument:[r.instrument,'Paper checkpoint'],interval_seconds:60,run_checkpoint:true,
+    chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
+  const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
+  if(!r.markers.length)out.append(node('p','No saved trade markers'));
+  for(const m of r.markers){
+   const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.time_ms));
+   out.append(node('p',time+' IST · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Model premium ₹'+m.premium));
+  }
+  out.append(node('p','Only exact candle timestamps are marked on the underlying chart. Option premiums are not plotted on the spot price axis.'+(r.markers_truncated?' · Marker list limited.':'')));
+ }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
+ finally{if(gen===epoch&&rev===runChartRevision)btn.disabled=false;}
+}
+function openRunChart(item){
+ if($('workspace').hidden||item.execution_mode!=='paper')return;
+ backToWorkspace();runChartSelection=item;
+ hideInstrumentPages();$('instrumentAdvanced').hidden=false;$('workspace').classList.add('instrument-open');
+ $('advancedTitle').textContent='Advanced Chart · '+item.instrument+' · '+(item.name||item.run_id);
+ $('advancedBack').textContent='← Trading';$('advancedDiagnosticNote').hidden=true;$('advancedChartMount').hidden=true;
+ $('advancedTradeActions').hidden=true;$('advancedRunPanel').hidden=false;readRunChart();
+}
+$('advancedRunRefresh').onclick=readRunChart;
 $('instrumentBack').onclick=backToWorkspace;
 $('instrumentExpand').onclick=()=>showInstrumentPage('instrumentAdvanced');
-$('advancedBack').onclick=()=>showInstrumentPage('instrumentHome');
+$('advancedBack').onclick=()=>{if(runChartSelection)backToWorkspace();else showInstrumentPage('instrumentHome');};
 for(const [id,side,origin] of [['instrumentBuy','buy','home'],['instrumentSell','sell','home'],['advancedBuy','buy','advanced'],['advancedSell','sell','advanced']])$(id).onclick=()=>openTicket(side,origin);
 $('ticketBack').onclick=()=>{ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();showInstrumentPage(ticketOrigin==='advanced'?'instrumentAdvanced':'instrumentHome');};
 $('ticketForm').oninput=()=>{ticketRevision++;$('ticketResult').replaceChildren();$('ticketPreview').disabled=!instrumentAccounts.length;};

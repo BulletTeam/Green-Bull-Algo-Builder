@@ -529,6 +529,16 @@ class WorkspaceMixin:
             str(uid(strategy_id)),settings,name=name,band=band,clock=clock,sleeper=sleeper)
         return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
 
+    def bound_paper_runs(self,token):
+        from pg_paper_checkpoints import list_runs
+        with self.workspace(token) as (c,owner):
+            return list_runs(c,owner)
+
+    def bound_paper_chart(self,token,b):
+        from pg_paper_checkpoints import read_chart
+        with self.workspace(token) as (c,owner):
+            return read_chart(c,owner,uid(b["run_id"]))
+
     def bound_paper_run(self,token,run_id):
         from pg_paper_checkpoints import read_run
         with self.workspace(token) as (c,owner):

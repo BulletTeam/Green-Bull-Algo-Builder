@@ -128,6 +128,11 @@ def paper_live(sess):
                 return
             restoring = False
         today = paper_tick(sess, Dl, now)
+        if binding.get("authority")=="postgresql":
+            # Persist actual completed spot candles from this very sample,
+            # not a reconstructed OHLC series or a second provider.
+            with PLOCK:
+                sess["chart_bars"]=[list(r[:5]) for r in LS.spot if r[0]<now]
         if sess.get("_killnow"):
             paper_kill_finish(sess, today, sess.pop("_killnow"))
             break
