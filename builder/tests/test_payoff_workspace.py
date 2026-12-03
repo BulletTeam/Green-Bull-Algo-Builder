@@ -61,5 +61,35 @@ class PayoffWorkspaceTests(unittest.TestCase):
         self.assertEqual(r["legs"][0]["ex"],gb.day_str(self.b))
 
 
+class DynamicBasketStrikeTests(unittest.TestCase):
+    def test_exact_window_and_no_future_premium(self):
+        e=gb.day_int("2026-12-10")
+        t=gb.day_int("2026-12-03")*1440+560
+        strikes=gb.np.array([23900.,24000.,24100.,24200.])
+        D=SimpleNamespace(strikes={(e,"CE"):strikes},opt={})
+        for k,when,price in [(23900.,t,101.),(24000.,t,90.),(24100.,t+1,100.),(24200.,t,100.)]:
+            D.opt[e,"CE",k]=(gb.np.array([when]),gb.np.array([price]))
+        spec={"mode":"prem","val":100,"search_steps":1}
+        self.assertEqual(gb._pick_strike(D,e,"CE",spec,t,24000.),23900.)
+        D._strict_paper=True
+        D._basket_catalog_strikes={(e,"CE"):strikes}
+        with self.assertRaisesRegex(ValueError,"Incomplete dynamic"):
+            gb._pick_strike(D,e,"CE",spec,t,24000.)
+        D.opt[e,"CE",24100.]=(gb.np.array([t]),gb.np.array([100.]))
+        self.assertEqual(gb._pick_strike(D,e,"CE",spec,t,24000.),24100.)
+        for invalid in (True,-1,46,1.5,float("nan"),"3"):
+            with self.assertRaises(ValueError):gb.basket_search_steps(invalid)
+
+    def test_invalid_iv_never_selects_arbitrary_delta(self):
+        e=gb.day_int("2026-12-10")
+        t=gb.day_int("2026-12-03")*1440+560
+        D=SimpleNamespace(strikes={(e,"CE"):gb.np.array([24000.])},
+                          opt={(e,"CE",24000.):(gb.np.array([t]),gb.np.array([100.]))})
+        spec={"mode":"delta","val":.25,"search_steps":0}
+        with patch.object(gb,"bs_iv",return_value=gb.np.array([gb.np.nan])):
+            self.assertIsNone(gb._pick_strike(D,e,"CE",spec,t,24000.))
+        with patch.object(gb,"bs_iv",return_value=gb.np.array([.2])):
+            self.assertEqual(gb._pick_strike(D,e,"CE",spec,t,24000.),24000.)
+
 if __name__=="__main__":
     unittest.main()
