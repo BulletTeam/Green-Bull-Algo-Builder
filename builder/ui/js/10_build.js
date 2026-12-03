@@ -273,7 +273,35 @@ async function openPayoff(ci) {
   ov.append(h('div',{style:'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'},
     h('b',{},'Strategy Payoff & Risk — '+(info.name||info.inst||'')),F('Case',cs),F('Observation date',pd),F('Expiry override',ep),goBtn,
     h('button',{class:'btn d s',on:{click:()=>ov.remove()}},'✕ বন্ধ')),notice,box);
-  document.body.append(ov); choices(); go();
+  const currentSource=h('select',{'aria-label':'Current expiry catalog'},
+    h('option',{value:''},'Select current expiry source'),
+    h('option',{value:'groww_public_csv'},'Groww public instrument catalog'));
+  const currentExpiry=h('select',{'aria-label':'Current expiry',disabled:true},h('option',{value:''},'Unavailable'));
+  const currentStatus=h('div',{class:'note'},'Current listed expiry is separate from the historical payoff scenario. Select a source to load.');
+  let currentRev=0;
+  const loadCurrent=async()=>{
+    const rev=++currentRev, source=currentSource.value;
+    currentExpiry.innerHTML='';currentExpiry.disabled=true;
+    if(!source){currentStatus.textContent='No current catalog selected.';return;}
+    currentStatus.textContent='Fetching current listed expiries…';
+    try{
+      const r=await api('/api/payoff/current-expiries',{source,instrument:info.inst});
+      if(rev!==currentRev||!ov.isConnected||META.info!==info)return;
+      if(r.error||r.instrument!==info.inst||!Array.isArray(r.expiries)||!r.expiries.includes(r.default_expiry)){
+        currentStatus.textContent='Current catalog unavailable; no historical expiry substituted.';return;
+      }
+      r.expiries.forEach(e=>currentExpiry.append(h('option',{value:e},e)));
+      currentExpiry.value=r.default_expiry;currentExpiry.disabled=false;
+      currentStatus.textContent='Listed expiry from Groww public catalog · '+r.as_of_ist+' · nominal 15:30 IST cutoff; master freshness and exchange calendar not independently verified. Live premiums are not loaded. Current selection does not change historical settings.';
+    }catch(_){
+      if(rev===currentRev&&ov.isConnected)currentStatus.textContent='Current catalog unavailable; no historical expiry substituted.';
+    }
+  };
+  currentSource.addEventListener('change',()=>{try{sessionStorage.setItem('gb_payoff_catalog',currentSource.value);}catch(_){}loadCurrent();});
+  try{currentSource.value=sessionStorage.getItem('gb_payoff_catalog')||'';}catch(_){}
+  const currentPanel=h('div',{class:'card'},h('div',{class:'body'},h('b',{},'Current Market Expiry'),F('Catalog source',currentSource),F('Current listed expiry',currentExpiry),h('button',{class:'btn s',on:{click:loadCurrent}},'Refresh catalog'),currentStatus));
+  ov.insertBefore(currentPanel,notice);
+  document.body.append(ov); choices(); go(); if(currentSource.value)loadCurrent();
 }
 
 function caseCard(ci) {

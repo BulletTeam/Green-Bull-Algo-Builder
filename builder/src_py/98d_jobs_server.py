@@ -303,6 +303,18 @@ class Handler(BaseHTTPRequestHandler):
                 elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
+            if u.path == "/api/payoff/current-expiries":
+                if not isinstance(body, dict) or set(body) != {"source", "instrument"}:
+                    return self._json({"error":"Select the public catalog and instrument explicitly"},400)
+                if not isinstance(body["instrument"], str) or body["instrument"] != (DATA.get("src") or {}).get("inst"):
+                    return self._json({"error":"Selected instrument changed"},409)
+                try:
+                    result = current_payoff_catalog(body["instrument"], body["source"])
+                except (ValueError, ImportError) as exc:
+                    return self._json({"error":"Current expiry catalog unavailable"},400)
+                if result["instrument"] != (DATA.get("src") or {}).get("inst"):
+                    return self._json({"error":"Selected instrument changed"},409)
+                return self._json(result)
             if u.path == "/api/sell/chain":
                 with RUN_LOCK:
                     return self._json(clean(sell_chain(DATA["D"], body.get("settings"), body)))

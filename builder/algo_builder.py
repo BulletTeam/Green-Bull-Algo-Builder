@@ -13886,6 +13886,54 @@ class UpstoxFeed:
         return st, (d if isinstance(d, list) else [])
 
 
+_PAYOFF_CATALOG_LOCK = threading.Lock()
+_PAYOFF_CATALOG_CACHE = {}
+
+
+def current_payoff_catalog(inst, source):
+    """Explicit public metadata source only. No credentials or order access."""
+    if source != "groww_public_csv" or inst not in LIVE_KEYS:
+        raise ValueError("Unsupported current expiry catalog source or instrument")
+    from pathlib import Path
+    backend = Path(__file__).resolve().parent.parent / "backend"
+    if not (backend / "groww_builder_feed.py").is_file():
+        raise ValueError("Current expiry catalog requires the full repository")
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from groww_builder_feed import INDEX_KEYS
+    from groww_instruments import download, parse
+    from groww_paper_mapping import current_expiry_choices
+    import requests
+    key = LIVE_KEYS[inst]
+    if key not in INDEX_KEYS:
+        raise ValueError("Selected instrument is not supported by this catalog")
+    exchange, symbol = INDEX_KEYS[key]
+    with _PAYOFF_CATALOG_LOCK:
+        bucket = int(dt.datetime.now(dt.timezone.utc).timestamp()) // 60
+        cached = _PAYOFF_CATALOG_CACHE.get(inst)
+        if cached and cached[0] == bucket:
+            if cached[1] is None:
+                raise ValueError("Current catalog unavailable; retry in the next minute")
+            return copy.deepcopy(cached[1])
+        _PAYOFF_CATALOG_CACHE[inst] = (bucket, None)
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                rows, _ = parse(download(session))
+            spots = [r for r in rows.values() if
+                     (r["exchange"],r["segment"],r["trading_symbol"],r["instrument_type"])
+                     == (exchange,"CASH",symbol,"INDEX")]
+            if len(spots) != 1:
+                raise ValueError("Exact underlying identity unavailable")
+            result = current_expiry_choices(rows, exchange=exchange, spot_symbol=symbol,
+                                            spot_token=spots[0]["exchange_token"], now=dt.datetime.now(dt.timezone.utc))
+            result["instrument"] = inst
+            _PAYOFF_CATALOG_CACHE[inst] = (int(dt.datetime.now(dt.timezone.utc).timestamp()) // 60, result)
+            return copy.deepcopy(result)
+        except Exception:
+            raise ValueError("Current expiry catalog unavailable or invalid") from None
+
+
 def groww_local_credentials(uid):
     if STORE is None:
         raise ValueError("Groww requires the owner-scoped local profile vault")
@@ -14967,6 +15015,18 @@ class Handler(BaseHTTPRequestHandler):
                 elif not info["expiries"]:
                     info["warn"] = "এই ইনডেক্সে অপশন ডেটা এখনো নেই (ডাউনলোড বাকি)। ব্যাকটেস্ট চলবে না।"
                 return self._json({"info": info})
+            if u.path == "/api/payoff/current-expiries":
+                if not isinstance(body, dict) or set(body) != {"source", "instrument"}:
+                    return self._json({"error":"Select the public catalog and instrument explicitly"},400)
+                if not isinstance(body["instrument"], str) or body["instrument"] != (DATA.get("src") or {}).get("inst"):
+                    return self._json({"error":"Selected instrument changed"},409)
+                try:
+                    result = current_payoff_catalog(body["instrument"], body["source"])
+                except (ValueError, ImportError) as exc:
+                    return self._json({"error":"Current expiry catalog unavailable"},400)
+                if result["instrument"] != (DATA.get("src") or {}).get("inst"):
+                    return self._json({"error":"Selected instrument changed"},409)
+                return self._json(result)
             if u.path == "/api/sell/chain":
                 with RUN_LOCK:
                     return self._json(clean(sell_chain(DATA["D"], body.get("settings"), body)))
@@ -16413,7 +16473,35 @@ async function openPayoff(ci) {
   ov.append(h('div',{style:'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px'},
     h('b',{},'Strategy Payoff & Risk — '+(info.name||info.inst||'')),F('Case',cs),F('Observation date',pd),F('Expiry override',ep),goBtn,
     h('button',{class:'btn d s',on:{click:()=>ov.remove()}},'✕ বন্ধ')),notice,box);
-  document.body.append(ov); choices(); go();
+  const currentSource=h('select',{'aria-label':'Current expiry catalog'},
+    h('option',{value:''},'Select current expiry source'),
+    h('option',{value:'groww_public_csv'},'Groww public instrument catalog'));
+  const currentExpiry=h('select',{'aria-label':'Current expiry',disabled:true},h('option',{value:''},'Unavailable'));
+  const currentStatus=h('div',{class:'note'},'Current listed expiry is separate from the historical payoff scenario. Select a source to load.');
+  let currentRev=0;
+  const loadCurrent=async()=>{
+    const rev=++currentRev, source=currentSource.value;
+    currentExpiry.innerHTML='';currentExpiry.disabled=true;
+    if(!source){currentStatus.textContent='No current catalog selected.';return;}
+    currentStatus.textContent='Fetching current listed expiries…';
+    try{
+      const r=await api('/api/payoff/current-expiries',{source,instrument:info.inst});
+      if(rev!==currentRev||!ov.isConnected||META.info!==info)return;
+      if(r.error||r.instrument!==info.inst||!Array.isArray(r.expiries)||!r.expiries.includes(r.default_expiry)){
+        currentStatus.textContent='Current catalog unavailable; no historical expiry substituted.';return;
+      }
+      r.expiries.forEach(e=>currentExpiry.append(h('option',{value:e},e)));
+      currentExpiry.value=r.default_expiry;currentExpiry.disabled=false;
+      currentStatus.textContent='Listed expiry from Groww public catalog · '+r.as_of_ist+' · nominal 15:30 IST cutoff; master freshness and exchange calendar not independently verified. Live premiums are not loaded. Current selection does not change historical settings.';
+    }catch(_){
+      if(rev===currentRev&&ov.isConnected)currentStatus.textContent='Current catalog unavailable; no historical expiry substituted.';
+    }
+  };
+  currentSource.addEventListener('change',()=>{try{sessionStorage.setItem('gb_payoff_catalog',currentSource.value);}catch(_){}loadCurrent();});
+  try{currentSource.value=sessionStorage.getItem('gb_payoff_catalog')||'';}catch(_){}
+  const currentPanel=h('div',{class:'card'},h('div',{class:'body'},h('b',{},'Current Market Expiry'),F('Catalog source',currentSource),F('Current listed expiry',currentExpiry),h('button',{class:'btn s',on:{click:loadCurrent}},'Refresh catalog'),currentStatus));
+  ov.insertBefore(currentPanel,notice);
+  document.body.append(ov); choices(); go(); if(currentSource.value)loadCurrent();
 }
 
 function caseCard(ci) {
