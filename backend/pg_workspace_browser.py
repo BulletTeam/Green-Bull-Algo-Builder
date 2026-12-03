@@ -370,8 +370,9 @@ def exercise_browser(pools,directory,root):
                 assert route.request.post_data_json=={"run_id":fixture_run}
                 route.fulfill(json=dict(run_id=fixture_run,instrument="N50",execution_mode="live",
                     checkpoint_status="interrupted",version=1,live_orders_enabled=False,bars=[],
+                    chart_spot_available=True,chart_spot=dict(exchange="NSE",segment="CASH",exchange_token="26000"),
                     route_binding=dict(source_role="primary",data_account_id=fixture_data,
-                                       execution_account_id=fixture_execution),
+                                       execution_account_id=fixture_execution,providers={"data_account_id":"groww"}),
                     execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
                         account_id=fixture_execution,execution_mode="live",live_orders_enabled=False,
                         recorded_attempts=1,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0",
@@ -389,8 +390,47 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunStatus")).to_contain_text(fixture_execution)
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Actual fill premium ₹99")
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Remaining 2")
-            expect(page.locator("#advancedRunChart")).to_contain_text("Verified spot candles unavailable")
-            expect(page.locator("#runStreamPanel")).to_be_hidden()
+            expect(page.locator("#advancedRunChart")).to_contain_text("overlay exact run fills")
+            expect(page.locator("#runStreamPanel")).to_be_visible()
+            marker_ms=1796272200000
+            candle_ms=marker_ms//60000*60000
+            def live_stream_fixture(route):
+                action=route.request.url.rsplit("/",1)[-1]
+                assert route.request.post_data_json=={"run_id":fixture_run}
+                result=dict(run_id=fixture_run,data_account_id=fixture_data,live_orders_enabled=False)
+                if action=="start":result.update(started=True)
+                elif action=="stop":result.update(stopped=True)
+                else:result.update(state="stopped",execution_mode="live",execution_account_id=fixture_execution,
+                    marker_source="groww_order_trade_observation",run_checkpoint=True,
+                    instrument=["NSE","CASH","26000"],interval_seconds=60,
+                    chart=dict(generation=1,closed=[dict(start_ms=candle_ms,open=24000,high=24002,low=23999,close=24001)],current=None),
+                    markers=[dict(kind="entry",time_ms=marker_ms+12000,source="groww_order_trade_observation",
+                                  contract_label="BUY NIFTYTEST",quantity=2,premium="99"),
+                             dict(kind="entry",time_ms=marker_ms,source="paper_model",quantity=9,premium=100)])
+                # The authenticated live UI must fail closed on a simulated marker.
+                route.fulfill(json=result)
+            def valid_live_stream(route):
+                action=route.request.url.rsplit("/",1)[-1]
+                result=dict(run_id=fixture_run,data_account_id=fixture_data,live_orders_enabled=False)
+                if action=="start":result.update(started=True)
+                elif action=="stop":result.update(stopped=True)
+                else:result.update(state="stopped",execution_mode="live",execution_account_id=fixture_execution,
+                    marker_source="groww_order_trade_observation",run_checkpoint=True,
+                    instrument=["NSE","CASH","26000"],interval_seconds=60,
+                    chart=dict(generation=1,closed=[dict(start_ms=candle_ms,open=24000,high=24002,low=23999,close=24001)],current=None),
+                    markers=[dict(kind="entry",time_ms=candle_ms+12000,source="groww_order_trade_observation",
+                                  contract_label="BUY NIFTYTEST",quantity=2,premium="99")])
+                route.fulfill(json=result)
+            page.route("**/api/workspace/trading/stream/*",live_stream_fixture)
+            page.locator("#runStreamStart").click()
+            expect(page.locator("#runStreamStatus")).to_contain_text("Unexpected actual run stream scope")
+            page.unroute("**/api/workspace/trading/stream/*",live_stream_fixture)
+            page.route("**/api/workspace/trading/stream/*",valid_live_stream)
+            page.locator("#runStreamStart").click()
+            expect(page.locator("#runStreamChart [data-actual-marker]")).to_have_count(1)
+            expect(page.locator("#runStreamChart [data-model-marker]")).to_have_count(0)
+            expect(page.locator("#runStreamChart [data-actual-marker] title")).to_contain_text("Actual broker fill")
+            page.unroute("**/api/workspace/trading/stream/*",valid_live_stream)
             expect(page.locator("#advancedTradeActions")).to_be_hidden()
             page.route("**/api/workspace/trading/reconcile",live_reconcile_fixture)
             page.get_by_role("button",name="Reconcile selected order").click()

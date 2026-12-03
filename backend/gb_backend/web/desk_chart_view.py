@@ -34,7 +34,8 @@ class DeskCandleChart {
   if(id!==this.identity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
   if(result.run_checkpoint===true&&Array.isArray(result.markers)){
-   this.markers=result.markers.filter(m=>['paper_model','paper_model_ledger'].includes(m.source)&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
+   const actual=result.execution_mode==='live'&&result.marker_source==='groww_order_trade_observation';
+   this.markers=result.markers.filter(m=>(actual?m.source==='groww_order_trade_observation':['paper_model','paper_model_ledger'].includes(m.source))&&['entry','partial','exit'].includes(m.kind)&&Number.isSafeInteger(m.time_ms)).slice(0,400);
   }
   this.step=step;this.bars=bars;this.instrument=result.instrument;this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();this.render();
  }
@@ -60,11 +61,13 @@ class DeskCandleChart {
   line(right,top,right,bottom,'#394052');line(left,bottom,right,bottom,'#394052');
   for(const b of bars){const xx=x(b.t),color=b.c>=b.o?'#089981':'#f23645',bw=Math.max(1,Math.min(16,slot*.68));line(xx,y(b.h),xx,y(b.l),color);add('rect',{'data-candle':b.t,x:xx-bw/2,y:Math.min(y(b.o),y(b.c)),width:bw,height:Math.max(1,Math.abs(y(b.c)-y(b.o))),fill:color});}
   for(const m of this.markers){
-   const b=bars.find(b=>b.t===m.time_ms);if(!b)continue;
-   const xx=x(b.t),color=m.kind==='entry'?'#6aa9ff':m.kind==='partial'?'#f5c542':'#ef8a9a';
+   const actual=m.source==='groww_order_trade_observation';
+   const b=bars.find(b=>actual?b.t<=m.time_ms&&m.time_ms<b.t+this.step:b.t===m.time_ms);if(!b)continue;
+   const xx=actual?x(b.t)+(m.time_ms-b.t)/this.step*slot-slot/2:x(b.t);
+   const color=m.kind==='entry'?'#6aa9ff':m.kind==='partial'?'#f5c542':'#ef8a9a';
    const yy=Math.max(top+6,y(b.h)-10);
-   const dot=add('circle',{'data-model-marker':m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:'#131722'});
-   const tip=document.createElementNS(svg.namespaceURI,'title');tip.textContent='Paper model '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Premium ₹'+m.premium;dot.append(tip);
+   const dot=add('circle',{[actual?'data-actual-marker':'data-model-marker']:m.kind,cx:xx,cy:yy,r:4,fill:color,stroke:'#131722'});
+   const tip=document.createElementNS(svg.namespaceURI,'title');tip.textContent=(actual?'Actual broker fill ':'Paper model ')+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · Premium ₹'+m.premium+(actual?' · '+new Date(m.time_ms).toISOString():'');dot.append(tip);
   }
   if(last.t<=end&&last.t>=start){const yy=y(last.c),color=last.c>=last.o?'#089981':'#f23645';line(left,yy,right,yy,color,'4 3');add('rect',{x:right,y:yy-9,width:w-right,height:18,fill:color});label(right+4,yy+3,price(last.c),'#fff');}
   if(this.hover&&this.hover.x>=left&&this.hover.x<right&&this.hover.y>=top&&this.hover.y<=bottom){

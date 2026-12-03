@@ -404,3 +404,21 @@ def read_live_run_state(c,owner,run_id):
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started")
+
+
+def live_chart_spot(state,instrument):
+    """Derive exact underlying only from this run's persisted contract identities."""
+    expected={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(instrument)
+    if expected is None or not state["legs"]:return None
+    spots=set()
+    import re
+    for leg in state["legs"]:
+        c=leg["contract_identity"]
+        token=c.get("underlying_token")
+        if ((c.get("exchange"),c.get("underlying_symbol"))!=expected
+                or not isinstance(token,str) or not re.fullmatch(r"[0-9]{1,20}",token)):
+            raise ValueError("invalid persisted underlying identity")
+        spots.add(token)
+    if len(spots)!=1:raise ValueError("conflicting persisted underlying identity")
+    return dict(exchange=expected[0],segment="CASH",exchange_token=next(iter(spots)),
+                trading_symbol=expected[1],groww_symbol="-".join(expected))

@@ -177,7 +177,7 @@ function openTicket(side,origin){
  showInstrumentPage('orderTicket');
 }
 let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runChartTimer=null;
-let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null;
+let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null,runChartRoute=null;
 function clearRunStream(){
  runStreamRevision++;clearTimeout(runStreamTimer);runStreamTimer=null;runStreamRenderer=null;
  $('runStreamChart').replaceChildren();$('runStreamStatus').textContent='';
@@ -194,6 +194,15 @@ async function runStream(action,expected=null){
   const r=await api('/api/workspace/trading/stream/'+action,{run_id:item.run_id});
   if(!current())return;
   if(r.run_id!==item.run_id||r.live_orders_enabled!==false)throw Error('Unexpected stream identity');
+  if(item.execution_mode==='live'&&action!=='stop'){
+   const bound=runChartRoute;
+   if(!bound||r.data_account_id!==bound.data||
+      (action==='read'&&(r.execution_mode!=='live'||r.execution_account_id!==bound.execution||
+       r.marker_source!=='groww_order_trade_observation'||!Array.isArray(r.markers)||
+       r.markers.some(m=>m.source!=='groww_order_trade_observation')||
+       (r.chart&&JSON.stringify(r.instrument)!==JSON.stringify(bound.instrument)))))
+     throw Error('Unexpected actual run stream scope');
+  }
   if(action==='start'){
    $('runStreamStatus').textContent='Connecting to verified run data account…';$('runStreamStop').disabled=false;
    await runStream('read',rev);return;
@@ -207,7 +216,8 @@ async function runStream(action,expected=null){
    runStreamRenderer.update(r);
    const second=r.chart.last_observed_second;
    $('runStreamStatus').textContent='Observed only · '+(second?'1s O/H/L/C '+[second.open,second.high,second.low,second.close].join(' / '):'Waiting for observation')+
-     ' · No verified continuity · Account '+r.data_account_id;
+     ' · No verified continuity · Account '+r.data_account_id+
+     (item.execution_mode==='live'?' · Actual broker fills are time annotations; option premiums are not spot prices':'');
   }else{
    runStreamRenderer=null;$('runStreamChart').replaceChildren();
    $('runStreamStatus').textContent='No recent observation · '+r.state;
@@ -223,7 +233,7 @@ async function runStream(action,expected=null){
 $('runStreamStart').onclick=()=>runStream('start');
 $('runStreamStop').onclick=()=>runStream('stop');
 function clearRunChart(){
- runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer=null;
+ runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer=null;runChartRoute=null;
  $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
  $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
  $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;
@@ -271,7 +281,13 @@ async function readRunChart(){
       r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill scope');
    $('advancedRunStatus').textContent='Live run · '+r.instrument+' · Read-only · Data account '+account+
      ' · Execution account '+e.account_id+' · '+e.state+' · Real order activation disabled';
-   $('advancedRunChart').replaceChildren(node('p','Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
+   const spot=r.chart_spot;
+   runChartRoute=r.chart_spot_available===true&&spot&&route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id']==='groww'?
+    {data:account,execution:e.account_id,instrument:[spot.exchange,spot.segment,spot.exchange_token]}:null;
+   $('runStreamPanel').hidden=!runChartRoute;
+   $('advancedRunChart').replaceChildren(node('p',runChartRoute?
+    'Start market observations below to overlay exact run fills on observed underlying candles. Earlier missing candles are not reconstructed.':
+    'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
    const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Actual broker fill evidence'),
      node('p','Recorded order references: '+e.recorded_attempts+' · Pending reconciliation: '+e.pending_bindings.length),
      node('p','Gross realized P&L ₹'+e.realized_gross+' · Fees excluded · Selected run only'));

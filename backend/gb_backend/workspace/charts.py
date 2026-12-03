@@ -33,9 +33,14 @@ class ChartsMixin:
         s=row["snapshot"];route=row["route_binding"];role=route["source_role"]
         now=self.groww_sessions.clock()
         day=(now.astimezone(IST).date()-date(1970,1,1)).days
-        if row["execution_mode"]!="paper" or s.get("feed_day")!=day:
-            raise Denied("run_observation_unavailable")
-        spot=s.get("chart_spot")
+        if row["execution_mode"]=="live":
+            from gb_backend.execution.pg_order_lifecycle import read_live_run_state,live_chart_spot
+            if s.get("session_day")!=now.astimezone(IST).date().isoformat():
+                raise Denied("run_observation_unavailable")
+            spot=live_chart_spot(read_live_run_state(c,owner,run_id),row["instrument"])
+        elif row["execution_mode"]=="paper" and s.get("feed_day")==day:
+            spot=s.get("chart_spot")
+        else:raise Denied("run_observation_unavailable")
         identity={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),"SEN":("BSE","SENSEX")}.get(row["instrument"])
         if (not isinstance(spot,dict) or identity is None or
                 (spot.get("exchange"),spot.get("trading_symbol"))!=identity
@@ -68,6 +73,16 @@ class ChartsMixin:
         with self.workspace(token) as (c,owner):
             key,rev,_,_,_,_=self._run_observation_scope(c,owner,run_id)
             result=self.chart_sessions.snapshot(key,rev)
+            mode=q(c,"SELECT execution_mode FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r",
+                   u=owner,r=run_id).scalar()
+            if mode=="live":
+                from pg_paper_checkpoints import read_chart
+                evidence=read_chart(c,owner,run_id)
+                result.update(execution_mode="live",run_checkpoint=True,
+                    marker_source="groww_order_trade_observation",
+                    markers=evidence["markers"],
+                    markers_truncated=evidence["markers_truncated"],
+                    execution_account_id=evidence["execution_evidence"]["account_id"])
         return {**result,"run_id":str(run_id),"data_account_id":str(key.account),
                 "execution_eligible":False,"live_orders_enabled":False}
 
