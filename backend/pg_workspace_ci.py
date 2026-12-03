@@ -540,11 +540,20 @@ def exercise_workspace(pools,directory):
                 assert len(feed.spot_today("NSE_INDEX|Nifty 50")[1])==2
                 assert len(feed.option_today("NSE-FIXTURE-CE")[1])==2
                 assert verify.call_count==1 and candle.call_count==2
-                post(new,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
-                post(new,"/api/auth/logout-all",{})
+                # Reuse the original still-authorized browser session. Avoid
+                # consuming the shared eight-logins-per-window fixture budget.
+                post(o,"/api/auth/logout-all",{})
                 try:feed.option_today("NSE-FIXTURE-PE");raise AssertionError("revoked worker read")
                 except ValueError as exc:assert "binding invalidated" in str(exc)
                 assert candle.call_count==2
+                # Simulate a new login rate-limit window only in this disposable
+                # DB fixture. Production rate limiting is unchanged and separately tested.
+                import hashlib
+                with fresh.identity.transaction() as c:
+                    c.execute(text("UPDATE gb_identity.attempts SET bucket=bucket-1 WHERE key=:k"),
+                              {"k":hashlib.sha256(b"user:owner").hexdigest()})
+                    c.execute(text("UPDATE gb_identity.attempts SET bucket=bucket-1 WHERE key=:k"),
+                              {"k":hashlib.sha256(b"source:testclient").hexdigest()})
                 post(new,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
                 # A later sign-in must not revive the revoked old feed.
                 assert not feed.has_token()
