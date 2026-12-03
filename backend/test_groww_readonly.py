@@ -228,3 +228,59 @@ class ExactExecutionTests(unittest.TestCase):
         self.assertEqual(normalized["limit_price"],"100")
         self.assertEqual(execution_binding(normalized),normalized)
         self.assertEqual(self.read(self.fixture([self.fill(qty=2)]))["order_binding"],normalized)
+
+
+    def test_actual_leg_projection_partial_entry_exit_and_pending(self):
+        from datetime import timedelta
+        from uuid import uuid4
+        from gb_backend.execution.order_intents import project_observed_leg
+        account=uuid4()
+        entry_id,exit_id=uuid4(),uuid4()
+        entry_observation={**self.read(self.fixture([self.fill(qty=2)],"CANCELLED",2)),
+                           "account_id":str(account)}
+        terms=entry_observation["order_binding"]
+        entry=dict(binding_id=entry_id,account_id=account,terms=terms,
+                   version=1,observation=entry_observation)
+        exit_terms=dict(terms,reference="GBFIXTURE002",order_id="ORDER2",side="sell",quantity=2,limit_price="105")
+        close=dict(binding_id=exit_id,account_id=account,terms=exit_terms,version=None,observation=None)
+        pending=project_observed_leg(account,entry,[close])
+        self.assertEqual(pending["remaining_quantity"],2)
+        self.assertEqual(pending["state"],"awaiting_reconciliation")
+        self.assertEqual(pending["confirmed_quantity_for_review"],0)
+        exit_fill=dict(fill_id="FILL2",exchange_trade_id="EXFILL2",exchange_order_id="EXORDER2",
+                       quantity=1,price="110",timestamp=self.now.isoformat())
+        exit_observation=dict(entry_observation,order_binding=exit_terms,order_id="ORDER2",
+                        reference="GBFIXTURE002",quantity=2,filled_quantity=1,remaining_quantity=1,
+                        filled_notional="110",fills=[exit_fill],observed_at=(self.now+timedelta(seconds=1)).isoformat())
+        close.update(version=1,observation=exit_observation)
+        p=project_observed_leg(account,entry,[close])
+        self.assertEqual((p["entry_quantity"],p["closed_quantity"],p["remaining_quantity"]),(2,1,1))
+        self.assertEqual(p["average_entry_price"],"99")
+        self.assertEqual(p["remaining_cost"],"99")
+        self.assertEqual(p["realized_gross"],"11")
+        self.assertEqual(p["state"],"open")
+        self.assertEqual(p["confirmed_quantity_for_review"],1)
+        self.assertFalse(p["complete_account_position"])
+        self.assertFalse(p["execution_eligible"])
+        self.assertFalse(p["live_orders_enabled"])
+        with self.assertRaisesRegex(ValueError,"duplicate binding"):
+            project_observed_leg(account,entry,[close,close])
+        with self.assertRaisesRegex(ValueError,"account mismatch"):
+            project_observed_leg(account,entry,[dict(close,account_id=uuid4())])
+        with self.assertRaisesRegex(ValueError,"contract or side"):
+            project_observed_leg(account,entry,[dict(close,terms=dict(exit_terms,product="CNC"))])
+        # Same broker fill ID in two distinct bindings must never count twice.
+        forged=dict(exit_fill,fill_id="FILL1")
+        with self.assertRaisesRegex(ValueError,"duplicate fill across"):
+            project_observed_leg(account,entry,[dict(close,observation=dict(exit_observation,fills=[forged]))])
+        early=dict(exit_fill,timestamp="2026-12-03T04:14:00+00:00")
+        with self.assertRaisesRegex(ValueError,"precedes confirmed entry"):
+            project_observed_leg(account,entry,[dict(close,observation=dict(exit_observation,fills=[early]))])
+        # Exit quantity greater than the actual entry fill, even if the intended
+        # entry order was larger, is not a legal confirmed strategy leg.
+        too_much=dict(exit_terms,quantity=3)
+        over=dict(exit_observation,order_binding=too_much,quantity=3,filled_quantity=3,
+                  remaining_quantity=0,filled_notional="330",state="filled",broker_status="COMPLETED",
+                  fills=[dict(exit_fill,quantity=3)])
+        with self.assertRaisesRegex(ValueError,"over-exit"):
+            project_observed_leg(account,entry,[dict(close,terms=too_much,observation=over)])
