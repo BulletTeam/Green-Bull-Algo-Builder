@@ -842,7 +842,7 @@ def slot(l="close", op="above", r="number", num=0.0, ls=0, rs=0, mul=1.0, join="
 def default_case(i=1):
     return {
         "name": "Case %d" % i, "on": True, "action": "BUY", "opt": "CE",
-        "strike": {"mode": "offset", "off": 0, "prem": 300, "band": 30},
+        "strike": {"mode": "offset", "off": 0, "prem": 300, "band": 30, "delta": 0.25, "search_steps":45},
         "entry": [slot("close", "cross_above", "orbh"), slot("rsi", "above", "number", 55),
                   slot("close", "above", "vwap")],
         "exit": [slot("close", "cross_below", "orbm", join="OR")],
@@ -864,7 +864,7 @@ LEG_KEYS = ("action", "opt", "strike", "sl", "tp", "trail", "be", "tg")
 def default_leg(action="BUY", opt="CE", role="main", off=0, lots=1):
     c = default_case(1)
     return {"action": action, "opt": opt, "role": role, "exp": "near", "lots": lots,
-            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30},
+            "strike": {"mode": "offset", "off": off, "prem": 150, "delta": 0.25, "band": 30, "search_steps":45},
             "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "none", "val": 40}, "trail": copy.deepcopy(c["trail"]), "be": {"on": False, "val": 20},
             "tg": copy.deepcopy(c["tg"])}
 
@@ -1043,6 +1043,14 @@ def norm_settings(inp):
         if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
             c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
         if len(c["legs"]) == 1:
+            sk=c["strike"]
+            if sk.get("mode")=="delta" and G["chart"]=="prem" and c["on"]:
+                raise ValueError("Delta strike selection requires spot-signal mode")
+            if sk.get("mode") in ("prem","delta"):
+                sk["search_steps"]=basket_search_steps(sk.get("search_steps",45))
+                target=float(sk["prem"] if sk["mode"]=="prem" else sk["delta"])
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid dynamic strike target")
             c["legs"] = [leg_from_case(c)]
         tg = c["tg"]
         tg["on"] = bool(tg.get("on"))
@@ -1498,35 +1506,25 @@ def backtest(D, raw, light=False, progress=None, now=None):
         return None
 
     def pick(cs, ex, te, spot_ref):
-        typ = cs["opt"]
-        stk = D.strikes.get((ex, typ))
-        if stk is None:
+        typ,sm=cs["opt"],cs["strike"]
+        grid=getattr(D,"_basket_catalog_strikes",{})
+        stk=grid.get((ex,typ),D.strikes.get((ex,typ)))
+        if stk is None or not len(stk):
             return None
-        sm = cs["strike"]
-        if sm["mode"] == "prem":
-            X = float(sm["prem"])
-            best = None
-            for s_ in stk:
-                r = locate(ex, typ, s_, te)
-                if r is None:
-                    continue
-                pr = r[0][1][r[1]]
-                if pr <= 0:
-                    continue
-                diff = abs(pr - X)
-                if best is None or diff < best[0]:
-                    best = (diff, r[0], r[1], float(s_))
-            return None if best is None else (best[1], best[2], best[3])
-        atm = int(np.argmin(np.abs(stk - spot_ref)))
-        off = int(float(sm["off"]))
-        k = atm + (off if typ == "CE" else -off)
-        if k < 0 or k >= len(stk):
-            return "nostrike"
-        s_ = float(stk[k])
-        r = locate(ex, typ, s_, te)
-        if r is None:
-            return None
-        return (r[0], r[1], s_)
+        if sm["mode"] in ("prem","delta"):
+            spec={"mode":sm["mode"],"val":sm["prem"] if sm["mode"]=="prem" else sm["delta"],
+                  "search_steps":basket_search_steps(sm.get("search_steps",45))}
+            s_=_pick_strike(D,ex,typ,spec,te,spot_ref)
+            if s_ is None:return None
+        else:
+            atm=int(np.argmin(np.abs(stk-spot_ref)))
+            off=int(float(sm["off"]))
+            k=atm+(off if typ=="CE" else -off)
+            if not 0<=k<len(stk):return "nostrike"
+            s_=float(stk[k])
+        r=locate(ex,typ,s_,te)
+        if r is None:return None
+        return (r[0],r[1],s_)
 
     def run_trade(cs, xs, ct, j, te, day_end, lot):
         t, o, h, l, c = ct
@@ -1847,7 +1845,7 @@ def backtest(D, raw, light=False, progress=None, now=None):
                 ii, k = best
                 ci, cs, sg, xs = cases[k]
                 te = int(B.e[ii]) + G["delay"] * int(D.base)          # delay>0: দেরিতে এন্ট্রি (স্ট্রেস টেস্ট)
-                if now is not None and te > now:
+                if now is not None and (te > now or (getattr(D,"_strict_paper",False) and te==now)):
                     break
                 if te >= day_end:
                     break
@@ -1861,8 +1859,12 @@ def backtest(D, raw, light=False, progress=None, now=None):
                     cursor = te
                     continue
                 spot_px = float(B.c[ii])
-            r = run_trade(cs, xs, ct, j, te, day_end, lot)
             key=(ex,cs["opt"],float(stk))
+            if getattr(D,"_strict_paper",False) and (ex,cs["opt"]) in getattr(D,"_basket_catalog_strikes",{}):
+                exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
+                if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
+                lot=int(exact_lot)
+            r = run_trade(cs, xs, ct, j, te, day_end, lot)
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:
@@ -14583,7 +14585,19 @@ def bound_basket_offsets(st):
     with the currently bound complete-minute feed."""
     offsets=set()
     for case in st["cases"]:
-        if not case["on"] or len(case["legs"])<2:continue
+        if not case["on"]:continue
+        if len(case["legs"])==1:
+            leg=case["legs"][0];sk=leg["strike"]
+            if sk["mode"] not in ("offset","prem","delta"):
+                raise ValueError("Unsupported single-leg strike selection")
+            if sk["mode"]=="offset":
+                offsets.add((leg["opt"],int(sk["off"]),"near"))
+            else:
+                basket_search_steps(sk.get("search_steps",45))
+                target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
+                if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
+                    raise ValueError("Invalid single-leg dynamic strike target")
+            continue
         bk=case["basket"]
         if bk.get("adjust") or bk.get("auto_hedge"):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
@@ -14609,7 +14623,7 @@ def bound_basket_offsets(st):
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
     return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
-                   for case in st["cases"] if case["on"] and len(case["legs"])>=2
+                   for case in st["cases"] if case["on"]
                    for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
 
 
@@ -16649,7 +16663,7 @@ function caseCard(ci) {
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
-      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি']], () => renderBuild()))])
+      F('স্ট্রাইক বাছাই', selCtl(p + '.strike.mode', [['offset', 'ATM / ITM / OTM'], ['prem', 'প্রিমিয়াম কাছাকাছি'], ...(S.general.chart==='prem'?[]:[['delta','ডেল্টা কাছাকাছি']])], () => renderBuild()))])
   );
   if (isMulti(c)) {
     body.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, 'লেগ (' + c.legs.length + 'টি)'), h('span', {})));
@@ -16662,10 +16676,16 @@ function caseCard(ci) {
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। পেপার ট্রেড এখন শুধু একক-লেগ।'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE চলে; আংশিক বুকিং (T1/T2) শুধু একক-লেগে। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
+    else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
     else body.append(F('প্রিমিয়াম ≈ ₹', numCtl(p + '.strike.prem', c.name + ' প্রিমিয়াম লক্ষ্য', 10)));
+    if (S.general.chart!=='prem' && ['prem','delta'].includes(c.strike.mode)) {
+      const range=h('input',{type:'number',min:0,max:45,step:1,value:c.strike.search_steps??45,'aria-label':'Single leg ATM strike search steps'});
+      range.addEventListener('change',()=>{const n=Number(range.value);if(!range.value.trim()||!Number.isInteger(n)||n<0||n>45){range.value=c.strike.search_steps??45;return;}setp(p+'.strike.search_steps',n);});
+      body.append(F('ATM search ± strikes',range),h('div',{class:'note'},'Spot-signal Backtest and bound Paper use this window. Paper requires complete data within its shared 24-contract budget.'));
+    }
     if (c.strike.mode === 'prem' && S.general.chart === 'prem') body.append(F('প্রিমিয়াম সীমা ± % (সিগন্যালের সময়)', numCtl(p + '.strike.band', c.name + ' ব্যান্ড', 5)));
     body.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => { c.legs = [legFromCaseJS(c), Object.assign(legFromCaseJS(c), {role: 'hedge', action: c.action === 'SELL' ? 'BUY' : 'SELL'})]; persist(); renderBuild(); }}}, '➕ লেগ যোগ করুন (মাল্টি-লেগ বানান)'));
   }
