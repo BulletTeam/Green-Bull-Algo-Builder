@@ -524,3 +524,7 @@ The Paper tab’s Upstox connection test requires an eligible expiry, a usable c
 After restarting a live-feed paper simulation with a committed tick, the Paper tab shows the latest recovery check in the session and its history. It identifies the checkpoint time in IST, whether a position was open, the saved day P&L, and the outcome of comparing the previous simulated trade book against refreshed data.
 
 During a live-feed paper run, each evaluated minute must follow the previous one. If the worker skips a minute or its clock moves backwards, the session history retains the last evaluated position and marks the run interrupted. When the latest spot candle is older than the previous minute, the worker waits for fresh data before evaluating. The connection test still reports today's candle availability and latest times.
+
+### Saved broker sessions across Private Desk restarts
+
+Saved Groww sessions now recognize absolute Unix expiry supplied as integer seconds or milliseconds as well as ISO dates. The earlier of reported expiry and the next 06:00 IST cutoff still applies. A new Private Desk process reauthenticates each saved broker on the first connection. Ordinary app logout and sign-in can reuse the new process’s valid broker sessions. Kotak’s local reuse limit remains 900 seconds.
