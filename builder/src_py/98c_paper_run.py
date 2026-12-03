@@ -294,6 +294,8 @@ def bound_basket_offsets(st):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
+        if bk.get("reentry") and any(lg["tg"].get("on") for lg in case["legs"]):
+            raise ValueError("Partial basket targets with re-entry are not supported yet")
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -304,8 +306,8 @@ def bound_basket_offsets(st):
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
             if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct") or leg["tg"].get("on")):
-                raise ValueError("Basket leg uses unsupported stop/target or partial booking mode")
+                    or leg["trail"]["mode"] not in ("none","pct")):
+                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
