@@ -83,6 +83,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'start_groww_chart'):
         post_ops['/api/workspace/charts/groww/start']=('start_groww_chart',{'id','exchange','segment','exchange_token','interval_seconds'})
+        if hasattr(auth,'start_groww_market_chart'):
+            post_ops['/api/workspace/charts/groww/market-start']=('start_groww_market_chart',{'id','exchange','segment','exchange_token','interval_seconds'})
         post_ops['/api/workspace/charts/groww/snapshot']=('groww_chart_snapshot',{'id'})
         post_ops['/api/workspace/charts/groww/stop']=('stop_groww_chart',{'id'})
 

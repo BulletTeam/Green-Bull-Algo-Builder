@@ -289,6 +289,7 @@ def exercise_workspace(pools,directory):
         # Authenticated chart routes; synthetic SDK callback only, real owner/session checks.
         import time
         chart_start="/api/workspace/charts/groww/start"
+        market_start="/api/workspace/charts/groww/market-start"
         chart_read="/api/workspace/charts/groww/snapshot"
         chart_stop="/api/workspace/charts/groww/stop"
         chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=60)
@@ -315,6 +316,9 @@ def exercise_workspace(pools,directory):
             post(b,chart_stop,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_start,chart_body,401)
             post(o,chart_start,{**chart_body,'interval_seconds':1},400)
+            post(a,market_start,chart_body,404)
+            with client() as anonymous:post(anonymous,market_start,chart_body,401)
+            assert post(o,market_start,chart_body,400)["error"]=="outside_nominal_market_window"
             factory.assert_not_called()
             assert post(o,chart_start,chart_body)["started"]
             assert not post(o,chart_start,chart_body)["started"]
@@ -373,6 +377,7 @@ def exercise_workspace(pools,directory):
             assert post(o,connect,{"id":ka})["status"]=="connected_read_only"
             assert opened.call_count==4
         # Groww survives a new runtime; Kotak must establish a new read session.
+        groww_time=datetime(2026,12,3,4,0,tzinfo=timezone.utc)
         fresh = PgIdentity(pools["identity"], pools["workspace"], pools["account"], load_key(directory))
         fresh.groww_sessions.clock = lambda: groww_time
         fresh_app = create_app(None, origin, auth=fresh)
@@ -402,6 +407,20 @@ def exercise_workspace(pools,directory):
                 assert blob and b"synthetic-issued-token" not in bytes(blob)
             assert post(new, gp, {"id": ga})["account_ucc_matched"]
             assert groww.call_args.args[2] == "synthetic-issued-token"
+            def market_factory_fixture(*args,**kwargs):
+                assert kwargs["seconds"]==7200
+                return chart_factory_fixture(*args,seconds=120)
+            with patch("pg_workspace.market_chart_factory",side_effect=market_factory_fixture) as market_factory:
+                started=post(new,market_start,chart_body)
+                assert started["started"] and started["mode"]=="market_window_observation"
+                assert started["max_session_seconds"]==7200 and not started["execution_eligible"]
+                assert post(new,chart_read,{"id":ga})["mode"]=="market_window_observation"
+                with patch("pg_workspace.chart_factory",side_effect=chart_factory_fixture):
+                    post(new,chart_start,chart_body,400)
+                market_factory.assert_called_once()
+                deadline=time.monotonic()+2
+                while not post(new,chart_stop,{"id":ga})["stopped"] and time.monotonic()<deadline:time.sleep(.01)
+                assert post(new,chart_read,{"id":ga})["chart"] is None
             kotak.assert_called_once()
             o.cookies.update(new.cookies)
         post(o,"/api/workspace/brokers/clear",{"id":ga})

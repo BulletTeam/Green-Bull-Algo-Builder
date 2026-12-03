@@ -71,6 +71,16 @@ class Tests(unittest.TestCase):
         with patch('groww_chart_transport.monotonic',return_value=105):
             with self.assertRaisesRegex(RuntimeError,'deadline exhausted'):factory(Inbox())
 
+    def test_market_window_does_not_extend_diagnostic(self):
+        from unittest.mock import patch
+        from groww_chart_transport import market_chart_factory
+        with self.assertRaises(ValueError):chart_factory('fake','FIXTURE',seconds=121)
+        with self.assertRaises(ValueError):market_chart_factory('fake','FIXTURE',seconds=22501)
+        with patch('groww_chart_transport.monotonic',return_value=100):
+            factory=market_chart_factory('fake','FIXTURE',seconds=600,child=good)
+        with patch('groww_chart_transport.monotonic',return_value=700):
+            with self.assertRaisesRegex(RuntimeError,'deadline exhausted'):factory(Inbox())
+
     def test_invalid_settings(self):
         for kwargs in ({'seconds':1},{'startup_seconds':0},{'seconds':True}):
             with self.assertRaises(ValueError):chart_factory('fake','FIXTURE',**kwargs)

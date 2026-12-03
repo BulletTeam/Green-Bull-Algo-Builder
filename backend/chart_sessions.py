@@ -14,37 +14,39 @@ class ChartSessions:
         self.sessions={}
         self.closed=False
 
-    def start(self,key,revision,instrument,interval,factory):
+    def start(self,key,revision,instrument,interval,factory,*,mode='bounded_diagnostic'):
+        if mode not in ('bounded_diagnostic','market_window_observation'):
+            raise ValueError('invalid_chart_mode')
         if type(interval) is not int or interval not in CHART_INTERVALS:
             raise ValueError('invalid_interval')
         with self.lock:
             if self.closed:raise ValueError('chart_service_closed')
-            for old,(rev,_,_) in list(self.sessions.items()):
+            for old,(rev,_,_,_) in list(self.sessions.items()):
                 status=self.engine.status(old,rev)
                 if status is None or not status['worker_alive']:
                     self.engine.stop(old,rev)
                     del self.sessions[old]
             current=self.sessions.get(key)
             if current is not None:
-                if current!=(revision,instrument,interval):raise ValueError('stop_previous_chart_first')
+                if current!=(revision,instrument,interval,mode):raise ValueError('stop_previous_chart_first')
                 return False
             started=self.engine.start_groww(key,revision,[dict(zip(('exchange','segment','exchange_token'),instrument))],factory,
                                             interval_seconds=interval,callback_mode=True,attempts=3)
             if not started:raise ValueError('chart_worker_unavailable')
-            self.sessions[key]=(revision,instrument,interval)
+            self.sessions[key]=(revision,instrument,interval,mode)
             return True
 
     def snapshot(self,key,revision):
         with self.lock:
             current=self.sessions.get(key)
             if current is None or current[0]!=revision:return {'state':'inactive','chart':None,'execution_eligible':False}
-            _,instrument,interval=current
+            _,instrument,interval,mode=current
             ex,seg,token=instrument
             segment=ex.lower()+('_cm' if seg=='CASH' else '_fo')
             status=self.engine.status(key,revision)
             chart=self.engine.candles(key,revision,segment,token,2000) if status else None
             return {'state':status['state'] if status else 'inactive','instrument':list(instrument),
-                    'interval_seconds':interval,'chart':chart,'execution_eligible':False}
+                    'interval_seconds':interval,'mode':mode,'chart':chart,'execution_eligible':False}
 
     def stop(self,key):
         with self.lock:
