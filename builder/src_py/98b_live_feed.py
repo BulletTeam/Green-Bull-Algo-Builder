@@ -266,10 +266,12 @@ class LiveState:
     def key_expiry(self, key):
         return self.expiry if len(key)==2 else dt.date.fromisoformat(key[2])
 
-    def checkpoint(self):
+    def checkpoint(self,through=None):
+        # A catch-up checkpoint must never contain candles from its future.
         result = {"expiry": self.expiry.isoformat() if self.expiry else None,
                   "contracts": [[*k, *v] for k, v in (self.contracts or {}).items()],
-                  "options": [[*k, rows] for k, rows in self.opt.items()],
+                  "options": [[*k, rows if through is None else [r for r in rows if r[0]<through]]
+                              for k, rows in self.opt.items()],
                   "fetched": list(self.fetched)}
         if self.expiry_count==2:
             result["next_expiry"] = self.next_expiry.isoformat() if self.next_expiry else None
@@ -421,7 +423,10 @@ class LiveState:
         today = now // 1440
         i0 = int(np.searchsorted(Dh.day, today - 30, "left"))
         i1 = int(np.searchsorted(Dh.day, today, "left"))
-        a = np.array(self.spot, dtype="float64")
+        strict=getattr(self.feed,"strict_complete",False) is True
+        spot=[r for r in self.spot if r[0]<now] if strict else self.spot
+        if not spot:raise ValueError("No completed spot candle for requested minute")
+        a = np.array(spot, dtype="float64")
         t = np.r_[Dh.t[i0:i1], a[:, 0].astype("int64")]
         V = Data()
         V._bars, V._cache = {}, {}
@@ -433,6 +438,7 @@ class LiveState:
         V.opt, V.strikes, V.exp_lot, V.exp_range = {}, {}, {}, {}
         V.opt_liq, V.opt_contract_lot = {}, {}
         for contract_key, rows in self.opt.items():
+            if strict:rows=[r for r in rows if r[0]<now]
             if not rows:
                 continue
             typ,stk=contract_key[:2]
