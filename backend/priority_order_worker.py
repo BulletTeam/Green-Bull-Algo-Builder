@@ -13,6 +13,7 @@ import sqlite3
 import fcntl
 from pathlib import Path
 from execution_safety import policy_blockers
+from order_intents import apply_order_transition
 
 
 @dataclass(frozen=True)
@@ -278,48 +279,8 @@ class PriorityOrderWorker:
             if self.closed:raise ValueError('worker unavailable')
             if record['version']!=event.expected_version:raise ValueError('stale event version')
             if len(record['events'])>=128:raise ValueError('event capacity reached')
-            state=record['state']
-            qty=record['filled_quantity']
-            notional=record['filled_notional']
-            intent=record['intent']
-            open_states=('simulated_accepted','simulated_partially_filled')
-            kind=event.kind
-            if kind=='fill' and state not in open_states:
-                raise ValueError('invalid fill transition')
-            if kind=='reconcile_fill' and state!='simulated_unknown':
-                raise ValueError('reconciliation required')
-            if kind in ('fill','reconcile_fill'):
-                price=Decimal(event.price)
-                limit=Decimal(intent.limit_price)
-                if qty+event.quantity>intent.quantity:
-                    raise ValueError('fixture overfill')
-                if (intent.side=='buy' and price>limit) or (intent.side=='sell' and price<limit):
-                    raise ValueError('fixture limit violation')
-                qty+=event.quantity
-                with localcontext() as ctx:
-                    ctx.prec=40
-                    notional+=price*event.quantity
-                if qty==intent.quantity:
-                    state='simulated_filled'
-                elif kind=='fill':
-                    state='simulated_partially_filled'
-                # Incomplete reconcile_fill stays unknown until explicit confirmation.
-            elif kind=='unknown' and state in open_states:
-                state='simulated_unknown'
-            elif kind=='cancel' and state in open_states:
-                state='simulated_cancelled'
-            elif kind=='reject' and state=='simulated_accepted' and qty==0:
-                state='simulated_rejected'
-            elif kind=='confirm_open' and state=='simulated_unknown':
-                state='simulated_partially_filled' if qty else 'simulated_accepted'
-            elif kind=='confirm_cancelled' and state=='simulated_unknown':
-                state='simulated_cancelled'
-            elif kind=='confirm_rejected' and state=='simulated_unknown' and qty==0:
-                state='simulated_rejected'
-            else:
-                raise ValueError('invalid simulation transition')
-            updated=dict(record,state=state,filled_quantity=qty,filled_notional=notional,
-                         version=record['version']+1,events={**record['events'],event.event_id:event})
+            updated=apply_order_transition(record,event)
+            updated["events"]={**record["events"],event.event_id:event}
             self._persist([updated])
             self.records[event.request_id]=updated
             return self._public(updated)

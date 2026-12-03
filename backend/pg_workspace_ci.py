@@ -142,6 +142,15 @@ def exercise_workspace(pools,directory):
                     raise AssertionError("runtime modified immutable intent")
                 except DBAPIError:pass
         assert a.get(intent_path).json()["items"]==[first]
+        from pg_order_lifecycle import begin_paper_intent,record_paper_event,read_paper_intent
+        from priority_order_worker import SimulationEvent
+        from dataclasses import replace
+        from uuid import UUID
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            denied=begin_paper_intent(c,u,UUID(intent["request_id"]))
+            assert denied["state"]=="blocked" and denied["reason"]=="emergency_latched"
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,u):
+            assert c.execute(text("SELECT count(*) FROM gb_private.order_execution_events")).scalar_one()==0
         token="ci-fake-token-not-real"
         secret={"id":mid,"access_token":token}
         post(b,"/api/workspace/brokers/token",secret,404)
@@ -174,6 +183,38 @@ def exercise_workspace(pools,directory):
         from kotak_readonly import NeoError
         from desk_identity_api import COOKIE
         ka=post(o,assign,{"username":"owner","provider":"kotak","account":"KOTAKFIXTURE"})["id"]
+        post(o,limits,{"id":ka,"max_quantity":10,"max_gross":"1000"})
+        synthetic=post(o,intent_path,{**preview,"account_id":ka,"request_id":str(uuid4())})
+        rid=UUID(synthetic["request_id"])
+        with auth.workspace(o.cookies[COOKIE]) as (c,u):
+            accepted=begin_paper_intent(c,u,rid)
+            assert accepted["state"]=="simulated_accepted" and accepted["version"]==0
+            event=SimulationEvent(u,UUID(ka),rid,uuid4(),0,"fill",1,"99.50")
+            partial=record_paper_event(c,u,event)
+            assert partial["state"]=="simulated_partially_filled" and partial["filled_notional"]=="99.50"
+        # New transaction/worker reads durable evidence, not local memory.
+        with auth.workspace(o.cookies[COOKIE]) as (c,u):
+            assert read_paper_intent(c,u,rid)==partial
+            assert begin_paper_intent(c,u,rid)==partial
+            assert record_paper_event(c,u,event)==partial
+            for bad in (replace(event,quantity=2),replace(event,event_id=uuid4()),
+                        replace(event,event_id=uuid4(),expected_version=1,quantity=3)):
+                try:record_paper_event(c,u,bad);raise AssertionError("invalid lifecycle event")
+                except ValueError:pass
+            unknown=record_paper_event(c,u,SimulationEvent(u,UUID(ka),rid,uuid4(),1,"unknown"))
+            assert unknown["state"]=="simulated_unknown"
+            cancelled=record_paper_event(c,u,SimulationEvent(u,UUID(ka),rid,uuid4(),2,"confirm_cancelled"))
+            assert cancelled["filled_quantity"]==1 and cancelled["remaining_quantity"]==2
+            assert cancelled["state"]=="simulated_cancelled" and not cancelled["live_orders_enabled"]
+            assert c.execute(text("SELECT count(*) FROM gb_private.order_execution_events WHERE request_id=:r"),{"r":rid}).scalar_one()==4
+            for sql in ("DELETE FROM gb_private.order_execution_events","UPDATE gb_private.order_execution_events SET version=0"):
+                try:
+                    with c.begin_nested():c.execute(text(sql))
+                    raise AssertionError("execution event mutation allowed")
+                except DBAPIError:pass
+        with auth.workspace(a.cookies[COOKIE]) as (c,u):
+            try:read_paper_intent(c,u,rid);raise AssertionError("cross-owner ledger read")
+            except Denied:pass
         post(o,"/api/workspace/brokers/token",{"id":ka,"access_token":"kotak-fixture-only"})
         kp="/api/workspace/kotak/snapshot"
         body={"id":ka,"mobile":"9000000000","mpin":"654321","totp":"123456"}
