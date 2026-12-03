@@ -105,7 +105,13 @@ def checkpoint_chart(row,run_id):
                 bars=[];break
             bars.append(dict(zip(("start_ms","open","high","low","close"),[r[0]*60000-IST_SHIFT_MS,*r[1:]])))
     markers=[]
-    trades=s.get("closed",[])+s.get("today",[])
+    from gb_backend.execution.strategy_model_orders import model_legs
+    trades=[]
+    for trade in s.get("closed",[])+s.get("today",[]):
+        # Older archival basket shapes without structured evidence are not
+        # silently converted into order markers.
+        try:trades.extend(list(model_legs([trade])))
+        except (KeyError,TypeError,ValueError):continue
     truncated=len(trades)>200
     for idx,t in enumerate(trades[-200:]):
         if not isinstance(t,dict):continue

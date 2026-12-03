@@ -33,6 +33,35 @@ def quantity(v,lot):
         raise ValueError("invalid model lot quantity")
     return v
 
+def model_legs(trades):
+    """Expand the existing basket evaluator's actual leg evidence.
+    Do not interpret basket credit, margin or MTM as an executable premium.
+    Single-leg trades keep their existing IDs. Basket leg indices are stable
+    in the evaluator's append-only leg sequence (including re-entry).
+    """
+    for t in trades:
+        if not t.get("basket"):
+            yield t
+            continue
+        legs=t["legs"]
+        if not isinstance(legs,list) or not 2<=len(legs)<=128:
+            raise ValueError("invalid basket leg evidence")
+        if type(t["open"]) is not bool:raise ValueError("invalid basket state")
+        if not t["open"] and any(lg["exit_is_mark"] for lg in legs):
+            raise ValueError("basket open leg not reconciled")
+        for index,lg in enumerate(legs):
+            marked=lg["exit_is_mark"]
+            if type(marked) is not bool:raise ValueError("invalid leg mark")
+            yield {"date":t["date"],"case_index":t["case_index"],
+                   "basket_entry_minute":t["entry_minute"],"basket_leg_index":index,
+                   "side":f"{lg['act']} {lg['opt']} {lg['strike']}",
+                   "option_type":lg["opt"],"option_strike":lg["strike"],"expiry":lg["expiry"],
+                   "in":lg["in"],"entry_minute":lg["entry_minute"],"entry":lg["entry"],
+                   "qty":lg["qty"],"lot_size":lg["lot_size"],"open":marked,
+                   "rem":lg["lots"] if marked else 0,"reason":lg["why"],
+                   "exit_details":[{"kind":"mark" if marked else "exit","minute":lg["exit_minute"],
+                                    "quantity":lg["qty"],"price":lg["exit"]}]}
+
 def model_orders(run_id,snapshot,contracts,exchange):
     if exchange not in ("NSE","BSE") or not isinstance(contracts,list) or len(contracts)>10000:
         raise ValueError("invalid contract mapping")
@@ -58,7 +87,7 @@ def model_orders(run_id,snapshot,contracts,exchange):
     trades=snapshot["closed"]+snapshot["today"]
     if len(trades)>MAX_ORDERS:raise ValueError("strategy order capacity exceeded")
     result={};trade_ids=set()
-    for t in trades:
+    for t in model_legs(trades):
         side=t["side"].split()[0];typ=t["option_type"]
         if side not in ("BUY","SELL") or t["side"].split()[1]!=typ:
             raise ValueError("unsupported model leg")
@@ -73,7 +102,10 @@ def model_orders(run_id,snapshot,contracts,exchange):
             raise ValueError("historical or unobserved model entry")
         case=t["case_index"]
         if type(case) is not int or case<0:raise ValueError("invalid case identity")
-        key=json.dumps([entry,case,side,contract["groww_symbol"],contract["expiry"]],separators=(",",":"))
+        identity=[entry,case,side,contract["groww_symbol"],contract["expiry"]]
+        if "basket_leg_index" in t:
+            identity.extend(["basket",t["basket_entry_minute"],t["basket_leg_index"]])
+        key=json.dumps(identity,separators=(",",":"))
         if key in trade_ids:raise ValueError("ambiguous model trade")
         trade_ids.add(key)
         def add(phase,index,when,n,price,action):
@@ -83,7 +115,9 @@ def model_orders(run_id,snapshot,contracts,exchange):
             result[rid]={"contract":contract,"side":action,"quantity":quantity(n,lot),
                         "price":format(positive(price).normalize(),"f"),
                         "event":{"source":"paper_model","trade_key":key,"phase":phase,
-                                 "event_index":index,"minute":when}}
+                                 "event_index":index,"minute":when,
+                                 **({"basket_entry_minute":t["basket_entry_minute"],
+                                     "basket_leg_index":t["basket_leg_index"]} if "basket_leg_index" in t else {})}}
         add("entry",0,entry,qty,t["entry"],side.lower())
         exited=0;index=0;previous=entry;marked=False
         for e in t["exit_details"]:

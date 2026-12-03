@@ -44,3 +44,26 @@ class ModelOrders(unittest.TestCase):
         self.t["exit_details"][-1]["quantity"]=65
         self.t["exit_details"][0]["minute"]=self.s["now"]
         with self.assertRaises(ValueError):self.plan()
+
+
+    def test_basket_two_sides_and_independent_exits(self):
+        self.contracts.append(dict(self.contracts[0],option_type="PE",groww_symbol="NSE-FIXTURE-PE",exchange_token="101"))
+        legs=[dict(act="SELL",opt=typ,strike=24000,expiry="2026-12-10",qty=65,lots=1,lot_size=65,
+                   in_="09:16",entry_minute=self.start,exit_minute=self.start+1,entry=100,
+                   exit=90,exit_is_mark=(typ=="PE"),why="Square-off" if typ=="PE" else "Leg TP")
+              for typ in ("CE","PE")]
+        for lg in legs:lg["in"]=lg.pop("in_")
+        basket=dict(basket=True,date="2026-12-03",case_index=0,entry_minute=self.start,
+                    open=True,legs=legs)
+        self.s["today"]=[basket]
+        first=self.plan()
+        self.assertEqual(len(first),3)
+        self.assertEqual({r["contract"]["option_type"] for r in first.values()},{"CE","PE"})
+        self.assertEqual(sum(r["side"]=="sell" for r in first.values()),2)
+        legs[1].update(exit_is_mark=False,exit=85)
+        basket["open"]=False
+        final=self.plan()
+        self.assertEqual(len(final),4)
+        self.assertTrue(first.keys()<=final.keys())
+        self.assertEqual({r["event"]["basket_leg_index"] for r in final.values()},{0,1})
+        self.assertEqual(sum(r["side"]=="buy" for r in final.values()),2)
