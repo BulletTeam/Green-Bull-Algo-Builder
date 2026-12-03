@@ -146,9 +146,11 @@ function drawGBWalkforward(v){
   for(const [key,label] of [['tested_periods','Test periods'],['active_periods','Active periods'],['net_return_pct','Test-only net return %'],['benchmark_return_pct','Rolling always-long test benchmark %'],['excess_return_pp','Excess return (pp)'],['endpoint_drawdown_pct','Endpoint drawdown %'],['active_win_rate_pct','Active win rate %']]){
    const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',v.metrics[key]??'Unavailable'));metrics.append(box);
   }
-  host.append(metrics);
+  const counts=v.metrics.fold_counts;
+  host.append(metrics,node('h4','Test folds versus rolling benchmark'),
+   node('p','Ahead: '+counts.ahead+' · Tied: '+counts.tied+' · Behind: '+counts.behind));
   const wrap=node('div','');wrap.className='gb-replay-scroll';const table=node('table',''),head=node('thead',''),hr=node('tr',''),body=node('tbody','');
-  const cols=[['train_start','Train signal start'],['train_end','Train exit'],['test_signal_start','Test signal start'],['test_entry_start','Test entry'],['test_end','Test exit'],['threshold','Frozen ER threshold'],['active_periods','Active periods'],['train_return_pct','Train net %'],['test_return_pct','Test net %'],['benchmark_return_pct','Test benchmark %']];
+  const cols=[['train_start','Train signal start'],['train_end','Train exit'],['test_signal_start','Test signal start'],['test_entry_start','Test entry'],['test_end','Test exit'],['threshold','Frozen ER threshold'],['active_periods','Active periods'],['train_return_pct','Train net %'],['test_return_pct','Test net %'],['benchmark_return_pct','Test benchmark %'],['excess_return_pp','Excess (pp)'],['benchmark_comparison','Versus benchmark']];
   for(const [,label] of cols)hr.append(node('th',label));head.append(hr);
   for(const f of v.folds){const row=node('tr','');for(const [key] of cols)row.append(node('td',f[key]??'Unavailable'));body.append(row);}
   table.append(head,body);wrap.append(table);host.append(wrap);

@@ -124,6 +124,7 @@ def exercise_market(pools,root):
         assert full.status_code==200,full.text
         v=full.json()["walkforward"]
         assert v["history_count"]==266 and v["status"]=="walkforward_replay" and len(v["folds"])==5
+        assert v["metrics"]["fold_counts"]=={"ahead":0,"tied":5,"behind":0}
         assert v["metrics"]["tested_periods"]==30 and v["metrics"]["excess_return_pp"]=="0.0000"
         assert v["bootstrap"]["status"]=="historical_resampling" and v["bootstrap"]["sample_periods"]==30
         assert v["bootstrap"]["metrics"]["excess_p95_pp"]=="0.0000"

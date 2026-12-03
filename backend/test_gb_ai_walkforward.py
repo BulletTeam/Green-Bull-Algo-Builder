@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 from datetime import date,timedelta
 from gb_ai_walkforward import walkforward, MIN_HISTORY, MAX_HISTORY
 
@@ -42,6 +43,20 @@ class Tests(unittest.TestCase):
         f=walkforward(rows(206))['folds']
         self.assertTrue(all(a['test_end']==b['test_entry_start'] for a,b in zip(f,f[1:])))
         self.assertTrue(all(a['test_end']<b['test_end'] for a,b in zip(f,f[1:])))
+
+    def test_fold_comparison(self):
+        for price, expected in [(lambda i: 100+i, 'tied'), (lambda i: 100, 'ahead'),
+                                (lambda i: 100 if i <= 115 else 130, 'behind')]:
+            with self.subTest(expected=expected):
+                replay = walkforward(rows(146, price))
+                fold, = replay['folds']
+                self.assertEqual(fold['benchmark_comparison'], expected)
+                counts = replay['metrics']['fold_counts']
+                self.assertEqual(sum(counts.values()), 1)
+                self.assertEqual(counts[expected], 1)
+                excess = Decimal(fold['excess_return_pp'])
+                self.assertEqual((excess > 0) - (excess < 0),
+                                 {'ahead': 1, 'tied': 0, 'behind': -1}[expected])
 
     def test_bad_history(self):
         a=rows(146);a[120]['day']=a[119]['day']
