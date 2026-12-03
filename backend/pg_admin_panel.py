@@ -298,7 +298,23 @@ async function refreshTradingRuns(){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);
    const open=node('button','Show Trades on Chart');open.type='button';
    open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
-   if(i.status==='running'){
+   if(i.recovery_candidate===true){
+    row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
+    for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
+                                           ['interrupt','Retain as interrupted',false]]){
+     const btn=node('button',label);btn.type='button';btn.disabled=disabled;
+     btn.onclick=async()=>{
+      if(gen!==epoch||rev!==tradingRevision||!confirm(label+'? No real orders will be sent.'))return;
+      btn.disabled=true;
+      try{
+       const result=await api('/api/workspace/trading/'+action,{run_id:i.run_id,version:i.version});
+       if(gen!==epoch||rev!==tradingRevision)return;
+       if(result.run_id!==i.run_id||result.live_orders_enabled!==false)throw Error('Unexpected recovery response');
+       await refreshTradingRuns();
+      }catch(e){if(gen===epoch&&rev===tradingRevision){btn.disabled=false;$('tradingStatus').textContent=e.message;}}
+     };row.append(btn);
+    }
+   }else if(i.status==='running'){
     const stop=node('button',i.stop_requested?'Stop requested':'Stop strategy');stop.type='button';stop.disabled=i.stop_requested===true;
     stop.onclick=async()=>{
      if(gen!==epoch||rev!==tradingRevision||!confirm('Request stop? Saved positions will be retained.'))return;
@@ -313,7 +329,7 @@ async function refreshTradingRuns(){
    }
    $('tradingRuns').append(row);
   }
-  $('tradingStatus').textContent=(rows.length?rows.length+' saved paper runs':'No saved paper runs')+(r.truncated?' · list limited':'')+' · Checkpoint state, worker liveness not checked';
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved paper runs':'No saved paper runs')+(r.truncated?' · list limited':'')+' · Checkpoint state; expired heartbeat is not proof of process death';
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
 }
