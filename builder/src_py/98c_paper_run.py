@@ -238,6 +238,8 @@ def paper_status(session_id=None):
                     "status":slot["sess"].get("status"),"running":bool(slot["thread"] and slot["thread"].is_alive())}
                    for sid,slot in slots if slot["sess"]]
         slot=dict(slots).get(session_id) if session_id is not None else (slots[-1][1] if slots else PAPER)
+        if slot is None and not slots and PAPER["sess"] and PAPER["sess"].get("id")==session_id:
+            slot=PAPER
         if slot is None:return {"sess":None,"sessions":summaries}
         sess=slot["sess"]
         if not sess or sess.get("_uid")!=owner:
@@ -260,12 +262,15 @@ def paper_control(action, session_id=None):
     with PAPER_CONTROL:
         owner = get_current_user()
         slots=owner_paper_slots(owner)
-        if action=="load" and slots:
+        if action=="load" and (slots or globals().get("REPLAY_STORE") is not None):
             loaded=STORE.get_session(owner,session_id)
             if not loaded:return {"error":"সেশন নেই"},404
             key=(owner,session_id)
             if key in REPLAY_SLOTS and REPLAY_SLOTS[key]["thread"] and REPLAY_SLOTS[key]["thread"].is_alive():
                 return {"error":"আগে চলমান সেশন থামান"},400
+            for other,existing in list(REPLAY_SLOTS.items()):
+                if other[0]==owner and (not existing["thread"] or not existing["thread"].is_alive()):
+                    REPLAY_SLOTS.pop(other)
             REPLAY_SLOTS[key]={"sess":{"today":[],"open":None,**loaded,"_uid":owner},"thread":None,"stop":False}
             return {"ok":True},200
         if action!="load" and session_id is not None:
