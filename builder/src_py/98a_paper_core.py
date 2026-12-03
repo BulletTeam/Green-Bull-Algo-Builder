@@ -30,6 +30,8 @@ def paper_view(D, now, tf, warm=25):
     V.o, V.h, V.l, V.c, V.v = (a[i0:i1][keep] for a in (D.o, D.h, D.l, D.c, D.v))
     _spot_finish(V, lambda *a: None, view=True)
     V.opt, V.strikes, V.exp_lot, V.exp_range, V.expiries = D.opt, D.strikes, D.exp_lot, D.exp_range, D.expiries
+    V.opt_liq = getattr(D,"opt_liq",{})
+    V.opt_contract_lot = getattr(D,"opt_contract_lot",{})
     return V
 
 
