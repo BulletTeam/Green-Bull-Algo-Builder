@@ -5,6 +5,9 @@ function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+
 function updatePaperSessions(r) {
   PP.last=r.sess; PP.sessions=r.sessions||[];
   if(PP.last) PP.selected=PP.last.id||PP.selected;
+  else if(PP.selected && !PP.sessions.some(s=>s.id===PP.selected) && PP.sessions.length) {
+    PP.selected=PP.sessions[PP.sessions.length-1].id; PP.generation++;
+  }
   const root=$('#pp-active'); if(!root)return;
   root.replaceChildren();
   if(!PP.sessions.length)return;
@@ -71,9 +74,15 @@ function drawPaperForm() {
     const kf = h('input', {type: 'number', min: 0, placeholder: '0 = বন্ধ', value: PP.kill_feed || ''}); kf.addEventListener('change', () => PP.kill_feed = parseInt(kf.value) || 0);
     box.append(F('ফিড টানা ব্যর্থ হলে বন্ধ (বার)', kf), profStrip());
   }
-  box.append(h('button', {class: 'btn g', on: {click: async () => {
+  box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
-    const r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0});
+    if(PP.starting)return;
+    PP.starting=true; e.currentTarget.disabled=true;
+    const btn=e.currentTarget;
+    let r;
+    try { r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    catch(err) { alert(String(err)); return; }
+    finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
     PP.selected=r.id; PP.generation++;
     PP.last = {id:r.id,running: true, status: 'running', msg: 'শুরু হচ্ছে…', stats: {n: 0, win: 0, pf: 0, dd: 0}, trades: [], events: [], live_pnl: 0}; PP.run = true; PP.sig = '';
