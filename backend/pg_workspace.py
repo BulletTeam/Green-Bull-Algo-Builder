@@ -12,11 +12,11 @@ from kotak_readonly import authenticate,fetch_reports,NeoError,login_inputs
 from threading import Lock
 from kotak_quotes import attach_quotes
 from groww_readonly import fetch_reports as groww_reports,client_code
-from groww_quotes import attach as attach_groww_quotes
+from groww_quotes import attach as attach_groww_quotes,attach_holding_quotes
 from kotak_portfolio_report import portfolio_totals
 GROWW_FETCH_LOCK=Lock()
 
-def groww_saved_fetch_once(profile,ucc,cached=None):
+def groww_saved_fetch_once(profile,ucc,cached=None,*,valuation_exchange=None):
     import requests
     with requests.Session() as session:
         session.trust_env=False
@@ -25,13 +25,16 @@ def groww_saved_fetch_once(profile,ucc,cached=None):
         if access is None:
             access,expiry=groww_exchange(session,profile["access_token"],"totp-secret",profile["totp_secret"],return_expiry=True)
         report=attach_groww_quotes(session,access,groww_reports(session,access,ucc))
+        if valuation_exchange:attach_holding_quotes(session,access,report,valuation_exchange)
         return report,access,expiry
 
-def groww_fetch_once(access_token,ucc):
+def groww_fetch_once(access_token,ucc,*,valuation_exchange=None):
     import requests
     with requests.Session() as session:
         session.trust_env=False
-        return attach_groww_quotes(session,access_token,groww_reports(session,access_token,ucc))
+        report=attach_groww_quotes(session,access_token,groww_reports(session,access_token,ucc))
+        if valuation_exchange:attach_holding_quotes(session,access_token,report,valuation_exchange)
+        return report
 
 from execution_safety import describe,assess
 from order_intents import same_intent,public_intent
@@ -537,6 +540,9 @@ class WorkspaceMixin:
 
     def groww_snapshot(self,token,b):
         mid=uid(b["id"])
+        exchange=b.get("valuation_exchange")
+        if "valuation_exchange" in b and exchange not in ("NSE","BSE"):raise ValueError("invalid valuation exchange")
+        options={"valuation_exchange":exchange} if exchange else {}
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         def account(c,u):
             return q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
@@ -568,8 +574,8 @@ class WorkspaceMixin:
                 if saved:
                     retained=self.groww_sessions.read(owner,mid,envelope,prior)
                     cached=retained.access if retained else None
-                    report,access,expiry=groww_saved_fetch_once(profile,ucc,cached)
-                else:report=groww_fetch_once(profile["access_token"],ucc)
+                    report,access,expiry=groww_saved_fetch_once(profile,ucc,cached,**options)
+                else:report=groww_fetch_once(profile["access_token"],ucc,**options)
             except (ValueError,KeyError):
                 if prior is not None:
                     with self.workspace(token) as (c,_):replace_session(c,None)
@@ -585,7 +591,8 @@ class WorkspaceMixin:
                 if after!=owner or row is None or row["canonical_account_id"]!=ucc or bytes(row["envelope"])!=envelope:
                     raise Denied("stale_or_missing")
                 if saved:
-                    if report.get("account_ucc_matched") is True and report.get("complete") is True:
+                    if (report.get("account_ucc_matched") is True and report.get("complete") is True
+                            and not report.get("holdings_valuation",{}).get("broker_failure")):
                         if cached is None:
                             replace_session(c,self.groww_sessions.encode(owner,mid,envelope,access,expiry))
                         elif row["groww_session"] != prior:
