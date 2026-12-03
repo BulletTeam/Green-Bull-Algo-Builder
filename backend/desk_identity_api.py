@@ -50,6 +50,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'gb_ai_command'):
         post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
 
+    if operational and hasattr(auth,'record_gb_analysis'):
+        get_ops['/api/workspace/gb-ai/journal']='gb_analysis_journal'
+        post_ops['/api/workspace/gb-ai/journal']=('record_gb_analysis',{'symbol','exchange'})
+        post_ops['/api/workspace/gb-ai/journal/evaluate']=('evaluate_gb_analysis',{'entry_id'})
+
     if operational and hasattr(auth,'instrument_research'):
         post_ops['/api/workspace/instrument/research']=('instrument_research',{'symbol','exchange'})
 

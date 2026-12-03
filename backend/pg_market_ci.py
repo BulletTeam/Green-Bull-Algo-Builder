@@ -102,4 +102,23 @@ def exercise_market(pools,root):
         assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401
+        journal="/api/workspace/gb-ai/journal"
+        assert c.get(journal).status_code==401
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(journal,json={"symbol":"FIXTUREA","exchange":"NSE"}).status_code==400
+        body={"symbol":"FIXTUREB","exchange":"NSE"}
+        saved=c.post(journal,json=body)
+        assert saved.status_code==200,saved.text
+        entry=saved.json()
+        assert entry["evidence_count"]==50 and entry["rule"]["signal"]=="long" and entry["execution_eligible"] is False
+        assert c.post(journal,json=body).json()["entry_id"]==entry["entry_id"]
+        assert c.post(journal,json=body).json()["already_recorded"] is True
+        assert len(c.get(journal).json()["items"])==1
+        assert c.post(journal,json={**body,"signal":"cash"}).status_code==400
+        assert c.post(journal+"/evaluate",json={"entry_id":entry["entry_id"]}).json()["outcome"]["status"]=="awaiting_observations"
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(journal).json()["items"]==[]
+        assert c.post(journal+"/evaluate",json={"entry_id":entry["entry_id"]}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
