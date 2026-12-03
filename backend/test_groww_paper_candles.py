@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from groww_paper_candles import bounds, normalize, IST
 
@@ -49,6 +50,18 @@ class Tests(unittest.TestCase):
     def test_aware_timestamp(self):
         row=self.row();row[0]='2026-12-03T03:45:00+00:00'
         self.assertEqual(self.norm([row])['rows'][0][0],self.norm([self.row()])['rows'][0][0])
+
+    def test_standalone_probe_still_verifies_every_request(self):
+        from groww_paper_candles import fetch
+        args=dict(exchange='NSE',segment='CASH',groww_symbol='NSE-NIFTY',now=self.now)
+        with patch('groww_sdk_probe.verify_account',return_value='token') as verify, \
+             patch('groww_readonly.payload',return_value={'candles':[],'interval_in_minutes':1}) as read:
+            fetch(None,'token','FIXTURE',**args)
+            fetch(None,'token','FIXTURE',**args)
+            self.assertEqual(verify.call_count,2)
+            self.assertEqual(read.call_count,2)
+            with self.assertRaises(ValueError):fetch(None,'token','FIXTURE',**{**args,'exchange':'BAD'})
+            self.assertEqual(verify.call_count,2)
 
 
 if __name__=='__main__':unittest.main()
