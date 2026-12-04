@@ -647,7 +647,26 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if len(cases)!=1 or len(cases[0]["legs"])!=1:
         return blocked("single_leg_strategy_required")
     cs=cases[0];G=st["general"]
-    if leg["closed_quantity"] and cs["tg"]["on"]:
+    target_progress=leg["target_progress"]
+    target_evidence=None
+    if target_progress:
+        allocations={tag:p["planned_quantity"] for tag,p in target_progress.items()}
+        attempts={a["binding_id"]:a["target_tag"] for a in leg["exit_attempts"]}
+        fills=[]
+        for m in state["markers"]:
+            if m["leg_id"]!=str(leg_id) or m["kind"]!="exit":continue
+            tag=attempts.get(m["binding_id"])
+            if tag is None:return blocked("confirmed_exit_target_attribution_required")
+            stamp=datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+            minute=day+stamp.hour*60+stamp.minute
+            if stamp.date()!=local.date() or minute<first:
+                return blocked("confirmed_target_timeline_conflict")
+            if minute>=cutoff-1:return blocked("awaiting_completed_post_target_bar")
+            fills.append((minute,tag,m["quantity"]))
+        if sum(x[2] for x in fills)!=leg["closed_quantity"]:
+            return blocked("confirmed_exit_target_attribution_required")
+        target_evidence=dict(allocations=allocations,fills=fills)
+    elif leg["closed_quantity"] and cs["tg"]["on"]:
         return blocked("confirmed_exit_target_attribution_required")
     if cs["action"].lower()!=leg["entry_side"] or cs["opt"]!=contract["option_type"]:
         raise ValueError("strategy leg identity mismatch")
@@ -659,11 +678,13 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if not premium.is_finite() or premium<=0:raise ValueError("invalid confirmed average")
     ct=tuple(engine.np.array(col,dtype="int64" if i==0 else "float64")
              for i,col in enumerate(zip(*bars)))
+    kwargs=dict(confirmed_entry=(float(premium),leg["entry_quantity"]))
+    if target_evidence is not None:kwargs["confirmed_targets"]=target_evidence
     review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes or ()),ct,0,first-1,day+1440,lot,G,{},cutoff,
-                                    engine.hm(G["sqoff"]),0,bool(G["sl_first"]),confirmed_entry=(float(premium),leg["entry_quantity"]))
+                                    engine.hm(G["sqoff"]),0,bool(G["sl_first"]),**kwargs)
     if review["state"]=="exit_signal_review":
         from .order_intents import validate_confirmed_exit
-        if leg["closed_quantity"]:
+        if leg["closed_quantity"] and target_evidence is None:
             # A whole-position exit persists for the confirmed residual.
             review["quantity"]=qty
         review["side"]="sell" if leg["entry_side"]=="buy" else "buy"
