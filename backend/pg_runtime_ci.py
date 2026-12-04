@@ -1457,6 +1457,48 @@ def exercise_observed_orders(pools,u,v):
         assert c.execute(text("""SELECT count(*) FROM gb_private.broker_run_attempts
             WHERE owner_id=:u AND run_id=:r"""),{"u":u,"r":basket_run}).scalar_one()==4
         cancel_branch.rollback()
+        # Explicit cancellation is journaled separately from the immutable
+        # original order. Only independently observed cancellation permits
+        # a fresh, recomputed closing-order replacement.
+        from gb_backend.execution.live_dispatch import (
+            claim_cancel,record_cancel_outcome,read_cancel_state,cancel_reserved_live_attempt)
+        replace_branch=c.begin_nested()
+        aid=uuid.UUID(last["attempt_id"])
+        bterms=execution_binding(dict(last["terms"],order_id="B"+aid.hex[:20]))
+        bind_observed_order(c,u,account,aid,bterms)
+        open_obs=dict(actual,order_binding=bterms,reference=bterms["reference"],order_id=bterms["order_id"],
+            quantity=1,filled_quantity=0,remaining_quantity=1,filled_notional="0",
+            fills=[],broker_status="OPEN",state="accepted",observed_at=now.isoformat())
+        record_observed_order(c,u,aid,account,open_obs)
+        cancel_id=uuid.uuid4()
+        try:claim_cancel(c,u,aid,cancel_id,now+timedelta(seconds=6),purpose="replace_exit")
+        except Denied as exc:assert str(exc)=="cancel_observation_stale"
+        else:raise AssertionError("stale cancellation evidence accepted")
+        assert claim_cancel(c,u,aid,cancel_id,now,purpose="replace_exit")["terms"]==bterms
+        assert read_cancel_state(c,u,aid)["state"]=="unknown"
+        try:claim_cancel(c,u,aid,uuid.uuid4(),now,purpose="replace_exit")
+        except Denied as exc:assert str(exc)=="cancel_already_claimed"
+        else:raise AssertionError("duplicate cancellation claim")
+        ack=dict(reference=bterms["reference"],order_id=bterms["order_id"],broker_status="CANCELLED",
+            state="awaiting_reconciliation",confirmed_fill=False,execution_eligible=False)
+        try:record_cancel_outcome(c,u,aid,cancel_id,dict(ack,order_id="OTHER"))
+        except ValueError:pass
+        else:raise AssertionError("wrong cancellation acknowledgement accepted")
+        assert record_cancel_outcome(c,u,aid,cancel_id,ack)["outcome"]=="acknowledged"
+        assert not read_cancel_state(c,u,aid)["replacement_review_allowed"]
+        assert reserve(more_marks,later,{})["state"]=="pending_reconciliation"
+        observe_fixture(aid,last["terms"],70,0,now,status="CANCELLED")
+        cancel=read_cancel_state(c,u,aid)
+        assert cancel["state"]=="cancelled_confirmed" and cancel["replacement_review_allowed"],cancel
+        fresh=reserve(more_marks,later,dict(account_id=str(account),contract=candidate["candidate"]["contract"],
+            side="sell",quantity=1,limit_price="75",observed_at=later))
+        assert fresh["state"]=="reserved_for_review" and fresh["attempt_id"]!=last["attempt_id"],fresh
+        assert fresh["terms"]["quantity"]==1 and fresh["terms"]["limit_price"]=="75"
+        assert read_live_attempt(c,u,aid)["terms"]==last["terms"]
+        try:cancel_reserved_live_attempt()
+        except Denied as exc:assert str(exc)=="live_mutations_disabled"
+        else:raise AssertionError("production cancellation enabled")
+        replace_branch.rollback()
         observe_fixture(uuid.UUID(last["attempt_id"]),last["terms"],70,1,now)
         assert read_live_run_state(c,u,basket_run)["state"]=="flat"
         save.rollback()

@@ -240,7 +240,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -448,7 +448,11 @@ def read_live_run_state(c,owner,run_id):
                    session_day=run["snapshot"]["session_day"],legs=[],markers=[],pending_bindings=[],
                    realized_gross="0",state="awaiting_reconciliation",complete_account_position=False,
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
-    return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
+    from .live_dispatch import cancel_projection
+    cancels=run["snapshot"].get("_live_cancel_journal",{})
+    cancel_states={str(row["attempt_id"]):cancel_projection(cancels[str(row["attempt_id"])],row["version"],row["observation"])
+        for row in rows if str(row["attempt_id"]) in cancels}
+    return dict(state,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),

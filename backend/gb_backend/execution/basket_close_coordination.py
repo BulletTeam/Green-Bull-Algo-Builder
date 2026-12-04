@@ -103,8 +103,14 @@ def _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,limit_evide
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
     def result(status,**fields):return dict(base,state=status,**fields)
     leg=next(l for l in state["legs"] if l["leg_id"]==candidate["leg_id"])
-    if leg["exit_attempts"] and leg["exit_attempts"][-1]["filled_quantity"]==0:
-        return result("zero_fill_exit_requires_review",leg_id=leg["leg_id"])
+    if leg["exit_attempts"]:
+        previous=leg["exit_attempts"][-1]
+        cancel=state.get("cancel_states",{}).get(previous["binding_id"],{})
+        replacement=cancel.get("replacement_review_allowed") is True
+        if cancel.get("state")=="cancelled_confirmed" and not replacement:
+            return result("operator_cancelled_exit_requires_review",leg_id=leg["leg_id"])
+        if previous["filled_quantity"]==0 and not replacement:
+            return result("zero_fill_exit_requires_review",leg_id=leg["leg_id"])
     if not isinstance(limit_evidence,dict) or set(limit_evidence)!={
             "account_id","contract","side","quantity","limit_price","observed_at"}:
         return result("fresh_execution_limit_required",candidate=candidate)
