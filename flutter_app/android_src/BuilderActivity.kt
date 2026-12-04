@@ -1,6 +1,8 @@
 package app.greenbull.green_bull
 
 import android.app.Activity
+import android.content.Intent
+import org.json.JSONTokener
 import android.os.Bundle
 import android.net.Uri
 import android.view.ViewGroup
@@ -35,6 +37,7 @@ class BuilderActivity : Activity() {
         } }
         controls.addView(close)
         controls.addView(retry)
+        controls.addView(Button(this).apply { text = "Secure Library"; setOnClickListener { transferDraft() } })
         root.addView(controls)
         notice = TextView(this)
         root.addView(notice)
@@ -73,6 +76,27 @@ class BuilderActivity : Activity() {
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         web.loadUrl(home)
+    }
+
+    private fun transferDraft() {
+        if (!::web.isInitialized || !allowed(Uri.parse(web.url ?: ""))) return
+        // Native user gesture only. No addJavascriptInterface and no access
+        // to any authenticated Desk cookie or account.
+        web.evaluateJavascript("typeof builderLibraryDraft === 'function' ? builderLibraryDraft() : null") { encoded ->
+            if (isFinishing || isDestroyed || !allowed(Uri.parse(web.url ?: ""))) return@evaluateJavascript
+            val raw = try { JSONTokener(encoded ?: "null").nextValue() as? String } catch (_: Exception) { null }
+            if (raw == null || raw.toByteArray(Charsets.UTF_8).size > 132000) {
+                notice.text = "Builder strategy unavailable or too large."
+                return@evaluateJavascript
+            }
+            android.app.AlertDialog.Builder(this)
+                .setMessage("Review this strategy in the signed-in Secure Library? No run will start and nothing will be saved automatically.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Review") { _, _ ->
+                    startActivity(Intent(this, SecureDeskActivity::class.java)
+                        .putExtra(SecureDeskActivity.DRAFT_EXTRA, raw))
+                }.show()
+        }
     }
 
     override fun onDestroy() {

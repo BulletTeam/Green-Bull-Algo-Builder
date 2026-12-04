@@ -1,6 +1,9 @@
 package app.greenbull.green_bull
 
 import android.app.Activity
+import android.content.Intent
+import org.json.JSONObject
+import org.json.JSONTokener
 import android.os.Bundle
 import android.net.Uri
 import android.net.http.SslError
@@ -23,6 +26,8 @@ class SecureDeskActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var notice: TextView
     private val home = "https://127.0.0.1:8443/"
+    companion object { const val DRAFT_EXTRA = "app.greenbull.strategy_draft" }
+    private var pendingDraft: String? = null
 
     private fun allowed(uri: Uri): Boolean =
         uri.scheme == "https" && uri.host == "127.0.0.1" &&
@@ -30,6 +35,10 @@ class SecureDeskActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Consume the internal intent once; never persist the configuration in
+        // saved-instance state, URLs, logs, clipboard or Android preferences.
+        pendingDraft = intent.getStringExtra(DRAFT_EXTRA)?.takeIf { it.toByteArray(Charsets.UTF_8).size <= 132000 }
+        setIntent(Intent())
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val controls = LinearLayout(this)
         controls.addView(Button(this).apply { text = "ফিরুন"; setOnClickListener { finish() } })
@@ -37,6 +46,10 @@ class SecureDeskActivity : Activity() {
             notice.text = ""; web.loadUrl(home)
         } })
         root.addView(controls)
+        if (pendingDraft != null) root.addView(Button(this).apply {
+            text = "Review Builder draft after sign-in"
+            setOnClickListener { reviewDraft(this) }
+        })
         notice = TextView(this)
         root.addView(notice)
         web = WebView(this)
@@ -75,7 +88,32 @@ class SecureDeskActivity : Activity() {
         web.loadUrl(home)
     }
 
+    private fun reviewDraft(button: Button) {
+        val raw = pendingDraft ?: return
+        if (!::web.isInitialized || !allowed(Uri.parse(web.url ?: ""))) return
+        button.isEnabled = false
+        // JSON-quote the entire string. Do not concatenate untrusted script.
+        web.evaluateJavascript("typeof stageBuilderDraft === 'function' ? stageBuilderDraft(" +
+                JSONObject.quote(raw) + ") : 'unavailable'") { encoded ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val status = try { JSONTokener(encoded ?: "null").nextValue() as? String } catch (_: Exception) { null }
+            if (status == "staged") {
+                pendingDraft = null
+                button.visibility = android.view.View.GONE
+                notice.text = "Review the strategy and save it to your signed-in Library."
+            } else {
+                button.isEnabled = true
+                notice.text = when (status) {
+                    "authentication_required" -> "Sign in, then press Review Builder draft."
+                    "busy" -> "Review or discard the existing Library draft first."
+                    else -> "Draft unavailable. Retry after loading the Secure Desk."
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        pendingDraft = null
         if (::web.isInitialized) {
             web.stopLoading()
             (web.parent as? ViewGroup)?.removeView(web)

@@ -1,5 +1,49 @@
 /* ---------- প্রিসেট ---------- */
 
+// Explicit one-way transfer. No Desk cookies, credentials or private data ever
+// cross back to this unauthenticated local Builder origin.
+function builderLibraryDraft(name=''){
+  if(!S||!META?.info||!['N50','BN','SEN','FIN'].includes(META.info.inst))
+    throw Error('Select an instrument and load the Builder first.');
+  const active=(META.vault?.items||[]).find(x=>x.id===VLT.active);
+  const draft={name:(String(name||active?.name||'Builder strategy').trim()).slice(0,100),
+    instrument:META.info.inst,settings:{general:S.general,ind:S.ind,cases:S.cases}};
+  const raw=JSON.stringify(draft);
+  if(new TextEncoder().encode(raw).length>132000)throw Error('Strategy exceeds the secure import size limit.');
+  return raw;
+}
+let secureLibraryTransfer=null;
+function sendToSecureLibrary(name=''){
+  let raw;
+  try{raw=builderLibraryDraft(name);}catch(e){alert(e.message);return;}
+  if(location.origin!=='http://127.0.0.1:8001'){
+    alert('Open the local Builder at http://127.0.0.1:8001 for secure Library transfer.');return;
+  }
+  if(!confirm('Send this configuration to the HTTPS Desk for review? It will not start a run or save automatically.'))return;
+  const origin='https://127.0.0.1:8443';
+  const target=window.open(origin+'/','_blank');
+  if(!target){alert('Open Secure Private Desk in the app, or allow the browser popup.');return;}
+  if(secureLibraryTransfer)secureLibraryTransfer();
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+  const until=Date.now()+120000;
+  let timer=null;
+  const stop=()=>{clearInterval(timer);window.removeEventListener('message',reply);if(secureLibraryTransfer===stop)secureLibraryTransfer=null;raw='';};
+  const reply=e=>{
+    if(e.origin!==origin||e.source!==target||e.data?.type!=='gb-library-draft-result'||e.data.nonce!==nonce)return;
+    if(e.data.status==='authentication_required')return;
+    const status=e.data.status;stop();
+    $('#status').textContent=status==='staged'?'Review and save the strategy in Secure Private Desk.':'Secure Desk did not accept the draft; review any existing draft and retry.';
+  };
+  const send=()=>{
+    if(target.closed||Date.now()>=until){stop();return;}
+    target.postMessage({type:'gb-library-draft',nonce,raw},origin);
+  };
+  secureLibraryTransfer=stop;
+  window.addEventListener('message',reply);
+  timer=setInterval(send,1000);send();
+  $('#status').textContent='Secure Desk opened. Sign in there, review the strategy, then Save private strategy.';
+}
+
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
 let PORT = {sel: {}, w: {}, res: null, sellOn: false};
 function renderPortfolio(root) {
@@ -57,6 +101,7 @@ function renderPresets() {
   if (act) sb.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, '📌 লোড করা আছে: ', h('b', {}, act.name)), h('button', {class: 'btn p', on: {click: updateActive}}, '🔄 আপডেট করুন'));
   sb.append(F(act ? 'নতুন কপি হিসেবে সেভ (নাম)' : 'বর্তমান সেটিং সেভ করুন', nm), F('নোট', nt), F('ফোল্ডার', fsel),
     h('button', {class: 'btn ' + (act ? 's' : 'p'), style: 'align-self:flex-end', on: {click: () => saveStrategy(nm.value, nt.value, fsel.value)}}, act ? '💾 নতুন কপি সেভ' : '💾 সেভ'));
+  sb.append(h('button',{class:'btn g',on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
   root.append(h('div', {class: 'card'}, sb));
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);

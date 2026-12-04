@@ -188,8 +188,9 @@ function clear(){ epoch++;clearTradingRuns();portfolioGeneration++;portfolioMuta
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false;
 let libraryRevision=0,libraryBusy=false;
+let builderDraftStaged=false;
 function clearStrategyLibrary(){
- libraryRevision++;libraryBusy=false;
+ libraryRevision++;libraryBusy=false;builderDraftStaged=false;
  $('libraryImport').reset();$('librarySave').reset();
  $('libraryItems').replaceChildren();$('libraryArchived').replaceChildren();$('libraryStatus').textContent='';
  $('libraryRefresh').disabled=false;
@@ -202,7 +203,7 @@ async function libraryMutation(path,payload,button){
   if(gen!==epoch)return;
   $('libraryStatus').textContent=(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
   if(path==='import')$('libraryImport').reset();
-  if(path==='save')$('librarySave').reset();
+  if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
  finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
@@ -224,7 +225,7 @@ function renderStrategyLibrary(result,templates){
    try{
     const v=await api('/api/workspace/strategies/export',{strategy_id:s.strategy_id});
     if(gen!==epoch)return;
-    $('libraryName').value=v.name;$('libraryInstrument').value=v.instrument;
+    builderDraftStaged=false;$('libraryName').value=v.name;$('libraryInstrument').value=v.instrument;
     $('librarySettings').value=JSON.stringify(v.settings,null,2);
     $('librarySave').closest('details').open=true;
     $('libraryStatus').textContent='Saved settings loaded. Copy to Builder or save changes as a new private revision.';
@@ -248,11 +249,42 @@ $('libraryImport').onsubmit=e=>{
  e.preventDefault();
  libraryMutation('import',{code:$('libraryCode').value.trim()},e.currentTarget.querySelector('button'));
 };
+// Receive only a configuration draft; this is never an authentication or
+// mutation bridge. The existing owner-scoped save API remains the sole writer.
+function stageBuilderDraft(raw){
+ if($('workspace').hidden||!$('principal').textContent)return 'authentication_required';
+ if(libraryBusy||$('libraryName').value||$('librarySettings').value)return 'busy';
+ if(typeof raw!=='string'||new TextEncoder().encode(raw).length>132000)return 'invalid';
+ let draft;try{draft=JSON.parse(raw);}catch(e){return 'invalid';}
+ if(!draft||Object.keys(draft).sort().join(',')!=='instrument,name,settings'||
+    typeof draft.name!=='string'||!draft.name.trim()||draft.name.length>100||
+    !['N50','BN','SEN','FIN'].includes(draft.instrument)||
+    !draft.settings||Object.keys(draft.settings).sort().join(',')!=='cases,general,ind'||
+    !Array.isArray(draft.settings.cases)||draft.settings.cases.length>32||
+    !draft.settings.general||typeof draft.settings.general!=='object'||Array.isArray(draft.settings.general)||
+    !draft.settings.ind||typeof draft.settings.ind!=='object'||Array.isArray(draft.settings.ind))return 'invalid';
+ $('libraryName').value=draft.name;$('libraryInstrument').value=draft.instrument;
+ const settings=JSON.stringify(draft.settings);
+ if(new TextEncoder().encode(settings).length>131072){$('librarySave').reset();return 'invalid';}
+ $('librarySettings').value=settings;builderDraftStaged=true;
+ $('librarySave').closest('details').open=true;
+ $('libraryStatus').textContent='Builder draft ready for '+$('principal').textContent+'. Review and Save private strategy. Nothing has been saved.';
+ $('librarySave').scrollIntoView({block:'start'});$('libraryName').focus();
+ return 'staged';
+}
+window.addEventListener('message',e=>{
+ if(e.origin!=='http://127.0.0.1:8001'||!window.opener||e.source!==window.opener||
+    e.data?.type!=='gb-library-draft'||typeof e.data.nonce!=='string'||!/^[0-9a-f]{32}$/.test(e.data.nonce))return;
+ const status=stageBuilderDraft(e.data.raw);
+ e.source.postMessage({type:'gb-library-draft-result',nonce:e.data.nonce,status},e.origin);
+});
 $('librarySave').onsubmit=e=>{
  e.preventDefault();let settings;
  try{settings=JSON.parse($('librarySettings').value);}catch(err){$('libraryStatus').textContent='Invalid strategy JSON';return;}
+ if(builderDraftStaged&&!confirm('Save this reviewed configuration to '+$('principal').textContent+' as a private strategy?'))return;
  libraryMutation('save',{name:$('libraryName').value,instrument:$('libraryInstrument').value,settings},e.currentTarget.querySelector('button'));
 };
+$('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
 function updateTradingStart(){
  const live=$('tradingMode').value==='live';

@@ -47,6 +47,7 @@ function renderBuild() {
 
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
     h('b', {}, 'Strategy Workspace'),
+    h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
