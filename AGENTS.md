@@ -1,6 +1,6 @@
 # Green Bull Algo Builder — development instructions
 
-Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) before modifying this repository. GitHub, not chat history, is the project handover.
+Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) before modifying this repository. GitHub, not chat history, is the project handover. Read [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md) as the canonical feature checklist. Before implementation, identify its feature ID; tick only verified end-to-end completion, attach exact merged commit/CI and applicable runtime evidence, and keep the checklist synchronized with the other development documents.
 
 ## Non-negotiable user requirements
 
