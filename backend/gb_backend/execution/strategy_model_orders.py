@@ -295,7 +295,7 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
           AND l.strategy_id=r.strategy_id AND l.revision_hash=r.strategy_revision
           AND l.instrument=r.instrument
         WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'
-          AND l.archived_at IS NULL""",u=owner,r=run_id).mappings().first()
+          AND l.archived_at IS NULL FOR SHARE OF l""",u=owner,r=run_id).mappings().first()
     if row is None:return blocked("active_saved_revision_required")
     if row["route_binding"]!=route:return blocked("route_binding_changed")
     state=_confirmed_review_state(c,owner,run_id,row["settings"])
@@ -342,3 +342,60 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
                 for key,d in orders.items()]
     return dict(base,state="initial_entry_signal_review",candidates=candidates,
                 session_day=state["session_day"])
+
+
+def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
+                               limit_evidence,catalog):
+    """Reserve a reviewed first single-leg intent; never submit or infer fills.
+
+    This host-only path intentionally blocks baskets until actual-fill leg
+    sequencing and exposure checks are available. Existing ledger locks hold
+    across the review, immutable revision fence and reservation.
+    """
+    from hashlib import sha256
+    from uuid import UUID
+    from datetime import datetime
+    from .pg_order_lifecycle import _live_run,_run_contract,_original_terms,stage_live_order_attempt
+    review=review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+        route=route,contracts=contracts,now=now)
+    if review["state"]!="initial_entry_signal_review":return review
+    base=dict(run_id=str(run_id),source="initial_entry_reservation",
+              execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason)
+    if len(review["candidates"])!=1:return blocked("basket_entry_requires_fill_sequence")
+    candidate=review["candidates"][0]
+    contract=candidate["contract"]
+    account=_live_run(c,owner,run_id)["execution_account_id"]
+    required={"account_id","contract","side","quantity","product","limit_price","observed_at"}
+    if not isinstance(limit_evidence,dict) or set(limit_evidence)!=required:
+        return blocked("fresh_execution_limit_required")
+    stamp=limit_evidence["observed_at"]
+    if (not isinstance(stamp,datetime) or stamp.utcoffset() is None
+            or not 0<=(now-stamp).total_seconds()<=5
+            or limit_evidence["account_id"]!=str(account)
+            or limit_evidence["contract"]!=contract
+            or limit_evidence["side"]!=candidate["side"]
+            or type(limit_evidence["quantity"]) is not int
+            or limit_evidence["quantity"]!=candidate["quantity"]
+            or limit_evidence["product"]!="MIS"):
+        return blocked("stale_or_mismatched_execution_limit")
+    matches=[row for row in catalog.values()
+             if row.get("groww_symbol")==contract["groww_symbol"]
+             and row.get("exchange")==contract["exchange"]
+             and row.get("segment")=="FNO"]
+    if len(matches)!=1:return blocked("execution_contract_mapping_unavailable")
+    leg_id=UUID(candidate["candidate_id"])
+    attempt=uuid5(run_id,"initial-entry:"+str(leg_id))
+    reference="GB"+sha256(attempt.bytes).hexdigest()[:18].upper()
+    expected=dict(reference=reference,symbol=matches[0]["trading_symbol"],
+        exchange=contract["exchange"],segment="FNO",product=limit_evidence["product"],
+        side=candidate["side"],quantity=candidate["quantity"],
+        limit_price=limit_evidence["limit_price"],session_day=review["session_day"])
+    run=_live_run(c,owner,run_id)
+    terms=_original_terms(expected)
+    exact=_run_contract(run["instrument"],terms,catalog)
+    if any(exact.get(k)!=v for k,v in contract.items() if k!="data_provider"):
+        return blocked("execution_contract_identity_mismatch")
+    staged=stage_live_order_attempt(c,owner,run_id,attempt,leg_id,0,terms,catalog)
+    return dict(base,state="reserved_for_review",attempt_id=str(attempt),leg_id=str(leg_id),
+                signal_minute=candidate["signal_minute"],terms=staged["terms"])
