@@ -27,6 +27,8 @@ class LiveReconciliation:
         self.owner_cursor=None
         self.paper_cursor=None
         self.attempt_cursors={}
+        self.paper_run_cursors={}
+        self.paper_day=None
         self.day=None
         self.stop=Event()
         self.thread=None
@@ -84,6 +86,8 @@ class LiveReconciliation:
         if not isinstance(now,datetime) or now.utcoffset() is None:
             raise ValueError("timezone-aware recovery clock required")
         day=now.astimezone(IST).date()
+        if day!=self.paper_day:
+            self.paper_day=day;self.paper_run_cursors.clear();self.paper_cursor=None
         owners=self.owner_page(self.paper_cursor)
         if not owners and self.paper_cursor is not None:
             self.paper_cursor=None
@@ -95,10 +99,15 @@ class LiveReconciliation:
             self.paper_cursor=owner
             try:
                 with self.auth.paper_worker_workspace(owner) as c:
-                    item=next_expired_paper_run(c,owner,day)
+                    item=next_expired_paper_run(c,owner,day,self.paper_run_cursors.get(owner))
             except Denied:
                 continue
             if item is None:continue
+            # Advance even on failure: one unavailable pinned broker or
+            # dataset must not starve the owner's other expired workers.
+            if len(self.paper_run_cursors)>=1024 and owner not in self.paper_run_cursors:
+                self.paper_run_cursors.pop(next(iter(self.paper_run_cursors)))
+            self.paper_run_cursors[owner]=item["run_id"]
             if self.stop.is_set():return "stopped"
             try:self.auth.recover_saved_paper_run(owner,item["run_id"],item["version"])
             except (Denied,ValueError):return "unavailable"

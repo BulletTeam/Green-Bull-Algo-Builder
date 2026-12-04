@@ -51,6 +51,28 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertEqual(self.auth.recover_saved_paper_run.call_args.args,(self.b,self.run,3))
             self.auth.reconcile_saved_live_attempt.assert_not_called()
 
+    def test_unavailable_paper_run_does_not_starve_same_owner(self):
+        second=uuid4()
+        self.worker.owner_page=lambda after:[self.a] if after is None else []
+        self.auth.recover_saved_paper_run=Mock()
+        def select(c,owner,day,after=None):
+            self.assertEqual(owner,self.a)
+            return dict(run_id=second if after==self.run else self.run,version=3)
+        self.auth.recover_saved_paper_run.side_effect=lambda owner,run,version: (
+            self.fail_first() if run==self.run else None)
+        with patch("gb_backend.strategy.pg_paper_checkpoints.next_expired_paper_run",side_effect=select) as lookup:
+            self.assertEqual(self.worker.paper_cycle(),"unavailable")
+            self.assertEqual(self.worker.paper_cycle(),"recovered")
+            self.assertEqual(lookup.call_args.args[-1],self.run)
+            self.assertEqual(self.auth.recover_saved_paper_run.call_args.args,(self.a,second,3))
+            self.worker.clock=lambda:datetime(2026,12,5,5,tzinfo=timezone.utc)
+            self.assertEqual(self.worker.paper_cycle(),"unavailable")
+            self.assertIsNone(lookup.call_args.args[-1])
+
+    @staticmethod
+    def fail_first():
+        raise Denied("fixture")
+
     def test_worker_lifecycle(self):
         started=Event()
         self.worker.cycle=lambda:started.set()

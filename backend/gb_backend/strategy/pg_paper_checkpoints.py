@@ -53,23 +53,26 @@ def list_runs(c,owner):
     rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
                   status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
                   snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
-                  ORDER BY updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
+                  ORDER BY (status='running') DESC,updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
     return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
         "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
         "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
         "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
         for r in rows[:100]],"truncated":len(rows)>100,"paper_capacity":paper_run_capacity(c,owner),"live_orders_enabled":False}
 
-def next_expired_paper_run(c,owner,session_day):
-    """One expired same-session Paper checkpoint, never a stopped or Live run."""
-    if not isinstance(owner,UUID) or type(session_day) is not date:
+def next_expired_paper_run(c,owner,session_day,after=None):
+    """One expired same-session Paper checkpoint; round-robin cursor wraps."""
+    if (not isinstance(owner,UUID) or type(session_day) is not date
+            or (after is not None and not isinstance(after,UUID))):
         raise ValueError("invalid recovery scope")
     day=str((session_day-date(1970,1,1)).days)
     row=q(c,"""SELECT run_id,version FROM gb_private.strategy_runs
           WHERE owner_id=:u AND execution_mode='paper' AND status='running'
           AND NOT stop_requested AND snapshot->>'feed_day'=:day
           AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
-          ORDER BY updated_at,run_id LIMIT 1""",u=owner,day=day,ttl=RECOVERY_SECONDS).mappings().first()
+          ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR run_id>CAST(:after AS uuid)
+                        THEN 0 ELSE 1 END,run_id LIMIT 1""",
+          u=owner,day=day,ttl=RECOVERY_SECONDS,after=after).mappings().first()
     return None if row is None else dict(row)
 
 

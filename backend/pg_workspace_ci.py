@@ -823,6 +823,26 @@ def exercise_workspace(pools,directory):
                             assert arrived.wait(5)
                         capacity=new.get(runs).json()["paper_capacity"]
                         assert capacity==dict(active=4,limit=4,available=0),capacity
+                        # Check real SQL round-robin selection without
+                        # disturbing worker heartbeats: the timestamp edits
+                        # remain inside an explicitly rolled-back savepoint.
+                        from gb_backend.strategy.pg_paper_checkpoints import next_expired_paper_run
+                        from datetime import date,timedelta
+                        from uuid import UUID
+                        with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                            save=c.begin_nested()
+                            try:
+                                day=date(1970,1,1)+timedelta(days=(minute-3)//1440)
+                                ids=sorted(UUID(x[0]) for x in concurrent)
+                                for ident in ids:
+                                    c.execute(text("UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()-interval '4 minutes' WHERE owner_id=:u AND run_id=:r"),{"u":owner,"r":ident})
+                                chosen=None
+                                for expected in ids+[ids[0]]:
+                                    item=next_expired_paper_run(c,owner,day,chosen)
+                                    assert item["run_id"]==expected,item
+                                    chosen=item["run_id"]
+                                assert next_expired_paper_run(c,owner,day+timedelta(days=1)) is None
+                            finally:save.rollback()
                         try:fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
                             engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
                             name="OVER-CAP",band=0,clock=lambda:(minute-3,59))

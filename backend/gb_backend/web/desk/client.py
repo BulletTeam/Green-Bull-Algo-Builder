@@ -468,7 +468,7 @@ async function refreshTradingRuns(){
    }
    $('tradingRuns').append(row);
   }
-  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':' · Checkpoint state; expired heartbeat is not proof of process death');
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
 }
