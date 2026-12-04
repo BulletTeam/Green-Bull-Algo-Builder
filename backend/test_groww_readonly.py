@@ -247,6 +247,10 @@ class ExactExecutionTests(unittest.TestCase):
         self.assertEqual(pending["remaining_quantity"],2)
         self.assertEqual(pending["state"],"awaiting_reconciliation")
         self.assertEqual(pending["confirmed_quantity_for_review"],0)
+        self.assertEqual(pending["exit_attempts"],[dict(binding_id=str(exit_id),event_index=1,
+            state="unobserved",requested_quantity=2,filled_quantity=None,
+            unfilled_requested_quantity=None,filled_notional=None,average_fill_price=None,
+            observation_version=None,terminal=False)])
         exit_fill=dict(fill_id="FILL2",exchange_trade_id="EXFILL2",exchange_order_id="EXORDER2",
                        quantity=1,price="110",timestamp=self.now.isoformat())
         exit_observation=dict(entry_observation,order_binding=exit_terms,order_id="ORDER2",
@@ -260,6 +264,29 @@ class ExactExecutionTests(unittest.TestCase):
         self.assertEqual(p["realized_gross"],"11")
         self.assertEqual(p["state"],"open")
         self.assertEqual(p["confirmed_quantity_for_review"],1)
+        self.assertEqual(p["exit_attempts"],[dict(binding_id=str(exit_id),event_index=1,
+            state="cancelled",requested_quantity=2,filled_quantity=1,
+            unfilled_requested_quantity=1,filled_notional="110",average_fill_price="110",
+            observation_version=1,terminal=True)])
+        working=dict(exit_observation,state="partially_filled",broker_status="OPEN")
+        partial=project_observed_leg(account,entry,[dict(close,observation=working)])
+        self.assertEqual(partial["remaining_quantity"],1)
+        self.assertEqual(partial["confirmed_quantity_for_review"],0)
+        self.assertFalse(partial["exit_attempts"][0]["terminal"])
+        self.assertEqual(partial["exit_attempts"][0]["filled_quantity"],1)
+        # A second exit may close only the remaining actual position.
+        next_id=uuid4()
+        next_terms=dict(exit_terms,reference="GBFIXTURE003",order_id="ORDER3",quantity=1)
+        next_fill=dict(exit_fill,fill_id="FILL3",exchange_trade_id="EXFILL3",
+                       exchange_order_id="EXORDER3",price="115")
+        next_obs=dict(exit_observation,order_binding=next_terms,reference="GBFIXTURE003",
+                      order_id="ORDER3",quantity=1,remaining_quantity=0,filled_notional="115",
+                      fills=[next_fill],state="filled",broker_status="COMPLETED")
+        final=project_observed_leg(account,entry,[close,dict(binding_id=next_id,account_id=account,
+                     terms=next_terms,version=1,observation=next_obs)])
+        self.assertEqual((final["remaining_quantity"],final["realized_gross"]),(0,"27"))
+        self.assertEqual([a["event_index"] for a in final["exit_attempts"]],[1,2])
+        self.assertEqual([a["filled_quantity"] for a in final["exit_attempts"]],[1,1])
         self.assertFalse(p["complete_account_position"])
         self.assertFalse(p["execution_eligible"])
         self.assertFalse(p["live_orders_enabled"])
