@@ -106,6 +106,29 @@ class AccountsMixin:
                         "refresh_available":True,"live_orders_enabled":False,"execution_eligible":False}
             verified=False
             connected=report.get("refresh_available") is True and report.get("complete") is True
+        elif provider in ("dhan","upstox"):
+            from broker_vault import decrypt_token
+            from gb_backend.brokers.common.native_execution import NativeExecution
+            import requests
+            if self.broker_key is None:raise Denied("broker_vault_unavailable")
+            def binding(c,owner):
+                row=q(c,"""SELECT a.canonical_account_id,v.envelope FROM gb_private.broker_accounts a
+                    JOIN gb_private.broker_credentials v ON a.account_id=v.account_id AND a.owner_id=v.owner_id
+                    WHERE a.owner_id=:u AND a.account_id=:i AND a.provider=:p""",u=owner,i=mid,p=provider).mappings().first()
+                if row is None:raise Denied("connect_saved_broker_first")
+                return row["canonical_account_id"],bytes(row["envelope"])
+            with self.workspace(token) as (c,owner):
+                canonical,envelope=binding(c,owner)
+            try:
+                access=decrypt_token(self.broker_key,owner,mid,provider,envelope)
+                with requests.Session() as session:
+                    session.trust_env=False
+                    NativeExecution(provider,session,canonical,token=access).verify()
+            except (NeoError,ValueError):raise Denied("broker_account_verification_failed") from None
+            with self.workspace(token) as (c,principal):
+                if principal!=owner or binding(c,principal)!=(canonical,envelope):
+                    raise Denied("stale_or_missing")
+            report={};verified=connected=True
         else:raise Denied("broker_adapter_unavailable")
         return {"id":str(mid),"provider":provider,
                 "status":"connected_read_only" if connected else "partial_or_unavailable",

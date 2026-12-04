@@ -1,0 +1,111 @@
+import datetime as dt
+import json
+import unittest
+from unittest.mock import patch, Mock
+from uuid import uuid4
+from kotak_readonly import NeoError
+from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
+from gb_backend.execution.live_dispatch import normalize_ack
+from gb_backend.execution.order_intents import reconcile_order_observation,project_observed_leg
+
+MOD="gb_backend.brokers.common.native_execution.request"
+
+class NativeExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2026,12,4,5,tzinfo=dt.timezone.utc)
+        self.original=dict(reference="GB0123456789ABCDEF12",symbol="NIFTYTESTCE",exchange="NSE",
+            segment="FNO",product="MIS",side="buy",quantity=50,limit_price="100.05",session_day="2026-12-04")
+        self.canonical=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",expiry="2026-12-08",
+            strike="25000",option_type="CE",lot_size=50,tick_size="0.05")
+
+    def contract(self,p):
+        return native_contract(p,self.canonical,dict(self.canonical,provider=p,
+            instrument_key="NSE_FO|321" if p=="upstox" else "321",
+            trading_symbol="NIFTYTESTCE",freeze_quantity=1000))
+
+    def adapter(self,p,authorize=None):
+        kwargs=dict(token="fixture",clock=lambda:self.now,authorize=authorize)
+        if p=="kotak":kwargs.update(kotak_base="https://neo.example.kotaksecurities.com",
+            kotak_headers=dict(Auth="fixture",Sid="fixture"),kotak_account_proof=lambda *args:True)
+        return NativeExecution(p,Mock(),"TEST",**kwargs)
+
+    def profile(self,p):
+        return {"dhanClientId":"TEST"} if p=="dhan" else {"status":"success","data":{
+            "user_id":"TEST","is_active":True,"broker":"UPSTOX"}}
+
+    def test_native_submit_requires_explicit_durable_authorization(self):
+        for p in ("dhan","upstox","kotak"):
+            with self.subTest(provider=p),patch(MOD,return_value=self.profile(p)) as req:
+                with self.assertRaises(NeoError):self.adapter(p).submit(self.original,self.contract(p))
+                self.assertFalse(any(c.args[1]=="POST" for c in req.call_args_list))
+
+    def test_exact_native_order_requests_and_ack_not_fill(self):
+        for p,ack in (("dhan",dict(orderId="OID",orderStatus="PENDING")),
+                ("upstox",dict(status="success",data=dict(order_ids=["OID"]))),
+                ("kotak",dict(stat="Ok",nOrdNo="OID"))):
+            with self.subTest(provider=p),patch(MOD,side_effect=([ack] if p=="kotak" else [self.profile(p),ack])) as req:
+                permit=Mock(return_value=True);adapter=self.adapter(p,permit)
+                result=adapter.submit(self.original,self.contract(p))
+                self.assertEqual(normalize_ack(self.original,result),result)
+                self.assertFalse(result["confirmed_fill"])
+                permit.assert_called_once()
+                post=req.call_args;self.assertEqual(post.args[1],"POST")
+                if p=="kotak":
+                    data=json.loads(post.kwargs["data"]["jData"])
+                    self.assertEqual((data["ig"],data["qt"],data["pr"],data["ts"]),
+                        (self.original["reference"],"50","100.05","NIFTYTESTCE"))
+                else:
+                    data=json.loads(post.kwargs["data"])
+                    self.assertEqual(data["price"],100.05)
+                    self.assertEqual(data["correlationId" if p=="dhan" else "tag"],self.original["reference"])
+                    self.assertEqual(data["securityId" if p=="dhan" else "instrument_token"],
+                        self.contract(p)["instrument_key"])
+                    self.assertFalse(data.get("slice",False))
+    def test_account_or_mapping_mismatch_never_sends(self):
+        with patch(MOD,return_value={"dhanClientId":"OTHER"}) as req:
+            with self.assertRaises(NeoError):self.adapter("dhan",lambda *a:True).submit(self.original,self.contract("dhan"))
+            self.assertEqual(req.call_count,1)
+        with self.assertRaises(NeoError):
+            native_contract("upstox",self.canonical,dict(self.canonical,provider="upstox",
+                expiry="2026-12-09",instrument_key="NSE_FO|321",trading_symbol="X",freeze_quantity=1000))
+        with patch(MOD,side_effect=AssertionError("unexpected network")):
+            with self.assertRaises(NeoError):self.adapter("dhan").submit(dict(self.original,quantity=51),self.contract("dhan"))
+    def test_dhan_recovery_and_same_ledger_projection(self):
+        c=self.contract("dhan");ref=self.original["reference"]
+        order=dict(dhanClientId="TEST",correlationId=ref,exchangeSegment="NSE_FNO",productType="INTRADAY",
+            orderType="LIMIT",validity="DAY",transactionType="BUY",securityId="321",orderId="OID",
+            orderStatus="TRADED",quantity=50,filledQty=50,price="100.05",createTime="2026-12-04 10:29:00")
+        trade=dict(dhanClientId="TEST",orderId="OID",exchangeSegment="NSE_FNO",productType="INTRADAY",
+            orderType="LIMIT",transactionType="BUY",securityId="321",exchangeTradeId="TID",exchangeOrderId="EID",
+            tradedQuantity=50,tradedPrice="100.00",exchangeTime="2026-12-04 10:29:01")
+        profile=self.profile("dhan")
+        with patch(MOD,side_effect=[profile,order,[trade],order,profile]) as req:
+            evidence=self.adapter("dhan").recover(self.original,c)
+            self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
+        account=uuid4();evidence["account_id"]=str(account)
+        terms=evidence["order_binding"]
+        self.assertEqual(reconcile_order_observation(terms,account,evidence,provider="dhan"),evidence)
+        with self.assertRaises(ValueError):reconcile_order_observation(terms,account,evidence,provider="groww")
+        row=dict(binding_id=uuid4(),account_id=account,provider="dhan",terms=terms,version=1,observation=evidence)
+        self.assertEqual(project_observed_leg(account,row,[])["remaining_quantity"],50)
+        with patch(MOD,side_effect=[profile,order,[dict(trade,tradedQuantity=49)],order,profile]):
+            with self.assertRaises(NeoError):self.adapter("dhan").recover(self.original,c)
+    def test_upstox_lost_ack_recovery_no_new_post(self):
+        c=self.contract("upstox")
+        order=dict(tag=self.original["reference"],exchange="NSE",product="I",order_type="LIMIT",validity="DAY",
+            transaction_type="BUY",instrument_token="NSE_FO|321",is_amo=False,order_id="OID",status="open",
+            quantity=50,filled_quantity=0,price="100.05",order_timestamp="2026-12-04 10:29:00")
+        data=lambda v:dict(status="success",data=v)
+        profile=self.profile("upstox")
+        with patch(MOD,side_effect=[profile,data([order]),data([]),data([order]),profile]) as req:
+            evidence=self.adapter("upstox").recover(self.original,c)
+            self.assertEqual(evidence["state"],"accepted")
+            self.assertTrue(all(call.args[1]=="GET" for call in req.call_args_list))
+        with patch(MOD,side_effect=[profile,data([order,dict(order,order_id="OTHER")])]):
+            with self.assertRaises(NeoError):self.adapter("upstox").recover(self.original,c)
+    def test_kotak_no_identity_proof_blocks_all_orders(self):
+        adapter=NativeExecution("kotak",Mock(),"TEST",kotak_base="https://neo.example.kotaksecurities.com",
+            kotak_headers=dict(Auth="fixture",Sid="fixture"),clock=lambda:self.now,authorize=lambda *a:True)
+        with patch(MOD) as req:
+            with self.assertRaises(NeoError):adapter.submit(self.original,self.contract("kotak"))
+            req.assert_not_called()
