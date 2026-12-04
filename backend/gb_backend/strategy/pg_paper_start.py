@@ -10,6 +10,7 @@ from sqlalchemy import text
 from desk_auth import Denied
 from groww_paper_candles import IST
 from pg_index_minutes import SOURCE
+from .pg_strategy_library import own_items,own_selected
 
 INSTRUMENTS=("N50","BN","SEN")
 
@@ -21,14 +22,19 @@ def templates(c,owner):
       WHERE owner_id=:u AND category='app_history' AND s->>'deleted_at' IS NULL
         AND s->>'inst' IN ('N50','BN','SEN')
       ORDER BY source_id,s->>'strategy_id' LIMIT 101"""),{"u":owner}).mappings().all()
-    return {"items":[{"source_id":str(r["source_id"]),"strategy_id":r["s"]["strategy_id"],
+    saved=own_items(c,owner)
+    return {"items":[x for x in saved["items"] if x["instrument"] in INSTRUMENTS]+[{"source_id":str(r["source_id"]),"strategy_id":r["s"]["strategy_id"],
         "name":r["s"]["name"],"instrument":r["s"]["inst"],"snapshot_hash":r["snapshot_hash"]}
-        for r in rows[:100]],"truncated":len(rows)>100}
+        for r in rows[:100]],"truncated":len(rows)>100 or saved["truncated"]}
 
 def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
             or not isinstance(snapshot_hash,str) or len(snapshot_hash)!=64):
         raise Denied("invalid_strategy")
+    saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
+    if saved is not None:
+        if saved['instrument'] not in INSTRUMENTS:raise Denied('invalid_instrument')
+        return saved
     source_id=UUID(source_id)
     rows=c.execute(text("""SELECT s
       FROM gb_private.legacy_history

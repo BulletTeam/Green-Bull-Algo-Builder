@@ -118,6 +118,35 @@ class TradingMixin:
         return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
 
 
+    def strategy_library(self,token):
+        from ..strategy.pg_strategy_library import own_items
+        with self.workspace(token) as (c,owner):
+            return own_items(c,owner)
+
+    def save_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_library import save
+        with self.workspace(token) as (c,owner):
+            return save(c,owner,b["name"],b["instrument"],b["settings"])
+
+    def adopt_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_library import adopt,own_selected
+        from ..strategy.pg_paper_start import selected_template
+        with self.workspace(token) as (c,owner):
+            if own_selected(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"]):
+                raise Denied("already_in_library")
+            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            return adopt(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"],template)
+
+    def set_strategy_visibility(self,token,b):
+        from ..strategy.pg_strategy_library import visibility
+        with self.workspace(token) as (c,owner):
+            return visibility(c,owner,b["strategy_id"],b["is_public"],b["visibility_revision"])
+
+    def import_strategy_code(self,token,b):
+        from ..strategy.pg_strategy_library import import_code
+        with self.workspace(token) as (c,owner):
+            return import_code(c,owner,b["code"])
+
     def paper_strategy_templates(self,token):
         from pg_paper_start import templates
         with self.workspace(token) as (c,owner):

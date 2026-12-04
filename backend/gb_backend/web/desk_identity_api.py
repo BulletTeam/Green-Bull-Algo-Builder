@@ -72,6 +72,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/routing']='routing_preferences'
         post_ops['/api/workspace/routing']=('save_routing_preferences',FIELDS)
 
+    if operational and hasattr(auth,'strategy_library'):
+        get_ops['/api/workspace/strategies']='strategy_library'
+        post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
+        post_ops['/api/workspace/strategies/adopt']=('adopt_library_strategy',{'source_id','strategy_id','snapshot_hash'})
+        post_ops['/api/workspace/strategies/visibility']=('set_strategy_visibility',{'strategy_id','is_public','visibility_revision'})
+        post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
+
     if operational and hasattr(auth,'bound_paper_runs'):
         get_ops['/api/workspace/trading/runs']='bound_paper_runs'
         post_ops['/api/workspace/trading/chart']=('bound_paper_chart',{'run_id'})
