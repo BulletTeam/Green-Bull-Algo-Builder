@@ -72,3 +72,30 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         self.review={"state":"awaiting_basket_exit_signal"}
         a,n=self.reserve()
         self.assertEqual((a["state"],n),("awaiting_basket_exit_signal",0))
+
+    def test_single_leg_uses_shared_reservation_and_evaluator_target(self):
+        review=dict(state="exit_signal_review",side="buy",quantity=10,trigger_minute=600,
+                    reason="T1",target_tag="T1",target_quantity=20)
+        with patch.object(coord,"_live_run"),patch.object(coord,"read_live_run_state",return_value=self.state), \
+                patch.object(coord,"review_confirmed_single_leg_exit",return_value=review) as evaluator, \
+                patch.object(coord,"stage_live_order_attempt",side_effect=lambda *a,**k:dict(terms=a[6])) as stage:
+            def run(limit):
+                return coord.reserve_single_leg_close(None,self.owner,self.run,self.short,engine=None,
+                    settings={},contract=self.contract,bars=[],now=self.now,limit_evidence=limit,
+                    catalog={},exit_signal_minutes=[600])
+            self.assertEqual(run({})["state"],"fresh_execution_limit_required")
+            self.assertEqual(stage.call_count,0)
+            a=run(self.limit)
+            self.assertEqual(a["state"],"reserved_for_review")
+            self.assertEqual(stage.call_args.kwargs,dict(target_tag="T1",target_quantity=20))
+            self.assertEqual(a["target_quantity"],20)
+            self.assertEqual(evaluator.call_args.kwargs["exit_signal_minutes"],[600])
+            self.state["pending_bindings"]=["pending"]
+            self.assertEqual(run(self.limit)["state"],"pending_reconciliation")
+            self.assertEqual(stage.call_count,1)
+            self.state["pending_bindings"]=[]
+            self.leg["exit_attempts"]=[dict(filled_quantity=0)]
+            self.assertEqual(run(self.limit)["state"],"zero_fill_exit_requires_review")
+            self.state["legs"].append(dict(leg_id=str(self.long)))
+            self.assertEqual(run(self.limit)["state"],"single_leg_run_required")
+            self.assertEqual(stage.call_count,1)

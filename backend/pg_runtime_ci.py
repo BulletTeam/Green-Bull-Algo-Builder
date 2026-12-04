@@ -301,6 +301,25 @@ def exercise_observed_orders(pools,u,v):
         assert (timeout["reason"],timeout["trigger_minute"])==("Time Stop",minute+4),timeout
         assert review([])["state"]=="incomplete_post_fill_bars"
         assert read_live_run_state(c,u,run_id)==state
+        # The trusted single-leg coordinator consumes the actual shared review,
+        # reserves the exact residual with independent limit evidence and never sends.
+        from gb_backend.execution.basket_close_coordination import reserve_single_leg_close
+        save_single=c.begin_nested()
+        review_now=stamp+timedelta(minutes=5)
+        def reserve_single(evidence):
+            return reserve_single_leg_close(c,u,run_id,leg_id,engine=gb,
+                settings=review_settings,contract=contract,bars=triggered,now=review_now,
+                limit_evidence=evidence,catalog=catalog)
+        assert reserve_single({})["state"]=="fresh_execution_limit_required"
+        limit=dict(account_id=str(account),contract=contract,side="sell",quantity=2,
+                   limit_price="110",observed_at=review_now)
+        reserved=reserve_single(limit)
+        assert reserved["state"]=="reserved_for_review" and reserved["terms"]["quantity"]==2
+        assert reserved["terms"]["limit_price"]=="110" and not reserved["live_orders_enabled"]
+        assert reserve_single(limit)["state"]=="pending_reconciliation"
+        assert read_live_run_state(c,u,run_id)["legs"][0]["remaining_quantity"]==2
+        save_single.rollback()
+        assert read_live_run_state(c,u,run_id)==state
         # Immutable designated target reservations, not inferred target hits.
         from gb_backend.execution.pg_order_lifecycle import bind_observed_order
         save_target=c.begin_nested()
