@@ -568,6 +568,29 @@ def exercise_observed_orders(pools,u,v):
         assert read_live_run_state(c,u,condition_run)==cond_state
         assert project_confirmed_review(c,u,condition_run,cond_state,cond_options,cond_now,
             engine=gb,spot_samples=cond_spot[1:])["state"]=="condition_history_incomplete"
+        # The trusted reservation path independently derives the same signal
+        # from complete session samples and does not accept caller signal times.
+        from gb_backend.execution.basket_close_coordination import reserve_single_leg_close
+        cond_contract=cond_state["legs"][0]["contract_identity"]
+        cond_bars=[row[:5] for row in cond_options[("NSE","NSE-NIFTYTEST")]]
+        cond_limit=dict(account_id=cond_state["account_id"],contract=cond_contract,
+            side="sell",quantity=2,limit_price="101",observed_at=cond_now)
+        def reserve_condition(samples):
+            return reserve_single_leg_close(c,u,condition_run,condition_leg,
+                engine=gb,settings=condition_settings,contract=cond_contract,bars=cond_bars,
+                now=cond_now,limit_evidence=cond_limit,catalog=catalog,condition_samples=samples)
+        assert reserve_condition(None)["state"]=="condition_history_incomplete"
+        assert reserve_condition(cond_spot[1:])["state"]=="condition_history_incomplete"
+        assert read_live_run_state(c,u,condition_run)==cond_state
+        cond_tx=c.begin_nested()
+        reserved=reserve_condition(cond_spot)
+        assert reserved["state"]=="reserved_for_review" and reserved["reason"]=="Signal Exit",reserved
+        assert reserved["trigger_minute"]==basket_minute+1 and reserved["terms"]["quantity"]==2
+        assert reserved["terms"]["limit_price"]=="101" and not reserved["live_orders_enabled"]
+        assert reserve_condition(cond_spot)["state"]=="pending_reconciliation"
+        assert read_live_run_state(c,u,condition_run)["legs"][0]["remaining_quantity"]==2
+        cond_tx.rollback()
+        assert read_live_run_state(c,u,condition_run)==cond_state
         marks=[(basket_minute+1,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYPE"):60}),
                (basket_minute+2,{("NSE","NSE-NIFTYTEST"):95,("NSE","NSE-NIFTYPE"):55})]
         def reserve(bars,when,evidence):
