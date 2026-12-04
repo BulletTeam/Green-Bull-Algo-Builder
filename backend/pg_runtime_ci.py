@@ -301,6 +301,42 @@ def exercise_observed_orders(pools,u,v):
         assert (timeout["reason"],timeout["trigger_minute"])==("Time Stop",minute+4),timeout
         assert review([])["state"]=="incomplete_post_fill_bars"
         assert read_live_run_state(c,u,run_id)==state
+        # Immutable designated target reservations, not inferred target hits.
+        from gb_backend.execution.pg_order_lifecycle import bind_observed_order
+        save_target=c.begin_nested()
+        target_id=uuid.uuid4()
+        target_terms=dict(original,reference="GBTARGETFIX1",side="sell",quantity=1,limit_price="110")
+        target=stage_live_order_attempt(c,u,run_id,target_id,leg_id,1,target_terms,catalog,
+            target_tag="T1",target_quantity=1)
+        assert target==stage_live_order_attempt(c,u,run_id,target_id,leg_id,1,target_terms,catalog,
+            target_tag="T1",target_quantity=1)
+        try:stage_live_order_attempt(c,u,run_id,target_id,leg_id,1,target_terms,catalog,
+            target_tag="T2",target_quantity=1)
+        except ValueError as exc:assert "identity conflict" in str(exc)
+        else:raise AssertionError("target attribution changed")
+        leg_target=read_live_run_state(c,u,run_id)["legs"][0]
+        assert leg_target["target_progress"]["T1"]==dict(planned_quantity=1,
+            confirmed_filled_quantity=0,pending=True,remaining_quantity=1,complete=False)
+        binding=execution_binding(dict(target_terms,order_id="TARGETFIXTURE"))
+        bind_observed_order(c,u,account,target_id,binding)
+        target_obs=dict(actual,order_binding=binding,reference=binding["reference"],order_id=binding["order_id"],
+            quantity=1,filled_quantity=1,remaining_quantity=0,filled_notional="110",
+            broker_status="COMPLETED",state="filled",fills=[dict(fill_id="TARGETFILL1",
+            exchange_trade_id="TARGETTRADE1",exchange_order_id="TARGETEX",quantity=1,price="110",
+            timestamp=(stamp+timedelta(minutes=1)).isoformat())])
+        record_observed_order(c,u,target_id,account,target_obs)
+        leg_target=read_live_run_state(c,u,run_id)["legs"][0]
+        assert leg_target["remaining_quantity"]==1 and leg_target["realized_gross"]=="11"
+        assert leg_target["target_progress"]["T1"]==dict(planned_quantity=1,
+            confirmed_filled_quantity=1,pending=False,remaining_quantity=0,complete=True)
+        assert leg_target["exit_attempts"][0]["target_tag"]=="T1"
+        for tag,expected_error in (("T1","target quantity exceeded"),("T2","retain one runner")):
+            try:stage_live_order_attempt(c,u,run_id,uuid.uuid4(),leg_id,2,
+                dict(target_terms,reference="GBTARGETFIX2"),catalog,target_tag=tag,target_quantity=1)
+            except ValueError as exc:assert expected_error in str(exc)
+            else:raise AssertionError("overallocated target accepted")
+        save_target.rollback()
+        assert read_live_run_state(c,u,run_id)==state
         chart=read_chart(c,u,run_id)
         assert len(chart["markers"])==1 and chart["markers"][0]["source"]=="groww_order_trade_observation"
         assert chart["markers"][0]["premium"]=="99" and chart["markers"][0]["quantity"]==2
