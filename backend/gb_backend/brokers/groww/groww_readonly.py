@@ -38,6 +38,19 @@ def payload(session,headers,path,params=None):
     if not isinstance(body,dict):raise NeoError("invalid_groww_payload")
     return body
 
+def _matched_profile(session,headers,expected_ucc,*,segment=None):
+    """One account-identity check for reports, chart reads and execution."""
+    expected=client_code(expected_ucc)
+    profile=payload(session,headers,"/user/detail")
+    if not hmac.compare_digest(client_code(profile.get("ucc")),expected):
+        raise NeoError("account_mismatch")
+    if segment is not None:
+        active=profile.get("active_segments")
+        if not isinstance(active,list) or segment not in active:
+            raise NeoError("execution_segment_not_active")
+    return profile
+
+
 def records(body,key,max_rows=MAX_ROWS):
     rows=body.get(key)
     if not isinstance(rows,list) or len(rows)>max_rows or any(not isinstance(r,dict) for r in rows):
@@ -214,12 +227,7 @@ def read_order_execution(session,token,expected_ucc,expected,*,clock=None):
     ucc=client_code(expected_ucc)
     headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
     def account():
-        profile=payload(session,headers,"/user/detail")
-        if not hmac.compare_digest(client_code(profile.get("ucc")),ucc):
-            raise NeoError("account_mismatch")
-        active=profile.get("active_segments")
-        if not isinstance(active,list) or seg not in active:
-            raise NeoError("execution_segment_not_active")
+        _matched_profile(session,headers,ucc,segment=seg)
     def status():
         body=payload(session,headers,"/order/status/reference/"+ref,{"segment":seg})
         if body.get("groww_order_id")!=oid or body.get("order_reference_id")!=ref:
@@ -323,12 +331,7 @@ def recover_order_execution(session,token,expected_ucc,expected,*,clock=None):
         raise NeoError("execution_session_day_mismatch")
     headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
     ucc=client_code(expected_ucc)
-    profile=payload(session,headers,"/user/detail")
-    if not hmac.compare_digest(client_code(profile.get("ucc")),ucc):
-        raise NeoError("account_mismatch")
-    active=profile.get("active_segments")
-    if not isinstance(active,list) or terms["segment"] not in active:
-        raise NeoError("execution_segment_not_active")
+    _matched_profile(session,headers,ucc,segment=terms["segment"])
     body=payload(session,headers,"/order/status/reference/"+terms["reference"],{"segment":terms["segment"]})
     if body.get("order_reference_id")!=terms["reference"]:
         raise NeoError("execution_order_identity_mismatch")
@@ -375,11 +378,7 @@ def _post_mutation(session,token,ucc,terms,action,*,clock=None):
         raise NeoError("execution_session_day_mismatch")
     headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json",
              "Content-Type":"application/json","X-API-VERSION":"1.0"}
-    profile=payload(session,headers,"/user/detail")
-    if not hmac.compare_digest(client_code(profile.get("ucc")),client_code(ucc)):
-        raise NeoError("account_mismatch")
-    if not isinstance(profile.get("active_segments"),list) or terms["segment"] not in profile["active_segments"]:
-        raise NeoError("execution_segment_not_active")
+    _matched_profile(session,headers,ucc,segment=terms["segment"])
     if action=="create":
         # Use a decimal JSON number rather than a binary float conversion.
         body=dict(trading_symbol=terms["symbol"],quantity=terms["quantity"],
@@ -422,9 +421,7 @@ def fetch_reports(session,token,expected_ucc):
     expected_ucc=client_code(expected_ucc)
     token=secret(token)
     headers={"Authorization":"Bearer "+token,"Accept":"application/json","X-API-VERSION":"1.0"}
-    profile=payload(session,headers,"/user/detail")
-    actual=client_code(profile.get("ucc"))
-    if not hmac.compare_digest(actual,expected_ucc):raise NeoError("account_mismatch")
+    profile=_matched_profile(session,headers,expected_ucc)
     active=profile.get("active_segments")
     if not isinstance(active,list) or len(active)>16 or any(not isinstance(x,str) for x in active):
         raise NeoError("invalid_profile_segments")

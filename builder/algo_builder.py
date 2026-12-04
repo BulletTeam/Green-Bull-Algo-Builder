@@ -3834,36 +3834,6 @@ def md_set_pref(name):
     return MD_SRC["pref"]
 
 
-def md_get(kind, key, fn_name, *args):
-    """ক্যাশসহ আনা; পছন্দের উৎস ব্যর্থ হলে DEMO তে নামে — (value, demo_flag, err)"""
-    ck = (kind, key, MD_SRC["pref"])
-    now = time.time()
-    with MD_LOCK:
-        c = MD_CACHE.get(ck)
-        if c and now - c[0] < MD_TTL.get(kind, 600):
-            return c[1], c[2], c[3]
-    src = MDATA[MD_SRC["pref"]]
-    err = None
-    try:
-        ft = MD_SRC.setdefault("fail_ts", {}).get(kind, 0)
-        if now - ft < 90 and not src.demo:      # সার্কিট-ব্রেকার: সাম্প্রতিক ব্যর্থতার পর ৯০ সেকেন্ড সরাসরি DEMO
-            raise RuntimeError(MD_SRC["fail"].get(kind, "উৎস সাময়িক বন্ধ"))
-        val = getattr(src, fn_name)(*args)
-        demo = bool(src.demo)
-    except Exception as e:
-        err = "%s: %s" % (src.name, str(e)[:120])
-        MD_SRC["fail"][kind] = err
-        if now - MD_SRC["fail_ts"].get(kind, 0) >= 90:
-            MD_SRC["fail_ts"][kind] = now
-        val = getattr(MDATA["demo"], fn_name)(*args)
-        demo = True
-    with MD_LOCK:
-        MD_CACHE[ck] = (now, val, demo, err)
-        if len(MD_CACHE) > 600:
-            MD_CACHE.pop(next(iter(MD_CACHE)))
-    return val, demo, err
-
-
 def md_daily(sym):
     return md_get("daily", sym, "daily", sym)
 
@@ -3928,7 +3898,7 @@ def signal_of(a):
     return "NEUTRAL"
 
 
-def scan(p, entries=None):
+def _scan_entries(p, entries=None):
     """p: {syms?, sector?, signal?, rsi_min, rsi_max, adx_min, above_ema(0/20/50), q?}"""
     if entries is None:
         syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]
@@ -4133,7 +4103,7 @@ def mkt_fund(sym):
     return {"sym": sym, "info": v, "demo": demo, "error": err}
 
 
-def mkt_portfolio_analytics(uid):
+def _portfolio_analytics_core(uid):
     """হোল্ডিং × ডেইলি ক্লোজ → মূল্য, P&L, অ্যালোকেশন; ইকুইটি-কার্ভ = বর্তমান পজিশন ধরে পেছনের ১ বছর (আনুমানিক, লেবেলসহ)"""
     hs = [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0]
     if not hs:
@@ -4186,7 +4156,7 @@ def mkt_portfolio_analytics(uid):
             "bench": bench, "vol_ann": float(ret.std() * np.sqrt(252) * 100), "total_ret_1y": float((series[-1] / series[0] - 1) * 100), "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
 
 
-def mkt_ai(b, key):
+def _market_ai_core(b, key):
     """Screen AI — গণনা-করা ডেটা প্রসঙ্গ হিসেবে দিয়ে LLM; Key না থাকলে নিয়ম-ভিত্তিক উত্তর"""
     mode, q, sym, lang = b.get("mode") or "ask", str(b.get("q") or "")[:600], (b.get("sym") or "").upper(), b.get("lang") or "bn"
     ctx = []
@@ -4211,7 +4181,7 @@ def mkt_ai(b, key):
 LAST_RUN_SUMMARY = {"txt": ""}
 
 
-def mkt_api(path, b, uid):
+def _market_api_dispatch(path, b, uid):
     if path == "scan":
         return scan(b)
     if path == "chart":
@@ -6586,7 +6556,7 @@ def _ai_info(sym, override=None):
     return v if not demo else None
 
 
-def score_universe_quant(syms=None, include_fundamentals=True, delivery_map=None, data_override=None):
+def _score_universe_core(syms=None, include_fundamentals=True, delivery_map=None, data_override=None):
     """পুরো ইউনিভার্সের ফ্যাক্টর-স্কোর। ডেমো হলে {"demo_blocked": True, "rows": []}।
     longterm = 0.30·রেসিডুয়াল-মোমেন্টাম + 0.20·স্মুথনেস + 0.35·ফান্ডামেন্টাল + 0.15·নিরাপত্তা (ডাউনসাইড+তারল্য)
     swing = 0.35·রেসিডুয়াল(১২৬) + 0.30·স্মুথনেস + 0.20·নিরাপত্তা + 0.15·সেটআপ (OU/VCP) [delivery_map থাকলে +0.10]"""
@@ -6699,7 +6669,7 @@ def score_universe_quant(syms=None, include_fundamentals=True, delivery_map=None
 _AI_VRANK = {"BUY_NOW": 5, "BUY_ON_BREAKOUT": 4, "BUY_ON_PULLBACK": 4, "WAIT_BETTER_PRICE": 2, "AVOID": 1}
 
 
-def analyze_equity_full(sym, horizon="both", capital=500000, risk_pct=1.0, holding=None, data_override=None, include_fundamentals=True):
+def _analyze_equity_core(sym, horizon="both", capital=500000, risk_pct=1.0, holding=None, data_override=None, include_fundamentals=True):
     """একটি স্টকের পূর্ণ কোয়ান্ট-বিশ্লেষণ + এক্সিকিউশন প্ল্যান। demo হলে কোনো রায় নেই"""
     sym = str(sym or "").upper().strip()
     out = {"ok": True, "symbol": sym, "demo_blocked": False, "verdict": None}
@@ -9048,7 +9018,7 @@ def _ai_thesis_audit(h, row):
     return out
 
 
-def analyze_equity_portfolio_quant(uid, capital=None, data_override=None, holdings=None):
+def _analyze_portfolio_core(uid, capital=None, data_override=None, holdings=None):
     """ইকুইটি-হোল্ডিংয়ের পূর্ণ কোয়ান্ট-পরীক্ষা। data_override/holdings শুধু পরীক্ষার জন্য।"""
     hs = holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0 and (h.get("asset_type") or "EQ") == "EQ"]
     out = {"ok": True, "demo_blocked": False, "disclaimer": AI_DISCLAIMER}
@@ -10316,13 +10286,6 @@ def db_market_info(home,sym):
 
 
 _DB_REFRESH_LOCK=threading.Lock()
-_DB_ORIGINAL_SCAN=scan
-_DB_ORIGINAL_API=mkt_api
-_DB_ORIGINAL_AI=mkt_ai
-_DB_ORIGINAL_PORT=mkt_portfolio_analytics
-_DB_ORIGINAL_SCORE=score_universe_quant
-_DB_ORIGINAL_EQ=analyze_equity_full
-_DB_ORIGINAL_QPORT=analyze_equity_portfolio_quant
 
 
 def db_refresh_universe():
@@ -10428,9 +10391,9 @@ def _db_scan_snapshot(home,today):
             deadline=time.monotonic()+25
             c.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
             c.execute('BEGIN')
-            result=_DB_ORIGINAL_SCAN({}, entries=db_scan_entries(c,today,coverage))
+            result=_scan_entries({}, entries=db_scan_entries(c,today,coverage))
     except (OSError,_db_sql.Error) as exc:
-        result=_DB_ORIGINAL_SCAN({}, entries=())
+        result=_scan_entries({}, entries=())
         result['errors']=['Local equity database unavailable: '+type(exc).__name__]
     result.update(coverage)
     if not result['errors'] and not coverage['eligible_symbols']:
@@ -10444,10 +10407,10 @@ def scan(p):
     coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
     cached=False
     if MD_SRC.get('pref')=='demo':
-        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result=_scan_entries(p,entries=())
         result.update(coverage,demo=True,errors=['DEMO analytics disabled'])
     elif not _DB_SCAN_LOCK.acquire(timeout=30):
-        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result=_scan_entries(p,entries=())
         result.update(coverage,errors=['Scanner busy — retry'])
     else:
         try:
@@ -10478,7 +10441,7 @@ def scan(p):
 
 def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,data_override=None):
     if data_override is not None:
-        return _DB_ORIGINAL_SCORE(syms,include_fundamentals,delivery_map,data_override)
+        return _score_universe_core(syms,include_fundamentals,delivery_map,data_override)
     db_refresh_universe()
     if MD_SRC.get('pref')=='demo':
         return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
@@ -10500,7 +10463,7 @@ def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,d
         if _DB_RANK_SIGNATURE!=key:
             _AI_UNI_CACHE.clear()
             _DB_RANK_SIGNATURE=key
-    result=dict(_DB_ORIGINAL_SCORE(covered,include_fundamentals,delivery_map,data_override))
+    result=dict(_score_universe_core(covered,include_fundamentals,delivery_map,data_override))
     result.update(requested_symbols=len(requested),history_symbols=len(covered),source='yahoo_local')
     return result
 
@@ -10511,7 +10474,7 @@ def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=N
         rows,demo,err=md_daily('^NSEI')
         if demo or len(rows)<130:
             return {'ok':False,'symbol':sym,'demo_blocked':demo,'error':'Verified benchmark history insufficient','verdict':None}
-    return _DB_ORIGINAL_EQ(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
+    return _analyze_equity_core(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
 
 
 def db_require_portfolio(hs,minimum=2):
@@ -10539,7 +10502,7 @@ def mkt_portfolio_analytics(uid):
         benchmark,demo,err=md_daily('^NSEI')
         if len(benchmark)>=len(dates) and tuple(r[0]//86400 for r in benchmark[-len(dates):])!=dates:
             raise ValueError('Portfolio benchmark dates differ; aligned analysis required')
-    return _DB_ORIGINAL_PORT(uid)
+    return _portfolio_analytics_core(uid)
 
 
 def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=None):
@@ -10552,7 +10515,7 @@ def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=
                 bench,demo,err=md_daily('^NSEI')
                 if demo or len(bench)<130: raise ValueError('Verified benchmark history insufficient')
         except ValueError as exc: return {'ok':False,'demo_blocked':MD_SRC.get('pref')=='demo','error':str(exc)}
-    return _DB_ORIGINAL_QPORT(uid,capital,data_override,holdings)
+    return _analyze_portfolio_core(uid,capital,data_override,holdings)
 
 
 def mkt_ai(b,key):
@@ -10563,14 +10526,14 @@ def mkt_ai(b,key):
         if len(rows)<60: return {'text':'Verified local history insufficient: '+sym,'rule_based':True}
     elif not scan({}).get('total'):
         return {'text':'Verified local universe history unavailable','rule_based':True}
-    return _DB_ORIGINAL_AI(b,key)
+    return _market_ai_core(b,key)
 
 
 def mkt_api(path,b,uid):
     if path=='universe': db_refresh_universe()
     if path=='source' and b.get('pref'):
         with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
-    result=_DB_ORIGINAL_API(path,b,uid)
+    result=_market_api_dispatch(path,b,uid)
     if path=='source': result['database_first']=True
     return result
 # =====================================================================
@@ -11909,7 +11872,7 @@ def _walk_secrets(obj, fn):
 
 
 def default_profile_parts():
-    return {
+    p = {
         "prefs": {"default_capital": 100000, "default_lots": 1, "daily_kill_switch": 0, "feed_fail_stop": 5,
                   "default_brokerage": 20, "default_slip": 0.5, "default_charges_pct": 0.15},
         "brokers": {"active": "upstox",
@@ -11924,6 +11887,14 @@ def default_profile_parts():
                    "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True, "alert_rule": True}},
         "llm": {"provider": "auto", "gemini_key": "", "anthropic_key": "", "model": "gemini-3.5-flash-lite"},
     }
+    b = p['brokers']
+    b['upstox']['analytics_token'] = ''
+    b['angel'].update(refresh_token='',feed_token='')
+    b['kotak']['session_id'] = ''
+    b['fyers'] = dict(app_id='',api_secret='',access_token='',refresh_token='',updated_at='')
+    b['breeze'] = dict(api_key='',api_secret='',session_token='',updated_at='')
+    b['shoonya'] = dict(user_id='',vendor_code='',api_key='',token='',updated_at='')
+    return p
 
 
 def paper_archive_trades(session):
@@ -13495,55 +13466,6 @@ def profile_token(uid, broker="upstox"):
         return ""
 
 
-def sync_token_file(token):
-    """লোকাল মোডে প্রোফাইলের Upstox-টোকেন আবার upstox_token.txt-এ লিখি, যাতে downloader.py/options.py আগের মতো চলে"""
-    d = (DATA.get("src") or {}).get("db_dir")
-    if not d or not token:
-        return False
-    try:
-        fp = os.path.join(d, "upstox_token.txt")
-        with open(fp + ".tmp", "w", encoding="utf-8") as f:
-            f.write(token)
-        os.replace(fp + ".tmp", fp)
-        return True
-    except Exception:
-        return False
-
-
-def profile_api(path, body, uid):
-    """/api/profile/* — সব uid-স্কোপড"""
-    S = STORE
-    if path == "get":
-        return {"user": S.get_user(uid), "profile": S.get_profile(uid), "db": S.info(uid), "users": S.list_users(), "active": uid}
-    if path == "save":
-        r = S.save_profile(uid, body or {})
-        if r["upstox_token_changed"]:
-            sync_token_file(r["upstox_token"])
-        return profile_api("get", {}, uid)
-    if path == "list":
-        return {"users": S.list_users(), "active": uid}
-    if path == "create":
-        nid = S.create_user(body.get("name"), body.get("phone", ""), body.get("email", ""))
-        S.set_active_user(nid)
-        return {"ok": True, "user_id": nid}
-    if path == "switch":
-        S.set_active_user(str(body.get("user_id", "")))
-        return {"ok": True, "user_id": body.get("user_id")}
-    if path == "test-alert":
-        return test_alert(uid, str(body.get("channel", "")))
-    if path == "test-broker":
-        return live_selftest(body.get("inst") or (DATA.get("src") or {}).get("inst") or "N50", body.get("provider", "upstox"))
-    if path == "backup":
-        return S.export_user_bundle(uid, bool(body.get("include_secrets")))
-    if path == "restore":
-        b = body.get("bundle")
-        if isinstance(b, str):
-            b = json.loads(b)
-        return {"ok": True, "imported": S.import_user_bundle(uid, b, body.get("mode", "merge"))}
-    raise ValueError("অজানা প্রোফাইল-API: " + path)
-
-
-
 def list_api(path, b, uid):
     """/api/portfolio/*, /api/watchlist/*"""
     S = STORE
@@ -13569,23 +13491,9 @@ import os as _bc_os
 from pathlib import Path as _BCPath
 
 SECRET_FIELDS.update({'analytics_token','session_token','refresh_token','feed_token','session_id'})
-_bc_defaults = default_profile_parts
-_bc_profile_api = profile_api
 _BC_LOCK = threading.RLock()
 _BC_BROKERS = ('upstox','dhan','angel','kotak','fyers','breeze','shoonya')
 _BC_FIELDS = {'upstox':'analytics_token','dhan':'access_token'}
-
-
-def default_profile_parts():
-    p = _bc_defaults()
-    b = p['brokers']
-    b['upstox']['analytics_token'] = ''
-    b['angel'].update(refresh_token='',feed_token='')
-    b['kotak']['session_id'] = ''
-    b['fyers'] = dict(app_id='',api_secret='',access_token='',refresh_token='',updated_at='')
-    b['breeze'] = dict(api_key='',api_secret='',session_token='',updated_at='')
-    b['shoonya'] = dict(user_id='',vendor_code='',api_key='',token='',updated_at='')
-    return p
 
 
 def bc_token_write(home, broker, token):
@@ -13645,7 +13553,8 @@ def bc_test(uid, broker):
     except (OSError,_dc_sub.TimeoutExpired): return {'ok':False,'status':'probe_failed'}
 
 
-def profile_api(path,body,uid):
+def profile_api(path, body, uid):
+    """/api/profile/* — সব uid-স্কোপড"""
     if path in ('data-broker-activate','data-broker-test','data-broker-disable'):
         broker=body.get('broker')
         if not isinstance(broker,str) or broker not in _BC_BROKERS: raise ValueError('Unknown broker')
@@ -13656,10 +13565,36 @@ def profile_api(path,body,uid):
                 bc_token_write(dc_home(),broker,'')
                 return {'ok':True,'status':'local_data_token_removed'}
             return bc_activate(uid,broker)
-    if path=='save':
+    S = STORE
+    if path == "get":
+        return {"user": S.get_user(uid), "profile": S.get_profile(uid), "db": S.info(uid), "users": S.list_users(), "active": uid}
+    if path == "save":
         with _BC_LOCK:
-            return _bc_profile_api(path,body,uid)
-    return _bc_profile_api(path,body,uid)
+            r = S.save_profile(uid, body or {})
+            if r["upstox_token_changed"]:
+                sync_token_file(r["upstox_token"])
+            return profile_api("get", {}, uid)
+    if path == "list":
+        return {"users": S.list_users(), "active": uid}
+    if path == "create":
+        nid = S.create_user(body.get("name"), body.get("phone", ""), body.get("email", ""))
+        S.set_active_user(nid)
+        return {"ok": True, "user_id": nid}
+    if path == "switch":
+        S.set_active_user(str(body.get("user_id", "")))
+        return {"ok": True, "user_id": body.get("user_id")}
+    if path == "test-alert":
+        return test_alert(uid, str(body.get("channel", "")))
+    if path == "test-broker":
+        return live_selftest(body.get("inst") or (DATA.get("src") or {}).get("inst") or "N50", body.get("provider", "upstox"))
+    if path == "backup":
+        return S.export_user_bundle(uid, bool(body.get("include_secrets")))
+    if path == "restore":
+        b = body.get("bundle")
+        if isinstance(b, str):
+            b = json.loads(b)
+        return {"ok": True, "imported": S.import_user_bundle(uid, b, body.get("mode", "merge"))}
+    raise ValueError("অজানা প্রোফাইল-API: " + path)
 # =====================================================================
 #  পেপার ট্রেডিং (রিপ্লে + লাইভ)
 #  নীতি: কোনো আলাদা "লাইভ লজিক" নেই। প্রতি টিকে ব্যাকটেস্ট ইঞ্জিনকেই আজকের দিনের জন্য, "এখন পর্যন্ত জানা ডেটা"
@@ -15333,7 +15268,7 @@ def data_info():
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
-class Handler(BaseHTTPRequestHandler):
+class BuilderRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
@@ -15557,7 +15492,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # Restrict the market-data control surface to the local browser, and POST only.
-class Handler(Handler):
+class DataCenterRequestHandler(BuilderRequestHandler):
     def do_GET(self):
         if self.path != '/api/data-center/status':
             return super().do_GET()
@@ -15582,7 +15517,7 @@ class Handler(Handler):
         except (ValueError, OSError) as exc:
             return self._json({'error': str(exc)[:200]}, 400)
 # The existing Profile Hub has no login. Keep credentials on the local origin.
-class Handler(Handler):
+class BrokerRequestHandler(DataCenterRequestHandler):
     def do_GET(self):
         path=_dc_urlsplit(self.path).path
         if path.startswith('/api/profile/'):
@@ -15668,7 +15603,7 @@ def app_status():
             "market_hours":_chart_meta("db",[],1)["market_status"],
             "reason":"Real order routing is not implemented or authorized in this local workspace."}
 
-class Handler(Handler):
+class Handler(BrokerRequestHandler):
     def do_GET(self):
         path=_dc_urlsplit(self.path).path
         host=self.headers.get("Host","")

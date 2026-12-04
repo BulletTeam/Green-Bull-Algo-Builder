@@ -1,7 +1,6 @@
 """Bounded local Groww SDK LTP probe. No orders or shared data."""
 import argparse
 import getpass
-import hmac
 import json
 import multiprocessing as mp
 import os
@@ -11,14 +10,16 @@ from threading import Lock
 
 
 def verify_account(session, token, ucc):
-    from groww_readonly import payload, client_code
-    from kotak_readonly import secret
+    from groww_readonly import _matched_profile
+    from kotak_readonly import secret, NeoError
     token = secret(token)
-    expected = client_code(ucc)
-    profile = payload(session, {'Authorization': 'Bearer ' + token,
-        'Accept': 'application/json', 'X-API-VERSION': '1.0'}, '/user/detail')
-    if not hmac.compare_digest(client_code(profile.get('ucc')), expected):
-        raise ValueError('account mismatch')
+    try:
+        _matched_profile(session, {'Authorization': 'Bearer ' + token,
+            'Accept': 'application/json', 'X-API-VERSION': '1.0'}, ucc)
+    except NeoError as exc:
+        if str(exc) == 'account_mismatch':
+            raise ValueError('account mismatch') from None
+        raise
     return token
 
 

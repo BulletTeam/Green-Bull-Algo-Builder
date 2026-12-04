@@ -105,7 +105,7 @@ def _ai_thesis_audit(h, row):
     return out
 
 
-def analyze_equity_portfolio_quant(uid, capital=None, data_override=None, holdings=None):
+def _analyze_portfolio_core(uid, capital=None, data_override=None, holdings=None):
     """ইকুইটি-হোল্ডিংয়ের পূর্ণ কোয়ান্ট-পরীক্ষা। data_override/holdings শুধু পরীক্ষার জন্য।"""
     hs = holdings if holdings is not None else [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0 and (h.get("asset_type") or "EQ") == "EQ"]
     out = {"ok": True, "demo_blocked": False, "disclaimer": AI_DISCLAIMER}

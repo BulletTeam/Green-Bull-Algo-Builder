@@ -232,7 +232,7 @@ def _ai_info(sym, override=None):
     return v if not demo else None
 
 
-def score_universe_quant(syms=None, include_fundamentals=True, delivery_map=None, data_override=None):
+def _score_universe_core(syms=None, include_fundamentals=True, delivery_map=None, data_override=None):
     """পুরো ইউনিভার্সের ফ্যাক্টর-স্কোর। ডেমো হলে {"demo_blocked": True, "rows": []}।
     longterm = 0.30·রেসিডুয়াল-মোমেন্টাম + 0.20·স্মুথনেস + 0.35·ফান্ডামেন্টাল + 0.15·নিরাপত্তা (ডাউনসাইড+তারল্য)
     swing = 0.35·রেসিডুয়াল(১২৬) + 0.30·স্মুথনেস + 0.20·নিরাপত্তা + 0.15·সেটআপ (OU/VCP) [delivery_map থাকলে +0.10]"""
@@ -345,7 +345,7 @@ def score_universe_quant(syms=None, include_fundamentals=True, delivery_map=None
 _AI_VRANK = {"BUY_NOW": 5, "BUY_ON_BREAKOUT": 4, "BUY_ON_PULLBACK": 4, "WAIT_BETTER_PRICE": 2, "AVOID": 1}
 
 
-def analyze_equity_full(sym, horizon="both", capital=500000, risk_pct=1.0, holding=None, data_override=None, include_fundamentals=True):
+def _analyze_equity_core(sym, horizon="both", capital=500000, risk_pct=1.0, holding=None, data_override=None, include_fundamentals=True):
     """একটি স্টকের পূর্ণ কোয়ান্ট-বিশ্লেষণ + এক্সিকিউশন প্ল্যান। demo হলে কোনো রায় নেই"""
     sym = str(sym or "").upper().strip()
     out = {"ok": True, "symbol": sym, "demo_blocked": False, "verdict": None}

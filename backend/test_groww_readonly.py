@@ -21,6 +21,26 @@ class Tests(unittest.TestCase):
         s=Mock();s.request.return_value=profile("OTHER")
         with self.assertRaisesRegex(NeoError,"account_mismatch"):fetch_reports(s,"token-fixture","TEST")
         self.assertEqual(s.request.call_count,1)
+    def test_sdk_reuses_account_gate_and_preserves_error_contract(self):
+        from groww_sdk_probe import verify_account
+        s=Mock();s.request.return_value=profile()
+        self.assertEqual(verify_account(s,"token-fixture","TEST"),"token-fixture")
+        s.reset_mock();s.request.return_value=profile("OTHER")
+        with self.assertRaisesRegex(ValueError,"account mismatch"):
+            verify_account(s,"token-fixture","TEST")
+        self.assertEqual(s.request.call_count,1)
+        s.reset_mock()
+        with self.assertRaisesRegex(NeoError,"invalid_ucc_format"):
+            verify_account(s,"token-fixture","invalid ucc")
+        self.assertEqual(s.request.call_count,0)
+
+    def test_shared_profile_gate_rejects_inactive_execution_segment(self):
+        from groww_readonly import _matched_profile
+        s=Mock();s.request.return_value=profile()
+        with self.assertRaisesRegex(NeoError,"execution_segment_not_active"):
+            _matched_profile(s,{},"TEST",segment="FNO")
+        self.assertEqual(s.request.call_count,1)
+
     def test_success_read_only_and_redacted(self):
         s=Mock();s.request.side_effect=[profile(),ok(holdings=[dict(isin="INEFIXTURE",trading_symbol="TEST",quantity=2,average_price=10)]),
             ok(clear_cash=100),ok(positions=[]),ok(order_list=[order()]),

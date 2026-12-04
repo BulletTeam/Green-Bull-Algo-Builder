@@ -1,5 +1,5 @@
 # The existing Profile Hub has no login. Keep credentials on the local origin.
-class Handler(Handler):
+class BrokerRequestHandler(DataCenterRequestHandler):
     def do_GET(self):
         path=_dc_urlsplit(self.path).path
         if path.startswith('/api/profile/'):

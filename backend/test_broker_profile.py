@@ -1,3 +1,4 @@
+import ast
 import datetime as dt
 import json
 import os
@@ -26,7 +27,12 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.home=Path(self.tmp.name)
         self.profiles={'upstox':{'access_token':'old','analytics_token':'new-secret'},'dhan':{'access_token':'dhan-secret'}}
-        self.ns=dict(SECRET_FIELDS={'api_key','api_secret','access_token','token'},default_profile_parts=lambda:{'brokers':{'upstox':{},'angel':{},'kotak':{},'dhan':{}}},profile_api=lambda p,b,u:{'legacy':p},threading=threading,dc_home=lambda:self.home,STORE=SimpleNamespace(get_profile_secret=lambda uid:{'brokers':self.profiles}),DATA={'backend':str(ROOT)},_dc_sub=subprocess,_dc_sys=sys)
+        self.ns=dict(SECRET_FIELDS={'api_key','api_secret','access_token','token'},threading=threading,dc_home=lambda:self.home,STORE=SimpleNamespace(get_profile_secret=lambda uid:{'brokers':self.profiles},get_user=lambda uid:{'id':uid},get_profile=lambda uid:{},info=lambda uid:{},list_users=lambda:[]),DATA={'backend':str(ROOT)},_dc_sub=subprocess,_dc_sys=sys)
+        # Execute the actual canonical defaults, without loading the full application.
+        defaults=SOURCE.with_name('97a_store_core.py')
+        module=ast.parse(defaults.read_text(encoding='utf-8'))
+        fn=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='default_profile_parts')
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(defaults),'exec'),self.ns)
         exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
     def tearDown(self): self.tmp.cleanup()
     def test_fields(self):
@@ -51,7 +57,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.ns['bc_test']('u','upstox'),{'ok':True,'status':'ok:4'}); self.assertEqual(run.call_args.kwargs['input'],'new-secret'); self.assertNotIn('new-secret',str(run.call_args.args))
         with patch.object(subprocess,'run',return_value=SimpleNamespace(stdout='new-secret')):
             self.assertEqual(self.ns['bc_test']('u','upstox')['status'],'probe_failed')
-    def test_legacy_route(self): self.assertEqual(self.ns['profile_api']('get',{},'u'),{'legacy':'get'})
+    def test_legacy_route(self): self.assertEqual(self.ns['profile_api']('get',{},'u'),{'user':{'id':'u'},'profile':{},'db':{},'users':[],'active':'u'})
     def test_probe_mock(self):
         r=Mock(); r.get.return_value.status_code=401; self.assertEqual(probe.probe('upstox','fake',r,dt.date(2026,12,1)),'http_401'); r.get.side_effect=RuntimeError('fake-secret'); self.assertEqual(probe.probe('upstox','fake',r,dt.date(2026,12,1)),'probe_failed')
     def test_http(self):
@@ -63,9 +69,9 @@ class Tests(unittest.TestCase):
                 raw=json.dumps(obj).encode(); self.send_response(code); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
             def do_GET(self): self._json({'legacy':True})
             def do_POST(self): self._json({'legacy':True})
-        self.ns.update(Handler=Base,dc_local_request=dc.dc_local_request,_dc_urlsplit=dc._dc_urlsplit,_dc_json=json,get_current_user=lambda req:'u')
+        self.ns.update(DataCenterRequestHandler=Base,dc_local_request=dc.dc_local_request,_dc_urlsplit=dc._dc_urlsplit,_dc_json=json,get_current_user=lambda req:'u')
         exec(compile(HANDLER.read_text(),str(HANDLER),'exec'),self.ns)
-        s=ThreadingHTTPServer(('127.0.0.1',0),self.ns['Handler']); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); host='127.0.0.1:'+str(s.server_port)
+        s=ThreadingHTTPServer(('127.0.0.1',0),self.ns['BrokerRequestHandler']); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); host='127.0.0.1:'+str(s.server_port)
         def req(method,path,body=None,headers=None):
             c=http.client.HTTPConnection(host); c.request(method,path,body,headers or {}); r=c.getresponse(); out=r.status,json.loads(r.read()); c.close(); return out
         try:

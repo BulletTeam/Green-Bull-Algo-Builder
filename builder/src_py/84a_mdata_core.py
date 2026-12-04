@@ -150,36 +150,6 @@ def md_set_pref(name):
     return MD_SRC["pref"]
 
 
-def md_get(kind, key, fn_name, *args):
-    """ক্যাশসহ আনা; পছন্দের উৎস ব্যর্থ হলে DEMO তে নামে — (value, demo_flag, err)"""
-    ck = (kind, key, MD_SRC["pref"])
-    now = time.time()
-    with MD_LOCK:
-        c = MD_CACHE.get(ck)
-        if c and now - c[0] < MD_TTL.get(kind, 600):
-            return c[1], c[2], c[3]
-    src = MDATA[MD_SRC["pref"]]
-    err = None
-    try:
-        ft = MD_SRC.setdefault("fail_ts", {}).get(kind, 0)
-        if now - ft < 90 and not src.demo:      # সার্কিট-ব্রেকার: সাম্প্রতিক ব্যর্থতার পর ৯০ সেকেন্ড সরাসরি DEMO
-            raise RuntimeError(MD_SRC["fail"].get(kind, "উৎস সাময়িক বন্ধ"))
-        val = getattr(src, fn_name)(*args)
-        demo = bool(src.demo)
-    except Exception as e:
-        err = "%s: %s" % (src.name, str(e)[:120])
-        MD_SRC["fail"][kind] = err
-        if now - MD_SRC["fail_ts"].get(kind, 0) >= 90:
-            MD_SRC["fail_ts"][kind] = now
-        val = getattr(MDATA["demo"], fn_name)(*args)
-        demo = True
-    with MD_LOCK:
-        MD_CACHE[ck] = (now, val, demo, err)
-        if len(MD_CACHE) > 600:
-            MD_CACHE.pop(next(iter(MD_CACHE)))
-    return val, demo, err
-
-
 def md_daily(sym):
     return md_get("daily", sym, "daily", sym)
 

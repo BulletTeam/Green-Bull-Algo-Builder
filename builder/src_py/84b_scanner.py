@@ -50,7 +50,7 @@ def signal_of(a):
     return "NEUTRAL"
 
 
-def scan(p, entries=None):
+def _scan_entries(p, entries=None):
     """p: {syms?, sector?, signal?, rsi_min, rsi_max, adx_min, above_ema(0/20/50), q?}"""
     if entries is None:
         syms = [s for s, sec in UNIVERSE if (not p.get("sector") or p["sector"] == "All" or sec == p["sector"])]

@@ -4,23 +4,9 @@ import os as _bc_os
 from pathlib import Path as _BCPath
 
 SECRET_FIELDS.update({'analytics_token','session_token','refresh_token','feed_token','session_id'})
-_bc_defaults = default_profile_parts
-_bc_profile_api = profile_api
 _BC_LOCK = threading.RLock()
 _BC_BROKERS = ('upstox','dhan','angel','kotak','fyers','breeze','shoonya')
 _BC_FIELDS = {'upstox':'analytics_token','dhan':'access_token'}
-
-
-def default_profile_parts():
-    p = _bc_defaults()
-    b = p['brokers']
-    b['upstox']['analytics_token'] = ''
-    b['angel'].update(refresh_token='',feed_token='')
-    b['kotak']['session_id'] = ''
-    b['fyers'] = dict(app_id='',api_secret='',access_token='',refresh_token='',updated_at='')
-    b['breeze'] = dict(api_key='',api_secret='',session_token='',updated_at='')
-    b['shoonya'] = dict(user_id='',vendor_code='',api_key='',token='',updated_at='')
-    return p
 
 
 def bc_token_write(home, broker, token):
@@ -80,7 +66,8 @@ def bc_test(uid, broker):
     except (OSError,_dc_sub.TimeoutExpired): return {'ok':False,'status':'probe_failed'}
 
 
-def profile_api(path,body,uid):
+def profile_api(path, body, uid):
+    """/api/profile/* — সব uid-স্কোপড"""
     if path in ('data-broker-activate','data-broker-test','data-broker-disable'):
         broker=body.get('broker')
         if not isinstance(broker,str) or broker not in _BC_BROKERS: raise ValueError('Unknown broker')
@@ -91,7 +78,33 @@ def profile_api(path,body,uid):
                 bc_token_write(dc_home(),broker,'')
                 return {'ok':True,'status':'local_data_token_removed'}
             return bc_activate(uid,broker)
-    if path=='save':
+    S = STORE
+    if path == "get":
+        return {"user": S.get_user(uid), "profile": S.get_profile(uid), "db": S.info(uid), "users": S.list_users(), "active": uid}
+    if path == "save":
         with _BC_LOCK:
-            return _bc_profile_api(path,body,uid)
-    return _bc_profile_api(path,body,uid)
+            r = S.save_profile(uid, body or {})
+            if r["upstox_token_changed"]:
+                sync_token_file(r["upstox_token"])
+            return profile_api("get", {}, uid)
+    if path == "list":
+        return {"users": S.list_users(), "active": uid}
+    if path == "create":
+        nid = S.create_user(body.get("name"), body.get("phone", ""), body.get("email", ""))
+        S.set_active_user(nid)
+        return {"ok": True, "user_id": nid}
+    if path == "switch":
+        S.set_active_user(str(body.get("user_id", "")))
+        return {"ok": True, "user_id": body.get("user_id")}
+    if path == "test-alert":
+        return test_alert(uid, str(body.get("channel", "")))
+    if path == "test-broker":
+        return live_selftest(body.get("inst") or (DATA.get("src") or {}).get("inst") or "N50", body.get("provider", "upstox"))
+    if path == "backup":
+        return S.export_user_bundle(uid, bool(body.get("include_secrets")))
+    if path == "restore":
+        b = body.get("bundle")
+        if isinstance(b, str):
+            b = json.loads(b)
+        return {"ok": True, "imported": S.import_user_bundle(uid, b, body.get("mode", "merge"))}
+    raise ValueError("অজানা প্রোফাইল-API: " + path)

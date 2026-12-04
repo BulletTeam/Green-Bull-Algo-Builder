@@ -22,6 +22,8 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.owner,self.run,self.short,self.long=(uuid4() for _ in range(4))
         self.entry=datetime(2026,12,3,10,0,tzinfo=IST)
         self.now=self.entry+timedelta(minutes=3)
+        self.observed_at=None
+        self.revision_override=None
         minute=(self.entry.date()-date(1970,1,1)).days*1440+600
         self.settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),
             cases=[dict(on=True,entry=[],exit=[],basket=dict(lock_at=200,lock_to=100),
@@ -45,8 +47,8 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         digest=hashlib.sha256(json.dumps(self.settings,sort_keys=True,separators=(",",":"),
             allow_nan=False).encode()).hexdigest()
         def query(c,sql,**kw):
-            return SimpleNamespace(scalar=lambda:digest,scalars=lambda:
-                SimpleNamespace(all=lambda:[(self.now-timedelta(minutes=1)).isoformat()]))
+            return SimpleNamespace(scalar=lambda:self.revision_override or digest,scalars=lambda:
+                SimpleNamespace(all=lambda:[(self.observed_at or self.now-timedelta(minutes=1)).isoformat()]))
         with patch.object(ledger,"_live_run"),patch.object(ledger,"q",side_effect=query), \
                 patch.object(ledger,"read_live_run_state",return_value=self.state):
             return ledger.review_confirmed_basket_exit(None,self.owner,self.run,engine=gb,
@@ -96,3 +98,18 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
     def test_reduced_quantity_must_be_supported_by_actual_markers(self):
         self.state["legs"][0].update(remaining_quantity=0,closed_quantity=10,remaining_cost="0")
         self.assertEqual(self.review()["state"],"basket_fill_timeline_conflict")
+
+    def test_shared_revision_and_evidence_gates(self):
+        self.revision_override="0"*64
+        with self.assertRaisesRegex(ValueError,"strategy revision mismatch"):
+            self.review()
+        self.revision_override=None
+        self.observed_at=self.now+timedelta(seconds=1)
+        self.assertEqual(self.review()["state"],"broker_evidence_after_review")
+
+    def test_shared_normalization_restores_timeframe_on_error(self):
+        previous=gb.BASE_TF
+        with patch.object(gb,"norm_settings",side_effect=ValueError("invalid settings")):
+            with self.assertRaisesRegex(ValueError,"invalid settings"):
+                ledger._normalized_review_settings(gb,self.settings)
+        self.assertEqual(gb.BASE_TF,previous)

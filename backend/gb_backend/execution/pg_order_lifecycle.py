@@ -576,6 +576,40 @@ def next_pending_live_attempt(c,owner,session_day,after=None):
     return None if row is None else dict(row)
 
 
+def _confirmed_review_state(c,owner,run_id,settings):
+    """Single immutable-revision gate shared by every confirmed exit review."""
+    from hashlib import sha256
+    _live_run(c,owner,run_id)
+    revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
+    digest=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    if digest!=revision:raise ValueError("strategy revision mismatch")
+    return read_live_run_state(c,owner,run_id)
+
+
+def _confirmed_observations_at(c,owner,run_id,now):
+    """Latest confirmed broker observations must exist and precede review."""
+    from datetime import datetime
+    observations=q(c,"""SELECT o.observation->>'observed_at'
+        FROM gb_private.broker_run_attempts a JOIN LATERAL (
+          SELECT observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
+          ORDER BY version DESC LIMIT 1
+        ) o ON true WHERE a.owner_id=:u AND a.run_id=:r""",u=owner,r=run_id).scalars().all()
+    return bool(observations) and all(datetime.fromisoformat(x)<=now for x in observations)
+
+
+def _normalized_review_settings(engine,settings):
+    """Normalize under the existing engine lock; restore the prior timeframe."""
+    with engine.RUN_LOCK:
+        previous=engine.BASE_TF
+        try:
+            engine.BASE_TF=1
+            st=engine.norm_settings(settings)
+        finally:engine.BASE_TF=previous
+    return st,[x for x in st["cases"] if x["on"]]
+
+
 def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,exit_signal_minutes=None):
     """Trusted host review using the existing Builder single-leg evaluator.
 
@@ -585,17 +619,11 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     completed entry. Multi-target reductions require explicit target attribution.
     """
     from datetime import datetime,date
-    from hashlib import sha256
     from math import isfinite
     from groww_paper_candles import IST
     if not isinstance(leg_id,UUID) or not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid confirmed leg review scope")
-    _live_run(c,owner,run_id)
-    revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
-        WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
-    digest=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
-    if digest!=revision:raise ValueError("strategy revision mismatch")
-    state=read_live_run_state(c,owner,run_id)
+    state=_confirmed_review_state(c,owner,run_id,settings)
     leg=next((l for l in state["legs"] if l["leg_id"]==str(leg_id)),None)
     if leg is None:raise Denied("not_found")
     if contract!=leg["contract_identity"]:raise ValueError("review contract mismatch")
@@ -608,13 +636,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if qty%lot or leg["entry_quantity"]%lot:return blocked("non_whole_lot_position")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
-    observations=q(c,"""SELECT o.observation->>'observed_at'
-        FROM gb_private.broker_run_attempts a JOIN LATERAL (
-          SELECT observation FROM gb_private.broker_order_observations
-          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
-          ORDER BY version DESC LIMIT 1
-        ) o ON true WHERE a.owner_id=:u AND a.run_id=:r""",u=owner,r=run_id).scalars().all()
-    if not observations or any(datetime.fromisoformat(x)>now for x in observations):
+    if not _confirmed_observations_at(c,owner,run_id,now):
         return blocked("broker_evidence_after_review")
     markers=[m for m in state["markers"] if m["leg_id"]==str(leg_id) and m["kind"]=="entry"]
     if not markers:raise ValueError("confirmed entry marker missing")
@@ -637,13 +659,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
         raise ValueError("invalid completed exit signal minutes")
     # Use the original single-leg settings; never reinterpret a basket's
     # combined MTM/roll decisions as independent leg orders.
-    with engine.RUN_LOCK:
-        previous=engine.BASE_TF
-        try:
-            engine.BASE_TF=1
-            st=engine.norm_settings(settings)
-        finally:engine.BASE_TF=previous
-    cases=[x for x in st["cases"] if x["on"]]
+    st,cases=_normalized_review_settings(engine,settings)
     if len(cases)!=1 or len(cases[0]["legs"])!=1:
         return blocked("single_leg_strategy_required")
     cs=cases[0];G=st["general"]
@@ -702,18 +718,12 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     leg-level/adjustment/condition exits are supported here. No fill is inferred.
     """
     from datetime import datetime,date
-    from hashlib import sha256
     from math import isfinite
     from decimal import InvalidOperation
     from groww_paper_candles import IST
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid basket review time")
-    _live_run(c,owner,run_id)
-    revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
-        WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
-    if sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()!=revision:
-        raise ValueError("strategy revision mismatch")
-    state=read_live_run_state(c,owner,run_id)
+    state=_confirmed_review_state(c,owner,run_id,settings)
     base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
@@ -722,13 +732,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         return blocked("flat")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
-    with engine.RUN_LOCK:
-        previous=engine.BASE_TF
-        try:
-            engine.BASE_TF=1
-            st=engine.norm_settings(settings)
-        finally:engine.BASE_TF=previous
-    cases=[x for x in st["cases"] if x["on"]]
+    st,cases=_normalized_review_settings(engine,settings)
     if len(cases)!=1 or len(cases[0]["legs"])<2:
         return blocked("one_basket_case_required")
     cs=cases[0]
@@ -788,13 +792,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     if first>=cutoff:return blocked("awaiting_completed_post_fill_bar")
     if exit_minutes and max(exit_minutes)>=cutoff-1:
         return blocked("awaiting_completed_post_exit_bar")
-    observations=q(c,"""SELECT o.observation->>'observed_at'
-        FROM gb_private.broker_run_attempts a JOIN LATERAL (
-          SELECT observation FROM gb_private.broker_order_observations
-          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
-          ORDER BY version DESC LIMIT 1
-        ) o ON true WHERE a.owner_id=:u AND a.run_id=:r""",u=owner,r=run_id).scalars().all()
-    if not observations or any(datetime.fromisoformat(x)>now for x in observations):
+    if not _confirmed_observations_at(c,owner,run_id,now):
         return blocked("broker_evidence_after_review")
     if not isinstance(bars,list) or len(bars)>375 or len(bars)!=cutoff-first:
         return blocked("incomplete_basket_marks")

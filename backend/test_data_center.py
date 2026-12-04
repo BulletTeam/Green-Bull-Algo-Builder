@@ -90,10 +90,10 @@ class Tests(unittest.TestCase):
                 data=json.dumps(obj).encode(); self.send_response(code); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
             def do_GET(self): self._json({'legacy':True})
             def do_POST(self): self._json({'legacy':True})
-        ns=dict(vars(m),Handler=Base,DATA={'src':{'db_dir':str(self.home)},'backend':str(self.home)})
+        ns=dict(vars(m),BuilderRequestHandler=Base,DATA={'src':{'db_dir':str(self.home)},'backend':str(self.home)})
         m.DATA=ns['DATA']; (self.home/'central_sync.py').touch()
         exec(compile(HANDLER.read_text(),str(HANDLER),'exec'),ns)
-        server=ThreadingHTTPServer(('127.0.0.1',0),ns['Handler']); thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+        server=ThreadingHTTPServer(('127.0.0.1',0),ns['DataCenterRequestHandler']); thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
         host='127.0.0.1:'+str(server.server_port)
         def request(method,path,body=None,headers=None):
             conn=http.client.HTTPConnection(host); conn.request(method,path,body,headers or {}); r=conn.getresponse(); result=r.status,json.loads(r.read()); conn.close(); return result
