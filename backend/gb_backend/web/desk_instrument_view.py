@@ -419,8 +419,12 @@ function appendExitEvidence(host,leg){
       (a.filled_quantity===0?(a.average_fill_price!==null||Number(a.filled_notional)!==0):
        (!decimal(a.average_fill_price)||Number(a.average_fill_price)<=0||Number(a.filled_notional)<=0)))
    throw Error('Invalid exit attempt quantities');
+  const tag=a.target_tag??null,quota=a.target_quantity??null;
+  if(tag!==null&&(!['T1','T2'].includes(tag)||!quantity(quota)||quota<a.requested_quantity))
+   throw Error('Invalid designated target');
+  if(tag===null&&quota!==null)throw Error('Target quota without designation');
   const row=node('li',''),head=node('header','');
-  head.append(node('strong','Exit '+a.event_index),node('span',labels[a.state]));row.append(head);
+  head.append(node('strong','Exit '+a.event_index+(tag?' · Designated '+tag:'')),node('span',labels[a.state]));row.append(head);
   row.append(node('small','Requested '+a.requested_quantity+' · Filled '+(unknown?'Unknown':a.filled_quantity)+
    ' · Unfilled '+(unknown?'Unknown':a.unfilled_requested_quantity)));
   if(!unknown){
@@ -432,7 +436,18 @@ function appendExitEvidence(host,leg){
   }
   list.append(row);
  }
- section.append(list,node('small','Attempt order is not T1/T2 target attribution.'));host.append(section);
+ const targets=leg.target_progress??{};
+ if(!targets||typeof targets!=='object'||Array.isArray(targets))throw Error('Invalid target progress');
+ for(const [tag,p] of Object.entries(targets)){
+  if(!['T1','T2'].includes(tag)||!p||!quantity(p.planned_quantity)||p.planned_quantity===0||
+     !quantity(p.confirmed_filled_quantity)||!quantity(p.remaining_quantity)||
+     p.confirmed_filled_quantity+p.remaining_quantity!==p.planned_quantity||
+     typeof p.pending!=='boolean'||p.complete!==(p.remaining_quantity===0&&!p.pending))
+   throw Error('Invalid target progress');
+  section.append(node('p','Designated '+tag+' · Confirmed '+p.confirmed_filled_quantity+'/'+p.planned_quantity+
+    ' · Remaining allocation '+p.remaining_quantity+(p.pending?' · Pending reconciliation':p.complete?' · Complete':'')));
+ }
+ section.append(list,node('small','Target designations are recorded reservations, not inferred signals.'));host.append(section);
 }
 
 async function readRunChart(){

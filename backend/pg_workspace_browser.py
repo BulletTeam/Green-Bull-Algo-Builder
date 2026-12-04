@@ -491,6 +491,17 @@ def exercise_browser(pools,directory,root):
             expect(exit_evidence).to_contain_text("Average fill ₹110")
             expect(exit_evidence).to_contain_text("Unfilled portion is no longer working.")
             assert exit_evidence.locator("progress").evaluate("e=>[e.value,e.max]")==[1,2]
+            page.evaluate("""()=>{const host=document.createElement('div');host.id='targetEvidenceFixture';
+              document.body.append(host);
+              appendExitEvidence(host,{contract:{symbol:'TARGET-FIX'},exit_attempts:[{
+                binding_id:'fixture-target',event_index:1,state:'filled',requested_quantity:1,
+                filled_quantity:1,unfilled_requested_quantity:0,filled_notional:'110',average_fill_price:'110',
+                observation_version:1,terminal:true,target_tag:'T1',target_quantity:1}],
+                target_progress:{T1:{planned_quantity:1,confirmed_filled_quantity:1,
+                  remaining_quantity:0,pending:false,complete:true}}});}""")
+            expect(page.locator("#targetEvidenceFixture")).to_contain_text("Designated T1 · Confirmed 1/1")
+            expect(page.locator("#targetEvidenceFixture")).to_contain_text("Exit 1 · Designated T1")
+            page.evaluate("()=>document.getElementById('targetEvidenceFixture').remove()")
             for width in (360,390,1366):
                 page.set_viewport_size({"width":width,"height":844})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
