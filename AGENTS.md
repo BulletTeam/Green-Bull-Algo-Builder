@@ -15,6 +15,8 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 
 - Strategy Library sharing: assign a unique numeric code to each immutable saved configuration revision; private by default; explicit owner-controlled public visibility; import by public code creates an independent private owner-scoped copy. Do not publish or copy credentials, accounts, routing or personal trading history. No unsaved strategy may run.
 
+- Run sharing is read-only, explicitly recipient-bound, expiring and revocable. A run code must never grant strategy editing, broker operations, or access to private strategy settings. Only expose exact public strategy revision and authorized feed diagnostics; no account credentials or private broker data redistribution without entitlement.
+
 - Backtest liquidity is reporting only: never reject, remove, resize, or alter simulated trades/P&L based on liquidity evidence. Show aggregate counts at the top of Daily Trade Details and individual entry/exit evidence. Distinguish observed positive historical volume, observed zero volume, and unknown data. Historical volume is not a live fill guarantee; future real orders must still pass separate risk/liquidity gates.
 
 ## Work protocol

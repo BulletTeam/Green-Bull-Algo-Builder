@@ -304,6 +304,67 @@ def exercise_workspace(pools,directory):
         ga=post(o,assign,{"username":"owner","provider":"groww","account":"GROWWFIXTURE"})["id"]
         post(o,assign,{"username":"alice","provider":"groww","account":"GROWWFIXTURE"},400)
         post(o,assign,{"username":"alice","provider":"groww","account":"INVALID-ID"},400)
+        # Explicit owner-created, observation-only Live run. No provider traffic.
+        from uuid import UUID,uuid4
+        from gb_backend.execution.pg_order_lifecycle import register_live_observation_run
+        diag_account=post(o,assign,{"username":"alice","provider":"groww","account":"DIAGFIXTURE"})["id"]
+        diag_run=uuid4()
+        diag_route={"data_mode":"own","data_account_id":diag_account,"backup_account_id":None,
+                    "execution_account_id":diag_account,"revision":1,"source_role":"primary",
+                    "scope":"temporary_override","providers":{"data_account_id":"groww","execution_account_id":"groww"},
+                    "live_orders_enabled":False}
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            register_live_observation_run(c,owner,diag_run,strategy_id=UUID(original["strategy_id"]),
+                strategy_revision=original["snapshot_hash"],dataset_digest="d"*64,instrument="N50",
+                name="PRIVATE DIAGNOSTIC NAME",route=diag_route,session_day="2026-12-03")
+        shares="/api/workspace/run-shares"
+        post(b,shares+"/create",{"run_id":str(diag_run),"recipient":"alice"},404)
+        grant=post(a,shares+"/create",{"run_id":str(diag_run),"recipient":"bob"})
+        assert len(grant["code"])==32 and grant["permission"]=="read_only"
+        ref={"share_id":grant["share_id"]}
+        post(b,shares+"/read",ref,404)
+        post(o,shares+"/import",{"code":grant["code"]},404)
+        assert post(b,shares+"/import",{"code":grant["code"]})["share_id"]==grant["share_id"]
+        assert len(b.get(shares).json()["incoming"])==1
+        private=post(b,shares+"/read",ref)
+        assert private["strategy"] is None and private["permission"]=="read_only"
+        assert private["execution_eligible"] is False and private["signals"]["state"]=="unavailable"
+        assert "PRIVATE DIAGNOSTIC NAME" not in str(private) and diag_account not in str(private)
+        assert private["feed"]["bars"]==[]
+        from gb_backend.market_data.observation_candles import ObservationCandles
+        from unittest.mock import patch as diagnostic_patch
+        stamp=1796260500000
+        candle=ObservationCandles("groww","nse_cm","26000",60)
+        observation={"source":"groww","segment":"nse_cm","token":"26000",
+                     "broker_time_ms":stamp,"ltp":"24001.125","execution_eligible":False}
+        candle.push(observation)
+        closed=candle.push({**observation,"broker_time_ms":stamp+60000,"ltp":"24002.25"})
+        cached={"state":"receiving","chart":{"closed":[closed],"current":candle.snapshot()}}
+        with diagnostic_patch.object(auth,"_run_observation_scope",return_value=("fixture","revision")), \
+             diagnostic_patch.object(auth.chart_sessions,"snapshot",return_value=cached) as snapshot:
+            denied_feed=post(b,shares+"/read",ref)["feed"]
+            assert denied_feed["state"]=="receiving" and not denied_feed["bars"] and denied_feed["current"] is None
+            auth.diagnostic_feed_sharing_authorized=True
+            try:
+                allowed_feed=post(b,shares+"/read",ref)["feed"]
+                assert allowed_feed["bars"][0]["close"]=="24001.125"
+                assert allowed_feed["current"]["close"]=="24002.25"
+                assert allowed_feed["bars"][0]["continuity_verified"] is False
+                assert "26000" not in str(allowed_feed) and snapshot.call_count==2
+            finally:auth.diagnostic_feed_sharing_authorized=False
+        post(b,shares+"/revoke",ref,404)
+        post(b,"/api/workspace/trading/chart",{"run_id":str(diag_run)},404)
+        post(b,"/api/workspace/trading/stop",{"run_id":str(diag_run)},404)
+        post(a,library+"/visibility",{**change,"visibility_revision":3})
+        assert post(b,shares+"/read",ref)["strategy"]["settings"]==settings
+        post(a,library+"/visibility",{**change,"visibility_revision":4,"is_public":False})
+        assert post(b,shares+"/read",ref)["strategy"] is None
+        assert post(a,shares+"/revoke",ref)["revoked"]
+        post(b,shares+"/read",ref,404)
+        post(b,shares+"/import",{"code":grant["code"]},404)
+        assert b.get(shares).json()["incoming"]==[]
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
+            assert c.execute(text("SELECT count(*) FROM gb_private.strategy_runs WHERE run_id=:r"),{"r":diag_run}).scalar_one()==0
         gp="/api/workspace/groww/snapshot"
         post(o,gp,{"id":ga},404)
         post(o,"/api/workspace/brokers/token",{"id":ga,"access_token":"groww-fixture-only"})
@@ -732,7 +793,9 @@ def exercise_workspace(pools,directory):
                     assert post(new,run_stream+"read",rb)["chart"] is None
                 assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
                 assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
-                assert not a.get(runs).json()["items"]
+                alice_runs=a.get(runs).json()["items"]
+                assert {x["run_id"] for x in alice_runs}=={str(diag_run)}
+                assert all(x["execution_mode"]=="live" for x in alice_runs)
                 post(a,cp,{"run_id":started["run_id"]},404)
                 post(new,cp,{"run_id":started["run_id"],"owner_id":"forged"},400)
                 try:
