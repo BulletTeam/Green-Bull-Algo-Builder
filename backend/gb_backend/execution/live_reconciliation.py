@@ -392,7 +392,8 @@ def supervise_saved_live_run(auth,owner,run_id):
                 or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
                 or evidence.get("margin_pass") is not True):
             raise ValueError("preflight scope mismatch")
-        decision="quote_margin_observed"
+        risk=evidence.get("account_risk")
+        decision=("account_risk_observed" if risk.get("blockers")==[] else "account_risk_blocked") if isinstance(risk,dict) else "quote_margin_observed"
     except (Denied,ValueError,KeyError,TypeError):
         decision="execution_preflight_unavailable"
     checked=clock()

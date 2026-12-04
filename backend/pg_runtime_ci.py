@@ -241,6 +241,13 @@ def exercise_observed_orders(pools,u,v):
         active=register_live_observation_run(c,u,active_id,**run_args,active=True)
         assert active["source"]=="live_supervisor"
         assert require_active_live_run(c,u,active_id)["status"]=="running"
+        from gb_backend.execution.pg_order_lifecycle import live_account_risk_scope
+        from gb_backend.execution.execution_safety import live_policy
+        # All account references, not only those belonging to the active run,
+        # must be settled before new risk can be authorized.
+        try:live_account_risk_scope(c,u,account,active_id,run_args["session_day"])
+        except Denied as exc:assert str(exc)=="account_pending_reconciliation"
+        else:raise AssertionError("unresolved account order escaped risk scope")
         try:require_active_live_run(c,u,run_id)
         except Denied as exc:assert str(exc)=="live_run_not_active"
         else:raise AssertionError("observation run granted active scope")

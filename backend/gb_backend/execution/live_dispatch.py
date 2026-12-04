@@ -151,7 +151,7 @@ def validate_certified_limit(report,account,candidate,now):
 
 
 def _authorize_reserved_submission(c,owner,attempt_id,report,now):
-    from .pg_order_lifecycle import require_active_live_run,read_live_run_state
+    from .pg_order_lifecycle import require_active_live_run,read_live_run_state,live_account_risk_scope
     attempt=read_live_attempt(c,owner,attempt_id)
     require_active_live_run(c,owner,attempt["run_id"],entry=attempt["event_index"]==0)
     terms=attempt["terms"];local=now.astimezone(IST)
@@ -163,6 +163,15 @@ def _authorize_reserved_submission(c,owner,attempt_id,report,now):
     if Decimal(proof["limit_price"])!=Decimal(terms["limit_price"]):raise Denied("execution_limit_changed")
     if read_live_run_state(c,owner,attempt["run_id"])["pending_bindings"]!=[str(attempt_id)]:
         raise Denied("pending_reconciliation")
+    risk=report.get("account_risk")
+    if not isinstance(risk,dict) or risk.get("blockers")!=[]:raise Denied("account_risk_not_certified")
+    try:started=datetime.fromisoformat(risk["started_at"])
+    except (KeyError,ValueError,TypeError):raise Denied("account_risk_evidence_stale") from None
+    if started.utcoffset() is None or not 0<=(now-started).total_seconds()<=5:
+        raise Denied("account_risk_evidence_stale")
+    scope=live_account_risk_scope(c,owner,attempt["account_id"],attempt["run_id"],
+        terms["session_day"],ignore_attempt=attempt_id)
+    if scope["digest"]!=risk.get("digest"):raise Denied("account_risk_evidence_changed")
     row=q(c,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
         WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=attempt["account_id"]).mappings().first()
     with localcontext() as ctx:

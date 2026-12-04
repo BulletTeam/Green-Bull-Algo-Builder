@@ -19,11 +19,13 @@ from .shared import (
 class ExecutionMixin:
     def safety_policies(self,token):
         with self.workspace(token) as (c,u):
-            rows=q(c,"""SELECT a.account_id,s.max_quantity,s.max_gross,s.emergency_latched
+            rows=q(c,"""SELECT a.account_id,s.max_quantity,s.max_gross,s.emergency_latched,
+                s.max_account_gross,s.max_daily_loss,s.daily_cost_reserve,s.max_spread_bps
               FROM gb_private.broker_accounts a LEFT JOIN gb_private.execution_safety s
               ON s.owner_id=a.owner_id AND s.account_id=a.account_id
               WHERE a.owner_id=:u ORDER BY a.account_id LIMIT 100""",u=u).mappings().all()
-            return {"items":[{"id":str(r["account_id"]),**describe(r)} for r in rows],"live_orders_enabled":False}
+            from gb_backend.execution.execution_safety import live_policy
+            return {"items":[{"id":str(r["account_id"]),**describe(r),**live_policy(r)} for r in rows],"live_orders_enabled":False}
 
 
     def save_safety_policy(self,token,b):
@@ -31,6 +33,13 @@ class ExecutionMixin:
         qty=b["max_quantity"]
         if type(qty) is not int or not 1<=qty<=999999999:raise Denied("invalid_quantity_limit")
         gross=positive(b["max_gross"])
+        from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS,live_policy
+        supplied=set(b)&set(LIVE_RISK_FIELDS)
+        if supplied and supplied!=set(LIVE_RISK_FIELDS):raise Denied("incomplete_live_risk_policy")
+        extra={k:positive(b[k]) for k in supplied}
+        if extra and (extra["daily_cost_reserve"]>=extra["max_daily_loss"] or extra["max_spread_bps"]>10000
+                or extra["max_spread_bps"]>=1000000):
+            raise Denied("invalid_live_risk_policy")
         with self.workspace(token) as (c,u):
             if q(c,"SELECT 1 FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:i",u=u,i=mid).scalar() is None:
                 raise Denied("not_found")
@@ -38,6 +47,13 @@ class ExecutionMixin:
               VALUES(:u,:i,:n,:g) ON CONFLICT(owner_id,account_id) DO UPDATE
               SET max_quantity=excluded.max_quantity,max_gross=excluded.max_gross,updated_at=clock_timestamp()
               RETURNING max_quantity,max_gross,emergency_latched""",u=u,i=mid,n=qty,g=gross).mappings().one()
+            if extra:
+                row=q(c,"""UPDATE gb_private.execution_safety SET max_account_gross=:max_account_gross,
+                    max_daily_loss=:max_daily_loss,daily_cost_reserve=:daily_cost_reserve,
+                    max_spread_bps=:max_spread_bps,updated_at=clock_timestamp()
+                    WHERE owner_id=:u AND account_id=:i RETURNING max_quantity,max_gross,emergency_latched,
+                    max_account_gross,max_daily_loss,daily_cost_reserve,max_spread_bps""",u=u,i=mid,**extra).mappings().one()
+                return {**describe(row),**live_policy(row)}
             return describe(row)
 
 

@@ -12,6 +12,8 @@ def app_factory():
     # Operator assertion only after independent provider/exchange entitlement verification.
     auth.diagnostic_feed_sharing_authorized=os.environ.get("GB_RUN_DIAGNOSTIC_FEED_SHARE")=="authorized"
     auth.live_execution_preflight=os.environ.get("GB_LIVE_EXECUTION_PREFLIGHT")=="readonly"
+    auth.live_account_risk_check=os.environ.get("GB_LIVE_ACCOUNT_RISK")=="readonly"
+    if auth.live_account_risk_check:auth.live_execution_preflight=True
     auth.live_execution_enabled=os.environ.get("GB_LIVE_EXECUTION")=="authorized"
     # Explicit enablement; runtime reads only PostgreSQL, never local archives.
     if os.environ.get("GB_PAPER_WARMUP")=="postgresql":

@@ -575,6 +575,7 @@ async function operational(){
   const a=b.items.find(x=>x.id===i.id);if(!a)continue;
   const option=node('option',a.provider+' · '+a.account);option.value=i.id;$('safetySelect').append(option);
   const row=node('article',a.provider+' · '+a.account+' · '+(i.max_quantity===null?'Limits unset':'Max qty '+i.max_quantity+' · Gross ₹'+i.max_gross)+' · '+(i.emergency_latched?'Emergency latched':'Live disabled'));
+  if(i.max_account_gross!=null)row.append(node('p','Account gross ₹'+i.max_account_gross+' · Daily loss ₹'+i.max_daily_loss+' · Cost reserve ₹'+i.daily_cost_reserve+' · Spread '+i.max_spread_bps+' bps'));
   if(!i.emergency_latched)action(row,'Latch emergency (no unlock)','/api/workspace/safety/latch',{id:i.id});
   $('safety').append(row);
  }
@@ -758,7 +759,9 @@ $('routingForm').onsubmit=async e=>{
 };
 $('safetyForm').onsubmit=async e=>{
  e.preventDefault();const gen=epoch,f=$('safetyForm'),btn=f.querySelector('button'),b=Object.fromEntries(new FormData(f));
- b.max_quantity=Number(b.max_quantity);btn.disabled=true;
+ b.max_quantity=Number(b.max_quantity);const risk=['max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'];
+ if(risk.every(k=>!b[k]))risk.forEach(k=>delete b[k]);else if(risk.some(k=>!b[k])){msg('Enter all four Live risk limits or leave all blank');return;}
+ btn.disabled=true;
  try{await api('/api/workspace/safety/limits',b);if(gen===epoch){f.reset();await operational();msg('Preview limits saved; live disabled');}}
  catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}
 };

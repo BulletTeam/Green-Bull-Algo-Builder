@@ -30,3 +30,141 @@ def assess(policy,quantity,gross):
                 "reconciliation_not_certified","market_price_not_execution_verified",
                 "live_liquidity_and_executable_depth_unverified","spread_and_slippage_not_verified",
                 "funds_exposure_and_daily_loss_not_verified","idempotent_execution_ledger_missing"]}
+
+
+# Conservative dedicated intraday account policy. No implied defaults, and no
+# offset credit between option legs. Broker margin remains a separate check.
+LIVE_RISK_FIELDS=("max_account_gross","max_daily_loss","daily_cost_reserve","max_spread_bps")
+
+
+def live_policy(row):
+    return {k:str(row[k]) if row and row.get(k) is not None else None for k in LIVE_RISK_FIELDS}
+
+
+def _risk_decimal(value,*,positive=False):
+    from decimal import InvalidOperation
+    if isinstance(value,bool) or not isinstance(value,(str,int,float,Decimal)):
+        raise ValueError("invalid account risk number")
+    try:n=Decimal(str(value))
+    except InvalidOperation:raise ValueError("invalid account risk number") from None
+    if not n.is_finite() or abs(n)>Decimal("1e20") or positive and n<=0:
+        raise ValueError("invalid account risk number")
+    return n
+
+
+def _risk_units(value):
+    n=_risk_decimal(value)
+    if n!=n.to_integral_value() or abs(n)>999999999:
+        raise ValueError("invalid account risk quantity")
+    return int(n)
+
+
+def account_risk_basis(observations,orders,positions):
+    """Reconcile *all* FNO day orders and positions against actual fill evidence.
+    No unknown/manual orders, carried contracts or incomplete reports allowed.
+    Caller independently checks complete pagination, CASH and active segments.
+    """
+    if not isinstance(observations,list) or not isinstance(orders,list) or not isinstance(positions,list):
+        raise ValueError("account evidence missing")
+    if max(len(observations),len(orders),len(positions))>512:
+        raise ValueError("account risk capacity")
+    known={};net={};cash=Decimal(0);seen_fills=set()
+    from decimal import localcontext
+    with localcontext() as ctx:
+        ctx.prec=60
+        for row in observations:
+            terms=row["terms"];obs=row["observation"]
+            if (not isinstance(obs,dict) or obs.get("state") not in ("filled","cancelled","rejected")
+                    or obs.get("order_binding")!=terms or terms["product"]!="MIS" or terms["segment"]!="FNO"
+                    or terms["side"] not in ("buy","sell") or terms["exchange"] not in ("NSE","BSE")):
+                raise ValueError("unreconciled account order")
+            oid=terms["order_id"]
+            if oid in known:raise ValueError("duplicate account order")
+            n=_risk_units(obs["filled_quantity"]);qty=_risk_units(terms["quantity"])
+            if not 0<=n<=qty or qty<=0:raise ValueError("invalid confirmed quantity")
+            total=Decimal(0);count=0
+            for fill in obs["fills"]:
+                key=(terms["exchange"],fill["exchange_trade_id"])
+                if key in seen_fills:raise ValueError("duplicate account fill")
+                seen_fills.add(key)
+                units=_risk_units(fill["quantity"])
+                if units<=0:raise ValueError("invalid account fill")
+                count+=units;total+=units*_risk_decimal(fill["price"],positive=True)
+            if count!=n or total!=_risk_decimal(obs["filled_notional"]):
+                raise ValueError("account fill totals mismatch")
+            sign=1 if terms["side"]=="buy" else -1
+            key=(terms["exchange"],terms["symbol"])
+            net[key]=net.get(key,0)+sign*n
+            cash-=sign*total
+            known[oid]=(terms["symbol"],qty,n,obs["broker_status"])
+        actual={}
+        for row in orders:
+            oid=row["order_id"]
+            if oid in actual or row["segment"]!="FNO":raise ValueError("duplicate or mismatched broker order")
+            actual[oid]=(row["symbol"],_risk_units(row["quantity"]),_risk_units(row["filled_quantity"]),row["status"])
+        if actual!=known:raise ValueError("account order book mismatch")
+        position_net={}
+        for row in positions:
+            if (row.get("segment","FNO")!="FNO" or row.get("product")!="MIS"
+                    or row.get("exchange") not in ("NSE","BSE")
+                    or any(_risk_units(row[k])!=0 for k in ("net_carry_forward_quantity",
+                        "carry_forward_credit_quantity","carry_forward_debit_quantity"))):
+                raise ValueError("outside dedicated intraday position scope")
+            key=(row["exchange"],row["trading_symbol"])
+            if key in position_net:raise ValueError("duplicate account position")
+            position_net[key]=_risk_units(row["quantity"])
+        net={k:v for k,v in net.items() if v}
+        if {k:v for k,v in position_net.items() if v}!=net:raise ValueError("account position mismatch")
+        return net,cash
+
+
+def evaluate_account_risk(policy,basis,marks,candidate,quote):
+    """Actual fills + conservative liquidation marks; projected gross and
+    current daily gross less explicit cost reserve. Not a worst-case loss model.
+    """
+    from decimal import localcontext
+    with localcontext() as ctx:
+        ctx.prec=60
+        limits={k:_risk_decimal(policy[k],positive=True) for k in LIVE_RISK_FIELDS}
+        if limits["daily_cost_reserve"]>=limits["max_daily_loss"] or limits["max_spread_bps"]>10000:
+            raise ValueError("invalid live risk policy")
+        net,cash=basis
+        if set(marks)!=set(net):raise ValueError("account mark coverage mismatch")
+        pnl=_risk_decimal(cash);gross=Decimal(0);prices={}
+        for key,n in net.items():
+            mark=marks[key]
+            bid=_risk_decimal(mark["bid"],positive=True);ask=_risk_decimal(mark["ask"],positive=True)
+            if bid>=ask:raise ValueError("invalid liquidation book")
+            pnl+=n*(bid if n>0 else ask)
+            prices[key]=ask
+            gross+=abs(n)*ask
+        contract=candidate["contract"];key=(contract["exchange"],contract["trading_symbol"])
+        if candidate["side"] not in ("buy","sell"):raise ValueError("invalid account risk side")
+        units=_risk_units(candidate["quantity"])
+        if units<=0:raise ValueError("invalid account risk quantity")
+        bid=_risk_decimal(quote["bid"],positive=True);ask=_risk_decimal(quote["ask"],positive=True)
+        price=_risk_decimal(quote["limit_price"],positive=True)
+        if bid>=ask or price!=(ask if candidate["side"]=="buy" else bid):
+            raise ValueError("execution quote mismatch")
+        prior=net.get(key,0);after=prior+(units if candidate["side"]=="buy" else -units)
+        reducing=bool(prior and abs(after)<abs(prior) and prior*after>=0)
+        # For an existing contract use the higher of its observed ask and
+        # current execution ask. No benefit from crossing into a new position.
+        mark_price=max(prices.get(key,ask),ask)
+        projected=gross-abs(prior)*prices.get(key,Decimal(0))+abs(after)*mark_price
+        projected+=Decimal(0) # exact Decimal result, never float-rounded
+        if prior:
+            pnl+=prior*((bid if prior>0 else ask)-(
+                _risk_decimal(marks[key]["bid"] if prior>0 else marks[key]["ask"],positive=True)))
+        # Include the new order's immediate bid/ask liquidation cost.
+        projected_pnl=pnl-units*(ask-bid)
+        loss_bound=max(Decimal(0),limits["daily_cost_reserve"]-projected_pnl)
+        spread=(ask-bid)*10000/((ask+bid)/2)
+        blockers=[]
+        if not reducing:
+            if projected>limits["max_account_gross"]:blockers.append("account_gross_limit_exceeded")
+            if loss_bound>=limits["max_daily_loss"]:blockers.append("daily_loss_limit_reached")
+        if spread>limits["max_spread_bps"]:blockers.append("spread_limit_exceeded")
+        return dict(blockers=blockers,risk_reducing=reducing,account_gross=format(gross,"f"),
+            projected_gross=format(projected,"f"),daily_gross_pnl=format(pnl,"f"),
+            projected_loss_with_cost_reserve=format(loss_bound,"f"),spread_bps=format(spread,"f"))

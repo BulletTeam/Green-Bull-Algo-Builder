@@ -1097,3 +1097,42 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
                     adjustment_quantity=leg["remaining_quantity"],gross=str(gross),
                     peak_gross=str(peak),condition_evidence=provenance,legs=[])
     return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),condition_evidence=provenance,legs=[])
+
+
+def live_account_risk_scope(c,owner,account,run_id,session_day,*,ignore_attempt=None):
+    """Account-wide evidence and policy under the same owner journal lock.
+    An ignored attempt must be the single just-reserved unobserved candidate.
+    Its reservation does not change the previously approved account basis.
+    """
+    from hashlib import sha256
+    from .execution_safety import describe,live_policy
+    run=_live_run(c,owner,run_id)
+    if run["execution_account_id"]!=account or run["snapshot"]["session_day"]!=session_day:
+        raise Denied("execution_account_changed")
+    policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,max_daily_loss,
+        daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
+        WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=account).mappings().first()
+    policy={**describe(policy),**live_policy(policy)}
+    rows=q(c,"""SELECT a.attempt_id,a.run_id,a.terms AS original,b.terms,o.observation
+        FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
+        LEFT JOIN LATERAL (SELECT observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
+        WHERE a.owner_id=:u AND a.account_id=:a AND a.session_day=CAST(:d AS date)
+        ORDER BY a.attempt_id LIMIT 513""",u=owner,a=account,d=session_day).mappings().all()
+    if len(rows)>512:raise Denied("account_risk_capacity")
+    observations=[];ignored=False
+    for row in rows:
+        if row["attempt_id"]==ignore_attempt:
+            if row["run_id"]!=run_id or row["terms"] is not None or row["observation"] is not None:
+                raise Denied("account_risk_evidence_changed")
+            ignored=True;continue
+        if row["terms"] is None or row["observation"] is None or row["observation"].get("state") not in ("filled","cancelled","rejected"):
+            raise Denied("account_pending_reconciliation")
+        if {k:v for k,v in row["terms"].items() if k!="order_id"}!=row["original"]:
+            raise Denied("account_order_scope_changed")
+        observations.append(dict(terms=row["terms"],observation=row["observation"]))
+    if ignore_attempt is not None and not ignored:raise Denied("account_risk_evidence_changed")
+    digest=sha256(json.dumps(dict(policy=policy,observations=observations),sort_keys=True,
+        separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    return dict(policy=policy,observations=observations,digest=digest)
