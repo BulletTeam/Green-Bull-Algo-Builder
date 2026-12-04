@@ -31,7 +31,7 @@
 - `84b_scanner.py` — ইন্ডিকেটর, স্ক্যান, সিগন্যাল, নিয়ম-ভিত্তিক ডায়াগনসিস (bn/en/hi)।
 - `84c_mkt_api.py` — `/api/mkt/*` ডিসপ্যাচ (scan, chart, global, news, fund, portfolio, ai, source, universe)।
 - UI: `52_mkt_common.js` (সাধারণ উপাদান), `54_scanner`, `56_mchart`, `58_intel`, `60_fund`, `62_portana`, `64_screenai` (এখন Omni-AI); CSS `92_market.css`।
-- ডেটা আসল উৎস থেকে না এলে ডেমোতে নামে এবং UI-তে "DEMO ডেটা" ব্যাজ দেখায়।
+- DB-first market analytics-এ আসল ডেটা না থাকলে unavailable দেখায়; DEMO fallback ব্যবহার করে না।
 
 ## ডিজাইন-সিস্টেম ও শেল (2050 রিডিজাইন)
 - `ui/css/95_system.css` — টোকেন (:root), হেডার, সাইডবার/ড্রয়ার/নিচের নেভ, কম্পোনেন্ট (card, badge, toggle, empty, kpi), পেজ-নির্দিষ্ট স্টাইল।
@@ -874,3 +874,7 @@ The existing authenticated run-history panel renders the basket valuation inside
 Both confirmed-exit reviews delegate to `_confirmed_review_state`, `_confirmed_observations_at` and `_normalized_review_settings` in the existing execution ledger module. This removes repeated SQL, hashing and mutable timeframe setup while preserving each review's existing validation order and response contract. Revision mismatch, future observations and lock restoration after failure are regression-tested. `backend/test_backend_package_layout.py` additionally parses backend Python source and concatenated Builder fragments to detect same-namespace shadowed declarations and report substantial identical AST bodies. Do not remove generated Builder output, compatibility aliases or historical migrations as if they were competing runtime implementations.
 
 Groww identity validation is consolidated in `groww_readonly._matched_profile`. Existing read-only reports, exact-order observation/recovery and the already-gated mutation transport call it with their original segment requirements. The SDK `verify_account` wrapper delegates to the same gate while preserving its token return and account mismatch error contract; no additional network call or credential authority is introduced.
+
+### Explicit Builder composition
+
+`90z_db_first.py` owns the public market access/analysis entrypoints; the underlying scanner, market API dispatch and equity/portfolio calculations have distinct private core names and are called directly, not captured through `_DB_ORIGINAL_*` aliases. The unreachable earlier demo-fallback `md_get` is removed. `97a_store_core.py` owns the complete profile defaults; `97e_broker_settings.py` owns the sole `profile_api` and atomic `sync_token_file`. The local HTTP inheritance chain is `Handler -> BrokerRequestHandler -> DataCenterRequestHandler -> BuilderRequestHandler -> BaseHTTPRequestHandler`, preserving the outer security checks and existing route order. The source namespace audit remains a required regression; no allowlist hides previous declarations.
