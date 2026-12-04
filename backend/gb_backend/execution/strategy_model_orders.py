@@ -268,3 +268,134 @@ def verify_model_checkpoint(c,owner,run_id,account,snapshot,contracts,exchange):
             raise ValueError("uninitialized run contains prior orders or positions")
         return None
     return commit_model_orders(c,owner,run_id,account,snapshot,snapshot,contracts,exchange,verify_only=True)
+
+def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now):
+    """Trusted host, read-only first-entry review for a stopped Live run.
+
+    Dataset and catalog must be assembled by the exact authenticated feed,
+    not supplied by an HTTP client. This is a model decision, never a fill,
+    executable price, broker reservation, or permission to start trading.
+    Only a first, still-open, fixed-size single case on the latest completed
+    minute is eligible for review; adjustment and existing exposure need
+    authoritative fill-driven replay.
+    """
+    from datetime import datetime
+    from uuid import UUID
+    from groww_paper_candles import IST
+    from .pg_order_lifecycle import q,_live_run,_confirmed_review_state,_normalized_review_settings
+    if not isinstance(run_id,UUID) or not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid entry review scope")
+    _live_run(c,owner,run_id)
+    base=dict(run_id=str(run_id),source="initial_entry_model_review",
+              execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason,candidates=[])
+    row=q(c,"""SELECT r.instrument,r.route_binding,l.settings
+        FROM gb_private.strategy_runs r
+        JOIN gb_private.strategy_library l ON l.owner_id=r.owner_id
+          AND l.strategy_id=r.strategy_id AND l.revision_hash=r.strategy_revision
+          AND l.instrument=r.instrument
+        WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'
+          AND l.archived_at IS NULL FOR SHARE OF l""",u=owner,r=run_id).mappings().first()
+    if row is None:return blocked("active_saved_revision_required")
+    if row["route_binding"]!=route:return blocked("route_binding_changed")
+    state=_confirmed_review_state(c,owner,run_id,row["settings"])
+    if state["pending_bindings"]:return blocked("pending_reconciliation")
+    if state["recorded_attempts"] or state["legs"]:return blocked("initial_entry_requires_empty_ledger")
+    local=now.astimezone(IST)
+    if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
+    clock=local.hour*60+local.minute
+    if not 555<clock<930:return blocked("outside_regular_session")
+    cutoff=(local.date()-EPOCH).days*1440+clock
+    opening=cutoff-clock+555
+    if getattr(dataset,"_strict_paper",False) is not True or getattr(dataset,"base",None)!=1:
+        return blocked("strict_bound_dataset_required")
+    # The verified feed must supply every completed session spot minute,
+    # never a partial, missing, duplicate or future row.
+    times=[int(t) for t in dataset.t if t>=opening]
+    if times!=list(range(opening,cutoff)):
+        return blocked("entry_history_incomplete")
+    st,cases=_normalized_review_settings(engine,row["settings"])
+    if len(cases)!=1 or st["general"]["size_mode"]!="fixed":
+        return blocked("initial_fixed_case_required")
+    case=cases[0]
+    if len(case["legs"])>1:
+        cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
+        rules=cfg["rules"]
+        if rules["adjust"] or rules["auto_hedge"] or rules["reentry_max"]:
+            return blocked("dynamic_basket_requires_fill_replay")
+    try:
+        trades=engine.clean(engine.paper_eval(dataset,st,cutoff))
+        if not trades:return blocked("awaiting_entry_signal")
+        if len(trades)!=1 or not trades[0]["open"] or trades[0]["entry_minute"]!=cutoff-1:
+            return blocked("historical_or_competing_model_trade")
+        exchange={"N50":"NSE","BN":"NSE","SEN":"BSE"}[row["instrument"]]
+        orders=model_orders(run_id,dict(now=cutoff,execution_started_minute=cutoff-1,
+                           closed=[],today=trades),contracts,exchange)
+    except (ValueError,KeyError,TypeError,OverflowError,IndexError):
+        return blocked("entry_model_evidence_unavailable")
+    if (not orders or len(orders)!=len(case["legs"]) or
+            any(d["event"]["phase"]!="entry" or d["event"]["minute"]!=cutoff-1
+                for d in orders.values())):
+        return blocked("initial_entry_model_not_pristine")
+    candidates=[dict(candidate_id=str(key),contract=d["contract"],side=d["side"],
+                     quantity=d["quantity"],signal_minute=d["event"]["minute"])
+                for key,d in orders.items()]
+    return dict(base,state="initial_entry_signal_review",candidates=candidates,
+                session_day=state["session_day"])
+
+
+def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
+                               limit_evidence,catalog):
+    """Reserve a reviewed first single-leg intent; never submit or infer fills.
+
+    This host-only path intentionally blocks baskets until actual-fill leg
+    sequencing and exposure checks are available. Existing ledger locks hold
+    across the review, immutable revision fence and reservation.
+    """
+    from hashlib import sha256
+    from uuid import UUID
+    from datetime import datetime
+    from .pg_order_lifecycle import _live_run,_run_contract,_original_terms,stage_live_order_attempt
+    review=review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+        route=route,contracts=contracts,now=now)
+    if review["state"]!="initial_entry_signal_review":return review
+    base=dict(run_id=str(run_id),source="initial_entry_reservation",
+              execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason)
+    if len(review["candidates"])!=1:return blocked("basket_entry_requires_fill_sequence")
+    candidate=review["candidates"][0]
+    contract=candidate["contract"]
+    account=_live_run(c,owner,run_id)["execution_account_id"]
+    required={"account_id","contract","side","quantity","product","limit_price","observed_at"}
+    if not isinstance(limit_evidence,dict) or set(limit_evidence)!=required:
+        return blocked("fresh_execution_limit_required")
+    stamp=limit_evidence["observed_at"]
+    if (not isinstance(stamp,datetime) or stamp.utcoffset() is None
+            or not 0<=(now-stamp).total_seconds()<=5
+            or limit_evidence["account_id"]!=str(account)
+            or limit_evidence["contract"]!=contract
+            or limit_evidence["side"]!=candidate["side"]
+            or type(limit_evidence["quantity"]) is not int
+            or limit_evidence["quantity"]!=candidate["quantity"]
+            or limit_evidence["product"]!="MIS"):
+        return blocked("stale_or_mismatched_execution_limit")
+    matches=[row for row in catalog.values()
+             if row.get("groww_symbol")==contract["groww_symbol"]
+             and row.get("exchange")==contract["exchange"]
+             and row.get("segment")=="FNO"]
+    if len(matches)!=1:return blocked("execution_contract_mapping_unavailable")
+    leg_id=UUID(candidate["candidate_id"])
+    attempt=uuid5(run_id,"initial-entry:"+str(leg_id))
+    reference="GB"+sha256(attempt.bytes).hexdigest()[:18].upper()
+    expected=dict(reference=reference,symbol=matches[0]["trading_symbol"],
+        exchange=contract["exchange"],segment="FNO",product=limit_evidence["product"],
+        side=candidate["side"],quantity=candidate["quantity"],
+        limit_price=limit_evidence["limit_price"],session_day=review["session_day"])
+    run=_live_run(c,owner,run_id)
+    terms=_original_terms(expected)
+    exact=_run_contract(run["instrument"],terms,catalog)
+    if any(exact.get(k)!=v for k,v in contract.items() if k!="data_provider"):
+        return blocked("execution_contract_identity_mismatch")
+    staged=stage_live_order_attempt(c,owner,run_id,attempt,leg_id,0,terms,catalog)
+    return dict(base,state="reserved_for_review",attempt_id=str(attempt),leg_id=str(leg_id),
+                signal_minute=candidate["signal_minute"],terms=staged["terms"])
