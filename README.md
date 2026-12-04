@@ -913,3 +913,7 @@ Core schema `core_019` adds immutable optional T1/T2 designation and planned qua
 ### Confirmed T1/T2 replay through the shared evaluator
 
 The existing single-leg evaluator can now review subsequent exits using explicitly attributed actual fills and the original whole-lot target plan. Partial fills do not move the target stop; full confirmed target completion does. A target fill must follow an observed trigger on an earlier completed candle. Mismatched quotas, competing historical full exits, missing candle evidence, untagged reductions and ambiguous ordering remain blocked. A review returns one target's remaining allocation, not a broker order. Same-session single-leg scope only; multi-leg automated dispatch and production activation are not certified. Source and regression tests require the tested generated Builder rebuild before merge.
+
+## Confirmed multi-leg basket risk review
+
+The trusted-host `review_confirmed_basket_exit` evaluates a fixed-size, same-session basket using actual terminal entry fills and complete synchronized contract closes. The shared basket MTM rule covers gross stop-loss, target, profit lock and trailing profit; square-off uses the session/time-stop boundary. Returns read-only residual close candidates (shorts before longs), not broker orders. The host must verify the original case-leg mapping and exact candle route. Staggered entries, reductions, dynamic sizing, adjustments and competing leg/condition exits remain blocked pending full replay. No production activation; generated Builder and tests require CI.
