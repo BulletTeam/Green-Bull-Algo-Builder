@@ -98,7 +98,9 @@ def paper_live(sess):
                 if not _o.get("open"):continue
                 if _o.get("basket"):
                     LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
-                                        for lg in _o["legs"] if lg.get("exit_is_mark"))
+                                        for lg in _o["legs"] if lg.get("exit_is_mark") or
+                                        any(c["on"] and c["name"]==_o["case"] and c["basket"].get("reentry")
+                                            for c in sess["settings"]["cases"]))
                 else:
                     _p=_o["side"].split()
                     if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
@@ -336,8 +338,6 @@ def bound_basket_offsets(st):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
         if st["general"]["size_mode"]!="fixed":
             raise ValueError("Basket runtime currently requires fixed lot sizing")
-        if bk.get("reentry") and any(lg["tg"].get("on") for lg in case["legs"]):
-            raise ValueError("Partial basket targets with re-entry are not supported yet")
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
