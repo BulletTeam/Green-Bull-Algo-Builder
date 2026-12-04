@@ -196,13 +196,14 @@ def read_observed_basket_state(c,owner,account,legs):
 
 
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
-                                  dataset_digest,instrument,name,route,session_day):
+                                  dataset_digest,instrument,name,route,session_day,active=False):
     """Register an explicitly identified, stopped observation-only run.
 
     Trusted host only. No strategy start, dispatch permission or simulated fills.
     The host must have selected the real strategy revision and original route.
     """
     from datetime import date
+    if type(active) is not bool:raise ValueError("invalid live run mode")
     from routing_preferences import parse
     import re
     if (not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id))
@@ -230,13 +231,24 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
     if providers!=route.get("providers") or providers["execution_account_id"]!="groww":
         raise ValueError("unsupported execution account")
     _observed_scope(c,owner,run_id)
-    snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_observation_only",
+    if active:
+        from .execution_safety import describe,policy_blockers
+        policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
+            WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=selected["execution_account_id"]).mappings().first()
+        blockers=policy_blockers(describe(policy),1,Decimal("0"))
+        if blockers:raise Denied(blockers[0])
+        if q(c,"""SELECT 1 FROM gb_private.strategy_runs WHERE owner_id=:u
+            AND execution_account_id=:a AND execution_mode='live' AND status='running' AND run_id<>:r""",
+            u=owner,a=selected["execution_account_id"],r=run_id).scalar():
+            raise Denied("live_account_already_running")
+    status="running" if active else "interrupted"
+    snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_supervisor" if active else "live_observation_only",
                   session_day=session_day,live_orders_enabled=False,execution_eligible=False)
     prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
     if prior is not None:
-        if (prior["execution_mode"]!="live" or prior["status"]!="interrupted" or not prior["stop_requested"]
+        if (prior["execution_mode"]!="live" or prior["status"]!=status or prior["stop_requested"]!=(not active)
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
@@ -247,10 +259,10 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
          execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
          route_binding,dataset_digest,snapshot,status,stop_requested)
          VALUES(:u,:r,:s,:rev,'live',:inst,:data,:backup,:account,CAST(:route AS jsonb),:digest,
-         CAST(:snapshot AS jsonb),'interrupted',true)""",u=owner,r=run_id,s=strategy_id,rev=strategy_revision,
+         CAST(:snapshot AS jsonb),:status,:stop)""",u=owner,r=run_id,s=strategy_id,rev=strategy_revision,
          inst=instrument,data=selected["data_account_id"],backup=selected["backup_account_id"],
          account=selected["execution_account_id"],route=json.dumps(route,allow_nan=False),
-         digest=dataset_digest,snapshot=json.dumps(snapshot,allow_nan=False))
+         digest=dataset_digest,snapshot=json.dumps(snapshot,allow_nan=False),status=status,stop=not active)
     return snapshot
 
 
@@ -260,10 +272,53 @@ def _live_run(c,owner,run_id):
          FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
          u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
-    if (row["execution_mode"]!="live" or row["status"]!="interrupted" or not row["stop_requested"]
-            or row["snapshot"].get("source")!="live_observation_only"):
-        raise ValueError("not a stopped live observation run")
+    source=row["snapshot"].get("source")
+    observation=source=="live_observation_only" and row["status"]=="interrupted" and row["stop_requested"]
+    active=source=="live_supervisor" and (row["status"]=="running" or
+        row["status"]=="stopped" and row["stop_requested"])
+    if row["execution_mode"]!="live" or not (observation or active):
+        raise ValueError("not a live ledger run")
     return row
+
+
+def require_active_live_run(c,owner,run_id,*,entry=False):
+    """A retained observation ledger is never a real submission permit."""
+    run=_live_run(c,owner,run_id)
+    if run["snapshot"].get("source")!="live_supervisor" or run["status"]!="running":
+        raise Denied("live_run_not_active")
+    if entry and (run["stop_requested"] or run["snapshot"].get("_basket_abort")):
+        raise Denied("live_run_stopping")
+    return run
+
+
+def request_active_live_stop(c,owner,run_id,now):
+    """Latch stop under the owner ledger lock; never erase actual exposure."""
+    from datetime import datetime
+    if not isinstance(now,datetime) or now.utcoffset() is None:raise ValueError("aware stop clock required")
+    run=_live_run(c,owner,run_id)
+    if run["snapshot"].get("source")!="live_supervisor":raise Denied("live_run_not_active")
+    if run["status"]=="running":
+        snap=dict(run["snapshot"])
+        snap.setdefault("_basket_abort",dict(reason="operator_abort",requested_at=now.isoformat()))
+        state=read_live_run_state(c,owner,run_id)
+        flat=not state["pending_bindings"] and all(l["remaining_quantity"]==0 for l in state["legs"])
+        status="stopped" if flat else "running"
+        if not run["stop_requested"] or status=="stopped":
+            q(c,"""UPDATE gb_private.strategy_runs SET snapshot=CAST(:p AS jsonb),status=:s,
+                stop_requested=true,version=version+1,updated_at=clock_timestamp()
+                WHERE owner_id=:u AND run_id=:r AND status='running'""",
+                p=json.dumps(snap,allow_nan=False),s=status,u=owner,r=run_id)
+    else:status=run["status"]
+    return dict(run_id=str(run_id),checkpoint_status=status,stop_requested=True,
+        worker_acknowledged=status=="stopped",live_orders_enabled=False)
+
+
+def finish_active_live_stop(c,owner,run_id,now):
+    run=require_active_live_run(c,owner,run_id)
+    if not run["stop_requested"]:return False
+    state=read_live_run_state(c,owner,run_id)
+    if state["pending_bindings"] or any(l["remaining_quantity"] for l in state["legs"]):return False
+    return request_active_live_stop(c,owner,run_id,now)["checkpoint_status"]=="stopped"
 
 
 def _original_terms(expected):
@@ -322,6 +377,7 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
                 or not 1<=target_quantity<=999999999 or event_index==0):
             raise ValueError("invalid exit target attribution")
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
+    if run["snapshot"].get("source")=="live_supervisor":require_active_live_run(c,owner,run_id,entry=event_index==0)
     terms=_original_terms(expected)
     if terms["session_day"]!=run["snapshot"]["session_day"]:
         raise ValueError("run session day mismatch")
@@ -453,7 +509,7 @@ def read_live_run_state(c,owner,run_id):
     cancel_states={str(row["attempt_id"]):cancel_projection(cancels[str(row["attempt_id"])],row["version"],row["observation"])
         for row in rows if str(row["attempt_id"]) in cancels}
     return dict(state,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
-                recorded_attempts=len(rows),worker_liveness="not_started",
+                recorded_attempts=len(rows),worker_liveness="not_checked" if run["snapshot"].get("source")=="live_supervisor" else "not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
                 basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
@@ -501,7 +557,7 @@ def record_live_review_checkpoint(c,owner,run_id,state,review):
         SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
             version=version+1,updated_at=clock_timestamp()
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-          AND status='interrupted' AND stop_requested
+          AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
           AND COALESCE(snapshot->'_live_review_checkpoint','null'::jsonb)=CAST(:prior AS jsonb)
         RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
         prior=json.dumps(prior,allow_nan=False)).scalar()
@@ -638,7 +694,8 @@ def next_pending_live_attempt(c,owner,session_day,after=None):
           WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1
         ) o ON true
         WHERE a.owner_id=:u AND a.session_day=:d AND r.execution_mode='live'
-          AND r.status='interrupted' AND r.stop_requested AND r.snapshot->>'source'='live_observation_only'
+          AND ((r.status='interrupted' AND r.stop_requested AND r.snapshot->>'source'='live_observation_only')
+            OR (r.status='running' AND r.snapshot->>'source'='live_supervisor'))
           AND (o.observation IS NULL OR o.observation->>'state' NOT IN ('filled','cancelled','rejected'))
         ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR a.attempt_id>CAST(:after AS uuid) THEN 0 ELSE 1 END,a.attempt_id
         LIMIT 1""",u=owner,d=session_day,after=after).mappings().first()

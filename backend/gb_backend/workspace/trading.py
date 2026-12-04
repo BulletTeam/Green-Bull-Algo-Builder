@@ -169,8 +169,10 @@ class TradingMixin:
 
     def paper_strategy_templates(self,token):
         from pg_paper_start import templates
+        from gb_backend.execution.live_dispatch import live_runtime_available
         with self.workspace(token) as (c,owner):
             return {**templates(c,owner),"warmup_configured":callable(getattr(self,"paper_warmup",None)),
+                    "live_start_available":live_runtime_available(self),
                     "live_orders_enabled":False}
 
 
@@ -194,6 +196,23 @@ class TradingMixin:
                 strategy_id=template["strategy_id"],snapshot_hash=b["snapshot_hash"],instrument=template["instrument"])
         except IntegrityError:
             raise Denied("paper_run_limit_reached") from None
+
+
+    def start_live_template(self,token,b):
+        """Explicit authenticated start; never convert a Paper run to Live."""
+        from uuid import uuid4
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        from gb_backend.execution.live_reconciliation import register_saved_live_supervisor
+        if b.get("confirm_live") is not True:raise Denied("explicit_live_confirmation_required")
+        if not live_runtime_available(self):raise Denied("live_mutations_disabled")
+        if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
+        owner,route,_=self._bind_paper_worker(token,b["route"])
+        rid=uuid4()
+        try:
+            register_saved_live_supervisor(self,owner,rid,strategy_id=uid(b["strategy_id"]),
+                strategy_revision=b["snapshot_hash"],route=route,active=True,session_token=token)
+        except IntegrityError:raise Denied("live_account_already_running") from None
+        return dict(run_id=str(rid),execution_mode="live",live_orders_enabled=True)
 
 
     def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
@@ -252,7 +271,13 @@ class TradingMixin:
     def stop_bound_paper_run(self,token,b):
         from pg_paper_checkpoints import request_stop
         with self.workspace(token) as (c,owner):
-            return request_stop(c,owner,uid(b["run_id"]))
+            rid=uid(b["run_id"])
+            row=q(c,"""SELECT execution_mode,snapshot->>'source' AS source FROM gb_private.strategy_runs
+                WHERE owner_id=:u AND run_id=:r""",u=owner,r=rid).mappings().first()
+            if row and row["execution_mode"]=="live" and row["source"]=="live_supervisor":
+                from gb_backend.execution.pg_order_lifecycle import request_active_live_stop
+                return request_active_live_stop(c,owner,rid,self.groww_sessions.clock())
+            return request_stop(c,owner,rid)
 
 
     def bound_paper_chart(self,token,b):

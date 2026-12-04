@@ -12,6 +12,7 @@ def app_factory():
     # Operator assertion only after independent provider/exchange entitlement verification.
     auth.diagnostic_feed_sharing_authorized=os.environ.get("GB_RUN_DIAGNOSTIC_FEED_SHARE")=="authorized"
     auth.live_execution_preflight=os.environ.get("GB_LIVE_EXECUTION_PREFLIGHT")=="readonly"
+    auth.live_execution_enabled=os.environ.get("GB_LIVE_EXECUTION")=="authorized"
     # Explicit enablement; runtime reads only PostgreSQL, never local archives.
     if os.environ.get("GB_PAPER_WARMUP")=="postgresql":
         from pg_paper_start import PostgresWarmup
@@ -21,15 +22,19 @@ def app_factory():
         worker=None
         try:
             review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
-            full=review_mode=="full_readonly"
+            from gb_backend.execution.live_dispatch import live_runtime_available
+            active=live_runtime_available(auth)
+            if auth.live_execution_enabled and not active:
+                raise RuntimeError("Live execution requested without certified provider and account risk authority")
+            full=review_mode=="full_readonly" or active
             live=os.environ.get("GB_LIVE_RECONCILIATION")=="readonly" or full
             paper=os.environ.get("GB_PAPER_RECOVERY")=="auto"
-            review=review_mode in ("readonly","full_readonly")
+            review=review_mode in ("readonly","full_readonly") or active
             if (paper or full) and not callable(getattr(auth,"paper_warmup",None)):
                 raise RuntimeError("Automatic recovery and full strategy review require PostgreSQL warmup")
             if live or paper or review:
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
-                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review,full_review=full)
+                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review,full_review=full,active_execution=active)
                 worker.start()
             yield
         finally:

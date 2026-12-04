@@ -298,3 +298,22 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertEqual(checkpoint.call_args.args[-1]["state"],"quote_margin_observed")
             self.auth.read_saved_execution_preflight.return_value["account_id"]=str(self.a)
             self.assertEqual(supervise_saved_live_run(self.auth,self.a,self.run)["state"],"execution_preflight_unavailable")
+
+
+    def test_certified_execution_proof_rejects_diagnostic_and_stale_scope(self):
+        from gb_backend.execution.live_dispatch import validate_certified_limit,live_runtime_available
+        from datetime import timedelta
+        now=self.worker.clock()
+        candidate=dict(contract={"trading_symbol":"TEST"},side="buy",quantity=50,product="MIS")
+        report=dict(account_id=str(self.b),contract=candidate["contract"],side="buy",quantity=50,
+            margin_pass=True,account_identity_matched=True,depth_timestamp_verified=False,
+            account_risk_verified=True,credential_binding="fixture",limit_price="100.05",observed_at=now.isoformat())
+        self.assertFalse(live_runtime_available(self.auth))
+        with self.assertRaisesRegex(Denied,"execution_preflight_not_certified"):
+            validate_certified_limit(report,self.b,candidate,now)
+        report["depth_timestamp_verified"]=True
+        self.assertEqual(validate_certified_limit(report,self.b,candidate,now)["product"],"MIS")
+        with self.assertRaisesRegex(Denied,"execution_preflight_stale"):
+            validate_certified_limit(report,self.b,candidate,now+timedelta(seconds=6))
+        with self.assertRaisesRegex(Denied,"execution_preflight_not_certified"):
+            validate_certified_limit(report,self.a,candidate,now)

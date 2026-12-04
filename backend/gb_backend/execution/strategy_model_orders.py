@@ -516,7 +516,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
             SET snapshot=jsonb_set(snapshot,'{_initial_basket_plan}',CAST(:p AS jsonb)),
                 version=version+1,updated_at=clock_timestamp()
             WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-              AND status='interrupted' AND stop_requested
+              AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
               AND NOT (snapshot ? '_initial_basket_plan') RETURNING version""",
             u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
         if changed is None:raise ValueError("basket entry checkpoint conflict")

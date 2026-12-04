@@ -96,7 +96,7 @@ def dispatch_state(c,owner,attempt_id):
                 execution_eligible=False,live_orders_enabled=False)
 
 
-def _dispatch_once(workspace,owner,attempt_id,submit,clock):
+def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
     """Trusted coordinator, caller must independently authorize any transport.
 
     The database transaction commits the claim before the single adapter call.
@@ -106,7 +106,9 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock):
     """
     claim_id=uuid4()
     with workspace(owner) as c:
-        attempt=claim_dispatch(c,owner,attempt_id,claim_id,clock())
+        now=clock()
+        if authorize is not None:authorize(c,now)
+        attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
     try:
         ack=normalize_ack(attempt["terms"],submit(owner,attempt["account_id"],attempt["terms"]))
     except Exception:
@@ -116,9 +118,115 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock):
         return dispatch_state(c,owner,attempt_id)
 
 
-def submit_reserved_live_attempt(*args,**kwargs):
-    """Production entry deliberately closed; stopped observation runs never send."""
-    raise Denied("live_mutations_disabled")
+def live_runtime_available(auth):
+    """Configuration alone cannot enable real money execution."""
+    from groww_readonly import LIVE_MUTATIONS_CERTIFIED
+    return (LIVE_MUTATIONS_CERTIFIED is True and getattr(auth,"live_execution_enabled",False) is True
+        and callable(getattr(auth,"certified_live_account_risk",None))
+        and callable(getattr(auth,"paper_warmup",None)))
+
+
+def validate_certified_limit(report,account,candidate,now):
+    """Exact execution-account proof; readonly depth is not a send permit."""
+    if not isinstance(report,dict):raise Denied("execution_preflight_unavailable")
+    contract={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
+    if (report.get("account_id")!=str(account) or report.get("contract")!=contract
+            or report.get("side")!=candidate["side"] or report.get("quantity")!=candidate["quantity"]
+            or report.get("margin_pass") is not True or report.get("account_identity_matched") is not True
+            or report.get("depth_timestamp_verified") is not True
+            or report.get("account_risk_verified") is not True
+            or not isinstance(report.get("credential_binding"),str)):
+        raise Denied("execution_preflight_not_certified")
+    try:stamp=datetime.fromisoformat(report["observed_at"])
+    except (KeyError,TypeError,ValueError):raise Denied("execution_preflight_stale") from None
+    if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=5:
+        raise Denied("execution_preflight_stale")
+    from decimal import InvalidOperation
+    try:price=Decimal(report["limit_price"])
+    except (KeyError,TypeError,ValueError,InvalidOperation):raise Denied("execution_limit_invalid") from None
+    if not price.is_finite() or price<=0:raise Denied("execution_limit_invalid")
+    return dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
+        quantity=candidate["quantity"],limit_price=format(price,"f"),observed_at=stamp,
+        **({"product":candidate["product"]} if "product" in candidate else {}))
+
+
+def _authorize_reserved_submission(c,owner,attempt_id,report,now):
+    from .pg_order_lifecycle import require_active_live_run,read_live_run_state
+    attempt=read_live_attempt(c,owner,attempt_id)
+    require_active_live_run(c,owner,attempt["run_id"],entry=attempt["event_index"]==0)
+    terms=attempt["terms"];local=now.astimezone(IST)
+    if local.date().isoformat()!=terms["session_day"]:
+        raise Denied("dispatch_session_changed")
+    if not 555<=local.hour*60+local.minute<930:raise Denied("outside_regular_session")
+    candidate=dict(contract=attempt["contract"],side=terms["side"],quantity=terms["quantity"])
+    proof=validate_certified_limit(report,attempt["account_id"],candidate,now)
+    if Decimal(proof["limit_price"])!=Decimal(terms["limit_price"]):raise Denied("execution_limit_changed")
+    if read_live_run_state(c,owner,attempt["run_id"])["pending_bindings"]!=[str(attempt_id)]:
+        raise Denied("pending_reconciliation")
+    row=q(c,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
+        WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=attempt["account_id"]).mappings().first()
+    with localcontext() as ctx:
+        ctx.prec=40
+        blockers=policy_blockers(describe(row),terms["quantity"],Decimal(terms["limit_price"])*terms["quantity"])
+    if blockers:raise Denied(blockers[0])
+    return attempt
+
+
+def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=None):
+    """Resolve the saved execution account only after its durable claim.
+    Never take broker credentials or order terms from the browser.
+    """
+    from hashlib import sha256
+    from .pg_order_lifecycle import require_active_live_run,read_observed_order
+    from gb_backend.workspace import shared
+    from groww_readonly import submit_limit_order,cancel_limit_order
+    import requests
+    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+    try:
+        with auth.paper_worker_workspace(owner) as c:
+            attempt=read_live_attempt(c,owner,attempt_id)
+            if attempt["account_id"]!=account:raise Denied("execution_account_changed")
+            require_active_live_run(c,owner,attempt["run_id"],entry=action=="submit" and attempt["event_index"]==0)
+            if action=="submit":
+                _authorize_reserved_submission(c,owner,attempt_id,report,auth.groww_sessions.clock())
+                if attempt["terms"]!=terms or dispatch_state(c,owner,attempt_id)["state"]!="unknown":
+                    raise Denied("dispatch_claim_mismatch")
+            elif action=="cancel":
+                if read_observed_order(c,owner,attempt_id)["terms"]!=terms or read_cancel_state(c,owner,attempt_id)["state"]!="unknown":
+                    raise Denied("cancel_claim_mismatch")
+            else:raise ValueError("unsupported active mutation")
+            row=q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+                FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                 ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                WHERE a.owner_id=:u AND a.account_id=:a AND a.provider='groww'""",u=owner,a=account).mappings().first()
+            if row is None or row["groww_session"] is None:raise Denied("connect_saved_broker_first")
+            envelope=bytes(row["envelope"]);issued=bytes(row["groww_session"])
+            if action=="submit" and report["credential_binding"]!=sha256(envelope+issued).hexdigest():
+                raise Denied("execution_credentials_changed")
+            status=auth.groww_sessions.read(owner,account,envelope,issued)
+            if status is None:raise Denied("connect_saved_broker_first")
+            ucc=row["canonical_account_id"]
+        def clock():
+            now=auth.groww_sessions.clock()
+            if action=="submit":
+                validate_certified_limit(report,account,dict(contract=attempt["contract"],
+                    side=terms["side"],quantity=terms["quantity"]),now)
+            return now
+        with requests.Session() as session:
+            session.trust_env=False
+            method=submit_limit_order if action=="submit" else cancel_limit_order
+            return method(session,status.access,ucc,terms,clock=clock)
+    finally:shared.GROWW_FETCH_LOCK.release()
+
+
+def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,report=None):
+    """Active-run dispatch through the existing one-shot journal."""
+    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
+    return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,
+        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
+        auth.groww_sessions.clock,authorize=lambda c,n:_authorize_reserved_submission(c,owner,attempt_id,report,n))
 
 
 def _write_cancel_journal(c,owner,run_id,prior,updated):
@@ -128,7 +236,7 @@ def _write_cancel_journal(c,owner,run_id,prior,updated):
         SET snapshot=jsonb_set(snapshot,'{_live_cancel_journal}',CAST(:p AS jsonb)),
             version=version+1,updated_at=clock_timestamp()
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-          AND status='interrupted' AND stop_requested
+          AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
           AND COALESCE(snapshot->'_live_cancel_journal','{}'::jsonb)=CAST(:prior AS jsonb)
         RETURNING version""",u=owner,r=run_id,p=json.dumps(updated,allow_nan=False),
         prior=json.dumps(prior,allow_nan=False)).scalar()
@@ -212,11 +320,13 @@ def read_cancel_state(c,owner,attempt_id):
     return cancel_projection(record,bound["version"],bound["observation"])
 
 
-def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel"):
+def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",authorize=None):
     """Commit the cancellation claim before one adapter call; never resend."""
     claim_id=uuid4()
     with workspace(owner) as c:
-        bound=claim_cancel(c,owner,attempt_id,claim_id,clock(),purpose=purpose)
+        now=clock()
+        if authorize is not None:authorize(c,now)
+        bound=claim_cancel(c,owner,attempt_id,claim_id,now,purpose=purpose)
     try:
         ack=normalize_ack(bound["terms"],cancel(owner,bound["account_id"],bound["terms"]))
         if ack["order_id"]!=bound["terms"]["order_id"]:raise ValueError("wrong cancellation order")
@@ -227,6 +337,14 @@ def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel"):
         return read_cancel_state(c,owner,attempt_id)
 
 
-def cancel_reserved_live_attempt(*args,**kwargs):
-    """Production cancellation entry is closed pending broker certification."""
-    raise Denied("live_mutations_disabled")
+def cancel_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,purpose="cancel"):
+    """Cancel only an active run's observed open order."""
+    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
+    from .pg_order_lifecycle import require_active_live_run
+    def authorize(c,now):
+        attempt=read_live_attempt(c,owner,attempt_id)
+        require_active_live_run(c,owner,attempt["run_id"])
+    return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,
+        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
+        auth.groww_sessions.clock,purpose=purpose,authorize=authorize)

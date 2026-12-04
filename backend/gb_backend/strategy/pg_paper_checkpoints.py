@@ -43,7 +43,7 @@ def allocate_paper_slot(c,owner):
     q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="paper-slot:"+str(owner))
     slot=q(c,"""SELECT n FROM generate_series(1,:cap) n
         WHERE NOT EXISTS (SELECT 1 FROM gb_private.strategy_runs r
-          WHERE r.owner_id=:u AND r.status='running' AND r.paper_slot=n)
+          WHERE r.owner_id=:u AND r.execution_mode='paper' AND r.status='running' AND r.paper_slot=n)
         ORDER BY n LIMIT 1""",u=owner,cap=MAX_ACTIVE_PAPER_RUNS).scalar()
     if slot is None:raise Denied("paper_run_limit_reached")
     return slot
@@ -51,7 +51,7 @@ def allocate_paper_slot(c,owner):
 
 def list_runs(c,owner):
     rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
-                  status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
+                  execution_mode='paper' AND status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
                   snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
                   ORDER BY (status='running') DESC,updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
     return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),

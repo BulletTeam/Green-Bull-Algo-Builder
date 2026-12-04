@@ -101,7 +101,9 @@ class GrowwMixin:
                     clock=self.groww_sessions.clock)
             if binding()[:6]!=(account,instrument,day,ucc,envelope,issued):
                 raise Denied("stale_or_missing")
-            return dict(report,account_id=str(account),contract=exact,side=side,quantity=qty)
+            from hashlib import sha256
+            return dict(report,account_id=str(account),contract=exact,side=side,quantity=qty,
+                credential_binding=sha256(envelope+issued).hexdigest())
         except NeoError as exc:
             raise Denied("groww_"+str(exc)) from None
         finally:shared.GROWW_FETCH_LOCK.release()
