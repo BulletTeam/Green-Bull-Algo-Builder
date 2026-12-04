@@ -98,7 +98,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
-def backtest(D, raw, light=False, progress=None, now=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -567,7 +567,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
         if not etimes:
             continue
         try:
-            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs, time_stop=cs["time_stop"], now=now)
+            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs,
+                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0))
         except ValueError as e_:
             skipped["বাস্কেট: %s" % e_] = 1
             continue
