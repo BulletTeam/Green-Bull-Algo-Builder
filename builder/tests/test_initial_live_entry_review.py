@@ -6,7 +6,7 @@ from uuid import uuid4
 import test_groww_paper_runtime as runtime
 from groww_paper_candles import IST
 from gb_backend.execution import pg_order_lifecycle as ledger
-from gb_backend.execution.strategy_model_orders import review_initial_live_entry
+from gb_backend.execution.strategy_model_orders import review_initial_live_entry, reserve_initial_live_entry
 
 gb=runtime.gb
 
@@ -79,3 +79,40 @@ class InitialEntryReviewTests(unittest.TestCase):
         trades[0]["entry_minute"]-=1
         with patch.object(gb,"paper_eval",return_value=trades):
             self.assertEqual(self.review()["state"],"historical_or_competing_model_trade")
+
+
+    def test_reservation_uses_independent_fresh_limit_and_exact_catalog(self):
+        account=uuid4()
+        model=self.review()["candidates"][0]
+        limit=dict(account_id=str(account),contract=model["contract"],side=model["side"],
+                   quantity=model["quantity"],product="MIS",limit_price="101.05",observed_at=self.now)
+        master=runtime.catalog()
+        with patch.object(ledger,"_live_run",return_value=dict(execution_account_id=account,instrument="N50")), \
+                patch.object(ledger,"q",return_value=self.db), \
+                patch.object(ledger,"_confirmed_review_state",return_value=self.state), \
+                patch.object(ledger,"stage_live_order_attempt",side_effect=lambda *a,**k:dict(terms=a[6])) as stage:
+            def reserve(evidence,cat=master):
+                return reserve_initial_live_entry(None,self.owner,self.run,
+                    engine=gb,dataset=self.dataset,route=self.route,contracts=self.contracts,
+                    now=self.now,limit_evidence=evidence,catalog=cat)
+            self.assertEqual(reserve({})["state"],"fresh_execution_limit_required")
+            for change in (dict(observed_at=self.now-timedelta(seconds=6)),
+                           dict(account_id=str(uuid4())),dict(side="sell"),
+                           dict(quantity=130),dict(product="NRML")):
+                self.assertEqual(reserve(dict(limit,**change))["state"],"stale_or_mismatched_execution_limit")
+            wrong={k:dict(v) for k,v in master.items()}
+            wrong["NSE-FIXTURE-CE"]["exchange_token"]="999"
+            self.assertEqual(reserve(limit,wrong)["state"],"execution_contract_identity_mismatch")
+            self.assertEqual(stage.call_count,0)
+            result=reserve(limit)
+            self.assertEqual(result["state"],"reserved_for_review")
+            self.assertEqual(result["terms"]["limit_price"],"101.05")
+            self.assertEqual(result["terms"]["symbol"],"FIXTURECE")
+            self.assertEqual(result["terms"]["quantity"],65)
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertEqual(stage.call_args.args[5],0)
+            self.assertEqual(stage.call_count,1)
+            self.state["recorded_attempts"]=1
+            self.state["pending_bindings"]=[result["attempt_id"]]
+            self.assertEqual(reserve(limit)["state"],"pending_reconciliation")
+            self.assertEqual(stage.call_count,1)
