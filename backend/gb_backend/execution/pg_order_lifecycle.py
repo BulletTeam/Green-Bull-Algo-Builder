@@ -311,21 +311,25 @@ def _run_contract(instrument,terms,catalog):
                 strike=format(strike.normalize(),"f"),lot_size=int(lot),tick_size=format(tick.normalize(),"f"))
 
 
-def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expected,catalog):
+def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expected,catalog,*,target_tag=None,target_quantity=None):
     """Persist original terms BEFORE any order transport, with no send authority."""
     if (not isinstance(attempt_id,UUID) or not isinstance(leg_id,UUID)
             or type(event_index) is not int or not 0<=event_index<=128):
         raise ValueError("invalid live attempt identity")
+    if target_tag is not None or target_quantity is not None:
+        if (target_tag not in ("T1","T2") or type(target_quantity) is not int
+                or not 1<=target_quantity<=999999999 or event_index==0):
+            raise ValueError("invalid exit target attribution")
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
     terms=_original_terms(expected)
     if terms["session_day"]!=run["snapshot"]["session_day"]:
         raise ValueError("run session day mismatch")
     contract=_run_contract(run["instrument"],terms,catalog)
-    prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract
+    prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
         u=owner,b=attempt_id).mappings().first()
     checked=dict(run_id=run_id,account_id=account,leg_id=leg_id,event_index=event_index,
-                 terms=terms,contract=contract)
+                 terms=terms,contract=contract,target_tag=target_tag,target_quantity=target_quantity)
     if prior is not None:
         if dict(prior)!=checked:raise ValueError("live attempt identity conflict")
         return checked
@@ -352,17 +356,33 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
         leg=next(x for x in state["legs"] if x["leg_id"]==str(leg_id))
         validate_confirmed_exit(leg["entry_side"],leg["remaining_quantity"],
             terms["side"],terms["quantity"],pending=bool(leg["pending_bindings"]))
+        if target_tag is not None:
+            lot=contract["lot_size"]
+            progress=leg["target_progress"]
+            if leg["entry_quantity"]%lot or target_quantity%lot:
+                raise ValueError("target requires whole-lot allocation")
+            if any(a["target_tag"] is None and (a["filled_quantity"] or 0)>0 for a in leg["exit_attempts"]):
+                raise ValueError("unattributed prior exit fill")
+            previous=progress.get(target_tag)
+            if previous is not None and previous["planned_quantity"]!=target_quantity:
+                raise ValueError("target allocation immutable")
+            total=target_quantity+sum(p["planned_quantity"] for tag,p in progress.items() if tag!=target_tag)
+            if total>leg["entry_quantity"]-lot:
+                raise ValueError("target allocation must retain one runner lot")
+            filled=previous["confirmed_filled_quantity"] if previous else 0
+            if terms["quantity"]>target_quantity-filled:
+                raise ValueError("target quantity exceeded")
     q(c,"""INSERT INTO gb_private.broker_run_attempts(owner_id,run_id,account_id,attempt_id,
-         leg_id,event_index,session_day,order_reference,terms,contract)
-         VALUES(:u,:r,:a,:b,:leg,:idx,CAST(:d AS date),:ref,CAST(:t AS jsonb),CAST(:contract AS jsonb))""",
+         leg_id,event_index,session_day,order_reference,terms,contract,target_tag,target_quantity)
+         VALUES(:u,:r,:a,:b,:leg,:idx,CAST(:d AS date),:ref,CAST(:t AS jsonb),CAST(:contract AS jsonb),:tag,:target_qty)""",
          u=owner,r=run_id,a=account,b=attempt_id,leg=leg_id,idx=event_index,d=terms["session_day"],
-         ref=terms["reference"],t=json.dumps(terms),contract=json.dumps(contract))
+         ref=terms["reference"],t=json.dumps(terms),contract=json.dumps(contract),tag=target_tag,target_qty=target_quantity)
     return checked
 
 
 def read_live_attempt(c,owner,attempt_id):
     _observed_scope(c,owner,attempt_id)
-    row=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract
+    row=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
          FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
          u=owner,b=attempt_id).mappings().first()
     if row is None:raise Denied("not_found")
@@ -374,7 +394,7 @@ def read_live_run_state(c,owner,run_id):
     """All reserved attempts, including those with no broker response yet."""
     from .order_intents import project_observed_basket
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
-    rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,
+    rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,a.target_tag,a.target_quantity,
         b.terms,b.account_id,o.version,o.observation,
         d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
         FROM gb_private.broker_run_attempts a
@@ -386,7 +406,7 @@ def read_live_run_state(c,owner,run_id):
         WHERE a.owner_id=:u AND a.run_id=:r ORDER BY a.leg_id,a.event_index LIMIT 513""",
         u=owner,r=run_id).mappings().all()
     if len(rows)>512:raise ValueError("live run attempt capacity")
-    legs={};contracts={}
+    legs={};contracts={};targets={}
     for row in rows:
         terms=row["terms"]
         if terms is None:
@@ -398,12 +418,28 @@ def read_live_run_state(c,owner,run_id):
         if row["leg_id"] in contracts and contracts[row["leg_id"]]!=row["contract"]:
             raise ValueError("live run contract changed")
         contracts[row["leg_id"]]=row["contract"]
+        targets[str(row["attempt_id"])]=(row["target_tag"],row["target_quantity"])
         leg.append(dict(binding_id=row["attempt_id"],account_id=account,terms=terms,
                         version=row["version"],observation=row["observation"]))
     if legs:
         state=project_observed_basket(account,[dict(leg_id=lid,entry=items[0],exits=items[1:])
                                              for lid,items in legs.items()])
-        for item in state["legs"]:item["contract_identity"]=contracts[UUID(item["leg_id"])]
+        for item in state["legs"]:
+            item["contract_identity"]=contracts[UUID(item["leg_id"])]
+            progress={}
+            for attempt in item["exit_attempts"]:
+                tag,planned=targets[attempt["binding_id"]]
+                attempt.update(target_tag=tag,target_quantity=planned)
+                if tag is None:continue
+                p=progress.setdefault(tag,dict(planned_quantity=planned,confirmed_filled_quantity=0,pending=False))
+                if p["planned_quantity"]!=planned:raise ValueError("inconsistent target allocation")
+                p["confirmed_filled_quantity"]+=attempt["filled_quantity"] or 0
+                p["pending"]|=not attempt["terminal"]
+                if p["confirmed_filled_quantity"]>planned:raise ValueError("target fill exceeds allocation")
+            for p in progress.values():
+                p["remaining_quantity"]=p["planned_quantity"]-p["confirmed_filled_quantity"]
+                p["complete"]=p["remaining_quantity"]==0 and not p["pending"]
+            item["target_progress"]=progress
     else:
         state=dict(source="selected_broker_basket_observations",account_id=str(account),
                    session_day=run["snapshot"]["session_day"],legs=[],markers=[],pending_bindings=[],
