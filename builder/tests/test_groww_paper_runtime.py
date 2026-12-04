@@ -377,6 +377,48 @@ class GrowwBuilderTests(unittest.TestCase):
             self.assertTrue(gb.bound_basket_offsets(st))
             self.assertEqual(gb.bound_basket_dynamic(st),[("CE",1,"near"),("PE",1,"near")])
 
+    def test_basket_points_rr_step_trailing_and_recost_controls(self):
+        d=gb.day_int("2026-12-03");e=gb.day_int("2026-12-10");te=d*1440+556
+        D=gb.Data();D.t=gb.np.arange(te,te+3,dtype="int64")
+        D.o=D.c=gb.np.full(3,24000.);D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(3,10.)
+        D._bars={};D._cache={};gb._spot_finish(D,lambda *args:None,view=True);D.base=1
+        def series(o,h,l,c):
+            return (D.t,*(gb.np.array(x,dtype=float) for x in (o,h,l,c)))
+        D.opt={(e,"CE",24000.):series([100,125,110],[125,135,115],[99,110,90],[120,130,100]),
+               (e,"PE",24000.):series([100,100,100],[101,101,101],[99,99,99],[100,100,100])}
+        D.opt_liq={k:(gb.np.full(3,100.),None,1) for k in D.opt}
+        D.opt_contract_lot={k:65 for k in D.opt};D.exp_lot={e:65}
+        D.exp_range={e:(te,te+2)};D.strikes={};gb._opt_finish(D,lambda *args:None)
+        D._strict_paper=True
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,lots=1,win_from="09:16",sqoff="09:25",slip=0,
+                                                brokerage=0,charges_pct=0),
+                cases=[dict(name="Points",trigger="time",entry_time="09:16",basket=dict(reentry_mode="recost"),
+                    legs=[dict(action="BUY",opt="CE",sl=dict(mode="pts",val=20),tp=dict(mode="rr",val=3),
+                               trail=dict(mode="step",unit="pts",trig=10,move=10)),
+                          dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            cfg=gb.unified_to_sell_cfg(st,st["cases"][0])
+            self.assertEqual(cfg["rules"]["reentry_mode"],"recost")
+            def trade(now):
+                return gb.sell_backtest(D,cfg,only_day=d,now=now)["trades"][0]
+            self.assertTrue(trade(te+2)["legs"][0]["exit_is_mark"])
+            # Initial SL 80; first high 125 -> SL 100; second high
+            # 135 -> SL 110. Only the third candle may hit 110.
+            closed=trade(te+3)["legs"][0]
+            self.assertEqual((closed["exit"],closed["why"],closed["pnl"]),(110,"Leg SL",650))
+            cfg["legs"][0]["trail"]["mode"]="none"
+            cfg["legs"][0]["tp_mode"]="pts";cfg["legs"][0]["tp"]=25
+            self.assertEqual(trade(te+1)["legs"][0]["exit"],125)
+            cfg["legs"][0]["tp_mode"]="rr";cfg["legs"][0]["tp"]=3
+            cfg["legs"][0]["sl_mode"]="none"
+            with self.assertRaisesRegex(ValueError,"RR target requires"):
+                trade(te+1)
+            cfg["legs"][0]["sl_mode"]="pts"
+            cfg["legs"][0]["trail"]=dict(mode="step",unit="pts",trig=10,move=11)
+            with self.assertRaisesRegex(ValueError,"step trailing"):
+                trade(te+1)
+
     def test_basket_sizing_uses_closed_case_equity_and_caps_whole_units(self):
         cfg=gb.sell_norm(dict(general=dict(capital=100000),
             size=dict(mode="risk",lots=2,risk_pct=2,max_lots=4),
