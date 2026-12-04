@@ -296,6 +296,20 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(blocked["meta"]["skipped"]["Basket sizing budget below one unit"],1)
         raw["size"]={"mode":"compound","lots":2,"max_lots":5}
         self.assertEqual(gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=50000)["trades"][0]["lots"],3)
+        # Paper re-evaluation includes only committed prior-day case returns.
+        with patch.object(gb,"BASE_TF",1):
+            settings=gb.norm_settings(dict(general=dict(tf=1,capital=100000,
+                size_mode="compound",lots=2,max_lots=5,win_from="09:15",win_to="09:20",
+                sqoff="09:25",slip=0,brokerage=0,charges_pct=0),
+                cases=[dict(name="Sized",trigger="time",entry_time="09:17",
+                    legs=[dict(action="BUY",opt="CE"),dict(action="BUY",opt="PE")])]))
+            closed=[dict(basket=True,open=False,date="2026-12-02",case_index=0,net=50000),
+                    dict(basket=True,open=True,date="2026-12-02",case_index=0,net=900000),
+                    dict(basket=True,open=False,date="2026-12-03",case_index=0,net=900000)]
+            with patch.object(gb,"backtest",wraps=gb.backtest) as evaluator:
+                gb.paper_eval(D,settings,te+4,closed=closed)
+                self.assertEqual(evaluator.call_args.kwargs["prior_basket_pnl"],{0:50000})
+
 
     def test_basket_sizing_uses_closed_case_equity_and_caps_whole_units(self):
         cfg=gb.sell_norm(dict(general=dict(capital=100000),
