@@ -46,7 +46,7 @@ def _validate(name,instrument,settings):
     return name.strip(),raw,hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 def own_items(c,owner):
-    rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library WHERE owner_id=:u
+    rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library WHERE owner_id=:u AND archived_at IS NULL
         ORDER BY created_at DESC,strategy_id LIMIT 101""",u=owner).mappings().all()
     return {"items":[_public(x) for x in rows[:100]],"truncated":len(rows)>100}
 
@@ -61,9 +61,10 @@ def save(c,owner,name,instrument,settings,*,strategy_id=None):
           ON CONFLICT DO NOTHING RETURNING {FIELDS}""",sid=sid,u=owner,code=code,
           name=name,inst=instrument,hash=digest,raw=raw).mappings().first()
         if row is not None:return _public(row)
-        old=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library
+        old=_q(c,f"""SELECT {FIELDS},archived_at FROM gb_private.strategy_library
             WHERE owner_id=:u AND strategy_id=:sid""",u=owner,sid=sid).mappings().first()
         if old is not None:
+            if old["archived_at"] is not None:raise Denied("strategy_archived")
             if old["revision_hash"]!=digest or old["instrument"]!=instrument:
                 raise Denied("strategy_revision_conflict")
             return _public(old)
@@ -80,7 +81,7 @@ def visibility(c,owner,strategy_id,public,revision):
     if type(public) is not bool or type(revision) is not int or not 1<=revision<2147483647:
         raise Denied("invalid_revision")
     row=_q(c,f"""UPDATE gb_private.strategy_library SET is_public=:p,visibility_revision=visibility_revision+1
-       WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r RETURNING {FIELDS}""",
+       WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r AND archived_at IS NULL RETURNING {FIELDS}""",
        u=owner,sid=sid,p=public,r=revision).mappings().first()
     if row is None:raise Denied("not_found")
     return _public(row)
@@ -89,7 +90,7 @@ def import_code(c,owner,code):
     if not isinstance(code,str) or len(code)!=24 or not code.isascii() or not code.isdigit() or code[0]=="0":
         raise Denied("invalid_strategy_code")
     row=_q(c,"""SELECT name,instrument,settings FROM gb_private.strategy_library
-         WHERE code=:code AND is_public""",code=code).mappings().first()
+         WHERE code=:code AND is_public AND archived_at IS NULL""",code=code).mappings().first()
     if row is None:raise Denied("not_found")
     return save(c,owner,row["name"],row["instrument"],row["settings"])
 
@@ -97,7 +98,7 @@ def export_owned(c,owner,strategy_id):
     try:sid=UUID(strategy_id)
     except (TypeError,ValueError,AttributeError):raise Denied("invalid_id") from None
     row=_q(c,f"""SELECT {FIELDS},settings FROM gb_private.strategy_library
-       WHERE owner_id=:u AND strategy_id=:sid""",u=owner,sid=sid).mappings().first()
+       WHERE owner_id=:u AND strategy_id=:sid AND archived_at IS NULL""",u=owner,sid=sid).mappings().first()
     if row is None:raise Denied("not_found")
     return {**_public(row),"settings":row["settings"]}
 
@@ -106,8 +107,30 @@ def own_selected(c,owner,source_id,strategy_id,snapshot_hash):
     try:sid=UUID(source_id)
     except (TypeError,ValueError,AttributeError):return None
     row=_q(c,"""SELECT strategy_id,name,instrument,settings FROM gb_private.strategy_library
-       WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h""",
+       WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h AND archived_at IS NULL""",
        u=owner,sid=sid,h=snapshot_hash).mappings().first()
     if row is None:return None
     return {"strategy_id":str(row["strategy_id"]),"name":row["name"],
             "instrument":row["instrument"],"settings":row["settings"]}
+
+
+def archive(c,owner,strategy_id,revision):
+    """Remove from runnable library without destroying historical revisions."""
+    try:sid=UUID(strategy_id)
+    except (TypeError,ValueError,AttributeError):raise Denied("invalid_id") from None
+    if type(revision) is not int or not 1<=revision<2147483647:
+        raise Denied("invalid_revision")
+    row=_q(c,f"""UPDATE gb_private.strategy_library
+        SET archived_at=clock_timestamp(),is_public=false,visibility_revision=visibility_revision+1
+        WHERE owner_id=:u AND strategy_id=:sid AND visibility_revision=:r AND archived_at IS NULL
+        RETURNING {FIELDS}""",u=owner,sid=sid,r=revision).mappings().first()
+    if row is None:raise Denied("not_found")
+    return {**_public(row),"archived":True}
+
+
+def lock_active_revision(c,owner,strategy_id,revision_hash):
+    """Linearize HTTP run creation with archive in the checkpoint transaction."""
+    row=_q(c,"""SELECT strategy_id FROM gb_private.strategy_library
+        WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h AND archived_at IS NULL
+        FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash).scalar()
+    if row is None:raise Denied("not_found")

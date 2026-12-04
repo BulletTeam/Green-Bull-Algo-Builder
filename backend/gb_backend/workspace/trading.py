@@ -113,11 +113,11 @@ class TradingMixin:
 
 
     def start_bound_paper_run(self,token,b,*,engine,dataset,instrument,strategy_id,settings,name=None,band=3,
-                              clock=None,sleeper=None):
+                              clock=None,sleeper=None,saved_revision=None):
         """Trusted host call, not an HTTP route. Dataset/settings supplied by the host."""
         from pg_paper_checkpoints import PgPaperCheckpoints
         owner,binding,feed=self._bind_paper_worker(token,b)
-        store=PgPaperCheckpoints(self,owner,binding)
+        store=PgPaperCheckpoints(self,owner,binding,saved_revision=saved_revision)
         run_id=engine.start_bound_paper_run(str(owner),binding,feed,store,dataset,instrument,
             str(uid(strategy_id)),settings,name=name,band=band,clock=clock,sleeper=sleeper)
         return {"run_id":run_id,"execution_mode":"paper","route_binding":binding,"live_orders_enabled":False}
@@ -152,6 +152,11 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return visibility(c,owner,b["strategy_id"],b["is_public"],b["visibility_revision"])
 
+    def archive_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_library import archive
+        with self.workspace(token) as (c,owner):
+            return archive(c,owner,b["strategy_id"],b["visibility_revision"])
+
     def import_strategy_code(self,token,b):
         from ..strategy.pg_strategy_library import import_code
         with self.workspace(token) as (c,owner):
@@ -180,7 +185,8 @@ class TradingMixin:
         self._bind_paper_worker(token,route)
         engine,dataset=loader(template["instrument"])
         try:
-            return self.start_bound_paper_run(token,route,engine=engine,dataset=dataset,**template)
+            return self.start_bound_paper_run(token,route,engine=engine,dataset=dataset,
+                saved_revision=b["snapshot_hash"],**template)
         except IntegrityError:
             raise Denied("paper_run_limit_reached") from None
 
