@@ -917,3 +917,7 @@ The existing single-leg evaluator can now review subsequent exits using explicit
 ## Confirmed multi-leg basket risk review
 
 The trusted-host `review_confirmed_basket_exit` evaluates a fixed-size, same-session basket using actual terminal entry fills and complete synchronized contract closes. The shared basket MTM rule covers gross stop-loss, target, profit lock and trailing profit; square-off uses the session/time-stop boundary. Returns read-only residual close candidates (shorts before longs), not broker orders. The host must verify the original case-leg mapping and exact candle route. Staggered entries, reductions, dynamic sizing, adjustments and competing leg/condition exits remain blocked pending full replay. No production activation; generated Builder and tests require CI.
+
+### Residual basket exit review
+
+After a verified whole-basket exit trigger, subsequent confirmed exit fills no longer make the residual review unavailable. The original entry notional and quantity are reconstructed from immutable fill markers; historical trigger replay stops before the first reduction. The same trigger can then be reviewed for the remaining whole-lot legs only, even if premiums recover. Reductions before or in the trigger minute, inconsistent marker quantities, pending orders and insufficient post-exit bars block review. No order is automatically sent.

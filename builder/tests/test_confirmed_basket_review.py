@@ -33,8 +33,8 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
                     exchange="NSE",groww_symbol="NSE-"+opt,option_type=opt,lot_size=10))
         self.state=dict(account_id=str(uuid4()),session_day="2026-12-03",pending_bindings=[],
             legs=[leg(self.short,"sell","CE",1000),leg(self.long,"buy","PE",500)],
-            markers=[dict(leg_id=str(lid),kind="entry",timestamp=self.entry.isoformat())
-                     for lid in (self.short,self.long)])
+            markers=[dict(leg_id=str(lid),kind="entry",timestamp=self.entry.isoformat(),quantity=10,premium=price)
+                     for lid,price in ((self.short,"100"),(self.long,"50"))])
         self.bars=[(minute+1,{("NSE","CE"):80,("NSE","PE"):60}),
                    (minute+2,{("NSE","CE"):95,("NSE","PE"):55})]
         # The exact Groww contract key is required; use the persisted symbol.
@@ -75,3 +75,24 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.assertEqual(gb.basket_mtm_exit_reason(500,500,100,500,200,100,50,25),"Basket TP")
         self.assertEqual(gb.basket_mtm_exit_reason(150,300,100,500,200,100,50,25),"Lock/Trail Profit")
         self.assertIsNone(gb.basket_mtm_exit_reason(151,300,100,500,200,100,50,25))
+
+    def test_residual_after_verified_trigger_survives_price_recovery(self):
+        self.now=self.entry+timedelta(minutes=5)
+        minute=self.bars[0][0]
+        self.bars.extend([(minute+2,{("NSE","NSE-CE"):80,("NSE","NSE-PE"):60}),
+                          (minute+3,{("NSE","NSE-CE"):75,("NSE","NSE-PE"):70})])
+        self.state["legs"][0].update(remaining_quantity=0,closed_quantity=10,remaining_cost="0")
+        self.state["markers"].append(dict(leg_id=str(self.short),kind="exit",quantity=10,
+            premium="95",timestamp=(self.entry+timedelta(minutes=3)).isoformat()))
+        result=self.review()
+        self.assertEqual((result["state"],result["reason"],result["trigger_minute"]),
+                         ("basket_exit_signal_review","Lock/Trail Profit",minute+1))
+        self.assertTrue(result["residual_review"])
+        self.assertEqual([(x["leg_id"],x["quantity"]) for x in result["legs"]],[(str(self.long),10)])
+        # An exit in the trigger candle is not proven to occur AFTER it.
+        self.state["markers"][-1]["timestamp"]=(self.entry+timedelta(minutes=2)).isoformat()
+        self.assertEqual(self.review()["state"],"basket_reduction_before_verified_trigger")
+
+    def test_reduced_quantity_must_be_supported_by_actual_markers(self):
+        self.state["legs"][0].update(remaining_quantity=0,closed_quantity=10,remaining_cost="0")
+        self.assertEqual(self.review()["state"],"basket_fill_timeline_conflict")
