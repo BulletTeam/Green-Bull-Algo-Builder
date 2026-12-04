@@ -749,26 +749,45 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     for lid,spec in zip(leg_ids,cfg["legs"]):
         leg=actual[str(lid)];contract=leg["contract_identity"]
         qty=leg["remaining_quantity"]
-        if (leg["closed_quantity"] or qty<=0 or qty!=leg["entry_quantity"]
-                or qty!=spec["lots"]*mult*contract["lot_size"]
+        if (qty<0 or qty%contract["lot_size"] or leg["entry_quantity"]-qty!=leg["closed_quantity"]
+                or leg["entry_quantity"]!=spec["lots"]*mult*contract["lot_size"]
                 or leg["entry_side"]!=spec["act"].lower() or contract["option_type"]!=spec["opt"]):
             return blocked("confirmed_basket_allocation_mismatch")
         key=(contract["exchange"],contract["groww_symbol"])
         cost=Decimal(leg["remaining_cost"])
-        if not cost.is_finite() or cost<=0:raise ValueError("invalid confirmed basket cost")
+        if not cost.is_finite() or cost<0 or (qty>0 and cost==0):raise ValueError("invalid confirmed basket cost")
         keys.add(key);selected.append((leg,key,cost))
     day=(local.date()-date(1970,1,1)).days*1440
-    entry_minutes=set();entry_legs=set()
+    entry_minutes=set();entry_legs=set();exit_minutes=[];entry_cost={};entry_units={};exit_units={}
     for m in state["markers"]:
         stamp=datetime.fromisoformat(m["timestamp"]).astimezone(IST)
-        if stamp.date()!=local.date() or m["kind"]!="entry":
+        if stamp.date()!=local.date() or stamp>=local or m["leg_id"] not in actual:
             return blocked("basket_fill_timeline_conflict")
-        entry_minutes.add(day+stamp.hour*60+stamp.minute);entry_legs.add(m["leg_id"])
+        minute=day+stamp.hour*60+stamp.minute
+        lid=m["leg_id"]
+        if m["kind"]=="entry":
+            entry_minutes.add(minute);entry_legs.add(lid)
+            entry_units[lid]=entry_units.get(lid,0)+m["quantity"]
+            with localcontext() as ctx:
+                ctx.prec=40
+                entry_cost[lid]=entry_cost.get(lid,Decimal(0))+Decimal(m["premium"])*m["quantity"]
+        elif m["kind"]=="exit":
+            exit_minutes.append(minute)
+            exit_units[lid]=exit_units.get(lid,0)+m["quantity"]
+        else:return blocked("basket_fill_timeline_conflict")
     if entry_legs!=set(actual) or len(entry_minutes)!=1:
         return blocked("staggered_basket_entry_requires_replay")
     entry=next(iter(entry_minutes));first=entry+1
+    for leg,_,_ in selected:
+        lid=leg["leg_id"]
+        if (entry_units.get(lid)!=leg["entry_quantity"]
+                or exit_units.get(lid,0)!=leg["closed_quantity"]):
+            return blocked("basket_fill_timeline_conflict")
+    first_exit=min(exit_minutes) if exit_minutes else None
     cutoff=day+min(local.hour*60+local.minute,930)
     if first>=cutoff:return blocked("awaiting_completed_post_fill_bar")
+    if exit_minutes and max(exit_minutes)>=cutoff-1:
+        return blocked("awaiting_completed_post_exit_bar")
     observations=q(c,"""SELECT o.observation->>'observed_at'
         FROM gb_private.broker_run_attempts a JOIN LATERAL (
           SELECT observation FROM gb_private.broker_order_observations
@@ -797,7 +816,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             prices[key]=price
         with localcontext() as ctx:
             ctx.prec=40
-            gross=sum(((prices[key]*l["remaining_quantity"]-cost)*(1 if l["entry_side"]=="buy" else -1)
+            gross=sum(((prices[key]*l["entry_quantity"]-entry_cost[l["leg_id"]])*(1 if l["entry_side"]=="buy" else -1)
                        for l,key,cost in selected),Decimal(0))
         if not isfinite(float(gross)):return blocked("invalid_basket_mark")
         gross_series.append((row[0],gross))
@@ -807,6 +826,8 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     peak=None
     from .order_intents import validate_confirmed_exit
     for minute,gross in gross_series:
+        if first_exit is not None and minute>=first_exit:
+            return blocked("basket_reduction_before_verified_trigger")
         peak=gross if peak is None else max(peak,gross)
         reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
         if reason is None and minute>=square:reason="Square-off"
@@ -814,8 +835,10 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             candidates=[]
             for leg,_,_ in sorted(selected,key=lambda x:x[0]["entry_side"]!="sell"):
                 qty=leg["remaining_quantity"];side="buy" if leg["entry_side"]=="sell" else "sell"
+                if not qty:continue
                 validate_confirmed_exit(leg["entry_side"],qty,side,qty)
                 candidates.append(dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],side=side,quantity=qty))
             return dict(base,state="basket_exit_signal_review",reason=reason,trigger_minute=minute,
-                        historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),legs=candidates)
+                        historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),
+                        residual_review=bool(exit_minutes),legs=candidates)
     return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),legs=[])
