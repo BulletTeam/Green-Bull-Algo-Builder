@@ -183,13 +183,21 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             if builder not in sys.path:sys.path.insert(0,builder)
             import algo_builder as engine
         st,cases=_normalized_review_settings(engine,settings)
-        if len(cases)!=1 or len(cases[0]["legs"])!=len(state["legs"]):
+        if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
+        review_legs=state["legs"]
+        if state.get("first_roll_recorded"):
+            from .pg_order_lifecycle import _live_run
+            plan=_live_run(c,owner,run_id)["snapshot"].get("_first_basket_roll")
+            if not plan or not any(l["leg_id"]==plan["replacement_leg_id"] for l in review_legs):
+                return blocked("roll_completion_required")
+            review_legs=[l for l in review_legs if l["leg_id"]!=plan["close_leg_id"]]
+        if len(cases[0]["legs"])!=len(review_legs):
             return blocked("case_leg_mapping_unavailable")
         case=cases[0]
         conditional=any(x.get("on",True) for x in case["exit"])
         ordered=[]
         for spec in case["legs"]:
-            matches=[l for l in state["legs"] if l["entry_side"]==spec["action"].lower()
+            matches=[l for l in review_legs if l["entry_side"]==spec["action"].lower()
                      and l["contract_identity"]["option_type"]==spec["opt"]]
             if len(matches)!=1 or matches[0] in ordered:
                 return blocked("case_leg_mapping_unavailable")
@@ -250,7 +258,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
         return blocked("review_evidence_unavailable")
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
-    fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger") if k in result}
+    fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger","completed_rolls") if k in result}
     if result["state"]=="basket_adjustment_signal_review":
         fields.update(adjustment_leg_id=result["adjustment_leg_id"],
                       adjustment_quantity=result["adjustment_quantity"])

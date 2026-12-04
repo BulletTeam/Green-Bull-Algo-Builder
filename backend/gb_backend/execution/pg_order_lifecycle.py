@@ -448,6 +448,7 @@ def read_live_run_state(c,owner,run_id):
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started",
+                first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
                     else row["dispatch_outcome"] or "unknown") for row in rows})
 
@@ -730,6 +731,9 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
+    if state.get("first_roll_recorded"):
+        from .basket_close_coordination import review_post_roll_exit
+        return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now)
     if state["pending_bindings"]:return blocked("pending_reconciliation")
     if not state["legs"] or not any(l["remaining_quantity"] for l in state["legs"]):
         return blocked("flat")

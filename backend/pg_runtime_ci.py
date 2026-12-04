@@ -611,7 +611,7 @@ def exercise_observed_orders(pools,u,v):
         # observations are disposable fixtures, not requests or inferred fills.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
         roll_settings=dict(general=dict(tf=1,lots=2,size_mode="fixed",sqoff="15:20"),ind={},
-            cases=[dict(on=True,entry=[],exit=[],basket=dict(adjust=True,adj_ratio=2,
+            cases=[dict(on=True,entry=[],exit=[],time_stop=5,basket=dict(adjust=True,adj_ratio=2,
                 adj_delta=0,adj_max=1,adjust_search_steps=1),
                 legs=[dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none")),
                       dict(action="SELL",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])])
@@ -681,6 +681,58 @@ def exercise_observed_orders(pools,u,v):
         assert rolled["state"]=="roll_confirmed" and rolled["post_roll_replay_required"],rolled
         assert not rolled["live_orders_enabled"] and read_live_run_state(c,u,roll_run)["recorded_attempts"]==4
         assert roll_reserve("sell",roll_now+timedelta(minutes=1))==rolled
+        # Reuse the same basket exit review/reservation after a fully observed
+        # first roll. Time stop retains 10:00 origin, not 10:03 replacement.
+        from gb_backend.execution.pg_order_lifecycle import review_confirmed_basket_exit
+        from gb_backend.execution.confirmed_run_review import project_confirmed_review
+        new_lid=uuid.UUID(rolled["replacement_leg_id"])
+        live_ids=[roll_ce,new_lid]
+        def after_marks(when):
+            until=basket_minute+3+int((when-roll_now).total_seconds()//60)
+            return [(m,{("NSE","NSE-NIFTYTEST"):90,("NSE","NSE-NIFTYPELOW"):95})
+                    for m in range(basket_minute+4,until)]
+        def after_review(when,marks=None):
+            return review_confirmed_basket_exit(c,u,roll_run,engine=gb,settings=roll_settings,
+                leg_ids=live_ids,bars=after_marks(when) if marks is None else marks,now=when)
+        before_exit=roll_now+timedelta(minutes=2)
+        assert after_review(before_exit)["state"]=="awaiting_basket_exit_signal"
+        exit_now=roll_now+timedelta(minutes=3)
+        review=after_review(exit_now)
+        assert review["state"]=="basket_exit_signal_review" and review["reason"]=="Square-off",review
+        assert review["trigger_minute"]==basket_minute+5 and review["gross"]=="150",review
+        assert review["completed_rolls"]==1 and not review["live_orders_enabled"]
+        assert {l["leg_id"] for l in review["legs"]}=={str(roll_ce),str(new_lid)}
+        assert after_review(exit_now,[])["state"]=="incomplete_post_roll_marks"
+        current=read_live_run_state(c,u,roll_run)
+        samples={key:[(m,p,p,p,p,10) for m,prices in after_marks(exit_now) for p in [prices[key]]]
+                 for key in after_marks(exit_now)[0][1]}
+        projected=project_confirmed_review(c,u,roll_run,current,samples,exit_now,engine=gb)
+        assert projected["state"]=="basket_exit_signal_review" and projected["completed_rolls"]==1,projected
+        assert {l["leg_id"] for l in projected["candidates"]}=={str(roll_ce),str(new_lid)}
+        def reserve_final(when,choice):
+            evidence=dict(account_id=str(account),contract=choice["contract"],side=choice["side"],
+                quantity=choice["quantity"],limit_price="90",observed_at=when)
+            return reserve_next_basket_close(c,u,roll_run,engine=gb,settings=roll_settings,
+                leg_ids=live_ids,bars=after_marks(when),now=when,limit_evidence=evidence,catalog=roll_catalog)
+        final_first=reserve_final(exit_now,review["legs"][0])
+        assert final_first["state"]=="reserved_for_review",final_first
+        assert reserve_final(exit_now,review["legs"][0])["state"]=="pending_reconciliation"
+        observe_fixture(uuid.UUID(final_first["attempt_id"]),final_first["terms"],90,1,
+                        exit_now+timedelta(seconds=1),"CANCELLED")
+        after_partial=exit_now+timedelta(minutes=1)
+        residual=after_review(after_partial)
+        assert residual["state"]=="basket_exit_signal_review" and residual["residual_review"],residual
+        assert next(x["quantity"] for x in residual["legs"] if x["leg_id"]==final_first["leg_id"])==1
+        close_clock=after_partial
+        for _ in range(2):
+            decision=after_review(close_clock)
+            reserved=reserve_final(close_clock,decision["legs"][0])
+            assert reserved["state"]=="reserved_for_review",reserved
+            observe_fixture(uuid.UUID(reserved["attempt_id"]),reserved["terms"],90,
+                            reserved["terms"]["quantity"],close_clock+timedelta(seconds=1))
+            close_clock+=timedelta(minutes=1)
+        assert after_review(close_clock)["state"]=="flat"
+        assert read_live_run_state(c,u,roll_run)["realized_gross"]=="160"
         # One saved single-leg condition strategy, same confirmed ledger and
         # actual shared signal evaluator; signal at completed 10:00 spot bar
         # becomes an exit-review trigger at 10:01, not an order/fill.
