@@ -1,5 +1,7 @@
 # Green Bull Algo Builder
 
+**Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items; existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
+
 **Development handover:** Read [AGENTS.md](AGENTS.md) and [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
 
 - `backend/` — FastAPI + SQLite (ডেটা নামানো, পরে ব্যাকটেস্ট)
