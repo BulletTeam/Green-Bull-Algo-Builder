@@ -895,3 +895,7 @@ PR #121 on `fix/central-market` rebuilds the distributed Builder from source. Co
 ## Confirmed-fill basket valuation
 
 In Trading → Show Trades on Chart → Load session history, open positions show gross basket P&L at the spot candle close, with realized P&L, remaining quantities and a breakdown by option. The payoff curve uses implied volatility from each available matching contract close at a 7% annual rate. The view identifies any assumed volatility.
+
+## Advanced Chart basket review
+
+Advanced Chart session history shows gross, realized and open basket P&L and a signed contribution bar for each priced contract. A missing candle leaves the basket total unavailable.

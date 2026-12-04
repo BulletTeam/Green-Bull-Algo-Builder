@@ -462,3 +462,7 @@ PR #121 on `fix/central-market` rebuilds the distributed Builder from source. Co
 ## Confirmed-fill basket valuation
 
 Branch `dev/confirmed-basket-valuation` follows merged #121. Includes the historical basket mark, per-contract implied volatility, and residual full-exit review after confirmed reductions. Tested by basket accounting regressions, the disposable PostgreSQL partial cancellation fixture and mobile browser assertions. Automated multi-leg decision/dispatch, named partial-target attribution, overnight execution and physical-device release certification remain open. Real orders are disabled.
+
+## Advanced Chart basket review
+
+Branch `dev/chart-basket-review` updates the existing Advanced Chart valuation presentation and its browser regression. Execution, strategy automation and device release certification are separate outstanding work.
