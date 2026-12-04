@@ -98,6 +98,10 @@ def bind_observed_order(c,owner,account,binding_id,expected):
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
     expected=execution_binding(expected)
+    ack=q(c,"""SELECT acknowledgement FROM gb_private.broker_dispatch_outcomes
+        WHERE owner_id=:u AND attempt_id=:b AND outcome='acknowledged'""",u=owner,b=binding_id).scalar()
+    if ack is not None and (ack["reference"]!=expected["reference"] or ack["order_id"]!=expected["order_id"]):
+        raise ValueError("dispatch acknowledgement identity conflict")
     # A previously reserved run reference cannot be attached to a different
     # order/basket, and original terms cannot change after loss of an ACK.
     reserved=q(c,"""SELECT attempt_id,account_id,terms FROM gb_private.broker_run_attempts
