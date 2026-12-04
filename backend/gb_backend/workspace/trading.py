@@ -146,10 +146,29 @@ class TradingMixin:
 
 
     def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
-        from pg_paper_checkpoints import recovery_candidate,PgPaperCheckpoints
+        from pg_paper_checkpoints import recovery_candidate
         run_id=uid(b["run_id"]);version=b["version"]
         with self.workspace(token) as (c,owner):
             row=recovery_candidate(c,owner,run_id,version)
+        return self._resume_paper_candidate(owner,row,version,lambda request:self._bind_paper_worker(token,request),
+                                            clock=clock,sleeper=sleeper)
+
+    def recover_saved_paper_run(self,owner,run_id,version,*,clock=None,sleeper=None):
+        """Trusted server recovery; no browser session or implicit account switch."""
+        from pg_paper_checkpoints import recovery_candidate
+        with self.paper_worker_workspace(owner) as c:
+            row=recovery_candidate(c,owner,run_id,version)
+        def bind(request):
+            mid=uid(request["id"]);rev=revision(request["routing_revision"])
+            with self.paper_worker_workspace(owner) as c:
+                ucc,envelope,issued,_,binding=self._paper_route_selection(
+                    c,owner,mid,rev,request["source_role"],request.get("route_override"))
+            credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+            return owner,binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+        return self._resume_paper_candidate(owner,row,version,bind,clock=clock,sleeper=sleeper)
+
+    def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None):
+        from pg_paper_checkpoints import PgPaperCheckpoints
         if row["stop_requested"]:raise Denied("recovery_not_available")
         loader=getattr(self,"paper_warmup",None)
         if not callable(loader):raise Denied("warmup_unavailable")
@@ -158,7 +177,7 @@ class TradingMixin:
                  "routing_revision":route["revision"],"source_role":role}
         if route["scope"]=="temporary_override":
             request["route_override"]={k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")}
-        actual_owner,binding,feed=self._bind_paper_worker(token,request)
+        actual_owner,binding,feed=bind(request)
         if actual_owner!=owner or binding!=route:raise Denied("recovery_not_available")
         engine,dataset=loader(row["instrument"])
         store=PgPaperCheckpoints(self,owner,binding)

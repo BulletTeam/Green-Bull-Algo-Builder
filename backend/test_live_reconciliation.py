@@ -40,6 +40,17 @@ class TestLiveReconciliation(unittest.TestCase):
             self.auth.reconcile_saved_live_attempt.assert_not_called()
             self.worker.close()
             self.assertEqual(self.worker.cycle(),"stopped")
+    def test_paper_recovery_rotation_and_failure(self):
+        self.auth.recover_saved_paper_run=Mock()
+        with patch("gb_backend.strategy.pg_paper_checkpoints.next_expired_paper_run",
+                   return_value=dict(run_id=self.run,version=3)):
+            self.auth.recover_saved_paper_run.side_effect=Denied("fixture")
+            self.assertEqual(self.worker.paper_cycle(),"unavailable")
+            self.auth.recover_saved_paper_run.side_effect=None
+            self.assertEqual(self.worker.paper_cycle(),"recovered")
+            self.assertEqual(self.auth.recover_saved_paper_run.call_args.args,(self.b,self.run,3))
+            self.auth.reconcile_saved_live_attempt.assert_not_called()
+
     def test_worker_lifecycle(self):
         started=Event()
         self.worker.cycle=lambda:started.set()
