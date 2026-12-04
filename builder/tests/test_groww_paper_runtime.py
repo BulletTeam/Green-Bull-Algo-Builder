@@ -203,23 +203,22 @@ class GrowwBuilderTests(unittest.TestCase):
         e=gb.day_int("2026-12-10")
         te=d*1440+556
         D=gb.Data()
-        D.t=gb.np.array([te,te+1,te+2],dtype="int64")
-        D.o=D.c=gb.np.array([24000.,24000.,24000.])
-        D.h=D.o+1;D.l=D.o-1;D.v=gb.np.array([10.,10.,10.])
+        D.t=gb.np.arange(te,te+6,dtype="int64")
+        D.o=D.c=gb.np.full(6,24000.)
+        D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(6,10.)
         D._bars={};D._cache={}
         gb._spot_finish(D,lambda *args:None,view=True)
         D.base=1
-        ce=(D.t,gb.np.array([100.,120.,135.]),gb.np.array([125.,145.,135.]),
-            gb.np.array([99.,119.,110.]),gb.np.array([120.,140.,115.]))
-        pe=(D.t,gb.np.array([100.,100.,100.]),gb.np.array([101.,101.,101.]),
-            gb.np.array([99.,99.,99.]),gb.np.array([100.,100.,100.]))
+        ce=(D.t,gb.np.array([100.,120.,135.,200.,245.,275.]),gb.np.array([125.,145.,135.,245.,285.,275.]),
+            gb.np.array([99.,119.,110.,199.,241.,230.]),gb.np.array([120.,140.,115.,240.,280.,235.]))
+        pe=(D.t,gb.np.full(6,100.),gb.np.full(6,101.),gb.np.full(6,99.),gb.np.full(6,100.))
         D.opt={(e,"CE",24000.):ce,(e,"PE",24000.):pe}
-        D.opt_liq={key:(gb.np.array([100.,100.,100.]),None,1) for key in D.opt}
+        D.opt_liq={key:(gb.np.full(6,100.),None,1) for key in D.opt}
         D.opt_contract_lot={key:65 for key in D.opt}
-        D.exp_lot={e:65};D.exp_range={e:(te,te+2)};D.strikes={}
+        D.exp_lot={e:65};D.exp_range={e:(te,te+5)};D.strikes={}
         gb._opt_finish(D,lambda *args:None)
         D._strict_paper=True
-        raw={"entry":{"time":"09:16","max_dte":30},"exit":{"time":"09:20"},
+        raw={"entry":{"time":"09:16","max_dte":30},"exit":{"time":"09:25"},
              "size":{"lots":4},"general":{"slip":0,"brokerage":0,"charges_pct":0},
              "legs":[dict(act="BUY",opt="CE",exp=0,lots=1,strike={"mode":"atm","val":0},
                           tg={"on":True,"t1":{"val":20,"qty":50},
@@ -241,8 +240,48 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(leg["exit_details"][1]["liquidity"]["quantity"],65)
         self.assertTrue(closed["open"])  # PE remains open.
         raw["rules"]={"reentry_max":1}
+        before=result(te+3)
+        self.assertEqual(len(before["legs"]),2)
+        reopened=result(te+4)
+        ce_legs=[x for x in reopened["legs"] if x["opt"]=="CE"]
+        self.assertEqual(len(ce_legs),2)
+        self.assertEqual(ce_legs[0],leg)  # closed original evidence never changes
+        new=ce_legs[1]
+        self.assertEqual((new["entry"],new["qty"],new["rem"]),(200,260,2))
+        self.assertEqual([(x["kind"],x["quantity"],x["price"]) for x in new["exit_details"]],
+                         [("exit",130,240),("mark",130,240)])
+        final=result(te+6)
+        ce_legs=[x for x in final["legs"] if x["opt"]=="CE"]
+        self.assertEqual(len(ce_legs),2)
+        self.assertEqual(ce_legs[0],leg)
+        self.assertEqual([(x["quantity"],x["price"],x["why"]) for x in ce_legs[1]["exit_details"]],
+                         [(130,240,"T1"),(65,280,"T2"),(65,240,"Leg SL")])
+        self.assertEqual(ce_legs[1]["pnl"],13000)
+        self.assertEqual(ce_legs[1]["rem"],0)
+        # The committed model intents retain stable IDs and terms across every
+        # prefix; a new entry and its exits are distinct from the old leg.
+        from gb_backend.execution.strategy_model_orders import model_orders
+        from uuid import uuid4
+        rid=uuid4()
+        contracts=[dict(expiry=gb.day_str(e),option_type=typ,strike=24000,lot_size=65,
+                        groww_symbol="NSE-FIX"+typ,exchange_token=str(i+1),tick_size=".05")
+                   for i,typ in enumerate(("CE","PE"))]
+        previous={}
+        for now in range(te+1,te+7):
+            t=dict(result(now),basket=True,case_index=0,entry_minute=te)
+            orders=model_orders(rid,dict(now=now,execution_started_minute=te,closed=[],today=[t]),contracts,"NSE")
+            self.assertTrue(previous.keys()<=orders.keys())
+            self.assertTrue(all(orders[k]==val for k,val in previous.items()))
+            previous=orders
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,lots=4),cases=[dict(name="Reentry",
+                trigger="time",entry_time="09:16",basket=dict(reentry=1),
+                legs=[dict(action="BUY",opt="CE",tg=raw["legs"][0]["tg"]),dict(action="BUY",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+        # Existing unavailable combinations remain explicit.
+        raw["rules"]["adjust"]=True
         with self.assertRaisesRegex(ValueError,"Partial basket targets"):
-            result(te+3)
+            result(te+6)
 
     def test_same_day_open_position_recovery_catches_up_each_completed_minute(self):
         import copy
