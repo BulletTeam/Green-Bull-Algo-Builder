@@ -259,3 +259,60 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         D.opt_contract_lot[(expiry,"PE",23900.)]=10
         D.opt.pop((expiry,"PE",24100.))
         self.assertEqual(run()["state"],"replacement_evidence_unavailable")
+
+
+    def test_post_roll_delta_reuses_current_confirmed_contracts(self):
+        from gb_backend.execution import basket_close_coordination as coord
+        from decimal import Decimal
+        replacement_id=str(uuid4())
+        old_id=str(self.long);ce_id=str(self.short)
+        original=self.entry
+        filled=self.entry+timedelta(minutes=3,seconds=4)
+        self.now=self.entry+timedelta(minutes=6)
+        case=self.settings["cases"][0]
+        case["legs"][0]["action"]="SELL"
+        case["basket"]=dict(adjust=True,adj_ratio=1,adj_delta=0.01,adj_max=2)
+        old=self.state["legs"][1]
+        old.update(entry_side="sell",remaining_quantity=0,closed_quantity=10,
+                   remaining_cost="0",realized_gross="100",exit_attempts=[{}])
+        ce=self.state["legs"][0]
+        ce.update(exit_attempts=[],realized_gross="0")
+        new=dict(old,leg_id=replacement_id,remaining_quantity=10,closed_quantity=0,
+                 remaining_cost="1000",realized_gross="0",exit_attempts=[],
+                 contract_identity=dict(old["contract_identity"],groww_symbol="NSE-NEWPE"))
+        for leg in (ce,old,new):
+            leg["contract_identity"].update(expiry="2026-12-10",strike="24000")
+        new["contract_identity"]["strike"]="23900"
+        self.state["legs"].append(new)
+        self.state["markers"]=[dict(leg_id=ce_id,kind="entry",timestamp=original.isoformat(),quantity=10,premium="100"),
+            dict(leg_id=old_id,kind="entry",timestamp=original.isoformat(),quantity=10,premium="50"),
+            dict(leg_id=old_id,kind="exit",timestamp=(filled-timedelta(seconds=2)).isoformat(),quantity=10,premium="40"),
+            dict(leg_id=replacement_id,kind="entry",timestamp=filled.isoformat(),quantity=10,premium="100")]
+        self.state["recorded_attempts"]=4
+        day=(original.date()-date(1970,1,1)).days*1440
+        rows=[(m,24000.,24001.,23999.,24000.,10) for m in range(day+555,day+606)]
+        marks=[(m,{("NSE","NSE-CE"):100,("NSE","NSE-NEWPE"):100}) for m in (day+604,day+605)]
+        prefix=({ce_id,old_id},{ce_id,old_id,replacement_id},{old_id},original,filled)
+        def review(samples):
+            with patch.object(coord,"_live_run",return_value={"snapshot":{"_first_basket_roll":{"fixture":True}}}), \
+                    patch.object(coord,"_confirmed_review_state",return_value=self.state), \
+                    patch.object(coord,"_roll_history",return_value=prefix), \
+                    patch.object(coord,"_confirmed_observations_at",return_value=True):
+                return coord.review_post_roll_exit(None,self.owner,self.run,engine=gb,
+                    settings=self.settings,bars=marks,now=self.now,spot_samples=samples)
+        self.assertEqual(review(rows[1:])["state"],"adjustment_delta_evidence_required")
+        seen=[]
+        def greek(spot,strike,t,iv,opt):
+            seen.append(strike)
+            return {"delta":0.6 if opt=="CE" else -0.4}
+        with patch.object(gb,"bs_iv",return_value=0.2),patch.object(gb,"bs_greeks",side_effect=greek):
+            result=review(rows)
+        self.assertEqual(result["state"],"basket_adjustment_signal_review",result)
+        self.assertEqual(result["completed_rolls"],1)
+        self.assertEqual(result["adjustment_leg_id"],replacement_id)
+        self.assertEqual(Decimal(result["gross"]),Decimal("100"))
+        self.assertIn(23900.,seen)
+        with patch.object(gb,"bs_iv",return_value=float("nan")):
+            self.assertEqual(review(rows)["state"],"adjustment_delta_evidence_required")
+        new["contract_identity"]["lot_size"]=5
+        self.assertEqual(review(rows)["state"],"adjustment_delta_evidence_required")
