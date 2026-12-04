@@ -1,5 +1,6 @@
 """Owner-scoped trading workspace operations."""
 from . import shared
+from hashlib import sha256
 from .shared import (
     re,
     IntegrityError,
@@ -23,7 +24,7 @@ class TradingMixin:
     @contextmanager
     def _paper_transport_guard():
         # Same process-wide authenticated broker budget as existing read probes.
-        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):
+        if not shared.GROWW_FETCH_LOCK.acquire(timeout=8):
             raise ValueError("Groww paper transport busy")
         try:yield
         finally:shared.GROWW_FETCH_LOCK.release()
@@ -99,7 +100,11 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             ucc,envelope,issued,_,binding=self._paper_route_selection(c,owner,mid,rev,role,override)
         credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
-        return owner,binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+        return owner,binding,self._make_bound_paper_feed(owner,mid,issued,credentials)
+
+    def _make_bound_paper_feed(self,owner,mid,issued,credentials):
+        return GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard,
+            minute_cache=shared.GROWW_PAPER_CACHE,cache_scope=(owner,mid,sha256(issued).digest()))
 
 
     def bind_paper_worker_feed(self,token,b):
@@ -164,8 +169,9 @@ class TradingMixin:
         # Resolve the explicitly selected immutable strategy under owner RLS.
         with self.workspace(token) as (c,owner):
             template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
-            if q(c,"SELECT 1 FROM gb_private.strategy_runs WHERE owner_id=:u AND status='running'",u=owner).scalar():
-                raise Denied("paper_run_already_active")
+            from pg_paper_checkpoints import paper_run_capacity
+            if paper_run_capacity(c,owner)["available"]==0:
+                raise Denied("paper_run_limit_reached")
         loader=getattr(self,"paper_warmup",None)
         if not callable(loader):raise Denied("warmup_unavailable")
         route=b["route"]
@@ -176,7 +182,7 @@ class TradingMixin:
         try:
             return self.start_bound_paper_run(token,route,engine=engine,dataset=dataset,**template)
         except IntegrityError:
-            raise Denied("paper_run_already_active") from None
+            raise Denied("paper_run_limit_reached") from None
 
 
     def recover_bound_paper_run(self,token,b,*,clock=None,sleeper=None):
@@ -198,7 +204,7 @@ class TradingMixin:
                 ucc,envelope,issued,_,binding=self._paper_route_selection(
                     c,owner,mid,rev,request["source_role"],request.get("route_override"))
             credentials=self._bound_paper_credentials(owner,mid,ucc,envelope,issued)
-            return owner,binding,GrowwPaperFeed(credentials,transport_guard=self._paper_transport_guard)
+            return owner,binding,self._make_bound_paper_feed(owner,mid,issued,credentials)
         return self._resume_paper_candidate(owner,row,version,bind,clock=clock,sleeper=sleeper)
 
     def _resume_paper_candidate(self,owner,row,version,bind,*,clock=None,sleeper=None):

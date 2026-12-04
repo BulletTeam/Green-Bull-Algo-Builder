@@ -48,7 +48,8 @@ from groww_stream import GrowwLtpSnapshots
 from paper_feed_probe import selected_source, sample_groww
 from groww_paper_candles import bounds as paper_candle_bounds, fetch as fetch_paper_candles
 from groww_paper_mapping import resolve_options
-from groww_builder_feed import GrowwPaperFeed
+from groww_builder_feed import GrowwPaperFeed,PaperMinuteCache
+GROWW_PAPER_CACHE=PaperMinuteCache()
 from groww_instruments import download as download_groww_catalog, parse as parse_groww_catalog
 
 def groww_paper_probe_once(access,ucc,exchange,spot_symbol,spot_token,now,min_dte,*,credential_reader=None):

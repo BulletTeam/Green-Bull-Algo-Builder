@@ -6,6 +6,7 @@ No orders, central sharing, secret persistence or automatic account substitution
 from datetime import datetime, timedelta, timezone
 from contextlib import nullcontext
 from threading import Lock
+from collections import OrderedDict
 from hashlib import sha256
 import hmac
 import re
@@ -32,18 +33,53 @@ def _session():
     return s
 
 
+class PaperMinuteCache:
+    """Bounded process-local complete candle cache for a pinned private session.
+
+    Callers hold the existing provider transport guard for lookup/fetch/store.
+    Returned rows are independent lists; no plaintext credential, partial result
+    or cross-owner account sample is retained.
+    """
+    def __init__(self,capacity=192,ttl=75,clock=time.monotonic):
+        if type(capacity) is not int or not 1<=capacity<=512 or not 1<=ttl<=120:
+            raise ValueError("invalid paper cache budget")
+        self.capacity,self.ttl,self.clock=capacity,ttl,clock
+        self.lock=Lock()
+        self.rows=OrderedDict()
+
+    def get(self,key):
+        with self.lock:
+            item=self.rows.get(key)
+            if item is None:return None
+            if self.clock()-item[0]>=self.ttl:
+                self.rows.pop(key,None)
+                return None
+            self.rows.move_to_end(key)
+            return list(item[1])
+
+    def put(self,key,rows):
+        with self.lock:
+            self.rows[key]=(self.clock(),tuple(tuple(row) for row in rows))
+            self.rows.move_to_end(key)
+            while len(self.rows)>self.capacity:self.rows.popitem(last=False)
+
+
 class GrowwPaperFeed:
     name = 'Groww'
     strict_complete = True
 
     def __init__(self, credentials, *, catalog_loader=None, candle_reader=None,
-                 session_factory=_session, pause=time.sleep, transport_guard=nullcontext):
+                 session_factory=_session, pause=time.sleep, transport_guard=nullcontext,
+                 minute_cache=None,cache_scope=None):
         self.credentials = credentials
         self.catalog_loader = catalog_loader or self._catalog
         self.candle_reader = candle_reader
         self.session_factory = session_factory
         self.pause = pause
         self.transport_guard = transport_guard
+        if (minute_cache is None)!=(cache_scope is None):
+            raise ValueError('private cache scope required')
+        self.minute_cache,self.cache_scope=minute_cache,cache_scope
         self.lock = Lock()
         self.now = None
         self._sample_digest = None
@@ -134,6 +170,13 @@ class GrowwPaperFeed:
             raise ValueError('Groww contract mapping required')
         with self.lock, self.transport_guard():
             token,ucc=self._sample_credential()
+            cache_key=(self.cache_scope,self._sample_digest,ucc,self.now,self.exchange,segment,symbol)
+            if self.minute_cache is not None and self.candle_reader is None:
+                cached=self.minute_cache.get(cache_key)
+                if cached is not None:
+                    if self._sample_credential()!=(token,ucc):
+                        raise ValueError('Groww credentials changed during cache read')
+                    return 200,cached
             try:
                 with self.session_factory() as session:
                     if self.candle_reader is None:
@@ -165,6 +208,8 @@ class GrowwPaperFeed:
             first=int((start-EPOCH)//timedelta(minutes=1))
             if data['missing_minutes'] or len(rows)!=expected or any(row[0]!=first+i for i,row in enumerate(rows)):
                 return 200,[]
+            if self.minute_cache is not None and self.candle_reader is None:
+                self.minute_cache.put(cache_key,rows)
             return 200,rows
 
     def spot_identity(self):
