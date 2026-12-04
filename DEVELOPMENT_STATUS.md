@@ -1,5 +1,7 @@
 # Green Bull — development handover and backlog
 
+**Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items; existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
+
 ## Current verified release position (supersedes older snapshots below)
 
 PR #75 multi-paper replay merged at `63d3bcd77625648005c1aa7021b5fdf632ba12ef`. PR #69 bounded Kotak read-only renewal merged at `91cb0e0e88bd488513c7c68b544ae1149b669a57`; exact-head [integrated CI 47094723234](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47094723234) and Android workflow passed. PR #76 is a simulation journal candidate, not production order execution. New merged-head CI is required. Focus next on end-to-end integration: selected owner account and route revision to existing paper engine, real read-only market-hour verification, strategy/session lifecycle separate from UI, then execution ledger and risk integration. No additional prototype APK delivery requested. No real order activation, production migration or live release claim. The two existing vault authorities must not be silently bridged or copied. Backtest liquidity remains reporting only.
