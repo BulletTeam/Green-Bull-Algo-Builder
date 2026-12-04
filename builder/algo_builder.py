@@ -1456,7 +1456,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
-def backtest(D, raw, light=False, progress=None, now=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -1925,7 +1925,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
         if not etimes:
             continue
         try:
-            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs, time_stop=cs["time_stop"], now=now)
+            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs,
+                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0))
         except ValueError as e_:
             skipped["বাস্কেট: %s" % e_] = 1
             continue
@@ -2275,7 +2276,7 @@ def sell_defaults():
         "exit": {"time": "15:15", "basket_sl": 0, "basket_tp": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
         "rules": {"sl_to_cost": True, "reentry_max": 0, "reentry_mode": "asap", "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2,
                   "auto_hedge": False, "hedge_prem": 10},
-        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0},
+        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0, "max_lots":20},
         "margin": {"pct": 13.0, "hedge_benefit": 1.0},
         "general": {"capital": 500000, "from": "", "to": "", "slip": 0.5, "brokerage": 20, "charges_pct": 0.15, "split": 70},
     }
@@ -2525,7 +2526,7 @@ def unified_to_sell_cfg(st, cs):
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
                       "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
-            "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
+            "size": {"mode": G["size_mode"] if len(cs["legs"])>1 else "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"], "max_lots":G["max_lots"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
 
@@ -2617,10 +2618,46 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
     return leg
 
 
-def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
+def basket_size_multiplier(cfg,prior_realized=0):
+    """Whole-basket units using configured capital and closed case P&L.
+
+    The risk budget scales the configured gross basket stop, not broker margin
+    or guaranteed worst-case loss. Gaps, leg sequencing and fees can exceed it.
+    Each case is independently sized, not a portfolio-level capital allocator.
+    """
+    from decimal import Decimal,InvalidOperation
+    def number(value):
+        try:v=Decimal(str(value))
+        except InvalidOperation:raise ValueError("Invalid basket sizing number") from None
+        if not v.is_finite():raise ValueError("Invalid basket sizing number")
+        return v
+    size=cfg["size"];mode=size["mode"]
+    lots=number(size["lots"])
+    if lots<=0 or lots!=int(lots):raise ValueError("Basket lots must be positive whole units")
+    if mode=="fixed":return int(lots)
+    if mode not in ("compound","risk"):raise ValueError("Unsupported basket sizing mode")
+    capital=number(cfg["general"]["capital"])
+    maximum=number(size["max_lots"])
+    if capital<=0 or maximum<=0 or maximum!=int(maximum):
+        raise ValueError("Invalid basket capital or maximum units")
+    equity=capital+number(prior_realized)
+    if mode=="risk":
+        stop=number(cfg["exit"]["basket_sl"]);risk=number(size["risk_pct"])
+        if stop<=0 or not 0<risk<=100:
+            raise ValueError("Risk basket sizing requires positive basket SL and risk percentage")
+        units=int(max(equity,0)*risk/100//stop)
+    else:
+        units=int(lots*max(equity,0)//capital)
+    return min(int(maximum),units)
+
+
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
+    # Validate before signal/data filtering, even if there are no trades.
+    basket_size_multiplier(cfg,prior_realized)
+    realized=float(prior_realized)
     if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"]):
         raise ValueError("Partial basket targets with automatic adjustment or hedge are not supported yet")
     te_m, sq_m = hm(E["time"]), hm(X["time"])
@@ -2688,11 +2725,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk(spot)
             continue
         lot = D.exp_lot.get(ex, 1)
-        # লট-সাইজিং
-        lots = int(cfg["size"]["lots"])
-        if cfg["size"]["mode"] == "risk" and X["basket_sl"] > 0:
-            lots = max(1, int(G["capital"] * float(cfg["size"]["risk_pct"]) / 100.0 // X["basket_sl"]))
-        mult = lots
+        # Whole basket ratios are frozen at entry; only prior closed case
+        # returns can change the next basket's size.
+        mult=basket_size_multiplier(cfg,realized)
+        if mult==0:
+            sk("Basket sizing budget below one unit")
+            continue
         legs = []
         later_expiry=any(lg["ex"]!=ex for lg in legs0)
         for i, lg in enumerate(legs0):
@@ -2972,6 +3010,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
+        if not is_open_now:realized+=trades[-1]["net"]
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -3097,9 +3136,10 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     if not np.isfinite(spot) or spot <= 0:
         raise ValueError("Invalid historical spot")
     lot = D.exp_lot.get(ex)
-    mult = int(cfg["size"]["lots"])
-    if mult <= 0:
-        raise ValueError("Preview lots must be positive")
+    # Preview is a standalone hypothetical entry at configured initial
+    # capital; no unobserved previous trades are assumed.
+    mult=basket_size_multiplier(cfg)
+    if mult<=0:raise ValueError("Preview sizing budget below one unit")
     res = []
     ivs = []
     for lg in legs:
@@ -3128,6 +3168,7 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
+            "size_mode":cfg["size"]["mode"],"basket_units":mult,
             "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
             "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
 
@@ -13480,7 +13521,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now):
+def paper_eval(D, settings, now, *, closed=()):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -13493,7 +13534,14 @@ def paper_eval(D, settings, now):
         try:
             BASE_TF = D.base
             V = paper_view(D, now, tf)
-            return backtest(V, st, light="trades", now=now)["trades"]
+            # Replay supplies its committed prior-day closed baskets only.
+            # Today's prefix never feeds its own marks back into sizing.
+            prior={}
+            for trade in closed:
+                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
+                    ci=trade["case_index"]
+                    prior[ci]=prior.get(ci,0)+trade["net"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -13553,7 +13601,7 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now)
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
@@ -14571,7 +14619,7 @@ def paper_live(sess):
             # Evaluate the previous checkpoint with only candles that had
             # completed then. Current full-day bars may include missed minutes.
             old_view=LS.build(D,last_now) if bound else LS.build(D,now)
-            matched = clean(paper_eval(old_view, sess["settings"], last_now)) == clean(sess["today"])
+            matched = clean(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"])) == clean(sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
@@ -14744,8 +14792,7 @@ def bound_basket_offsets(st):
         bk=case["basket"]
         if bk.get("adjust") or bk.get("auto_hedge"):
             raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
-        if st["general"]["size_mode"]!="fixed":
-            raise ValueError("Basket runtime currently requires fixed lot sizing")
+        basket_size_multiplier(unified_to_sell_cfg(st,case))
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -16734,7 +16781,9 @@ async function openPayoff(ci) {
       if(!ov.isConnected)return;
       if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
       if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
-      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.';
+      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.'+
+        (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':
+          r.size_mode==='fixed'&&settings.general.size_mode!=='fixed'?' · Single-leg preview uses configured lots, not simulated dynamic trade size.':'');
       SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
     }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
   };
@@ -16820,7 +16869,7 @@ function caseCard(ci) {
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Partial booking-এর সাথে auto-adjust/hedge এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Partial booking-এর সাথে auto-adjust/hedge এখনো সমর্থিত নয়। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
