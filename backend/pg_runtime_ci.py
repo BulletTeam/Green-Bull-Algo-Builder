@@ -1036,6 +1036,123 @@ def exercise_observed_orders(pools,u,v):
         projection=project_confirmed_review(c,u,hedge_run,settled,hsamples,later,engine=gb)
         assert projection["state"]=="basket_exit_signal_review" and len(projection["candidates"])==4,projection
         assert not projection["live_orders_enabled"]
+        # One mixed confirmed generation chain: T1 -> residual roll ->
+        # replacement SL -> protected same-contract re-entry. No model fills.
+        mixed=deepcopy(protected)
+        mixed["cases"][0]["legs"][0].update(sl=dict(mode="none"),tg=dict(on=False))
+        mixed["cases"][0]["legs"][1].update(sl=dict(mode="pct",val=20),
+            tg=dict(on=True,unit="pct",t1=dict(val=10,qty=50),t2=dict(on=False),a1=dict(mode="be")))
+        mixed["cases"][0]["basket"].update(adjust=True,adj_ratio=3,adj_delta=0,adj_max=1,
+            adjust_search_steps=1,mtm_tp=0)
+        mixed_saved=save_strategy(c,u,"Confirmed partial roll and re-entry fixture","N50",mixed)
+        hedge_run=uuid.uuid4()
+        register_live_observation_run(c,u,hedge_run,**dict(run_args,
+            strategy_id=uuid.UUID(mixed_saved["strategy_id"]),strategy_revision=mixed_saved["snapshot_hash"]))
+        initial=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,route=route,
+            contracts=hcontracts,now=decision)
+        assert initial["state"]=="initial_entry_signal_review" and initial["mixed_roll_enabled"],initial
+        for i,candidate in enumerate(sorted(initial["candidates"],key=lambda x:(x["side"]!="buy",x["candidate_id"]))):
+            when=decision+timedelta(seconds=3*i)
+            staged=reserve_hedge(candidate,when)
+            assert staged["state"]=="reserved_for_review",staged
+            observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],int(staged["terms"]["limit_price"]),
+                staged["terms"]["quantity"],when+timedelta(seconds=1))
+        mstate=read_live_run_state(c,u,hedge_run)
+        mids=[uuid.UUID(l["leg_id"]) for l in mstate["legs"]]
+        mparent=next(l for l in mstate["legs"] if l["entry_side"]=="sell" and l["contract_identity"]["option_type"]=="PE")
+        mold=mparent["contract_identity"];mk=(mold["exchange"],mold["groww_symbol"])
+        mbase={(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]):
+            10 if l["entry_side"]=="buy" else 100 if l["contract_identity"]["option_type"]=="CE" else 50
+            for l in mstate["legs"]}
+        mmarks=[];mohlc={k:[] for k in mbase}
+        def append_mixed(m,old_price,new_price=None):
+            prices=dict(mbase);prices[mk]=old_price
+            if new_price is not None:prices[("NSE","NSE-NIFTYPEIN")]=new_price
+            mmarks.append((m,prices))
+            for k,v in prices.items():mohlc.setdefault(k,[]).append((m,v,v,v,v))
+        def mixed_review(when,**kwargs):
+            return review_confirmed_basket_exit(c,u,hedge_run,engine=gb,settings=mixed,
+                leg_ids=mids,bars=mmarks,leg_samples=mohlc,now=when,**kwargs)
+        def mixed_close(when,contract,qty,price):
+            return reserve_next_basket_close(c,u,hedge_run,engine=gb,settings=mixed,
+                leg_ids=mids,bars=mmarks,leg_samples=mohlc,now=when,catalog=hc,
+                limit_evidence=dict(account_id=str(account),contract=contract,side="buy",
+                    quantity=qty,limit_price=str(price),observed_at=when))
+        mm=basket_minute+2;mt=decision+timedelta(minutes=2)
+        append_mixed(mm,40)
+        target=mixed_review(mt)
+        assert target["state"]=="basket_exit_signal_review" and target["reason"]=="T1",target
+        booked=mixed_close(mt,mold,1,45)
+        assert booked["state"]=="reserved_for_review" and booked["target_tag"]=="T1",booked
+        observe_fixture(uuid.UUID(booked["attempt_id"]),booked["terms"],45,1,mt+timedelta(seconds=1))
+        append_mixed(mm+1,40);append_mixed(mm+2,30);append_mixed(mm+3,30)
+        roll_time=mt+timedelta(minutes=3)
+        signal=mixed_review(roll_time)
+        assert signal["state"]=="basket_adjustment_signal_review" and signal["adjustment_leg_id"]==mparent["leg_id"],signal
+        assert signal["adjustment_quantity"]==1 and signal["trigger_minute"]==mm+2,signal
+        md=gb.Data();md.t=gb.np.arange(d*1440+555,mm+4,dtype="int64")
+        md.o=md.c=gb.np.full(len(md.t),25000.);md.base=1;md._strict_paper=True
+        def mseries(key,default):
+            v=gb.np.full(len(md.t),float(default))
+            for minute,prices in mmarks:
+                if key in prices:v[int(gb.np.searchsorted(md.t,minute))]=float(prices[key])
+            return md.t,v,v,v,v
+        md.opt={(expiry,"CE",25000.):mseries(("NSE","NSE-NIFTYTEST"),100),
+                (expiry,"PE",25000.):mseries(mk,50),
+                (expiry,"CE",25100.):mseries(("NSE","NSE-NIFTYCEWING"),10),
+                (expiry,"PE",24900.):mseries(("NSE","NSE-NIFTYPEWING"),10),
+                (expiry,"PE",25100.):mseries(("NSE","NSE-NIFTYPEIN"),80)}
+        md.strikes=hd.strikes.copy();md._basket_catalog_strikes=md.strikes.copy()
+        md.opt_contract_lot={k:1 for k in md.opt}
+        mrows=[(int(t),25000.,25001.,24999.,25000.,10) for t in md.t]
+        mnew=_run_contract("N50",dict(exchange="NSE",segment="FNO",symbol="NIFTYPEIN",
+            session_day="2026-12-03",quantity=1,limit_price="80"),hc)
+        def mixed_roll(side,when=roll_time):
+            limit=dict(account_id=str(account),contract=mold if side=="buy" else mnew,
+                side=side,quantity=1,limit_price="30" if side=="buy" else "80",observed_at=when)
+            if side=="sell":limit["product"]="MIS"
+            return reserve_first_basket_roll(c,u,hedge_run,engine=gb,settings=mixed,leg_ids=mids,
+                bars=mmarks,leg_samples=mohlc,now=when,spot_samples=mrows,dataset=md,route=route,
+                limit_evidence=limit,catalog=hc)
+        closed=mixed_roll("buy")
+        assert closed["state"]=="reserved_for_review" and closed["terms"]["quantity"]==1,closed
+        observe_fixture(uuid.UUID(closed["attempt_id"]),closed["terms"],30,1,roll_time+timedelta(seconds=1))
+        opened=mixed_roll("sell",roll_time+timedelta(seconds=3))
+        assert opened["state"]=="reserved_for_review" and opened["terms"]["symbol"]=="NIFTYPEIN",opened
+        observe_fixture(uuid.UUID(opened["attempt_id"]),opened["terms"],80,1,roll_time+timedelta(seconds=4))
+        # Complete historical marks for both generations; the new contract
+        # was not a position until its confirmed fill.
+        new_key=("NSE","NSE-NIFTYPEIN")
+        for _,prices in mmarks:prices[new_key]=80
+        mohlc[new_key]=[(m,80,80,80,80) for m,_ in mmarks]
+        append_mixed(mm+4,30,80);append_mixed(mm+5,30,100)
+        stop_time=roll_time+timedelta(minutes=2)
+        stop_signal=mixed_review(stop_time)
+        assert stop_signal["state"]=="basket_exit_signal_review" and stop_signal["reason"]=="Leg SL",stop_signal
+        assert stop_signal["legs"][0]["leg_id"]==opened["leg_id"] and stop_signal["legs"][0]["quantity"]==1,stop_signal
+        settled=read_live_run_state(c,u,hedge_run)
+        projection=project_confirmed_review(c,u,hedge_run,settled,
+            {k:[(*row,10) for row in rows] for k,rows in mohlc.items()},stop_time,engine=gb)
+        assert projection["state"]=="basket_exit_signal_review" and projection["candidates"][0]["leg_id"]==opened["leg_id"],projection
+        stop=mixed_close(stop_time,mnew,1,100)
+        assert stop["state"]=="reserved_for_review",stop
+        observe_fixture(uuid.UUID(stop["attempt_id"]),stop["terms"],100,1,stop_time+timedelta(seconds=1))
+        append_mixed(mm+6,30,100);append_mixed(mm+7,30,80)
+        re_time=stop_time+timedelta(minutes=2)
+        next_entry=mixed_review(re_time)
+        assert next_entry["state"]=="basket_reentry_signal_review" and next_entry["reentry"]["parent"]==opened["leg_id"],next_entry
+        assert next_entry["reentry"]["quantity"]==1,next_entry
+        new_generation=reserve_basket_reentry(c,u,hedge_run,engine=gb,settings=mixed,leg_ids=mids,
+            bars=mmarks,leg_samples=mohlc,now=re_time,route=route,catalog=hc,
+            limit_evidence=dict(account_id=str(account),contract=mnew,side="sell",
+                quantity=1,product="MIS",limit_price="80",observed_at=re_time))
+        assert new_generation["state"]=="reserved_for_review",new_generation
+        observe_fixture(uuid.UUID(new_generation["attempt_id"]),new_generation["terms"],80,1,re_time+timedelta(seconds=1))
+        append_mixed(mm+8,30,80);append_mixed(mm+9,30,100)
+        after=mixed_review(re_time+timedelta(minutes=2))
+        assert after["state"]=="basket_exit_signal_review" and after["legs"][0]["leg_id"]==new_generation["leg_id"],after
+        assert after["legs"][0]["quantity"]==1
+        assert sum(l["remaining_quantity"] for l in read_live_run_state(c,u,hedge_run)["legs"] if l["entry_side"]=="buy")==4
         # Actual first-roll review and two durable reservations. The broker
         # observations are disposable fixtures, not requests or inferred fills.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll

@@ -278,16 +278,14 @@ def auto_hedge_entry_specs(engine,cfg,candidates):
     """Validate the exact shared evaluator's simple protective wing basket.
 
     One core short per CE/PE with generated protective longs. Static
-    short-side leg controls and bounded re-entry may retain these wings.
-    Combined adjustment and leg controls remain unsupported in Live.
+    short-side leg controls, bounded re-entry and adjustment may retain
+    these wings. Confirmed generation replay validates actual changes.
     Contract selection itself remains in the existing Builder.
     Coverage uses units (not assumed identical lots) and exact expiry.
     """
     rules=cfg["rules"]
     specs=cfg["legs"]
-    per_leg=any(s["sl"] or s["tp"] or s["be"] or s["trail"] or s["tg"].get("on") for s in specs)
     if (cfg["size"]["mode"]!="fixed" or not rules["auto_hedge"]
-            or rules["adjust"] and (rules["reentry_max"] or per_leg)
             or not 0<=int(rules["reentry_max"])<=8 or len(specs)!=2
             or any(s["act"]!="SELL" or s["role"]!="core" for s in specs)
             or sorted(s["opt"] for s in specs)!=["CE","PE"]):
@@ -387,18 +385,20 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if len(cases)!=1 or st["general"]["size_mode"]!="fixed":
         return blocked("initial_fixed_case_required")
     case=cases[0]
-    auto_hedge=False
+    auto_hedge=False;mixed_roll=False
     if len(case["legs"])>1:
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
         auto_hedge=bool(rules["auto_hedge"])
-        if rules["reentry_max"] and (rules["adjust"] or not 1<=int(rules["reentry_max"])<=8
+        per_leg=any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
+        mixed_roll=bool(rules["adjust"] and (per_leg or rules["reentry_max"]))
+        if (rules["reentry_max"] or mixed_roll) and (not 0<=int(rules["reentry_max"])<=8
+                or cfg["size"]["mode"]!="fixed"
                 or len({(l["act"],l["opt"]) for l in cfg["legs"]})!=len(cfg["legs"])):
             return blocked("dynamic_basket_requires_fill_replay")
         if rules["adjust"]:
             if (not 1<=int(rules["adj_max"])<=16 or
                     (any(x.get("on",True) for x in case["exit"]) and st["general"]["chart"]!="spot")
-                    or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
                     or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
                 return blocked("dynamic_basket_requires_fill_replay")
     try:
@@ -424,7 +424,8 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
             return blocked("auto_hedge_entry_unavailable")
     return dict(base,state="initial_entry_signal_review",candidates=candidates,
                 session_day=state["session_day"],**({"auto_hedge":True} if auto_hedge else {}),
-                **({"reentry_enabled":True} if len(case["legs"])>1 and rules["reentry_max"] else {}))
+                **({"reentry_enabled":True} if len(case["legs"])>1 and rules["reentry_max"] else {}),
+                **({"mixed_roll_enabled":True} if mixed_roll else {}))
 
 
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
@@ -479,6 +480,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
                   reserved_at=now.isoformat())
         if review.get("auto_hedge"):plan["auto_hedge_candidates"]=candidates
         if review.get("reentry_enabled"):plan["reentry_candidates"]=candidates
+        if review.get("mixed_roll_enabled"):plan["mixed_roll_candidates"]=candidates
         index=0
     else:
         if plan["digest"]!=digest:return blocked("basket_entry_plan_changed")
