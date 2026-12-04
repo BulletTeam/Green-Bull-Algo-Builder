@@ -931,3 +931,7 @@ Groww's report, execution observation/recovery, gated mutation and SDK/candle ac
 ### Builder namespace cleanup
 
 The previous AST audit found 14 shadowed declarations in the assembled Builder. The cleanup removes the unreachable DEMO-fallback getter and obsolete token writer, replaces market function rebinding with explicit calls to the original calculation cores, consolidates profile defaults and routing, and names each HTTP handler layer. Public Builder entrypoints and security checks are retained. Source edits and regression fixtures are pushed; regenerated Builder and exact-head CI must pass before delivery.
+
+### Explicit UI renderer composition
+
+Results, Data Manager and Settings now call their existing tab grouping, Data Center and broker actions directly. Removed three runtime renderer reassignments; no new UI or strategy engine. The Data Center UI test executes the actual Data Manager entrypoint. Builder regeneration and CI are required before merge.

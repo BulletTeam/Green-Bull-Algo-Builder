@@ -878,3 +878,7 @@ Groww identity validation is consolidated in `groww_readonly._matched_profile`. 
 ### Explicit Builder composition
 
 `90z_db_first.py` owns the public market access/analysis entrypoints; the underlying scanner, market API dispatch and equity/portfolio calculations have distinct private core names and are called directly, not captured through `_DB_ORIGINAL_*` aliases. The unreachable earlier demo-fallback `md_get` is removed. `97a_store_core.py` owns the complete profile defaults; `97e_broker_settings.py` owns the sole `profile_api` and atomic `sync_token_file`. The local HTTP inheritance chain is `Handler -> BrokerRequestHandler -> DataCenterRequestHandler -> BuilderRequestHandler -> BaseHTTPRequestHandler`, preserving the outer security checks and existing route order. The source namespace audit remains a required regression; no allowlist hides previous declarations.
+
+### Explicit UI renderer composition
+
+`renderResults` calls `renderResultContent` and `tabifyResults` without replacing the global renderer. `renderData` owns Data Center tab registration and invokes `dcRender` on the current panel directly; detached responses remain guarded by `isConnected`. `renderSettings` calls `appendBrokerDataSettings` for the broker pane, with existing save/test/activate/remove actions retained. Removed `window.renderResults` reassignment, `dcPreviousRender` and `bcOldSettings`. Tests exercise actual Data Manager composition and broker action wiring; UI data-source text reflects the existing no-DEMO-fallback behavior.
