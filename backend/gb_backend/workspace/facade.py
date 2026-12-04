@@ -7,8 +7,9 @@ from .kotak import KotakMixin
 from .trading import TradingMixin
 from .charts import ChartsMixin
 from .groww import GrowwMixin
+from .run_diagnostics import RunDiagnosticsMixin
 
-class WorkspaceMixin(PortfolioMixin, AccountsMixin, ExecutionMixin, KotakMixin, TradingMixin, ChartsMixin, GrowwMixin):
+class WorkspaceMixin(PortfolioMixin, AccountsMixin, ExecutionMixin, KotakMixin, TradingMixin, ChartsMixin, GrowwMixin, RunDiagnosticsMixin):
     pass
 
 # Historical imports and monkeypatches resolve to the same shared module.

@@ -80,6 +80,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
         post_ops['/api/workspace/strategies/export']=('export_library_strategy',{'strategy_id'})
 
+    if operational and hasattr(auth,'create_run_share'):
+        get_ops['/api/workspace/run-shares']='list_run_shares'
+        post_ops['/api/workspace/run-shares/create']=('create_run_share',{'run_id','recipient'})
+        post_ops['/api/workspace/run-shares/import']=('import_run_share',{'code'})
+        post_ops['/api/workspace/run-shares/read']=('read_shared_run',{'share_id'})
+        post_ops['/api/workspace/run-shares/revoke']=('revoke_run_share',{'share_id'})
+
     if operational and hasattr(auth,'bound_paper_runs'):
         get_ops['/api/workspace/trading/runs']='bound_paper_runs'
         post_ops['/api/workspace/trading/chart']=('bound_paper_chart',{'run_id'})
