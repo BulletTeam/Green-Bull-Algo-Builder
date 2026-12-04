@@ -50,10 +50,28 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_hidden()
             # Real authenticated page: existing functional panels are grouped,
             # navigation targets stay unique, and mobile does not overflow.
-            expect(page.locator("#deskNavigation a")).to_have_count(8)
-            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(8)
+            expect(page.locator("#deskNavigation a")).to_have_count(9)
+            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(9)
             assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
             assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.get_by_role("link",name="Strategy Library",exact=True).click()
+            expect(page.locator("#libraryItems")).to_contain_text("Shared fixture")
+            page.locator("#librarySave").locator("..").locator("summary").click()
+            page.locator("#libraryName").fill("BROWSER STRATEGY")
+            page.locator("#libraryInstrument").select_option("N50")
+            import json
+            configuration={"general":{"tf":1,"capital":1000},"ind":{},"cases":[]}
+            page.locator("#librarySettings").fill(json.dumps(configuration))
+            page.locator("#librarySave button").click()
+            strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            expect(strategy).to_contain_text("Private")
+            code=strategy.locator("p").inner_text().split(": ")[1]
+            assert len(code)==24 and code.isdigit()
+            page.once("dialog",lambda d:d.accept())
+            strategy.get_by_role("button",name="Make public").click()
+            expect(strategy).to_contain_text("Public")
+            expect(page.locator("#tradingTemplate")).to_contain_text("BROWSER STRATEGY")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_role("link",name="Data routing",exact=True).click()
             assert page.evaluate("location.hash")=="#deskRouting"
@@ -299,7 +317,19 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#holdingCancel")).to_be_hidden()
             expect(page.locator("#holdings")).not_to_have_attribute("aria-busy","true")
             expect(page.locator("#admin")).to_be_hidden()
+            expect(page.locator("#libraryItems")).not_to_contain_text("BROWSER STRATEGY")
+            page.locator("#libraryCode").fill(code)
+            page.locator("#libraryImport button").click()
+            imported=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
+            expect(imported).to_contain_text("Private")
+            assert code not in imported.inner_text()
+            imported.get_by_role("button",name="Load settings").click()
+            expect(page.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
+            assert json.loads(page.locator("#librarySettings").input_value())==configuration
+            expect(page.locator("#tradingTemplate")).to_contain_text("BROWSER STRATEGY")
             logout()
+            expect(page.locator("#librarySettings")).to_have_value("")
+            expect(page.locator("#libraryItems")).to_be_empty()
             login("owner")
             expect(page.locator("#admin")).to_be_visible(timeout=15000)
             expect(page.locator("#tradingTemplate option")).to_have_count(2)

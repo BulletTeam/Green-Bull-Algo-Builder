@@ -13,6 +13,7 @@ CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;fo
 .desk-panel p{line-height:1.5}.desk-panel h4{margin:16px 0 8px}.desk-panel input[type=checkbox]{width:auto;accent-color:#91e5a9}
 #deskBrokers #brokerProfile{margin-top:16px;padding-top:12px;border-top:1px solid #34513d}
 #deskPanels input,#deskPanels select{min-width:0;max-width:100%}
+#librarySettings{width:100%;max-width:100%;box-sizing:border-box;background:#0a1710;color:white;border:1px solid #64816c;border-radius:8px;padding:10px;font:14px monospace;resize:vertical}
 .portfolio-toolbar,.portfolio-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #portfolioStatus,.portfolio-note{color:#b4c7ba;font-size:13px;margin:4px 0}
 #portfolioValuation{margin:8px 0}.broker-portfolio{min-width:0;margin:8px 0;padding:10px;border:1px solid #385141;border-radius:8px;overflow-wrap:anywhere}.broker-portfolio h4{margin:0 0 8px}.broker-portfolio p{font-size:13px;margin:5px 0}.portfolio-report-link{color:#b5f2c8}.broker-portfolio details{margin:8px 0}.broker-portfolio summary{cursor:pointer}.holding-value{width:100%;font-size:12px;color:#b4c7ba}

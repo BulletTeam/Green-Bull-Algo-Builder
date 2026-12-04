@@ -10,10 +10,11 @@ from sqlalchemy import text
 from desk_auth import Denied
 from groww_paper_candles import IST
 from pg_index_minutes import SOURCE
+from .pg_strategy_library import own_items,own_selected
 
 INSTRUMENTS=("N50","BN","SEN")
 
-def templates(c,owner):
+def archived_templates(c,owner):
     # Bounded metadata only; do not expose private notes, archive sessions or settings.
     rows=c.execute(text("""SELECT source_id,snapshot_hash,s
       FROM gb_private.legacy_history
@@ -25,11 +26,27 @@ def templates(c,owner):
         "name":r["s"]["name"],"instrument":r["s"]["inst"],"snapshot_hash":r["snapshot_hash"]}
         for r in rows[:100]],"truncated":len(rows)>100}
 
+def templates(c,owner):
+    saved=own_items(c,owner)
+    archived=archived_templates(c,owner)
+    return {"items":[x for x in saved["items"] if x["instrument"] in INSTRUMENTS],
+            "archived_items":archived["items"],"truncated":saved["truncated"] or archived["truncated"]}
+
 def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
     if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
             or not isinstance(snapshot_hash,str) or len(snapshot_hash)!=64):
         raise Denied("invalid_strategy")
-    source_id=UUID(source_id)
+    saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
+    if saved is None:raise Denied("not_found")
+    if saved['instrument'] not in INSTRUMENTS:raise Denied('invalid_instrument')
+    return saved
+
+def archive_selected(c,owner,source_id,strategy_id,snapshot_hash):
+    if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
+            or not isinstance(snapshot_hash,str) or len(snapshot_hash)!=64):
+        raise Denied("invalid_strategy")
+    try:source_id=UUID(source_id)
+    except (TypeError,ValueError,AttributeError):raise Denied("invalid_id") from None
     rows=c.execute(text("""SELECT s
       FROM gb_private.legacy_history
       CROSS JOIN LATERAL jsonb_array_elements(payload->'records'->'strategies') AS s
