@@ -139,6 +139,8 @@ def sell_norm(raw):
             raise ValueError("Invalid hedge premium")
         if not math.isfinite(float(d["rules"]["adj_ratio"])) or not math.isfinite(float(d["rules"]["adj_delta"])):
             raise ValueError("Invalid basket adjustment threshold")
+    if d["entry"].get("end_time"):
+        entry_window_minute(d["entry"]["end_time"])
     if hm(d["entry"]["time"]) >= hm(d["exit"]["time"]):
         raise ValueError("এন্ট্রির সময় স্কোয়ার-অফের আগে হতে হবে")
     for k in ("capital", "slip", "brokerage", "charges_pct", "split"):
@@ -402,7 +404,7 @@ def unified_to_sell_cfg(st, cs):
         except (TypeError, ValueError):
             return d
     return {"name": cs["name"], "template": cs["name"], "legs": legs,
-            "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
+            "entry": {"time": G["win_from"], "end_time": hm_str(case_entry_bounds(G,cs)[1]) if cs.get("entry_end") else "", "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
@@ -606,6 +608,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             progress(di / total)
         te = int(etimes[d]) if etimes is not None else d * 1440 + te_m
         sqt = d * 1440 + sq_m
+        entry_deadline=d*1440+entry_window_minute(E["end_time"]) if E.get("end_time") else sqt
+        if E.get("end_time") and te>entry_deadline:continue
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
         strict=bool(getattr(D,"_strict_paper",False))
@@ -695,7 +699,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 win,target,signal_t=roll_pending
                 if t>signal_t:
                     roll_pending=None
-                    if win["open"] and t<sqt and id(win) in bars:
+                    if win["open"] and t<sqt and t<=entry_deadline and id(win) in bars:
                         sp_=_spot_at(D,t)
                         if sp_ is not None:
                             # Keep an automatic protective wing outside the
@@ -725,6 +729,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                         events.append("%s Roll %s %d → %d × %d" %
                                             (hm_str(t%1440),win["opt"],int(win["strike"]),int(strike),remaining))
             # পেন্ডিং রি-এন্ট্রি
+            if t>entry_deadline:pend.clear()
             for pr in list(pend):
                 x0 = pr["leg"]
                 b = _bar_at(x0["ct"], t)
@@ -830,7 +835,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                         for y in all_legs:
                             if y["open"] and y["role"] == "core" and y["act"] == "SELL" and y is not x:
                                 y["sl_px"] = y["entry_raw"] if y["sl_px"] is None else min(y["sl_px"], y["entry_raw"])
-                    if x["re_left"] > 0:
+                    if x["re_left"] > 0 and (not E.get("end_time") or t<entry_deadline):
                         pend.append({"leg": x, "mode": R["reentry_mode"], "after": t, "left": x["re_left"], "cost": x["orig"]})
             # MTM
             open_l = [x for x in all_legs if x["open"]]
@@ -851,7 +856,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             if mtm_reason is not None:
                 done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
-            if done_reason is None and R["adjust"] and nadj<int(R["adj_max"]) and t<sqt:
+            if done_reason is None and R["adjust"] and nadj<int(R["adj_max"]) and t<sqt and (not E.get("end_time") or t<entry_deadline):
                 sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]
                 ce=[x for x in sh if x["opt"]=="CE"]
                 pe=[x for x in sh if x["opt"]=="PE"]
