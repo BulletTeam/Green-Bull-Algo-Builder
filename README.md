@@ -2,6 +2,13 @@
 
 **Development handover:** Read [AGENTS.md](AGENTS.md) and [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
 
+## Saved strategies, exit review and historical research
+
+In the authenticated Desk, **Strategy Library → Retire strategy** removes an immutable revision from new Paper runs and public-code imports. Previously imported copies belong to their owners. Existing runs retain their settings and history. **Trading → Show Trades on Chart** can review a fixed-size basket’s spot exit conditions against confirmed fills and completed session candles. Supported finite-window indicators require sufficient observed bars at the saved timeframe.
+
+In **GB AI → History through (IST, optional)**, select a completed date to research the stored daily observations available by the end of that date. GB AI filters both the trading date and the recorded fetch time. The instrument catalog is current. Historical backtests still depend on the quality and coverage of the stored data.
+
+
 - `backend/` — FastAPI + SQLite (ডেটা নামানো, পরে ব্যাকটেস্ট)
 - `flutter_app/` — Flutter অ্যাপ (পরে)
 

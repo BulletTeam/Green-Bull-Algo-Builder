@@ -540,3 +540,16 @@ class GrowwBuilderTests(unittest.TestCase):
                                      (m+31,True,True),(m+1440,True,True),(m-1,True,True)]:
             with self.assertRaises(ValueError):
                 gb.paper_recovery_minutes(m,end,bound=bound,restoring=restoring)
+
+class VolumeEvidenceTests(unittest.TestCase):
+    def test_only_active_rule_operands_require_volume(self):
+        # Use normalized settings as supplied to the server-owned worker.
+        case=gb.default_case()
+        case.update(trigger="time",name="vwap",entry=[gb.slot("volume")],
+                    exit=[gb.slot("close","rising","volsma"),gb.slot("rvol",on=False)])
+        settings={"cases":[case,{**case,"on":False,"exit":[gb.slot("volume")]}]}
+        self.assertFalse(gb.paper_needs_spot_volume(settings))
+        case["trigger"]="both"
+        self.assertTrue(gb.paper_needs_spot_volume(settings))
+        case.update(trigger="time",exit=[gb.slot("close","below","vwap")])
+        self.assertTrue(gb.paper_needs_spot_volume(settings))

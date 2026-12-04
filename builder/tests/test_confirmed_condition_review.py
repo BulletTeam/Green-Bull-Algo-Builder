@@ -53,3 +53,21 @@ class CompletedConditionTests(unittest.TestCase):
         self.raw["cases"][0]["exit"][0].update(l="close")
         self.raw["general"]["chart"]="prem"
         self.assertEqual(self.evaluate()[0],None)
+
+    def test_configured_finite_windows_use_only_completed_signal_bars(self):
+        self.raw["ind"]={"ma1":{"type":"sma","len":2,"tf":2,"src":"close"}}
+        slot=self.raw["cases"][0]["exit"][0]
+        slot.update(l="ma1",num=104)
+        self.assertEqual(self.evaluate()[0],"condition_source_requires_warmup")
+        self.assertEqual(self.evaluate(self.opening+4),(None,{self.opening+6,self.opening+7}))
+        slot.update(op="rising")
+        self.assertEqual(self.evaluate(self.opening+4)[0],"condition_source_requires_warmup")
+        self.assertEqual(self.evaluate(self.opening+5),(None,{self.opening+6}))
+
+    def test_rolling_volume_needs_observed_volume_and_complete_window(self):
+        self.raw["ind"]={"vol":{"len":3}}
+        self.raw["cases"][0]["exit"][0].update(l="rvol",num=0)
+        self.assertEqual(self.evaluate()[0],"condition_volume_unavailable")
+        self.rows=[(*row[:5],10) for row in self.rows]
+        self.assertEqual(self.evaluate(self.opening+2)[0],"condition_source_requires_warmup")
+        self.assertEqual(self.evaluate(self.opening+3),(None,set(range(self.opening+3,self.cutoff))))

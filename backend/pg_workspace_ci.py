@@ -359,6 +359,17 @@ def exercise_workspace(pools,directory):
         assert post(b,shares+"/read",ref)["strategy"]["settings"]==settings
         post(a,library+"/visibility",{**change,"visibility_revision":4,"is_public":False})
         assert post(b,shares+"/read",ref)["strategy"] is None
+        published=post(a,library+"/visibility",{**change,"visibility_revision":5})
+        retirement={"strategy_id":original["strategy_id"],"visibility_revision":published["visibility_revision"]}
+        post(b,library+"/retire",retirement,404)
+        post(a,library+"/retire",{**retirement,"visibility_revision":2},404)
+        assert post(a,library+"/retire",retirement)["retired"]
+        post(a,library+"/visibility",{**change,"visibility_revision":7},404)
+        post(b,library+"/import",{"code":original["code"]},404)
+        post(a,library+"/export",{"strategy_id":original["strategy_id"]},404)
+        assert not a.get(library).json()["items"]
+        assert b.get(library).json()["items"]==[copied]
+        post(a,"/api/workspace/trading/start",{**{k:original[k] for k in ("strategy_id","source_id","snapshot_hash")},"route":{}},404)
         assert post(a,shares+"/revoke",ref)["revoked"]
         post(b,shares+"/read",ref,404)
         post(b,shares+"/import",{"code":grant["code"]},404)
@@ -746,6 +757,7 @@ def exercise_workspace(pools,directory):
                 saved=fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
                 assert saved["checkpoint_status"]=="done",saved
                 assert saved["snapshot"]["now"]==minute and saved["snapshot"]["execution_mode"]=="paper"
+                assert saved["snapshot"]["saved_strategy_revision"]==adopted["snapshot_hash"]
                 assert saved["snapshot"]["strategy_id"]==expected_strategy and saved["version"]>=2
                 assert saved["snapshot"]["feed_binding"]["route"]["execution_account_id"]==ka
                 assert "synthetic-issued-token" not in str(saved) and not saved["live_orders_enabled"]
@@ -815,7 +827,7 @@ def exercise_workspace(pools,directory):
                             def wait(_a,arrived=arrived,finish=finish):
                                 arrived.set();finish.wait(60)
                             result=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
-                                engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                                engine=gb,dataset=D,instrument="N50",strategy_id=adopted["strategy_id"],snapshot_hash=adopted["snapshot_hash"],
                                 name="CONCURRENT-"+str(index),band=0,clock=lambda:(minute-3,59),sleeper=wait)
                             ident=result["run_id"]
                             lane=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==ident)
@@ -844,7 +856,7 @@ def exercise_workspace(pools,directory):
                                 assert next_expired_paper_run(c,owner,day+timedelta(days=1)) is None
                             finally:save.rollback()
                         try:fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
-                            engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                            engine=gb,dataset=D,instrument="N50",strategy_id=adopted["strategy_id"],snapshot_hash=adopted["snapshot_hash"],
                             name="OVER-CAP",band=0,clock=lambda:(minute-3,59))
                         except ValueError:pass
                         else:raise AssertionError("fifth Paper worker accepted")
@@ -868,7 +880,7 @@ def exercise_workspace(pools,directory):
                     release.wait(10)
                 with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
                     stopped=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
-                        engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                        engine=gb,dataset=D,instrument="N50",strategy_id=adopted["strategy_id"],snapshot_hash=adopted["snapshot_hash"],
                         name="STOP-FIXTURE",band=0,clock=lambda:(minute-3,59),sleeper=wait_before_open)
                 sid=stopped["run_id"]
                 stop_path="/api/workspace/trading/stop"
@@ -952,17 +964,22 @@ def exercise_workspace(pools,directory):
                         result["rows"]=[(r[0],100,101,99,100,1000) for r in result["rows"]]
                     return result
                 def launch_execution(name,settings=None):
+                    item=post(new,library+"/save",dict(name=name,instrument="N50",
+                              settings={"ind":{},**(settings or live_settings)}))
                     tick=[minute-2]
                     def advance(_):tick[0]+=1
                     with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
                          patch("groww_builder_feed._fetch_verified",side_effect=execution_candles):
                         started=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
-                            engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings or live_settings,
+                            engine=gb,dataset=D,instrument="N50",strategy_id=item["strategy_id"],snapshot_hash=item["snapshot_hash"],
                             name=name,band=0,clock=lambda:(tick[0],59),sleeper=advance)
                         thread=next(s["thread"] for (u,r),s in gb.REPLAY_SLOTS.items() if r==started["run_id"])
                         thread.join(10)
                         assert not thread.is_alive()
-                    return fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
+                    post(new,library+"/retire",{"strategy_id":item["strategy_id"],"visibility_revision":1})
+                    run=fresh.bound_paper_run(new.cookies[COOKIE],started["run_id"])
+                    assert run["snapshot"]["saved_strategy_revision"]==item["snapshot_hash"]
+                    return run
                 post(new,limits,{"id":ka,"max_quantity":130,"max_gross":"100000"})
                 executed=launch_execution("EXECUTION-FIXTURE")
                 es=executed["snapshot"]

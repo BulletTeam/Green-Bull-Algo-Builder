@@ -4,7 +4,7 @@ AI_HTML = """
 <div class="gb-ai-header"><h2>GB AI v5</h2><button id="gbClose" type="button" aria-label="Close GB AI">Close</button></div>
 <p>Green Bull AI · Hey GB</p><p id="gbContext"></p>
 <p>Read-only command assistant. AI model and voice activation are not connected. No microphone access.</p>
-<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
+<form id="gbForm"><label>Command<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="Hey GB research"></label><label>History through (IST, optional)<input id="gbThroughDay" type="date"></label><button id="gbSubmit" type="submit">Ask GB</button></form>
 <div class="gb-ai-quick"><button type="button" id="gbHelp">Help</button><button type="button" id="gbResearch">Research</button><button type="button" id="gbRisk">Risk</button><button type="button" id="gbBacktest">Backtest</button><button type="button" id="gbWalkforward">Walk-forward</button><button type="button" id="gbRegime">Regime &amp; data audit</button><button type="button" id="gbStructure">Liquidity &amp; mean reversion</button></div>
 <article id="gbJournal"><h3>Analysis Journal · Self Evaluation</h3><p>Save a server-calculated historical rule snapshot, then evaluate observations strictly after the capture date. Not an AI forecast.</p><div class="gb-ai-quick"><button type="button" id="gbSaveAnalysis">Save selected instrument analysis</button><button type="button" id="gbLoadJournal">Load journal</button></div><div id="gbJournalResult" role="status"></div><article id="gbScorecard"><h4>Analysis Outcome Scorecard</h4><p>Descriptive evaluation of saved rules, not model prediction accuracy.</p><label><input id="gbAutoScore" type="checkbox"> Auto-refresh scorecard every 60 seconds while this panel is open and the tab is visible</label><p>Reads stored observations only; does not import data or monitor after logout.</p><div id="gbScorecardResult" role="status"></div></article></article><div id="gbResult" role="status" aria-live="polite"></div><article id="gbValidation" hidden><h3>AI Analysis Backtest Lab</h3><div id="gbValidationResult" role="status"></div></article>
 </section>
@@ -85,9 +85,9 @@ async function loadJournal(){
   }
  }catch(e){if(journalActive(gen,rev))host.textContent=e.message;}
 }
-$('gbLoadJournal').onclick=()=>{$('gbSaveAnalysis').disabled=!instrumentSelection;loadJournal();};
+$('gbLoadJournal').onclick=()=>{$('gbSaveAnalysis').disabled=!instrumentSelection||!!$('gbThroughDay').value;loadJournal();};
 $('gbSaveAnalysis').onclick=async()=>{
- if(!instrumentSelection||$('gbPanel').hidden||$('workspace').hidden)return;
+ if(!instrumentSelection||$('gbThroughDay').value||$('gbPanel').hidden||$('workspace').hidden)return;
  const gen=epoch,rev=++gbJournalRevision,selection={...instrumentSelection},host=$('gbJournalResult');
  stopScoreTimer();$('gbAutoScore').checked=false;
  $('gbSaveAnalysis').disabled=true;$('gbScorecardResult').replaceChildren();host.textContent='Saving historical evidence…';
@@ -97,7 +97,7 @@ $('gbSaveAnalysis').onclick=async()=>{
   if(p.execution_eligible!==false||p.symbol!==selection.symbol||p.exchange!==selection.exchange)throw Error('Invalid saved snapshot');
   host.textContent=(p.already_recorded?'First snapshot already saved today: ':'Saved: ')+journalEntry(p);
  }catch(e){if(journalActive(gen,rev))host.textContent=e.message;}
- finally{if(journalActive(gen,rev))$('gbSaveAnalysis').disabled=!instrumentSelection;}
+ finally{if(journalActive(gen,rev))$('gbSaveAnalysis').disabled=!instrumentSelection||!!$('gbThroughDay').value;}
 };
 function clearGBValidation(){$('gbValidation').hidden=true;$('gbValidationResult').replaceChildren();}
 function drawGBValidation(v){
@@ -175,18 +175,25 @@ $('gbResearchOpen').onclick=openGB;
 $('gbBacktestOpen').onclick=()=>{openGB();$('gbCommand').value='Hey GB backtest';$('gbForm').requestSubmit();};
 $('gbClose').onclick=resetGB;
 for(const [id,cmd] of [['gbHelp','Hey GB help'],['gbResearch','Hey GB research'],['gbRisk','Hey GB risk'],['gbBacktest','Hey GB backtest'],['gbWalkforward','Hey GB walkforward'],['gbRegime','Hey GB regime'],['gbStructure','Hey GB structure']])$(id).onclick=()=>{$('gbCommand').value=cmd;$('gbForm').requestSubmit();};
+$('gbThroughDay').oninput=()=>{
+ $('gbSaveAnalysis').disabled=!instrumentSelection||!!$('gbThroughDay').value;
+ $('gbCommand').oninput();
+};
 $('gbCommand').oninput=()=>{gbRevision++;clearGBValidation();$('gbResult').replaceChildren();$('gbSubmit').disabled=false;};
 $('gbForm').onsubmit=async e=>{
  e.preventDefault();if($('workspace').hidden||$('gbPanel').hidden)return;
  const gen=epoch,rev=++gbRevision,context=instrumentSelection?{...instrumentSelection}:null;
  clearGBValidation();$('gbSubmit').disabled=true;$('gbResult').textContent='Checking stored evidence…';
  try{
-  const r=await api('/api/workspace/gb-ai/command',{command:$('gbCommand').value,context});
+  const query={command:$('gbCommand').value,context};
+  if($('gbThroughDay').value)query.through_day=$('gbThroughDay').value;
+  const r=await api('/api/workspace/gb-ai/command',query);
   if(gen!==epoch||rev!==gbRevision||$('gbPanel').hidden||JSON.stringify(context)!==JSON.stringify(instrumentSelection))return;
   if(r.brand!=='GB AI'||r.mode!=='deterministic_read_only'||r.model_connected!==false||r.voice_enabled!==false||r.live!==false||r.execution_eligible!==false)throw Error('Unexpected command response');
   const result=$('gbResult');result.replaceChildren(node('p',r.message));
   if(r.instrument)result.append(node('p',r.instrument.exchange+' '+r.instrument.symbol));
   if(r.source)result.append(node('p','Source: '+r.source+' · As of: '+(r.as_of||'Unavailable')));
+  if(r.through_day)result.append(node('p','Stored observations through '+r.through_day+' (IST). Later revisions excluded.'));
   if(r.fetched_at)result.append(node('p','Fetched: '+r.fetched_at));
   if(r.evidence.length){const list=node('ul','');for(const v of r.evidence)list.append(node('li',v.label+': '+(v.value??'Unavailable')));result.append(list);}
   if(r.rule_analysis)result.append(node('p','Historical rule state (not an order): '+r.rule_analysis.signal+' · ER14 '+r.rule_analysis.efficiency_ratio14+' · '+r.rule_analysis.as_of));

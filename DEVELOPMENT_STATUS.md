@@ -1,5 +1,14 @@
 # Green Bull — development handover and backlog
 
+## Active handover — saved revisions and evidence-based review
+
+Main `9d274146b77862a2a52af4c52c09baf7e8f8e12f` includes #139, #140 and #141. Its [Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47345384775) and [Android](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47345384718) workflows passed.
+
+Branch `feat/saved-strategy-runtime-review` implements owner-controlled retirement, a transactional saved-revision check at Paper creation, active-condition volume checks, elapsed-time-aware polling, finite-window and basket exit evidence in Advanced Chart, and an observation cutoff in GB AI. PostgreSQL remains the runtime authority. Local Python 3.12 regression results are 612 backend tests passed and 67 Builder tests passed, with the Mongo service test skipped locally. Node UI regressions, AI smoke, Chromium dashboard and mobile/desktop payoff checks passed. The repository’s Integrated and Android workflows verify pull requests against the actual revision.
+
+Open requirements include market-hours account and catalog certification, confirmed-fill entry, adjustment and overnight supervision, portfolio-wide risk and margin checks, exchange calendar verification, complete point-in-time research coverage, model/voice integration, operator signing and physical-device testing. The next execution dependency is reconciling the original data session before resuming a checkpoint after credential renewal. Live dispatch and production migration require separate approval.
+
+
 ## Current verified release position (supersedes older snapshots below)
 
 PR #75 multi-paper replay merged at `63d3bcd77625648005c1aa7021b5fdf632ba12ef`. PR #69 bounded Kotak read-only renewal merged at `91cb0e0e88bd488513c7c68b544ae1149b669a57`; exact-head [integrated CI 47094723234](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47094723234) and Android workflow passed. PR #76 is a simulation journal candidate, not production order execution. New merged-head CI is required. Focus next on end-to-end integration: selected owner account and route revision to existing paper engine, real read-only market-hour verification, strategy/session lifecycle separate from UI, then execution ledger and risk integration. No additional prototype APK delivery requested. No real order activation, production migration or live release claim. The two existing vault authorities must not be silently bridged or copied. Backtest liquidity remains reporting only.

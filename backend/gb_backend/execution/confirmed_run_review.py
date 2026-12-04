@@ -40,6 +40,38 @@ _SESSION_PRICE_SOURCES=frozenset({
 })
 
 
+# Finite-window sources can be reproduced from a single session once their
+# entire configured window is present. Recursive indicators need prior history.
+_ROLLING_GROUPS = {
+    "ma1":"ma1","ma2":"ma2","ma3":"ma3","bbup":"bb","bbmid":"bb","bblow":"bb","bbw":"bb",
+    "donhi":"don","donlo":"don","volsma":"vol","rvol":"vol",
+}
+
+
+def _review_indicators(engine,settings,sources):
+    from math import isfinite
+    ind=engine.default_settings()["ind"]
+    groups={_ROLLING_GROUPS[src] for src in sources if src in _ROLLING_GROUPS}
+    if sources & {"orbh","orbl","orbm","orbr"}:
+        groups.add("orb")
+    for group in groups:
+        config=settings[group]
+        for key in ind[group]:
+            value=config[key]
+            if key in ("len","n","mins","tf"):
+                minimum=0 if key=="tf" else 1
+                if type(value) is not int or not minimum<=value<=375:
+                    return None
+            elif key=="type" and value not in ("sma","wma","hma"):
+                return None
+            elif key=="src" and value not in ("open","high","low","close","hl2","hlc3","ohlc4"):
+                return None
+            elif key=="mult" and (type(value) not in (int,float) or not isfinite(value)):
+                return None
+            ind[group][key]=value
+    return ind
+
+
 def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
     """Run the canonical condition evaluator on completed session-only bars.
 
@@ -58,20 +90,22 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
     for slot in enabled:
         lhs,rhs=slot["l"],slot["r"]
         if lhs=="number":raise ValueError("invalid condition source")
-        sources.update((lhs,rhs))
+        sources.add(lhs)
         op=slot["op"]
         if op not in ("above","below","cross_above","cross_below","rising","falling"):
             raise ValueError("invalid condition operator")
+        if op not in ("rising","falling"):
+            sources.add(rhs)
         ls,rs=slot["ls"],slot["rs"]
         if any(type(x) is not int or not 0<=x<=375 for x in (ls,rs)):
             raise ValueError("invalid condition shift")
         if not all(isfinite(float(slot[k])) for k in ("mul","num")):
             raise ValueError("invalid condition value")
-        lag=max(ls,rs if rhs!="number" else 0)
+        lag=max(ls,rs if rhs!="number" and op not in ("rising","falling") else 0)
         lookback=max(lookback,lag+(op not in ("above","below")))
-    allowed=_SESSION_PRICE_SOURCES|{"number","volume","vwap"}
+    allowed=_SESSION_PRICE_SOURCES|set(_ROLLING_GROUPS)|{"number","volume","vwap"}
     if not sources<=allowed:return "condition_source_requires_warmup",set()
-    needs_volume=bool(sources&{"volume","vwap"})
+    needs_volume=bool(sources&{"volume","vwap","volsma","rvol"})
     # Backtest contract_view deliberately has no actual option volume source.
     # Do not invent a premium-volume interpretation different from that model.
     if needs_volume and chart=="prem":return "condition_volume_unavailable",set()
@@ -86,19 +120,12 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             return "condition_history_incomplete",set()
         if needs_volume and (type(row[5]) is not int or not 0<=row[5]<=10**15):
             return "condition_volume_unavailable",set()
-    # The source fields above are independent of unrelated indicator
-    # configuration. Bound those computations to defaults; ORB is the only
-    # configurable source in the supported session-local price families.
     with engine.RUN_LOCK:
         previous=engine.BASE_TF
         try:
             engine.BASE_TF=1
-            ind=engine.default_settings()["ind"]
-            if sources&{"orbh","orbl","orbm","orbr"}:
-                orb=st["ind"]["orb"]["mins"]
-                if type(orb) is not int or not 1<=orb<=375:
-                    return "condition_orb_unavailable",set()
-                ind["orb"]["mins"]=orb
+            ind=_review_indicators(engine,st["ind"],sources)
+            if ind is None:return "condition_source_requires_warmup",set()
             np=engine.np
             ct=tuple(np.array([r[i] for r in rows],dtype="int64" if i==0 else "float64")
                      for i in range(5))
@@ -112,6 +139,20 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             if not len(relevant):return None,set()
             if int(relevant[0])<lookback:
                 return "condition_prior_session_required",set()
+            # Do not silently read NaN from an incomplete rolling window as
+            # a false rule. Include the previous operand for crossing/slope.
+            for slot in enabled:
+                op=slot["op"]
+                operands=[(slot["l"],slot["ls"])]
+                if op not in ("rising","falling"):
+                    operands.append((slot["r"],slot["rs"]))
+                for source,shift in operands:
+                    if source not in _ROLLING_GROUPS:continue
+                    indices=relevant-shift
+                    if op not in ("above","below"):
+                        indices=np.concatenate((indices,indices-1))
+                    if not np.isfinite(S[source][indices]).all():
+                        return "condition_source_requires_warmup",set()
             hits=engine.eval_cond(S,enabled,B.n)
             return None,{int(B.e[i]) for i in relevant if hits[i]}
         finally:
@@ -146,8 +187,8 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             return blocked("case_leg_mapping_unavailable")
         case=cases[0]
         conditional=any(x.get("on",True) for x in case["exit"])
-        if conditional and len(state["legs"])!=1:
-            return blocked("condition_exit_evidence_required")
+        if conditional and len(state["legs"])>1 and st["general"]["chart"]!="spot":
+            return blocked("basket_condition_requires_spot_chart")
         ordered=[]
         for spec in case["legs"]:
             matches=[l for l in state["legs"] if l["entry_side"]==spec["action"].lower()
@@ -204,7 +245,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
                    for minute in range(first,cutoff)]
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-                leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now)
+                leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,exit_signal_minutes=signal_minutes)
             candidates=result["legs"]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")

@@ -77,6 +77,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
         post_ops['/api/workspace/strategies/adopt']=('adopt_library_strategy',{'source_id','strategy_id','snapshot_hash'})
         post_ops['/api/workspace/strategies/visibility']=('set_strategy_visibility',{'strategy_id','is_public','visibility_revision'})
+        post_ops['/api/workspace/strategies/retire']=('retire_library_strategy',{'strategy_id','visibility_revision'})
         post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
         post_ops['/api/workspace/strategies/export']=('export_library_strategy',{'strategy_id'})
 
@@ -191,6 +192,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
+                         or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)

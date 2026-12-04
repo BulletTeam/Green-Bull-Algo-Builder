@@ -255,7 +255,8 @@ def read_chart(c,owner,run_id):
     return checkpoint_chart(row,run_id)
 
 class PgPaperCheckpoints:
-    def __init__(self,auth,owner,binding):
+    def __init__(self,auth,owner,binding,*,saved_revision=None):
+        self.saved_revision=saved_revision
         if not isinstance(owner,UUID) or binding.get("live_orders_enabled") is not False:
             raise ValueError("invalid paper scope")
         self.auth,self.owner,self.binding=auth,owner,copy.deepcopy(binding)
@@ -296,6 +297,15 @@ class PgPaperCheckpoints:
                 if self.run_id is not None or sess["status"]!="running":raise ValueError("invalid new run")
                 route=self.binding
                 with self.auth.paper_worker_workspace(self.owner) as c:
+                    # Serialize creation against retirement. Recovery of a committed
+                    # run relies on its original snapshot, even after retirement.
+                    saved=q(c,"""SELECT revision_hash FROM gb_private.strategy_library
+                        WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h
+                        AND instrument=:i AND retired_at IS NULL FOR SHARE""",
+                        u=self.owner,s=UUID(sess["strategy_id"]),h=self.saved_revision,i=sess["inst"]).scalar()
+                    if saved is None:raise Denied("not_found")
+                    snapshot["saved_strategy_revision"]=saved
+                    raw=encode()
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
@@ -307,6 +317,7 @@ class PgPaperCheckpoints:
                       backup=UUID(route["backup_account_id"]) if route["backup_account_id"] else None,
                       execution=UUID(route["execution_account_id"]),route=json.dumps(route),
                       digest=sess["replay_data_sha256"],snapshot=raw,slot=slot)
+                sess["saved_strategy_revision"]=saved
                 self.run_id,self.version=run_id,1
             else:
                 if self.run_id!=run_id:raise ValueError("run not initialized")

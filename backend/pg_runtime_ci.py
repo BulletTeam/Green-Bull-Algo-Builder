@@ -583,6 +583,30 @@ def exercise_observed_orders(pools,u,v):
         assert [x["side"] for x in reviewed["candidates"]]==["buy","sell"]
         assert not reviewed["live_orders_enabled"] and read_live_run_state(c,u,basket_run)==basket_state
         assert project_confirmed_review(c,u,basket_run,basket_state,{},now,engine=gb)["state"]=="incomplete_post_fill_bars"
+        # Use the identical confirmed orders on a second saved revision with
+        # an enabled spot condition. Check tie precedence and missing evidence.
+        from copy import deepcopy
+        signal_cfg=deepcopy(basket_settings)
+        signal_cfg["cases"][0]["exit"]=condition_settings["cases"][0]["exit"]
+        signal_item=save_strategy(c,u,"Conditional basket","N50",signal_cfg)
+        signal_run=uuid.uuid4()
+        register_live_observation_run(c,u,signal_run,**dict(run_args,
+            strategy_id=uuid.UUID(signal_item["strategy_id"]),strategy_revision=signal_item["snapshot_hash"]))
+        for lid,symbol,side,price in ((short_leg,"NIFTYTEST","sell",100),(long_leg,"NIFTYPE","buy",50)):
+            aid=uuid.uuid4()
+            expected=dict(original,reference="GB"+aid.hex[:18].upper(),symbol=symbol,side=side,quantity=1,limit_price=str(price))
+            stage_live_order_attempt(c,u,signal_run,aid,lid,0,expected,basket_catalog)
+            observe_fixture(aid,expected,price,1,stamp)
+        signal_state=read_live_run_state(c,u,signal_run)
+        def basket_signal(spot):
+            return project_confirmed_review(c,u,signal_run,signal_state,samples,now,engine=gb,spot_samples=spot)
+        signal=basket_signal(cond_spot)
+        assert signal["reason"]=="Signal Exit" and signal["trigger_minute"]==basket_minute+1,signal
+        assert signal["candidates"]==reviewed["candidates"] and signal["condition_evidence"]=="completed_session_bars"
+        assert basket_signal(cond_spot[1:])["state"]=="condition_history_incomplete"
+        late_spot=[(m,24020.,24020.,24020.,24020.,None) if m==basket_minute+1 else
+                   (m,24000.,24000.,24000.,24000.,None) for m,*_ in cond_spot]
+        assert basket_signal(late_spot)["reason"]==reviewed["reason"]
         candidate=reserve(marks,now,{})
         assert candidate["state"]=="fresh_execution_limit_required",candidate
         assert candidate["candidate"]["leg_id"]==str(short_leg)
