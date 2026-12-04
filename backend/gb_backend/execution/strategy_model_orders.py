@@ -270,6 +270,11 @@ def verify_model_checkpoint(c,owner,run_id,account,snapshot,contracts,exchange):
     return commit_model_orders(c,owner,run_id,account,snapshot,snapshot,contracts,exchange,verify_only=True)
 
 def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now):
+    return _review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+                                      route=route,contracts=contracts,now=now)
+
+
+def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,basket_prefix=False):
     """Trusted host, read-only first-entry review for a stopped Live run.
 
     Dataset and catalog must be assembled by the exact authenticated feed,
@@ -300,7 +305,8 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
     if row["route_binding"]!=route:return blocked("route_binding_changed")
     state=_confirmed_review_state(c,owner,run_id,row["settings"])
     if state["pending_bindings"]:return blocked("pending_reconciliation")
-    if state["recorded_attempts"] or state["legs"]:return blocked("initial_entry_requires_empty_ledger")
+    if not basket_prefix and (state["recorded_attempts"] or state["legs"]):
+        return blocked("initial_entry_requires_empty_ledger")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
     clock=local.hour*60+local.minute
@@ -346,24 +352,101 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
 
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
                                limit_evidence,catalog):
-    """Reserve a reviewed first single-leg intent; never submit or infer fills.
+    """Reserve only the next reviewed initial leg, never submit or infer fills.
 
-    This host-only path intentionally blocks baskets until actual-fill leg
-    sequencing and exposure checks are available. Existing ledger locks hold
-    across the review, immutable revision fence and reservation.
+    Single-leg behavior is unchanged. Fixed baskets pin the shared evaluator's
+    complete candidate sequence and reserve one leg at a time, buys before
+    sells. Subsequent legs require exact full terminal fills of the prefix.
+    Continuation is deliberately limited to the same decision minute; a late
+    or partial basket needs explicit reconciliation, not a fresh entry.
     """
+    from datetime import datetime
+    from hashlib import sha256
+    from groww_paper_candles import IST
+    from .pg_order_lifecycle import _live_run,read_live_run_state,_confirmed_observations_at,q
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid entry review clock")
+    run=_live_run(c,owner,run_id)
+    plan=run.get("snapshot",{}).get("_initial_basket_plan")
+    base=dict(run_id=str(run_id),source="initial_entry_reservation",
+              execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason)
+    if plan is not None:
+        local=now.astimezone(IST)
+        minute=(local.date()-EPOCH).days*1440+local.hour*60+local.minute
+        if minute!=plan["decision_minute"] or now<datetime.fromisoformat(plan["reserved_at"]):
+            return blocked("basket_entry_window_expired")
+    review=_review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+        route=route,contracts=contracts,now=now,basket_prefix=plan is not None)
+    if review["state"]!="initial_entry_signal_review":return review
+    candidates=sorted(review["candidates"],key=lambda d:(d["side"]!="buy",d["candidate_id"]))
+    if len(candidates)==1 and plan is None:
+        return _reserve_initial_candidate(c,owner,run_id,candidates[0],review["session_day"],
+                                          now=now,limit_evidence=limit_evidence,catalog=catalog)
+    if not 2<=len(candidates)<=24:
+        return blocked("basket_entry_capacity_or_identity")
+    # Pin the entire candidate set, not just the previously filled leg.
+    # No price or credential is stored in this private checkpoint metadata.
+    digest=sha256(json.dumps(candidates,sort_keys=True,separators=(",",":"),
+                             allow_nan=False).encode()).hexdigest()
+    state=read_live_run_state(c,owner,run_id)
+    if state["pending_bindings"]:return blocked("pending_reconciliation")
+    if state["recorded_attempts"]!=len(state["legs"]):
+        return blocked("basket_entry_prefix_conflict")
+    if plan is None:
+        if state["legs"]:return blocked("initial_entry_requires_empty_ledger")
+        plan=dict(digest=digest,decision_minute=candidates[0]["signal_minute"]+1,
+                  reserved_at=now.isoformat())
+        index=0
+    else:
+        if plan["digest"]!=digest:return blocked("basket_entry_plan_changed")
+        index=len(state["legs"])
+        if not 1<=index<=len(candidates):return blocked("basket_entry_prefix_conflict")
+        actual={leg["leg_id"]:leg for leg in state["legs"]}
+        if set(actual)!={d["candidate_id"] for d in candidates[:index]}:
+            return blocked("basket_entry_prefix_conflict")
+        for d in candidates[:index]:
+            leg=actual[d["candidate_id"]]
+            if (leg["entry_side"]!=d["side"] or leg["exit_attempts"]
+                    or any(leg["contract_identity"].get(k)!=v
+                           for k,v in d["contract"].items() if k!="data_provider")):
+                return blocked("basket_entry_prefix_conflict")
+            if (leg["entry_quantity"]!=d["quantity"] or leg["remaining_quantity"]!=d["quantity"]
+                    or leg["closed_quantity"]!=0 or leg["state"]!="open"):
+                return blocked("basket_entry_partial_requires_review")
+        if not _confirmed_observations_at(c,owner,run_id,now):
+            return blocked("basket_entry_observation_unavailable")
+        first=datetime.fromisoformat(plan["reserved_at"])
+        if not state["markers"] or any(m["kind"]!="entry" or
+                not first<=datetime.fromisoformat(m["timestamp"])<=now for m in state["markers"]):
+            return blocked("basket_entry_fill_timeline_conflict")
+        if index==len(candidates):
+            return dict(base,state="basket_entry_complete",confirmed_legs=index,total_legs=index)
+    result=_reserve_initial_candidate(c,owner,run_id,candidates[index],review["session_day"],
+                                       now=now,limit_evidence=limit_evidence,catalog=catalog)
+    if result["state"]!="reserved_for_review":return result
+    if index==0:
+        # Same transaction and owner lock as the first reservation. A failed
+        # write raises; callers must roll back the whole reservation.
+        changed=q(c,"""UPDATE gb_private.strategy_runs
+            SET snapshot=jsonb_set(snapshot,'{_initial_basket_plan}',CAST(:p AS jsonb)),
+                version=version+1,updated_at=clock_timestamp()
+            WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+              AND status='interrupted' AND stop_requested
+              AND NOT (snapshot ? '_initial_basket_plan') RETURNING version""",
+            u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
+        if changed is None:raise ValueError("basket entry checkpoint conflict")
+    return dict(result,basket=True,confirmed_legs=index,total_legs=len(candidates))
+
+
+def _reserve_initial_candidate(c,owner,run_id,candidate,session_day,*,now,limit_evidence,catalog):
     from hashlib import sha256
     from uuid import UUID
     from datetime import datetime
     from .pg_order_lifecycle import _live_run,_run_contract,_original_terms,stage_live_order_attempt
-    review=review_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-        route=route,contracts=contracts,now=now)
-    if review["state"]!="initial_entry_signal_review":return review
     base=dict(run_id=str(run_id),source="initial_entry_reservation",
               execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason)
-    if len(review["candidates"])!=1:return blocked("basket_entry_requires_fill_sequence")
-    candidate=review["candidates"][0]
     contract=candidate["contract"]
     account=_live_run(c,owner,run_id)["execution_account_id"]
     required={"account_id","contract","side","quantity","product","limit_price","observed_at"}
@@ -390,7 +473,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     expected=dict(reference=reference,symbol=matches[0]["trading_symbol"],
         exchange=contract["exchange"],segment="FNO",product=limit_evidence["product"],
         side=candidate["side"],quantity=candidate["quantity"],
-        limit_price=limit_evidence["limit_price"],session_day=review["session_day"])
+        limit_price=limit_evidence["limit_price"],session_day=session_day)
     run=_live_run(c,owner,run_id)
     terms=_original_terms(expected)
     exact=_run_contract(run["instrument"],terms,catalog)

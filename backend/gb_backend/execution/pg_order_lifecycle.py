@@ -239,7 +239,8 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
         if (prior["execution_mode"]!="live" or prior["status"]!="interrupted" or not prior["stop_requested"]
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
-                or prior["route_binding"]!=route or prior["snapshot"]!=snapshot):
+                or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
+                    if k!="_initial_basket_plan"}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
