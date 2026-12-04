@@ -112,7 +112,9 @@ class ChartsMixin:
             cutoff=now if session_day==now.astimezone(IST).date() else datetime.combine(session_day,time(15,30),tzinfo=IST)
             bounds(cutoff)
             evidence_state=evidence["execution_evidence"]
-            marks={}
+            marks={};option_samples={}
+            from gb_backend.execution.confirmed_run_review import review_scope,project_confirmed_review
+            review_ready=review_scope(evidence_state,now) is None
             try:
                 with requests.Session() as session:
                     session.trust_env=False
@@ -121,7 +123,7 @@ class ChartsMixin:
                     if sample["rows"] and not evidence_state["pending_bindings"]:
                         minute=sample["rows"][-1][0]
                         for leg in evidence_state["legs"]:
-                            if not leg["remaining_quantity"]:
+                            if not leg["remaining_quantity"] and not review_ready:
                                 continue
                             contract=leg["contract_identity"]
                             identity=(contract["exchange"],contract["groww_symbol"])
@@ -135,6 +137,7 @@ class ChartsMixin:
                                     raise
                                 marks[identity]=None
                                 continue
+                            option_samples[identity]=candles["rows"]
                             marks[identity]=next((row[4] for row in candles["rows"] if row[0]==minute),None)
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
@@ -147,6 +150,11 @@ class ChartsMixin:
                     fresh["execution_evidence"]["session_day"]!=session_day.isoformat()
                     or fresh["chart_spot"]!=spot or fresh["route_binding"]!=evidence["route_binding"]):
                     raise Denied("stale_or_missing")
+                # Review only the same evidence snapshot sampled above. Any
+                # intervening fill invalidates the option history for this review.
+                current=fresh["execution_evidence"]
+                exit_review=project_confirmed_review(c,owner,run_id,current,
+                    option_samples if current==evidence_state else {},now)
             bars=[dict(start_ms=t*60000-19800000,open=o,high=h,low=l,close=cl,volume=vol)
                   for t,o,h,l,cl,vol in sample["rows"]]
             times={bar["start_ms"] for bar in bars}
@@ -161,7 +169,7 @@ class ChartsMixin:
                 interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
                 source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
                 markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],
-                payoff_basis=payoff,basket_valuation=valuation,matched_markers=matched,expected_minutes=sample["expected_minutes"],
+                payoff_basis=payoff,basket_valuation=valuation,exit_review=exit_review,matched_markers=matched,expected_minutes=sample["expected_minutes"],
                 missing_minutes=sample["missing_minutes"],
                 chart=dict(generation=str(run_id)+":history",closed=bars,current=None),
                 continuity_verified=False,execution_eligible=False,live_orders_enabled=False)

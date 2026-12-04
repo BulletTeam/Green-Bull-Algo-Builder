@@ -507,7 +507,7 @@ def exercise_observed_orders(pools,u,v):
     with w.workspace(u) as c:
         save=c.begin_nested()
         basket_run,short_leg,long_leg=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
-        basket_settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),
+        basket_settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),ind={},
             cases=[dict(on=True,entry=[],exit=[],basket=dict(lock_at=20,lock_to=10),
                 legs=[dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none")),
                       dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none"))])])
@@ -515,7 +515,10 @@ def exercise_observed_orders(pools,u,v):
         basket_revision=hashlib.sha256(json.dumps(basket_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
         basket_catalog={**catalog,"NSE-NIFTYPE":{**catalog["NSE-NIFTYTEST"],
             "exchange_token":"3","trading_symbol":"NIFTYPE","groww_symbol":"NSE-NIFTYPE","instrument_type":"PE"}}
-        register_live_observation_run(c,u,basket_run,**dict(run_args,strategy_id=uuid.uuid4(),strategy_revision=basket_revision))
+        from gb_backend.strategy.pg_strategy_library import save as save_strategy
+        saved_basket=save_strategy(c,u,"Confirmed basket review fixture","N50",basket_settings)
+        assert saved_basket["snapshot_hash"]==basket_revision
+        register_live_observation_run(c,u,basket_run,**dict(run_args,strategy_id=uuid.UUID(saved_basket["strategy_id"]),strategy_revision=basket_revision))
         def observe_fixture(aid,expected,price,quantity,when,status="COMPLETED"):
             binding=execution_binding(dict(expected,order_id="B"+aid.hex[:20]))
             bind_observed_order(c,u,account,aid,binding)
@@ -539,6 +542,15 @@ def exercise_observed_orders(pools,u,v):
             return reserve_next_basket_close(c,u,basket_run,engine=gb,settings=basket_settings,
                 leg_ids=[long_leg,short_leg],bars=bars,now=when,limit_evidence=evidence,catalog=basket_catalog)
         now=stamp+timedelta(minutes=3)
+        from gb_backend.execution.confirmed_run_review import project_confirmed_review
+        basket_state=read_live_run_state(c,u,basket_run)
+        samples={key:[(minute,p[key],p[key],p[key],p[key],1) for minute,p in marks]
+                 for key in marks[0][1]}
+        reviewed=project_confirmed_review(c,u,basket_run,basket_state,samples,now,engine=gb)
+        assert reviewed["state"]=="basket_exit_signal_review",reviewed
+        assert [x["side"] for x in reviewed["candidates"]]==["buy","sell"]
+        assert not reviewed["live_orders_enabled"] and read_live_run_state(c,u,basket_run)==basket_state
+        assert project_confirmed_review(c,u,basket_run,basket_state,{},now,engine=gb)["state"]=="incomplete_post_fill_bars"
         candidate=reserve(marks,now,{})
         assert candidate["state"]=="fresh_execution_limit_required",candidate
         assert candidate["candidate"]["leg_id"]==str(short_leg)
@@ -600,6 +612,7 @@ def exercise_observed_orders(pools,u,v):
         assert not history["continuity_verified"] and not history["live_orders_enabled"]
         assert len(history["markers"])==3 and reader.call_count==1
         assert history["payoff_basis"]["state"]=="flat"
+        assert history["exit_review"]["state"]=="flat" and not history["exit_review"]["candidates"]
     with w.workspace(v) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
         for fn,ident in ((read_live_attempt,attempt_id),(read_chart,run_id)):

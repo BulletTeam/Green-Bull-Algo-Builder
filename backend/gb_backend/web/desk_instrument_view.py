@@ -350,6 +350,32 @@ function appendBasketReview(host,mark,anchor){
  }
  card.append(node('small','Fees excluded'));host.append(card);
 }
+function appendConfirmedRunReview(host,h){
+ const r=h.exit_review;
+ const card=node('section','');card.className='research-card';
+ card.append(node('h3','Confirmed-fill exit review'),
+  node('p','Read-only shared strategy evaluator · completed option candles · not an order or live execution approval.'));
+ if(!r){card.append(node('p','Review evidence unavailable.'));host.append(card);return;}
+ if(r.source!=='confirmed_run_exit_review'||r.run_id!==h.run_id||r.account_id!==h.execution_account_id||
+    r.session_day!==h.session_day||r.execution_eligible!==false||r.live_orders_enabled!==false||
+    typeof r.state!=='string'||!Array.isArray(r.candidates)||r.candidates.length>24)
+  throw Error('Unexpected exit review scope');
+ const status=node('p',r.state.replaceAll('_',' '));status.setAttribute('role','status');card.append(status);
+ if(r.reason)card.append(node('p','Observed strategy trigger: '+r.reason+
+    (r.historical_trigger?' · earlier completed minute':'')+' · no order sent'));
+ if(r.candidates.length){
+  const list=node('ul','');list.setAttribute('aria-label','Reviewed residual exits');
+  for(const x of r.candidates){
+   if(!['buy','sell'].includes(x.side)||typeof x.symbol!=='string'||
+      !Number.isSafeInteger(x.quantity)||x.quantity<1)throw Error('Invalid reviewed exit');
+   list.append(node('li',x.side.toUpperCase()+' '+x.symbol+' · '+x.quantity+' units'+
+     (x.target_tag?' · '+x.target_tag+' of '+x.target_quantity+' planned units':'')));
+  }
+  card.append(list);
+ }
+ if(r.reviewed_at)card.append(node('p','Evidence checked at '+r.reviewed_at+' · no automatic action'));
+ host.append(card);
+}
 function appendActualRunPayoff(host,h){
  const p=h.payoff_basis;
  if(!p||p.source!=='confirmed_run_fill_basis'||p.run_id!==h.run_id||p.account_id!==h.execution_account_id||
@@ -502,6 +528,7 @@ async function readRunChart(){
       if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
       historyRenderer.update(h);
       appendActualRunPayoff(payoff,h);
+      appendConfirmedRunReview(payoff,h);
       historyStatus.textContent=h.session_day+' IST · '+h.chart.closed.length+'/'+h.expected_minutes+
        ' completed minutes · Missing '+h.missing_minutes+' · '+h.matched_markers+
        '/'+h.markers.length+' displayed fills match candles · Historical observations, no verified continuity';
