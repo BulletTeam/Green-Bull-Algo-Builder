@@ -361,8 +361,15 @@ function caseCard(ci) {
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      FC('Auto strike roll',chkCtl(p+'.basket.adjust')),
+      F('Roll premium ratio',numCtl(p+'.basket.adj_ratio',c.name+' Roll ratio',0.1)),
+      F('Roll net delta threshold (0=off)',numCtl(p+'.basket.adj_delta',c.name+' Roll delta',0.05)),
+      F('Maximum rolls',numCtl(p+'.basket.adj_max',c.name+' Max rolls',1)),
+      FC('Auto protective hedge at entry',chkCtl(p+'.basket.auto_hedge')),
+      F('Hedge target premium ₹',numCtl(p+'.basket.hedge_prem',c.name+' Hedge premium',1)),
+      F('Adjustment ATM search ± strikes',numCtl(p+'.basket.adjust_search_steps',c.name+' Adjustment window',1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Partial booking-এর সাথে auto-adjust/hedge এখনো সমর্থিত নয়। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
