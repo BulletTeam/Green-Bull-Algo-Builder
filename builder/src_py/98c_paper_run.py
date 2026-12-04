@@ -334,7 +334,8 @@ def bound_basket_offsets(st):
                     raise ValueError("Invalid single-leg dynamic strike target")
             continue
         bk=case["basket"]
-        basket_size_multiplier(unified_to_sell_cfg(st,case))
+        cfg=sell_norm(unified_to_sell_cfg(st,case))
+        basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -344,9 +345,6 @@ def bound_basket_offsets(st):
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
-            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct")):
-                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
