@@ -503,7 +503,7 @@ def next_pending_live_attempt(c,owner,session_day,after=None):
     return None if row is None else dict(row)
 
 
-def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,exit_signal_minutes=()):
+def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,contract,bars,now,exit_signal_minutes=None):
     """Trusted host review using the existing Builder single-leg evaluator.
 
     Input candles and signal minutes must come from the exact verified data
@@ -517,7 +517,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     from groww_paper_candles import IST
     if not isinstance(leg_id,UUID) or not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid confirmed leg review scope")
-    run=_live_run(c,owner,run_id)
+    _live_run(c,owner,run_id)
     revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
     digest=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
@@ -536,6 +536,14 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if qty%lot:return blocked("non_whole_lot_position")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
+    observations=q(c,"""SELECT o.observation->>'observed_at'
+        FROM gb_private.broker_run_attempts a JOIN LATERAL (
+          SELECT observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
+          ORDER BY version DESC LIMIT 1
+        ) o ON true WHERE a.owner_id=:u AND a.run_id=:r""",u=owner,r=run_id).scalars().all()
+    if not observations or any(datetime.fromisoformat(x)>now for x in observations):
+        return blocked("broker_evidence_after_review")
     markers=[m for m in state["markers"] if m["leg_id"]==str(leg_id) and m["kind"]=="entry"]
     if not markers:raise ValueError("confirmed entry marker missing")
     last=max(datetime.fromisoformat(m["timestamp"]) for m in markers).astimezone(IST)
@@ -552,7 +560,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
                 or any(type(x) not in (int,float) or not isfinite(x) or x<=0 for x in row[1:])
                 or row[2]<max(row[1],row[4]) or row[3]>min(row[1],row[4])):
             return blocked("invalid_post_fill_bars")
-    if (not isinstance(exit_signal_minutes,(list,tuple,set)) or
+    if exit_signal_minutes is not None and (not isinstance(exit_signal_minutes,(list,tuple,set)) or
             any(type(x) is not int or not first<=x<cutoff for x in exit_signal_minutes)):
         raise ValueError("invalid completed exit signal minutes")
     # Use the original single-leg settings; never reinterpret a basket's
@@ -569,15 +577,15 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     cs=cases[0];G=st["general"]
     if cs["action"].lower()!=leg["entry_side"] or cs["opt"]!=contract["option_type"]:
         raise ValueError("strategy leg identity mismatch")
-    # The host supplies signal-exit minute evidence; if conditions are enabled
-    # an omitted/empty signal set must not be interpreted as verified no signal.
-    if any(x.get("on") for x in cs["exit"]) and not exit_signal_minutes:
+    # None means no verified signal evidence; an explicit empty set is a
+    # trusted evaluator assertion that no condition exit occurred.
+    if any(x.get("on") for x in cs["exit"]) and exit_signal_minutes is None:
         return blocked("condition_exit_evidence_required")
     premium=Decimal(leg["average_entry_price"])
     if not premium.is_finite() or premium<=0:raise ValueError("invalid confirmed average")
     ct=tuple(engine.np.array(col,dtype="int64" if i==0 else "float64")
              for i,col in enumerate(zip(*bars)))
-    review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes),ct,0,first-1,day+1440,lot,G,{},cutoff,
+    review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes or ()),ct,0,first,day+1440,lot,G,{},cutoff,
                                     engine.hm(G["sqoff"]),0,bool(G["sl_first"]),confirmed_entry=(float(premium),qty))
     if review["state"]=="exit_signal_review":
         from .order_intents import validate_confirmed_exit
