@@ -16,7 +16,7 @@ def default_case(i=1):
         "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "pct", "val": 40},
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
-        "trigger": "cond", "entry_time": "09:20",
+        "trigger": "cond", "entry_time": "09:20", "entry_start": "", "entry_end": "",
         "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "reentry_mode":"asap", "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
                    "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
         "legs": None,
@@ -163,6 +163,28 @@ def normalize_partial_targets(raw,name="Strategy"):
     return tg
 
 
+def entry_window_minute(value):
+    if (not isinstance(value,str) or len(value)!=5 or value[2]!=":" or
+            not value[:2].isascii() or not value[3:].isascii() or
+            not value[:2].isdigit() or not value[3:].isdigit() or
+            int(value[:2])>23 or int(value[3:])>59):
+        raise ValueError("Entry time must be HH:MM")
+    return hm(value)
+
+
+def case_entry_bounds(G,cs):
+    """Inclusive Case cutoff. Unset fields retain the original trigger window."""
+    mode=cs["trigger"]
+    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
+    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
+    if mode=="both":start=max(start,hm(cs["entry_time"]))
+    if mode=="cond" and cs.get("entry_start"):
+        start=max(start,entry_window_minute(cs["entry_start"]))
+    if cs.get("entry_end"):
+        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+    return start,end
+
+
 def norm_settings(inp):
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
@@ -231,6 +253,12 @@ def norm_settings(inp):
     if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
     for c in st["cases"]:
+        for field in ("entry_start","entry_end"):
+            if c[field]!="":entry_window_minute(c[field])
+        if c.get("entry_start") or c.get("entry_end"):
+            start,end=case_entry_bounds(G,c)
+            if c["on"] and start>end:
+                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
