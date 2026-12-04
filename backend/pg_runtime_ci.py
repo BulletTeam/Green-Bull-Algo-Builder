@@ -274,6 +274,7 @@ def exercise_observed_orders(pools,u,v):
     host.workspace=authenticated
     host.recover_groww_run_attempt=lambda *args:GrowwMixin.recover_groww_run_attempt(host,*args)
     host.observe_groww_order=lambda *args:GrowwMixin.observe_groww_order(host,*args)
+    host.reconcile_saved_live_attempt=lambda *args:GrowwMixin.reconcile_saved_live_attempt(host,*args)
     closing=dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2,limit_price="110")
     closing_terms=execution_binding(dict(closing,order_id="FIXTURERUNEXIT"))
     close_fill=dict(observation(2,"OPEN",5),order_binding=closing_terms,
@@ -295,7 +296,20 @@ def exercise_observed_orders(pools,u,v):
         except Denied:pass
         else:raise AssertionError("unauthorized or terminal reconciliation")
     assert not calls
-    result=GrowwMixin.reconcile_live_run_attempt(host,"owner",body)
+    # Server-owned recovery selects only durable current-day pending attempts.
+    from gb_backend.execution.pg_order_lifecycle import next_pending_live_attempt
+    from gb_backend.execution.live_reconciliation import LiveReconciliation
+    with w.workspace(u) as c:
+        assert next_pending_live_attempt(c,u,stamp.date())==dict(run_id=run_id,attempt_id=exit_id)
+        assert next_pending_live_attempt(c,u,stamp.date()+timedelta(days=1)) is None
+    with w.workspace(v) as c:
+        assert next_pending_live_attempt(c,v,stamp.date()) is None
+    host.identity=pools["identity"]
+    worker=LiveReconciliation(host,clock=lambda:stamp,owner_page=lambda after:[u] if after!=u else [])
+    assert worker.cycle()=="observed"
+    assert len(calls)==1
+    with w.workspace(u) as c:
+        result=read_live_run_state(c,u,run_id)
     assert result["pending_bindings"]==[str(exit_id)] and not result["live_orders_enabled"]
     with w.workspace(u) as c:
         state=read_live_run_state(c,u,run_id)
@@ -307,6 +321,7 @@ def exercise_observed_orders(pools,u,v):
              timestamp=(stamp+timedelta(minutes=5)).isoformat())])
     result=GrowwMixin.reconcile_live_run_attempt(host,"owner",body)
     assert result["state"]=="flat" and result["pending_bindings"]==[] and len(calls)==2
+    assert worker.cycle()=="idle"
     with w.workspace(u) as c:
         state=read_live_run_state(c,u,run_id)
         assert state["legs"][0]["remaining_quantity"]==0 and state["realized_gross"]=="22"
