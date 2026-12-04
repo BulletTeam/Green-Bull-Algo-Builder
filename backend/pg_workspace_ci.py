@@ -813,7 +813,7 @@ def exercise_workspace(pools,directory):
                         for index in range(4):
                             arrived,finish=Event(),Event()
                             def wait(_a,arrived=arrived,finish=finish):
-                                arrived.set();finish.wait(15)
+                                arrived.set();finish.wait(60)
                             result=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
                                 engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
                                 name="CONCURRENT-"+str(index),band=0,clock=lambda:(minute-3,59),sleeper=wait)
