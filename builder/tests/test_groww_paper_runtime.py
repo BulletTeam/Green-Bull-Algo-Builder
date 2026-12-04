@@ -278,10 +278,9 @@ class GrowwBuilderTests(unittest.TestCase):
                 trigger="time",entry_time="09:16",basket=dict(reentry=1),
                 legs=[dict(action="BUY",opt="CE",tg=raw["legs"][0]["tg"]),dict(action="BUY",opt="PE")])]))
             self.assertTrue(gb.bound_basket_offsets(st))
-        # Existing unavailable combinations remain explicit.
+        # No short core pair: enabling rolling does not change the BUY legs.
         raw["rules"]["adjust"]=True
-        with self.assertRaisesRegex(ValueError,"Partial basket targets"):
-            result(te+6)
+        self.assertEqual(result(te+6)["legs"],final["legs"])
         raw["rules"]={}
         raw["size"]={"mode":"risk","lots":1,"risk_pct":2,"max_lots":3}
         raw["general"]["capital"]=100000
@@ -310,6 +309,59 @@ class GrowwBuilderTests(unittest.TestCase):
                 gb.paper_eval(D,settings,te+4,closed=closed)
                 self.assertEqual(evaluator.call_args.kwargs["prior_basket_pnl"],{0:50000})
 
+
+    def test_basket_roll_and_entry_hedge_use_exact_candidates_and_remaining_lots(self):
+        d=gb.day_int("2026-12-03");e=gb.day_int("2026-12-10");te=d*1440+556
+        D=gb.Data()
+        D.t=gb.np.arange(te,te+4,dtype="int64")
+        D.o=D.c=gb.np.full(4,24000.);D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(4,10.)
+        D._bars={};D._cache={};gb._spot_finish(D,lambda *args:None,view=True);D.base=1
+        def series(o,c):
+            o=gb.np.array(o,dtype=float);c=gb.np.array(c,dtype=float)
+            return (D.t,o,gb.np.maximum(o,c),gb.np.minimum(o,c),c)
+        D.opt={(e,"CE",24000.):series([100,50,51,52],[50,50,51,52]),
+               (e,"CE",23900.):series([160,180,105,105],[160,180,105,105]),
+               (e,"CE",24100.):series([10,10,10,10],[10,10,10,10]),
+               (e,"PE",24000.):series([100,100,100,100],[120,100,100,100]),
+               (e,"PE",23900.):series([10,10,10,10],[10,10,10,10]),
+               (e,"PE",24100.):series([150,150,150,150],[150,150,150,150])}
+        D.opt_liq={k:(gb.np.full(4,100.),None,1) for k in D.opt}
+        D.opt_contract_lot={k:65 for k in D.opt};D.exp_lot={e:65}
+        D.exp_range={e:(te,te+3)};D.strikes={};gb._opt_finish(D,lambda *args:None)
+        D._strict_paper=True;D._basket_catalog_strikes=D.strikes.copy()
+        raw=dict(entry=dict(time="09:16",max_dte=30),exit=dict(time="09:25"),
+            size=dict(lots=4),general=dict(slip=0,brokerage=0,charges_pct=0),
+            rules=dict(adjust=True,adj_ratio=2.,adj_max=1,auto_hedge=True,
+                       hedge_prem=10,adjust_search_steps=1,sl_to_cost=False),
+            legs=[dict(act="SELL",opt="CE",lots=1,strike=dict(mode="atm",val=0),
+                       tg=dict(on=True,t1=dict(val=40,qty=50),a1=dict(mode="none"))),
+                  dict(act="SELL",opt="PE",lots=1,strike=dict(mode="atm",val=0))])
+        before=gb.sell_backtest(D,raw,only_day=d,now=te+1)["trades"][0]
+        self.assertEqual(len(before["legs"]),4)
+        self.assertEqual({(x["opt"],x["strike"],x["qty"]) for x in before["legs"] if x["act"]=="BUY"},
+                         {("CE",24100.,260),("PE",23900.,260)})
+        # First open candidate 180 is nearer the previous 120 target than
+        # current 50? 60 versus 70, so roll at next open, not signal close.
+        after=gb.sell_backtest(D,raw,only_day=d,now=te+2)["trades"][0]
+        old,new=[x for x in after["legs"] if x["act"]=="SELL" and x["opt"]=="CE"]
+        self.assertEqual((old["qty"],old["why"],old["exit"]),(260,"Adjust (roll)",50))
+        self.assertEqual((new["qty"],new["strike"],new["entry"],new["entry_minute"]),(130,23900.,180,te+1))
+        self.assertEqual(old["exit_details"][0]["quantity"],130)
+        self.assertEqual(old["exit_details"][-1]["quantity"],130)
+        self.assertEqual(new["exit_details"][-1]["quantity"],130)
+        final=gb.sell_backtest(D,raw,only_day=d,now=te+4)["trades"][0]
+        self.assertEqual(old,final["legs"][2])
+        # Catalog candidate absent: strict Paper cannot silently pick another.
+        saved=D.opt.pop((e,"CE",24100.))
+        with self.assertRaisesRegex(ValueError,"Incomplete basket adjustment"):
+            gb.sell_backtest(D,raw,only_day=d,now=te+1)
+        D.opt[(e,"CE",24100.)]=saved
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1),cases=[dict(name="Roll",
+                basket=dict(adjust=True,auto_hedge=True,adjust_search_steps=1),
+                legs=[dict(action="SELL",opt="CE"),dict(action="SELL",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            self.assertEqual(gb.bound_basket_dynamic(st),[("CE",1,"near"),("PE",1,"near")])
 
     def test_basket_sizing_uses_closed_case_equity_and_caps_whole_units(self):
         cfg=gb.sell_norm(dict(general=dict(capital=100000),
