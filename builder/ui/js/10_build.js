@@ -275,7 +275,8 @@ async function openPayoff(ci) {
       if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
       if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
       notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.'+
-        (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':'');
+        (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':
+          r.size_mode==='fixed'&&settings.general.size_mode!=='fixed'?' · Single-leg preview uses configured lots, not simulated dynamic trade size.':'');
       SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
     }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
   };
