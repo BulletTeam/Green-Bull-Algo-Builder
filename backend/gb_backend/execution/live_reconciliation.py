@@ -121,7 +121,8 @@ def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
 
 
 def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engine,
-                                 route,catalog,samples,spot_samples=None,dataset=None,contracts=None):
+                                 route,catalog,samples,spot_samples=None,dataset=None,contracts=None,
+                                 expected_fence=None,expected_minute=None):
     """One two-phase server reservation cycle; no broker mutation.
 
     The host supplies the pinned market bundle and independent execution
@@ -141,6 +142,8 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
     now=tick()
     with workspace(owner) as c:
         _,_,state,fence=_saved_action_scope(c,owner,run_id,route)
+        if expected_fence is not None and expected_fence!=fence:return result("execution_evidence_changed")
+        if expected_minute is not None and expected_minute!=_minute(now):return result("decision_window_changed")
         preview=reserve_next_saved_live_action(c,owner,run_id,now=now,**inputs)
     if preview["state"]!="fresh_execution_limit_required":return preview
     candidate=preview.get("candidate")
@@ -196,7 +199,8 @@ def _minute(now):
 
 
 
-def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revision,route):
+def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revision,route,
+                                   active=False,session_token=None):
     """Trusted-host registration of an explicitly selected review-only run.
 
     This uses the same active owner-owned strategy library selection and
@@ -204,7 +208,11 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     order or turn an existing Paper position into a Live order.
     """
     from gb_backend.strategy.pg_paper_start import selected_template
-    from .pg_order_lifecycle import register_live_observation_run
+    from .pg_order_lifecycle import register_live_observation_run,_normalized_review_settings
+    from .live_dispatch import live_runtime_available
+    from gb_backend.strategy.pg_strategy_library import lock_active_revision
+    if type(active) is not bool:raise ValueError("invalid live run mode")
+    if active and (session_token is None or not live_runtime_available(auth)):raise Denied("live_mutations_disabled")
     if not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id)):
         raise ValueError("invalid supervisor registration")
     now=auth.groww_sessions.clock()
@@ -218,7 +226,22 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     if not callable(loader):raise Denied("warmup_unavailable")
     engine,warmup=loader(template["instrument"])
     digest=engine.replay_dataset_digest(warmup)
-    with auth.paper_worker_workspace(owner) as c:
+    if active:
+        _,cases=_normalized_review_settings(engine,template["settings"])
+        if len(cases)!=1:raise Denied("one_case_required")
+    from contextlib import contextmanager
+    @contextmanager
+    def registration_scope():
+        if session_token is None:
+            with auth.paper_worker_workspace(owner) as c:yield c
+        else:
+            with auth.workspace(session_token) as (c,principal):
+                if principal!=owner:raise Denied("not_found")
+                yield c
+    with registration_scope() as c:
+        if active:
+            if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+            lock_active_revision(c,owner,strategy_id,strategy_revision,instrument=template["instrument"])
         latest=selected_template(c,owner,str(strategy_id),str(strategy_id),strategy_revision)
         if latest!=template or _bound_live_data(auth,c,owner,route)!=binding:
             raise Denied("stale_or_missing")
@@ -228,7 +251,7 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
         return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
             strategy_revision=strategy_revision,dataset_digest=digest,
             instrument=template["instrument"],name=template["name"],route=route,
-            session_day=session_day.isoformat())
+            session_day=session_day.isoformat(),active=active)
 
 
 def prepare_saved_live_bundle(auth,owner,run_id,now):
@@ -369,7 +392,8 @@ def supervise_saved_live_run(auth,owner,run_id):
                 or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
                 or evidence.get("margin_pass") is not True):
             raise ValueError("preflight scope mismatch")
-        decision="quote_margin_observed"
+        risk=evidence.get("account_risk")
+        decision=("account_risk_observed" if risk.get("blockers")==[] else "account_risk_blocked") if isinstance(risk,dict) else "quote_margin_observed"
     except (Denied,ValueError,KeyError,TypeError):
         decision="execution_preflight_unavailable"
     checked=clock()
@@ -386,14 +410,12 @@ def supervise_saved_live_run(auth,owner,run_id):
 
 
 def _drive_certification_cycle(workspace,owner,run_id,*,clock,bundle,read_limit,
-                               submit_fixture,reconcile):
-    """Transport-injected lifecycle for disposable certification fixtures ONLY.
+                               submit_fixture,reconcile,dispatch_reserved=None,
+                               expected_fence=None,expected_minute=None):
+    """Shared reservation/dispatch cycle for fixtures and certified active runs.
 
-    Run one step of the same coordinator used by the real supervisor.
-    A pending reference always wins over a new decision; a claimed/lost
-    submission is never retried. The existing one-shot dispatch claim
-    commits before the injected fixture transport. No production caller
-    is registered for this function and no live broker is selected.
+    A pending reference always wins over a new decision. Unknown submissions
+    are never retried. Active callers use the separately authorized dispatcher.
     """
     from .pg_order_lifecycle import read_live_run_state,read_live_attempt
     from .live_dispatch import dispatch_state,_dispatch_once
@@ -411,8 +433,11 @@ def _drive_certification_cycle(workspace,owner,run_id,*,clock,bundle,read_limit,
         evidence=read_limit(*args)
         if isinstance(evidence,dict):quote_stamp=evidence.get("observed_at")
         return evidence
+    inputs=dict(bundle)
+    if expected_fence is not None:inputs["expected_fence"]=expected_fence
+    if expected_minute is not None:inputs["expected_minute"]=expected_minute
     action=coordinate_saved_live_action(workspace,owner,run_id,clock=clock,
-        read_limit=quote,**bundle)
+        read_limit=quote,**inputs)
     if action["state"]!="reserved_for_review":return action
     attempt=UUID(action["attempt_id"])
     with workspace(owner) as c:
@@ -428,13 +453,72 @@ def _drive_certification_cycle(workspace,owner,run_id,*,clock,bundle,read_limit,
     if (not isinstance(quote_stamp,datetime) or quote_stamp.utcoffset() is None
             or _minute(after)!=_minute(start) or not 0<=(after-quote_stamp).total_seconds()<=5):
         return dict(base,state="reserved_requires_reconciliation",attempt_id=str(attempt))
-    outcome=_dispatch_once(workspace,owner,attempt,submit_fixture,clock)
+    outcome=(dispatch_reserved(attempt) if dispatch_reserved is not None else
+        _dispatch_once(workspace,owner,attempt,submit_fixture,clock))
     return dict(base,state="dispatch_"+outcome["state"],attempt_id=str(attempt))
 
 
 
+def next_active_live_run(c,owner,day,after=None):
+    return c.execute(text("""SELECT run_id FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND execution_mode='live' AND status='running'
+          AND snapshot->>'source'='live_supervisor' AND snapshot->>'session_day'=:day
+        ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR run_id>CAST(:after AS uuid)
+            THEN 0 ELSE 1 END,run_id LIMIT 1"""),dict(u=owner,day=day.isoformat(),after=after)).scalar()
+
+
+def drive_active_live_run(auth,owner,run_id):
+    """Run the shared evaluator/reservation/transport lifecycle once.
+    External provider/depth and account-wide risk certification are mandatory.
+    """
+    from .pg_order_lifecycle import (require_active_live_run,read_live_run_state,
+        finish_active_live_stop,read_live_attempt,read_observed_order)
+    from .live_dispatch import (live_runtime_available,validate_certified_limit,
+        submit_reserved_live_attempt,cancel_reserved_live_attempt,read_cancel_state)
+    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    clock=auth.groww_sessions.clock;now=clock()
+    with auth.paper_worker_workspace(owner) as c:
+        run=require_active_live_run(c,owner,run_id)
+        state=read_live_run_state(c,owner,run_id)
+        stopping=run["stop_requested"]
+        if stopping and finish_active_live_stop(c,owner,run_id,now):
+            return dict(run_id=str(run_id),state="stopped")
+    if state["session_day"]!=now.astimezone(IST).date().isoformat():
+        return dict(run_id=str(run_id),state="session_changed")
+    if state["pending_bindings"]:
+        attempt=UUID(state["pending_bindings"][0])
+        auth.reconcile_saved_live_attempt(owner,run_id,attempt)
+        cancel=False
+        if stopping:
+            with auth.paper_worker_workspace(owner) as c:
+                if read_live_attempt(c,owner,attempt)["event_index"]==0:
+                    try:obs=read_observed_order(c,owner,attempt)["observation"]
+                    except Denied:obs=None
+                    cancel=bool(obs and obs["state"] in ("accepted","partially_filled")
+                        and read_cancel_state(c,owner,attempt)["state"]=="not_requested")
+            if cancel:cancel_reserved_live_attempt(auth,owner,attempt)
+        return dict(run_id=str(run_id),state="reconciliation_observed")
+    bundle,fence,minute=prepare_saved_live_bundle(auth,owner,run_id,now)
+    proof=None
+    def read_limit(u,account,candidate):
+        nonlocal proof
+        if u!=owner or str(account)!=state["account_id"]:raise Denied("execution_account_changed")
+        report=auth.read_saved_execution_preflight(owner,run_id,candidate)
+        # An independently certified risk authority must verify complete
+        # account exposure, daily loss, open orders and configured limits.
+        if auth.certified_live_account_risk(owner,account,run_id,candidate,report) is not True:
+            raise Denied("account_risk_not_certified")
+        proof=dict(report,account_risk_verified=True)
+        return validate_certified_limit(proof,account,candidate,clock())
+    return _drive_certification_cycle(auth.paper_worker_workspace,owner,run_id,
+        clock=clock,bundle=bundle,read_limit=read_limit,submit_fixture=None,
+        reconcile=auth.reconcile_saved_live_attempt,
+        dispatch_reserved=lambda attempt:submit_reserved_live_attempt(auth,owner,attempt,report=proof),
+        expected_fence=fence,expected_minute=minute)
+
+
 class LiveReconciliation:
-    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False,full_review=False):
+    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False,full_review=False,active_execution=False):
         if type(interval) is not int or not 30<=interval<=3600:
             raise ValueError("invalid reconciliation interval")
         self.auth=auth
@@ -446,6 +530,10 @@ class LiveReconciliation:
             raise ValueError("invalid recovery configuration")
         if type(full_review) is not bool or full_review and not review_live:
             raise ValueError("full strategy review requires review worker")
+        if type(active_execution) is not bool or active_execution and not full_review:
+            raise ValueError("active execution requires full supervisor")
+        self.active_execution=active_execution
+        self.active_cursor=None;self.active_run_cursors={};self.active_day=None
         self.full_review=full_review
         self.reconcile_live,self.recover_paper,self.review_live=reconcile_live,recover_paper,review_live
         self.review_cursor=None
@@ -578,11 +666,52 @@ class LiveReconciliation:
             return "reviewed"
         return "idle"
 
+    def active_cycle(self):
+        from .live_dispatch import live_runtime_available
+        if not self.active_execution or not live_runtime_available(self.auth):return "disabled"
+        now=self.clock();local=now.astimezone(IST);day=local.date()
+        if day!=self.active_day:
+            self.active_day=day;self.active_cursor=None;self.active_run_cursors.clear()
+        if not 555<local.hour*60+local.minute<930:return "outside_regular_session"
+        owners=self.owner_page(self.active_cursor)
+        if not owners and self.active_cursor is not None:
+            self.active_cursor=None;owners=self.owner_page(None)
+        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):raise ValueError("invalid active owner page")
+        for owner in owners:
+            if self.stop.is_set():return "stopped"
+            self.active_cursor=owner
+            try:
+                with self.auth.paper_worker_workspace(owner) as c:
+                    run=next_active_live_run(c,owner,day,self.active_run_cursors.get(owner))
+                if run is None:continue
+                if not isinstance(run,UUID):raise ValueError("invalid active run")
+                if len(self.active_run_cursors)>=1024 and owner not in self.active_run_cursors:
+                    self.active_run_cursors.pop(next(iter(self.active_run_cursors)))
+                self.active_run_cursors[owner]=run
+                if self.stop.is_set():return "stopped"
+                drive_active_live_run(self.auth,owner,run)
+            except (Denied,ValueError):return "unavailable"
+            return "processed"
+        return "idle"
+
     def _loop(self):
         import logging
         logger=logging.getLogger(__name__)
         cycles=[fn for enabled,fn in ((self.reconcile_live,self.cycle),
             (self.recover_paper,self.paper_cycle),(self.review_live,self.review_cycle)) if enabled]
+        if self.active_execution:
+            # Keep readonly recovery pacing independent of active run rotation.
+            from time import monotonic
+            due=monotonic();turn=0
+            while not self.stop.is_set():
+                try:self.active_cycle()
+                except Exception:logger.warning("Server active cycle unavailable")
+                if monotonic()>=due:
+                    try:cycles[turn]()
+                    except Exception:logger.warning("Server recovery cycle unavailable")
+                    turn=(turn+1)%len(cycles);due=monotonic()+self.interval
+                self.stop.wait(2)
+            return
         turn=0
         while not self.stop.is_set():
             try:cycles[turn]()

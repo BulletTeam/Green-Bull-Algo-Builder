@@ -229,3 +229,49 @@ def read_option_execution_preflight(session,token,ucc,contract,side,quantity,*,c
         raise NeoError("execution_preflight_stale")
     return dict(latest,available_margin=format(balance,"f"),required_margin=format(required,"f"),
         margin_pass=True,atomic_snapshot=False,account_identity_matched=True,live_orders_enabled=False)
+
+
+def read_intraday_account_risk(session,token,ucc,observations,catalog,*,clock):
+    """Dedicated MIS account only. Compare complete broker day reports with
+    the immutable actual-fill ledger; no assumptions about other segments.
+    REST quote timestamps remain trade times, not certified book timestamps.
+    """
+    from groww_readonly import _matched_profile,orders,records
+    from groww_instruments import lookup
+    from gb_backend.execution.execution_safety import account_risk_basis
+    headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
+    started=clock()
+    if started.utcoffset() is None:raise NeoError("invalid_account_risk_clock")
+    profile=_matched_profile(session,headers,ucc,segment="FNO")
+    segments=profile.get("active_segments")
+    if not isinstance(segments,list) or any(s not in ("FNO","CASH") for s in segments):
+        raise NeoError("unsupported_account_segments")
+    def books():
+        if "CASH" in segments:
+            cash_orders,complete=orders(session,headers,"CASH")
+            cash_pos=records(payload(session,headers,"/positions/user",{"segment":"CASH"}),"positions")
+            if not complete or cash_orders or any(Decimal(number(p.get("quantity"),integer=True))!=0 for p in cash_pos):
+                raise NeoError("outside_dedicated_intraday_account_scope")
+        book,complete=orders(session,headers,"FNO")
+        pos=records(payload(session,headers,"/positions/user",{"segment":"FNO"}),"positions")
+        if not complete:raise NeoError("account_order_book_incomplete")
+        return book,pos
+    book,pos=books()
+    try:basis=account_risk_basis(observations,book,pos)
+    except (KeyError,TypeError,ValueError):raise NeoError("account_risk_reconciliation_failed") from None
+    marks={}
+    if len(basis[0])>24:raise NeoError("account_mark_capacity")
+    for (exchange,symbol),qty in basis[0].items():
+        row=lookup(catalog,exchange,"FNO",symbol)
+        if row.get("instrument_type") not in ("CE","PE"):raise NeoError("unsupported_account_contract")
+        # Partial actual fills can have odd quantities. Quote marks are not
+        # orders: use unit lot only for marking; actual order lot is separate.
+        contract=dict(exchange=exchange,trading_symbol=symbol,lot_size=1,tick_size=row["tick_size_raw"])
+        raw=payload(session,headers,"/live-data/quote",dict(exchange=exchange,segment="FNO",trading_symbol=symbol))
+        marks[(exchange,symbol)]=option_execution_quote(raw,contract,"sell" if qty>0 else "buy",abs(qty),clock())
+    if books()!=(book,pos):raise NeoError("account_risk_evidence_changed")
+    if _matched_profile(session,headers,ucc,segment="FNO").get("active_segments")!=segments:
+        raise NeoError("account_risk_evidence_changed")
+    ended=clock()
+    if not 0<=(ended-started).total_seconds()<=5:raise NeoError("account_risk_evidence_stale")
+    return dict(basis=basis,marks=marks,started_at=started,observed_at=ended)

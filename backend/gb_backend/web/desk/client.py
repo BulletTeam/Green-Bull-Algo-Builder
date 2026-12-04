@@ -289,13 +289,14 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
+let tradingLiveAvailable=false;
 function updateTradingStart(){
  const live=$('tradingMode').value==='live';
- $('tradingStart').textContent=live?'Start Live strategy (disabled)':'Start Paper strategy';
- $('tradingStart').disabled=live||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||tradingCapacity?.available===0;
+ $('tradingStart').textContent=live?(tradingLiveAvailable?'Start Live strategy':'Start Live strategy (disabled)'):'Start Paper strategy';
+ $('tradingStart').disabled=(live&&!tradingLiveAvailable)||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
 }
 function clearTradingTemplates(){
- tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
@@ -303,15 +304,16 @@ function clearTradingTemplates(){
 $('tradingTemplate').onchange=updateTradingStart;
 $('tradingStart').onclick=async()=>{
  const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
- if($('tradingMode').value!=='paper'||!template||!route||$('tradingStart').disabled)return;
- if(!confirm('Start a new simulated Paper run for '+template.name+'?'))return;
+ const live=$('tradingMode').value==='live';
+ if(!template||!route||$('tradingStart').disabled)return;
+ if(!confirm(live?'Start REAL orders for '+template.name+' on the selected execution account?':'Start a new simulated Paper run for '+template.name+'?'))return;
  const gen=epoch;tradingStarting=true;updateTradingStart();
  try{
-  const r=await api('/api/workspace/trading/start',{source_id:template.source_id,strategy_id:template.strategy_id,
-    snapshot_hash:template.snapshot_hash,route});
+  const r=await api(live?'/api/workspace/trading/live-start':'/api/workspace/trading/start',{source_id:template.source_id,strategy_id:template.strategy_id,
+    snapshot_hash:template.snapshot_hash,route,...(live?{confirm_live:true}:{})});
   if(gen!==epoch)return;
-  if(r.execution_mode!=='paper'||r.live_orders_enabled!==false)throw Error('Unexpected run response');
-  $('tradingStartStatus').textContent='Paper run created: '+r.run_id;
+  if(r.execution_mode!==(live?'live':'paper')||r.live_orders_enabled!==live)throw Error('Unexpected run response');
+  $('tradingStartStatus').textContent=(live?'Live':'Paper')+' run created: '+r.run_id;
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
  finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
@@ -421,7 +423,7 @@ async function refreshTradingRuns(){
   renderStrategyLibrary(library,t.archived_items||[]);
   await refreshRunShares();if(gen!==epoch||rev!==tradingRevision)return;
   const selected=tradingTemplates[Number($('tradingTemplate').value)-1];
-  tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;tradingCapacity=r.paper_capacity||null;
+  tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;tradingCapacity=r.paper_capacity||null;tradingLiveAvailable=t.live_start_available===true;
   $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
   tradingTemplates.forEach((s,j)=>$('tradingTemplate').append(new Option(s.name+' · '+s.instrument+' · '+s.code,String(j+1))));
   const index=selected?tradingTemplates.findIndex(s=>s.source_id===selected.source_id&&s.strategy_id===selected.strategy_id&&s.snapshot_hash===selected.snapshot_hash):-1;
@@ -431,8 +433,8 @@ async function refreshTradingRuns(){
   else if(mode==='paper'&&tradingCapacity)$('tradingStartStatus').textContent=tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints · '+tradingCapacity.available+' slots available';
   updateTradingStart();
   if(mode==='live'){
-   $('tradingStatus').textContent='Live execution disabled. Saved actual-order evidence is read-only.';
-   $('tradingStartStatus').textContent='Live requires verified broker execution adapter, reconciliation, risk checks and explicit activation approval.';
+   $('tradingStatus').textContent=tradingLiveAvailable?'Live execution available. Select the exact account and confirm real orders.':'Live execution disabled. Saved actual-order evidence is read-only.';
+   $('tradingStartStatus').textContent=tradingLiveAvailable?'Confirm real orders only after reviewing strategy and execution account.':'Live requires verified broker execution adapter, reconciliation, risk checks and explicit activation approval.';
   }
   const rows=r.items.filter(i=>i.execution_mode===mode);
   for(const i of rows){
@@ -459,7 +461,7 @@ async function refreshTradingRuns(){
    }else if(i.status==='running'){
     const stop=node('button',i.stop_requested?'Stop requested':'Stop strategy');stop.type='button';stop.disabled=i.stop_requested===true;
     stop.onclick=async()=>{
-     if(gen!==epoch||rev!==tradingRevision||!confirm('Request stop? Saved positions will be retained.'))return;
+     if(gen!==epoch||rev!==tradingRevision||!confirm(i.execution_mode==='live'?'Request Live stop? New entries will be blocked; confirmed exposure must be reconciled and closed.':'Request stop? Saved positions will be retained.'))return;
      stop.disabled=true;
      try{
       const result=await api('/api/workspace/trading/stop',{run_id:i.run_id});
@@ -471,7 +473,7 @@ async function refreshTradingRuns(){
    }
    $('tradingRuns').append(row);
   }
-  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?(tradingLiveAvailable?' · Live execution available':' · Live execution disabled; read-only observations'):(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
 }
@@ -573,6 +575,7 @@ async function operational(){
   const a=b.items.find(x=>x.id===i.id);if(!a)continue;
   const option=node('option',a.provider+' · '+a.account);option.value=i.id;$('safetySelect').append(option);
   const row=node('article',a.provider+' · '+a.account+' · '+(i.max_quantity===null?'Limits unset':'Max qty '+i.max_quantity+' · Gross ₹'+i.max_gross)+' · '+(i.emergency_latched?'Emergency latched':'Live disabled'));
+  if(i.max_account_gross!=null)row.append(node('p','Account gross ₹'+i.max_account_gross+' · Daily loss ₹'+i.max_daily_loss+' · Cost reserve ₹'+i.daily_cost_reserve+' · Spread '+i.max_spread_bps+' bps'));
   if(!i.emergency_latched)action(row,'Latch emergency (no unlock)','/api/workspace/safety/latch',{id:i.id});
   $('safety').append(row);
  }
@@ -756,7 +759,9 @@ $('routingForm').onsubmit=async e=>{
 };
 $('safetyForm').onsubmit=async e=>{
  e.preventDefault();const gen=epoch,f=$('safetyForm'),btn=f.querySelector('button'),b=Object.fromEntries(new FormData(f));
- b.max_quantity=Number(b.max_quantity);btn.disabled=true;
+ b.max_quantity=Number(b.max_quantity);const risk=['max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'];
+ if(risk.every(k=>!b[k]))risk.forEach(k=>delete b[k]);else if(risk.some(k=>!b[k])){msg('Enter all four Live risk limits or leave all blank');return;}
+ btn.disabled=true;
  try{await api('/api/workspace/safety/limits',b);if(gen===epoch){f.reset();await operational();msg('Preview limits saved; live disabled');}}
  catch(e){if(gen===epoch)msg(e.message);}finally{btn.disabled=false;}
 };

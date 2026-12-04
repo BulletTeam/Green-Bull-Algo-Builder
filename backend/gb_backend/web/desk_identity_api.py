@@ -106,6 +106,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         if hasattr(auth,'start_paper_template'):
             get_ops['/api/workspace/trading/templates']='paper_strategy_templates'
             post_ops['/api/workspace/trading/start']=('start_paper_template',{'source_id','strategy_id','snapshot_hash','route'})
+            if hasattr(auth,'start_live_template'):
+                post_ops['/api/workspace/trading/live-start']=('start_live_template',{'source_id','strategy_id','snapshot_hash','route','confirm_live'})
     if operational and hasattr(auth,'paper_feed_probe'):
         post_ops['/api/workspace/paper/feed-probe']=('paper_feed_probe',
             {'id','routing_revision','exchange','spot_symbol','spot_token','min_dte'})
@@ -195,6 +197,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
+                         or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
                 return response(await run_in_threadpool(getattr(auth,method),token,body))

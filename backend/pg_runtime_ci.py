@@ -234,6 +234,32 @@ def exercise_observed_orders(pools,u,v):
         else:raise AssertionError("unconfigured dispatch risk accepted")
         c.execute(text("""INSERT INTO gb_private.execution_safety(owner_id,account_id,max_quantity,max_gross)
             VALUES(:u,:a,10,10000)"""),dict(u=u,a=account))
+    # Active lifecycle is distinct from the retained observation ledger.
+    from gb_backend.execution.pg_order_lifecycle import require_active_live_run,request_active_live_stop
+    with w.workspace(u) as c:
+        save=c.begin_nested();active_id=uuid.uuid4()
+        active=register_live_observation_run(c,u,active_id,**run_args,active=True)
+        assert active["source"]=="live_supervisor"
+        assert require_active_live_run(c,u,active_id)["status"]=="running"
+        from gb_backend.execution.pg_order_lifecycle import live_account_risk_scope
+        from gb_backend.execution.execution_safety import live_policy
+        # All account references, not only those belonging to the active run,
+        # must be settled before new risk can be authorized.
+        try:live_account_risk_scope(c,u,account,active_id,run_args["session_day"])
+        except Denied as exc:assert str(exc)=="account_pending_reconciliation"
+        else:raise AssertionError("unresolved account order escaped risk scope")
+        try:require_active_live_run(c,u,run_id)
+        except Denied as exc:assert str(exc)=="live_run_not_active"
+        else:raise AssertionError("observation run granted active scope")
+        try:register_live_observation_run(c,u,uuid.uuid4(),**run_args,active=True)
+        except Denied as exc:assert str(exc)=="live_account_already_running"
+        else:raise AssertionError("duplicate active account accepted")
+        stopped=request_active_live_stop(c,u,active_id,stamp)
+        assert stopped["checkpoint_status"]=="stopped" and stopped["worker_acknowledged"]
+        try:require_active_live_run(c,u,active_id)
+        except Denied:pass
+        else:raise AssertionError("stopped active run authorized")
+        save.rollback()
     send_calls=[]
     def lost_response(owner,mid,expected):
         assert (owner,mid,expected)==(u,account,original)

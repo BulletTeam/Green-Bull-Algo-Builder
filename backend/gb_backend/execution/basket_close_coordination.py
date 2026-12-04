@@ -347,7 +347,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
                 SET snapshot=jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
                     version=version+1,updated_at=clock_timestamp()
                 WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-                  AND status='interrupted' AND stop_requested
+                  AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
                   AND NOT (snapshot ? '_first_basket_roll') RETURNING version""",
                 u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
         else:
@@ -356,7 +356,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
                     '{_basket_roll_history}',CAST(:h AS jsonb)),
                     version=version+1,updated_at=clock_timestamp()
                 WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-                  AND status='interrupted' AND stop_requested
+                  AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
                   AND snapshot->'_first_basket_roll'=CAST(:prior AS jsonb) RETURNING version""",
                 u=owner,r=run_id,p=json.dumps(plan,allow_nan=False),
                 prior=json.dumps(previous,allow_nan=False),
@@ -512,7 +512,7 @@ def _reserve_mixed_basket_roll(c,owner,run_id,run,state,*,engine,settings,leg_id
     changed=q(c,"""UPDATE gb_private.strategy_runs
         SET snapshot=jsonb_set(jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
                 '{_basket_roll_history}',CAST(:h AS jsonb)),version=version+1,updated_at=clock_timestamp()
-        WHERE owner_id=:u AND run_id=:r AND execution_mode='live' AND status='interrupted' AND stop_requested
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live' AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
           AND NOT (snapshot ? '_basket_abort')
           AND COALESCE(snapshot->'_first_basket_roll','null'::jsonb)=CAST(:prior AS jsonb)
         RETURNING version""",u=owner,r=run_id,p=json.dumps(plan,allow_nan=False),
@@ -1131,7 +1131,7 @@ def request_basket_abort(c,owner,run_id,*,now,reason):
         SET snapshot=jsonb_set(snapshot,'{_basket_abort}',CAST(:p AS jsonb)),
             version=version+1,updated_at=clock_timestamp()
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-          AND status='interrupted' AND stop_requested
+          AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
           AND NOT (snapshot ? '_basket_abort') RETURNING version""",
         u=owner,r=run_id,p=json.dumps(record,allow_nan=False)).scalar()
     if changed is None:raise ValueError("basket abort checkpoint conflict")
@@ -1361,7 +1361,7 @@ def reserve_basket_reentry(c,owner,run_id,*,engine,settings,leg_ids,bars,leg_sam
         SET snapshot=jsonb_set(snapshot,'{_basket_reentries}',CAST(:p AS jsonb)),
             version=version+1,updated_at=clock_timestamp()
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-          AND status='interrupted' AND stop_requested
+          AND ((status='interrupted' AND stop_requested AND snapshot->>'source'='live_observation_only') OR (status='running' AND snapshot->>'source'='live_supervisor'))
           AND NOT (snapshot ? '_basket_abort')
           AND COALESCE(snapshot->'_basket_reentries','[]'::jsonb)=CAST(:prior AS jsonb)
         RETURNING version""",u=owner,r=run_id,p=json.dumps(history+[plan],allow_nan=False),

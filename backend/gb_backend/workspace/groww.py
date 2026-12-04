@@ -63,8 +63,9 @@ class GrowwMixin:
     def read_saved_execution_preflight(self,owner,run_id,candidate):
         """Trusted host: exact saved execution account, never data-account fallback."""
         from uuid import UUID
-        from gb_backend.execution.pg_order_lifecycle import _live_run,_run_contract
-        from groww_quotes import read_option_execution_preflight
+        from gb_backend.execution.pg_order_lifecycle import _live_run,_run_contract,live_account_risk_scope
+        from groww_quotes import read_option_execution_preflight,read_intraday_account_risk
+        from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS,evaluate_account_risk
         from groww_instruments import download,parse
         import requests
         if not isinstance(owner,UUID) or not isinstance(run_id,UUID):
@@ -89,6 +90,14 @@ class GrowwMixin:
         try:
             account,instrument,day,ucc,envelope,issued,status=binding()
             contract=candidate["contract"];qty=candidate["quantity"];side=candidate["side"]
+            risk_enabled=(getattr(self,"live_account_risk_check",False) is True or
+                getattr(self,"live_execution_enabled",False) is True)
+            risk_scope=None
+            if risk_enabled:
+                with self.paper_worker_workspace(owner) as c:
+                    risk_scope=live_account_risk_scope(c,owner,account,run_id,day)
+                if any(risk_scope["policy"][k] is None for k in LIVE_RISK_FIELDS):
+                    raise Denied("account_risk_limits_unconfigured")
             with requests.Session() as session:
                 session.trust_env=False
                 catalog,_=parse(download(session))
@@ -97,14 +106,47 @@ class GrowwMixin:
                     limit_price=contract["tick_size"]),catalog)
                 if exact!={k:v for k,v in contract.items() if k!="data_provider"}:
                     raise Denied("execution_contract_mapping_changed")
+                risk=read_intraday_account_risk(session,status.access,ucc,risk_scope["observations"],
+                    catalog,clock=self.groww_sessions.clock) if risk_scope is not None else None
                 report=read_option_execution_preflight(session,status.access,ucc,exact,side,qty,
                     clock=self.groww_sessions.clock)
+                if risk is not None:
+                    decision=evaluate_account_risk(risk_scope["policy"],risk["basis"],risk["marks"],candidate,report)
+                    if not 0<=(self.groww_sessions.clock()-risk["started_at"]).total_seconds()<=5:
+                        raise Denied("account_risk_evidence_stale")
+                    report["account_risk"]=dict(decision,digest=risk_scope["digest"],
+                        started_at=risk["started_at"].isoformat(),observed_at=risk["observed_at"].isoformat())
+            if risk_scope is not None:
+                with self.paper_worker_workspace(owner) as c:
+                    if live_account_risk_scope(c,owner,account,run_id,day)["digest"]!=risk_scope["digest"]:
+                        raise Denied("account_risk_evidence_changed")
             if binding()[:6]!=(account,instrument,day,ucc,envelope,issued):
                 raise Denied("stale_or_missing")
-            return dict(report,account_id=str(account),contract=exact,side=side,quantity=qty)
+            from hashlib import sha256
+            return dict(report,account_id=str(account),contract=exact,side=side,quantity=qty,
+                credential_binding=sha256(envelope+issued).hexdigest())
         except NeoError as exc:
             raise Denied("groww_"+str(exc)) from None
         finally:shared.GROWW_FETCH_LOCK.release()
+
+    def certified_live_account_risk(self,owner,account,run_id,candidate,report):
+        """Validate the actual account-risk proof; provider certification is separate."""
+        from datetime import datetime
+        from gb_backend.execution.pg_order_lifecycle import live_account_risk_scope
+        from groww_paper_candles import IST
+        risk=report.get("account_risk")
+        if (not isinstance(risk,dict) or risk.get("blockers")!=[] or
+                report.get("account_id")!=str(account) or report.get("side")!=candidate["side"]
+                or report.get("quantity")!=candidate["quantity"]):return False
+        try:
+            now=self.groww_sessions.clock()
+            started=datetime.fromisoformat(risk["started_at"])
+            if started.utcoffset() is None or not 0<=(now-started).total_seconds()<=5:return False
+            with self.paper_worker_workspace(owner) as c:
+                scope=live_account_risk_scope(c,owner,account,run_id,now.astimezone(IST).date().isoformat())
+            return scope["digest"]==risk["digest"]
+        except (Denied,ValueError,TypeError,KeyError):return False
+
 
     def bind_groww_order_observation(self,owner,account_id,binding_id,expected):
         """Trusted host-only registration of an already identified broker order."""
