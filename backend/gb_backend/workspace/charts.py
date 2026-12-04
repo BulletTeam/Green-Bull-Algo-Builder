@@ -97,23 +97,30 @@ class ChartsMixin:
         """Server-owned review of a settled observation run, independent of login."""
         from contextlib import contextmanager
         from uuid import UUID
-        from gb_backend.execution.pg_order_lifecycle import read_live_run_state
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state,record_live_review_checkpoint
         from gb_backend.execution.confirmed_run_review import review_scope
         if not isinstance(owner,UUID) or not isinstance(run_id,UUID):
             raise ValueError("invalid server review scope")
         with self.paper_worker_workspace(owner) as c:
             state=read_live_run_state(c,owner,run_id)
-            reason=review_scope(state,self.groww_sessions.clock())
-        if reason:
-            return dict(run_id=str(run_id),state=reason,execution_eligible=False,live_orders_enabled=False)
+            now=self.groww_sessions.clock()
+            reason=review_scope(state,now)
+            if reason:
+                review=dict(run_id=str(run_id),account_id=state["account_id"],session_day=state["session_day"],
+                    reviewed_at=now.isoformat(),state=reason,candidates=[],execution_eligible=False,live_orders_enabled=False)
+                if reason!="session_changed":
+                    from groww_paper_candles import IST
+                    if now.astimezone(IST).date().isoformat()==state["session_day"]:
+                        record_live_review_checkpoint(c,owner,run_id,state,review)
+                return review
         @contextmanager
         def scope():
             with self.paper_worker_workspace(owner) as c:
                 yield c,owner
-        return ChartsMixin._read_live_run_history(self,scope,run_id)["exit_review"]
+        return ChartsMixin._read_live_run_history(self,scope,run_id,persist_review=True)["exit_review"]
 
 
-    def _read_live_run_history(self,workspace,run_id):
+    def _read_live_run_history(self,workspace,run_id,*,persist_review=False):
         """Read original run's underlying session with its pinned data account.
 
         No interpolation, tick reconstruction, fallback or order mutations.
@@ -179,6 +186,9 @@ class ChartsMixin:
                 exit_review=project_confirmed_review(c,owner,run_id,current,
                     option_samples if current==evidence_state else {},now,
                     spot_samples=sample["rows"] if current==evidence_state else None)
+                if persist_review and current==evidence_state and session_day==now.astimezone(IST).date():
+                    from gb_backend.execution.pg_order_lifecycle import record_live_review_checkpoint
+                    record_live_review_checkpoint(c,owner,run_id,current,exit_review)
             bars=[dict(start_ms=t*60000-19800000,open=o,high=h,low=l,close=cl,volume=vol)
                   for t,o,h,l,cl,vol in sample["rows"]]
             times={bar["start_ms"] for bar in bars}

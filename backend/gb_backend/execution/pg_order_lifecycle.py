@@ -240,7 +240,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -455,6 +455,64 @@ def read_live_run_state(c,owner,run_id):
                 basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
                 dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
                     else row["dispatch_outcome"] or "unknown") for row in rows})
+
+
+
+def _review_evidence_digest(state):
+    """Stable digest of the exact observed run projection, not an order permit."""
+    from hashlib import sha256
+    import json
+    return sha256(json.dumps(state,sort_keys=True,separators=(",",":"),
+        ensure_ascii=False,allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def record_live_review_checkpoint(c,owner,run_id,state,review):
+    """Persist server-owned, non-executable review status under the owner lock.
+
+    A later observed fill, pending reservation or abort invalidates the record.
+    No terms, prices, settings, credentials or executable candidate are stored.
+    """
+    import json,re
+    from datetime import datetime
+    from groww_paper_candles import IST
+    run=_live_run(c,owner,run_id)
+    actual=read_live_run_state(c,owner,run_id)
+    if actual!=state:return False
+    if (review.get("run_id")!=str(run_id) or review.get("account_id")!=actual["account_id"]
+            or review.get("session_day")!=actual["session_day"]
+            or review.get("execution_eligible") is not False or review.get("live_orders_enabled") is not False
+            or not isinstance(review.get("state"),str) or not re.fullmatch("[a-z_]{1,100}",review["state"])
+            or not isinstance(review.get("candidates"),list) or len(review["candidates"])>32):
+        raise ValueError("invalid live review checkpoint")
+    stamp=datetime.fromisoformat(review["reviewed_at"])
+    if stamp.utcoffset() is None or stamp.astimezone(IST).date().isoformat()!=actual["session_day"]:
+        raise ValueError("invalid live review checkpoint time")
+    prior=run["snapshot"].get("_live_review_checkpoint")
+    if prior and stamp<datetime.fromisoformat(prior["reviewed_at"]):return False
+    record=dict(reviewed_at=stamp.isoformat(),decision_state=review["state"],
+        candidate_count=len(review["candidates"]),evidence_digest=_review_evidence_digest(actual))
+    if prior==record:return True
+    updated=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND status='interrupted' AND stop_requested
+          AND COALESCE(snapshot->'_live_review_checkpoint','null'::jsonb)=CAST(:prior AS jsonb)
+        RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
+        prior=json.dumps(prior,allow_nan=False)).scalar()
+    return updated is not None
+
+
+def live_review_checkpoint_status(snapshot,state):
+    """Public owner projection of last review; never a current worker heartbeat."""
+    record=snapshot.get("_live_review_checkpoint")
+    base=dict(source="server_readonly_review",execution_eligible=False,live_orders_enabled=False,
+              worker_liveness="not_checked")
+    if not record:return dict(base,state="not_recorded")
+    if record["evidence_digest"]!=_review_evidence_digest(state):
+        return dict(base,state="evidence_changed",reviewed_at=record["reviewed_at"])
+    return dict(base,state="last_review_recorded",reviewed_at=record["reviewed_at"],
+        decision_state=record["decision_state"],candidate_count=record["candidate_count"])
 
 
 def live_chart_spot(state,instrument):

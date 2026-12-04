@@ -766,6 +766,22 @@ def exercise_observed_orders(pools,u,v):
         re_chart=project_confirmed_review(c,u,rerun,history,
             {k:[(*row,10) for row in rows] for k,rows in ro.items()},last,engine=gb)
         assert re_chart["state"]=="basket_exit_signal_review" and re_chart["candidates"][0]["leg_id"]==new["leg_id"],re_chart
+        # Read-only server review status is durable, but never an order permit
+        # or worker heartbeat. The same evidence is idempotent.
+        from gb_backend.execution.pg_order_lifecycle import record_live_review_checkpoint
+        assert record_live_review_checkpoint(c,u,rerun,history,re_chart)
+        checkpoint=read_chart(c,u,rerun)
+        summary=checkpoint["server_review"]
+        assert summary["state"]=="last_review_recorded" and summary["candidate_count"]==1,summary
+        assert summary["decision_state"]=="basket_exit_signal_review" and not summary["execution_eligible"]
+        assert "candidates" not in summary and summary["worker_liveness"]=="not_checked"
+        assert record_live_review_checkpoint(c,u,rerun,history,re_chart)
+        assert read_chart(c,u,rerun)["version"]==checkpoint["version"]
+        older=dict(re_chart,reviewed_at=(last-timedelta(minutes=1)).isoformat())
+        assert not record_live_review_checkpoint(c,u,rerun,history,older)
+        try:record_live_review_checkpoint(c,u,rerun,history,dict(re_chart,execution_eligible=True))
+        except ValueError:pass
+        else:raise AssertionError("executable checkpoint accepted")
         # A second SL consumes the final runner, never opens a generation
         # beyond the configured budget.
         cap=dict(account_id=str(account),contract=new["contract"],side="buy",quantity=2,
@@ -773,6 +789,8 @@ def exercise_observed_orders(pools,u,v):
         done=reserve_next_basket_close(c,u,rerun,engine=gb,settings=rs,
             leg_ids=rid,bars=rb,leg_samples=ro,now=last,limit_evidence=cap,catalog=basket_catalog)
         assert done["state"]=="reserved_for_review",done
+        assert read_chart(c,u,rerun)["server_review"]["state"]=="evidence_changed"
+        assert not record_live_review_checkpoint(c,u,rerun,history,re_chart)
         observe_fixture(uuid.UUID(done["attempt_id"]),done["terms"],125,2,last+timedelta(seconds=1))
         for m in (start_min+6,start_min+7):
             rb.append((m,{ce:100,pe:50}));ro[ce].append((m,100,100,100,100));ro[pe].append((m,50,50,50,50))
