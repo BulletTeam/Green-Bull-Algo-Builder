@@ -90,7 +90,7 @@ class ChartsMixin:
 
 
     def read_live_run_history(self,token,b):
-        return self._read_live_run_history(lambda:self.workspace(token),uid(b["run_id"]))
+        return ChartsMixin._read_live_run_history(self,lambda:self.workspace(token),uid(b["run_id"]))
 
 
     def review_saved_live_run(self,owner,run_id):
@@ -110,7 +110,7 @@ class ChartsMixin:
         def scope():
             with self.paper_worker_workspace(owner) as c:
                 yield c,owner
-        return self._read_live_run_history(scope,run_id)["exit_review"]
+        return ChartsMixin._read_live_run_history(self,scope,run_id)["exit_review"]
 
 
     def _read_live_run_history(self,workspace,run_id):

@@ -277,16 +277,19 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
 def auto_hedge_entry_specs(engine,cfg,candidates):
     """Validate the exact shared evaluator's simple protective wing basket.
 
-    One core short per CE/PE, generated protective longs, no per-leg
-    re-entry. Contract selection itself remains in the existing Builder.
+    One core short per CE/PE with generated protective longs. Static
+    short-side leg controls and bounded re-entry may retain these wings.
+    Combined adjustment and leg controls remain unsupported in Live.
+    Contract selection itself remains in the existing Builder.
     Coverage uses units (not assumed identical lots) and exact expiry.
     """
     rules=cfg["rules"]
     specs=cfg["legs"]
+    per_leg=any(s["sl"] or s["tp"] or s["be"] or s["trail"] or s["tg"].get("on") for s in specs)
     if (cfg["size"]["mode"]!="fixed" or not rules["auto_hedge"]
-            or rules["reentry_max"] or len(specs)!=2
-            or any(s["act"]!="SELL" or s["role"]!="core" or s["sl"] or s["tp"]
-                   or s["be"] or s["trail"] or s["tg"].get("on") for s in specs)
+            or rules["adjust"] and (rules["reentry_max"] or per_leg)
+            or not 0<=int(rules["reentry_max"])<=8 or len(specs)!=2
+            or any(s["act"]!="SELL" or s["role"]!="core" for s in specs)
             or sorted(s["opt"] for s in specs)!=["CE","PE"]):
         raise ValueError("unsupported auto hedge rules")
     if len(candidates)!=4 or len({d["candidate_id"] for d in candidates})!=4:
@@ -389,7 +392,7 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
         auto_hedge=bool(rules["auto_hedge"])
-        if rules["reentry_max"] and (rules["adjust"] or auto_hedge or not 1<=int(rules["reentry_max"])<=8
+        if rules["reentry_max"] and (rules["adjust"] or not 1<=int(rules["reentry_max"])<=8
                 or len({(l["act"],l["opt"]) for l in cfg["legs"]})!=len(cfg["legs"])):
             return blocked("dynamic_basket_requires_fill_replay")
         if rules["adjust"]:

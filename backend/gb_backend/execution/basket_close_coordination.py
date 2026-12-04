@@ -754,6 +754,27 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
     def all_close(reason,minute):
         for lid in ordered(remaining):
             queue(lid,reason,minute,remaining[lid])
+    def protected_reentry(lid):
+        if not rules["auto_hedge"]:return True
+        x=models[lid];contract=actual[lid]["contract_identity"]
+        if x["act"]!="SELL" or x["role"]!="core":return False
+        qty=0
+        for wing,w in models.items():
+            if w["role"]!="hedge" or w["act"]!="BUY" or not remaining[wing]:continue
+            c=actual[wing]["contract_identity"]
+            if (c["exchange"],c["expiry"],c["option_type"],c["underlying_token"])!=(
+                    contract["exchange"],contract["expiry"],contract["option_type"],contract["underlying_token"]):
+                continue
+            strike,short=Decimal(c["strike"]),Decimal(contract["strike"])
+            if strike>short if contract["option_type"]=="CE" else strike<short:
+                qty+=remaining[wing]
+        # Initial plan has only one core short of each option type.
+        # The parent must be flat before its replacement is considered.
+        return qty>=actual[lid]["entry_quantity"] and not any(
+            remaining[other] and models[other]["act"]=="SELL"
+            and actual[other]["contract_identity"]["option_type"]==contract["option_type"]
+            and actual[other]["contract_identity"]["expiry"]==contract["expiry"]
+            for other in remaining if other!=lid)
     for minute,_,prices in gross_series:
         changed=set();started_pending=bool(pending)
         # A re-entry fill is a new position, never a mutation of its parent.
@@ -849,6 +870,8 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             if not engine.basket_reentry_allowed(rules["reentry_mode"],x["act"],
                     samples[keys[lid]][minute][0],float(entry[roots[lid]])):
                 continue
+            if not protected_reentry(lid):
+                return blocked("basket_reentry_protective_coverage_unavailable")
             plan=by_parent.get(lid)
             child=str(uuid5(UUID(base["run_id"]),"basket-reentry:"+lid))
             if plan:
@@ -864,6 +887,9 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                 return blocked("basket_reentry_fill_without_verified_signal")
             if any(remaining[i]!=leg["remaining_quantity"] for i,leg in actual.items()):
                 return blocked("confirmed_basket_residual_conflict")
+            if any(target_filled[i].get(tag,0)!=p["confirmed_filled_quantity"]
+                   for i,leg in actual.items() for tag,p in leg["target_progress"].items()):
+                return blocked("confirmed_basket_target_allocation_conflict")
             leg=actual[lid]
             return dict(base,state="basket_reentry_signal_review",reason="Leg SL re-entry",
                 trigger_minute=minute,historical_trigger=False,legs=[],condition_evidence=provenance,
@@ -964,25 +990,33 @@ def reserve_basket_recovery_close(c,owner,run_id,*,now,limit_evidence,catalog):
         namespace="basket-recovery-close")
 
 
-def confirmed_reentry_lineage(c,owner,run_id,cfg,actual,now):
+def confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now):
     """Validate the immutable initial candidate set and append-only generation chain."""
     run=_live_run(c,owner,run_id);snapshot=run["snapshot"]
     pin=snapshot["_initial_basket_plan"];candidates=pin["reentry_candidates"]
     if not isinstance(candidates,list) or _roll_digest(candidates)!=pin["digest"]:
         raise ValueError("invalid initial re-entry plan")
     original={d["candidate_id"] for d in candidates}
-    if len(original)!=len(cfg["legs"]) or len(candidates)!=len(original):
+    if len(candidates)!=len(original):
         raise ValueError("invalid initial re-entry identities")
-    specs={};generation={}
-    for spec in cfg["legs"]:
-        matches=[d for d in candidates if d["side"]==spec["act"].lower()
-                 and d["contract"]["option_type"]==spec["opt"]]
-        if len(matches)!=1:raise ValueError("ambiguous initial leg")
-        d=matches[0];lid=d["candidate_id"];leg=actual[lid]
-        if (lid in specs or leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
-                or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items() if k!="data_provider")):
-            raise ValueError("initial confirmed leg mismatch")
-        specs[lid]=spec;generation[lid]=0
+    specs={}
+    if cfg["rules"]["auto_hedge"]:
+        from .strategy_model_orders import confirmed_auto_hedge_specs
+        if pin.get("auto_hedge_candidates")!=candidates:
+            raise ValueError("hedge/re-entry plan conflict")
+        specs=confirmed_auto_hedge_specs(engine,cfg,pin,{lid:actual[lid] for lid in original})
+    else:
+        if len(original)!=len(cfg["legs"]):raise ValueError("invalid initial re-entry identities")
+        for spec in cfg["legs"]:
+            matches=[d for d in candidates if d["side"]==spec["act"].lower()
+                     and d["contract"]["option_type"]==spec["opt"]]
+            if len(matches)!=1:raise ValueError("ambiguous initial leg")
+            d=matches[0];lid=d["candidate_id"];leg=actual[lid]
+            if (lid in specs or leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
+                    or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items() if k!="data_provider")):
+                raise ValueError("initial confirmed leg mismatch")
+            specs[lid]=spec
+    generation={lid:0 for lid in specs}
     history=snapshot.get("_basket_reentries",[])
     if not isinstance(history,list) or len(history)>30:raise ValueError("invalid re-entry history")
     used=set()
@@ -991,6 +1025,7 @@ def confirmed_reentry_lineage(c,owner,run_id,cfg,actual,now):
         if (parent not in specs or parent in used or child in specs
                 or child!=str(uuid5(run_id,"basket-reentry:"+parent))
                 or generation[parent]>=int(cfg["rules"]["reentry_max"])
+                or cfg["rules"]["auto_hedge"] and (specs[parent]["role"]!="core" or specs[parent]["act"]!="SELL")
                 or plan["decision_minute"]!=plan["selection_minute"]+1):
             raise ValueError("invalid re-entry generation")
         a=actual[parent];b=actual[child]

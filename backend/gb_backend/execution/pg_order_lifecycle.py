@@ -792,7 +792,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     R=cfg["rules"]; X=cfg["exit"]
     per_leg=any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
     reentry=bool(R["reentry_max"])
-    if (cfg["size"]["mode"]!="fixed" or (per_leg or reentry) and (R["adjust"] or R["auto_hedge"])):
+    if (cfg["size"]["mode"]!="fixed" or (per_leg or reentry) and R["adjust"]):
         return blocked("competing_basket_rules_require_replay")
     actual={l["leg_id"]:l for l in state["legs"]}
     mult=engine.basket_size_multiplier(cfg)
@@ -800,14 +800,14 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     if reentry:
         from .basket_close_coordination import confirmed_reentry_lineage
         try:
-            original,by_id,reentries=confirmed_reentry_lineage(c,owner,run_id,cfg,actual,now)
+            original,by_id,reentries=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now)
         except (KeyError,TypeError,ValueError,InvalidOperation):
             return blocked("basket_reentry_lineage_unavailable")
         if not isinstance(leg_ids,list) or {str(x) for x in leg_ids} not in (original,set(actual)):
             return blocked("basket_reentry_mapping_unavailable")
         leg_ids=[UUID(lid) for lid in by_id]
         specs=[by_id[str(lid)] for lid in leg_ids]
-    if R["auto_hedge"]:
+    if R["auto_hedge"] and not reentry:
         from .strategy_model_orders import confirmed_auto_hedge_specs
         plan=_live_run(c,owner,run_id)["snapshot"].get("_initial_basket_plan") or {}
         try:

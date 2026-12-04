@@ -850,6 +850,85 @@ def exercise_observed_orders(pools,u,v):
             leg_ids=hids,bars=hmarks,now=hnow,limit_evidence=hlimit,catalog=hc)
         assert hexit["state"]=="reserved_for_review" and hexit["terms"]["side"]=="buy",hexit
         assert not hexit["live_orders_enabled"]
+        # Protective wings survive a short's partial target, actual runner
+        # stop and bounded re-entry. The new short uses the exact same
+        # confirmed contract and quantity, never the previous runner size.
+        protected=deepcopy(hedge_settings)
+        protected["cases"][0]["basket"].update(mtm_tp=0,reentry=1,reentry_mode="asap",on_leg_sl="none")
+        protected["cases"][0]["legs"][0].update(sl=dict(mode="pct",val=20),
+            tg=dict(on=True,unit="pct",t1=dict(val=10,qty=50),t2=dict(on=False),a1=dict(mode="be")))
+        psave=save_strategy(c,u,"Protected target and re-entry fixture","N50",protected)
+        hedge_run=uuid.uuid4()
+        register_live_observation_run(c,u,hedge_run,**dict(run_args,
+            strategy_id=uuid.UUID(psave["strategy_id"]),strategy_revision=psave["snapshot_hash"]))
+        preview=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,
+            route=route,contracts=hcontracts,now=decision)
+        assert preview["state"]=="initial_entry_signal_review" and preview["auto_hedge"] and preview["reentry_enabled"],preview
+        for i,candidate in enumerate(sorted(preview["candidates"],key=lambda x:(x["side"]!="buy",x["candidate_id"]))):
+            when=decision+timedelta(seconds=3*i)
+            staged=reserve_hedge(candidate,when)
+            assert staged["state"]=="reserved_for_review",staged
+            observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],int(staged["terms"]["limit_price"]),
+                staged["terms"]["quantity"],when+timedelta(seconds=1))
+        pstate=read_live_run_state(c,u,hedge_run)
+        pids=[uuid.UUID(l["leg_id"]) for l in pstate["legs"]]
+        pshort=next(l for l in pstate["legs"] if l["entry_side"]=="sell" and l["contract_identity"]["option_type"]=="CE")
+        pcontract=pshort["contract_identity"]
+        pk=(pcontract["exchange"],pcontract["groww_symbol"])
+        pbase={ (l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]):
+            10 if l["entry_side"]=="buy" else 100 if l["contract_identity"]["option_type"]=="CE" else 50
+            for l in pstate["legs"] }
+        pb=[];po={k:[] for k in pbase}
+        def append_protected(m,price):
+            prices=dict(pbase);prices[pk]=price
+            pb.append((m,prices))
+            for k,v in prices.items():po[k].append((m,v,v,v,v))
+        def protected_review(when):
+            return review_confirmed_basket_exit(c,u,hedge_run,engine=gb,settings=protected,
+                leg_ids=pids,bars=pb,leg_samples=po,now=when)
+        def protected_close(when,qty,price):
+            return reserve_next_basket_close(c,u,hedge_run,engine=gb,settings=protected,
+                leg_ids=pids,bars=pb,leg_samples=po,now=when,catalog=hc,
+                limit_evidence=dict(account_id=str(account),contract=pcontract,side="buy",
+                    quantity=qty,limit_price=str(price),observed_at=when))
+        pm=basket_minute+2
+        pnow=decision+timedelta(minutes=2)
+        append_protected(pm,85)
+        ptarget=protected_review(pnow)
+        assert ptarget["state"]=="basket_exit_signal_review" and ptarget["reason"]=="T1",ptarget
+        assert ptarget["legs"][0]["leg_id"]==pshort["leg_id"] and ptarget["legs"][0]["quantity"]==1,ptarget
+        booked=protected_close(pnow,1,90)
+        assert booked["state"]=="reserved_for_review" and booked["target_tag"]=="T1",booked
+        observe_fixture(uuid.UUID(booked["attempt_id"]),booked["terms"],90,1,pnow+timedelta(seconds=1))
+        append_protected(pm+1,85);append_protected(pm+2,105)
+        stop_now=pnow+timedelta(minutes=2)
+        runner=protected_review(stop_now)
+        assert runner["state"]=="basket_exit_signal_review" and runner["reason"]=="Leg SL",runner
+        assert runner["legs"][0]["quantity"]==1 and "target_tag" not in runner,runner
+        stopped=protected_close(stop_now,1,105)
+        assert stopped["state"]=="reserved_for_review",stopped
+        observe_fixture(uuid.UUID(stopped["attempt_id"]),stopped["terms"],105,1,stop_now+timedelta(seconds=1))
+        append_protected(pm+3,105);append_protected(pm+4,100)
+        re_now=stop_now+timedelta(minutes=2)
+        re=protected_review(re_now)
+        assert re["state"]=="basket_reentry_signal_review" and re["reentry"]["parent"]==pshort["leg_id"],re
+        assert re["reentry"]["quantity"]==2,re
+        entered=reserve_basket_reentry(c,u,hedge_run,engine=gb,settings=protected,
+            leg_ids=pids,bars=pb,leg_samples=po,now=re_now,route=route,catalog=hc,
+            limit_evidence=dict(account_id=str(account),contract=pcontract,side="sell",
+                quantity=2,product="MIS",limit_price="100",observed_at=re_now))
+        assert entered["state"]=="reserved_for_review",entered
+        observe_fixture(uuid.UUID(entered["attempt_id"]),entered["terms"],100,2,re_now+timedelta(seconds=1))
+        append_protected(pm+5,100);append_protected(pm+6,85)
+        pfinal=re_now+timedelta(minutes=2)
+        next_target=protected_review(pfinal)
+        assert next_target["state"]=="basket_exit_signal_review" and next_target["reason"]=="T1",next_target
+        assert next_target["legs"][0]["leg_id"]==entered["leg_id"] and next_target["legs"][0]["quantity"]==1,next_target
+        pstate=read_live_run_state(c,u,hedge_run)
+        assert sum(l["remaining_quantity"] for l in pstate["legs"] if l["entry_side"]=="buy")==4
+        projected=project_confirmed_review(c,u,hedge_run,pstate,
+            {k:[(*row,10) for row in rows] for k,rows in po.items()},pfinal,engine=gb)
+        assert projected["state"]=="basket_exit_signal_review" and projected["candidates"][0]["leg_id"]==entered["leg_id"],projected
         # Combined auto-hedge + adjustment + profit lock, including the
         # pre-roll peak and the exact inward replacement with both wings intact.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
