@@ -711,12 +711,13 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     return dict(base,**review)
 
 
-def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now):
+def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
     Trusted host supplies exact case-leg mapping and complete, route-verified
-    contract close samples. Only fixed-size baskets with no competing
-    leg-level/adjustment/condition exits are supported here. No fill is inferred.
+    contract close samples. Fixed-size baskets without competing leg-level
+    or adjustment exits support verified whole-basket spot conditions.
+    Signal minutes are derived here, never accepted from a caller. No fill is inferred.
     """
     from datetime import datetime,date
     from math import isfinite
@@ -740,7 +741,6 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
     if (cfg["size"]["mode"]!="fixed" or R["adjust"] or R["auto_hedge"] or R["reentry_max"]
-            or any(x.get("on") for x in cs["exit"])
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_basket_rules_require_replay")
     if (not isinstance(leg_ids,list) or len(leg_ids)!=len(cfg["legs"])
@@ -795,6 +795,15 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         return blocked("awaiting_completed_post_exit_bar")
     if not _confirmed_observations_at(c,owner,run_id,now):
         return blocked("broker_evidence_after_review")
+    signal_minutes=set()
+    conditional=any(x.get("on",True) for x in cs["exit"])
+    if conditional:
+        if st["general"]["chart"]!="spot":
+            return blocked("basket_premium_condition_mapping_unavailable")
+        from .confirmed_run_review import completed_condition_minutes
+        error,signal_minutes=completed_condition_minutes(engine,st,cs,spot_samples,day,first,cutoff)
+        if error:return blocked(error)
+    provenance="completed_session_bars" if conditional else "not_required"
     if not isinstance(bars,list) or len(bars)>375 or len(bars)!=cutoff-first:
         return blocked("incomplete_basket_marks")
     limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
@@ -830,6 +839,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         peak=gross if peak is None else max(peak,gross)
         reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
         if reason is None and minute>=square:reason="Square-off"
+        if reason is None and minute in signal_minutes:reason="Signal Exit"
         if reason is not None:
             candidates=[]
             for leg,_,_ in sorted(selected,key=lambda x:x[0]["entry_side"]!="sell"):
@@ -839,5 +849,5 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
                 candidates.append(dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],side=side,quantity=qty))
             return dict(base,state="basket_exit_signal_review",reason=reason,trigger_minute=minute,
                         historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),
-                        residual_review=bool(exit_minutes),legs=candidates)
-    return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),legs=[])
+                        residual_review=bool(exit_minutes),condition_evidence=provenance,legs=candidates)
+    return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),condition_evidence=provenance,legs=[])

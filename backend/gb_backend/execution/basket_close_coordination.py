@@ -16,7 +16,7 @@ from .pg_order_lifecycle import (
 
 
 def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
-                              now,limit_evidence,catalog):
+                              now,limit_evidence,catalog,spot_samples=None):
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid basket coordination time")
     _live_run(c,owner,run_id)
@@ -26,7 +26,7 @@ def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
     if state["pending_bindings"]:
         return result("pending_reconciliation",pending_bindings=state["pending_bindings"])
     review=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-        leg_ids=leg_ids,bars=bars,now=now)
+        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples)
     if review["state"]!="basket_exit_signal_review":
         return result(review["state"])
     # Always close short exposure first. Do not reserve another leg until
