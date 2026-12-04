@@ -472,11 +472,46 @@ def live_run_payoff_basis(state,bars):
         premium=Decimal(l["average_entry_price"])
         if not premium.is_finite() or premium<=0 or type(qty) is not int or qty<=0 or type(lot) is not int or lot<=0:
             raise ValueError("invalid payoff position")
-        legs.append(dict(act=l["entry_side"].upper(),opt=c["option_type"],strike=c["strike"],
+        legs.append(dict(leg_id=l["leg_id"],act=l["entry_side"].upper(),opt=c["option_type"],strike=c["strike"],
             expiry=c["expiry"],qty=qty,lot_size=lot,premium=format(premium,"f"),
             T_days=seconds/86400))
     return dict(base,state="scenario_available",spot=spot,anchor_ms=last["start_ms"]+60000,
         legs=legs,assumed_iv_pct=20,assumed_rate=0.07)
+
+
+def marked_basket_result(state,bars,marks):
+    """Gross run P&L at one completed minute using confirmed remaining cost."""
+    from decimal import localcontext
+    result=dict(source="groww_completed_minute_history",run_id=state["run_id"],
+                account_id=state["account_id"],fees_included=False)
+    if state["pending_bindings"]:
+        return dict(result,state="pending_reconciliation")
+    legs=[leg for leg in state["legs"] if leg["remaining_quantity"]]
+    realized=Decimal(state["realized_gross"])
+    if not legs:
+        return dict(result,state="flat",realized=str(realized),unrealized="0",gross=str(realized))
+    basis=live_run_payoff_basis(state,bars)
+    if basis["state"]!="scenario_available":
+        return dict(result,state=basis["state"])
+    with localcontext() as ctx:
+        ctx.prec=40
+        unrealized=Decimal(0)
+        details=[]
+        for leg in legs:
+            contract=leg["contract_identity"]
+            price=marks.get((contract["exchange"],contract["groww_symbol"]))
+            if price is None:
+                return dict(result,state="missing_contract_close")
+            close=Decimal(str(price))
+            if not close.is_finite() or close<=0:
+                return dict(result,state="missing_contract_close")
+            qty=leg["remaining_quantity"]
+            pnl=(close*qty-Decimal(leg["remaining_cost"]))*(1 if leg["entry_side"]=="buy" else -1)
+            unrealized+=pnl
+            details.append(dict(leg_id=leg["leg_id"],symbol=contract["trading_symbol"],quantity=qty,
+                                close=str(close),unrealized=str(pnl)))
+        return dict(result,state="marked",anchor_ms=basis["anchor_ms"],legs=details,
+                    realized=str(realized),unrealized=str(unrealized),gross=str(realized+unrealized))
 
 
 def next_pending_live_attempt(c,owner,session_day,after=None):
@@ -509,7 +544,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     Input candles and signal minutes must come from the exact verified data
     route, not an HTTP body. No price, fill, order or broker mutation is
     generated. Review only the first unfulfilled trigger for an actual
-    completed entry; previously reduced legs need explicit target attribution.
+    completed entry. Multi-target reductions require explicit target attribution.
     """
     from datetime import datetime,date
     from hashlib import sha256
@@ -531,9 +566,8 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     def blocked(reason):return dict(base,state=reason,quantity=0)
     if state["pending_bindings"]:return blocked("pending_reconciliation")
     if leg["remaining_quantity"]==0:return blocked("flat")
-    if leg["closed_quantity"]!=0:return blocked("confirmed_exit_target_attribution_required")
     lot=contract["lot_size"];qty=leg["remaining_quantity"]
-    if qty%lot:return blocked("non_whole_lot_position")
+    if qty%lot or leg["entry_quantity"]%lot:return blocked("non_whole_lot_position")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
     observations=q(c,"""SELECT o.observation->>'observed_at'
@@ -575,6 +609,8 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if len(cases)!=1 or len(cases[0]["legs"])!=1:
         return blocked("single_leg_strategy_required")
     cs=cases[0];G=st["general"]
+    if leg["closed_quantity"] and cs["tg"]["on"]:
+        return blocked("confirmed_exit_target_attribution_required")
     if cs["action"].lower()!=leg["entry_side"] or cs["opt"]!=contract["option_type"]:
         raise ValueError("strategy leg identity mismatch")
     # None means no verified signal evidence; an explicit empty set is a
@@ -586,9 +622,12 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     ct=tuple(engine.np.array(col,dtype="int64" if i==0 else "float64")
              for i,col in enumerate(zip(*bars)))
     review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes or ()),ct,0,first-1,day+1440,lot,G,{},cutoff,
-                                    engine.hm(G["sqoff"]),0,bool(G["sl_first"]),confirmed_entry=(float(premium),qty))
+                                    engine.hm(G["sqoff"]),0,bool(G["sl_first"]),confirmed_entry=(float(premium),leg["entry_quantity"]))
     if review["state"]=="exit_signal_review":
         from .order_intents import validate_confirmed_exit
+        if leg["closed_quantity"]:
+            # A whole-position exit persists for the confirmed residual.
+            review["quantity"]=qty
         review["side"]="sell" if leg["entry_side"]=="buy" else "buy"
         validate_confirmed_exit(leg["entry_side"],qty,review["side"],review["quantity"])
         # This may be an older unmet trigger, never a marketable price/order.
