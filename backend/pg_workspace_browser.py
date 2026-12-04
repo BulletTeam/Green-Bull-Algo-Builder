@@ -488,6 +488,7 @@ def exercise_browser(pools,directory,root):
                     exit_review=dict(source="confirmed_run_exit_review",run_id=fixture_run,account_id=fixture_execution,
                         session_day="2026-12-03",reviewed_at="2026-12-03T10:05:00+05:30",state="exit_signal_review",
                         execution_eligible=False,live_orders_enabled=False,reason="T1",historical_trigger=True,
+                        condition_evidence="completed_session_bars",
                         candidates=[dict(leg_id="call",symbol="NIFTYTEST",side="sell",quantity=1,target_tag="T1",target_quantity=1)]),
                     basket_valuation=dict(source="groww_completed_minute_history",state="marked",run_id=fixture_run,account_id=fixture_execution,
                         fees_included=False,anchor_ms=candle_ms+60000,gross="22",realized="0",unrealized="22",
@@ -506,6 +507,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(0)
             expect(page.locator("#advancedRunChart")).to_contain_text("Actual-fill position payoff")
             expect(page.locator("#advancedRunChart")).to_contain_text("Confirmed-fill exit review")
+            expect(page.locator("#advancedRunChart")).to_contain_text("Condition evidence: complete same-session bars")
             expect(page.get_by_role("list",name="Reviewed residual exits")).to_contain_text("SELL NIFTYTEST")
             expect(page.locator("#advancedRunChart")).to_contain_text("1 of 1 legs use IV implied by the option close")
             expect(page.locator(".basket-totals dd").first).to_have_text("₹22")

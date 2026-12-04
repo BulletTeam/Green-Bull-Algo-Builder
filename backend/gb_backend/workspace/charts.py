@@ -154,7 +154,8 @@ class ChartsMixin:
                 # intervening fill invalidates the option history for this review.
                 current=fresh["execution_evidence"]
                 exit_review=project_confirmed_review(c,owner,run_id,current,
-                    option_samples if current==evidence_state else {},now)
+                    option_samples if current==evidence_state else {},now,
+                    spot_samples=sample["rows"] if current==evidence_state else None)
             bars=[dict(start_ms=t*60000-19800000,open=o,high=h,low=l,close=cl,volume=vol)
                   for t,o,h,l,cl,vol in sample["rows"]]
             times={bar["start_ms"] for bar in bars}

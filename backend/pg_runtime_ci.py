@@ -536,6 +536,38 @@ def exercise_observed_orders(pools,u,v):
             stage_live_order_attempt(c,u,basket_run,aid,lid,0,expected,basket_catalog)
             observe_fixture(aid,expected,price,1,stamp)
         basket_minute=(stamp.astimezone(IST).date()-datetime(1970,1,1).date()).days*1440+600
+        # One saved single-leg condition strategy, same confirmed ledger and
+        # actual shared signal evaluator; signal at completed 10:00 spot bar
+        # becomes an exit-review trigger at 10:01, not an order/fill.
+        condition_run,condition_leg,condition_entry=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+        condition_settings=dict(general=dict(tf=1,chart="spot"),ind={},
+            cases=[dict(on=True,action="BUY",opt="CE",entry=[],
+                exit=[dict(l="close",op="above",r="number",num=24010)],
+                sl=dict(mode="none"),tp=dict(mode="none"))])
+        cond_saved=save_strategy(c,u,"Condition review fixture","N50",condition_settings)
+        register_live_observation_run(c,u,condition_run,**dict(run_args,
+            strategy_id=uuid.UUID(cond_saved["strategy_id"]),strategy_revision=cond_saved["snapshot_hash"]))
+        cond_terms=dict(original,reference="GB"+condition_entry.hex[:18].upper(),
+                        symbol="NIFTYTEST",side="buy",quantity=2,limit_price="100")
+        stage_live_order_attempt(c,u,condition_run,condition_entry,condition_leg,0,cond_terms,catalog)
+        observe_fixture(condition_entry,cond_terms,100,2,stamp)
+        from gb_backend.execution.confirmed_run_review import project_confirmed_review
+        cond_now=stamp+timedelta(minutes=3)
+        cond_state=read_live_run_state(c,u,condition_run)
+        cond_spot=[]
+        for m in range(basket_minute-45,basket_minute+3):
+            p=24020. if m==basket_minute else 24000.
+            cond_spot.append((m,p,p,p,p,None))
+        cond_options={("NSE","NSE-NIFTYTEST"):[(m,100.,100.,100.,100.,1)
+                      for m in range(basket_minute+1,basket_minute+3)]}
+        result=project_confirmed_review(c,u,condition_run,cond_state,cond_options,cond_now,
+                                       engine=gb,spot_samples=cond_spot)
+        assert result["state"]=="exit_signal_review" and result["reason"]=="Signal Exit",result
+        assert result["trigger_minute"]==basket_minute+1 and result["candidates"][0]["quantity"]==2
+        assert result["condition_evidence"]=="completed_session_bars"
+        assert read_live_run_state(c,u,condition_run)==cond_state
+        assert project_confirmed_review(c,u,condition_run,cond_state,cond_options,cond_now,
+            engine=gb,spot_samples=cond_spot[1:])["state"]=="condition_history_incomplete"
         marks=[(basket_minute+1,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYPE"):60}),
                (basket_minute+2,{("NSE","NSE-NIFTYTEST"):95,("NSE","NSE-NIFTYPE"):55})]
         def reserve(bars,when,evidence):
