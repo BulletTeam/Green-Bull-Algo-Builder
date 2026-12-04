@@ -5,13 +5,13 @@ Run ownership, review and reservation occur under the existing transaction
 lock. The host supplies a fresh, separately validated execution-account
 limit, never a historical signal candle price.
 """
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 from uuid import UUID, uuid5
 from groww_paper_candles import IST
 from .pg_order_lifecycle import (
     _live_run, read_live_run_state, review_confirmed_basket_exit,
-    stage_live_order_attempt, review_confirmed_single_leg_exit,
+    stage_live_order_attempt, review_confirmed_single_leg_exit, _normalized_review_settings,
 )
 
 
@@ -37,11 +37,12 @@ def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
 
 
 def reserve_single_leg_close(c,owner,run_id,leg_id,*,engine,settings,contract,bars,
-                             now,limit_evidence,catalog,exit_signal_minutes=None):
+                             now,limit_evidence,catalog,condition_samples=None):
     """Reserve only the shared evaluator's next confirmed unmet exit.
 
     Trusted host supplies route-verified bars and independent limit evidence.
-    Target allocation is derived from the evaluator, never from the caller.
+    For condition exits, supply complete session rows on the configured chart,
+    never precomputed signal minutes. Target allocation is evaluator-derived.
     This does not submit an order or authorize execution.
     """
     if not isinstance(now,datetime) or now.utcoffset() is None or not isinstance(leg_id,UUID):
@@ -53,6 +54,37 @@ def reserve_single_leg_close(c,owner,run_id,leg_id,*,engine,settings,contract,ba
         return dict(base,state="pending_reconciliation",pending_bindings=state["pending_bindings"])
     if len(state["legs"])!=1 or state["legs"][0]["leg_id"]!=str(leg_id):
         return dict(base,state="single_leg_run_required")
+    # The same canonical condition evaluator used by history and basket exits
+    # derives single-leg signals here. The underlying ledger reviewer still
+    # verifies the exact saved revision, actual fill timeline and all bars.
+    st,cases=_normalized_review_settings(engine,settings)
+    exit_signal_minutes=None
+    if len(cases)==1 and len(cases[0]["legs"])==1 and any(
+            x.get("on",True) for x in cases[0]["exit"]):
+        local=now.astimezone(IST)
+        if local.date().isoformat()!=state["session_day"]:
+            return dict(base,state="session_changed")
+        if not state["legs"][0]["remaining_quantity"]:
+            return dict(base,state="flat")
+        day=(local.date()-date(1970,1,1)).days*1440
+        cutoff=day+min(local.hour*60+local.minute,930)
+        if (not isinstance(bars,list) or not bars
+                or not all(isinstance(row,(tuple,list)) and len(row)==5
+                           and type(row[0]) is int for row in bars)):
+            return dict(base,state="incomplete_post_fill_bars")
+        first=bars[0][0]
+        if not day+555<=first<cutoff or [r[0] for r in bars]!=list(range(first,cutoff)):
+            return dict(base,state="incomplete_post_fill_bars")
+        from .confirmed_run_review import completed_condition_minutes
+        error,exit_signal_minutes=completed_condition_minutes(
+            engine,st,cases[0],condition_samples,day,first,cutoff)
+        if error:return dict(base,state=error)
+        if st["general"]["chart"]=="prem":
+            # A premium condition cannot be evaluated on a different series
+            # than the confirmed post-fill risk/exit evaluation.
+            selected=[tuple(row[:5]) for row in condition_samples if first<=row[0]<cutoff]
+            if selected!=[tuple(row) for row in bars]:
+                return dict(base,state="condition_premium_series_mismatch")
     review=review_confirmed_single_leg_exit(c,owner,run_id,leg_id,engine=engine,
         settings=settings,contract=contract,bars=bars,now=now,exit_signal_minutes=exit_signal_minutes)
     if review["state"]!="exit_signal_review":
