@@ -468,3 +468,27 @@ def live_run_payoff_basis(state,bars):
             T_days=seconds/86400))
     return dict(base,state="scenario_available",spot=spot,anchor_ms=last["start_ms"]+60000,
         legs=legs,assumed_iv_pct=20,assumed_rate=0.07)
+
+
+def next_pending_live_attempt(c,owner,session_day,after=None):
+    """One same-day pending original reference in the trusted owner's RLS scope.
+
+    Cursor wraps; terminal orders and historical sessions are never polled.
+    This is a read selection, not authority to submit or cancel an order.
+    """
+    from datetime import date
+    if not isinstance(owner,UUID) or type(session_day) is not date or (after is not None and not isinstance(after,UUID)):
+        raise ValueError("invalid pending order cursor")
+    row=q(c,"""SELECT a.attempt_id,a.run_id
+        FROM gb_private.broker_run_attempts a
+        JOIN gb_private.strategy_runs r ON r.owner_id=a.owner_id AND r.run_id=a.run_id
+        LEFT JOIN LATERAL (
+          SELECT observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1
+        ) o ON true
+        WHERE a.owner_id=:u AND a.session_day=:d AND r.execution_mode='live'
+          AND r.status='interrupted' AND r.stop_requested AND r.snapshot->>'source'='live_observation_only'
+          AND (o.observation IS NULL OR o.observation->>'state' NOT IN ('filled','cancelled','rejected'))
+        ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR a.attempt_id>CAST(:after AS uuid) THEN 0 ELSE 1 END,a.attempt_id
+        LIMIT 1""",u=owner,d=session_day,after=after).mappings().first()
+    return None if row is None else dict(row)

@@ -15,6 +15,18 @@ def app_factory():
         auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
-        try:yield
-        finally:auth.dispose()
+        worker=None
+        try:
+            if os.environ.get("GB_LIVE_RECONCILIATION")=="readonly":
+                from gb_backend.execution.live_reconciliation import LiveReconciliation
+                worker=LiveReconciliation(auth)
+                worker.start()
+            yield
+        finally:
+            # Drain a bounded provider read before disposing its pools.
+            try:
+                if worker is not None:
+                    import asyncio
+                    await asyncio.to_thread(worker.close)
+            finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan)

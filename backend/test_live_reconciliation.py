@@ -1,0 +1,52 @@
+import unittest
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from gb_backend.execution.live_reconciliation import LiveReconciliation
+from desk_auth import Denied
+
+
+class TestLiveReconciliation(unittest.TestCase):
+    def setUp(self):
+        self.a,self.b=uuid4(),uuid4()
+        self.run,self.attempt=uuid4(),uuid4()
+        @contextmanager
+        def scope(owner):
+            yield owner
+        self.auth=SimpleNamespace(paper_worker_workspace=scope,
+            reconcile_saved_live_attempt=Mock())
+        def page(after):
+            return [self.a,self.b] if after is None else [self.b] if after==self.a else []
+        self.worker=LiveReconciliation(self.auth,clock=lambda:datetime(2026,12,4,5,tzinfo=timezone.utc),
+            owner_page=page)
+    def test_bounded_round_robin_and_failure(self):
+        with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",
+                   return_value=dict(run_id=self.run,attempt_id=self.attempt)) as lookup:
+            self.auth.reconcile_saved_live_attempt.side_effect=Denied("fixture")
+            self.assertEqual(self.worker.cycle(),"unavailable")
+            self.auth.reconcile_saved_live_attempt.side_effect=None
+            self.assertEqual(self.worker.cycle(),"observed")
+            self.assertEqual(self.worker.cycle(),"observed")
+            self.assertEqual([x.args[0] for x in self.auth.reconcile_saved_live_attempt.call_args_list],
+                             [self.a,self.b,self.a])
+            self.assertEqual(lookup.call_args.args[-1],self.attempt)
+    def test_empty_and_closed(self):
+        with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",return_value=None):
+            self.assertEqual(self.worker.cycle(),"idle")
+            self.auth.reconcile_saved_live_attempt.assert_not_called()
+            self.worker.close()
+            self.assertEqual(self.worker.cycle(),"stopped")
+    def test_worker_lifecycle(self):
+        started=Event()
+        self.worker.cycle=lambda:started.set()
+        self.worker.start()
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertTrue(self.worker.thread.is_alive())
+        finally:self.worker.close()
+        self.assertFalse(self.worker.thread.is_alive())
+        with self.assertRaises(ValueError):self.worker.start()
