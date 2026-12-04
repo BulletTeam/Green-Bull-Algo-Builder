@@ -334,8 +334,6 @@ def bound_basket_offsets(st):
                     raise ValueError("Invalid single-leg dynamic strike target")
             continue
         bk=case["basket"]
-        if bk.get("adjust") or bk.get("auto_hedge"):
-            raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
         basket_size_multiplier(unified_to_sell_cfg(st,case))
         for leg in case["legs"]:
             sk=leg["strike"]
@@ -356,9 +354,17 @@ def bound_basket_offsets(st):
 
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
-    return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+    windows={(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
                    for case in st["cases"] if case["on"]
-                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
+                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")}
+    for case in st["cases"]:
+        if not case["on"] or len(case["legs"])<2:continue
+        bk=case["basket"]
+        if bk.get("adjust") or bk.get("auto_hedge"):
+            for leg in case["legs"]:
+                if leg["action"]=="SELL":
+                    windows.add((leg["opt"],basket_search_steps(bk.get("adjust_search_steps",5)),leg["exp"]))
+    return sorted(windows)
 
 
 def _paper_start(payload, *, trusted=None):
