@@ -101,3 +101,58 @@ class TestLiveReconciliation(unittest.TestCase):
             self.worker.clock=lambda:datetime(2026,12,4,16,tzinfo=timezone.utc)
             self.assertEqual(self.worker.review_cycle(),"outside_regular_session")
             self.assertEqual(self.auth.review_saved_live_run.call_count,2)
+
+
+    def test_two_phase_reservation_rechecks_scope_and_clock(self):
+        from gb_backend.execution.live_reconciliation import coordinate_saved_live_action
+        from datetime import timedelta
+        now=self.worker.clock()
+        candidate=dict(leg_id=str(uuid4()),contract={"trading_symbol":"TEST"},side="buy",quantity=5)
+        state=dict(account_id=str(self.b))
+        fence=(3,"digest")
+        preview=dict(state="fresh_execution_limit_required",candidate=candidate)
+        reserved=dict(state="reserved_for_review",live_orders_enabled=False)
+        inside=[]
+        @contextmanager
+        def workspace(owner):
+            self.assertEqual(owner,self.a)
+            self.assertFalse(inside)
+            inside.append(owner)
+            try:yield owner
+            finally:inside.clear()
+        def quote(owner,account,item):
+            self.assertFalse(inside)
+            self.assertEqual((owner,account,item),(self.a,self.b,candidate))
+            item["quantity"]=999  # caller receives a copy, not the reviewed object
+            return {"observed_at":now,"fixture":"independent_limit"}
+        def run(clock):
+            return coordinate_saved_live_action(workspace,self.a,self.run,clock=clock,
+                read_limit=quote,engine=None,route={},catalog={},samples={})
+        with patch("gb_backend.execution.live_reconciliation._saved_action_scope",
+                   return_value=({},None,state,fence)) as scope, \
+                patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                      side_effect=[preview,preview,reserved]) as reserve:
+            self.assertEqual(run(lambda:now),reserved)
+            self.assertEqual(scope.call_count,2)
+            self.assertEqual(reserve.call_count,3)
+            self.assertEqual(reserve.call_args.kwargs["limit_evidence"]["fixture"],"independent_limit")
+        for changed in ((4,"digest"),(3,"other")):
+            with patch("gb_backend.execution.live_reconciliation._saved_action_scope",
+                       side_effect=[({},None,state,fence),({},None,state,changed)]), \
+                    patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                          return_value=preview) as reserve:
+                self.assertEqual(run(lambda:now)["state"],"execution_evidence_changed")
+                self.assertEqual(reserve.call_count,1)
+        with patch("gb_backend.execution.live_reconciliation._saved_action_scope",
+                   return_value=({},None,state,fence)), \
+                patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                      return_value=preview) as reserve:
+            clock=iter((now,now+timedelta(minutes=1)))
+            self.assertEqual(run(lambda:next(clock))["state"],"decision_window_changed")
+            self.assertEqual(reserve.call_count,1)
+        with patch("gb_backend.execution.live_reconciliation._saved_action_scope",
+                   return_value=({},None,state,fence)), \
+                patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                      side_effect=[preview,dict(preview,candidate=dict(candidate,quantity=6))]) as reserve:
+            self.assertEqual(run(lambda:now)["state"],"execution_decision_changed")
+            self.assertEqual(reserve.call_count,2)

@@ -39,7 +39,7 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         self.assertEqual(len(a["terms"]["reference"]),20)
         self.assertEqual(a,self.reserve()[0])
         self.assertFalse(a["live_orders_enabled"])
-        self.leg["exit_attempts"]=[dict(filled_quantity=5)]
+        self.leg["exit_attempts"]=[dict(binding_id=str(uuid4()),filled_quantity=5)]
         self.candidate["quantity"]=5
         self.limit["quantity"]=5
         b,n=self.reserve()
@@ -52,9 +52,27 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         a,n=self.reserve()
         self.assertEqual((a["state"],n),("pending_reconciliation",0))
         self.state["pending_bindings"]=[]
-        self.leg["exit_attempts"]=[dict(filled_quantity=0)]
+        self.leg["exit_attempts"]=[dict(binding_id=str(uuid4()),filled_quantity=0)]
         a,n=self.reserve()
         self.assertEqual((a["state"],n),("zero_fill_exit_requires_review",0))
+
+    def test_confirmed_cancel_replacement_requires_explicit_purpose(self):
+        binding=str(uuid4())
+        self.leg["exit_attempts"]=[dict(binding_id=binding,filled_quantity=0)]
+        for state,allowed,expected,n in (
+                ("unknown",False,"zero_fill_exit_requires_review",0),
+                ("acknowledged",False,"zero_fill_exit_requires_review",0),
+                ("cancelled_confirmed",False,"operator_cancelled_exit_requires_review",0),
+                ("cancelled_confirmed",True,"reserved_for_review",1)):
+            self.state["cancel_states"]={binding:dict(state=state,replacement_review_allowed=allowed)}
+            result,count=self.reserve()
+            self.assertEqual((result["state"],count),(expected,n))
+        self.leg["exit_attempts"][0]["filled_quantity"]=5
+        self.candidate["quantity"]=self.limit["quantity"]=5
+        self.state["cancel_states"][binding]["replacement_review_allowed"]=False
+        self.assertEqual(self.reserve()[0]["state"],"operator_cancelled_exit_requires_review")
+        self.state["cancel_states"][binding]["replacement_review_allowed"]=True
+        self.assertEqual(self.reserve()[0]["terms"]["quantity"],5)
 
     def test_immutable_broker_contract_required(self):
         self.leg["contract"]["symbol"]="OTHER"
@@ -95,7 +113,7 @@ class BasketCloseCoordinationTests(unittest.TestCase):
             self.assertEqual(run(self.limit)["state"],"pending_reconciliation")
             self.assertEqual(stage.call_count,1)
             self.state["pending_bindings"]=[]
-            self.leg["exit_attempts"]=[dict(filled_quantity=0)]
+            self.leg["exit_attempts"]=[dict(binding_id=str(uuid4()),filled_quantity=0)]
             self.assertEqual(run(self.limit)["state"],"zero_fill_exit_requires_review")
             self.state["legs"].append(dict(leg_id=str(self.long)))
             self.assertEqual(run(self.limit)["state"],"single_leg_run_required")
@@ -157,7 +175,7 @@ class BasketCloseCoordinationTests(unittest.TestCase):
             self.state["pending_bindings"]=["unresolved"]
             self.assertEqual(run(limit)["state"],"pending_reconciliation")
             self.state["pending_bindings"]=[]
-            short["exit_attempts"]=[dict(filled_quantity=0)]
+            short["exit_attempts"]=[dict(binding_id=str(uuid4()),filled_quantity=0)]
             self.assertEqual(run(limit)["state"],"zero_fill_exit_requires_review")
             short["remaining_quantity"]=0
             self.assertEqual(run({})["candidate"]["leg_id"],str(self.long))

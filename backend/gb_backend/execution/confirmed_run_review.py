@@ -160,7 +160,7 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             engine.BASE_TF=previous
 
 
-def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None):
+def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None,_coordinate=None):
     """Owner-scoped, non-executable projection from the existing review gates."""
     if state["run_id"]!=str(run_id):raise ValueError("run review identity mismatch")
     base=dict(source="confirmed_run_exit_review",run_id=str(run_id),
@@ -259,10 +259,12 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             return blocked("incomplete_post_fill_bars")
         if len(ordered)==1:
             leg=ordered[0];rows=series_by_leg[0]
+            single_bars=[(minute,*rows[minute]) for minute in range(first,cutoff)]
             result=review_confirmed_single_leg_exit(c,owner,run_id,UUID(leg["leg_id"]),
                 engine=engine,settings=settings,contract=leg["contract_identity"],
-                bars=[(minute,*rows[minute]) for minute in range(first,cutoff)],now=now,
-                exit_signal_minutes=signal_minutes)
+                bars=single_bars,now=now,exit_signal_minutes=signal_minutes)
+            context=dict(leg_id=UUID(leg["leg_id"]),contract=leg["contract_identity"],
+                bars=single_bars,condition_samples=signal_rows if conditional else None)
             candidates=[dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],
                 side=result["side"],quantity=result["quantity"])] if result["state"]=="exit_signal_review" else []
             if candidates and "target_tag" in result:
@@ -286,10 +288,17 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
                 leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
                 spot_samples=spot_samples,leg_samples=leg_samples)
+            context=dict(leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,
+                leg_samples=leg_samples,spot_samples=spot_samples)
             candidates=result["legs"]
             if result["state"]=="basket_reentry_signal_review":candidates=[result["reentry"]]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")
+    # Only the trusted host coordinator may reuse these validated private
+    # inputs. Browser projections remain non-mutating. Reservation exceptions
+    # must propagate outside the evidence-validation catch to roll back writes.
+    if _coordinate is not None:
+        return _coordinate(result,settings,engine,context)
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
     fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger","completed_rolls") if k in result}

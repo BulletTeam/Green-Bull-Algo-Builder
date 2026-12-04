@@ -477,7 +477,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if plan is None:
         if state["legs"]:return blocked("initial_entry_requires_empty_ledger")
         plan=dict(digest=digest,decision_minute=candidates[0]["signal_minute"]+1,
-                  reserved_at=now.isoformat())
+                  reserved_at=now.isoformat(),total_legs=len(candidates))
         if review.get("auto_hedge"):plan["auto_hedge_candidates"]=candidates
         if review.get("reentry_enabled"):plan["reentry_candidates"]=candidates
         if review.get("mixed_roll_enabled"):plan["mixed_roll_candidates"]=candidates
@@ -535,7 +535,7 @@ def _reserve_initial_candidate(c,owner,run_id,candidate,session_day,*,now,limit_
     account=_live_run(c,owner,run_id)["execution_account_id"]
     required={"account_id","contract","side","quantity","product","limit_price","observed_at"}
     if not isinstance(limit_evidence,dict) or set(limit_evidence)!=required:
-        return blocked("fresh_execution_limit_required")
+        return dict(base,state="fresh_execution_limit_required",candidate=dict(candidate,product="MIS"))
     stamp=limit_evidence["observed_at"]
     if (not isinstance(stamp,datetime) or stamp.utcoffset() is None
             or not 0<=(now-stamp).total_seconds()<=5

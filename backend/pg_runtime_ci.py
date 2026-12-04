@@ -1051,10 +1051,23 @@ def exercise_observed_orders(pools,u,v):
         initial=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,route=route,
             contracts=hcontracts,now=decision)
         assert initial["state"]=="initial_entry_signal_review" and initial["mixed_roll_enabled"],initial
+        from gb_backend.execution.live_reconciliation import reserve_next_saved_live_action
+        def next_action(when,limit=None,rows=None,spot=None,ds=None,contracts=None,selected_route=route):
+            return reserve_next_saved_live_action(c,u,hedge_run,engine=gb,route=selected_route,now=when,
+                catalog=hc,samples=rows or {},spot_samples=spot,dataset=ds,contracts=contracts,
+                limit_evidence=limit)
         for i,candidate in enumerate(sorted(initial["candidates"],key=lambda x:(x["side"]!="buy",x["candidate_id"]))):
             when=decision+timedelta(seconds=3*i)
-            staged=reserve_hedge(candidate,when)
+            preview=next_action(when,ds=hd,contracts=hcontracts)
+            assert preview["state"]=="fresh_execution_limit_required",preview
+            assert preview["candidate"]==dict(candidate,product="MIS"),preview
+            assert read_live_run_state(c,u,hedge_run)["recorded_attempts"]==i
+            price="10" if candidate["side"]=="buy" else ("100" if candidate["contract"]["option_type"]=="CE" else "50")
+            limit=dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
+                quantity=candidate["quantity"],product="MIS",limit_price=price,observed_at=when)
+            staged=next_action(when,limit,ds=hd,contracts=hcontracts)
             assert staged["state"]=="reserved_for_review",staged
+            assert next_action(when,limit,ds=hd,contracts=hcontracts)["state"]=="pending_reconciliation"
             observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],int(staged["terms"]["limit_price"]),
                 staged["terms"]["quantity"],when+timedelta(seconds=1))
         mstate=read_live_run_state(c,u,hedge_run)
@@ -1073,11 +1086,13 @@ def exercise_observed_orders(pools,u,v):
         def mixed_review(when,**kwargs):
             return review_confirmed_basket_exit(c,u,hedge_run,engine=gb,settings=mixed,
                 leg_ids=mids,bars=mmarks,leg_samples=mohlc,now=when,**kwargs)
+        def action_rows():return {k:[(*row,10) for row in rows] for k,rows in mohlc.items()}
         def mixed_close(when,contract,qty,price):
-            return reserve_next_basket_close(c,u,hedge_run,engine=gb,settings=mixed,
-                leg_ids=mids,bars=mmarks,leg_samples=mohlc,now=when,catalog=hc,
-                limit_evidence=dict(account_id=str(account),contract=contract,side="buy",
-                    quantity=qty,limit_price=str(price),observed_at=when))
+            preview=next_action(when,rows=action_rows())
+            assert preview["state"]=="fresh_execution_limit_required",preview
+            assert preview["candidate"]["contract"]==contract and preview["candidate"]["quantity"]==qty
+            return next_action(when,dict(account_id=str(account),contract=contract,side="buy",
+                quantity=qty,limit_price=str(price),observed_at=when),rows=action_rows())
         mm=basket_minute+2;mt=decision+timedelta(minutes=2)
         append_mixed(mm,40)
         target=mixed_review(mt)
@@ -1111,9 +1126,10 @@ def exercise_observed_orders(pools,u,v):
             limit=dict(account_id=str(account),contract=mold if side=="buy" else mnew,
                 side=side,quantity=1,limit_price="30" if side=="buy" else "80",observed_at=when)
             if side=="sell":limit["product"]="MIS"
-            return reserve_first_basket_roll(c,u,hedge_run,engine=gb,settings=mixed,leg_ids=mids,
-                bars=mmarks,leg_samples=mohlc,now=when,spot_samples=mrows,dataset=md,route=route,
-                limit_evidence=limit,catalog=hc)
+            preview=next_action(when,rows=action_rows(),spot=mrows,ds=md)
+            assert preview["state"]=="fresh_execution_limit_required",preview
+            assert preview["candidate"]["contract"]==limit["contract"] and preview["candidate"]["quantity"]==1,preview
+            return next_action(when,limit,rows=action_rows(),spot=mrows,ds=md)
         closed=mixed_roll("buy")
         assert closed["state"]=="reserved_for_review" and closed["terms"]["quantity"]==1,closed
         observe_fixture(uuid.UUID(closed["attempt_id"]),closed["terms"],30,1,roll_time+timedelta(seconds=1))
@@ -1142,16 +1158,17 @@ def exercise_observed_orders(pools,u,v):
         next_entry=mixed_review(re_time)
         assert next_entry["state"]=="basket_reentry_signal_review" and next_entry["reentry"]["parent"]==opened["leg_id"],next_entry
         assert next_entry["reentry"]["quantity"]==1,next_entry
-        new_generation=reserve_basket_reentry(c,u,hedge_run,engine=gb,settings=mixed,leg_ids=mids,
-            bars=mmarks,leg_samples=mohlc,now=re_time,route=route,catalog=hc,
-            limit_evidence=dict(account_id=str(account),contract=mnew,side="sell",
-                quantity=1,product="MIS",limit_price="80",observed_at=re_time))
+        preview=next_action(re_time,rows=action_rows())
+        assert preview["state"]=="fresh_execution_limit_required" and preview["candidate"]["parent"]==opened["leg_id"],preview
+        new_generation=next_action(re_time,dict(account_id=str(account),contract=mnew,side="sell",
+            quantity=1,product="MIS",limit_price="80",observed_at=re_time),rows=action_rows())
         assert new_generation["state"]=="reserved_for_review",new_generation
         observe_fixture(uuid.UUID(new_generation["attempt_id"]),new_generation["terms"],80,1,re_time+timedelta(seconds=1))
         append_mixed(mm+8,30,80);append_mixed(mm+9,30,100)
         after=mixed_review(re_time+timedelta(minutes=2))
         assert after["state"]=="basket_exit_signal_review" and after["legs"][0]["leg_id"]==new_generation["leg_id"],after
         assert after["legs"][0]["quantity"]==1
+        assert next_action(re_time+timedelta(minutes=2),rows=action_rows(),selected_route={})["state"]=="route_binding_changed"
         assert sum(l["remaining_quantity"] for l in read_live_run_state(c,u,hedge_run)["legs"] if l["entry_side"]=="buy")==4
         # Actual first-roll review and two durable reservations. The broker
         # observations are disposable fixtures, not requests or inferred fills.

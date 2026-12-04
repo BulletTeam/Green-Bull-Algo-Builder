@@ -34,6 +34,138 @@ def next_live_review_run(c,owner,day,after=None):
     return row
 
 
+def _saved_action_scope(c,owner,run_id,route):
+    """Resolve the owner, immutable revision, route and evidence under one lock."""
+    from .pg_order_lifecycle import _live_run,q,read_live_run_state,_review_evidence_digest
+    run=_live_run(c,owner,run_id)
+    row=q(c,"""SELECT r.version,r.route_binding,l.settings
+        FROM gb_private.strategy_runs r LEFT JOIN gb_private.strategy_library l
+          ON l.owner_id=r.owner_id AND l.strategy_id=r.strategy_id
+          AND l.revision_hash=r.strategy_revision AND l.instrument=r.instrument
+        WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'""",
+        u=owner,r=run_id).mappings().first()
+    if row is None or row["route_binding"]!=route:raise Denied("route_binding_changed")
+    state=read_live_run_state(c,owner,run_id)
+    fence=(row["version"],_review_evidence_digest(state))
+    return run,row["settings"],state,fence
+
+
+def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
+                                   samples,spot_samples=None,dataset=None,contracts=None,
+                                   limit_evidence=None):
+    """Trusted-host next-action coordination for the existing stopped run ledger.
+
+    Empty limit evidence previews the exact candidate without a reservation.
+    No browser strategy, leg IDs, guessed price, transport or active-run
+    authorization. All actual rule decisions stay in the canonical evaluators.
+    """
+    from .pg_order_lifecycle import _normalized_review_settings
+    from .strategy_model_orders import reserve_initial_live_entry
+    from .basket_close_coordination import (reserve_basket_recovery_close,
+        reserve_single_leg_close,reserve_next_basket_close,reserve_first_basket_roll,
+        reserve_basket_reentry)
+    from .confirmed_run_review import project_confirmed_review
+    if not all(isinstance(v,UUID) for v in (owner,run_id)) or not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid saved action scope")
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    def result(status,**extra):return dict(base,state=status,**extra)
+    try:run,settings,state,_=_saved_action_scope(c,owner,run_id,route)
+    except Denied as exc:
+        if str(exc)=="route_binding_changed":return result("route_binding_changed")
+        raise
+    local=now.astimezone(IST);minute=local.hour*60+local.minute
+    if local.date().isoformat()!=state["session_day"]:return result("session_changed")
+    if state["pending_bindings"]:return result("pending_reconciliation",pending_bindings=state["pending_bindings"])
+    if not 555<=minute<930:return result("outside_regular_session")
+    common=dict(now=now,catalog=catalog,limit_evidence=limit_evidence)
+    if state.get("basket_abort_requested"):
+        return reserve_basket_recovery_close(c,owner,run_id,**common)
+    if settings is None:return result("saved_revision_unavailable")
+    st,cases=_normalized_review_settings(engine,settings)
+    if len(cases)!=1:return result("one_case_required")
+    case=cases[0];snap=run["snapshot"]
+    initial=snap.get("_initial_basket_plan")
+    expected=len(case["legs"])
+    if expected>1 and case["basket"].get("auto_hedge"):expected=4
+    if initial is not None and initial.get("total_legs",expected)!=expected:
+        return result("initial_plan_scope_conflict")
+    if not state["recorded_attempts"] or initial is not None and len(state["legs"])<expected:
+        if dataset is None or contracts is None:return result("entry_dataset_required")
+        return reserve_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
+            route=route,contracts=contracts,**common)
+    roll=snap.get("_first_basket_roll")
+    if roll and not any(l["leg_id"]==roll["replacement_leg_id"] for l in state["legs"]):
+        # A pinned close must be terminal before its original replacement.
+        # The existing roll recovery code checks exact fill chronology and
+        # the decision window without recomputing another contract.
+        return reserve_first_basket_roll(c,owner,run_id,engine=engine,settings=settings,
+            leg_ids=[],bars=[],leg_samples=None,spot_samples=spot_samples,dataset=dataset,
+            route=route,**common)
+
+    def coordinate(review,revision,model,context):
+        args=dict(engine=model,settings=revision,**context,**common)
+        decision=review["state"]
+        if decision=="exit_signal_review":
+            return reserve_single_leg_close(c,owner,run_id,**args)
+        if decision=="basket_exit_signal_review":
+            return reserve_next_basket_close(c,owner,run_id,**args)
+        if decision=="basket_reentry_signal_review":
+            return reserve_basket_reentry(c,owner,run_id,route=route,**args)
+        if decision=="basket_adjustment_signal_review":
+            if dataset is None:return result("replacement_dataset_required")
+            return reserve_first_basket_roll(c,owner,run_id,dataset=dataset,route=route,
+                advance=bool(roll),**args)
+        return result(decision)
+    return project_confirmed_review(c,owner,run_id,state,samples,now,engine=engine,
+        spot_samples=spot_samples,_coordinate=coordinate)
+
+
+def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engine,
+                                 route,catalog,samples,spot_samples=None,dataset=None,contracts=None):
+    """One two-phase server reservation cycle; no broker mutation.
+
+    The host supplies the pinned market bundle and independent execution
+    account quote reader. Never keep a database transaction open during
+    provider I/O. A changed run version, observation, route or minute aborts
+    the candidate rather than sending/repricing a stale decision.
+    """
+    from copy import deepcopy
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    def result(status):return dict(base,state=status)
+    def tick():
+        value=clock()
+        if not isinstance(value,datetime) or value.utcoffset() is None:raise ValueError("aware action clock required")
+        return value
+    inputs=dict(engine=engine,route=route,catalog=catalog,samples=samples,
+        spot_samples=spot_samples,dataset=dataset,contracts=contracts)
+    now=tick()
+    with workspace(owner) as c:
+        _,_,state,fence=_saved_action_scope(c,owner,run_id,route)
+        preview=reserve_next_saved_live_action(c,owner,run_id,now=now,**inputs)
+    if preview["state"]!="fresh_execution_limit_required":return preview
+    candidate=preview.get("candidate")
+    if not isinstance(candidate,dict):return result("candidate_scope_unavailable")
+    try:
+        evidence=read_limit(owner,UUID(state["account_id"]),deepcopy(candidate))
+    except (Denied,ValueError):
+        return result("execution_limit_unavailable")
+    after=tick()
+    if after<now or after.astimezone(IST).replace(second=0,microsecond=0)!=now.astimezone(IST).replace(second=0,microsecond=0):
+        return result("decision_window_changed")
+    with workspace(owner) as c:
+        try:_,_,_,current=_saved_action_scope(c,owner,run_id,route)
+        except Denied as exc:
+            if str(exc)=="route_binding_changed":return result("route_binding_changed")
+            raise
+        if current!=fence:return result("execution_evidence_changed")
+        checked=reserve_next_saved_live_action(c,owner,run_id,now=after,**inputs)
+        if checked["state"]!="fresh_execution_limit_required" or checked.get("candidate")!=candidate:
+            return result("execution_decision_changed")
+        return reserve_next_saved_live_action(c,owner,run_id,now=after,
+            limit_evidence=evidence,**inputs)
+
+
+
 class LiveReconciliation:
     def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False):
         if type(interval) is not int or not 30<=interval<=3600:
