@@ -713,6 +713,45 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     return dict(base,**review)
 
 
+def confirmed_delta_inputs(engine,leg_specs,spot_samples,day,cutoff,session_date):
+    """Shared first/subsequent roll inputs from exact confirmed contracts.
+
+    The canonical Builder normalizes delta by the original near-expiry lot
+    and multiplier. Require a common near-expiry lot, complete spot session,
+    and valid exact contract metadata; never substitute a different lot.
+    """
+    from datetime import date
+    from math import isfinite
+    closes={};extras={}
+    try:
+        if not isinstance(spot_samples,(list,tuple)) or len(spot_samples)!=cutoff-(day+555):
+            raise ValueError("incomplete spot history")
+        for index,row in enumerate(spot_samples):
+            if (not isinstance(row,(tuple,list)) or len(row)!=6
+                    or type(row[0]) is not int or row[0]!=day+555+index
+                    or any(type(v) not in (int,float) or not isfinite(v) or v<=0 for v in row[1:5])
+                    or not row[3]<=min(row[1],row[4])<=max(row[1],row[4])<=row[2]):
+                raise ValueError("invalid spot history")
+            closes[row[0]]=float(row[4])
+        expiries=set();lots=set()
+        for leg,spec in leg_specs:
+            contract=leg["contract_identity"]
+            expiry=date.fromisoformat(contract["expiry"])
+            strike=float(contract["strike"]);lot=contract["lot_size"]
+            if (spec["exp"]!=0 or expiry<session_date or not isfinite(strike)
+                    or strike<=0 or type(lot) is not int or lot<1
+                    or leg["entry_side"] not in ("buy","sell")):
+                raise ValueError("unverified delta base lot")
+            expiries.add(expiry);lots.add(lot)
+            extras[leg["leg_id"]]=dict(ex=engine.day_int(expiry.isoformat()),strike=strike,
+                                      side=1 if leg["entry_side"]=="buy" else -1)
+        if len(expiries)!=1 or len(lots)!=1 or len(extras)!=len(leg_specs):
+            raise ValueError("mixed or ambiguous delta base lot")
+        return closes,extras,next(iter(lots))
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return {},{},None
+
+
 def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
@@ -845,36 +884,12 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     square=day+engine.hm(X["time"])
     time_stop=int(float(cs.get("time_stop",0) or 0))
     if time_stop>0:square=min(square,entry+time_stop)
-    # Delta uses the same near-expiry lot normalization as the shared
-    # evaluator. Mixed expiries/lots need an independently verified base lot.
     delta_required=adjustment and R["adj_delta"]>0
-    spot_closes={};delta_legs=[];delta_lot=None
+    spot_closes={};delta_legs={};delta_lot=None
     if delta_required:
-        try:
-            if not isinstance(spot_samples,(list,tuple)) or len(spot_samples)!=cutoff-(day+555):
-                raise ValueError("incomplete spot history")
-            for index,row in enumerate(spot_samples):
-                if (not isinstance(row,(tuple,list)) or len(row)!=6
-                        or type(row[0]) is not int or row[0]!=day+555+index
-                        or any(type(v) not in (int,float) or not isfinite(v) or v<=0 for v in row[1:5])
-                        or not row[3]<=min(row[1],row[4])<=max(row[1],row[4])<=row[2]):
-                    raise ValueError("invalid spot history")
-                spot_closes[row[0]]=float(row[4])
-            expiries=set();lots=set()
-            for (leg,_,_),spec in zip(selected,cfg["legs"]):
-                contract=leg["contract_identity"]
-                expiry=date.fromisoformat(contract["expiry"])
-                strike=float(contract["strike"]);lot=contract["lot_size"]
-                if (spec["exp"]!=0 or expiry<local.date() or not isfinite(strike)
-                        or strike<=0 or type(lot) is not int or lot<1):
-                    raise ValueError("unverified delta base lot")
-                expiries.add(expiry);lots.add(lot)
-                delta_legs.append(dict(ex=engine.day_int(expiry.isoformat()),strike=strike,
-                                       side=1 if leg["entry_side"]=="buy" else -1))
-            if len(expiries)!=1 or len(lots)!=1:raise ValueError("mixed delta base lot")
-            delta_lot=next(iter(lots))
-        except (KeyError,TypeError,ValueError,OverflowError):
-            delta_lot=None
+        spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,
+            [(l,s) for (l,_,_),s in zip(selected,cfg["legs"])],
+            spot_samples,day,cutoff,local.date())
     peak=None
     from .order_intents import validate_confirmed_exit
     for minute,gross,prices in gross_series:
@@ -901,7 +916,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
                   for (l,key,_),s in zip(selected,cfg["legs"])]
             if delta_required:
                 if delta_lot is None:return blocked("adjustment_delta_evidence_required")
-                for leg,extra in zip(legs,delta_legs):leg.update(extra)
+                for leg in legs:leg.update(delta_legs[leg["leg_id"]])
             try:
                 signal=engine.basket_adjustment_trigger(legs,R,delta_lot or 1,mult,minute,
                     lambda:spot_closes.get(minute),require_delta=delta_required)

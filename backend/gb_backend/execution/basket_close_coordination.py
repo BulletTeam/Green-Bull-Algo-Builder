@@ -15,6 +15,7 @@ from .pg_order_lifecycle import (
     _live_run, read_live_run_state, review_confirmed_basket_exit,
     stage_live_order_attempt, review_confirmed_single_leg_exit, _normalized_review_settings,
     _confirmed_review_state, _confirmed_observations_at, _run_contract, q, read_live_attempt,
+    confirmed_delta_inputs,
 )
 
 
@@ -288,8 +289,6 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
         if not 1<=int(cfg["rules"]["adj_max"])<=16 or len(history)+(previous is not None)>=int(cfg["rules"]["adj_max"]):
             return result("roll_budget_exhausted")
-        if int(cfg["rules"]["adj_max"])>1 and cfg["rules"]["adj_delta"]>0:
-            return result("post_roll_delta_requires_replay")
         if (any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
                 or any(x.get("on",True) for x in cases[0]["exit"])):
             return result("competing_roll_rules_require_replay")
@@ -421,7 +420,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
 def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples=None):
     """Read confirmed first-roll basis and review final time exit/residuals.
 
-    This covers a bounded chain of completed premium-ratio rolls without
+    This covers a bounded chain of completed premium-ratio/delta rolls without
     competing risk/condition or leg exits. No fabricated candles or fills.
     The original time-stop clock is retained, never restarted on replacement.
     """
@@ -532,10 +531,19 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
         series.append((row[0],gross,prices))
     peak=None
     remaining_rolls=len(plans)<int(rules["adj_max"])
-    # Reuse the shared premium-ratio trigger for subsequent completed bars.
-    # Delta after the first roll remains fail-closed until verified base-lot replay.
-    if remaining_rolls and rules["adj_delta"]>0:
-        return blocked("post_roll_delta_requires_replay")
+    delta_required=remaining_rolls and rules["adj_delta"]>0
+    spot_closes={};delta_legs={};delta_lot=None
+    mult=engine.basket_size_multiplier(cfg)
+    mapping=[]
+    if remaining_rolls:
+        for spec in cfg["legs"]:
+            matches=[l for l in active if l["entry_side"]==spec["act"].lower()
+                     and l["contract_identity"]["option_type"]==spec["opt"]]
+            if len(matches)!=1:return blocked("adjustment_core_mapping_unavailable")
+            mapping.append((matches[0],spec))
+        if delta_required:
+            spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,mapping,
+                spot_samples,day,cutoff,local.date())
     for minute,gross,prices in series:
         peak=gross if peak is None else max(peak,gross)
         if minute>=square:
@@ -553,15 +561,19 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
         if remaining_rolls and (not cfg["entry"].get("end_time") or
                 minute<day+engine.entry_window_minute(cfg["entry"]["end_time"])):
             legs=[]
-            for spec in cfg["legs"]:
-                matches=[l for l in active if l["entry_side"]==spec["act"].lower()
-                         and l["contract_identity"]["option_type"]==spec["opt"]]
-                if len(matches)!=1:return blocked("adjustment_core_mapping_unavailable")
-                leg=matches[0];ident=leg["contract_identity"]
+            for leg,spec in mapping:
+                ident=leg["contract_identity"]
                 legs.append(dict(act=spec["act"],role=spec["role"],opt=spec["opt"],
                     leg_id=leg["leg_id"],last=float(prices[(ident["exchange"],ident["groww_symbol"])]),
                     qty=leg["entry_quantity"]))
-            signal=engine.basket_adjustment_trigger(legs,rules,1,1,minute,lambda:None)
+            if delta_required:
+                if delta_lot is None:return blocked("adjustment_delta_evidence_required")
+                for leg in legs:leg.update(delta_legs[leg["leg_id"]])
+            try:
+                signal=engine.basket_adjustment_trigger(legs,rules,delta_lot or 1,mult,minute,
+                    lambda:spot_closes.get(minute),require_delta=delta_required)
+            except (ValueError,OverflowError,ZeroDivisionError):
+                return blocked("adjustment_delta_evidence_required")
             if signal is not None:
                 if any(l["closed_quantity"] for l in active):
                     return blocked("roll_reduction_before_verified_exit")

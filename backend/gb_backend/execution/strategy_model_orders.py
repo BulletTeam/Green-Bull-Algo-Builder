@@ -331,7 +331,6 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
             return blocked("dynamic_basket_requires_fill_replay")
         if rules["adjust"]:
             if (not 1<=int(rules["adj_max"])<=16 or
-                    int(rules["adj_max"])>1 and rules["adj_delta"]>0 or
                     any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
                     or any(x.get("on",True) for x in case["exit"])
                     or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
