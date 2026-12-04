@@ -56,6 +56,11 @@ class BasketCloseCoordinationTests(unittest.TestCase):
         a,n=self.reserve()
         self.assertEqual((a["state"],n),("zero_fill_exit_requires_review",0))
 
+    def test_immutable_broker_contract_required(self):
+        self.leg["contract"]["symbol"]="OTHER"
+        with self.assertRaisesRegex(ValueError,"contract scope mismatch"):
+            self.reserve()
+
     def test_fresh_scoped_limit_required(self):
         for changed in (dict(observed_at=self.now-timedelta(seconds=6)),
                         dict(account_id=str(uuid4())),dict(quantity=20),dict(side="sell"),

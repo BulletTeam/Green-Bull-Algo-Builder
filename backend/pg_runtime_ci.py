@@ -539,6 +539,20 @@ def exercise_observed_orders(pools,u,v):
         last=reserve(marks,now,dict(account_id=str(account),contract=candidate["candidate"]["contract"],
             side="sell",quantity=1,limit_price="70",observed_at=now))
         assert last["state"]=="reserved_for_review" and last["terms"]["symbol"]=="NIFTYPE"
+        # A terminal zero-fill observation must not reserve a retry. Roll
+        # back only this fixture branch, then verify the successful flat path.
+        cancel_branch=c.begin_nested()
+        observe_fixture(uuid.UUID(last["attempt_id"]),last["terms"],70,0,now,status="CANCELLED")
+        later=now+timedelta(minutes=2)
+        more_marks=marks+[(basket_minute+5,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYPE"):70}),
+                          (basket_minute+6,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYPE"):70})]
+        assert reserve(more_marks,later,{})["state"]=="zero_fill_exit_requires_review"
+        cancelled=read_live_run_state(c,u,basket_run)
+        assert not cancelled["pending_bindings"]
+        assert next(l for l in cancelled["legs"] if l["leg_id"]==str(long_leg))["remaining_quantity"]==1
+        assert c.execute(text("""SELECT count(*) FROM gb_private.broker_run_attempts
+            WHERE owner_id=:u AND run_id=:r"""),{"u":u,"r":basket_run}).scalar_one()==4
+        cancel_branch.rollback()
         observe_fixture(uuid.UUID(last["attempt_id"]),last["terms"],70,1,now)
         assert read_live_run_state(c,u,basket_run)["state"]=="flat"
         save.rollback()

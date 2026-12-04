@@ -53,10 +53,16 @@ def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
     index=len(leg["exit_attempts"])+1
     attempt_id=uuid5(run_id,"basket-close:"+str(lid)+":"+str(index))
     reference="GB"+sha256(attempt_id.bytes).hexdigest()[:18].upper()
-    contract=leg["contract"]
-    expected=dict(reference=reference,symbol=contract["symbol"],
-        exchange=contract["exchange"],segment=contract["segment"],
-        product=contract["product"],side=candidate["side"],
+    contract=candidate["contract"]
+    # Use the immutable original broker binding for order terms. The review
+    # contract is the validated catalog identity, not a replacement route.
+    original=leg["contract"]
+    if (contract["trading_symbol"],contract["exchange"],contract["segment"])!=(
+            original["symbol"],original["exchange"],original["segment"]):
+        raise ValueError("basket close contract scope mismatch")
+    expected=dict(reference=reference,symbol=original["symbol"],
+        exchange=original["exchange"],segment=original["segment"],
+        product=original["product"],side=candidate["side"],
         quantity=candidate["quantity"],limit_price=limit_evidence["limit_price"],
         session_day=state["session_day"])
     staged=stage_live_order_attempt(c,owner,run_id,attempt_id,lid,index,expected,catalog)
