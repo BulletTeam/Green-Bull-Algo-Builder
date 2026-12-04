@@ -13,14 +13,14 @@ from groww_paper_candles import IST
 from .pg_order_lifecycle import next_pending_live_attempt
 
 
-def next_live_review_run(c,owner,day,after=None):
+def next_live_review_run(c,owner,day,after=None,*,include_empty=False):
     """Bounded exact stopped run selection. Pending orders stay with reconciliation."""
     row=c.execute(text("""SELECT r.run_id FROM gb_private.strategy_runs r
         WHERE r.owner_id=:u AND r.execution_mode='live' AND r.status='interrupted'
           AND r.stop_requested AND r.snapshot->>'source'='live_observation_only'
           AND r.snapshot->>'session_day'=:day
-          AND EXISTS (SELECT 1 FROM gb_private.broker_run_attempts a
-            WHERE a.owner_id=r.owner_id AND a.run_id=r.run_id)
+          AND (:empty OR EXISTS (SELECT 1 FROM gb_private.broker_run_attempts a
+            WHERE a.owner_id=r.owner_id AND a.run_id=r.run_id))
           AND NOT EXISTS (
             SELECT 1 FROM gb_private.broker_run_attempts a LEFT JOIN LATERAL (
               SELECT observation FROM gb_private.broker_order_observations
@@ -30,7 +30,7 @@ def next_live_review_run(c,owner,day,after=None):
               AND (o.observation IS NULL OR o.observation->>'state' NOT IN ('filled','cancelled','rejected')))
         ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR r.run_id>CAST(:after AS uuid)
                       THEN 0 ELSE 1 END,r.run_id LIMIT 1"""),
-        dict(u=owner,day=day.isoformat(),after=after)).scalar()
+        dict(u=owner,day=day.isoformat(),after=after,empty=include_empty)).scalar()
     return row
 
 
@@ -166,8 +166,275 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
 
 
 
+def _saved_market_scope(c,owner,run_id):
+    from .pg_order_lifecycle import q
+    row=q(c,"""SELECT instrument,route_binding,dataset_digest FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",u=owner,r=run_id).mappings().first()
+    if row is None:raise Denied("not_found")
+    run,settings,state,fence=_saved_action_scope(c,owner,run_id,row["route_binding"])
+    return dict(row),settings,state,fence
+
+
+def _bound_live_data(auth,c,owner,route):
+    """Reuse the existing exact-account Paper binding, with no provider fallback."""
+    role=route["source_role"]
+    mid=UUID(route["data_account_id" if role=="primary" else "backup_account_id"])
+    override=({k:route[k] for k in ("data_account_id","backup_account_id","execution_account_id")}
+              if route["scope"]=="temporary_override" else None)
+    ucc,envelope,issued,status,binding=auth._paper_route_selection(
+        c,owner,mid,route["revision"],role,override)
+    if binding!=route:raise Denied("route_binding_changed")
+    return mid,ucc,envelope,issued
+
+
+def _minute(now):
+    from datetime import date
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware supervisor clock required")
+    local=now.astimezone(IST)
+    return (local.date()-date(1970,1,1)).days*1440+local.hour*60+local.minute
+
+
+
+def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revision,route):
+    """Trusted-host registration of an explicitly selected review-only run.
+
+    This uses the same active owner-owned strategy library selection and
+    PostgreSQL warmup as Paper. It does not activate a broker, reserve an
+    order or turn an existing Paper position into a Live order.
+    """
+    from gb_backend.strategy.pg_paper_start import selected_template
+    from .pg_order_lifecycle import register_live_observation_run
+    if not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id)):
+        raise ValueError("invalid supervisor registration")
+    now=auth.groww_sessions.clock()
+    session_day=now.astimezone(IST).date()
+    if session_day.weekday()>=5 or _minute(now)%1440>=930:
+        raise Denied("market_session_closed")
+    with auth.paper_worker_workspace(owner) as c:
+        template=selected_template(c,owner,str(strategy_id),str(strategy_id),strategy_revision)
+        binding=_bound_live_data(auth,c,owner,route)
+    loader=getattr(auth,"paper_warmup",None)
+    if not callable(loader):raise Denied("warmup_unavailable")
+    engine,warmup=loader(template["instrument"])
+    digest=engine.replay_dataset_digest(warmup)
+    with auth.paper_worker_workspace(owner) as c:
+        latest=selected_template(c,owner,str(strategy_id),str(strategy_id),strategy_revision)
+        if latest!=template or _bound_live_data(auth,c,owner,route)!=binding:
+            raise Denied("stale_or_missing")
+        after=auth.groww_sessions.clock()
+        if after<now or after.astimezone(IST).date()!=session_day or _minute(after)%1440>=930:
+            raise Denied("session_changed")
+        return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
+            strategy_revision=strategy_revision,dataset_digest=digest,
+            instrument=template["instrument"],name=template["name"],route=route,
+            session_day=session_day.isoformat())
+
+
+def prepare_saved_live_bundle(auth,owner,run_id,now):
+    """Build a complete same-minute input with the very same Paper feed and builder.
+
+    The original route, warmup digest, historical contracts and session must
+    remain exact. No credential, settings or model price is returned to a
+    browser. The owner lock is released before catalog/candle IO.
+    """
+    from .pg_order_lifecycle import _normalized_review_settings
+    if not all(isinstance(x,UUID) for x in (owner,run_id)):raise ValueError("invalid saved run scope")
+    minute=_minute(now)
+    if not 555<minute%1440<930:raise Denied("outside_regular_session")
+    with auth.paper_worker_workspace(owner) as c:
+        row,settings,state,fence=_saved_market_scope(c,owner,run_id)
+        if settings is None:raise Denied("saved_revision_unavailable")
+        if state["session_day"]!=now.astimezone(IST).date().isoformat():raise Denied("session_changed")
+        if state["pending_bindings"]:raise Denied("pending_reconciliation")
+        binding=_bound_live_data(auth,c,owner,row["route_binding"])
+    loader=getattr(auth,"paper_warmup",None)
+    if not callable(loader):raise Denied("warmup_unavailable")
+    engine,warmup=loader(row["instrument"])
+    if engine.replay_dataset_digest(warmup)!=row["dataset_digest"]:
+        raise Denied("warmup_digest_changed")
+    st,cases=_normalized_review_settings(engine,settings)
+    if len(cases)!=1:raise Denied("one_case_required")
+    mid,ucc,envelope,issued=binding
+    credentials=auth._bound_paper_credentials(owner,mid,ucc,envelope,issued)
+    feed=auth._make_bound_paper_feed(owner,mid,issued,credentials)
+    if getattr(feed,"strict_complete",False) is not True:raise Denied("strict_bound_dataset_required")
+    ls=engine.LiveState(feed,row["instrument"],3,int(st["general"]["min_dte"]))
+    ls.slot={"stop":False}
+    ls.basket_offsets=engine.bound_basket_offsets(st)
+    ls.basket_dynamic=engine.bound_basket_dynamic(st)
+    ls.expiry_count=2 if any(exp=="next" for _,_,exp in ls.basket_offsets+ls.basket_dynamic) else 1
+    feed.set_minute(minute)
+    ls.pick_expiry(minute//1440)
+    # Retain all historical generations, including already closed contracts:
+    # replay must not substitute a different strike or drop old target fills.
+    hold=set()
+    for leg in state["legs"]:
+        contract=leg["contract_identity"]
+        key=ls.contract_key(contract["option_type"],float(contract["strike"]),contract["expiry"])
+        if ls.contracts.get(key)!=(contract["groww_symbol"],contract["lot_size"]):
+            raise Denied("saved_contract_mapping_changed")
+        hold.add(key)
+    ls.hold_keys=hold
+    if not ls.refresh(minute):raise Denied("completed_market_bars_unavailable")
+    if any(r[5] is None for r in ls.spot) and engine.paper_needs_spot_volume(st):
+        raise Denied("required_spot_volume_unavailable")
+    dataset=ls.build(warmup,minute)
+    opening=minute-minute%1440+555
+    spot=[tuple(r) for r in ls.spot if opening<=r[0]<minute]
+    expected=list(range(opening,minute))
+    if [r[0] for r in spot]!=expected:raise Denied("entry_history_incomplete")
+    samples={}
+    for key,rows in ls.opt.items():
+        symbol,_=ls.contracts[key]
+        series=[tuple(r) for r in rows if opening<=r[0]<minute]
+        if [r[0] for r in series]!=expected:raise Denied("option_history_incomplete")
+        samples[(feed.exchange,symbol)]=series
+    if not feed.has_token():raise Denied("connect_saved_broker_first")
+    after=auth.groww_sessions.clock()
+    if after<now or _minute(after)!=minute:raise Denied("decision_window_changed")
+    with auth.paper_worker_workspace(owner) as c:
+        latest,_,_,current=_saved_market_scope(c,owner,run_id)
+        if latest!=row or current!=fence:raise Denied("execution_evidence_changed")
+        if _bound_live_data(auth,c,owner,row["route_binding"])!=binding:raise Denied("stale_or_missing")
+    return dict(engine=engine,route=row["route_binding"],catalog=feed.catalog,
+        samples=samples,spot_samples=spot,dataset=dataset,contracts=feed.mapping["options"]),fence,minute
+
+
+def supervise_saved_live_run(auth,owner,run_id):
+    """Actual server-owned decision cycle, independent of browser login.
+
+    Production deliberately operates in review-only mode. Pending exact
+    references are observed first; a settled run uses the full shared feed
+    and coordinator (including a pristine initial-entry candidate). Never
+    reserve an unattended order which cannot legally be dispatched.
+    """
+    from .pg_order_lifecycle import record_live_review_checkpoint
+    clock=auth.groww_sessions.clock
+    now=clock()
+    with auth.paper_worker_workspace(owner) as c:
+        row,settings,state,fence=_saved_market_scope(c,owner,run_id)
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    if state["session_day"]!=now.astimezone(IST).date().isoformat():
+        return dict(base,state="session_changed")
+    if state["pending_bindings"]:
+        # Poll only a retained reference, never POST again.
+        attempt=UUID(state["pending_bindings"][0])
+        auth.reconcile_saved_live_attempt(owner,run_id,attempt)
+        return dict(base,state="pending_reconciliation_observed")
+    try:
+        bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now)
+    except Denied as exc:
+        decision=str(exc)
+        if decision not in ("outside_regular_session","saved_revision_unavailable","session_changed",
+                "pending_reconciliation","warmup_unavailable","warmup_digest_changed","one_case_required",
+                "strict_bound_dataset_required","saved_contract_mapping_changed","completed_market_bars_unavailable",
+                "required_spot_volume_unavailable","entry_history_incomplete","option_history_incomplete",
+                "connect_saved_broker_first","decision_window_changed","execution_evidence_changed",
+                "route_binding_changed","stale_or_missing"):
+            decision="market_bundle_unavailable"
+        bundle=None
+    except (ValueError,KeyError,TypeError,OverflowError):
+        bundle=None;decision="market_bundle_unavailable"
+    after=clock()
+    with auth.paper_worker_workspace(owner) as c:
+        latest,_,current,version=_saved_market_scope(c,owner,run_id)
+        if latest!=row or version!=fence:return dict(base,state="execution_evidence_changed")
+        if after<now or after.astimezone(IST).date().isoformat()!=state["session_day"]:
+            return dict(base,state="session_changed")
+        count=0
+        if bundle is not None:
+            if sampled!=fence or _minute(after)!=sample_minute:
+                return dict(base,state="decision_window_changed")
+            action=reserve_next_saved_live_action(c,owner,run_id,now=after,**bundle)
+            if action["state"]=="reserved_for_review":
+                raise ValueError("read-only supervisor cannot reserve an order")
+            count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
+            decision="candidate_ready" if count else action["state"]
+        review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
+            state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
+        # Optional actual execution-account preflight runs outside owner lock.
+        # Never persist quote prices, margins, or a reservation in this cycle.
+        candidate=action.get("candidate") if bundle is not None and count else None
+        diagnostic=getattr(auth,"live_execution_preflight",False) is True and candidate is not None
+        if not diagnostic:
+            if not record_live_review_checkpoint(c,owner,run_id,current,review):
+                return dict(base,state="execution_evidence_changed")
+            return dict(base,state=decision,candidate_count=count)
+    try:
+        evidence=auth.read_saved_execution_preflight(owner,run_id,candidate)
+        expected={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
+        if (evidence.get("account_id")!=current["account_id"] or evidence.get("contract")!=expected
+                or evidence.get("side")!=candidate["side"] or evidence.get("quantity")!=candidate["quantity"]
+                or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
+                or evidence.get("margin_pass") is not True):
+            raise ValueError("preflight scope mismatch")
+        decision="quote_margin_observed"
+    except (Denied,ValueError,KeyError,TypeError):
+        decision="execution_preflight_unavailable"
+    checked=clock()
+    with auth.paper_worker_workspace(owner) as c:
+        latest,_,fresh,version=_saved_market_scope(c,owner,run_id)
+        if latest!=row or version!=fence or fresh!=current:
+            return dict(base,state="execution_evidence_changed")
+        if checked<after or _minute(checked)!=sample_minute:
+            return dict(base,state="decision_window_changed")
+        review.update(state=decision,reviewed_at=checked.isoformat())
+        if not record_live_review_checkpoint(c,owner,run_id,fresh,review):
+            return dict(base,state="execution_evidence_changed")
+    return dict(base,state=decision,candidate_count=count)
+
+
+def _drive_certification_cycle(workspace,owner,run_id,*,clock,bundle,read_limit,
+                               submit_fixture,reconcile):
+    """Transport-injected lifecycle for disposable certification fixtures ONLY.
+
+    Run one step of the same coordinator used by the real supervisor.
+    A pending reference always wins over a new decision; a claimed/lost
+    submission is never retried. The existing one-shot dispatch claim
+    commits before the injected fixture transport. No production caller
+    is registered for this function and no live broker is selected.
+    """
+    from .pg_order_lifecycle import read_live_run_state,read_live_attempt
+    from .live_dispatch import dispatch_state,_dispatch_once
+    base=dict(run_id=str(run_id),live_orders_enabled=False,execution_eligible=False)
+    with workspace(owner) as c:
+        state=read_live_run_state(c,owner,run_id)
+        pending=state["pending_bindings"]
+    if pending:
+        reconcile(owner,run_id,UUID(pending[0]))
+        return dict(base,state="reconciliation_observed")
+    start=clock()
+    quote_stamp=None
+    def quote(*args):
+        nonlocal quote_stamp
+        evidence=read_limit(*args)
+        if isinstance(evidence,dict):quote_stamp=evidence.get("observed_at")
+        return evidence
+    action=coordinate_saved_live_action(workspace,owner,run_id,clock=clock,
+        read_limit=quote,**bundle)
+    if action["state"]!="reserved_for_review":return action
+    attempt=UUID(action["attempt_id"])
+    with workspace(owner) as c:
+        bound=read_live_attempt(c,owner,attempt)
+        if bound["run_id"]!=run_id or bound["terms"]!=action["terms"]:
+            raise ValueError("reserved attempt scope conflict")
+        current=read_live_run_state(c,owner,run_id)
+        if current["pending_bindings"]!=[str(attempt)] or dispatch_state(c,owner,attempt)["state"]!="not_claimed":
+            return dict(base,state="pending_reconciliation")
+    # A stale committed reservation stays visible for operator reconciliation,
+    # never becomes a send permit after a slow transaction or restart.
+    after=clock()
+    if (not isinstance(quote_stamp,datetime) or quote_stamp.utcoffset() is None
+            or _minute(after)!=_minute(start) or not 0<=(after-quote_stamp).total_seconds()<=5):
+        return dict(base,state="reserved_requires_reconciliation",attempt_id=str(attempt))
+    outcome=_dispatch_once(workspace,owner,attempt,submit_fixture,clock)
+    return dict(base,state="dispatch_"+outcome["state"],attempt_id=str(attempt))
+
+
+
 class LiveReconciliation:
-    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False):
+    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False,full_review=False):
         if type(interval) is not int or not 30<=interval<=3600:
             raise ValueError("invalid reconciliation interval")
         self.auth=auth
@@ -177,6 +444,9 @@ class LiveReconciliation:
         if (any(type(v) is not bool for v in (reconcile_live,recover_paper,review_live))
                 or not (reconcile_live or recover_paper or review_live)):
             raise ValueError("invalid recovery configuration")
+        if type(full_review) is not bool or full_review and not review_live:
+            raise ValueError("full strategy review requires review worker")
+        self.full_review=full_review
         self.reconcile_live,self.recover_paper,self.review_live=reconcile_live,recover_paper,review_live
         self.review_cursor=None
         self.review_run_cursors={}
@@ -290,7 +560,10 @@ class LiveReconciliation:
             self.review_cursor=owner
             try:
                 with self.auth.paper_worker_workspace(owner) as c:
-                    run=next_live_review_run(c,owner,day,self.review_run_cursors.get(owner))
+                    if self.full_review:
+                        run=next_live_review_run(c,owner,day,self.review_run_cursors.get(owner),include_empty=True)
+                    else:
+                        run=next_live_review_run(c,owner,day,self.review_run_cursors.get(owner))
             except Denied:continue
             if run is None:continue
             if not isinstance(run,UUID):raise ValueError("invalid review run identity")
@@ -298,7 +571,9 @@ class LiveReconciliation:
                 self.review_run_cursors.pop(next(iter(self.review_run_cursors)))
             self.review_run_cursors[owner]=run
             if self.stop.is_set():return "stopped"
-            try:self.auth.review_saved_live_run(owner,run)
+            try:
+                if self.full_review:supervise_saved_live_run(self.auth,owner,run)
+                else:self.auth.review_saved_live_run(owner,run)
             except (Denied,ValueError):return "unavailable"
             return "reviewed"
         return "idle"

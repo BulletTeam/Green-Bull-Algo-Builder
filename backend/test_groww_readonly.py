@@ -437,3 +437,55 @@ class ExactExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(NeoError,"execution_cancel_not_open"):
                 cancel_limit_order(s,"token-fixture","TEST",self.expected,clock=lambda:self.now)
             self.assertTrue(all(c.args[0]=="GET" for c in s.request.call_args_list))
+
+
+class ExecutionPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.now=datetime(2026,12,4,5,tzinfo=timezone.utc)
+        self.contract=dict(exchange="NSE",segment="FNO",option_type="CE",trading_symbol="TEST",
+            lot_size=50,tick_size="0.05")
+        self.book=dict(last_price=100,last_trade_time=int(self.now.timestamp()*1000),
+            bid_price=99.95,offer_price=100.05,bid_quantity=100,offer_quantity=100,
+            depth=dict(buy=[dict(price=99.95,quantity=100)],sell=[dict(price=100.05,quantity=100)]))
+    def test_depth_not_ltp_and_no_book_timestamp_claim(self):
+        from groww_quotes import option_execution_quote
+        buy=option_execution_quote(self.book,self.contract,"buy",50,self.now)
+        sell=option_execution_quote(self.book,self.contract,"sell",50,self.now)
+        self.assertEqual((buy["limit_price"],sell["limit_price"]),("100.05","99.95"))
+        self.assertFalse(buy["depth_timestamp_verified"])
+        self.assertFalse(buy["execution_eligible"])
+        for change in (dict(offer_quantity=20),dict(depth={}),dict(last_trade_time=0),
+                       dict(bid_price=101),dict(offer_price=100.04)):
+            with self.assertRaises(NeoError):
+                option_execution_quote(dict(self.book,**change),self.contract,"buy",50,self.now)
+        with self.assertRaisesRegex(NeoError,"execution_top_depth_insufficient"):
+            option_execution_quote(self.book,self.contract,"buy",150,self.now)
+    def test_account_scoped_margin_calculation_not_order_post(self):
+        from groww_quotes import read_option_execution_preflight
+        session=Mock()
+        identity=ok(ucc="TEST",active_segments=["FNO"])
+        session.request.side_effect=[identity,ok(**self.book),
+            ok(fno_margin_details={"option_buy_balance_available":6000}),
+            ok(total_requirement=5003),ok(**self.book),identity]
+        result=read_option_execution_preflight(session,"token-fixture","TEST",self.contract,"buy",50,
+            clock=lambda:self.now)
+        self.assertTrue(result["margin_pass"])
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertFalse(result["atomic_snapshot"])
+        posts=[c for c in session.request.call_args_list if c.args[0]=="POST"]
+        self.assertEqual(len(posts),1)
+        self.assertTrue(posts[0].args[1].endswith("/margins/detail/orders"))
+        self.assertEqual(json.loads(posts[0].kwargs["data"])[0]["price"],100.05)
+        self.assertFalse(any("/order/create" in c.args[1] for c in session.request.call_args_list))
+    def test_insufficient_margin_and_wrong_account(self):
+        from groww_quotes import read_option_execution_preflight
+        session=Mock()
+        session.request.side_effect=[ok(ucc="TEST",active_segments=["FNO"]),ok(**self.book),
+            ok(fno_margin_details={"option_buy_balance_available":100}),ok(total_requirement=5003)]
+        with self.assertRaisesRegex(NeoError,"execution_margin_insufficient"):
+            read_option_execution_preflight(session,"token-fixture","TEST",self.contract,"buy",50,clock=lambda:self.now)
+        session.reset_mock()
+        session.request.side_effect=[ok(ucc="OTHER",active_segments=["FNO"])]
+        with self.assertRaisesRegex(NeoError,"account_mismatch"):
+            read_option_execution_preflight(session,"token-fixture","TEST",self.contract,"buy",50,clock=lambda:self.now)
+        self.assertEqual(session.request.call_count,1)
