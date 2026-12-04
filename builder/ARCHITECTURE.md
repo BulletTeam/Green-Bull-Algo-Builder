@@ -846,3 +846,7 @@ The authenticated history handler loads each distinct open Groww FNO contract on
 ## Advanced Chart basket review
 
 The existing authenticated run-history panel renders the basket valuation inside appendBasketReview. Contribution bars use a shared absolute maximum and center zero. Exact broker-derived amounts, quantities, close prices and IST close time remain visible. The narrow layout promotes gross P&L above realized/open values. Bar animation respects reduced-motion preferences.
+
+## Confirmed partial exit attempt accounting
+
+`project_observed_leg` exposes ordered `exit_attempts` directly from the same validated observation used by the existing position reducer. The basket and run projections inherit it without another ledger, migration or broker request. A missing observation has null quantities/notional/average/version; working partial orders continue to block follow-on review, terminal cancellations preserve actual fills only. Unfilled requested quantity is not the remaining strategy position. The regression covers unobserved, working partial, terminal partial cancellation and a second filled exit. This is read-only evidence, not immutable T1/T2 attribution or authorization to dispatch.
