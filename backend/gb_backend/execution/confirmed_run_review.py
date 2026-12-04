@@ -79,7 +79,14 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
             contract=leg["contract_identity"]
             key=(contract["exchange"],contract["groww_symbol"])
             rows=samples.get(key,[])
-            return {row[0]:tuple(row[1:5]) for row in rows if first<=row[0]<cutoff}
+            selected={}
+            for row in rows:
+                if not isinstance(row,(tuple,list)) or len(row)!=6 or type(row[0]) is not int:
+                    raise ValueError("invalid review sample")
+                if first<=row[0]<cutoff:
+                    if row[0] in selected:raise ValueError("duplicate review sample")
+                    selected[row[0]]=tuple(row[1:5])
+            return selected
         series_by_leg=[series(leg) for leg in ordered]
         if any(set(rows)!=set(range(first,cutoff)) for rows in series_by_leg):
             return blocked("incomplete_post_fill_bars")

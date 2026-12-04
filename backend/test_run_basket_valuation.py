@@ -69,9 +69,14 @@ class BasketValuationTests(unittest.TestCase):
             return dict(rows=[(t,price,price,price,price,2)],missing_minutes=2,expected_minutes=3)
 
         with patch("pg_paper_checkpoints.read_chart",return_value=snapshot), \
-             patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=fetch):
+             patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=fetch), \
+             patch("gb_backend.execution.confirmed_run_review.q") as lookup:
+            lookup.return_value.scalar.return_value=None
             history=ChartsMixin.read_live_run_history(host,"session",{"run_id":str(run)})
         self.assertEqual(queried,[("CASH","NSE-NIFTY"),("FNO","NSE-CE"),("FNO","NSE-PE")])
+        lookup.assert_called_once()
+        self.assertEqual(history["exit_review"]["state"],"saved_revision_unavailable")
+        self.assertFalse(history["exit_review"]["live_orders_enabled"])
         result=history["basket_valuation"]
         self.assertEqual(result["state"],"missing_contract_close")
         self.assertEqual(result["legs"][0]["close"],"105")
