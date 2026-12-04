@@ -68,6 +68,23 @@ INSTRUMENT_CSS += """
  #instrumentHome:not([hidden]){padding-bottom:86px}
 }
 """
+INSTRUMENT_CSS += """
+.basket-review{color:#edf4f3;background:linear-gradient(130deg,#172d2c,#111d26 68%);border:1px solid #34504f;border-radius:14px;padding:clamp(12px,3vw,22px);margin:12px 0;min-width:0}
+.basket-review header{display:flex;justify-content:space-between;align-items:baseline;gap:6px 18px;flex-wrap:wrap}
+.basket-review h4{font-size:17px;margin:0}.basket-review time,.basket-review small,.basket-review dt{color:#bacacb;font-size:12px}
+.basket-totals{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;margin:16px 0;padding:0}
+.basket-totals div{min-width:0}.basket-totals dd{font-size:clamp(16px,3vw,24px);margin:4px 0 0;line-height:1.2;font-weight:650}
+.basket-review [data-sign=up]{color:#89edbd}.basket-review [data-sign=down]{color:#ffa79c}
+.basket-review dd,.basket-review b,.basket-review small{font-variant-numeric:tabular-nums}
+.basket-legs{list-style:none;padding:0;margin:10px 0}.basket-legs li{padding:9px 0;border-top:1px solid #34494d}
+.basket-legs header{align-items:center}.basket-legs strong{overflow-wrap:anywhere}.basket-legs small{display:block;margin-top:3px}
+.basket-track{position:relative;height:5px;background:#2c4045;border-radius:4px;margin-top:8px}
+.basket-track:after{content:"";position:absolute;left:50%;width:1px;height:9px;top:-2px;background:#bfd0ce}
+.basket-track i{display:block;position:absolute;height:100%;border-radius:4px;background:currentColor;transform-origin:left}
+.basket-track i[data-sign=down]{transform-origin:right}
+@media(prefers-reduced-motion:no-preference){.basket-track i{animation:basket-reveal .24s ease-out}@keyframes basket-reveal{from{transform:scaleX(0)}to{transform:scaleX(1)}}}
+@media(max-width:420px){.basket-totals{grid-template-columns:1fr 1fr}.basket-totals div:first-child{grid-column:1/-1}.basket-totals div:first-child dd{font-size:28px}}
+"""
 # Serve the same checked-in renderer as the standalone Builder. Backend-only
 # deployments can still use chart and order history without the Builder assets.
 _payoff_asset = Path(__file__).resolve().parents[3] / "builder/ui/js/50_sell_lab.js"
@@ -283,6 +300,49 @@ function appendRunPayoff(out,r){
    spot,legs:positions,expiry:near.ex,T_days:near.T_days,rf:.07,atm_iv:20},runPayoffScenario);
 
 }
+function appendBasketReview(host,mark,anchor){
+ if(!['marked','missing_contract_close','flat'].includes(mark.state))return;
+ const flat=mark.state==='flat',partial=mark.state==='missing_contract_close';
+ if(!flat&&(!Number.isSafeInteger(mark.anchor_ms)||mark.anchor_ms!==anchor))throw Error('Basket candle mismatch');
+ const card=node('article','');card.className='basket-review';
+ const head=node('header','');
+ head.append(node('h4','Basket P&L'));
+ if(!flat){
+  const stamp=new Date(anchor);
+  const time=node('time',new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(stamp)+' IST');
+  time.dateTime=stamp.toISOString();head.append(time);
+ }
+ card.append(head);
+ function amount(value){
+  if(typeof value!=='string'||!Number.isFinite(Number(value)))throw Error('Invalid basket amount');
+  const text=node('b',(Number(value)<0?'−₹':'₹')+value.replace(/^[-+]/,''));
+  text.dataset.sign=Number(value)>0?'up':Number(value)<0?'down':'zero';return text;
+ }
+ if(partial){
+  card.append(node('p','Basket total unavailable. A contract close is missing for this minute.'));
+ }else{
+  const totals=node('dl','');totals.className='basket-totals';
+  const items=flat?[['Realized gross',mark.realized]]:[['Gross',mark.gross],['Realized',mark.realized],['Open',mark.unrealized]];
+  for(const [label,value] of items){
+   const pair=node('div',''),dd=node('dd','');dd.append(amount(value));pair.append(node('dt',label),dd);totals.append(pair);
+  }
+  card.append(totals);
+ }
+ if(!flat&&mark.legs.length){
+  const list=node('ul','');list.className='basket-legs';list.setAttribute('aria-label','Open P&L by contract');
+  const maximum=Math.max(...mark.legs.map(leg=>Math.abs(Number(leg.unrealized))));
+  for(const leg of mark.legs){
+   const row=node('li',''),heading=node('header',''),value=amount(leg.unrealized);
+   heading.append(node('strong',leg.symbol),value);
+   const width=maximum?50*Math.abs(Number(leg.unrealized))/maximum:0;
+   const track=node('div',''),bar=node('i','');track.className='basket-track';track.setAttribute('aria-hidden','true');
+   bar.dataset.sign=value.dataset.sign;bar.style.width=width+'%';bar.style[value.dataset.sign==='down'?'right':'left']='50%';track.append(bar);
+   row.append(heading,node('small','Qty '+leg.quantity+' · Close ₹'+leg.close),track);list.append(row);
+  }
+  card.append(list);
+ }
+ card.append(node('small','Fees excluded'));host.append(card);
+}
 function appendActualRunPayoff(host,h){
  const p=h.payoff_basis;
  if(!p||p.source!=='confirmed_run_fill_basis'||p.run_id!==h.run_id||p.account_id!==h.execution_account_id||
@@ -292,17 +352,7 @@ function appendActualRunPayoff(host,h){
  const mark=h.basket_valuation;
  if(mark&&(mark.source!=='groww_completed_minute_history'||mark.run_id!==h.run_id||
     mark.account_id!==h.execution_account_id||mark.fees_included!==false))throw Error('Unexpected basket valuation scope');
- if(mark){
-  if(mark.state==='marked'&&mark.anchor_ms===p.anchor_ms){
-   const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(mark.anchor_ms));
-   host.append(node('p','Basket P&L at '+time+' IST · Gross ₹'+mark.gross+' · Realized ₹'+mark.realized+' · Open ₹'+mark.unrealized+' · Fees excluded'));
-   for(const leg of mark.legs)host.append(node('p',leg.symbol+' · Qty '+leg.quantity+' · Close ₹'+leg.close+' · Open P&L ₹'+leg.unrealized));
-  }else if(mark.state==='flat'){
-   host.append(node('p','Realized gross P&L ₹'+mark.realized+' · Fees excluded'));
-  }else if(mark.state==='missing_contract_close'){
-   host.append(node('p','Basket P&L unavailable. A contract close is missing for the spot candle minute.'));
-  }
- }
+ if(mark)appendBasketReview(host,mark,p.anchor_ms);
  const reasons={pending_reconciliation:'Pending orders must be reconciled before a position scenario.',
   flat:'No remaining confirmed open quantity in this run.',spot_unavailable:'Completed spot observation unavailable.',
   spot_precedes_fill:'Latest completed spot observation precedes a recorded fill.',

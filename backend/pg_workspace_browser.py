@@ -419,9 +419,18 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(0)
             expect(page.locator("#advancedRunChart")).to_contain_text("Actual-fill position payoff")
             expect(page.locator("#advancedRunChart")).to_contain_text("1 of 1 legs use IV implied by the option close")
-            expect(page.locator("#advancedRunChart")).to_contain_text("Gross ₹22")
+            expect(page.locator(".basket-totals dd").first).to_have_text("₹22")
+            expect(page.get_by_role("list",name="Open P&L by contract")).to_contain_text("NIFTYTEST")
             expect(page.locator("#advancedRunChart canvas")).to_have_count(2)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Run payoff expands mobile page width"
+            for width in (360,390,1366):
+                page.set_viewport_size({"width":width,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert page.locator(".basket-track i").evaluate("e=>e.style.width")=="50%"
+            page.emulate_media(reduced_motion="reduce")
+            assert page.locator(".basket-track i").evaluate("e=>getComputedStyle(e).animationName")=="none"
+            page.emulate_media(reduced_motion="no-preference")
+            page.set_viewport_size({"width":390,"height":844})
             page.unroute("**/api/workspace/trading/history",live_history_fixture)
             def live_stream_fixture(route):
                 action=route.request.url.rsplit("/",1)[-1]

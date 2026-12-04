@@ -842,3 +842,7 @@ PR #121 on `fix/central-market` rebuilds the distributed Builder from source. Co
 ## Confirmed-fill basket valuation
 
 The authenticated history handler loads each distinct open Groww FNO contract on the run’s pinned data account. The valuation uses only closes from the exact same completed minute as the underlying. It rechecks the owner, session, route and fill evidence after I/O. An unresolved order or absent leg close suppresses the basket mark. P&L includes realized gross plus signed residual market value less remaining cost, including fractional-lot fills. Implied volatility uses the chart renderer’s existing pricing function. A terminal partial reduction with no staged targets leaves only the observed residual available for single-leg exit review.
+
+## Advanced Chart basket review
+
+The existing authenticated run-history panel renders the basket valuation inside appendBasketReview. Contribution bars use a shared absolute maximum and center zero. Exact broker-derived amounts, quantities, close prices and IST close time remain visible. The narrow layout promotes gross P&L above realized/open values. Bar animation respects reduced-motion preferences.
