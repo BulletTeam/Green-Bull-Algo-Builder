@@ -37,7 +37,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now):
+def paper_eval(D, settings, now, *, closed=()):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -50,7 +50,14 @@ def paper_eval(D, settings, now):
         try:
             BASE_TF = D.base
             V = paper_view(D, now, tf)
-            return backtest(V, st, light="trades", now=now)["trades"]
+            # Replay supplies its committed prior-day closed baskets only.
+            # Today's prefix never feeds its own marks back into sizing.
+            prior={}
+            for trade in closed:
+                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
+                    ci=trade["case_index"]
+                    prior[ci]=prior.get(ci,0)+trade["net"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -110,7 +117,7 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now)
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))

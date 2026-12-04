@@ -850,8 +850,8 @@ def default_case(i=1):
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
         "trigger": "cond", "entry_time": "09:20",
-        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
-                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "reentry_mode":"asap", "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
+                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
         "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
@@ -1029,6 +1029,8 @@ def norm_settings(inp):
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
         bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        if bk.get("reentry_mode") not in ("asap","recost"):
+            bk["reentry_mode"]="asap"
         for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
             try:
                 bk[_k] = max(0.0, float(bk.get(_k) or 0))
@@ -1041,6 +1043,7 @@ def norm_settings(inp):
         except (TypeError, ValueError):
             bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
         bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
+        bk["adjust_search_steps"]=basket_search_steps(bk.get("adjust_search_steps",5))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
@@ -1456,7 +1459,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
-def backtest(D, raw, light=False, progress=None, now=None):
+def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
     st = norm_settings(raw)
     G = st["general"]
     PM = G.get("chart") == "prem"
@@ -1925,7 +1928,8 @@ def backtest(D, raw, light=False, progress=None, now=None):
         if not etimes:
             continue
         try:
-            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs, time_stop=cs["time_stop"], now=now)
+            rb = sell_backtest(D, unified_to_sell_cfg(st, cs), etimes=etimes, xset=xs,
+                               time_stop=cs["time_stop"],now=now,prior_realized=(prior_basket_pnl or {}).get(ci,0))
         except ValueError as e_:
             skipped["বাস্কেট: %s" % e_] = 1
             continue
@@ -2274,8 +2278,8 @@ def sell_defaults():
         "entry": {"time": "09:20", "min_dte": 0, "max_dte": 7, "dows": [0, 1, 2, 3, 4], "ivp_min": 0, "ivp_max": 100, "gap_max": 0},
         "exit": {"time": "15:15", "basket_sl": 0, "basket_tp": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
         "rules": {"sl_to_cost": True, "reentry_max": 0, "reentry_mode": "asap", "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2,
-                  "auto_hedge": False, "hedge_prem": 10},
-        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0},
+                  "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
+        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0, "max_lots":20},
         "margin": {"pct": 13.0, "hedge_benefit": 1.0},
         "general": {"capital": 500000, "from": "", "to": "", "slip": 0.5, "brokerage": 20, "charges_pct": 0.15, "split": 70},
     }
@@ -2298,19 +2302,48 @@ def sell_norm(raw):
                               "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
                                          "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+                              "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
+    for lg in d["legs"]:
+        validate_basket_leg_controls(lg)
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
         d["entry"][k] = float(d["entry"][k])
     for k in ("basket_sl", "basket_tp", "lock_at", "lock_to", "trail_step", "trail_lock"):
         d["exit"][k] = float(d["exit"][k] or 0)
+    if d["rules"]["adjust"] or d["rules"]["auto_hedge"]:
+        d["rules"]["adjust_search_steps"]=basket_search_steps(d["rules"]["adjust_search_steps"])
+        if not math.isfinite(float(d["rules"]["hedge_prem"])) or float(d["rules"]["hedge_prem"])<=0:
+            raise ValueError("Invalid hedge premium")
+        if not math.isfinite(float(d["rules"]["adj_ratio"])) or not math.isfinite(float(d["rules"]["adj_delta"])):
+            raise ValueError("Invalid basket adjustment threshold")
     if hm(d["entry"]["time"]) >= hm(d["exit"]["time"]):
         raise ValueError("এন্ট্রির সময় স্কোয়ার-অফের আগে হতে হবে")
     for k in ("capital", "slip", "brokerage", "charges_pct", "split"):
         d["general"][k] = float(d["general"][k])
     return d
+
+
+def validate_basket_leg_controls(lg):
+    """Validate explicit modes without changing legacy numeric %-only legs."""
+    for name,modes in (("sl",("none","pct","pts")),("tp",("none","pct","pts","rr"))):
+        mode=lg.get(name+"_mode","pct")
+        value=float(lg.get(name,0) or 0)
+        if mode not in modes or not math.isfinite(value) or value<0:
+            raise ValueError("Invalid basket leg "+name)
+    if lg.get("tp_mode")=="rr" and lg.get("tp",0)>0 and (lg.get("sl_mode")=="none" or lg.get("sl",0)<=0):
+        raise ValueError("Basket RR target requires a positive initial stop")
+    tr=lg.get("trail") or {};mode=tr.get("mode","none")
+    if mode not in ("none","pct","step"):raise ValueError("Invalid basket trailing mode")
+    if mode=="pct" and (not math.isfinite(float(tr.get("val",0))) or not 0<float(tr.get("val",0))<100
+                         or not math.isfinite(float(tr.get("act",0))) or float(tr.get("act",0))<0):
+        raise ValueError("Invalid basket percentage trailing")
+    if mode=="step":
+        trig=float(tr.get("trig",0));move=float(tr.get("move",0))
+        if tr.get("unit","pct") not in ("pct","pts") or not math.isfinite(trig) or not math.isfinite(move) or not 0<move<=trig:
+            raise ValueError("Basket step trailing requires 0 < move <= trigger")
 
 
 def _bar_at(ct, t):
@@ -2443,6 +2476,30 @@ def sell_margin(legs, spot, cfg, lot):
     return float(v[0] + (0.3 * v[1] if len(v) > 1 else 0.0))
 
 
+def basket_exact_candidates(D,ex,typ,t,spot,steps,eligible=lambda strike:True):
+    """Same bounded catalogue window for history and strict Paper feed.
+    Compare exact opens only; never substitute a later candle.
+    """
+    grid=getattr(D,"_basket_catalog_strikes",{})
+    strict=bool(getattr(D,"_strict_paper",False))
+    strikes=grid.get((ex,typ),D.strikes.get((ex,typ)))
+    if strikes is None or not len(strikes):return []
+    result=[]
+    for strike in basket_strike_window(strikes,spot,steps):
+        strike=float(strike)
+        if not eligible(strike):continue
+        found=_find_ct(D,ex,typ,strike,t)
+        if found is None or int(found[0][0][found[1]])!=t:
+            if strict:raise ValueError("Incomplete basket adjustment candidate window")
+            continue
+        price=float(found[0][1][found[1]])
+        if not math.isfinite(price) or price<=0:
+            if strict:raise ValueError("Invalid basket adjustment candidate premium")
+            continue
+        result.append((strike,found,price))
+    return result
+
+
 def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     """এন্ট্রি-মুহূর্তে লেগগুলো বেছে নেয়। ফেরত: (legs, spot) বা (None, কারণ)"""
     spot = _spot_at(D, te)
@@ -2463,32 +2520,36 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         r = _find_ct(D, e2, lg["opt"], stk, te)
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
-        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
+        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"],
+                    "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),"role": lg["role"], "ct": r[0],
                     "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail"),"tg":lg.get("tg")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
-        for typ in ("CE", "PE"):
-            sh = [x for x in out if x["opt"] == typ and x["act"] == "SELL"]
-            lo = [x for x in out if x["opt"] == typ and x["act"] == "BUY"]
-            if sh and not lo:
-                far = max(sh, key=lambda x: x["strike"]) if typ == "CE" else min(sh, key=lambda x: x["strike"])
-                stks = D.strikes.get((far["ex"], typ))
-                best = None
-                for s_ in stks:
-                    if (typ == "CE" and s_ <= far["strike"]) or (typ == "PE" and s_ >= far["strike"]):
-                        continue
-                    r = _find_ct(D, far["ex"], typ, s_, te)
-                    if r is None:
-                        continue
-                    pr = float(r[0][1][r[1]])
-                    if pr <= 0:
-                        continue
-                    df = abs(pr - float(rules["hedge_prem"]))
-                    if best is None or df < best[0]:
-                        best = (df, float(s_), r)
-                if best:
-                    out.append({"act": "BUY", "opt": typ, "strike": best[1], "ex": far["ex"], "lots": max(x["lots"] for x in sh), "sl": 0, "tp": 0, "role": "hedge",
-                                "ct": best[2][0], "j0": best[2][1], "spec": {"mode": "prem", "val": float(rules["hedge_prem"])}})
+        # Separate expiry/option sides; a different expiry or insufficient
+        # long quantity cannot satisfy the requested protective wing.
+        groups=sorted({(x["ex"],x["opt"]) for x in out if x["act"]=="SELL"})
+        for expiry,typ in groups:
+            sh=[x for x in out if x["act"]=="SELL" and (x["ex"],x["opt"])==(expiry,typ)]
+            far=(max if typ=="CE" else min)(x["strike"] for x in sh)
+            protective=lambda strike:strike>far if typ=="CE" else strike<far
+            lo=[x for x in out if x["act"]=="BUY" and (x["ex"],x["opt"])==(expiry,typ) and protective(x["strike"])]
+            # Only grant coverage for the exact contract lot metadata when
+            # available. Never assume cross-expiry or fractional lot credit.
+            def contract_lot(x):
+                key=(x["ex"],x["opt"],float(x["strike"]))
+                lot=getattr(D,"opt_contract_lot",{}).get(key)
+                if getattr(D,"_strict_paper",False) and not lot:
+                    raise ValueError("Exact auto-hedge contract lot unavailable")
+                return int(lot or D.exp_lot.get(x["ex"],1))
+            need=sum(x["lots"]*contract_lot(x) for x in sh)-sum(x["lots"]*contract_lot(x) for x in lo)
+            if need<=0:continue
+            cand=basket_exact_candidates(D,expiry,typ,te,spot,rules["adjust_search_steps"],protective)
+            if not cand:return None,"Auto hedge unavailable in selected strike window"
+            strike,found,price=min(cand,key=lambda x:(abs(x[2]-float(rules["hedge_prem"])),x[0]))
+            lot=contract_lot(dict(ex=expiry,opt=typ,strike=strike))
+            out.append(dict(act="BUY",opt=typ,strike=strike,ex=expiry,lots=(need+lot-1)//lot,
+                sl=0,tp=0,role="hedge",ct=found[0],j0=found[1],
+                spec={"mode":"prem","val":float(rules["hedge_prem"])}))
     out.sort(key=lambda x: 0 if x["act"] == "BUY" else 1)       # হেজ আগে
     return out, spot
 
@@ -2502,13 +2563,15 @@ def unified_to_sell_cfg(st, cs):
         spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
         if sk["mode"] in ("prem","delta"):
             spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
-        sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
-        tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
-        if lg["action"] == "SELL" and tp > 0:
+        sm,tm=lg["sl"]["mode"],lg["tp"]["mode"]
+        sl = float(lg["sl"]["val"]) if sm!="none" else 0.0
+        tp = float(lg["tp"]["val"]) if tm!="none" else 0.0
+        if lg["action"] == "SELL" and tm=="pct" and tp > 0:
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
+                     "sl_mode":sm,"tp_mode":tm,
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
-                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None,
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") != "none" else None,
                      "tg":lg.get("tg")})
     bk = cs["basket"]
 
@@ -2522,10 +2585,11 @@ def unified_to_sell_cfg(st, cs):
             "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
-            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
+            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
-                      "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
-            "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
+                      "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10),
+                      "adjust_search_steps":basket_search_steps(bk.get("adjust_search_steps",5))},
+            "size": {"mode": G["size_mode"] if len(cs["legs"])>1 else "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"], "max_lots":G["max_lots"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
 
@@ -2591,12 +2655,78 @@ def day_filters(D, eligible, G, te_m):
     return ok, skipped
 
 
-def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
+def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
+    """Initialize each new basket entry from its own fill and whole lots.
+
+    Re-entry uses the original configured lot ratio, not the old remaining
+    runner quantity. Never carry a closed leg's partial fills or trailing
+    extremes into a new trade. Preserve the original recost reference.
+    """
+    side=-1 if lg["act"]=="SELL" else 1
+    leg=dict(lg,side=side,lot_size=int(lot_size),qty=int(qty),entry_raw=raw_e,
+             entry=raw_e+side*slip,open=True,exit=None,exit_raw=None,t_in=int(minute),
+             t_out=None,why=None,last=raw_e,sl_px=None,tp_px=None,
+             orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e)
+    for key in ("partial_plan","partial_records","remaining_qty","exit_is_mark","reent","adj"):
+        leg.pop(key,None)
+    sm,tm=leg.get("sl_mode","pct"),leg.get("tp_mode","pct")
+    if leg["sl"]>0 and sm!="none":
+        distance=raw_e*leg["sl"]/100.0 if sm=="pct" else leg["sl"]
+        leg["sl_px"]=max(raw_e-side*distance,.05)
+    leg["initial_sl"]=leg["sl_px"]
+    if leg["tp"]>0 and tm!="none":
+        if tm=="pct":distance=raw_e*leg["tp"]/100.0
+        elif tm=="pts":distance=leg["tp"]
+        else:distance=abs(raw_e-leg["initial_sl"])*leg["tp"]
+        leg["tp_px"]=max(raw_e+side*distance,.05)
+    if (leg.get("tg") or {}).get("on"):
+        leg["partial_plan"]=partial_target_plan(leg["tg"],leg["qty"]//leg["lot_size"],
+                                                raw_e,side,leg["sl_px"],leg["tp_px"])
+        leg["partial_records"]=[]
+        leg["remaining_qty"]=leg["qty"]
+    return leg
+
+
+def basket_size_multiplier(cfg,prior_realized=0):
+    """Whole-basket units using configured capital and closed case P&L.
+
+    The risk budget scales the configured gross basket stop, not broker margin
+    or guaranteed worst-case loss. Gaps, leg sequencing and fees can exceed it.
+    Each case is independently sized, not a portfolio-level capital allocator.
+    """
+    from decimal import Decimal,InvalidOperation
+    def number(value):
+        try:v=Decimal(str(value))
+        except InvalidOperation:raise ValueError("Invalid basket sizing number") from None
+        if not v.is_finite():raise ValueError("Invalid basket sizing number")
+        return v
+    size=cfg["size"];mode=size["mode"]
+    lots=number(size["lots"])
+    if lots<=0 or lots!=int(lots):raise ValueError("Basket lots must be positive whole units")
+    if mode=="fixed":return int(lots)
+    if mode not in ("compound","risk"):raise ValueError("Unsupported basket sizing mode")
+    capital=number(cfg["general"]["capital"])
+    maximum=number(size["max_lots"])
+    if capital<=0 or maximum<=0 or maximum!=int(maximum):
+        raise ValueError("Invalid basket capital or maximum units")
+    equity=capital+number(prior_realized)
+    if mode=="risk":
+        stop=number(cfg["exit"]["basket_sl"]);risk=number(size["risk_pct"])
+        if stop<=0 or not 0<risk<=100:
+            raise ValueError("Risk basket sizing requires positive basket SL and risk percentage")
+        units=int(max(equity,0)*risk/100//stop)
+    else:
+        units=int(lots*max(equity,0)//capital)
+    return min(int(maximum),units)
+
+
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
-    if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"] or R["reentry_max"]):
-        raise ValueError("Partial basket targets with automatic adjustment, hedge or re-entry are not supported yet")
+    # Validate before signal/data filtering, even if there are no trades.
+    basket_size_multiplier(cfg,prior_realized)
+    realized=float(prior_realized)
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -2662,34 +2792,26 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk(spot)
             continue
         lot = D.exp_lot.get(ex, 1)
-        # লট-সাইজিং
-        lots = int(cfg["size"]["lots"])
-        if cfg["size"]["mode"] == "risk" and X["basket_sl"] > 0:
-            lots = max(1, int(G["capital"] * float(cfg["size"]["risk_pct"]) / 100.0 // X["basket_sl"]))
-        mult = lots
+        # Whole basket ratios are frozen at entry; only prior closed case
+        # returns can change the next basket's size.
+        mult=basket_size_multiplier(cfg,realized)
+        if mult==0:
+            sk("Basket sizing budget below one unit")
+            continue
         legs = []
         later_expiry=any(lg["ex"]!=ex for lg in legs0)
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
             leg_lot=lot
-            if later_expiry:
+            if later_expiry or R["auto_hedge"] or R["adjust"]:
                 key=(lg["ex"],lg["opt"],float(lg["strike"]))
                 exact=getattr(D,"opt_contract_lot",{}).get(key)
                 if strict and not exact:
                     raise ValueError("Exact basket contract lot unavailable")
                 leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
-            legs.append(dict(lg, side=side, lot_size=int(leg_lot), qty=lg["lots"] * mult * int(leg_lot), entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
-                             t_in=int(lg["ct"][0][lg["j0"]]), t_out=None, why=None, last=raw_e, sl_px=None, tp_px=None, orig=raw_e, re_left=int(R["reentry_max"])))
-            L = legs[-1]
-            if L["sl"] > 0:
-                L["sl_px"] = raw_e * (1 + L["sl"] / 100.0) if L["act"] == "SELL" else max(raw_e * (1 - L["sl"] / 100.0), 0.05)
-            if L["tp"] > 0:
-                L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
-            if (L.get("tg") or {}).get("on"):
-                L["partial_plan"]=partial_target_plan(L["tg"],L["qty"]//L["lot_size"],raw_e,side,L["sl_px"],L["tp_px"])
-                L["partial_records"]=[]
-                L["remaining_qty"]=L["qty"]
+            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*int(leg_lot),leg_lot,
+                                        lg["ct"][0][lg["j0"]],slip,R["reentry_max"]))
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -2711,6 +2833,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         low = 1e18
         pend = []
         nadj = 0
+        roll_pending=None
         done_reason = None
         events = []
         all_legs = list(legs)
@@ -2724,18 +2847,53 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     if b is not None:
                         bars[id(x)] = b
             stopped = []
+            # Adjustment signal is from an earlier completed candle. Use
+            # exact next available open for both the close and replacement.
+            if roll_pending is not None:
+                win,target,signal_t=roll_pending
+                if t>signal_t:
+                    roll_pending=None
+                    if win["open"] and t<sqt and id(win) in bars:
+                        sp_=_spot_at(D,t)
+                        if sp_ is not None:
+                            # Keep an automatic protective wing outside the
+                            # rolled short: no farther OTM short than before.
+                            allowed=lambda strike:(not R["auto_hedge"] or
+                                (strike<=win["strike"] if win["opt"]=="CE" else strike>=win["strike"]))
+                            candidates=basket_exact_candidates(D,win["ex"],win["opt"],t,sp_,
+                                R["adjust_search_steps"],allowed)
+                            if candidates:
+                                strike,found,price=min(candidates,key=lambda x:(abs(x[2]-target),x[0]))
+                                if strike!=win["strike"]:
+                                    key=(win["ex"],win["opt"],strike)
+                                    lot_new=getattr(D,"opt_contract_lot",{}).get(key)
+                                    if strict and not lot_new:raise ValueError("Exact rolled contract lot unavailable")
+                                    lot_new=int(lot_new or D.exp_lot.get(win["ex"],win["lot_size"]))
+                                    remaining=win.get("remaining_qty",win["qty"])
+                                    if remaining%lot_new==0:
+                                        close=bars[id(win)][0]
+                                        win.update(open=False,exit_raw=close,exit=close-win["side"]*slip,
+                                                   t_out=t,why="Adjust (roll)")
+                                        nl=basket_open_leg(dict(win,strike=strike,ct=found[0],j0=found[1],orig=price),
+                                            price,remaining,lot_new,t,slip,win["re_left"])
+                                        nl["adj"]=True
+                                        all_legs.append(nl)
+                                        bars[id(nl)]=_bar_at(nl["ct"],t)
+                                        nadj+=1
+                                        events.append("%s Roll %s %d → %d × %d" %
+                                            (hm_str(t%1440),win["opt"],int(win["strike"]),int(strike),remaining))
             # পেন্ডিং রি-এন্ট্রি
             for pr in list(pend):
                 x0 = pr["leg"]
                 b = _bar_at(x0["ct"], t)
-                if b is None or t <= pr["after"]:
+                if b is None or t <= pr["after"] or t>=sqt:
                     continue
-                go = pr["mode"] == "asap" or (pr["mode"] == "recost" and ((b[3] <= pr["cost"]) if x0["act"] == "SELL" else (b[3] >= pr["cost"])))
+                # A recost decision at the open must use that open, never
+                # the future close of the same candle.
+                go = pr["mode"] == "asap" or (pr["mode"] == "recost" and ((b[0] <= pr["cost"]) if x0["act"] == "SELL" else (b[0] >= pr["cost"])))
                 if go:
-                    side = x0["side"]
-                    nl = dict(x0, entry_raw=b[0], entry=b[0] + side * slip, open=True, exit=None, exit_raw=None, t_in=t, t_out=None, why=None, last=b[0], re_left=pr["left"] - 1, reent=True)
-                    if nl["sl"] > 0:
-                        nl["sl_px"] = b[0] * (1 + nl["sl"] / 100.0) if nl["act"] == "SELL" else max(b[0] * (1 - nl["sl"] / 100.0), 0.05)
+                    nl=basket_open_leg(x0,b[0],x0["qty"],x0["lot_size"],t,slip,pr["left"]-1)
+                    nl["reent"]=True
                     all_legs.append(nl)
                     bars[id(nl)] = b
                     pend.remove(pr)
@@ -2787,7 +2945,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     x["t_out"] = t
                     x["why"] = "Leg " + hit[0]
                     stopped.append((x, hit[0]))
-            # লেগ-লেভেল ব্রেকইভেন / ট্রেইলিং (শুধু % মোড)
+            # Leg-level break-even / percentage or step trailing.
+            # All updates apply from the next candle, including after a roll.
             for x in all_legs:
                 if not x["open"] or id(x) not in bars:
                     continue
@@ -2810,6 +2969,16 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     else:
                         ns = max(x["best"] * (1 - dist), 0.05)
                         x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
+                if tr_.get("mode")=="step":
+                    scale=1.0 if tr_.get("unit","pct")=="pts" else e0/100.0
+                    trigger=float(tr_["trig"])*scale
+                    move=float(tr_["move"])*scale
+                    steps=int(abs(x["best"]-e0)//trigger)
+                    if steps>=1:
+                        base=x["initial_sl"] if x["initial_sl"] is not None else e0
+                        ns=max(.05,base+x["side"]*steps*move)
+                        old=x["sl_px"]
+                        x["sl_px"]=ns if old is None else (max(old,ns) if x["side"]==1 else min(old,ns))
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
                 if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:
@@ -2848,51 +3017,28 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     lk = lock_to + int((peak - lock_at) // tr_step) * tr_lock
                 if lk is not None and mtm <= lk:
                     done_reason = "Lock/Trail Profit"
-            # অটো-অ্যাডজাস্টমেন্ট
-            if done_reason is None and R["adjust"] and nadj < int(R["adj_max"]):
-                sh = [x for x in open_l if x["act"] == "SELL" and x["role"] == "core"]
-                ce = [x for x in sh if x["opt"] == "CE"]
-                pe = [x for x in sh if x["opt"] == "PE"]
-                if ce and pe:
-                    pc, pp = ce[0]["last"], pe[0]["last"]
-                    trig = False
-                    if R["adj_ratio"] > 1 and (pc >= R["adj_ratio"] * pp or pp >= R["adj_ratio"] * pc):
-                        trig = True
-                    if R["adj_delta"] > 0 and not trig:
-                        sp_ = _spot_at(D, t) or spot
-                        nd = 0.0
-                        for x in open_l:
-                            T = _T_years(x["ex"], t)
-                            iv = bs_iv(x["last"], sp_, x["strike"], T, x["opt"])
-                            if np.isfinite(iv):
-                                nd += float(bs_greeks(sp_, x["strike"], T, iv, x["opt"])["delta"]) * x["side"] * -1 * -1 * x["qty"] / lot / max(mult, 1)
-                        trig = abs(nd) > R["adj_delta"]
+            # Observe completed bars, schedule at most one bounded roll.
+            if done_reason is None and R["adjust"] and nadj<int(R["adj_max"]) and t<sqt:
+                sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]
+                ce=[x for x in sh if x["opt"]=="CE"]
+                pe=[x for x in sh if x["opt"]=="PE"]
+                if ce and pe and all(id(x) in bars for x in open_l):
+                    pc,pp=ce[0]["last"],pe[0]["last"]
+                    trig=R["adj_ratio"]>1 and (pc>=R["adj_ratio"]*pp or pp>=R["adj_ratio"]*pc)
+                    if R["adj_delta"]>0 and not trig:
+                        ix=int(np.searchsorted(D.t,t))
+                        sp_=float(D.c[ix]) if ix<len(D.t) and D.t[ix]==t else None
+                        nd=0.;valid=sp_ is not None and sp_>0
+                        if valid:
+                            for x in open_l:
+                                T=_T_years(x["ex"],t)
+                                iv=bs_iv(x["last"],sp_,x["strike"],T,x["opt"])
+                                if not np.isfinite(iv):
+                                    valid=False;break
+                                nd+=float(bs_greeks(sp_,x["strike"],T,iv,x["opt"])["delta"])*x["side"]*x.get("remaining_qty",x["qty"])/lot/max(mult,1)
+                        trig=valid and abs(nd)>R["adj_delta"]
                     if trig:
-                        win = ce[0] if pc < pp else pe[0]            # লাভজনক (কম প্রিমিয়াম) লেগ
-                        tgt = max(pc, pp)
-                        sp_ = _spot_at(D, t) or spot
-                        stk = D.strikes.get((win["ex"], win["opt"]))
-                        best = None
-                        for s_ in stk[max(0, int(np.argmin(np.abs(stk - sp_))) - 40): int(np.argmin(np.abs(stk - sp_))) + 41]:
-                            r = _find_ct(D, win["ex"], win["opt"], s_, t)
-                            if r is None or r[0][0][r[1]] != t:
-                                continue
-                            pr_ = float(r[0][1][r[1]])
-                            if best is None or abs(pr_ - tgt) < best[0]:
-                                best = (abs(pr_ - tgt), float(s_), r, pr_)
-                        if best and best[1] != win["strike"]:
-                            side = win["side"]
-                            win["open"] = False
-                            win["exit_raw"] = win["last"]
-                            win["exit"] = win["last"] - side * slip
-                            win["t_out"] = t
-                            win["why"] = "Adjust (roll)"
-                            nl = dict(win, strike=best[1], ct=best[2][0], entry_raw=best[3], entry=best[3] + side * slip, open=True, exit=None, exit_raw=None,
-                                      t_in=t, t_out=None, why=None, last=best[3], reent=False, adj=True)
-                            nl["sl_px"] = best[3] * (1 + nl["sl"] / 100.0) if nl["sl"] > 0 else None
-                            all_legs.append(nl)
-                            nadj += 1
-                            events.append("%s অ্যাডজাস্ট: %s %d → %d" % (hm_str(t % 1440), win["opt"], int(win["strike"]), int(best[1])))
+                        roll_pending=(ce[0] if pc<pp else pe[0],max(pc,pp),t)
             if xset and t > te and t in xset and not done_reason:
                 done_reason = "Signal Exit"
             if done_reason:
@@ -2955,6 +3101,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
+        if not is_open_now:realized+=trades[-1]["net"]
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -3080,9 +3227,10 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     if not np.isfinite(spot) or spot <= 0:
         raise ValueError("Invalid historical spot")
     lot = D.exp_lot.get(ex)
-    mult = int(cfg["size"]["lots"])
-    if mult <= 0:
-        raise ValueError("Preview lots must be positive")
+    # Preview is a standalone hypothetical entry at configured initial
+    # capital; no unobserved previous trades are assumed.
+    mult=basket_size_multiplier(cfg)
+    if mult<=0:raise ValueError("Preview sizing budget below one unit")
     res = []
     ivs = []
     for lg in legs:
@@ -3111,6 +3259,7 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
+            "size_mode":cfg["size"]["mode"],"basket_units":mult,
             "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
             "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
 
@@ -13463,7 +13612,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now):
+def paper_eval(D, settings, now, *, closed=()):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -13476,7 +13625,14 @@ def paper_eval(D, settings, now):
         try:
             BASE_TF = D.base
             V = paper_view(D, now, tf)
-            return backtest(V, st, light="trades", now=now)["trades"]
+            # Replay supplies its committed prior-day closed baskets only.
+            # Today's prefix never feeds its own marks back into sizing.
+            prior={}
+            for trade in closed:
+                if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
+                    ci=trade["case_index"]
+                    prior[ci]=prior.get(ci,0)+trade["net"]
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -13536,7 +13692,7 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now)
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
@@ -14489,7 +14645,9 @@ def paper_live(sess):
                 if not _o.get("open"):continue
                 if _o.get("basket"):
                     LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
-                                        for lg in _o["legs"] if lg.get("exit_is_mark"))
+                                        for lg in _o["legs"] if lg.get("exit_is_mark") or
+                                        any(c["on"] and c["name"]==_o["case"] and c["basket"].get("reentry")
+                                            for c in sess["settings"]["cases"]))
                 else:
                     _p=_o["side"].split()
                     if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
@@ -14552,7 +14710,7 @@ def paper_live(sess):
             # Evaluate the previous checkpoint with only candles that had
             # completed then. Current full-day bars may include missed minutes.
             old_view=LS.build(D,last_now) if bound else LS.build(D,now)
-            matched = clean(paper_eval(old_view, sess["settings"], last_now)) == clean(sess["today"])
+            matched = clean(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"])) == clean(sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
@@ -14723,12 +14881,8 @@ def bound_basket_offsets(st):
                     raise ValueError("Invalid single-leg dynamic strike target")
             continue
         bk=case["basket"]
-        if bk.get("adjust") or bk.get("auto_hedge"):
-            raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
-        if st["general"]["size_mode"]!="fixed":
-            raise ValueError("Basket runtime currently requires fixed lot sizing")
-        if bk.get("reentry") and any(lg["tg"].get("on") for lg in case["legs"]):
-            raise ValueError("Partial basket targets with re-entry are not supported yet")
+        cfg=sell_norm(unified_to_sell_cfg(st,case))
+        basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -14738,9 +14892,6 @@ def bound_basket_offsets(st):
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
-            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct")):
-                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
@@ -14748,9 +14899,17 @@ def bound_basket_offsets(st):
 
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
-    return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+    windows={(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
                    for case in st["cases"] if case["on"]
-                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
+                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")}
+    for case in st["cases"]:
+        if not case["on"] or len(case["legs"])<2:continue
+        bk=case["basket"]
+        if bk.get("adjust") or bk.get("auto_hedge"):
+            for leg in case["legs"]:
+                if leg["action"]=="SELL":
+                    windows.add((leg["opt"],basket_search_steps(bk.get("adjust_search_steps",5)),leg["exp"]))
+    return sorted(windows)
 
 
 def _paper_start(payload, *, trusted=None):
@@ -16673,12 +16832,15 @@ function legCard(ci, k) {
     });
     box.append(F('ATM search ± strikes', range), h('div', {class:'note'}, 'Same search range in Backtest and Paper. Paper needs complete candles for the window; its total 24-contract budget is not silently widened or truncated.'));
   }
-  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
-  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
-  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL '+lg.sl.mode, numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points'],['rr','Risk reward × SL']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP '+lg.tp.mode+(lg.action==='SELL'&&lg.tp.mode==='pct'?' (সর্বোচ্চ ৯৫)':''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে'],['step','Step trailing']], rb)));
   if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  if (lg.trail.mode === 'step') box.append(F('Step unit',selCtl(p+'.trail.unit',[['pct','%'],['pts','Points']],rb)),
+      F('Favourable move X',numCtl(p+'.trail.trig','লেগ Trail X',1)),
+      F('SL shift Y (≤ X)',numCtl(p+'.trail.move','লেগ Trail Y',1)));
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
@@ -16717,7 +16879,9 @@ async function openPayoff(ci) {
       if(!ov.isConnected)return;
       if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
       if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
-      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.';
+      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.'+
+        (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':
+          r.size_mode==='fixed'&&settings.general.size_mode!=='fixed'?' · Single-leg preview uses configured lots, not simulated dynamic trade size.':'');
       SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
     }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
   };
@@ -16802,8 +16966,20 @@ function caseCard(ci) {
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('Re-entry mode',selCtl(p+'.basket.reentry_mode',[['asap','Next observed open'],['recost','Original entry cost']])),
+      F('Basket profit lock trigger ₹/unit',numCtl(p+'.basket.lock_at',c.name+' Lock trigger',100)),
+      F('Basket locked profit ₹/unit',numCtl(p+'.basket.lock_to',c.name+' Locked profit',100)),
+      F('Basket trailing profit step ₹/unit',numCtl(p+'.basket.trail_step',c.name+' Profit step',100)),
+      F('Basket lock increment ₹/unit',numCtl(p+'.basket.trail_lock',c.name+' Lock increment',100)),
+      FC('Auto strike roll',chkCtl(p+'.basket.adjust')),
+      F('Roll premium ratio',numCtl(p+'.basket.adj_ratio',c.name+' Roll ratio',0.1)),
+      F('Roll net delta threshold (0=off)',numCtl(p+'.basket.adj_delta',c.name+' Roll delta',0.05)),
+      F('Maximum rolls',numCtl(p+'.basket.adj_max',c.name+' Max rolls',1)),
+      FC('Auto protective hedge at entry',chkCtl(p+'.basket.auto_hedge')),
+      F('Hedge target premium ₹',numCtl(p+'.basket.hedge_prem',c.name+' Hedge premium',1)),
+      F('Adjustment ATM search ± strikes',numCtl(p+'.basket.adjust_search_steps',c.name+' Adjustment window',1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking-এর সাথে auto-adjust/hedge/re-entry এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL (%/points), TP (%/points/RR), trailing (%/step), BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));

@@ -230,12 +230,15 @@ function legCard(ci, k) {
     });
     box.append(F('ATM search ± strikes', range), h('div', {class:'note'}, 'Same search range in Backtest and Paper. Paper needs complete candles for the window; its total 24-contract budget is not silently widened or truncated.'));
   }
-  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
-  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
-  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL '+lg.sl.mode, numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points'],['rr','Risk reward × SL']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP '+lg.tp.mode+(lg.action==='SELL'&&lg.tp.mode==='pct'?' (সর্বোচ্চ ৯৫)':''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে'],['step','Step trailing']], rb)));
   if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  if (lg.trail.mode === 'step') box.append(F('Step unit',selCtl(p+'.trail.unit',[['pct','%'],['pts','Points']],rb)),
+      F('Favourable move X',numCtl(p+'.trail.trig','লেগ Trail X',1)),
+      F('SL shift Y (≤ X)',numCtl(p+'.trail.move','লেগ Trail Y',1)));
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
@@ -274,7 +277,9 @@ async function openPayoff(ci) {
       if(!ov.isConnected)return;
       if(!r||META.info!==info){box.textContent='Preview unavailable; no current or historical quote was substituted.';return;}
       if(r.date!==pd.value||(ep.value&&r.expiry!==ep.value)){box.textContent='Preview does not match selected date/expiry';return;}
-      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.';
+      notice.textContent='Historical '+r.date+' '+r.time+' IST · Selected expiry '+r.expiry+' · Hypothetical open-position payoff before costs; not actual fills.'+
+        (r.size_mode&&r.size_mode!=='fixed'?' · '+r.size_mode+' sizing at configured starting capital: '+r.basket_units+' basket units.':
+          r.size_mode==='fixed'&&settings.general.size_mode!=='fixed'?' · Single-leg preview uses configured lots, not simulated dynamic trade size.':'');
       SELLP=r; SELLW={spot:0,iv:0,day:0}; drawPayoff();
     }finally{busy=false;[cs,pd,ep,goBtn].forEach(x=>x.disabled=false);}
   };
@@ -359,8 +364,20 @@ function caseCard(ci) {
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('Re-entry mode',selCtl(p+'.basket.reentry_mode',[['asap','Next observed open'],['recost','Original entry cost']])),
+      F('Basket profit lock trigger ₹/unit',numCtl(p+'.basket.lock_at',c.name+' Lock trigger',100)),
+      F('Basket locked profit ₹/unit',numCtl(p+'.basket.lock_to',c.name+' Locked profit',100)),
+      F('Basket trailing profit step ₹/unit',numCtl(p+'.basket.trail_step',c.name+' Profit step',100)),
+      F('Basket lock increment ₹/unit',numCtl(p+'.basket.trail_lock',c.name+' Lock increment',100)),
+      FC('Auto strike roll',chkCtl(p+'.basket.adjust')),
+      F('Roll premium ratio',numCtl(p+'.basket.adj_ratio',c.name+' Roll ratio',0.1)),
+      F('Roll net delta threshold (0=off)',numCtl(p+'.basket.adj_delta',c.name+' Roll delta',0.05)),
+      F('Maximum rolls',numCtl(p+'.basket.adj_max',c.name+' Max rolls',1)),
+      FC('Auto protective hedge at entry',chkCtl(p+'.basket.auto_hedge')),
+      F('Hedge target premium ₹',numCtl(p+'.basket.hedge_prem',c.name+' Hedge premium',1)),
+      F('Adjustment ATM search ± strikes',numCtl(p+'.basket.adjust_search_steps',c.name+' Adjustment window',1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking-এর সাথে auto-adjust/hedge/re-entry এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL (%/points), TP (%/points/RR), trailing (%/step), BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));

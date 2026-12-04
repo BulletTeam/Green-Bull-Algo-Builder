@@ -203,23 +203,22 @@ class GrowwBuilderTests(unittest.TestCase):
         e=gb.day_int("2026-12-10")
         te=d*1440+556
         D=gb.Data()
-        D.t=gb.np.array([te,te+1,te+2],dtype="int64")
-        D.o=D.c=gb.np.array([24000.,24000.,24000.])
-        D.h=D.o+1;D.l=D.o-1;D.v=gb.np.array([10.,10.,10.])
+        D.t=gb.np.arange(te,te+6,dtype="int64")
+        D.o=D.c=gb.np.full(6,24000.)
+        D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(6,10.)
         D._bars={};D._cache={}
         gb._spot_finish(D,lambda *args:None,view=True)
         D.base=1
-        ce=(D.t,gb.np.array([100.,120.,135.]),gb.np.array([125.,145.,135.]),
-            gb.np.array([99.,119.,110.]),gb.np.array([120.,140.,115.]))
-        pe=(D.t,gb.np.array([100.,100.,100.]),gb.np.array([101.,101.,101.]),
-            gb.np.array([99.,99.,99.]),gb.np.array([100.,100.,100.]))
+        ce=(D.t,gb.np.array([100.,120.,135.,200.,245.,275.]),gb.np.array([125.,145.,135.,245.,285.,275.]),
+            gb.np.array([99.,119.,110.,199.,241.,230.]),gb.np.array([120.,140.,115.,240.,280.,235.]))
+        pe=(D.t,gb.np.full(6,100.),gb.np.full(6,101.),gb.np.full(6,99.),gb.np.full(6,100.))
         D.opt={(e,"CE",24000.):ce,(e,"PE",24000.):pe}
-        D.opt_liq={key:(gb.np.array([100.,100.,100.]),None,1) for key in D.opt}
+        D.opt_liq={key:(gb.np.full(6,100.),None,1) for key in D.opt}
         D.opt_contract_lot={key:65 for key in D.opt}
-        D.exp_lot={e:65};D.exp_range={e:(te,te+2)};D.strikes={}
+        D.exp_lot={e:65};D.exp_range={e:(te,te+5)};D.strikes={}
         gb._opt_finish(D,lambda *args:None)
         D._strict_paper=True
-        raw={"entry":{"time":"09:16","max_dte":30},"exit":{"time":"09:20"},
+        raw={"entry":{"time":"09:16","max_dte":30},"exit":{"time":"09:25"},
              "size":{"lots":4},"general":{"slip":0,"brokerage":0,"charges_pct":0},
              "legs":[dict(act="BUY",opt="CE",exp=0,lots=1,strike={"mode":"atm","val":0},
                           tg={"on":True,"t1":{"val":20,"qty":50},
@@ -241,8 +240,211 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(leg["exit_details"][1]["liquidity"]["quantity"],65)
         self.assertTrue(closed["open"])  # PE remains open.
         raw["rules"]={"reentry_max":1}
-        with self.assertRaisesRegex(ValueError,"Partial basket targets"):
-            result(te+3)
+        before=result(te+3)
+        self.assertEqual(len(before["legs"]),2)
+        reopened=result(te+4)
+        ce_legs=[x for x in reopened["legs"] if x["opt"]=="CE"]
+        self.assertEqual(len(ce_legs),2)
+        self.assertEqual(ce_legs[0],leg)  # closed original evidence never changes
+        new=ce_legs[1]
+        self.assertEqual((new["entry"],new["qty"],new["rem"]),(200,260,2))
+        self.assertEqual([(x["kind"],x["quantity"],x["price"]) for x in new["exit_details"]],
+                         [("exit",130,240),("mark",130,240)])
+        final=result(te+6)
+        ce_legs=[x for x in final["legs"] if x["opt"]=="CE"]
+        self.assertEqual(len(ce_legs),2)
+        self.assertEqual(ce_legs[0],leg)
+        self.assertEqual([(x["quantity"],x["price"],x["why"]) for x in ce_legs[1]["exit_details"]],
+                         [(130,240,"T1"),(65,280,"T2"),(65,240,"Leg SL")])
+        self.assertEqual(ce_legs[1]["pnl"],13000)
+        self.assertEqual(ce_legs[1]["rem"],0)
+        # The committed model intents retain stable IDs and terms across every
+        # prefix; a new entry and its exits are distinct from the old leg.
+        from gb_backend.execution.strategy_model_orders import model_orders
+        from uuid import uuid4
+        rid=uuid4()
+        contracts=[dict(expiry=gb.day_str(e),option_type=typ,strike=24000,lot_size=65,
+                        groww_symbol="NSE-FIX"+typ,exchange_token=str(i+1),tick_size=".05")
+                   for i,typ in enumerate(("CE","PE"))]
+        previous={}
+        for now in range(te+1,te+7):
+            t=dict(result(now),basket=True,case_index=0,entry_minute=te)
+            orders=model_orders(rid,dict(now=now,execution_started_minute=te,closed=[],today=[t]),contracts,"NSE")
+            self.assertTrue(previous.keys()<=orders.keys())
+            self.assertTrue(all(orders[k]==val for k,val in previous.items()))
+            previous=orders
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,lots=4),cases=[dict(name="Reentry",
+                trigger="time",entry_time="09:16",basket=dict(reentry=1),
+                legs=[dict(action="BUY",opt="CE",tg=raw["legs"][0]["tg"]),dict(action="BUY",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+        # No short core pair: enabling rolling does not change the BUY legs.
+        raw["rules"]["adjust"]=True
+        self.assertEqual(result(te+6)["legs"],final["legs"])
+        raw["rules"]={}
+        raw["size"]={"mode":"risk","lots":1,"risk_pct":2,"max_lots":3}
+        raw["general"]["capital"]=100000
+        raw["exit"]["basket_sl"]=500
+        sized=result(te+2)
+        self.assertEqual(sized["lots"],3)
+        self.assertTrue(all(x["qty"]==195 for x in sized["legs"]))
+        reduced=gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=-50000)["trades"][0]
+        self.assertEqual(reduced["lots"],2)
+        blocked=gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=-99000)
+        self.assertFalse(blocked["trades"])
+        self.assertEqual(blocked["meta"]["skipped"]["Basket sizing budget below one unit"],1)
+        raw["size"]={"mode":"compound","lots":2,"max_lots":5}
+        self.assertEqual(gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=50000)["trades"][0]["lots"],3)
+        # Paper re-evaluation includes only committed prior-day case returns.
+        with patch.object(gb,"BASE_TF",1):
+            settings=gb.norm_settings(dict(general=dict(tf=1,capital=100000,
+                size_mode="compound",lots=2,max_lots=5,win_from="09:15",win_to="09:20",
+                sqoff="09:25",slip=0,brokerage=0,charges_pct=0),
+                cases=[dict(name="Sized",trigger="time",entry_time="09:17",
+                    legs=[dict(action="BUY",opt="CE"),dict(action="BUY",opt="PE")])]))
+            closed=[dict(basket=True,open=False,date="2026-12-02",case_index=0,net=50000),
+                    dict(basket=True,open=True,date="2026-12-02",case_index=0,net=900000),
+                    dict(basket=True,open=False,date="2026-12-03",case_index=0,net=900000)]
+            with patch.object(gb,"backtest",wraps=gb.backtest) as evaluator:
+                gb.paper_eval(D,settings,te+4,closed=closed)
+                self.assertEqual(evaluator.call_args.kwargs["prior_basket_pnl"],{0:50000})
+
+
+    def test_basket_roll_and_entry_hedge_use_exact_candidates_and_remaining_lots(self):
+        d=gb.day_int("2026-12-03");e=gb.day_int("2026-12-10");te=d*1440+556
+        D=gb.Data()
+        D.t=gb.np.arange(te,te+4,dtype="int64")
+        D.o=D.c=gb.np.full(4,24000.);D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(4,10.)
+        D._bars={};D._cache={};gb._spot_finish(D,lambda *args:None,view=True);D.base=1
+        def series(o,c):
+            o=gb.np.array(o,dtype=float);c=gb.np.array(c,dtype=float)
+            return (D.t,o,gb.np.maximum(o,c),gb.np.minimum(o,c),c)
+        D.opt={(e,"CE",24000.):series([100,50,51,52],[50,50,51,52]),
+               (e,"CE",23900.):series([160,180,105,105],[160,180,105,105]),
+               (e,"CE",24100.):series([10,10,10,10],[10,10,10,10]),
+               (e,"PE",24000.):series([100,100,100,100],[120,100,100,100]),
+               (e,"PE",23900.):series([10,10,10,10],[10,10,10,10]),
+               (e,"PE",24100.):series([150,150,150,150],[150,150,150,150])}
+        D.opt_liq={k:(gb.np.full(4,100.),None,1) for k in D.opt}
+        D.opt_contract_lot={k:65 for k in D.opt};D.exp_lot={e:65}
+        D.exp_range={e:(te,te+3)};D.strikes={};gb._opt_finish(D,lambda *args:None)
+        D._strict_paper=True;D._basket_catalog_strikes=D.strikes.copy()
+        raw=dict(entry=dict(time="09:16",max_dte=30),exit=dict(time="09:25"),
+            size=dict(lots=4),general=dict(slip=0,brokerage=0,charges_pct=0),
+            rules=dict(adjust=True,adj_ratio=2.,adj_max=1,auto_hedge=True,
+                       hedge_prem=10,adjust_search_steps=1,sl_to_cost=False),
+            legs=[dict(act="SELL",opt="CE",lots=1,strike=dict(mode="atm",val=0),
+                       tg=dict(on=True,t1=dict(val=40,qty=50),a1=dict(mode="none"))),
+                  dict(act="SELL",opt="PE",lots=1,strike=dict(mode="atm",val=0))])
+        before=gb.sell_backtest(D,raw,only_day=d,now=te+1)["trades"][0]
+        self.assertEqual(len(before["legs"]),4)
+        self.assertEqual({(x["opt"],x["strike"],x["qty"]) for x in before["legs"] if x["act"]=="BUY"},
+                         {("CE",24100.,260),("PE",23900.,260)})
+        # First open candidate 180 is nearer the previous 120 target than
+        # current 50? 60 versus 70, so roll at next open, not signal close.
+        after=gb.sell_backtest(D,raw,only_day=d,now=te+2)["trades"][0]
+        old,new=[x for x in after["legs"] if x["act"]=="SELL" and x["opt"]=="CE"]
+        self.assertEqual((old["qty"],old["why"],old["exit"]),(260,"Adjust (roll)",50))
+        self.assertEqual((new["qty"],new["strike"],new["entry"],new["entry_minute"]),(130,23900.,180,te+1))
+        self.assertEqual(old["exit_details"][0]["quantity"],130)
+        self.assertEqual(old["exit_details"][-1]["quantity"],130)
+        self.assertEqual(new["exit_details"][-1]["quantity"],130)
+        final=gb.sell_backtest(D,raw,only_day=d,now=te+4)["trades"][0]
+        self.assertEqual(old,final["legs"][2])
+        from gb_backend.execution.strategy_model_orders import model_orders
+        from uuid import uuid4
+        rid=uuid4()
+        contracts=[dict(expiry=gb.day_str(ex),option_type=typ,strike=strike,lot_size=65,
+                       groww_symbol="NSE-FIX"+typ+str(int(strike)),exchange_token=str(i+1),tick_size=".05")
+                   for i,(ex,typ,strike) in enumerate(D.opt)]
+        previous={}
+        for now in range(te+1,te+5):
+            t=dict(gb.sell_backtest(D,raw,only_day=d,now=now)["trades"][0],
+                   basket=True,case_index=0,entry_minute=te)
+            orders=model_orders(rid,dict(now=now,execution_started_minute=te,closed=[],today=[t]),contracts,"NSE")
+            self.assertTrue(previous.keys()<=orders.keys())
+            self.assertTrue(all(orders[k]==value for k,value in previous.items()))
+            previous=orders
+        # Catalog candidate absent: strict Paper cannot silently pick another.
+        saved=D.opt.pop((e,"CE",24100.))
+        with self.assertRaisesRegex(ValueError,"Incomplete basket adjustment"):
+            gb.sell_backtest(D,raw,only_day=d,now=te+1)
+        D.opt[(e,"CE",24100.)]=saved
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1),cases=[dict(name="Roll",
+                basket=dict(adjust=True,auto_hedge=True,adjust_search_steps=1),
+                legs=[dict(action="SELL",opt="CE"),dict(action="SELL",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            self.assertEqual(gb.bound_basket_dynamic(st),[("CE",1,"near"),("PE",1,"near")])
+
+    def test_basket_points_rr_step_trailing_and_recost_controls(self):
+        d=gb.day_int("2026-12-03");e=gb.day_int("2026-12-10");te=d*1440+556
+        D=gb.Data();D.t=gb.np.arange(te,te+3,dtype="int64")
+        D.o=D.c=gb.np.full(3,24000.);D.h=D.o+1;D.l=D.o-1;D.v=gb.np.full(3,10.)
+        D._bars={};D._cache={};gb._spot_finish(D,lambda *args:None,view=True);D.base=1
+        def series(o,h,l,c):
+            return (D.t,*(gb.np.array(x,dtype=float) for x in (o,h,l,c)))
+        D.opt={(e,"CE",24000.):series([100,125,110],[125,135,115],[99,110,90],[120,130,100]),
+               (e,"PE",24000.):series([100,100,100],[101,101,101],[99,99,99],[100,100,100])}
+        D.opt_liq={k:(gb.np.full(3,100.),None,1) for k in D.opt}
+        D.opt_contract_lot={k:65 for k in D.opt};D.exp_lot={e:65}
+        D.exp_range={e:(te,te+2)};D.strikes={};gb._opt_finish(D,lambda *args:None)
+        D._strict_paper=True
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,lots=1,win_from="09:16",sqoff="09:25",slip=0,
+                                                brokerage=0,charges_pct=0),
+                cases=[dict(name="Points",trigger="time",entry_time="09:16",basket=dict(reentry_mode="recost"),
+                    legs=[dict(action="BUY",opt="CE",sl=dict(mode="pts",val=20),tp=dict(mode="rr",val=3),
+                               trail=dict(mode="step",unit="pts",trig=10,move=10)),
+                          dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            cfg=gb.unified_to_sell_cfg(st,st["cases"][0])
+            self.assertEqual(cfg["rules"]["reentry_mode"],"recost")
+            def trade(now):
+                return gb.sell_backtest(D,cfg,only_day=d,now=now)["trades"][0]
+            self.assertTrue(trade(te+2)["legs"][0]["exit_is_mark"])
+            # Initial SL 80; first high 125 -> SL 100; second high
+            # 135 -> SL 110. Only the third candle may hit 110.
+            closed=trade(te+3)["legs"][0]
+            self.assertEqual((closed["exit"],closed["why"],closed["pnl"]),(110,"Leg SL",650))
+            cfg["legs"][0]["trail"]["mode"]="none"
+            cfg["legs"][0]["tp_mode"]="pts";cfg["legs"][0]["tp"]=25
+            self.assertEqual(trade(te+1)["legs"][0]["exit"],125)
+            cfg["legs"][0]["tp_mode"]="rr";cfg["legs"][0]["tp"]=3
+            cfg["legs"][0]["sl_mode"]="none"
+            with self.assertRaisesRegex(ValueError,"RR target requires"):
+                trade(te+1)
+            cfg["legs"][0]["sl_mode"]="pts"
+            cfg["legs"][0]["trail"]=dict(mode="step",unit="pts",trig=10,move=11)
+            with self.assertRaisesRegex(ValueError,"step trailing"):
+                trade(te+1)
+
+    def test_basket_sizing_uses_closed_case_equity_and_caps_whole_units(self):
+        cfg=gb.sell_norm(dict(general=dict(capital=100000),
+            size=dict(mode="risk",lots=2,risk_pct=2,max_lots=4),
+            exit=dict(basket_sl=500)))
+        self.assertEqual(gb.basket_size_multiplier(cfg),4)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-50000),2)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-90000),0)
+        self.assertEqual(gb.basket_size_multiplier(cfg,100000),4)
+        cfg["exit"]["basket_sl"]=0
+        with self.assertRaisesRegex(ValueError,"positive basket SL"):
+            gb.basket_size_multiplier(cfg)
+        cfg["size"]["mode"]="compound"
+        self.assertEqual(gb.basket_size_multiplier(cfg,50000),3)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-60000),0)
+        self.assertEqual(gb.basket_size_multiplier(cfg,900000),4)
+        cfg["size"]["mode"]="fixed"
+        self.assertEqual(gb.basket_size_multiplier(cfg,-100000),2)
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,capital=100000,size_mode="risk",risk_pct=2,max_lots=3),
+                cases=[dict(name="Sized",trigger="time",entry_time="09:16",basket=dict(mtm_sl=500),
+                            legs=[dict(action="BUY",opt="CE"),dict(action="BUY",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            self.assertEqual(gb.basket_size_multiplier(gb.unified_to_sell_cfg(st,st["cases"][0])),3)
+            st["cases"][0]["basket"]["mtm_sl"]=0
+            with self.assertRaisesRegex(ValueError,"positive basket SL"):
+                gb.bound_basket_offsets(st)
 
     def test_same_day_open_position_recovery_catches_up_each_completed_minute(self):
         import copy

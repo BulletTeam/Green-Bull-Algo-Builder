@@ -98,7 +98,9 @@ def paper_live(sess):
                 if not _o.get("open"):continue
                 if _o.get("basket"):
                     LS.hold_keys.update(LS.contract_key(lg["opt"],lg["strike"],lg["expiry"])
-                                        for lg in _o["legs"] if lg.get("exit_is_mark"))
+                                        for lg in _o["legs"] if lg.get("exit_is_mark") or
+                                        any(c["on"] and c["name"]==_o["case"] and c["basket"].get("reentry")
+                                            for c in sess["settings"]["cases"]))
                 else:
                     _p=_o["side"].split()
                     if len(_p)==3:LS.hold_keys.add((_p[1],float(_p[2])))
@@ -161,7 +163,7 @@ def paper_live(sess):
             # Evaluate the previous checkpoint with only candles that had
             # completed then. Current full-day bars may include missed minutes.
             old_view=LS.build(D,last_now) if bound else LS.build(D,now)
-            matched = clean(paper_eval(old_view, sess["settings"], last_now)) == clean(sess["today"])
+            matched = clean(paper_eval(old_view, sess["settings"], last_now,closed=sess["closed"])) == clean(sess["today"])
             sess["feed_recovery"].update(result="matched" if matched else "revised", observed_minute=now)
             if not matched:
                 sess.update(status="interrupted", msg="আগের টিকের ট্রেড বর্তমান ফিডে বদলেছে। শেষ সংরক্ষিত হিসাব দেখানো হচ্ছে।")
@@ -332,12 +334,8 @@ def bound_basket_offsets(st):
                     raise ValueError("Invalid single-leg dynamic strike target")
             continue
         bk=case["basket"]
-        if bk.get("adjust") or bk.get("auto_hedge"):
-            raise ValueError("Basket automatic strike adjustment/hedge selection requires verified full-chain data")
-        if st["general"]["size_mode"]!="fixed":
-            raise ValueError("Basket runtime currently requires fixed lot sizing")
-        if bk.get("reentry") and any(lg["tg"].get("on") for lg in case["legs"]):
-            raise ValueError("Partial basket targets with re-entry are not supported yet")
+        cfg=sell_norm(unified_to_sell_cfg(st,case))
+        basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -347,9 +345,6 @@ def bound_basket_offsets(st):
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
-            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct")):
-                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
@@ -357,9 +352,17 @@ def bound_basket_offsets(st):
 
 def bound_basket_dynamic(st):
     """Only call after bound_basket_offsets has validated the strategy."""
-    return sorted({(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
+    windows={(leg["opt"],basket_search_steps(leg["strike"].get("search_steps",45)),leg["exp"])
                    for case in st["cases"] if case["on"]
-                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")})
+                   for leg in case["legs"] if leg["strike"]["mode"] in ("prem","delta")}
+    for case in st["cases"]:
+        if not case["on"] or len(case["legs"])<2:continue
+        bk=case["basket"]
+        if bk.get("adjust") or bk.get("auto_hedge"):
+            for leg in case["legs"]:
+                if leg["action"]=="SELL":
+                    windows.add((leg["opt"],basket_search_steps(bk.get("adjust_search_steps",5)),leg["exp"]))
+    return sorted(windows)
 
 
 def _paper_start(payload, *, trusted=None):
