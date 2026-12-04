@@ -322,6 +322,11 @@ def basket_exact_candidates(D,ex,typ,t,spot,steps,eligible=lambda strike:True):
     return result
 
 
+def basket_roll_choice(candidates,target):
+    """Nearest premium in the exact candidate window; lower strike wins ties."""
+    return min(candidates,key=lambda x:(abs(x[2]-target),x[0])) if candidates else None
+
+
 def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     """এন্ট্রি-মুহূর্তে লেগগুলো বেছে নেয়। ফেরত: (legs, spot) বা (None, কারণ)"""
     spot = _spot_at(D, te)
@@ -548,7 +553,7 @@ def basket_signal_exit_reason(reason,minute,entry,signal_minutes):
     return reason
 
 
-def basket_adjustment_trigger(open_l,R,lot,mult,t,spot_close):
+def basket_adjustment_trigger(open_l,R,lot,mult,t,spot_close,*,require_delta=False):
     """Shared roll trigger; uses completed marks, never a fill or order price."""
     sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]
     ce=[x for x in sh if x["opt"]=="CE"]
@@ -566,6 +571,7 @@ def basket_adjustment_trigger(open_l,R,lot,mult,t,spot_close):
                 if not np.isfinite(iv):
                     valid=False;break
                 nd+=float(bs_greeks(sp_,x["strike"],T,iv,x["opt"])["delta"])*x["side"]*x.get("remaining_qty",x["qty"])/lot/max(mult,1)
+        if require_delta and not valid:raise ValueError("Adjustment delta evidence unavailable")
         trig=valid and abs(nd)>R["adj_delta"]
     return (ce[0] if pc<pp else pe[0],max(pc,pp),t) if trig else None
 
@@ -731,7 +737,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                             candidates=basket_exact_candidates(D,win["ex"],win["opt"],t,sp_,
                                 R["adjust_search_steps"],allowed)
                             if candidates:
-                                strike,found,price=min(candidates,key=lambda x:(abs(x[2]-target),x[0]))
+                                strike,found,price=basket_roll_choice(candidates,target)
                                 if strike!=win["strike"]:
                                     key=(win["ex"],win["opt"],strike)
                                     lot_new=getattr(D,"opt_contract_lot",{}).get(key)

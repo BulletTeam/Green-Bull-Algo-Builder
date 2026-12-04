@@ -260,3 +260,90 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
     return dict(base,state=result["state"],condition_evidence=provenance,candidates=[
         {**{k:x[k] for k in ("leg_id","side","quantity","target_tag","target_quantity") if k in x},
          "symbol":x["contract"]["trading_symbol"]} for x in candidates],**fields)
+
+
+def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids,bars,
+                                        now,spot_samples,dataset,route):
+    """Trusted-host historical next-open roll selection, never a reservation.
+
+    Reuses the confirmed first-roll decision and strict Paper candidate window.
+    A completed following bar proves a model selection only; its open is
+    already historical and is never returned as an executable limit or fill.
+    """
+    from math import isfinite
+    from .pg_order_lifecycle import _live_run,read_live_run_state
+    _live_run(c,owner,run_id)
+    base=dict(run_id=str(run_id),source="confirmed_basket_replacement_review",
+              execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason)
+    saved_route=q(c,"""SELECT route_binding FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+        u=owner,r=run_id).scalar()
+    if saved_route is None or route!=saved_route:return blocked("route_binding_changed")
+    review=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
+        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples)
+    if review["state"]!="basket_adjustment_signal_review":return blocked(review["state"])
+    local=now.astimezone(IST)
+    day=(local.date()-date(1970,1,1)).days*1440
+    cutoff=day+min(local.hour*60+local.minute,930)
+    minute=review["trigger_minute"]+1
+    if minute>=cutoff:return blocked("awaiting_completed_replacement_bar")
+    if minute!=cutoff-1:return blocked("historical_replacement_requires_replay")
+    if getattr(dataset,"_strict_paper",False) is not True or getattr(dataset,"base",None)!=1:
+        return blocked("strict_bound_dataset_required")
+    st,cases=_normalized_review_settings(engine,settings)
+    cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
+    if minute>=day+engine.hm(cfg["exit"]["time"]):
+        return blocked("replacement_window_expired")
+    if cfg["entry"].get("end_time") and minute>day+engine.entry_window_minute(cfg["entry"]["end_time"]):
+        return blocked("replacement_window_expired")
+    state=read_live_run_state(c,owner,run_id)
+    time_stop=int(float(cases[0].get("time_stop",0) or 0))
+    if time_stop>0:
+        entry=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+                  for m in state["markers"] if m["kind"]=="entry")
+        if minute>=day+entry.hour*60+entry.minute+time_stop:
+            return blocked("replacement_window_expired")
+    leg=next(x for x in state["legs"] if x["leg_id"]==review["adjustment_leg_id"])
+    contract=leg["contract_identity"]
+    try:
+        times=[int(t) for t in dataset.t if t>=day+555]
+        if times!=list(range(day+555,cutoff)):return blocked("replacement_spot_history_incomplete")
+        index=int(engine.np.searchsorted(dataset.t,minute))
+        spot=float(dataset.o[index])
+        if not isfinite(spot) or spot<=0:return blocked("replacement_spot_history_incomplete")
+        if (not isinstance(spot_samples,(tuple,list)) or len(spot_samples)!=len(times)
+                or any(len(row)!=6 or row[0]!=t or float(row[1])!=float(dataset.o[index-len(times)+1+i])
+                       or float(row[4])!=float(dataset.c[index-len(times)+1+i])
+                       for i,(row,t) in enumerate(zip(spot_samples,times)))):
+            return blocked("replacement_spot_history_incomplete")
+        expiry=engine.day_int(contract["expiry"]);typ=contract["option_type"]
+        strike=float(contract["strike"])
+        # Current open and completed closes must match the same dataset used
+        # by the confirmed review. No missing old-leg series can be ignored.
+        for actual in state["legs"]:
+            ident=actual["contract_identity"]
+            key=(ident["exchange"],ident["groww_symbol"])
+            option=(engine.day_int(ident["expiry"]),ident["option_type"],float(ident["strike"]))
+            series=dataset.opt[option]
+            for t,marks in bars:
+                ix=int(engine.np.searchsorted(series[0],t))
+                if ix>=len(series[0]) or int(series[0][ix])!=t or float(series[4][ix])!=float(marks[key]):
+                    return blocked("replacement_mark_series_mismatch")
+        if (expiry,typ) not in dataset._basket_catalog_strikes:
+            return blocked("replacement_catalog_unavailable")
+        candidates=engine.basket_exact_candidates(dataset,expiry,typ,minute,spot,
+                                                   cfg["rules"]["adjust_search_steps"])
+        choice=engine.basket_roll_choice(candidates,review["adjustment_target_premium"])
+        if choice is None or choice[0]==strike:return blocked("no_distinct_replacement")
+        new_strike=choice[0]
+        lot=dataset.opt_contract_lot.get((expiry,typ,new_strike))
+        if type(lot) is not int or lot<=0 or leg["remaining_quantity"]%lot:
+            return blocked("replacement_lot_mismatch")
+    except (AttributeError,IndexError,KeyError,TypeError,ValueError,OverflowError):
+        return blocked("replacement_evidence_unavailable")
+    return dict(base,state="basket_replacement_model_review",trigger_minute=review["trigger_minute"],
+        selection_minute=minute,close_leg_id=leg["leg_id"],quantity=leg["remaining_quantity"],
+        replacement=dict(expiry=contract["expiry"],option_type=typ,strike=new_strike,
+                         side=leg["entry_side"],lot_size=lot),
+        historical_selection=True)
