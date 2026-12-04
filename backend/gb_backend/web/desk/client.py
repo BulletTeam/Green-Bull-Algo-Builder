@@ -186,7 +186,7 @@ $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
 function clear(){ epoch++;clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
-let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false;
+let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
 let builderDraftStaged=false;
 function clearStrategyLibrary(){
@@ -289,10 +289,10 @@ $('libraryRefresh').onclick=refreshTradingRuns;
 function updateTradingStart(){
  const live=$('tradingMode').value==='live';
  $('tradingStart').textContent=live?'Start Live strategy (disabled)':'Start Paper strategy';
- $('tradingStart').disabled=live||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value;
+ $('tradingStart').disabled=live||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||tradingCapacity?.available===0;
 }
 function clearTradingTemplates(){
- tradingTemplates=[];tradingWarmup=false;tradingStarting=false;
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
@@ -418,13 +418,14 @@ async function refreshTradingRuns(){
   renderStrategyLibrary(library,t.archived_items||[]);
   await refreshRunShares();if(gen!==epoch||rev!==tradingRevision)return;
   const selected=tradingTemplates[Number($('tradingTemplate').value)-1];
-  tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;
+  tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;tradingCapacity=r.paper_capacity||null;
   $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
   tradingTemplates.forEach((s,j)=>$('tradingTemplate').append(new Option(s.name+' · '+s.instrument+' · '+s.code,String(j+1))));
   const index=selected?tradingTemplates.findIndex(s=>s.source_id===selected.source_id&&s.strategy_id===selected.strategy_id&&s.snapshot_hash===selected.snapshot_hash):-1;
   if(index>=0)$('tradingTemplate').value=String(index+1);
   if(!tradingWarmup)$('tradingStartStatus').textContent='Host one-minute warm-up source not configured.';
   else if(!tradingTemplates.length)$('tradingStartStatus').textContent='No eligible saved strategy templates.';
+  else if(mode==='paper'&&tradingCapacity)$('tradingStartStatus').textContent=tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints · '+tradingCapacity.available+' slots available';
   updateTradingStart();
   if(mode==='live'){
    $('tradingStatus').textContent='Live execution disabled. Saved actual-order evidence is read-only.';
@@ -467,7 +468,7 @@ async function refreshTradingRuns(){
    }
    $('tradingRuns').append(row);
   }
-  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':' · Checkpoint state; expired heartbeat is not proof of process death');
+  $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?' · Live execution disabled; read-only observations':(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
 }

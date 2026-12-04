@@ -14,6 +14,7 @@ from desk_auth import Denied
 
 MAX_CHECKPOINT_BYTES=8*1024*1024
 RECOVERY_SECONDS=180
+MAX_ACTIVE_PAPER_RUNS=4
 
 def q(c,s,/,**p):return c.execute(text(s),p)
 
@@ -30,27 +31,48 @@ def read_run(c,owner,run_id):
 
 IST_SHIFT_MS=19800000
 
+def paper_run_capacity(c,owner):
+    active=q(c,"""SELECT count(*) FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND execution_mode='paper' AND status='running'""",u=owner).scalar_one()
+    return dict(active=active,limit=MAX_ACTIVE_PAPER_RUNS,
+                available=max(0,MAX_ACTIVE_PAPER_RUNS-active))
+
+
+def allocate_paper_slot(c,owner):
+    """Serialize allocation across server processes; unique index is the fence."""
+    q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="paper-slot:"+str(owner))
+    slot=q(c,"""SELECT n FROM generate_series(1,:cap) n
+        WHERE NOT EXISTS (SELECT 1 FROM gb_private.strategy_runs r
+          WHERE r.owner_id=:u AND r.status='running' AND r.paper_slot=n)
+        ORDER BY n LIMIT 1""",u=owner,cap=MAX_ACTIVE_PAPER_RUNS).scalar()
+    if slot is None:raise Denied("paper_run_limit_reached")
+    return slot
+
+
 def list_runs(c,owner):
     rows=q(c,"""SELECT run_id,strategy_id,instrument,execution_mode,status,version,updated_at,stop_requested,
                   status='running' AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl) AS recovery_candidate,
                   snapshot->>'name' AS name FROM gb_private.strategy_runs WHERE owner_id=:u
-                  ORDER BY updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
+                  ORDER BY (status='running') DESC,updated_at DESC,run_id LIMIT 101""",u=owner,ttl=RECOVERY_SECONDS).mappings().all()
     return {"items":[{"run_id":str(r["run_id"]),"strategy_id":str(r["strategy_id"]),
         "instrument":r["instrument"],"execution_mode":r["execution_mode"],"status":r["status"],
         "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
         "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
-        for r in rows[:100]],"truncated":len(rows)>100,"live_orders_enabled":False}
+        for r in rows[:100]],"truncated":len(rows)>100,"paper_capacity":paper_run_capacity(c,owner),"live_orders_enabled":False}
 
-def next_expired_paper_run(c,owner,session_day):
-    """One expired same-session Paper checkpoint, never a stopped or Live run."""
-    if not isinstance(owner,UUID) or type(session_day) is not date:
+def next_expired_paper_run(c,owner,session_day,after=None):
+    """One expired same-session Paper checkpoint; round-robin cursor wraps."""
+    if (not isinstance(owner,UUID) or type(session_day) is not date
+            or (after is not None and not isinstance(after,UUID))):
         raise ValueError("invalid recovery scope")
     day=str((session_day-date(1970,1,1)).days)
     row=q(c,"""SELECT run_id,version FROM gb_private.strategy_runs
           WHERE owner_id=:u AND execution_mode='paper' AND status='running'
           AND NOT stop_requested AND snapshot->>'feed_day'=:day
           AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
-          ORDER BY updated_at,run_id LIMIT 1""",u=owner,day=day,ttl=RECOVERY_SECONDS).mappings().first()
+          ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR run_id>CAST(:after AS uuid)
+                        THEN 0 ELSE 1 END,run_id LIMIT 1""",
+          u=owner,day=day,ttl=RECOVERY_SECONDS,after=after).mappings().first()
     return None if row is None else dict(row)
 
 
@@ -274,16 +296,17 @@ class PgPaperCheckpoints:
                 if self.run_id is not None or sess["status"]!="running":raise ValueError("invalid new run")
                 route=self.binding
                 with self.auth.paper_worker_workspace(self.owner) as c:
+                    slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
-                        route_binding,dataset_digest,snapshot,status)
+                        route_binding,dataset_digest,snapshot,status,paper_slot)
                         VALUES(:u,:r,:s,:rev,'paper',:inst,:data,:backup,:execution,CAST(:route AS jsonb),
-                               :digest,CAST(:snapshot AS jsonb),'running')""",
+                               :digest,CAST(:snapshot AS jsonb),'running',:slot)""",
                       u=self.owner,r=run_id,s=UUID(sess["strategy_id"]),rev=sess["strategy_revision"],
                       inst=sess["inst"],data=UUID(route["data_account_id"]),
                       backup=UUID(route["backup_account_id"]) if route["backup_account_id"] else None,
                       execution=UUID(route["execution_account_id"]),route=json.dumps(route),
-                      digest=sess["replay_data_sha256"],snapshot=raw)
+                      digest=sess["replay_data_sha256"],snapshot=raw,slot=slot)
                 self.run_id,self.version=run_id,1
             else:
                 if self.run_id!=run_id:raise ValueError("run not initialized")

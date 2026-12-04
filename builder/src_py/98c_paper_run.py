@@ -331,8 +331,9 @@ def recover_bound_paper_run(owner,route,feed,store,dataset,snapshot,version,*,cl
     if paper_feed_binding(sess)!=binding:raise ValueError("Saved feed unavailable")
     with PAPER_CONTROL:
         active=[(key,slot) for key,slot in REPLAY_SLOTS.items() if slot["thread"] and slot["thread"].is_alive()]
-        if len(active)>=16 or any(key[0]==owner and slot["sess"]["mode"]=="live" for key,slot in active):
-            raise ValueError("Paper worker still active")
+        own=[slot for key,slot in active if key[0]==owner]
+        if len(active)>=16 or len(own)>=4 or any(key==(owner,sess["id"]) for key,_ in active):
+            raise ValueError("Paper worker still active or session limit reached")
         # Claim last, after all local checks. The database version fences older processes.
         store.claim_recovery(sess,version)
         launch_replay(sess,dataset,recovering=True)
@@ -402,10 +403,10 @@ def _paper_start(payload, *, trusted=None, library_owner=None):
     own=[slot for key,slot in active if key[0]==uid]
     if len(active)>=16 or len(own)>=4:
         raise ValueError("Paper session limit reached (4 per user, 16 per service)")
-    # Historical replays may coexist; avoid duplicate live polling until the
-    # shared provider feed and rate-budget integration is available.
-    if mode=="live" and any(slot["sess"]["mode"]=="live" for slot in own):
-        raise ValueError("Only one live-data paper session per owner is supported")
+    # Bound PostgreSQL runs share complete private-session candles. Legacy
+    # live polling still has its original one-run restriction.
+    if mode=="live" and trusted is None and any(slot["sess"]["mode"]=="live" for slot in own):
+        raise ValueError("Only one legacy live-data paper session per owner is supported")
     provider = paper_provider(payload.get("feed")) if mode == "live" else None
     if trusted is None:
         st=norm_settings(payload["settings"])

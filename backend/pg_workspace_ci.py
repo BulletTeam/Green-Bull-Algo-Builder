@@ -726,6 +726,8 @@ def exercise_workspace(pools,directory):
                     actual.catalog_loader=catalog
                     actual.session_factory=Session
                     actual.pause=lambda _:None
+                    # Different synthetic scenarios reuse the same test clock.
+                    actual.minute_cache=None
                     return owner,route,actual
                 from uuid import uuid5
                 expected_strategy=adopted['strategy_id']
@@ -802,6 +804,61 @@ def exercise_workspace(pools,directory):
                     fresh.bound_paper_run(a.cookies[COOKIE],started["run_id"])
                     raise AssertionError("cross-owner checkpoint read")
                 except Denied:pass
+                # Start four independently checkpointed Paper workers under the
+                # same owner. Stop one without affecting the other three.
+                from threading import Event
+                concurrent=[]
+                try:
+                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind):
+                        for index in range(4):
+                            arrived,finish=Event(),Event()
+                            def wait(_a,arrived=arrived,finish=finish):
+                                arrived.set();finish.wait(60)
+                            result=fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                                engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                                name="CONCURRENT-"+str(index),band=0,clock=lambda:(minute-3,59),sleeper=wait)
+                            ident=result["run_id"]
+                            lane=next(s for (u,r),s in gb.REPLAY_SLOTS.items() if r==ident)
+                            concurrent.append((ident,finish,lane))
+                            assert arrived.wait(5)
+                        capacity=new.get(runs).json()["paper_capacity"]
+                        assert capacity==dict(active=4,limit=4,available=0),capacity
+                        # Check real SQL round-robin selection without
+                        # disturbing worker heartbeats: the timestamp edits
+                        # remain inside an explicitly rolled-back savepoint.
+                        from gb_backend.strategy.pg_paper_checkpoints import next_expired_paper_run
+                        from datetime import date,timedelta
+                        from uuid import UUID
+                        with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                            save=c.begin_nested()
+                            try:
+                                day=date(1970,1,1)+timedelta(days=(minute-3)//1440)
+                                ids=sorted(UUID(x[0]) for x in concurrent)
+                                for ident in ids:
+                                    c.execute(text("UPDATE gb_private.strategy_runs SET updated_at=clock_timestamp()-interval '4 minutes' WHERE owner_id=:u AND run_id=:r"),{"u":owner,"r":ident})
+                                chosen=None
+                                for expected in ids+[ids[0]]:
+                                    item=next_expired_paper_run(c,owner,day,chosen)
+                                    assert item["run_id"]==expected,item
+                                    chosen=item["run_id"]
+                                assert next_expired_paper_run(c,owner,day+timedelta(days=1)) is None
+                            finally:save.rollback()
+                        try:fresh.start_bound_paper_run(new.cookies[COOKIE],worker_body,
+                            engine=gb,dataset=D,instrument="N50",strategy_id=strategy_id,settings=settings,
+                            name="OVER-CAP",band=0,clock=lambda:(minute-3,59))
+                        except ValueError:pass
+                        else:raise AssertionError("fifth Paper worker accepted")
+                    ident,finish,lane=concurrent[0]
+                    post(new,"/api/workspace/trading/stop",{"run_id":ident})
+                    finish.set();lane["thread"].join(10)
+                    assert fresh.bound_paper_run(new.cookies[COOKIE],ident)["checkpoint_status"]=="stopped"
+                    assert all(x[2]["thread"].is_alive() for x in concurrent[1:])
+                    assert new.get(runs).json()["paper_capacity"]["available"]==1
+                finally:
+                    for ident,finish,lane in concurrent:
+                        post(new,"/api/workspace/trading/stop",{"run_id":ident})
+                        finish.set();lane["thread"].join(10)
+                assert new.get(runs).json()["paper_capacity"]["active"]==0
                 # Exercise a real second supervisor run waiting for market open.
                 # The stop request is persisted via HTTP and observed by the worker.
                 from threading import Event
@@ -851,6 +908,7 @@ def exercise_workspace(pools,directory):
                         actual.catalog_loader=catalog
                         actual.session_factory=Session
                         actual.pause=lambda _:None
+                        actual.minute_cache=None
                         return actual
                     actual_recover=fresh.recover_saved_paper_run
                     def timed_recover(*args):

@@ -88,9 +88,23 @@ def exercise(pools):
         with pools["identity"].transaction() as c:
             c.execute(text("UPDATE gb_identity.invites SET expires_at=clock_timestamp()-interval '1 second' WHERE digest=:d"),{"d":token_digest(expired)})
         assert signup(b,"expired",expired).status_code==400
-        for _ in range(8):
-            assert login(b,"missing_user","wrong").status_code==401
-        assert login(b,"missing_user","wrong").status_code==429
+        # A fixed five-minute database-clock window can roll over between
+        # HTTP requests. Repeat with a fresh name only if the observed DB
+        # bucket actually changed; do not relax the same-window assertion.
+        def login_bucket():
+            with pools["identity"].transaction() as c:
+                return c.execute(text("SELECT floor(extract(epoch FROM clock_timestamp())/300)::bigint")).scalar_one()
+        for trial in range(2):
+            name="missing_user" if trial==0 else "missing_user_next"
+            before=login_bucket()
+            statuses=[login(b,name,"wrong").status_code for _ in range(9)]
+            after=login_bucket()
+            assert statuses[:8]==[401]*8,statuses
+            if before==after:
+                assert statuses[8]==429,statuses
+                break
+            assert statuses[8] in (401,429),statuses
+        else:raise AssertionError("Rate-limit regression crossed two database windows")
         with pools["identity"].transaction() as c:
             c.execute(text("UPDATE gb_identity.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE digest=:d"),{"d":token_digest(a.cookies[COOKIE])})
         assert a.get("/api/auth/me").status_code==401
