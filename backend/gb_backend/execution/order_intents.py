@@ -92,7 +92,7 @@ def apply_order_transition(record,event):
 
 
 
-def reconcile_order_observation(binding,account_id,current,previous=None):
+def reconcile_order_observation(binding,account_id,current,previous=None,*,provider="groww"):
     """Validate a full actual-order observation against its immutable scope.
 
     Both initial and later observations use the same order reducer as Paper.
@@ -105,6 +105,13 @@ def reconcile_order_observation(binding,account_id,current,previous=None):
     from uuid import UUID
     from zoneinfo import ZoneInfo
     if not isinstance(account_id,UUID):raise ValueError("invalid observation account")
+    statuses={
+        "groww":(("EXECUTED","COMPLETED","DELIVERY_AWAITED"),("CANCELLED",),("OPEN","APPROVED")),
+        "dhan":(("TRADED",),("CANCELLED","EXPIRED"),("PENDING","PART_TRADED")),
+        "upstox":(("COMPLETE",),("CANCELLED",),("OPEN","PENDING")),
+        "kotak":(("COMPLETE",),("CANCELLED",),("OPEN","PENDING"))}
+    if provider not in statuses:raise ValueError("unsupported observation provider")
+    filled_status,cancel_status,open_status=statuses[provider]
     def stamp(value):
         if not isinstance(value,str) or len(value)>64:raise ValueError("invalid observation time")
         d=datetime.fromisoformat(value)
@@ -118,7 +125,7 @@ def reconcile_order_observation(binding,account_id,current,previous=None):
                   "remaining_quantity","filled_notional","fills","observed_at","atomic_snapshot",
                   "execution_eligible","live_orders_enabled"}
         if (not isinstance(o,dict) or set(o)!=required
-                or o["source"]!="groww_order_trade_observation" or o["account_ucc_matched"] is not True
+                or o["source"]!=provider+"_order_trade_observation" or o["account_ucc_matched"] is not True
                 or o["account_id"]!=str(account_id) or o["order_binding"]!=binding
                 or o["order_id"]!=binding["order_id"] or o["reference"]!=binding["reference"]
                 or o["atomic_snapshot"] is not False or o["execution_eligible"] is not False
@@ -162,14 +169,14 @@ def reconcile_order_observation(binding,account_id,current,previous=None):
         if not isinstance(status,str) or not re.fullmatch(r"[A-Z_]{1,40}",status):
             raise ValueError("invalid broker status")
         state="unknown"
-        if status in ("EXECUTED","COMPLETED","DELIVERY_AWAITED"):
+        if status in filled_status:
             if n!=qty:raise ValueError("invalid filled status")
             state="filled"
-        elif status=="CANCELLED":
+        elif status in cancel_status:
             state=reduce_execution_transition(record,SimpleNamespace(kind="cancel"))["state"]
         elif status=="REJECTED":
             state=reduce_execution_transition(record,SimpleNamespace(kind="reject"))["state"]
-        elif status in ("OPEN","APPROVED") and n<qty:
+        elif status in open_status and n<qty:
             state=record["state"]
         if o["state"]!=state:raise ValueError("observation state mismatch")
         return observed,fills
@@ -280,7 +287,8 @@ def project_observed_leg(account,entry,exits):
     terminal=("filled","cancelled","rejected")
     for index,row in enumerate([entry]+exits):
         bid=row["binding_id"]
-        if not isinstance(bid,UUID) or bid in seen or row["account_id"]!=account:
+        if (not isinstance(bid,UUID) or bid in seen or row["account_id"]!=account
+                or row.get("provider","groww")!=entry.get("provider","groww")):
             raise ValueError("duplicate binding or account mismatch")
         seen.add(bid)
         t=row["terms"]
@@ -298,7 +306,7 @@ def project_observed_leg(account,entry,exits):
                     filled_notional=None,average_fill_price=None,observation_version=None,terminal=False))
             continue
         if type(version) is not int or not 1<=version<=2048:raise ValueError("invalid observed version")
-        reconcile_order_observation(t,account,o)
+        reconcile_order_observation(t,account,o,provider=row.get("provider","groww"))
         if o["state"] not in terminal:pending.append(str(bid))
         if index:
             with localcontext() as ctx:
@@ -382,7 +390,7 @@ def project_observed_basket(account,legs):
                     exchange_trade_id=f["exchange_trade_id"],timestamp=f["timestamp"],
                     quantity=f["quantity"],premium=f["price"],side=row["terms"]["side"],
                     kind="entry" if index==0 else "exit",contract=result["contract"],
-                    source="groww_order_trade_observation"))
+                    source=o["source"]))
         pending.extend(result["pending_bindings"])
         results.append(dict(result,leg_id=str(lid)))
     markers.sort(key=lambda m:(datetime.fromisoformat(m["timestamp"]),m["fill_id"]))

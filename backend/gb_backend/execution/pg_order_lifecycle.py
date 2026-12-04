@@ -93,7 +93,7 @@ def _observed_scope(c,owner,binding_id):
     q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",key="intent:"+str(owner))
 
 
-def bind_observed_order(c,owner,account,binding_id,expected):
+def bind_observed_order(c,owner,account,binding_id,expected,*,expected_provider="groww"):
     from groww_readonly import execution_binding
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
@@ -114,7 +114,7 @@ def bind_observed_order(c,owner,account,binding_id,expected):
         raise ValueError("reserved broker reference conflict")
     provider=q(c,"SELECT provider FROM gb_private.broker_accounts WHERE owner_id=:u AND account_id=:a",
                u=owner,a=account).scalar()
-    if provider!="groww":raise Denied("not_found")
+    if provider!=expected_provider or provider not in ("groww","kotak","dhan","upstox"):raise Denied("not_found")
     prior=q(c,"SELECT account_id,terms FROM gb_private.broker_order_bindings WHERE owner_id=:u AND binding_id=:b",
             u=owner,b=binding_id).mappings().first()
     if prior is not None:
@@ -123,15 +123,15 @@ def bind_observed_order(c,owner,account,binding_id,expected):
         return expected
     q(c,"""INSERT INTO gb_private.broker_order_bindings(owner_id,binding_id,account_id,
          provider,session_day,broker_order_id,order_reference,terms)
-         VALUES(:u,:b,:a,'groww',CAST(:d AS date),:o,:r,CAST(:t AS jsonb))""",
-      u=owner,b=binding_id,a=account,d=expected["session_day"],o=expected["order_id"],
+         VALUES(:u,:b,:a,:provider,CAST(:d AS date),:o,:r,CAST(:t AS jsonb))""",
+      u=owner,b=binding_id,a=account,provider=provider,d=expected["session_day"],o=expected["order_id"],
       r=expected["reference"],t=json.dumps(expected,allow_nan=False))
     return expected
 
 
 def read_observed_order(c,owner,binding_id):
     if not isinstance(owner,UUID) or not isinstance(binding_id,UUID):raise ValueError("invalid observed order scope")
-    row=q(c,"""SELECT b.account_id,b.terms,o.version,o.observation
+    row=q(c,"""SELECT b.account_id,b.provider,b.terms,o.version,o.observation
       FROM gb_private.broker_order_bindings b LEFT JOIN LATERAL
       (SELECT version,observation FROM gb_private.broker_order_observations
        WHERE owner_id=b.owner_id AND binding_id=b.binding_id ORDER BY version DESC LIMIT 1) o ON true
@@ -145,7 +145,7 @@ def record_observed_order(c,owner,binding_id,account,observation):
     _observed_scope(c,owner,binding_id)
     prior=read_observed_order(c,owner,binding_id)
     if prior["account_id"]!=account:raise ValueError("observed order account changed")
-    checked=reconcile_order_observation(prior["terms"],account,observation,prior["observation"])
+    checked=reconcile_order_observation(prior["terms"],account,observation,prior["observation"],provider=prior["provider"])
     if prior["observation"]==checked:return prior
     version=(prior["version"] or 0)+1
     if version>2048:raise ValueError("broker observation capacity reached")
@@ -454,7 +454,7 @@ def read_live_run_state(c,owner,run_id):
     from .order_intents import project_observed_basket
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
     rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,a.target_tag,a.target_quantity,
-        b.terms,b.account_id,o.version,o.observation,
+        b.terms,b.account_id,b.provider,o.version,o.observation,
         d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
         FROM gb_private.broker_run_attempts a
         LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
@@ -479,7 +479,7 @@ def read_live_run_state(c,owner,run_id):
         contracts[row["leg_id"]]=row["contract"]
         targets[str(row["attempt_id"])]=(row["target_tag"],row["target_quantity"])
         leg.append(dict(binding_id=row["attempt_id"],account_id=account,terms=terms,
-                        version=row["version"],observation=row["observation"]))
+                        provider=row["provider"] or "groww",version=row["version"],observation=row["observation"]))
     if legs:
         state=project_observed_basket(account,[dict(leg_id=lid,entry=items[0],exits=items[1:])
                                              for lid,items in legs.items()])

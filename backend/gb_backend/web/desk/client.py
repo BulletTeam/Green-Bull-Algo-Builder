@@ -167,8 +167,8 @@ async function connectSaved(items){
  try{
   for(const i of items){
    if(gen!==epoch||rev!==connectRevision)return;
-   const line=node('article',i.provider+' · '+i.account+' · '+(!i.configured?'Setup required':!['groww','kotak'].includes(i.provider)?'Adapter unavailable':'Connecting read-only…'));box.append(line);
-   if(!i.configured||!['groww','kotak'].includes(i.provider))continue;
+   const line=node('article',i.provider+' · '+i.account+' · '+(!i.configured?'Setup required':!['groww','kotak','dhan','upstox'].includes(i.provider)?'Adapter unavailable':'Connecting read-only…'));box.append(line);
+   if(!i.configured||!['groww','kotak','dhan','upstox'].includes(i.provider))continue;
    try{
     const r=await api('/api/workspace/brokers/connect',{id:i.id});
     if(gen!==epoch||rev!==connectRevision)return;
