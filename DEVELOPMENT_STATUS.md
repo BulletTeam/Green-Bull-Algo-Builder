@@ -466,3 +466,7 @@ Branch `dev/confirmed-basket-valuation` follows merged #121. Includes the histor
 ## Advanced Chart basket review
 
 Branch `dev/chart-basket-review` updates the existing Advanced Chart valuation presentation and its browser regression. Execution, strategy automation and device release certification are separate outstanding work.
+
+## 2026-12-04 — canonical code cleanup (user priority)
+
+Verified main `ae7cdb9f081c676519d5e0233f17f1c2946049c2` includes #127; #128 head `24400615b79efa7fc913200e84aa94543cb908d1` Integrated 47311197688 and Android 47311197585 passed, but is still unmerged at review time. User requests cleanup before more feature development. Tree inventory: 474 tracked files, 444 source-like files, 6,679,067 bytes; generated Builder and compatibility aliases are intentional, separate storage paths need runtime reachability review. No local clone due to unavailable GitHub DNS. Current branch `fix/confirmed-execution-dedup` removes repeated confirmed-review validation and normalization, adds behavior regressions and full canonical Python namespace/identical-body scan to existing package test. Source scan CI and exact-head build are pending. Static scan is not a semantic or end-to-end audit of every file. Next: inspect actual scan findings, consolidate verified duplication, trace existing dispatch/recovery integration rather than create competing workers. Live activation remains disabled.
