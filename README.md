@@ -921,3 +921,7 @@ The trusted-host `review_confirmed_basket_exit` evaluates a fixed-size, same-ses
 ### Residual basket exit review
 
 After a verified whole-basket exit trigger, subsequent confirmed exit fills no longer make the residual review unavailable. The original entry notional and quantity are reconstructed from immutable fill markers; historical trigger replay stops before the first reduction. The same trigger can then be reviewed for the remaining whole-lot legs only, even if premiums recover. Reductions before or in the trigger minute, inconsistent marker quantities, pending orders and insufficient post-exit bars block review. No order is automatically sent.
+
+### Serial confirmed basket close reservation
+
+`reserve_next_basket_close` connects the confirmed residual basket review to the immutable order-attempt journal. It reserves only the next remaining leg, closes shorts first, requires fresh separately verified execution-account limit evidence, and waits for reconciliation before reserving another attempt. Deterministic attempt IDs and broker references survive restart; terminal zero-fill exits require review rather than a retry loop. The host must commit the transaction before further processing. No broker transport, active-run supervisor or production activation is provided by this reservation function.
