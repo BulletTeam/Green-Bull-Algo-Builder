@@ -501,15 +501,17 @@ def marked_basket_result(state,bars,marks):
             contract=leg["contract_identity"]
             price=marks.get((contract["exchange"],contract["groww_symbol"]))
             if price is None:
-                return dict(result,state="missing_contract_close")
+                continue
             close=Decimal(str(price))
             if not close.is_finite() or close<=0:
-                return dict(result,state="missing_contract_close")
+                continue
             qty=leg["remaining_quantity"]
             pnl=(close*qty-Decimal(leg["remaining_cost"]))*(1 if leg["entry_side"]=="buy" else -1)
             unrealized+=pnl
             details.append(dict(leg_id=leg["leg_id"],symbol=contract["trading_symbol"],quantity=qty,
                                 close=str(close),unrealized=str(pnl)))
+        if len(details)!=len(legs):
+            return dict(result,state="missing_contract_close",legs=details,anchor_ms=basis["anchor_ms"])
         return dict(result,state="marked",anchor_ms=basis["anchor_ms"],legs=details,
                     realized=str(realized),unrealized=str(unrealized),gross=str(realized+unrealized))
 

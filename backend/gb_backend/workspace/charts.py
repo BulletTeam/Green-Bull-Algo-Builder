@@ -133,7 +133,8 @@ class ChartsMixin:
                             except NeoError as exc:
                                 if str(exc)!="groww_report_unavailable":
                                     raise
-                                break
+                                marks[identity]=None
+                                continue
                             marks[identity]=next((row[4] for row in candles["rows"] if row[0]==minute),None)
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None

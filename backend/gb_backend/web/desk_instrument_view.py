@@ -290,7 +290,9 @@ function appendActualRunPayoff(host,h){
   throw Error('Unexpected actual payoff scope');
  host.replaceChildren(node('h3','Actual-fill position payoff'));
  const mark=h.basket_valuation;
- if(mark&&mark.run_id===h.run_id&&mark.account_id===h.execution_account_id&&mark.fees_included===false){
+ if(mark&&(mark.source!=='groww_completed_minute_history'||mark.run_id!==h.run_id||
+    mark.account_id!==h.execution_account_id||mark.fees_included!==false))throw Error('Unexpected basket valuation scope');
+ if(mark){
   if(mark.state==='marked'&&mark.anchor_ms===p.anchor_ms){
    const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(mark.anchor_ms));
    host.append(node('p','Basket P&L at '+time+' IST · Gross ₹'+mark.gross+' · Realized ₹'+mark.realized+' · Open ₹'+mark.unrealized+' · Fees excluded'));
@@ -321,7 +323,7 @@ function appendActualRunPayoff(host,h){
     !Number.isFinite(l.T_days)||l.T_days<=0))throw Error('Invalid actual payoff leg');
  const near=legs.reduce((a,b)=>a.T_days<=b.T_days?a:b),box=node('div','');
  const anchor=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(p.anchor_ms));
- const closes=new Map((mark?.state==='marked'&&mark.anchor_ms===p.anchor_ms?mark.legs:[]).map(l=>[l.leg_id,Number(l.close)]));
+ const closes=new Map((['marked','missing_contract_close'].includes(mark?.state)&&mark.anchor_ms===p.anchor_ms?mark.legs:[]).map(l=>[l.leg_id,Number(l.close)]));
  for(const leg of legs)leg.iv=runPayoffTools.impliedCloseIV(p.spot,leg,closes.get(leg.leg_id),p.assumed_rate);
  const fitted=legs.filter(leg=>leg.iv!==null).length;
  const ivText=fitted===0?'assumed 20% IV for all legs':

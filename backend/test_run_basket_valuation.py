@@ -25,7 +25,10 @@ class BasketValuationTests(unittest.TestCase):
 
     def test_missing_leg_or_pending_binding_suppresses_aggregate(self):
         self.marks.pop(("NSE","NSE-PE"))
-        self.assertEqual(marked_basket_result(self.state,self.bars,self.marks)["state"],"missing_contract_close")
+        partial=marked_basket_result(self.state,self.bars,self.marks)
+        self.assertEqual(partial["state"],"missing_contract_close")
+        self.assertEqual([leg["symbol"] for leg in partial["legs"]],["CE"])
+        self.assertNotIn("gross",partial)
         self.state["pending_bindings"]=["pending"]
         self.assertEqual(marked_basket_result(self.state,self.bars,self.marks)["state"],"pending_reconciliation")
 
@@ -35,3 +38,41 @@ class BasketValuationTests(unittest.TestCase):
         for leg in self.state["legs"]:
             leg["remaining_quantity"]=0
         self.assertEqual(marked_basket_result(self.state,[],{})["gross"],"12.5")
+
+    def test_history_matches_each_contract_to_spot_minute(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from uuid import uuid4
+        from gb_backend.workspace.charts import ChartsMixin
+        from groww_paper_candles import IST
+
+        run=uuid4()
+        owner=uuid4()
+        data=uuid4()
+        self.state["run_id"]=str(run)
+        spot=dict(exchange="NSE",groww_symbol="NSE-NIFTY")
+        snapshot=dict(execution_evidence=self.state,route_binding={},chart_spot=spot,
+                      markers=[],markers_truncated=False)
+        now=datetime(2026,12,3,10,4,tzinfo=IST)
+        key=SimpleNamespace(account=data)
+        scope=(key,"revision",("NSE","CASH","1"),SimpleNamespace(access="session"),"ucc",now)
+        host=SimpleNamespace(workspace=lambda token:nullcontext((None,owner)),
+                             _run_observation_scope=lambda *args,**kwargs:scope)
+        minute=self.bars[0]["start_ms"]//60000+330
+        queried=[]
+        def fetch(session,token,ucc,*,exchange,segment,groww_symbol,now):
+            self.assertEqual((token,ucc,exchange),("session","ucc","NSE"))
+            queried.append((segment,groww_symbol))
+            price={"NSE-NIFTY":24000,"NSE-CE":105,"NSE-PE":58}[groww_symbol]
+            t=minute-1 if groww_symbol=="NSE-PE" else minute
+            return dict(rows=[(t,price,price,price,price,2)],missing_minutes=2,expected_minutes=3)
+
+        with patch("pg_paper_checkpoints.read_chart",return_value=snapshot), \
+             patch("gb_backend.workspace.shared.fetch_paper_candles",side_effect=fetch):
+            history=ChartsMixin.read_live_run_history(host,"session",{"run_id":str(run)})
+        self.assertEqual(queried,[("CASH","NSE-NIFTY"),("FNO","NSE-CE"),("FNO","NSE-PE")])
+        result=history["basket_valuation"]
+        self.assertEqual(result["state"],"missing_contract_close")
+        self.assertEqual(result["legs"][0]["close"],"105")
+        self.assertNotIn("gross",result)
