@@ -903,3 +903,5 @@ Advanced Chart session history shows gross, realized and open basket P&L and a s
 ## Confirmed partial exit attempt accounting
 
 The existing broker-evidence leg projection includes `exit_attempts`: ordered exit attempt identity, observed state, requested quantity, confirmed filled quantity, unfilled requested quantity, filled notional, average fill price, observation version and terminal flag. Unobserved amounts are null, not zero; cancelled unfilled quantity is not an active order. Confirmed position quantity and gross P&L still come from the existing position reducer. No T1/T2 label is inferred from order sequence. Named target attribution and automated basket exit remain unfinished; real orders remain disabled.
+
+The existing Trading → Show Trades on Chart → Actual broker fill evidence panel now displays collapsible exit attempt rows, with native fill progress, unknown values until observation, and terminal unfilled quantity explicitly identified as no longer working. Refresh/reconciliation reuses the authenticated chart projection; no separate broker call.
