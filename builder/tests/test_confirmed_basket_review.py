@@ -139,3 +139,36 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"invalid settings"):
                 ledger._normalized_review_settings(gb,self.settings)
         self.assertEqual(gb.BASE_TF,previous)
+
+
+    def test_confirmed_first_adjustment_uses_shared_trigger_and_risk_precedence(self):
+        case=self.settings["cases"][0]
+        case["legs"][0]["action"]="SELL"
+        self.state["legs"][1]["entry_side"]="sell"
+        case["basket"]=dict(adjust=True,adj_ratio=2,adj_delta=0,adj_max=1)
+        minute=self.bars[0][0]
+        self.bars=[(minute,{("NSE","NSE-CE"):100,("NSE","NSE-PE"):40}),
+                   (minute+1,{("NSE","NSE-CE"):100,("NSE","NSE-PE"):40})]
+        result=self.review()
+        self.assertEqual(result["state"],"basket_adjustment_signal_review",result)
+        self.assertEqual(result["adjustment_leg_id"],str(self.long))
+        self.assertEqual(result["adjustment_quantity"],10)
+        self.assertEqual(result["adjustment_target_premium"],100)
+        self.assertEqual(result["trigger_minute"],minute)
+        self.assertTrue(result["historical_trigger"])
+        self.assertEqual(result["legs"],[])
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertFalse(result["execution_eligible"])
+        case["basket"]["mtm_tp"]=50
+        self.assertEqual(self.review()["reason"],"Basket TP")
+        case["basket"]["mtm_tp"]=0
+        case["basket"]["adj_delta"]=0.2
+        self.assertEqual(self.review()["state"],"adjustment_delta_evidence_required")
+        case["basket"]["adj_delta"]=0
+        case["entry_end"]="10:01"
+        self.assertEqual(self.review()["state"],"awaiting_basket_exit_signal")
+        case.pop("entry_end")
+        self.state["legs"][0].update(remaining_quantity=0,closed_quantity=10,remaining_cost="0")
+        self.state["markers"].append(dict(leg_id=str(self.short),kind="exit",quantity=10,
+            premium="100",timestamp=(self.entry+timedelta(minutes=1)).isoformat()))
+        self.assertEqual(self.review()["state"],"adjustment_fill_replay_required")

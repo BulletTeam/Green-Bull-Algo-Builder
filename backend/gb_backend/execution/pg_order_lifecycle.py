@@ -239,7 +239,8 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
         if (prior["execution_mode"]!="live" or prior["status"]!="interrupted" or not prior["stop_requested"]
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
-                or prior["route_binding"]!=route or prior["snapshot"]!=snapshot):
+                or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
+                    if k!="_initial_basket_plan"}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -740,7 +741,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cs=cases[0]
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
-    if (cfg["size"]["mode"]!="fixed" or R["adjust"] or R["auto_hedge"] or R["reentry_max"]
+    if (cfg["size"]["mode"]!="fixed" or R["auto_hedge"] or R["reentry_max"]
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_basket_rules_require_replay")
     if (not isinstance(leg_ids,list) or len(leg_ids)!=len(cfg["legs"])
@@ -789,6 +790,16 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
                 or exit_units.get(lid,0)!=leg["closed_quantity"]):
             return blocked("basket_fill_timeline_conflict")
     first_exit=min(exit_minutes) if exit_minutes else None
+    # First roll only. Once exposure has changed the original-entry replay
+    # cannot establish the adjustment counter, replacement or new basis.
+    adjustment=bool(R["adjust"] and int(R["adj_max"])>0)
+    if adjustment:
+        if exit_minutes:return blocked("adjustment_fill_replay_required")
+        if R["adj_delta"]>0:return blocked("adjustment_delta_evidence_required")
+        core=[(l,s) for (l,_,_),s in zip(selected,cfg["legs"])
+              if s["act"]=="SELL" and s["role"]=="core"]
+        if sorted(s["opt"] for _,s in core)!=["CE","PE"]:
+            return blocked("adjustment_core_mapping_unavailable")
     cutoff=day+min(local.hour*60+local.minute,930)
     if first>=cutoff:return blocked("awaiting_completed_post_fill_bar")
     if exit_minutes and max(exit_minutes)>=cutoff-1:
@@ -827,13 +838,13 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             gross=sum(((prices[key]*l["entry_quantity"]-entry_cost[l["leg_id"]])*(1 if l["entry_side"]=="buy" else -1)
                        for l,key,cost in selected),Decimal(0))
         if not isfinite(float(gross)):return blocked("invalid_basket_mark")
-        gross_series.append((row[0],gross))
+        gross_series.append((row[0],gross,prices))
     square=day+engine.hm(X["time"])
     time_stop=int(float(cs.get("time_stop",0) or 0))
     if time_stop>0:square=min(square,entry+time_stop)
     peak=None
     from .order_intents import validate_confirmed_exit
-    for minute,gross in gross_series:
+    for minute,gross,prices in gross_series:
         if first_exit is not None and minute>=first_exit:
             return blocked("basket_reduction_before_verified_trigger")
         peak=gross if peak is None else max(peak,gross)
@@ -850,4 +861,20 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             return dict(base,state="basket_exit_signal_review",reason=reason,trigger_minute=minute,
                         historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),
                         residual_review=bool(exit_minutes),condition_evidence=provenance,legs=candidates)
+        if adjustment and minute<square and (not cfg["entry"].get("end_time")
+                or minute<day+engine.entry_window_minute(cfg["entry"]["end_time"])):
+            legs=[dict(act=s["act"],role=s["role"],opt=s["opt"],
+                       last=float(prices[key]),leg_id=l["leg_id"],qty=l["remaining_quantity"])
+                  for (l,key,_),s in zip(selected,cfg["legs"])]
+            # Premium-ratio mode does not need delta or spot fallback.
+            signal=engine.basket_adjustment_trigger(legs,R,1,mult,minute,lambda:None)
+            if signal is not None:
+                winner,target,trigger=signal
+                leg=actual[winner["leg_id"]]
+                # Read-only roll decision. Never use target as an execution price.
+                return dict(base,state="basket_adjustment_signal_review",
+                    reason="Adjust (roll)",trigger_minute=trigger,historical_trigger=trigger<cutoff-1,
+                    adjustment_leg_id=leg["leg_id"],adjustment_target_premium=target,
+                    adjustment_quantity=leg["remaining_quantity"],gross=str(gross),
+                    peak_gross=str(peak),condition_evidence=provenance,legs=[])
     return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),condition_evidence=provenance,legs=[])

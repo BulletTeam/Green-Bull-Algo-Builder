@@ -251,6 +251,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
     fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger") if k in result}
+    if result["state"]=="basket_adjustment_signal_review":
+        fields.update(adjustment_leg_id=result["adjustment_leg_id"],
+                      adjustment_quantity=result["adjustment_quantity"])
+
     provenance=(("completed_session_bars" if conditional else "not_required") if len(ordered)==1
                 else result.get("condition_evidence","unavailable" if conditional else "not_required"))
     return dict(base,state=result["state"],condition_evidence=provenance,candidates=[
