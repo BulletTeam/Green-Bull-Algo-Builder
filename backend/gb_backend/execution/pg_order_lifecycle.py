@@ -839,7 +839,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         peak=gross if peak is None else max(peak,gross)
         reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
         if reason is None and minute>=square:reason="Square-off"
-        if reason is None and minute in signal_minutes:reason="Signal Exit"
+        reason=engine.basket_signal_exit_reason(reason,minute,entry,signal_minutes)
         if reason is not None:
             candidates=[]
             for leg,_,_ in sorted(selected,key=lambda x:x[0]["entry_side"]!="sell"):

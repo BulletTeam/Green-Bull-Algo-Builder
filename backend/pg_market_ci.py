@@ -69,6 +69,16 @@ def exercise_market(pools,root):
             assert gb.json()["evidence"][0]["value"] is None
             bt=c.post(command,json={"command":"Hey GB backtest","context":{"symbol":"FIXTUREA","exchange":"NSE"}})
             assert bt.status_code==200,bt.text
+            query={"command":"Hey GB research NSE:FIXTUREA","context":None}
+            def historical(day):
+                return c.post(command,json={**query,"through_day":day})
+            # Both trade dates were first observed on Jan 6 at 18:00 IST.
+            before=historical("2026-01-05").json()
+            assert before["as_of"] is None and before["through_day"]=="2026-01-05",before
+            on_day=historical("2026-01-06").json()
+            assert on_day["as_of"]=="2026-01-06" and on_day["through_day"]=="2026-01-06",on_day
+            for invalid in ("2099-01-01","2026-02-31",None):
+                assert historical(invalid).status_code==400
             assert bt.json()["research_version"]=="v5_foundation"
             assert bt.json()["validation"]["status"]=="insufficient_history"
             assert bt.json()["validation"]["metrics"] is None and bt.json()["rule_analysis"] is None

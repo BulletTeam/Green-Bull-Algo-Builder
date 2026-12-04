@@ -14,6 +14,21 @@ def paper_recovery_minutes(last,now,*,bound,restoring):
     return range(last+1,now+1)
 
 
+def paper_needs_spot_volume(settings):
+    volume_sources = {"volume", "volsma", "vwap", "rvol"}
+    for case in settings["cases"]:
+        if not case["on"]:
+            continue
+        conditions = case["exit"]
+        if case["trigger"] != "time":
+            conditions = conditions + case["entry"]
+        for slot in conditions:
+            if slot["on"] and (slot["l"] in volume_sources or
+                    (slot["op"] not in ("rising", "falling") and slot["r"] in volume_sources)):
+                return True
+    return False
+
+
 def paper_live(sess):
     """লাইভ পেপার: প্রতি মিনিটে ফিড টেনে আজকের দিন আবার হিসাব। একটি দিনের সেশন (বাজার বন্ধে শেষ)।"""
     D = sess.get("_data") or DATA["D"]
@@ -55,6 +70,11 @@ def paper_live(sess):
         while time.time() < end and not slot["stop"]:
             time.sleep(0.25)
     sleeper = sess.get("_sleep") or (sess["_wake"].wait if "_wake" in sess else isleep)
+    def wait_next_sample():
+        delay = 63 - sec - (time.monotonic() - sampled_at)
+        if delay > 0:
+            sleeper(delay)
+
     last_now = sess.get("now") or -1
     restoring = last_now >= 0
     bound=binding.get("authority")=="postgresql"
@@ -71,6 +91,7 @@ def paper_live(sess):
 
     while not slot["stop"]:
         if bound_stop():return
+        sampled_at = time.monotonic()
         now, sec = clock()
         mod = now % 1440
         try:
@@ -150,13 +171,7 @@ def paper_live(sess):
                 return
             # Index volume can be absent. Do not run conditions depending on
             # volume or VWAP when no actual volume is available.
-            def uses_volume(value):
-                if isinstance(value, dict):
-                    return any(uses_volume(v) for v in value.values())
-                if isinstance(value, (list, tuple)):
-                    return any(uses_volume(v) for v in value)
-                return isinstance(value, str) and value in ("volume", "volsma", "vwap", "rvol")
-            if any(r[5] is None for r in LS.spot) and uses_volume(sess["settings"]["cases"]):
+            if any(r[5] is None for r in LS.spot) and paper_needs_spot_volume(sess["settings"]):
                 sess.update(status="interrupted", msg="Groww index volume unavailable for the selected strategy")
                 return
         if restoring:
@@ -215,7 +230,7 @@ def paper_live(sess):
         last_now = now
         if bound and mod==sq and any(t["open"] for t in today):
             # The candle at square-off is not yet complete. Wait one sample.
-            sleeper(max(1,60-sec+3))
+            wait_next_sample()
             continue
         if mod >= sq:
             if binding.get("authority")=="postgresql" and any(t["open"] for t in today):
@@ -227,7 +242,7 @@ def paper_live(sess):
         if "_slot" in sess and not bound:
             sess["_feed_cache"] = {**LS.checkpoint(), "binding": binding}
             checkpoint_replay(sess)
-        sleeper(max(1, 60 - sec + 3))
+        wait_next_sample()
 
 
 REPLAY_SLOTS = {}
