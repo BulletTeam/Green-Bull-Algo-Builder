@@ -124,6 +124,7 @@ class BackendPackageLayout(unittest.TestCase):
             if path.name not in ("algo_builder.py","algo_builder.tpl.py"):
                 units.append((str(path.relative_to(root)),path.read_text(encoding="utf-8")))
         duplicates=[]
+        bodies={}
         definitions=(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)
         def check_scope(node,label):
             names={}
@@ -138,7 +139,22 @@ class BackendPackageLayout(unittest.TestCase):
                     if not descriptor:
                         duplicates.append(f"{label}: {item.name} at {names[item.name]} and {item.lineno}")
                 names[item.name]=item.lineno
+                if isinstance(item,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                    body=item.body
+                    if (body and isinstance(body[0],ast.Expr) and
+                            isinstance(body[0].value,ast.Constant) and isinstance(body[0].value.value,str)):
+                        body=body[1:]
+                    # Report substantial exactly repeated executable bodies.
+                    # Names/signatures and domain boundaries still need review.
+                    if sum(sum(1 for _ in ast.walk(statement)) for statement in body)>=100:
+                        key=tuple(ast.dump(statement,include_attributes=False) for statement in body)
+                        bodies.setdefault(key,[]).append(f"{label}.{item.name}:{item.lineno}")
                 check_scope(item,label+"."+item.name)
         for label,source in units:
             check_scope(ast.parse(source,filename=label),label)
+        identical=[locations for locations in bodies.values() if len(locations)>1]
+        print(f"Source namespace audit: {len(units)} Python units, {len(parts)} Builder fragments; "
+              f"{len(duplicates)} shadowed declarations; {len(identical)} substantial identical bodies.")
+        for locations in identical:
+            print("IDENTICAL BODY:", " | ".join(locations))
         self.assertFalse(duplicates,"Repeated definitions shadow earlier code:\n"+"\n".join(duplicates))
