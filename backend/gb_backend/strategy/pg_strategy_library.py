@@ -128,9 +128,10 @@ def archive(c,owner,strategy_id,revision):
     return {**_public(row),"archived":True}
 
 
-def lock_active_revision(c,owner,strategy_id,revision_hash):
+def lock_active_revision(c,owner,strategy_id,revision_hash,*,instrument=None):
     """Linearize HTTP run creation with archive in the checkpoint transaction."""
     row=_q(c,"""SELECT strategy_id FROM gb_private.strategy_library
         WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h AND archived_at IS NULL
-        FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash).scalar()
+        AND (CAST(:inst AS text) IS NULL OR instrument=:inst)
+        FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash,inst=instrument).scalar()
     if row is None:raise Denied("not_found")

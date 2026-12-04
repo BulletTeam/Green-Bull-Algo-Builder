@@ -320,10 +320,23 @@ class MarketMixin:
             self.principal(c,token)
         task,selection=parse_command(body["command"],body["context"])
         limit={"walkforward":MAX_HISTORY,"regime":MAX_REGIME_BARS}.get(task,MAX_BARS)
-        data=self.instrument_research(token,selection,history_limit=limit) if task in ("research","risk","backtest","walkforward","regime","structure") and selection else None
-        return reply(task,selection,data)
+        through=None
+        if "through_day" in body:
+            value=body["through_day"]
+            if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+                raise ValueError("invalid research cutoff")
+            through=dt.date.fromisoformat(value)
+            if through>=dt.datetime.now(IST).date():
+                raise ValueError("select a completed IST day")
+        data=None
+        if selection and task in ("research","risk","backtest","walkforward","regime","structure"):
+            data=self.instrument_research(token,selection,history_limit=limit,through_day=through)
+        result=reply(task,selection,data)
+        if data is not None and through is not None:
+            result["through_day"]=through.isoformat()
+        return result
 
-    def instrument_research(self,token,body,*,history_limit=MAX_BARS):
+    def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
@@ -345,11 +358,16 @@ class MarketMixin:
                 return result
             match=matches[0]
             result["instrument"]={"id":str(match["instrument_id"]),"isin":match["isin"]}
+            # A historical query uses both the trading day and the recorded
+            # observation timestamp, so a later correction cannot enter the sample.
+            day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
+            cutoff=dt.datetime.combine(day_limit,dt.time.min,tzinfo=IST)
             rows=q(c,"""SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close,volume
                 FROM gb_market.daily_observations WHERE instrument_id=:i AND provider='yahoo'
-                  AND trade_day<:today AND observed_at<=now()
+                  AND trade_day<:day_limit AND observed_at<=now()
+                  AND (CAST(:cutoff AS timestamptz) IS NULL OR observed_at<:cutoff)
                 ORDER BY trade_day DESC,observed_at DESC LIMIT :n""",
-                i=match["instrument_id"],today=dt.datetime.now(IST).date(),n=history_limit).mappings().all()
+                i=match["instrument_id"],day_limit=day_limit,cutoff=cutoff if through_day else None,n=history_limit).mappings().all()
         bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None}

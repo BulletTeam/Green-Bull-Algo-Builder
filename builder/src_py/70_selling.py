@@ -542,6 +542,12 @@ def basket_size_multiplier(cfg,prior_realized=0):
     return min(int(maximum),units)
 
 
+def basket_signal_exit_reason(reason,minute,entry,signal_minutes):
+    if reason is None and signal_minutes and minute>entry and minute in signal_minutes:
+        return "Signal Exit"
+    return reason
+
+
 def basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock):
     """Shared basket gross P&L threshold decision, independent of fill source."""
     if sl_b > 0 and mtm <= -sl_b:
@@ -871,8 +877,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                         trig=valid and abs(nd)>R["adj_delta"]
                     if trig:
                         roll_pending=(ce[0] if pc<pp else pe[0],max(pc,pp),t)
-            if xset and t > te and t in xset and not done_reason:
-                done_reason = "Signal Exit"
+            done_reason = basket_signal_exit_reason(done_reason,t,te,xset)
             if done_reason:
                 break
         if now is not None and not done_reason and t_end < sqt:

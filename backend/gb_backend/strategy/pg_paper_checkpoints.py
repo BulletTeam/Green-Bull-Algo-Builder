@@ -297,9 +297,11 @@ class PgPaperCheckpoints:
                 if self.run_id is not None or sess["status"]!="running":raise ValueError("invalid new run")
                 route=self.binding
                 with self.auth.paper_worker_workspace(self.owner) as c:
-                    if self.saved_revision is not None:
-                        from .pg_strategy_library import lock_active_revision
-                        lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision)
+                    if self.saved_revision is None:raise Denied("not_found")
+                    from .pg_strategy_library import lock_active_revision
+                    lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision,instrument=sess["inst"])
+                    snapshot["saved_strategy_revision"]=self.saved_revision
+                    raw=encode()
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,
@@ -311,6 +313,7 @@ class PgPaperCheckpoints:
                       backup=UUID(route["backup_account_id"]) if route["backup_account_id"] else None,
                       execution=UUID(route["execution_account_id"]),route=json.dumps(route),
                       digest=sess["replay_data_sha256"],snapshot=raw,slot=slot)
+                sess["saved_strategy_revision"]=self.saved_revision
                 self.run_id,self.version=run_id,1
             else:
                 if self.run_id!=run_id:raise ValueError("run not initialized")
