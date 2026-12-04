@@ -921,3 +921,7 @@ The trusted-host `review_confirmed_basket_exit` evaluates a fixed-size, same-ses
 ### Residual basket exit review
 
 After a verified whole-basket exit trigger, subsequent confirmed exit fills no longer make the residual review unavailable. The original entry notional and quantity are reconstructed from immutable fill markers; historical trigger replay stops before the first reduction. The same trigger can then be reviewed for the remaining whole-lot legs only, even if premiums recover. Reductions before or in the trigger minute, inconsistent marker quantities, pending orders and insufficient post-exit bars block review. No order is automatically sent.
+
+## Canonical source cleanup
+
+Confirmed single-leg and basket exit reviews now share one immutable strategy-revision gate, latest-observation cutoff and timeframe-lock normalization path in `pg_order_lifecycle.py`. Existing Paper/Live boundaries remain unchanged. The backend package regression scans canonical Python namespaces (including assembled Builder fragments) for silently shadowed declarations, and reports substantial identical executable AST bodies for review. Generated artifacts and flat compatibility aliases are not independent implementations. This is a scoped cleanup, not certification that every language or runtime path is duplicate-free.
