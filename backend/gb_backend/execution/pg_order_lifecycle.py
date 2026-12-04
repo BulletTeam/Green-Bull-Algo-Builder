@@ -784,18 +784,42 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cs=cases[0]
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
-    if (cfg["size"]["mode"]!="fixed" or R["auto_hedge"] or R["reentry_max"]
+    if (cfg["size"]["mode"]!="fixed" or R["reentry_max"] or R["auto_hedge"] and R["adjust"]
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_basket_rules_require_replay")
-    if (not isinstance(leg_ids,list) or len(leg_ids)!=len(cfg["legs"])
+    actual={l["leg_id"]:l for l in state["legs"]}
+    mult=engine.basket_size_multiplier(cfg)
+    specs=cfg["legs"]
+    if R["auto_hedge"]:
+        from hashlib import sha256
+        from .strategy_model_orders import auto_hedge_entry_specs
+        plan=_live_run(c,owner,run_id)["snapshot"].get("_initial_basket_plan") or {}
+        candidates=plan.get("auto_hedge_candidates")
+        try:
+            if (not isinstance(candidates,list) or
+                    sha256(json.dumps(candidates,sort_keys=True,separators=(",",":"),
+                    allow_nan=False).encode()).hexdigest()!=plan["digest"]):
+                return blocked("auto_hedge_checkpoint_unavailable")
+            by_id=auto_hedge_entry_specs(engine,cfg,candidates)
+            if set(actual)!=set(by_id):return blocked("auto_hedge_completion_required")
+            for d in candidates:
+                leg=actual[d["candidate_id"]]
+                if (leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
+                        or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items()
+                               if k!="data_provider")):
+                    return blocked("auto_hedge_completion_required")
+            if not isinstance(leg_ids,list) or {str(x) for x in leg_ids}!=set(by_id):
+                return blocked("auto_hedge_mapping_unavailable")
+            specs=[by_id[str(lid)] for lid in leg_ids]
+        except (KeyError,TypeError,ValueError,InvalidOperation,ZeroDivisionError):
+            return blocked("auto_hedge_checkpoint_unavailable")
+    if (not isinstance(leg_ids,list) or len(leg_ids)!=len(specs)
             or len(leg_ids)!=len(state["legs"]) or not all(isinstance(x,UUID) for x in leg_ids)
             or len(set(leg_ids))!=len(leg_ids)):
         raise ValueError("invalid basket leg mapping")
-    actual={l["leg_id"]:l for l in state["legs"]}
     if set(actual)!={str(x) for x in leg_ids}:raise ValueError("basket leg scope mismatch")
-    mult=engine.basket_size_multiplier(cfg)
     keys=set();selected=[]
-    for lid,spec in zip(leg_ids,cfg["legs"]):
+    for lid,spec in zip(leg_ids,specs):
         leg=actual[str(lid)];contract=leg["contract_identity"]
         qty=leg["remaining_quantity"]
         if (qty<0 or qty%contract["lot_size"] or leg["entry_quantity"]-qty!=leg["closed_quantity"]

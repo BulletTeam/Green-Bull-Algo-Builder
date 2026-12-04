@@ -192,12 +192,17 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                 return blocked("roll_completion_required")
             closed={p["close_leg_id"] for p in _live_run(c,owner,run_id)["snapshot"].get("_basket_roll_history",[])+[plan]}
             review_legs=[l for l in review_legs if l["leg_id"] not in closed]
-        if len(cases[0]["legs"])!=len(review_legs):
-            return blocked("case_leg_mapping_unavailable")
         case=cases[0]
+        auto_hedge=bool(len(case["legs"])>1 and case["basket"].get("auto_hedge"))
+        if not auto_hedge and len(case["legs"])!=len(review_legs):
+            return blocked("case_leg_mapping_unavailable")
         conditional=any(x.get("on",True) for x in case["exit"])
         ordered=[]
-        for spec in case["legs"]:
+        if auto_hedge:
+            # The ledger validates the immutable auto-hedge candidate plan,
+            # including generated protective legs absent from saved specs.
+            ordered=review_legs
+        for spec in ([] if auto_hedge else case["legs"]):
             matches=[l for l in review_legs if l["entry_side"]==spec["action"].lower()
                      and l["contract_identity"]["option_type"]==spec["opt"]]
             if len(matches)!=1 or matches[0] in ordered:
