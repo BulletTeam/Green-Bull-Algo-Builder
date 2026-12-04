@@ -274,6 +274,47 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
                                       route=route,contracts=contracts,now=now)
 
 
+def auto_hedge_entry_specs(engine,cfg,candidates):
+    """Validate the exact shared evaluator's simple protective wing basket.
+
+    One core short per CE/PE, generated protective longs, no dynamic roll
+    or re-entry. Contract selection itself remains in the existing Builder.
+    Coverage uses units (not assumed identical lots) and exact expiry.
+    """
+    rules=cfg["rules"]
+    specs=cfg["legs"]
+    if (cfg["size"]["mode"]!="fixed" or not rules["auto_hedge"] or rules["adjust"]
+            or rules["reentry_max"] or len(specs)!=2
+            or any(s["act"]!="SELL" or s["role"]!="core" or s["sl"] or s["tp"]
+                   or s["be"] or s["trail"] or s["tg"].get("on") for s in specs)
+            or sorted(s["opt"] for s in specs)!=["CE","PE"]):
+        raise ValueError("unsupported auto hedge rules")
+    if len(candidates)!=4 or len({d["candidate_id"] for d in candidates})!=4:
+        raise ValueError("incomplete auto hedge basket")
+    mult=engine.basket_size_multiplier(cfg)
+    result={}
+    for spec in specs:
+        typ=spec["opt"]
+        shorts=[d for d in candidates if d["side"]=="sell" and d["contract"]["option_type"]==typ]
+        wings=[d for d in candidates if d["side"]=="buy" and d["contract"]["option_type"]==typ]
+        if len(shorts)!=1 or len(wings)!=1:raise ValueError("ambiguous auto hedge leg")
+        short,wing=shorts[0],wings[0]
+        sc,wc=short["contract"],wing["contract"]
+        n=short["quantity"];h=wing["quantity"];lot=wc["lot_size"]
+        if (n!=spec["lots"]*mult*sc["lot_size"] or sc["expiry"]!=wc["expiry"]
+                or sc["exchange"]!=wc["exchange"] or sc["groww_symbol"]==wc["groww_symbol"]
+                or type(lot) is not int or lot<=0 or h%lot or h<n
+                or (positive(wc["strike"])<=positive(sc["strike"]) if typ=="CE"
+                    else positive(wc["strike"])>=positive(sc["strike"]))):
+            raise ValueError("unverified protective coverage")
+        expected=((spec["lots"]*sc["lot_size"]+lot-1)//lot)*mult*lot
+        if h!=expected:raise ValueError("auto hedge quantity mismatch")
+        result[short["candidate_id"]]=spec
+        result[wing["candidate_id"]]=dict(act="BUY",opt=typ,role="hedge",lots=h//(mult*lot),
+            exp=spec["exp"],sl=0,tp=0,be=None,trail=None,tg={"on":False})
+    return result
+
+
 def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,basket_prefix=False):
     """Trusted host, read-only first-entry review for a stopped Live run.
 
@@ -324,11 +365,20 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if len(cases)!=1 or st["general"]["size_mode"]!="fixed":
         return blocked("initial_fixed_case_required")
     case=cases[0]
+    auto_hedge=False
     if len(case["legs"])>1:
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
-        if rules["adjust"] or rules["auto_hedge"] or rules["reentry_max"]:
+        auto_hedge=bool(rules["auto_hedge"])
+        if rules["reentry_max"] or auto_hedge and rules["adjust"]:
             return blocked("dynamic_basket_requires_fill_replay")
+        if rules["adjust"]:
+            if (not 1<=int(rules["adj_max"])<=16 or
+                    any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+                    or any(x.get("on",True) for x in case["exit"])
+                    or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
+                    or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
+                return blocked("dynamic_basket_requires_fill_replay")
     try:
         trades=engine.clean(engine.paper_eval(dataset,st,cutoff))
         if not trades:return blocked("awaiting_entry_signal")
@@ -339,15 +389,19 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
                            closed=[],today=trades),contracts,exchange)
     except (ValueError,KeyError,TypeError,OverflowError,IndexError):
         return blocked("entry_model_evidence_unavailable")
-    if (not orders or len(orders)!=len(case["legs"]) or
+    if (not orders or (not auto_hedge and len(orders)!=len(case["legs"])) or
             any(d["event"]["phase"]!="entry" or d["event"]["minute"]!=cutoff-1
                 for d in orders.values())):
         return blocked("initial_entry_model_not_pristine")
     candidates=[dict(candidate_id=str(key),contract=d["contract"],side=d["side"],
                      quantity=d["quantity"],signal_minute=d["event"]["minute"])
                 for key,d in orders.items()]
+    if auto_hedge:
+        try:auto_hedge_entry_specs(engine,cfg,candidates)
+        except (ValueError,KeyError,TypeError,InvalidOperation,ZeroDivisionError):
+            return blocked("auto_hedge_entry_unavailable")
     return dict(base,state="initial_entry_signal_review",candidates=candidates,
-                session_day=state["session_day"])
+                session_day=state["session_day"],**({"auto_hedge":True} if auto_hedge else {}))
 
 
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
@@ -397,6 +451,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         if state["legs"]:return blocked("initial_entry_requires_empty_ledger")
         plan=dict(digest=digest,decision_minute=candidates[0]["signal_minute"]+1,
                   reserved_at=now.isoformat())
+        if review.get("auto_hedge"):plan["auto_hedge_candidates"]=candidates
         index=0
     else:
         if plan["digest"]!=digest:return blocked("basket_entry_plan_changed")

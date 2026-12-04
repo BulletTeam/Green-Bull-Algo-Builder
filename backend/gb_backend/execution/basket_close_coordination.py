@@ -15,6 +15,7 @@ from .pg_order_lifecycle import (
     _live_run, read_live_run_state, review_confirmed_basket_exit,
     stage_live_order_attempt, review_confirmed_single_leg_exit, _normalized_review_settings,
     _confirmed_review_state, _confirmed_observations_at, _run_contract, q, read_live_attempt,
+    confirmed_delta_inputs,
 )
 
 
@@ -180,9 +181,67 @@ def _replacement_contract(instrument,catalog,model,old,quantity,session_day):
     return contract
 
 
+
+def _roll_history(c,owner,run_id,state,plans,now):
+    """Validate completed roll prefix; return closed IDs and original entry time.
+
+    Only append-only observed fills count. Later attempts may exist, but
+    cannot rewrite a prior close, replacement or original entry basis.
+    """
+    if not plans or len(plans)>16:raise ValueError("invalid roll history")
+    actual={l["leg_id"]:l for l in state["legs"]}
+    original=set(plans[0]["basis"]);known=set(original);closed=set()
+    markers=state["markers"]
+    initial=[datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+             for m in markers if m["kind"]=="entry" and m["leg_id"] in original]
+    if not initial or len({(t.date(),t.hour,t.minute) for t in initial})!=1:
+        raise ValueError("staggered original entry")
+    last=max(initial)
+    for plan in plans:
+        old=plan["close_leg_id"];new=plan["replacement_leg_id"];qty=plan["quantity"]
+        if (set(plan["basis"])!=known or old not in known-closed or new in known
+                or new not in actual or qty<=0):
+            raise ValueError("roll history identity conflict")
+        if any(_roll_leg_basis(actual[lid])!=basis for lid,basis in plan["basis"].items()):
+            raise ValueError("roll history basis conflict")
+        prefix=[m for m in markers if m["leg_id"] in known and
+                (m["kind"]=="entry" or m["kind"]=="exit" and m["leg_id"] in closed)]
+        if _roll_digest(prefix)!=plan["entry_markers_digest"]:
+            raise ValueError("roll history marker conflict")
+        a=actual[old];b=actual[new];exits=a["exit_attempts"]
+        entry_id=uuid5(run_id,"initial-entry:"+new)
+        entry=read_live_attempt(c,owner,entry_id)
+        if (len(exits)!=1 or exits[0]["binding_id"]!=plan["close_attempt_id"]
+                or not exits[0]["terminal"] or exits[0]["requested_quantity"]!=qty
+                or exits[0]["filled_quantity"]!=qty or a["remaining_quantity"]
+                or a["closed_quantity"]!=qty or a["entry_quantity"]!=qty
+                or entry["run_id"]!=run_id or str(entry["leg_id"])!=new or entry["event_index"]!=0
+                or entry["contract"]!=plan["replacement_contract"]
+                or b["contract_identity"]!=plan["replacement_contract"]
+                or b["entry_side"]!="sell" or b["entry_quantity"]!=qty
+                or entry["terms"]["quantity"]!=qty or entry["terms"]["side"]!="sell"):
+            raise ValueError("roll history fill conflict")
+        exits=[m for m in markers if m["leg_id"]==old and m["kind"]=="exit"]
+        entries=[m for m in markers if m["leg_id"]==new and m["kind"]=="entry"]
+        started=datetime.fromisoformat(plan["reserved_at"])
+        if (started<=last or started>now or not exits or not entries
+                or sum(m["quantity"] for m in exits)!=qty or sum(m["quantity"] for m in entries)!=qty
+                or any(m["binding_id"]!=plan["close_attempt_id"] or
+                       not started<=datetime.fromisoformat(m["timestamp"])<=now for m in exits)):
+            raise ValueError("roll history chronology conflict")
+        last_close=max(datetime.fromisoformat(m["timestamp"]) for m in exits)
+        if any(m["binding_id"]!=str(entry_id) or
+               not last_close<=datetime.fromisoformat(m["timestamp"])<=now for m in entries):
+            raise ValueError("roll history chronology conflict")
+        last=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST) for m in entries)
+        minute=(last.date()-date(1970,1,1)).days*1440+last.hour*60+last.minute
+        if minute!=plan["decision_minute"]:raise ValueError("staggered roll requires replay")
+        known.add(new);closed.add(old)
+    return original,known,closed,max(initial),last
+
 def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
-                              spot_samples,dataset,route,limit_evidence,catalog):
-    """First roll reservation on a stopped observation run, no dispatch.
+                              spot_samples,dataset,route,limit_evidence,catalog,advance=False):
+    """First or explicitly advanced roll reservation on a stopped observation run, no dispatch.
 
     Pin the shared next-open model choice with the first close reservation.
     Only exact full, terminal broker fills unlock one replacement reservation.
@@ -208,10 +267,28 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     day=(local.date()-date(1970,1,1)).days*1440
     minute=day+local.hour*60+local.minute
     plan=run["snapshot"].get("_first_basket_roll")
+    history=run["snapshot"].get("_basket_roll_history",[])
+    if history and not plan:return result("roll_ledger_conflict")
+    closed=set()
+    if history:
+        try:
+            _,_,closed,_,_=_roll_history(c,owner,run_id,state,history,now)
+        except (KeyError,TypeError,ValueError,InvalidOperation):
+            return result("roll_ledger_conflict")
+    previous=plan
+    if plan is not None and advance and any(l["leg_id"]==plan["replacement_leg_id"] for l in state["legs"]):
+        try:
+            _,known,closed,_,_=_roll_history(c,owner,run_id,state,history+[plan],now)
+        except (KeyError,TypeError,ValueError,InvalidOperation):
+            return result("roll_completion_required")
+        if known!={l["leg_id"] for l in state["legs"]}:return result("roll_ledger_conflict")
+        plan=None
     if plan is None:
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return result("one_basket_case_required")
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
+        if not 1<=int(cfg["rules"]["adj_max"])<=16 or len(history)+(previous is not None)>=int(cfg["rules"]["adj_max"]):
+            return result("roll_budget_exhausted")
         if (any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
                 or any(x.get("on",True) for x in cases[0]["exit"])):
             return result("competing_roll_rules_require_replay")
@@ -224,14 +301,14 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         if not day+555<=minute<day+930:return result("outside_regular_session")
         time_stop=int(float(cases[0].get("time_stop",0) or 0))
         if time_stop>0:
-            entry=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+            entry=min(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
                       for m in state["markers"] if m["kind"]=="entry")
             if minute>=day+entry.hour*60+entry.minute+time_stop:return result("roll_window_expired")
         legs={l["leg_id"]:l for l in state["legs"]}
-        if (state["recorded_attempts"]!=len(legs) or not legs
+        if (state["recorded_attempts"]!=len(legs)+len(closed) or not legs
                 or any(l["exit_attempts"] or l["entry_quantity"]<=0
                        or l["remaining_quantity"]!=l["entry_quantity"] or l["closed_quantity"]
-                       or l["state"]!="open" for l in legs.values())):
+                       or l["state"]!="open" for lid,l in legs.items() if lid not in closed)):
             return result("roll_original_basis_unavailable")
         old=legs[review["close_leg_id"]]
         quantity=review["quantity"]
@@ -241,7 +318,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         replacement=_replacement_contract(run["instrument"],catalog,review["replacement"],
                                           old["contract_identity"],quantity,state["session_day"])
         if replacement is None:return result("replacement_contract_unavailable")
-        if any(l["contract_identity"]==replacement for l in legs.values()):
+        if any(l["contract_identity"]==replacement for lid,l in legs.items() if lid not in closed):
             return result("replacement_contract_already_present")
         candidate=dict(leg_id=old["leg_id"],contract=old["contract_identity"],side="buy",quantity=quantity)
         close=_reserve_reviewed_exit(c,owner,run_id,state,candidate,
@@ -254,13 +331,25 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
             trigger_minute=review["trigger_minute"],selection_minute=review["selection_minute"],
             reserved_at=now.isoformat(),basis={lid:_roll_leg_basis(l) for lid,l in legs.items()},
             entry_markers_digest=_roll_digest(state["markers"]))
-        changed=q(c,"""UPDATE gb_private.strategy_runs
-            SET snapshot=jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
-                version=version+1,updated_at=clock_timestamp()
-            WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
-              AND status='interrupted' AND stop_requested
-              AND NOT (snapshot ? '_first_basket_roll') RETURNING version""",
-            u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
+        if previous is None:
+            changed=q(c,"""UPDATE gb_private.strategy_runs
+                SET snapshot=jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
+                    version=version+1,updated_at=clock_timestamp()
+                WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+                  AND status='interrupted' AND stop_requested
+                  AND NOT (snapshot ? '_first_basket_roll') RETURNING version""",
+                u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
+        else:
+            changed=q(c,"""UPDATE gb_private.strategy_runs
+                SET snapshot=jsonb_set(jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
+                    '{_basket_roll_history}',CAST(:h AS jsonb)),
+                    version=version+1,updated_at=clock_timestamp()
+                WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+                  AND status='interrupted' AND stop_requested
+                  AND snapshot->'_first_basket_roll'=CAST(:prior AS jsonb) RETURNING version""",
+                u=owner,r=run_id,p=json.dumps(plan,allow_nan=False),
+                prior=json.dumps(previous,allow_nan=False),
+                h=json.dumps(history+[previous],allow_nan=False)).scalar()
         if changed is None:raise ValueError("roll checkpoint conflict")
         return dict(close,roll_phase="close_reserved")
 
@@ -270,16 +359,17 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     original_ids=set(plan["basis"])
     if set(legs) not in (original_ids,original_ids|{new_id}):
         return result("roll_ledger_conflict")
-    if state["recorded_attempts"]!=len(legs)+1:
+    if state["recorded_attempts"]!=len(legs)+len(closed)+1:
         return result("roll_ledger_conflict")
     if any(_roll_leg_basis(legs[lid])!=basis for lid,basis in plan["basis"].items()):
         return result("roll_ledger_conflict")
-    entry_markers=[m for m in state["markers"] if m["kind"]=="entry" and m["leg_id"] in original_ids]
+    entry_markers=[m for m in state["markers"] if m["leg_id"] in original_ids and
+                   (m["kind"]=="entry" or m["kind"]=="exit" and m["leg_id"] in closed)]
     if _roll_digest(entry_markers)!=plan["entry_markers_digest"]:
         return result("roll_ledger_conflict")
     if any(legs[lid]["exit_attempts"] or legs[lid]["closed_quantity"]
            or legs[lid]["remaining_quantity"]!=legs[lid]["entry_quantity"]
-           for lid in original_ids-{old_id}):
+           for lid in original_ids-{old_id}-closed):
         return result("roll_ledger_conflict")
     old=legs[old_id];exits=old["exit_attempts"]
     if len(exits)!=1 or exits[0]["binding_id"]!=plan["close_attempt_id"]:
@@ -291,7 +381,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         return result("roll_close_partial_requires_review")
     if not _confirmed_observations_at(c,owner,run_id,now):
         return result("roll_observation_unavailable")
-    close_markers=[m for m in state["markers"] if m["kind"]=="exit"]
+    close_markers=[m for m in state["markers"] if m["kind"]=="exit" and m["leg_id"] not in closed]
     started=datetime.fromisoformat(plan["reserved_at"])
     if (not close_markers or sum(m["quantity"] for m in close_markers)!=quantity
             or any(m["leg_id"]!=old_id or m["binding_id"]!=plan["close_attempt_id"]
@@ -327,11 +417,11 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     return dict(reserved,roll_phase="replacement_reserved")
 
 
-def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
+def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples=None):
     """Read confirmed first-roll basis and review final time exit/residuals.
 
-    This covers one completed roll with no competing risk/condition or leg
-    exits. No fabricated candles, retrospective orders or second roll.
+    This covers a bounded chain of completed premium-ratio/delta rolls without
+    competing risk/condition or leg exits. No fabricated candles or fills.
     The original time-stop clock is retained, never restarted on replacement.
     """
     from decimal import localcontext
@@ -354,38 +444,21 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
     if len(cases)!=1:return blocked("one_basket_case_required")
     case=cases[0];cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
     rules=cfg["rules"];X=cfg["exit"]
-    if (not rules["adjust"] or int(rules["adj_max"])!=1 or rules["auto_hedge"] or rules["reentry_max"]
+    if (not rules["adjust"] or not 1<=int(rules["adj_max"])<=16 or rules["auto_hedge"] or rules["reentry_max"]
             or cfg["size"]["mode"]!="fixed"
             or any(X[k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
             or any(x.get("on",True) for x in case["exit"])
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_post_roll_rules_require_replay")
-    old_id=plan["close_leg_id"];new_id=plan["replacement_leg_id"]
+    plans=run["snapshot"].get("_basket_roll_history",[])+[plan]
     actual={l["leg_id"]:l for l in state["legs"]}
-    original=set(plan["basis"])
-    if set(actual)!=original|{new_id} or len(original)!=len(cfg["legs"]):
+    try:
+        original,known,closed,initial_stamp,fill_stamp=_roll_history(c,owner,run_id,state,plans,now)
+    except (KeyError,TypeError,ValueError,InvalidOperation):
         return blocked("roll_completion_required")
-    if any(_roll_leg_basis(actual[lid])!=basis for lid,basis in plan["basis"].items()):
+    if set(actual)!=known or len(original)!=len(cfg["legs"]) or len(plans)>int(rules["adj_max"]):
         return blocked("roll_ledger_conflict")
     if state["recorded_attempts"]!=len(actual)+sum(len(l["exit_attempts"]) for l in actual.values()):
-        return blocked("roll_ledger_conflict")
-    old=actual[old_id];new=actual[new_id];quantity=plan["quantity"]
-    exits=old["exit_attempts"]
-    if (len(exits)!=1 or exits[0]["binding_id"]!=plan["close_attempt_id"]
-            or not exits[0]["terminal"] or exits[0]["requested_quantity"]!=quantity
-            or exits[0]["filled_quantity"]!=quantity or old["remaining_quantity"]
-            or old["closed_quantity"]!=quantity):
-        return blocked("roll_close_partial_requires_review")
-    entry_id=uuid5(run_id,"initial-entry:"+new_id)
-    attempt=read_live_attempt(c,owner,entry_id)
-    if (attempt["run_id"]!=run_id or str(attempt["leg_id"])!=new_id or attempt["event_index"]!=0
-            or attempt["contract"]!=plan["replacement_contract"]
-            or new["contract_identity"]!=plan["replacement_contract"]
-            or new["entry_side"]!="sell" or new["entry_quantity"]!=quantity
-            or attempt["terms"]["quantity"]!=quantity or attempt["terms"]["side"]!="sell"):
-        return blocked("roll_replacement_partial_requires_review")
-    original_markers=[m for m in state["markers"] if m["kind"]=="entry" and m["leg_id"] in original]
-    if _roll_digest(original_markers)!=plan["entry_markers_digest"]:
         return blocked("roll_ledger_conflict")
     if not _confirmed_observations_at(c,owner,run_id,now):return blocked("roll_observation_unavailable")
     day=(local.date()-date(1970,1,1)).days*1440
@@ -396,27 +469,19 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
         return stamp
     def minute_of(stamp):return day+stamp.hour*60+stamp.minute
     try:
-        initial_minutes={minute_of(time_of(m)) for m in original_markers}
-        if len(initial_minutes)!=1:return blocked("staggered_basket_entry_requires_replay")
-        initial=next(iter(initial_minutes))
-        started=datetime.fromisoformat(plan["reserved_at"])
-        closes=[m for m in state["markers"] if m["leg_id"]==old_id and m["kind"]=="exit"]
-        replacements=[m for m in state["markers"] if m["leg_id"]==new_id and m["kind"]=="entry"]
-        if (not closes or not replacements or sum(m["quantity"] for m in closes)!=quantity
-                or sum(m["quantity"] for m in replacements)!=quantity
-                or any(m["binding_id"]!=plan["close_attempt_id"] or time_of(m)<started for m in closes)):
-            return blocked("roll_fill_timeline_conflict")
-        last_close=max(time_of(m) for m in closes)
-        if any(m["binding_id"]!=str(entry_id) or time_of(m)<last_close for m in replacements):
-            return blocked("roll_fill_timeline_conflict")
-        fill_minute=max(minute_of(time_of(m)) for m in replacements)
-        if fill_minute!=plan["decision_minute"]:return blocked("staggered_roll_requires_replay")
+        if initial_stamp.date()!=local.date() or fill_stamp.date()!=local.date():
+            return blocked("session_changed")
+        initial=minute_of(initial_stamp);fill_minute=minute_of(fill_stamp)
         first=fill_minute+1
         square=day+engine.hm(X["time"])
         stop=int(float(case.get("time_stop",0) or 0))
         if stop>0:square=min(square,initial+stop)
         if square<=fill_minute:return blocked("roll_completed_after_exit_deadline")
-        active=[l for lid,l in actual.items() if lid!=old_id]
+        active=[l for lid,l in actual.items() if lid not in closed]
+        if len(active)!=len(cfg["legs"]):return blocked("roll_ledger_conflict")
+        if sorted((l["entry_side"],l["contract_identity"]["option_type"]) for l in active)!=sorted(
+                (l["act"].lower(),l["opt"]) for l in cfg["legs"]):
+            return blocked("roll_ledger_conflict")
         entry_cost={};entry_qty={};exit_qty={}
         for m in state["markers"]:
             lid=m["leg_id"];stamp=time_of(m)
@@ -429,7 +494,7 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
                     entry_cost[lid]=entry_cost.get(lid,Decimal(0))+Decimal(m["premium"])*qty
             elif m["kind"]=="exit":
                 exit_qty[lid]=exit_qty.get(lid,0)+qty
-                if lid!=old_id and minute_of(stamp)<=square:
+                if lid not in closed and minute_of(stamp)<=square:
                     return blocked("roll_reduction_before_verified_exit")
             else:raise ValueError("invalid roll marker")
         if any(entry_qty.get(l["leg_id"])!=l["entry_quantity"]
@@ -456,16 +521,30 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
                 ctx.prec=40
                 # Replay at each completed bar before any final reduction:
                 # actual realized roll gain plus actual entry basis of survivors.
-                gross=Decimal(old["realized_gross"])+sum(
+                gross=sum((Decimal(actual[lid]["realized_gross"]) for lid in closed),Decimal(0))+sum(
                     ((prices[(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"])]
                       *l["entry_quantity"]-entry_cost[l["leg_id"]])*(1 if l["entry_side"]=="buy" else -1)
                      for l in active),Decimal(0))
             if not isfinite(float(gross)):return blocked("invalid_post_roll_mark")
         except (InvalidOperation,ValueError,TypeError,OverflowError):
             return blocked("invalid_post_roll_mark")
-        series.append((row[0],gross))
+        series.append((row[0],gross,prices))
     peak=None
-    for minute,gross in series:
+    remaining_rolls=len(plans)<int(rules["adj_max"])
+    delta_required=remaining_rolls and rules["adj_delta"]>0
+    spot_closes={};delta_legs={};delta_lot=None
+    mult=engine.basket_size_multiplier(cfg)
+    mapping=[]
+    if remaining_rolls:
+        for spec in cfg["legs"]:
+            matches=[l for l in active if l["entry_side"]==spec["act"].lower()
+                     and l["contract_identity"]["option_type"]==spec["opt"]]
+            if len(matches)!=1:return blocked("adjustment_core_mapping_unavailable")
+            mapping.append((matches[0],spec))
+        if delta_required:
+            spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,mapping,
+                spot_samples,day,cutoff,local.date())
+    for minute,gross,prices in series:
         peak=gross if peak is None else max(peak,gross)
         if minute>=square:
             candidates=[]
@@ -478,6 +557,31 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now):
             return dict(base,state="basket_exit_signal_review",reason="Square-off",trigger_minute=minute,
                 historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),
                 residual_review=any(l["closed_quantity"] for l in active),condition_evidence="not_required",
-                completed_rolls=1,legs=candidates)
+                completed_rolls=len(plans),legs=candidates)
+        if remaining_rolls and (not cfg["entry"].get("end_time") or
+                minute<day+engine.entry_window_minute(cfg["entry"]["end_time"])):
+            legs=[]
+            for leg,spec in mapping:
+                ident=leg["contract_identity"]
+                legs.append(dict(act=spec["act"],role=spec["role"],opt=spec["opt"],
+                    leg_id=leg["leg_id"],last=float(prices[(ident["exchange"],ident["groww_symbol"])]),
+                    qty=leg["entry_quantity"]))
+            if delta_required:
+                if delta_lot is None:return blocked("adjustment_delta_evidence_required")
+                for leg in legs:leg.update(delta_legs[leg["leg_id"]])
+            try:
+                signal=engine.basket_adjustment_trigger(legs,rules,delta_lot or 1,mult,minute,
+                    lambda:spot_closes.get(minute),require_delta=delta_required)
+            except (ValueError,OverflowError,ZeroDivisionError):
+                return blocked("adjustment_delta_evidence_required")
+            if signal is not None:
+                if any(l["closed_quantity"] for l in active):
+                    return blocked("roll_reduction_before_verified_exit")
+                winner,target,trigger=signal
+                return dict(base,state="basket_adjustment_signal_review",reason="Adjust (roll)",
+                    trigger_minute=trigger,historical_trigger=trigger<cutoff-1,
+                    adjustment_leg_id=winner["leg_id"],adjustment_target_premium=target,
+                    adjustment_quantity=winner["qty"],completed_rolls=len(plans),
+                    gross=str(gross),peak_gross=str(peak),condition_evidence="not_required",legs=[])
     return dict(base,state="awaiting_basket_exit_signal",gross=str(series[-1][1]),peak_gross=str(peak),
-                completed_rolls=1,condition_evidence="not_required",legs=[])
+                completed_rolls=len(plans),condition_evidence="not_required",legs=[])
