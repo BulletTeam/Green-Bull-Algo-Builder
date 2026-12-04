@@ -536,6 +536,77 @@ def exercise_observed_orders(pools,u,v):
             stage_live_order_attempt(c,u,basket_run,aid,lid,0,expected,basket_catalog)
             observe_fixture(aid,expected,price,1,stamp)
         basket_minute=(stamp.astimezone(IST).date()-datetime(1970,1,1).date()).days*1440+600
+        # Actual shared entry evaluator + disposable PG serial reservation:
+        # reserve the buy first, then advance only on complete actual evidence.
+        from gb_backend.execution.strategy_model_orders import review_initial_live_entry,reserve_initial_live_entry
+        sequence_settings=dict(general=dict(tf=1,lots=2,size_mode="fixed",
+            win_from="09:15",win_to="14:30",sqoff="15:20",max_trades=1,slip=0),
+            cases=[dict(on=True,trigger="time",entry_time="10:00",entry=[],exit=[],
+                legs=[dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none")),
+                      dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])])
+        seq_saved=save_strategy(c,u,"Serial basket fixture","N50",sequence_settings)
+        seq_run=uuid.uuid4()
+        seq_args=dict(run_args,strategy_id=uuid.UUID(seq_saved["strategy_id"]),
+                      strategy_revision=seq_saved["snapshot_hash"])
+        seq_snapshot=register_live_observation_run(c,u,seq_run,**seq_args)
+        d=basket_minute//1440;expiry=gb.day_int("2026-12-10")
+        dataset=gb.Data()
+        dataset.t=gb.np.arange(d*1440+555,basket_minute+1,dtype="int64")
+        n=len(dataset.t)
+        dataset.o=dataset.c=gb.np.full(n,25000.)
+        dataset.h=dataset.o+1;dataset.l=dataset.o-1;dataset.v=gb.np.full(n,10.)
+        dataset._bars={};dataset._cache={}
+        gb._spot_finish(dataset,lambda *args:None,view=True);dataset.base=1
+        def constant(price):
+            a=gb.np.full(n,float(price))
+            return dataset.t,a,a,a,a
+        dataset.opt={(expiry,"CE",25000.):constant(100),(expiry,"PE",25000.):constant(50)}
+        dataset.opt_liq={k:(gb.np.full(n,100.),None,1) for k in dataset.opt}
+        dataset.opt_contract_lot={k:1 for k in dataset.opt}
+        dataset.exp_lot={expiry:1};dataset.exp_range={expiry:(int(dataset.t[0]),int(dataset.t[-1]))}
+        dataset.strikes={};gb._opt_finish(dataset,lambda *args:None)
+        dataset._strict_paper=True;dataset._basket_catalog_strikes=dataset.strikes.copy()
+        seq_contracts=[dict(expiry="2026-12-10",option_type=typ,strike="25000",
+            lot_size=1,tick_size=".05",groww_symbol=symbol,exchange_token=token)
+            for typ,symbol,token in (("CE","NSE-NIFTYTEST","2"),("PE","NSE-NIFTYPE","3"))]
+        decision=stamp+timedelta(minutes=1)
+        review=review_initial_live_entry(c,u,seq_run,engine=gb,dataset=dataset,
+            route=route,contracts=seq_contracts,now=decision)
+        assert review["state"]=="initial_entry_signal_review",review
+        by_side={x["side"]:x for x in review["candidates"]}
+        assert set(by_side)=={"buy","sell"}
+        def seq_reserve(side,when=decision,**changes):
+            candidate=by_side[side]
+            limit=dict(account_id=str(account),contract=candidate["contract"],
+                side=side,quantity=candidate["quantity"],product="MIS",
+                limit_price="50" if side=="buy" else "100",observed_at=when)
+            limit.update(changes)
+            return reserve_initial_live_entry(c,u,seq_run,engine=gb,dataset=dataset,
+                route=route,contracts=seq_contracts,now=when,limit_evidence=limit,catalog=basket_catalog)
+        assert seq_reserve("sell")["state"]=="stale_or_mismatched_execution_limit"
+        assert read_live_run_state(c,u,seq_run)["recorded_attempts"]==0
+        first=seq_reserve("buy")
+        assert first["state"]=="reserved_for_review" and first["terms"]["side"]=="buy",first
+        assert first["total_legs"]==2 and first["confirmed_legs"]==0
+        assert register_live_observation_run(c,u,seq_run,**seq_args)==seq_snapshot
+        assert seq_reserve("sell")["state"]=="pending_reconciliation"
+        assert read_live_run_state(c,u,seq_run)["markers"]==[]
+        partial=c.begin_nested()
+        observe_fixture(uuid.UUID(first["attempt_id"]),first["terms"],50,1,
+                        decision+timedelta(seconds=1),"CANCELLED")
+        assert seq_reserve("sell",decision+timedelta(seconds=3))["state"]=="basket_entry_partial_requires_review"
+        partial.rollback()
+        observe_fixture(uuid.UUID(first["attempt_id"]),first["terms"],50,2,decision+timedelta(seconds=1))
+        assert seq_reserve("sell",decision+timedelta(minutes=1))["state"]=="basket_entry_window_expired"
+        assert seq_reserve("sell",decision+timedelta(seconds=1))["state"]=="basket_entry_observation_unavailable"
+        second=seq_reserve("sell",decision+timedelta(seconds=3))
+        assert second["state"]=="reserved_for_review" and second["confirmed_legs"]==1,second
+        assert second["terms"]["side"]=="sell" and second["terms"]["quantity"]==2
+        assert seq_reserve("sell",decision+timedelta(seconds=4))["state"]=="pending_reconciliation"
+        observe_fixture(uuid.UUID(second["attempt_id"]),second["terms"],100,2,decision+timedelta(seconds=4))
+        complete=seq_reserve("sell",decision+timedelta(seconds=6))
+        assert complete["state"]=="basket_entry_complete" and complete["confirmed_legs"]==2,complete
+        assert not complete["live_orders_enabled"] and read_live_run_state(c,u,seq_run)["recorded_attempts"]==2
         # One saved single-leg condition strategy, same confirmed ledger and
         # actual shared signal evaluator; signal at completed 10:00 spot bar
         # becomes an exit-review trigger at 10:01, not an order/fill.
