@@ -13,4 +13,3 @@ function tabifyResults() {
   RES_TABS.forEach(([k, l, i]) => bar.append(h('button', {'data-k': k, html: ic(i) + '<span>' + l + '</span>', on: {click: () => pick(k)}})));
   root.innerHTML = ''; root.append(bar, ...Object.values(panels)); pick(RES_CUR);
 }
-(function () { const _rr = renderResults; window.renderResults = function (res) { _rr(res); try { tabifyResults(); } catch (e) { console.error(e); } }; })();

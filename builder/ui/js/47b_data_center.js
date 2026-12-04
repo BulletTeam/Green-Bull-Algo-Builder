@@ -1,16 +1,4 @@
-/* Data Center tab, extending the existing Data Manager without replacing its pages. */
-DMT.unshift(['dc', 'Data Center', 'data']);
-const dcPreviousRender = renderData;
-let dcRequestId = 0;
-renderData = async function () {
-  const request = ++dcRequestId;
-  const active = DMS.tab === 'dc';
-  await dcPreviousRender();
-  if (active && request === dcRequestId && DMS.tab === 'dc') {
-    const root = $('#t-data');
-    if (root && root.lastElementChild) await dcRender(root.lastElementChild);
-  }
-};
+/* Data Center rendering, called directly by the Data Manager. */
 async function dcFetch(path, action) {
   const opts = action ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action})} : {};
   const res = await fetch('/api/data-center/' + path, {...opts, cache:'no-store'});

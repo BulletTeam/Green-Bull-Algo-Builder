@@ -17199,6 +17199,11 @@ function grpTable(root, title, arr, note) {
   if (note) root.append(h('div', {class: 'note'}, note));
 }
 function renderResults(res) {
+  renderResultContent(res);
+  try { tabifyResults(); } catch (e) { console.error(e); }
+}
+
+function renderResultContent(res) {
   LAST = res;
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
@@ -17328,7 +17333,6 @@ function tabifyResults() {
   RES_TABS.forEach(([k, l, i]) => bar.append(h('button', {'data-k': k, html: ic(i) + '<span>' + l + '</span>', on: {click: () => pick(k)}})));
   root.innerHTML = ''; root.append(bar, ...Object.values(panels)); pick(RES_CUR);
 }
-(function () { const _rr = renderResults; window.renderResults = function (res) { _rr(res); try { tabifyResults(); } catch (e) { console.error(e); } }; })();
 /* ---------- উন্নত অ্যানালিটিক্স ও চার্ট ---------- */
 function heatCell(v, mx) {
   const a = Math.min(1, Math.abs(v) / (mx || 1)) * 0.75;
@@ -18084,7 +18088,7 @@ function renderDataDatasets(root) {
 
 /* ---------- Data Manager ওয়ার্কস্পেস (৬ ট্যাব) ---------- */
 const DMS = {tab: 'ds'};
-const DMT = [['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
+const DMT = [['dc', 'Data Center', 'data'], ['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
 const dmApi = (p, b) => api('/api/dm/' + p, b);
 const fmtB = n => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(0) + ' KB';
 async function renderData() {
@@ -18092,6 +18096,7 @@ async function renderData() {
   const body = h('div', {});
   root.append(h('div', {class: 'seg'}, DMT.map(([k, l, i]) => h('button', {class: DMS.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { DMS.tab = k; renderData(); }}}))), body);
   try {
+    if (DMS.tab === 'dc') { await dcRender(body); return; }
     if (DMS.tab === 'ds') { const box = h('div', {}); body.append(box); renderDataDatasets(box); return; }
     if (DMS.tab === 'qa') {
       const r = await dmApi('health'); if (!r.loaded) return body.append(emptyState('ডেটা লোড নেই', 'Datasets ট্যাবে ডেটা লোড করুন'));
@@ -18127,19 +18132,7 @@ async function renderData() {
     }
   } catch (e) { body.append(emptyState('ডেটা পাওয়া যায়নি', String(e))); }
 }
-/* Data Center tab, extending the existing Data Manager without replacing its pages. */
-DMT.unshift(['dc', 'Data Center', 'data']);
-const dcPreviousRender = renderData;
-let dcRequestId = 0;
-renderData = async function () {
-  const request = ++dcRequestId;
-  const active = DMS.tab === 'dc';
-  await dcPreviousRender();
-  if (active && request === dcRequestId && DMS.tab === 'dc') {
-    const root = $('#t-data');
-    if (root && root.lastElementChild) await dcRender(root.lastElementChild);
-  }
-};
+/* Data Center rendering, called directly by the Data Manager. */
 async function dcFetch(path, action) {
   const opts = action ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action})} : {};
   const res = await fetch('/api/data-center/' + path, {...opts, cache:'no-store'});
@@ -19943,7 +19936,7 @@ async function renderSettings() {
       h('div', {class: 'note'}, 'এই অ্যাপ ব্রোকারে আসল অর্ডার পাঠায় না। ব্রোকার-কী শুধু লাইভ ডেটা/পেপার ট্রেডিংয়ের জন্য এনক্রিপ্টেড সংরক্ষিত।')),
       ...Object.keys(BROKERS).map(k => { const [nm, fl] = BROKERS[k], b = P.brokers[k]; return h('details', {class: 'card', open: k === P.brokers.active}, h('summary', {style: 'padding:10px 14px'}, nm), h('div', {style: 'padding:0 14px 12px'}, fl.map(f => pfield(b, f[0], f[1], f[2])))); })); }
   if (S_ === 'api') { const L = P.llm; pane.append(panel('AI / LLM কী', fld('প্রোভাইডার', selOpt([['auto', 'Auto'], ['gemini', 'Gemini'], ['anthropic', 'Anthropic']], L.provider, v => L.provider = v)), pfield(L, 'gemini_key', 'Gemini API Key', 1), pfield(L, 'anthropic_key', 'Anthropic API Key', 1), pfield(L, 'model', 'মডেল (ঐচ্ছিক)'), h('div', {class: 'note'}, 'কী সার্ভারে এনক্রিপ্টেড থাকে; ব্রাউজারে কখনো প্লেইন দেখানো হয় না।'))); }
-  if (S_ === 'dsrc') { const box = h('div', {}); pane.append(panel('বাজার-ডেটা উৎস (Scanner, Charts, Intel, Alerts)', box)); api('/api/mkt/source', {}).then(r => { box.append(fld('পছন্দের উৎস', selOpt(r.sources.map(s => [s, s === 'yahoo' ? 'Yahoo Finance (ইন্টারনেট)' : s === 'demo' ? 'DEMO (নকল, শুধু পরীক্ষা)' : s]), r.pref, async v => { await api('/api/mkt/source', {pref: v}); renderSettings(); })), h('div', {class: 'note'}, 'Yahoo ব্যর্থ হলে সিস্টেম স্বয়ংক্রিয়ভাবে DEMO-তে নামে এবং প্রতিটি পেজে "DEMO ডেটা" ব্যাজ দেখায়। শেষ ত্রুটি: ' + (Object.values(r.last_errors)[0] || 'নেই'))); }); }
+  if (S_ === 'dsrc') { const box = h('div', {}); pane.append(panel('বাজার-ডেটা উৎস (Scanner, Charts, Intel, Alerts)', box)); api('/api/mkt/source', {}).then(r => { box.append(fld('পছন্দের উৎস', selOpt(r.sources.map(s => [s, s === 'yahoo' ? 'Yahoo Finance (ইন্টারনেট)' : s === 'demo' ? 'DEMO (নকল, শুধু পরীক্ষা)' : s]), r.pref, async v => { await api('/api/mkt/source', {pref: v}); renderSettings(); })), h('div', {class: 'note'}, 'যাচাইকৃত ডেটা অনুপলব্ধ হলে unavailable দেখায়; DEMO fallback ব্যবহার হয় না। শেষ ত্রুটি: ' + (Object.values(r.last_errors)[0] || 'নেই'))); }); }
   if (S_ === 'sec') pane.append(panel('এনক্রিপশন ও অ্যাক্সেস', h('div', {class: 'kv'}, h('span', {}, 'কী/টোকেন সংরক্ষণ'), h('span', {}, badge('AES-স্টাইল স্ট্রিম + HMAC', 'ok')), h('span', {}, 'ডাটাবেস ফাইল'), h('span', {}, badge('chmod 600', 'ok')), h('span', {}, 'সার্ভার বাইন্ড'), h('span', {}, location.hostname), h('span', {}, 'টু-ফ্যাক্টর (2FA)'), h('span', {}, badge('সমর্থিত নয়', 'off'))),
     h('div', {class: 'note'}, 'অ্যাপটি আপনার ডিভাইসে লোকাল চলে (127.0.0.1); লগইন-সিস্টেম নেই, তাই 2FA প্রযোজ্য নয়। হোস্ট বদলে নেটওয়ার্কে খুললে নিজে প্রক্সি/পাসওয়ার্ড বসান। মাস্টার-কী: GB_MASTER_KEY বা app_data/.master.key — এটা ব্যাকআপে রাখুন।')));
   if (S_ === 'backup') { const inc = h('input', {type: 'checkbox'}), fi = h('input', {type: 'file', accept: '.json', style: 'display:none'}), ro = h('div', {class: 'note'});
@@ -19951,14 +19944,11 @@ async function renderSettings() {
     pane.append(panel('প্রোফাইল ব্যাকআপ / রিস্টোর', h('label', {class: 'pill-s'}, inc, ' API Key/Token সহ (ফাইল গোপন রাখুন)'), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn', on: {click: async () => { const r = await fetch('/api/profile/backup?include_secrets=' + (inc.checked ? 1 : 0)); const bl = await r.blob(); const a = h('a', {href: URL.createObjectURL(bl), download: 'greenbull_backup.json'}); document.body.append(a); a.click(); a.remove(); }}}, h('span', {html: ic('download')}), ' ব্যাকআপ নামান'), h('button', {class: 'btn', on: {click: () => fi.click()}}, h('span', {html: ic('upload')}), ' রিস্টোর (মার্জ)'), fi), ro),
       panel('UI সেটিংস এক্সপোর্ট', h('button', {class: 'btn', on: {click: () => { const a = h('a', {href: URL.createObjectURL(new Blob([JSON.stringify(LP, null, 2)], {type: 'application/json'})), download: 'greenbull_ui_settings.json'}); document.body.append(a); a.click(); a.remove(); }}}, 'ui-settings.json'))); }
   if (S_ === 'about') pane.append(panel('Green Bull — The Quant Analysis Lab', h('div', {class: 'kv'}, h('span', {}, 'ডেটা-ইঞ্জিন'), h('span', {}, PD.db.engine), h('span', {}, 'স্কিমা'), h('span', {}, 'v' + PD.db.schema_ver), h('span', {}, 'ডেটা ফাইল'), h('span', {style: 'word-break:break-all'}, PD.db.path), h('span', {}, 'স্ট্র্যাটেজি / হোল্ডিং'), h('span', {}, PD.db.counts.strategies + ' / ' + PD.db.counts.holdings)), h('div', {class: 'note'}, 'আসল ব্রোকার-অর্ডার এই অ্যাপে তৈরি করা হয়নি। পেপার ট্রেডিং সম্পূর্ণ সিমুলেটেড।')));
+  if (S_ === 'broker') appendBrokerDataSettings(pane);
   root.append(h('div', {class: 'setwrap'}, side, pane));
 }
 /* Add Data Engine actions to the existing Settings > Broker pane. */
-const bcOldSettings=renderSettings;
-renderSettings=async function(){
-  await bcOldSettings();
-  if(SET.sec!=='broker'||!PROF) return;
-  const pane=$('#t-settings .setpane'); if(!pane) return;
+function appendBrokerDataSettings(pane){
   const names=['upstox','dhan','angel','kotak','fyers','breeze','shoonya'];
   const run=async (action,k,msg,button)=>{
     button.disabled=true;
@@ -19982,7 +19972,7 @@ renderSettings=async function(){
         h('button',{class:'btn p',on:{click:e=>run('activate',k,msg,e.currentTarget)}},'Save & Use for Data Engine'),
         h('button',{class:'btn',on:{click:e=>{if(confirm('Remove the local data token? Unsaved edits will be discarded.')) run('disable',k,msg,e.currentTarget);}}},'Remove Data Token')):null);
     })));
-};
+}
 /* ---------- Profile পেজ ---------- */
 async function renderProfilePage() {
   await loadProf(); const root = $('#t-profile'); root.innerHTML = '';

@@ -1,6 +1,6 @@
 /* ---------- Data Manager ওয়ার্কস্পেস (৬ ট্যাব) ---------- */
 const DMS = {tab: 'ds'};
-const DMT = [['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
+const DMT = [['dc', 'Data Center', 'data'], ['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
 const dmApi = (p, b) => api('/api/dm/' + p, b);
 const fmtB = n => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(0) + ' KB';
 async function renderData() {
@@ -8,6 +8,7 @@ async function renderData() {
   const body = h('div', {});
   root.append(h('div', {class: 'seg'}, DMT.map(([k, l, i]) => h('button', {class: DMS.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { DMS.tab = k; renderData(); }}}))), body);
   try {
+    if (DMS.tab === 'dc') { await dcRender(body); return; }
     if (DMS.tab === 'ds') { const box = h('div', {}); body.append(box); renderDataDatasets(box); return; }
     if (DMS.tab === 'qa') {
       const r = await dmApi('health'); if (!r.loaded) return body.append(emptyState('ডেটা লোড নেই', 'Datasets ট্যাবে ডেটা লোড করুন'));

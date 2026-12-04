@@ -79,6 +79,11 @@ function grpTable(root, title, arr, note) {
   if (note) root.append(h('div', {class: 'note'}, note));
 }
 function renderResults(res) {
+  renderResultContent(res);
+  try { tabifyResults(); } catch (e) { console.error(e); }
+}
+
+function renderResultContent(res) {
   LAST = res;
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};

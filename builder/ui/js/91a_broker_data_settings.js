@@ -1,9 +1,5 @@
 /* Add Data Engine actions to the existing Settings > Broker pane. */
-const bcOldSettings=renderSettings;
-renderSettings=async function(){
-  await bcOldSettings();
-  if(SET.sec!=='broker'||!PROF) return;
-  const pane=$('#t-settings .setpane'); if(!pane) return;
+function appendBrokerDataSettings(pane){
   const names=['upstox','dhan','angel','kotak','fyers','breeze','shoonya'];
   const run=async (action,k,msg,button)=>{
     button.disabled=true;
@@ -27,4 +23,4 @@ renderSettings=async function(){
         h('button',{class:'btn p',on:{click:e=>run('activate',k,msg,e.currentTarget)}},'Save & Use for Data Engine'),
         h('button',{class:'btn',on:{click:e=>{if(confirm('Remove the local data token? Unsaved edits will be discarded.')) run('disable',k,msg,e.currentTarget);}}},'Remove Data Token')):null);
     })));
-};
+}
