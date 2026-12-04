@@ -83,3 +83,21 @@ class TestLiveReconciliation(unittest.TestCase):
         finally:self.worker.close()
         self.assertFalse(self.worker.thread.is_alive())
         with self.assertRaises(ValueError):self.worker.start()
+
+    def test_readonly_strategy_review_rotation(self):
+        second=uuid4()
+        self.worker.owner_page=lambda after:[self.a] if after is None else []
+        self.auth.review_saved_live_run=Mock()
+        self.auth.review_saved_live_run.side_effect=[Denied("fixture"),None]
+        def select(c,owner,day,after=None):
+            self.assertEqual(owner,self.a)
+            return second if after==self.run else self.run
+        with patch("gb_backend.execution.live_reconciliation.next_live_review_run",side_effect=select) as lookup:
+            self.assertEqual(self.worker.review_cycle(),"unavailable")
+            self.assertEqual(self.worker.review_cycle(),"reviewed")
+            self.assertEqual(lookup.call_args.args[-1],self.run)
+            self.assertEqual(self.auth.review_saved_live_run.call_args.args,(self.a,second))
+            self.auth.reconcile_saved_live_attempt.assert_not_called()
+            self.worker.clock=lambda:datetime(2026,12,4,16,tzinfo=timezone.utc)
+            self.assertEqual(self.worker.review_cycle(),"outside_regular_session")
+            self.assertEqual(self.auth.review_saved_live_run.call_count,2)

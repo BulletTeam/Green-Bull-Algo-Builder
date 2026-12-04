@@ -514,6 +514,12 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
     return leg
 
 
+def basket_reentry_allowed(mode,action,opening,cost):
+    """Shared ASAP/recost entry decision; only the observed open is used."""
+    return mode=="asap" or (mode=="recost" and
+        (opening<=cost if action=="SELL" else opening>=cost))
+
+
 def basket_leg_signal(x,bar):
     """Shared SL-first basket leg and whole-lot target decisions."""
     o_,h_,l_,c_=bar
@@ -833,7 +839,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     continue
                 # A recost decision at the open must use that open, never
                 # the future close of the same candle.
-                go = pr["mode"] == "asap" or (pr["mode"] == "recost" and ((b[0] <= pr["cost"]) if x0["act"] == "SELL" else (b[0] >= pr["cost"])))
+                go = basket_reentry_allowed(pr["mode"],x0["act"],b[0],pr["cost"])
                 if go:
                     nl=basket_open_leg(x0,b[0],x0["qty"],x0["lot_size"],t,slip,pr["left"]-1)
                     nl["reent"]=True

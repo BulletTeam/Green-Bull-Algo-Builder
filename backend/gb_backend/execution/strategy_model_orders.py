@@ -389,7 +389,8 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
         auto_hedge=bool(rules["auto_hedge"])
-        if rules["reentry_max"]:
+        if rules["reentry_max"] and (rules["adjust"] or auto_hedge or not 1<=int(rules["reentry_max"])<=8
+                or len({(l["act"],l["opt"]) for l in cfg["legs"]})!=len(cfg["legs"])):
             return blocked("dynamic_basket_requires_fill_replay")
         if rules["adjust"]:
             if (not 1<=int(rules["adj_max"])<=16 or
@@ -419,7 +420,8 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         except (ValueError,KeyError,TypeError,InvalidOperation,ZeroDivisionError):
             return blocked("auto_hedge_entry_unavailable")
     return dict(base,state="initial_entry_signal_review",candidates=candidates,
-                session_day=state["session_day"],**({"auto_hedge":True} if auto_hedge else {}))
+                session_day=state["session_day"],**({"auto_hedge":True} if auto_hedge else {}),
+                **({"reentry_enabled":True} if len(case["legs"])>1 and rules["reentry_max"] else {}))
 
 
 def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,
@@ -473,6 +475,7 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         plan=dict(digest=digest,decision_minute=candidates[0]["signal_minute"]+1,
                   reserved_at=now.isoformat())
         if review.get("auto_hedge"):plan["auto_hedge_candidates"]=candidates
+        if review.get("reentry_enabled"):plan["reentry_candidates"]=candidates
         index=0
     else:
         if plan["digest"]!=digest:return blocked("basket_entry_plan_changed")

@@ -656,13 +656,12 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
 
 
 def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
-                                   gross_series,first,cutoff,square,signal_minutes,base,provenance,local):
+                                   gross_series,first,cutoff,square,signal_minutes,base,provenance,local,*,reentries=(),original=None):
     """Replay shared leg rules against actual fills; never book a model fill.
 
-    Static same-minute-entry baskets only. Serialize exit reservations; a
-    historical sequence that spans several minutes cannot be replayed as if
-    every fill had arrived on the first bar. Return its unmet residual or
-    require a more complete staggered-fill replay before further decisions.
+    Initial basket entries share one confirmed minute. Later re-entries
+    have separately pinned identities and actual fills. Outstanding exits
+    remain latched across minutes; confirmed quantity alone advances state.
     """
     from math import isfinite
     from .order_intents import validate_confirmed_exit
@@ -685,14 +684,23 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
         if any(Decimal(str(samples[key][minute][3]))!=price for key,price in prices.items()):
             return blocked("basket_leg_close_series_mismatch")
     actual={leg["leg_id"]:leg for leg,_,_ in selected}
+    original=set(actual) if original is None else original
+    children={p["child"]:p for p in reentries}
+    by_parent={p["parent"]:p for p in reentries}
+    roots={lid:lid for lid in original};generation={lid:0 for lid in original}
+    for p in reentries:
+        roots[p["child"]]=roots[p["parent"]]
+        generation[p["child"]]=generation[p["parent"]]+1
     models={};keys={};remaining={};realized=Decimal(0)
-    attempts={};fills={};target_filled={};entry={}
+    attempts={};fills={};target_filled={};entry={};entry_minutes={};entry_cost={};entry_units={}
+    scheduled={};waiting={};seen_children=set()
     try:
         for (leg,key,_),spec in zip(selected,specs):
             lid=leg["leg_id"];price=Decimal(leg["average_entry_price"]);lot=leg["contract_identity"]["lot_size"]
             if not price.is_finite() or price<=0:return blocked("invalid_confirmed_basket_entry")
             entry[lid]=price;remaining[lid]=leg["entry_quantity"];keys[lid]=key
             models[lid]=engine.basket_open_leg(spec,float(price),remaining[lid],lot,first-1,0,0)
+            if lid not in original:remaining[lid]=0
             for attempt in leg["exit_attempts"]:attempts[attempt["binding_id"]]=attempt
             planned={tag:n*lot for _,n,tag in models[lid].get("partial_plan",[])}
             for tag,progress in leg["target_progress"].items():
@@ -701,20 +709,42 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             target_filled[lid]={}
         day=(local.date()-date(1970,1,1)).days*1440
         for m in state["markers"]:
-            if m["kind"]!="exit":continue
             stamp=datetime.fromisoformat(m["timestamp"]).astimezone(IST)
             minute=day+stamp.hour*60+stamp.minute
-            attempt=attempts[m["binding_id"]]
-            qty=m["quantity"];price=Decimal(m["premium"])
-            if (not first<=minute<cutoff or type(qty) is not int or qty<=0
-                    or not price.is_finite() or price<=0 or stamp.date()!=local.date()):
+            lid=m["leg_id"];qty=m["quantity"];price=Decimal(m["premium"])
+            if (type(qty) is not int or qty<=0 or not price.is_finite() or price<=0
+                    or stamp.date()!=local.date()):
                 return blocked("confirmed_basket_fill_timeline_conflict")
-            fills.setdefault(minute,[]).append((stamp,m["leg_id"],qty,price,attempt["target_tag"]))
+            if m["kind"]=="entry":
+                if lid not in original:
+                    if lid not in children or minute!=children[lid]["decision_minute"] or not first<=minute<cutoff:
+                        return blocked("basket_reentry_fill_timeline_conflict")
+                    if (m["binding_id"]!=str(uuid5(UUID(base["run_id"]),"initial-entry:"+lid))
+                            or stamp<datetime.fromisoformat(children[lid]["reserved_at"])):
+                        return blocked("basket_reentry_fill_identity_conflict")
+                    entry_minutes[lid]=minute
+                    entry_units[lid]=entry_units.get(lid,0)+qty
+                    entry_cost[lid]=entry_cost.get(lid,Decimal(0))+price*qty
+                continue
+            if m["kind"]!="exit" or not first<=minute<cutoff:
+                return blocked("confirmed_basket_fill_timeline_conflict")
+            attempt=attempts[m["binding_id"]]
+            fills.setdefault(minute,[]).append((stamp,lid,qty,price,attempt["target_tag"]))
+        if any(entry_units.get(lid)!=actual[lid]["entry_quantity"] or
+                abs(entry_cost[lid]-entry[lid]*entry_units[lid])>Decimal("0.000001")*entry_units[lid] for lid in children):
+            return blocked("basket_reentry_fill_identity_conflict")
     except (ValueError,KeyError,TypeError,InvalidOperation,OverflowError):
         return blocked("confirmed_basket_leg_evidence_unavailable")
     rules=cfg["rules"];X=cfg["exit"];mult=engine.basket_size_multiplier(cfg)
     limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
     pending=[];peak=None;gross=Decimal(0);whole_reason=None;last_trigger=None
+    reentry_max=int(rules["reentry_max"])
+    deadline=min(square-1,day+engine.entry_window_minute(cfg["entry"]["end_time"])
+                 if cfg["entry"].get("end_time") else square-1)
+    def basket_reason(minute,gross,peak):
+        reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
+        if reason is None and minute>=square:reason="Square-off"
+        return engine.basket_signal_exit_reason(reason,minute,first-1,signal_minutes)
     def queue(lid,reason,minute,qty,tag=None,level=None,move=False):
         if qty<=0:return
         pending.append(dict(lid=lid,reason=reason,minute=minute,left=qty,total=qty,
@@ -726,6 +756,15 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             queue(lid,reason,minute,remaining[lid])
     for minute,_,prices in gross_series:
         changed=set();started_pending=bool(pending)
+        # A re-entry fill is a new position, never a mutation of its parent.
+        # The selection was verified on the previous completed candle.
+        for lid,when in entry_minutes.items():
+            if when!=minute:continue
+            if scheduled.get(lid)!=minute or lid in seen_children:
+                return blocked("basket_reentry_fill_without_verified_signal")
+            seen_children.add(lid);remaining[lid]=actual[lid]["entry_quantity"]
+            models[lid]["t_in"]=minute
+            changed.add(lid)
         for _,lid,qty,price,tag in sorted(fills.get(minute,[]),key=lambda row:row[0]):
             if not pending:return blocked("basket_reduction_before_verified_trigger")
             action=pending[0]
@@ -748,6 +787,8 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                 if action["reason"]=="Leg SL":
                     if x["role"]=="core" and rules.get("exit_all_on_sl"):
                         whole_reason="Leg SL → সব বন্ধ"
+                    if not whole_reason and generation[lid]<reentry_max and minute<deadline:
+                        waiting[lid]=minute
                     if rules["sl_to_cost"]:
                         for other,y in models.items():
                             if other!=lid and remaining[other] and y["role"]=="core" and y["act"]=="SELL":
@@ -756,13 +797,30 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                             for lid,qty in remaining.items()),Decimal(0))
         if not isfinite(float(gross)):return blocked("invalid_basket_leg_mark")
         peak=gross if peak is None else max(peak,gross)
-        if pending:continue
-        if started_pending and last_trigger is not None and minute>last_trigger+1 and any(remaining.values()):
-            return blocked("staggered_basket_exit_requires_replay")
+        risk=basket_reason(minute,gross,peak)
+        # Preserve the first unresolved exit and any later basket-wide stop.
+        # No fresh entry is allowed while exit exposure is unresolved.
+        if pending:
+            if risk is not None:whole_reason=whole_reason or risk
+            if whole_reason:waiting.clear()
+            for lid in ordered(remaining):
+                if not remaining[lid] or lid in changed or any(a["lid"]==lid for a in pending):continue
+                x=models[lid];bar=samples[keys[lid]][minute]
+                hit,targets=engine.basket_leg_signal(x,bar)
+                rest=remaining[lid]
+                if not whole_reason:
+                    for p,n,tag in targets:
+                        qty=n*x["lot_size"]
+                        if qty>rest:return blocked("confirmed_basket_target_allocation_conflict")
+                        queue(lid,tag,minute,qty,tag,p,hit is None);rest-=qty
+                    if hit:queue(lid,"Leg "+hit[0],minute,rest)
+                    else:engine.basket_update_leg_trailing(x,bar)
+            continue
         if whole_reason:
+            waiting.clear()
             all_close(whole_reason,minute);last_trigger=minute
             if pending:continue
-        if not any(remaining.values()):continue
+        if not any(remaining.values()) and not waiting:continue
         # An actual fill within a minute has unknown intrabar chronology.
         # Do not run a new threshold on that leg's pre-fill high/low.
         for lid in ordered(remaining):
@@ -777,13 +835,42 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             if hit:queue(lid,"Leg "+hit[0],minute,rest)
             else:engine.basket_update_leg_trailing(x,bar)
         if pending:
+            if risk is not None:whole_reason=whole_reason or risk
+            if whole_reason:waiting.clear()
             last_trigger=minute
             continue
-        reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
-        if reason is None and minute>=square:reason="Square-off"
-        reason=engine.basket_signal_exit_reason(reason,minute,first-1,signal_minutes)
-        if reason:
-            all_close(reason,minute);last_trigger=minute;whole_reason=reason
+        if risk:
+            all_close(risk,minute);last_trigger=minute;whole_reason=risk;waiting.clear()
+            continue
+        if whole_reason or minute>=deadline:waiting.clear();continue
+        for lid in ordered(waiting):
+            if minute<=waiting[lid]:continue
+            x=models[lid]
+            if not engine.basket_reentry_allowed(rules["reentry_mode"],x["act"],
+                    samples[keys[lid]][minute][0],float(entry[roots[lid]])):
+                continue
+            plan=by_parent.get(lid)
+            child=str(uuid5(UUID(base["run_id"]),"basket-reentry:"+lid))
+            if plan:
+                if plan["child"]!=child or plan["selection_minute"]!=minute or plan["decision_minute"]!=minute+1:
+                    return blocked("basket_reentry_signal_history_conflict")
+                scheduled[child]=minute+1;waiting.pop(lid)
+                continue
+            if minute!=cutoff-1:
+                # Missed historical opening decisions cannot be chased.
+                waiting.pop(lid)
+                continue
+            if set(children)!=seen_children:
+                return blocked("basket_reentry_fill_without_verified_signal")
+            if any(remaining[i]!=leg["remaining_quantity"] for i,leg in actual.items()):
+                return blocked("confirmed_basket_residual_conflict")
+            leg=actual[lid]
+            return dict(base,state="basket_reentry_signal_review",reason="Leg SL re-entry",
+                trigger_minute=minute,historical_trigger=False,legs=[],condition_evidence=provenance,
+                reentry=dict(leg_id=child,candidate_id=child,parent=lid,contract=leg["contract_identity"],
+                             side=leg["entry_side"],quantity=leg["entry_quantity"],signal_minute=minute))
+    if set(children)!=seen_children:
+        return blocked("basket_reentry_fill_without_verified_signal")
     if any(remaining[lid]!=leg["remaining_quantity"] for lid,leg in actual.items()):
         return blocked("confirmed_basket_residual_conflict")
     for lid,leg in actual.items():
@@ -791,7 +878,8 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                for tag,p in leg["target_progress"].items()):
             return blocked("confirmed_basket_target_allocation_conflict")
     if not pending:
-        return dict(base,state="awaiting_basket_exit_signal",gross=str(gross),peak_gross=str(peak),
+        return dict(base,state="awaiting_basket_exit_signal" if any(remaining.values()) or waiting else "flat",
+                    gross=str(gross),peak_gross=str(peak),
                     condition_evidence=provenance,legs=[])
     action=pending[0];lid=action["lid"];leg=actual[lid]
     qty=action["left"];side="buy" if leg["entry_side"]=="sell" else "sell"
@@ -874,3 +962,93 @@ def reserve_basket_recovery_close(c,owner,run_id,*,now,limit_evidence,catalog):
     return _reserve_reviewed_exit(c,owner,run_id,state,candidate,
         dict(trigger_minute=minute,reason="Basket recovery"),now,limit_evidence,catalog,
         namespace="basket-recovery-close")
+
+
+def confirmed_reentry_lineage(c,owner,run_id,cfg,actual,now):
+    """Validate the immutable initial candidate set and append-only generation chain."""
+    run=_live_run(c,owner,run_id);snapshot=run["snapshot"]
+    pin=snapshot["_initial_basket_plan"];candidates=pin["reentry_candidates"]
+    if not isinstance(candidates,list) or _roll_digest(candidates)!=pin["digest"]:
+        raise ValueError("invalid initial re-entry plan")
+    original={d["candidate_id"] for d in candidates}
+    if len(original)!=len(cfg["legs"]) or len(candidates)!=len(original):
+        raise ValueError("invalid initial re-entry identities")
+    specs={};generation={}
+    for spec in cfg["legs"]:
+        matches=[d for d in candidates if d["side"]==spec["act"].lower()
+                 and d["contract"]["option_type"]==spec["opt"]]
+        if len(matches)!=1:raise ValueError("ambiguous initial leg")
+        d=matches[0];lid=d["candidate_id"];leg=actual[lid]
+        if (lid in specs or leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
+                or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items() if k!="data_provider")):
+            raise ValueError("initial confirmed leg mismatch")
+        specs[lid]=spec;generation[lid]=0
+    history=snapshot.get("_basket_reentries",[])
+    if not isinstance(history,list) or len(history)>30:raise ValueError("invalid re-entry history")
+    used=set()
+    for plan in history:
+        parent=plan["parent"];child=plan["child"]
+        if (parent not in specs or parent in used or child in specs
+                or child!=str(uuid5(run_id,"basket-reentry:"+parent))
+                or generation[parent]>=int(cfg["rules"]["reentry_max"])
+                or plan["decision_minute"]!=plan["selection_minute"]+1):
+            raise ValueError("invalid re-entry generation")
+        a=actual[parent];b=actual[child]
+        if (a["remaining_quantity"] or a["closed_quantity"]!=a["entry_quantity"]
+                or b["contract_identity"]!=a["contract_identity"] or b["entry_side"]!=a["entry_side"]
+                or b["entry_quantity"]!=a["entry_quantity"] or b["entry_quantity"]!=plan["quantity"]
+                or plan["contract"]!=a["contract_identity"] or plan["side"]!=a["entry_side"]
+                or datetime.fromisoformat(plan["reserved_at"])>now):
+            raise ValueError("re-entry requires full exact confirmed entry")
+        attempt=read_live_attempt(c,owner,uuid5(run_id,"initial-entry:"+child))
+        if (attempt["run_id"]!=run_id or str(attempt["leg_id"])!=child or attempt["event_index"]!=0
+                or attempt["contract"]!=plan["contract"] or attempt["terms"]["quantity"]!=plan["quantity"]
+                or attempt["terms"]["side"]!=plan["side"]):
+            raise ValueError("re-entry binding mismatch")
+        specs[child]=specs[parent];generation[child]=generation[parent]+1;used.add(parent)
+    if set(specs)!=set(actual):raise ValueError("unbound re-entry leg")
+    return original,specs,history
+
+
+def reserve_basket_reentry(c,owner,run_id,*,engine,settings,leg_ids,bars,leg_samples,
+                           now,route,limit_evidence,catalog,spot_samples=None):
+    """Reserve a bounded next generation from verified completed bars.
+    Actual new entry must be observed before any subsequent strategy decision.
+    No transport, no stale catch-up, no independent strategy engine.
+    """
+    from .strategy_model_orders import _reserve_initial_candidate
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid basket re-entry clock")
+    run=_live_run(c,owner,run_id)
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    def result(status,**fields):return dict(base,state=status,**fields)
+    if run["snapshot"].get("_basket_abort"):return result("basket_recovery_required")
+    if q(c,"""SELECT route_binding FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+        u=owner,r=run_id).scalar()!=route:return result("route_binding_changed")
+    review=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,leg_ids=leg_ids,
+        bars=bars,now=now,spot_samples=spot_samples,leg_samples=leg_samples)
+    if review["state"]!="basket_reentry_signal_review":return result(review["state"])
+    candidate=review["reentry"];local=now.astimezone(IST)
+    minute=(local.date()-date(1970,1,1)).days*1440+local.hour*60+local.minute
+    if not 555<=minute%1440<930 or minute!=candidate["signal_minute"]+1:
+        return result("basket_reentry_window_expired")
+    history=run["snapshot"].get("_basket_reentries",[])
+    if len(history)>=30:return result("basket_reentry_capacity")
+    reserved=_reserve_initial_candidate(c,owner,run_id,candidate,run["snapshot"]["session_day"],
+        now=now,limit_evidence=limit_evidence,catalog=catalog)
+    if reserved["state"]!="reserved_for_review":return reserved
+    plan=dict(parent=candidate["parent"],child=candidate["candidate_id"],contract=candidate["contract"],
+        side=candidate["side"],quantity=candidate["quantity"],selection_minute=candidate["signal_minute"],
+        decision_minute=minute,reserved_at=now.isoformat())
+    changed=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(snapshot,'{_basket_reentries}',CAST(:p AS jsonb)),
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND status='interrupted' AND stop_requested
+          AND NOT (snapshot ? '_basket_abort')
+          AND COALESCE(snapshot->'_basket_reentries','[]'::jsonb)=CAST(:prior AS jsonb)
+        RETURNING version""",u=owner,r=run_id,p=json.dumps(history+[plan],allow_nan=False),
+        prior=json.dumps(history,allow_nan=False)).scalar()
+    if changed is None:raise ValueError("basket re-entry checkpoint conflict")
+    return dict(reserved,reentry_parent=candidate["parent"],reentry_generation_recorded=True)

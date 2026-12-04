@@ -90,6 +90,30 @@ class ChartsMixin:
 
 
     def read_live_run_history(self,token,b):
+        return self._read_live_run_history(lambda:self.workspace(token),uid(b["run_id"]))
+
+
+    def review_saved_live_run(self,owner,run_id):
+        """Server-owned review of a settled observation run, independent of login."""
+        from contextlib import contextmanager
+        from uuid import UUID
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state
+        from gb_backend.execution.confirmed_run_review import review_scope
+        if not isinstance(owner,UUID) or not isinstance(run_id,UUID):
+            raise ValueError("invalid server review scope")
+        with self.paper_worker_workspace(owner) as c:
+            state=read_live_run_state(c,owner,run_id)
+            reason=review_scope(state,self.groww_sessions.clock())
+        if reason:
+            return dict(run_id=str(run_id),state=reason,execution_eligible=False,live_orders_enabled=False)
+        @contextmanager
+        def scope():
+            with self.paper_worker_workspace(owner) as c:
+                yield c,owner
+        return self._read_live_run_history(scope,run_id)["exit_review"]
+
+
+    def _read_live_run_history(self,workspace,run_id):
         """Read original run's underlying session with its pinned data account.
 
         No interpolation, tick reconstruction, fallback or order mutations.
@@ -100,11 +124,10 @@ class ChartsMixin:
         from groww_paper_candles import IST,bounds
         from pg_paper_checkpoints import read_chart
         from kotak_readonly import NeoError
-        run_id=uid(b["run_id"])
         if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):
             raise Denied("rate_limited")
         try:
-            with self.workspace(token) as (c,owner):
+            with workspace() as (c,owner):
                 key,rev,inst,status,ucc,now=self._run_observation_scope(c,owner,run_id,history=True)
                 evidence=read_chart(c,owner,run_id)
                 session_day=date.fromisoformat(evidence["execution_evidence"]["session_day"])
@@ -142,7 +165,7 @@ class ChartsMixin:
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("run_history_unavailable") from None
-            with self.workspace(token) as (c,after):
+            with workspace() as (c,after):
                 if after!=owner:raise Denied("stale_or_missing")
                 k2,r2,i2,s2,u2,_=self._run_observation_scope(c,owner,run_id,history=True)
                 fresh=read_chart(c,owner,run_id)

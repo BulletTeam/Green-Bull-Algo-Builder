@@ -21,11 +21,12 @@ def app_factory():
         try:
             live=os.environ.get("GB_LIVE_RECONCILIATION")=="readonly"
             paper=os.environ.get("GB_PAPER_RECOVERY")=="auto"
+            review=os.environ.get("GB_LIVE_STRATEGY_REVIEW")=="readonly"
             if paper and not callable(getattr(auth,"paper_warmup",None)):
                 raise RuntimeError("Automatic Paper recovery requires PostgreSQL warmup")
-            if live or paper:
+            if live or paper or review:
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
-                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper)
+                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review)
                 worker.start()
             yield
         finally:

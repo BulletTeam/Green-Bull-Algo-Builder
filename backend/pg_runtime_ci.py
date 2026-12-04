@@ -692,6 +692,92 @@ def exercise_observed_orders(pools,u,v):
         chart=project_confirmed_review(c,u,lrun,read_live_run_state(c,u,lrun),chart_samples,
             lnow+timedelta(minutes=2),engine=gb)
         assert chart["state"]=="basket_exit_signal_review" and chart["candidates"][0]["quantity"]==1,chart
+        # Exact, bounded re-entry uses the shared ASAP/recost decision and
+        # a new immutable leg identity, not the prior simulated trade price.
+        from gb_backend.execution.basket_close_coordination import reserve_basket_reentry
+        rs=deepcopy(sequence_settings)
+        rs["cases"][0]["legs"][0]["sl"]=dict(mode="pct",val=20)
+        rs["cases"][0]["basket"]=dict(reentry=1,reentry_mode="asap",on_leg_sl="none")
+        rsave=save_strategy(c,u,"Confirmed same-contract re-entry fixture","N50",rs)
+        rerun=uuid.uuid4()
+        register_live_observation_run(c,u,rerun,**dict(run_args,
+            strategy_id=uuid.UUID(rsave["strategy_id"]),strategy_revision=rsave["snapshot_hash"]))
+        initial=review_initial_live_entry(c,u,rerun,engine=gb,dataset=dataset,
+            route=route,contracts=seq_contracts,now=decision)
+        assert initial["state"]=="initial_entry_signal_review" and initial["reentry_enabled"],initial
+        for i,candidate in enumerate(sorted(initial["candidates"],key=lambda x:x["side"]!="buy")):
+            when=decision+timedelta(seconds=3*i)
+            premium="50" if candidate["side"]=="buy" else "100"
+            evidence=dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
+                quantity=candidate["quantity"],product="MIS",limit_price=premium,observed_at=when)
+            staged=reserve_initial_live_entry(c,u,rerun,engine=gb,dataset=dataset,
+                route=route,contracts=seq_contracts,now=when,limit_evidence=evidence,catalog=basket_catalog)
+            assert staged["state"]=="reserved_for_review",staged
+            observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],int(premium),
+                staged["terms"]["quantity"],when+timedelta(seconds=1))
+        rstate=read_live_run_state(c,u,rerun)
+        rid=[uuid.UUID(l["leg_id"]) for l in rstate["legs"]]
+        parent=next(l for l in rstate["legs"] if l["entry_side"]=="sell")
+        start_min=basket_minute+2
+        rb=[(start_min,{ce:125,pe:50})]
+        ro={ce:[(start_min,125,125,125,125)],pe:[(start_min,50,50,50,50)]}
+        rnow=decision+timedelta(minutes=2)
+        def re_review(now):
+            return review_confirmed_basket_exit(c,u,rerun,engine=gb,settings=rs,
+                leg_ids=rid,bars=rb,leg_samples=ro,now=now)
+        close=re_review(rnow)
+        assert close["state"]=="basket_exit_signal_review" and close["reason"]=="Leg SL",close
+        assert close["legs"][0]["leg_id"]==parent["leg_id"]
+        limit=dict(account_id=str(account),contract=parent["contract_identity"],side="buy",quantity=2,
+            limit_price="125",observed_at=rnow)
+        staged=reserve_next_basket_close(c,u,rerun,engine=gb,settings=rs,
+            leg_ids=rid,bars=rb,leg_samples=ro,now=rnow,limit_evidence=limit,catalog=basket_catalog)
+        assert staged["state"]=="reserved_for_review",staged
+        # Actual exit is delayed by one minute, but the original trigger
+        # stays latched and a new entry must wait for a subsequent opening.
+        delayed=rnow+timedelta(minutes=1,seconds=1)
+        observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],125,2,delayed)
+        for m,p in ((start_min+1,120),(start_min+2,115),(start_min+3,100)):
+            rb.append((m,{ce:p,pe:50}));ro[ce].append((m,p,p,p,p));ro[pe].append((m,50,50,50,50))
+        next_now=rnow+timedelta(minutes=3)
+        re=re_review(next_now)
+        assert re["state"]=="basket_reentry_signal_review" and re["reentry"]["parent"]==parent["leg_id"],re
+        new=re["reentry"]
+        assert new["quantity"]==2 and new["contract"]==parent["contract_identity"] and new["leg_id"]!=parent["leg_id"]
+        re_limit=dict(account_id=str(account),contract=new["contract"],side="sell",quantity=2,
+            product="MIS",limit_price="100",observed_at=next_now)
+        def re_reserve(route_arg=route):
+            return reserve_basket_reentry(c,u,rerun,engine=gb,settings=rs,
+                leg_ids=rid,bars=rb,leg_samples=ro,now=next_now,route=route_arg,
+                limit_evidence=re_limit,catalog=basket_catalog)
+        assert re_reserve({})["state"]=="route_binding_changed"
+        opened=re_reserve()
+        assert opened["state"]=="reserved_for_review" and opened["leg_id"]==new["leg_id"],opened
+        assert re_reserve()["state"]=="pending_reconciliation"
+        observe_fixture(uuid.UUID(opened["attempt_id"]),opened["terms"],100,2,next_now+timedelta(seconds=1))
+        for m,p in ((start_min+4,100),(start_min+5,125)):
+            rb.append((m,{ce:p,pe:50}));ro[ce].append((m,p,p,p,p));ro[pe].append((m,50,50,50,50))
+        last=next_now+timedelta(minutes=2)
+        again=re_review(last)
+        assert again["state"]=="basket_exit_signal_review" and again["reason"]=="Leg SL",again
+        assert again["legs"][0]["leg_id"]==new["leg_id"] and again["legs"][0]["quantity"]==2,again
+        history=read_live_run_state(c,u,rerun)
+        assert len(history["legs"])==3 and history["basket_reentry_enabled"]
+        re_chart=project_confirmed_review(c,u,rerun,history,
+            {k:[(*row,10) for row in rows] for k,rows in ro.items()},last,engine=gb)
+        assert re_chart["state"]=="basket_exit_signal_review" and re_chart["candidates"][0]["leg_id"]==new["leg_id"],re_chart
+        # A second SL consumes the final runner, never opens a generation
+        # beyond the configured budget.
+        cap=dict(account_id=str(account),contract=new["contract"],side="buy",quantity=2,
+            limit_price="125",observed_at=last)
+        done=reserve_next_basket_close(c,u,rerun,engine=gb,settings=rs,
+            leg_ids=rid,bars=rb,leg_samples=ro,now=last,limit_evidence=cap,catalog=basket_catalog)
+        assert done["state"]=="reserved_for_review",done
+        observe_fixture(uuid.UUID(done["attempt_id"]),done["terms"],125,2,last+timedelta(seconds=1))
+        for m in (start_min+6,start_min+7):
+            rb.append((m,{ce:100,pe:50}));ro[ce].append((m,100,100,100,100));ro[pe].append((m,50,50,50,50))
+        exhausted=re_review(last+timedelta(minutes=2))
+        assert exhausted["state"]=="awaiting_basket_exit_signal",exhausted
         # Auto protective wings are selected by the real shared Builder, not
         # supplied as extra caller legs. Reserve all buys before any short.
         hedge_settings=deepcopy(sequence_settings)
