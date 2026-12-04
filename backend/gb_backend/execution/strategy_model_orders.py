@@ -277,13 +277,13 @@ def review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,no
 def auto_hedge_entry_specs(engine,cfg,candidates):
     """Validate the exact shared evaluator's simple protective wing basket.
 
-    One core short per CE/PE, generated protective longs, no dynamic roll
-    or re-entry. Contract selection itself remains in the existing Builder.
+    One core short per CE/PE, generated protective longs, no per-leg
+    re-entry. Contract selection itself remains in the existing Builder.
     Coverage uses units (not assumed identical lots) and exact expiry.
     """
     rules=cfg["rules"]
     specs=cfg["legs"]
-    if (cfg["size"]["mode"]!="fixed" or not rules["auto_hedge"] or rules["adjust"]
+    if (cfg["size"]["mode"]!="fixed" or not rules["auto_hedge"]
             or rules["reentry_max"] or len(specs)!=2
             or any(s["act"]!="SELL" or s["role"]!="core" or s["sl"] or s["tp"]
                    or s["be"] or s["trail"] or s["tg"].get("on") for s in specs)
@@ -313,6 +313,24 @@ def auto_hedge_entry_specs(engine,cfg,candidates):
         result[wing["candidate_id"]]=dict(act="BUY",opt=typ,role="hedge",lots=h//(mult*lot),
             exp=spec["exp"],sl=0,tp=0,be=None,trail=None,tg={"on":False})
     return result
+
+
+def confirmed_auto_hedge_specs(engine,cfg,plan,actual):
+    """Resolve generated roles from the immutable, complete entry plan."""
+    from hashlib import sha256
+    candidates=plan.get("auto_hedge_candidates")
+    if (not isinstance(candidates,list) or
+            sha256(json.dumps(candidates,sort_keys=True,separators=(",",":"),
+            allow_nan=False).encode()).hexdigest()!=plan["digest"]):
+        raise ValueError("auto hedge checkpoint unavailable")
+    specs=auto_hedge_entry_specs(engine,cfg,candidates)
+    for d in candidates:
+        leg=actual[d["candidate_id"]]
+        if (leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
+                or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items()
+                       if k!="data_provider")):
+            raise ValueError("auto hedge completion required")
+    return specs
 
 
 def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,now,basket_prefix=False):
@@ -370,12 +388,11 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
         auto_hedge=bool(rules["auto_hedge"])
-        if rules["reentry_max"] or auto_hedge and rules["adjust"]:
+        if rules["reentry_max"]:
             return blocked("dynamic_basket_requires_fill_replay")
         if rules["adjust"]:
             if (not 1<=int(rules["adj_max"])<=16 or
-                    any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
-                    or any(x.get("on",True) for x in case["exit"])
+                    (any(x.get("on",True) for x in case["exit"]) and st["general"]["chart"]!="spot")
                     or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
                     or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
                 return blocked("dynamic_basket_requires_fill_replay")

@@ -184,13 +184,14 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             import algo_builder as engine
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
-        review_legs=state["legs"]
+        review_legs=state["legs"];plans=[]
         if state.get("first_roll_recorded"):
             from .pg_order_lifecycle import _live_run
             plan=_live_run(c,owner,run_id)["snapshot"].get("_first_basket_roll")
             if not plan or not any(l["leg_id"]==plan["replacement_leg_id"] for l in review_legs):
                 return blocked("roll_completion_required")
-            closed={p["close_leg_id"] for p in _live_run(c,owner,run_id)["snapshot"].get("_basket_roll_history",[])+[plan]}
+            plans=_live_run(c,owner,run_id)["snapshot"].get("_basket_roll_history",[])+[plan]
+            closed={p["close_leg_id"] for p in plans}
             review_legs=[l for l in review_legs if l["leg_id"] not in closed]
         case=cases[0]
         auto_hedge=bool(len(case["legs"])>1 and case["basket"].get("auto_hedge"))
@@ -212,7 +213,12 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                  for m in state["markers"] if m["kind"]=="entry"]
         if not entries:return blocked("entry_time_unavailable")
         local=now.astimezone(IST)
-        start=max(entries)
+        full_risk=False
+        if plans:
+            from .basket_close_coordination import roll_risk_enabled,roll_mark_schedule
+            cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
+            full_risk=roll_risk_enabled(cfg,case)
+        start=min(entries) if full_risk else max(entries)
         if start.date()!=local.date() or start>=local:return blocked("entry_time_unavailable")
         day=(local.date()-date(1970,1,1)).days*1440
         first=day+start.hour*60+start.minute+1
@@ -240,7 +246,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             error,signal_minutes=completed_condition_minutes(engine,st,case,signal_rows,day,first,cutoff)
             if error:return blocked(error)
         series_by_leg=[series(leg) for leg in ordered]
-        if any(set(rows)!=set(range(first,cutoff)) for rows in series_by_leg):
+        if not full_risk and any(set(rows)!=set(range(first,cutoff)) for rows in series_by_leg):
             return blocked("incomplete_post_fill_bars")
         if len(ordered)==1:
             leg=ordered[0];rows=series_by_leg[0]
@@ -254,8 +260,18 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                 candidates[0].update(target_tag=result["target_tag"],target_quantity=result["target_quantity"])
         else:
             keys=[(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]) for l in ordered]
-            marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
-                   for minute in range(first,cutoff)]
+            if full_risk:
+                schedule=roll_mark_schedule(state,plans,first,cutoff)
+                all_series={l["leg_id"]:series(l) for l in state["legs"]}
+                marks=[]
+                for minute,(legs,_) in schedule.items():
+                    if any(minute not in all_series[l["leg_id"]] for l in legs):
+                        return blocked("incomplete_post_fill_bars")
+                    marks.append((minute,{(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]):
+                        all_series[l["leg_id"]][minute][3] for l in legs}))
+            else:
+                marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
+                       for minute in range(first,cutoff)]
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
                 leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
                 spot_samples=spot_samples)
@@ -311,6 +327,11 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
         return blocked("replacement_window_expired")
     if cfg["entry"].get("end_time") and minute>day+engine.entry_window_minute(cfg["entry"]["end_time"]):
         return blocked("replacement_window_expired")
+    from .basket_close_coordination import roll_risk_enabled
+    if roll_risk_enabled(cfg,cases[0]):
+        risk=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
+            leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,_risk_only=True)
+        if risk["state"]!="awaiting_basket_exit_signal":return blocked(risk["state"])
     state=read_live_run_state(c,owner,run_id)
     time_stop=int(float(cases[0].get("time_stop",0) or 0))
     if time_stop>0:
@@ -336,19 +357,22 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
         # Current open and completed closes must match the same dataset used
         # by the confirmed review. No missing old-leg series can be ignored.
         for actual in state["legs"]:
-            if not actual["remaining_quantity"]:continue
             ident=actual["contract_identity"]
             key=(ident["exchange"],ident["groww_symbol"])
             option=(engine.day_int(ident["expiry"]),ident["option_type"],float(ident["strike"]))
+            relevant=[(t,marks[key]) for t,marks in bars if key in marks]
+            if not relevant:continue
             series=dataset.opt[option]
-            for t,marks in bars:
+            for t,mark in relevant:
                 ix=int(engine.np.searchsorted(series[0],t))
-                if ix>=len(series[0]) or int(series[0][ix])!=t or float(series[4][ix])!=float(marks[key]):
+                if ix>=len(series[0]) or int(series[0][ix])!=t or float(series[4][ix])!=float(mark):
                     return blocked("replacement_mark_series_mismatch")
         if (expiry,typ) not in dataset._basket_catalog_strikes:
             return blocked("replacement_catalog_unavailable")
+        allowed=lambda k:(not cfg["rules"]["auto_hedge"] or
+                          (k<=strike if typ=="CE" else k>=strike))
         candidates=engine.basket_exact_candidates(dataset,expiry,typ,minute,spot,
-                                                   cfg["rules"]["adjust_search_steps"])
+                                                   cfg["rules"]["adjust_search_steps"],allowed)
         choice=engine.basket_roll_choice(candidates,review["adjustment_target_premium"])
         if choice is None or choice[0]==strike:return blocked("no_distinct_replacement")
         new_strike=choice[0]
