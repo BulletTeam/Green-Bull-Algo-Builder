@@ -611,8 +611,8 @@ def exercise_observed_orders(pools,u,v):
         # observations are disposable fixtures, not requests or inferred fills.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
         roll_settings=dict(general=dict(tf=1,lots=2,size_mode="fixed",sqoff="15:20"),ind={},
-            cases=[dict(on=True,entry=[],exit=[],time_stop=5,basket=dict(adjust=True,adj_ratio=2,
-                adj_delta=0,adj_max=1,adjust_search_steps=1),
+            cases=[dict(on=True,trigger="time",entry_time="10:00",entry=[],exit=[],time_stop=9,basket=dict(adjust=True,adj_ratio=2,
+                adj_delta=0,adj_max=2,adjust_search_steps=1),
                 legs=[dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none")),
                       dict(action="SELL",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])])
         roll_saved=save_strategy(c,u,"Confirmed roll fixture","N50",roll_settings)
@@ -620,6 +620,9 @@ def exercise_observed_orders(pools,u,v):
         roll_args=dict(run_args,strategy_id=uuid.UUID(roll_saved["strategy_id"]),
                        strategy_revision=roll_saved["snapshot_hash"])
         roll_snapshot=register_live_observation_run(c,u,roll_run,**roll_args)
+        entry_review=review_initial_live_entry(c,u,roll_run,engine=gb,dataset=dataset,
+            route=route,contracts=seq_contracts,now=decision)
+        assert entry_review["state"]=="initial_entry_signal_review" and len(entry_review["candidates"])==2,entry_review
         roll_catalog=dict(basket_catalog)
         roll_catalog["NSE-NIFTYPELOW"]={**basket_catalog["NSE-NIFTYPE"],
             "exchange_token":"4","trading_symbol":"NIFTYPELOW","groww_symbol":"NSE-NIFTYPELOW","strike_price_raw":"24900"}
@@ -681,6 +684,50 @@ def exercise_observed_orders(pools,u,v):
         assert rolled["state"]=="roll_confirmed" and rolled["post_roll_replay_required"],rolled
         assert not rolled["live_orders_enabled"] and read_live_run_state(c,u,roll_run)["recorded_attempts"]==4
         assert roll_reserve("sell",roll_now+timedelta(minutes=1))==rolled
+        # A complete second cycle may reuse the old strike but never its leg ID.
+        # Roll back the second cycle to retain the independent original time-stop test.
+        second_cycle=c.begin_nested()
+        second_now=roll_now+timedelta(minutes=3)
+        rd2=gb.Data();rd2.t=gb.np.arange(d*1440+555,basket_minute+6,dtype="int64")
+        rd2.o=rd2.c=gb.np.full(len(rd2.t),25000.);rd2.base=1;rd2._strict_paper=True
+        def cycle_series(price):
+            x=gb.np.full(len(rd2.t),float(price))
+            return rd2.t,x,x,x,x
+        rd2.opt={(expiry,"CE",25000.):cycle_series(100),(expiry,"PE",24900.):cycle_series(40),
+                 (expiry,"PE",25000.):cycle_series(100),(expiry,"PE",25100.):cycle_series(150)}
+        rd2.strikes=rd.strikes.copy();rd2._basket_catalog_strikes=rd2.strikes.copy()
+        rd2.opt_contract_lot={k:1 for k in rd2.opt}
+        rows2=[(int(t),25000.,25001.,24999.,25000.,10) for t in rd2.t]
+        marks2=[(m,{("NSE","NSE-NIFTYTEST"):100,("NSE","NSE-NIFTYPELOW"):40})
+                for m in (basket_minute+4,basket_minute+5)]
+        lid2=uuid.UUID(rolled["replacement_leg_id"])
+        def advance(side,when=second_now,**changes):
+            evidence=dict(account_id=str(account),contract=replacement if side=="buy" else old,
+                side=side,quantity=2,limit_price="40" if side=="buy" else "100",observed_at=when)
+            if side=="sell":evidence["product"]="MIS"
+            evidence.update(changes)
+            return reserve_first_basket_roll(c,u,roll_run,engine=gb,settings=roll_settings,
+                leg_ids=[roll_ce,lid2],bars=marks2,now=when,spot_samples=rows2,dataset=rd2,
+                route=route,limit_evidence=evidence,catalog=roll_catalog,advance=True)
+        closing2=advance("buy")
+        assert closing2["state"]=="reserved_for_review" and closing2["leg_id"]==str(lid2),closing2
+        assert advance("sell")["state"]=="pending_reconciliation"
+        observe_fixture(uuid.UUID(closing2["attempt_id"]),closing2["terms"],40,2,second_now+timedelta(seconds=1))
+        opening2=advance("sell",second_now+timedelta(seconds=3))
+        assert opening2["state"]=="reserved_for_review" and opening2["leg_id"]!=str(roll_pe),opening2
+        assert opening2["terms"]["symbol"]=="NIFTYPE"
+        observe_fixture(uuid.UUID(opening2["attempt_id"]),opening2["terms"],100,2,second_now+timedelta(seconds=4))
+        assert advance("sell",second_now+timedelta(seconds=6))["state"]=="roll_budget_exhausted"
+        from gb_backend.execution.pg_order_lifecycle import review_confirmed_basket_exit
+        review2=review_confirmed_basket_exit(c,u,roll_run,engine=gb,settings=roll_settings,
+            leg_ids=[roll_ce,uuid.UUID(opening2["leg_id"])],
+            bars=[(m,{("NSE","NSE-NIFTYTEST"):90,("NSE","NSE-NIFTYPE"):95})
+                  for m in range(basket_minute+7,basket_minute+10)],now=stamp+timedelta(minutes=10))
+        assert review2["state"]=="basket_exit_signal_review" and review2["completed_rolls"]==2,review2
+        assert review2["gross"]=="270" and review2["trigger_minute"]==basket_minute+9,review2
+        assert read_live_run_state(c,u,roll_run)["recorded_attempts"]==6
+        assert register_live_observation_run(c,u,roll_run,**roll_args)==roll_snapshot
+        second_cycle.rollback()
         # Reuse the same basket exit review/reservation after a fully observed
         # first roll. Time stop retains 10:00 origin, not 10:03 replacement.
         from gb_backend.execution.pg_order_lifecycle import review_confirmed_basket_exit
@@ -694,12 +741,12 @@ def exercise_observed_orders(pools,u,v):
         def after_review(when,marks=None):
             return review_confirmed_basket_exit(c,u,roll_run,engine=gb,settings=roll_settings,
                 leg_ids=live_ids,bars=after_marks(when) if marks is None else marks,now=when)
-        before_exit=roll_now+timedelta(minutes=2)
+        before_exit=roll_now+timedelta(minutes=6)
         assert after_review(before_exit)["state"]=="awaiting_basket_exit_signal"
-        exit_now=roll_now+timedelta(minutes=3)
+        exit_now=roll_now+timedelta(minutes=7)
         review=after_review(exit_now)
         assert review["state"]=="basket_exit_signal_review" and review["reason"]=="Square-off",review
-        assert review["trigger_minute"]==basket_minute+5 and review["gross"]=="150",review
+        assert review["trigger_minute"]==basket_minute+9 and review["gross"]=="150",review
         assert review["completed_rolls"]==1 and not review["live_orders_enabled"]
         assert {l["leg_id"] for l in review["legs"]}=={str(roll_ce),str(new_lid)}
         assert after_review(exit_now,[])["state"]=="incomplete_post_roll_marks"

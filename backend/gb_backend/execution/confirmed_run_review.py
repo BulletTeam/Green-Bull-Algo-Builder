@@ -190,7 +190,8 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             plan=_live_run(c,owner,run_id)["snapshot"].get("_first_basket_roll")
             if not plan or not any(l["leg_id"]==plan["replacement_leg_id"] for l in review_legs):
                 return blocked("roll_completion_required")
-            review_legs=[l for l in review_legs if l["leg_id"]!=plan["close_leg_id"]]
+            closed={p["close_leg_id"] for p in _live_run(c,owner,run_id)["snapshot"].get("_basket_roll_history",[])+[plan]}
+            review_legs=[l for l in review_legs if l["leg_id"] not in closed]
         if len(cases[0]["legs"])!=len(review_legs):
             return blocked("case_leg_mapping_unavailable")
         case=cases[0]
@@ -308,7 +309,7 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
     state=read_live_run_state(c,owner,run_id)
     time_stop=int(float(cases[0].get("time_stop",0) or 0))
     if time_stop>0:
-        entry=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+        entry=min(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
                   for m in state["markers"] if m["kind"]=="entry")
         if minute>=day+entry.hour*60+entry.minute+time_stop:
             return blocked("replacement_window_expired")
@@ -330,6 +331,7 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
         # Current open and completed closes must match the same dataset used
         # by the confirmed review. No missing old-leg series can be ignored.
         for actual in state["legs"]:
+            if not actual["remaining_quantity"]:continue
             ident=actual["contract_identity"]
             key=(ident["exchange"],ident["groww_symbol"])
             option=(engine.day_int(ident["expiry"]),ident["option_type"],float(ident["strike"]))

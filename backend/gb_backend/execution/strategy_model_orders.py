@@ -327,8 +327,16 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if len(case["legs"])>1:
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
         rules=cfg["rules"]
-        if rules["adjust"] or rules["auto_hedge"] or rules["reentry_max"]:
+        if rules["auto_hedge"] or rules["reentry_max"]:
             return blocked("dynamic_basket_requires_fill_replay")
+        if rules["adjust"]:
+            if (not 1<=int(rules["adj_max"])<=16 or
+                    int(rules["adj_max"])>1 and rules["adj_delta"]>0 or
+                    any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+                    or any(x.get("on",True) for x in case["exit"])
+                    or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
+                    or sorted(l["opt"] for l in cfg["legs"] if l["act"]=="SELL" and l["role"]=="core")!=["CE","PE"]):
+                return blocked("dynamic_basket_requires_fill_replay")
     try:
         trades=engine.clean(engine.paper_eval(dataset,st,cutoff))
         if not trades:return blocked("awaiting_entry_signal")
