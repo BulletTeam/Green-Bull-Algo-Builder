@@ -29,7 +29,96 @@ def review_scope(state, now):
     return None
 
 
-def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
+# These source families depend only on the current nominal trading session.
+# Recursive/rolling/previous-session indicators cannot be seeded arbitrarily
+# from an intraday snapshot. Do not turn missing prior history into a false
+# condition or reuse a differently sourced warm-up dataset.
+_SESSION_PRICE_SOURCES=frozenset({
+    "open","high","low","close","hl2","hlc3","ohlc4","body","bodyp","rng",
+    "uw","lw","uwp","lwp","cdir","minsopen","dayo","dayh","dayl",
+    "orbh","orbl","orbm","orbr","swh","swl","bos","choch","fvgb","fvgs","insb","nr7",
+})
+
+
+def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
+    """Run the canonical condition evaluator on completed session-only bars.
+
+    Returns (blocker, minute set). Only a verified empty set means no signal.
+    No partial TF bar, pre-open shift, missing history or unknown volume may
+    be converted into a no-signal assertion. Never returns order prices.
+    """
+    from math import isfinite
+    general=st["general"]
+    chart=general["chart"];tf=general["tf"]
+    if chart not in ("spot","prem") or type(tf) is not int or not 1<=tf<=375:
+        return "condition_timeframe_unavailable",set()
+    enabled=[slot for slot in case["exit"] if slot.get("on",True)]
+    if not enabled:return None,set()
+    sources=set();lookback=0
+    for slot in enabled:
+        lhs,rhs=slot["l"],slot["r"]
+        if lhs=="number":raise ValueError("invalid condition source")
+        sources.update((lhs,rhs))
+        op=slot["op"]
+        if op not in ("above","below","cross_above","cross_below","rising","falling"):
+            raise ValueError("invalid condition operator")
+        ls,rs=slot["ls"],slot["rs"]
+        if any(type(x) is not int or not 0<=x<=375 for x in (ls,rs)):
+            raise ValueError("invalid condition shift")
+        if not all(isfinite(float(slot[k])) for k in ("mul","num")):
+            raise ValueError("invalid condition value")
+        lag=max(ls,rs if rhs!="number" else 0)
+        lookback=max(lookback,lag+(op not in ("above","below")))
+    allowed=_SESSION_PRICE_SOURCES|{"number","volume","vwap"}
+    if not sources<=allowed:return "condition_source_requires_warmup",set()
+    needs_volume=bool(sources&{"volume","vwap"})
+    # Backtest contract_view deliberately has no actual option volume source.
+    # Do not invent a premium-volume interpretation different from that model.
+    if needs_volume and chart=="prem":return "condition_volume_unavailable",set()
+    opening=day+555
+    if not isinstance(rows,(list,tuple)) or len(rows)!=cutoff-opening:
+        return "condition_history_incomplete",set()
+    for i,row in enumerate(rows):
+        if (not isinstance(row,(list,tuple)) or len(row)!=6 or
+                type(row[0]) is not int or row[0]!=opening+i or
+                any(type(v) not in (int,float) or not isfinite(v) or v<=0 for v in row[1:5]) or
+                not row[3]<=min(row[1],row[4])<=max(row[1],row[4])<=row[2]):
+            return "condition_history_incomplete",set()
+        if needs_volume and (type(row[5]) is not int or not 0<=row[5]<=10**15):
+            return "condition_volume_unavailable",set()
+    # The source fields above are independent of unrelated indicator
+    # configuration. Bound those computations to defaults; ORB is the only
+    # configurable source in the supported session-local price families.
+    with engine.RUN_LOCK:
+        previous=engine.BASE_TF
+        try:
+            engine.BASE_TF=1
+            ind=engine.default_settings()["ind"]
+            if sources&{"orbh","orbl","orbm","orbr"}:
+                orb=st["ind"]["orb"]["mins"]
+                if type(orb) is not int or not 1<=orb<=375:
+                    return "condition_orb_unavailable",set()
+                ind["orb"]["mins"]=orb
+            np=engine.np
+            ct=tuple(np.array([r[i] for r in rows],dtype="int64" if i==0 else "float64")
+                     for i in range(5))
+            view=engine.contract_view(None,ct)
+            if chart=="spot":
+                # Unknown volume remains NaN; it is never used by an
+                # enabled condition requiring observed volume.
+                view.v=np.array([r[5] if r[5] is not None else np.nan for r in rows],dtype="float64")
+            S,B=engine.compute_sources(view,tf,ind)
+            relevant=np.flatnonzero((B.e>=first)&(B.e<cutoff))
+            if not len(relevant):return None,set()
+            if int(relevant[0])<lookback:
+                return "condition_prior_session_required",set()
+            hits=engine.eval_cond(S,enabled,B.n)
+            return None,{int(B.e[i]) for i in relevant if hits[i]}
+        finally:
+            engine.BASE_TF=previous
+
+
+def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None):
     """Owner-scoped, non-executable projection from the existing review gates."""
     if state["run_id"]!=str(run_id):raise ValueError("run review identity mismatch")
     base=dict(source="confirmed_run_exit_review",run_id=str(run_id),
@@ -52,11 +141,12 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
             builder=str(Path(__file__).resolve().parents[3]/"builder")
             if builder not in sys.path:sys.path.insert(0,builder)
             import algo_builder as engine
-        _,cases=_normalized_review_settings(engine,settings)
+        st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1 or len(cases[0]["legs"])!=len(state["legs"]):
             return blocked("case_leg_mapping_unavailable")
         case=cases[0]
-        if any(x.get("on") for x in case["exit"]):
+        conditional=any(x.get("on",True) for x in case["exit"])
+        if conditional and len(state["legs"])!=1:
             return blocked("condition_exit_evidence_required")
         ordered=[]
         for spec in case["legs"]:
@@ -87,6 +177,15 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
                     if row[0] in selected:raise ValueError("duplicate review sample")
                     selected[row[0]]=tuple(row[1:5])
             return selected
+        signal_minutes=None
+        if conditional:
+            if not st.get("general"):
+                return blocked("condition_exit_evidence_required")
+            contract=ordered[0]["contract_identity"]
+            signal_rows=(spot_samples if st["general"]["chart"]=="spot" else
+                         samples.get((contract["exchange"],contract["groww_symbol"])))
+            error,signal_minutes=completed_condition_minutes(engine,st,case,signal_rows,day,first,cutoff)
+            if error:return blocked(error)
         series_by_leg=[series(leg) for leg in ordered]
         if any(set(rows)!=set(range(first,cutoff)) for rows in series_by_leg):
             return blocked("incomplete_post_fill_bars")
@@ -94,7 +193,8 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
             leg=ordered[0];rows=series_by_leg[0]
             result=review_confirmed_single_leg_exit(c,owner,run_id,UUID(leg["leg_id"]),
                 engine=engine,settings=settings,contract=leg["contract_identity"],
-                bars=[(minute,*rows[minute]) for minute in range(first,cutoff)],now=now)
+                bars=[(minute,*rows[minute]) for minute in range(first,cutoff)],now=now,
+                exit_signal_minutes=signal_minutes)
             candidates=[dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],
                 side=result["side"],quantity=result["quantity"])] if result["state"]=="exit_signal_review" else []
             if candidates and "target_tag" in result:
@@ -111,6 +211,6 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None):
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
     fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger") if k in result}
-    return dict(base,state=result["state"],candidates=[
+    return dict(base,state=result["state"],condition_evidence="completed_session_bars" if conditional else "not_required",candidates=[
         {**{k:x[k] for k in ("leg_id","side","quantity","target_tag","target_quantity") if k in x},
          "symbol":x["contract"]["trading_symbol"]} for x in candidates],**fields)

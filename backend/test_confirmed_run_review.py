@@ -42,6 +42,7 @@ class ConfirmedRunReviewTests(unittest.TestCase):
         self.assertEqual(r["candidates"],[dict(leg_id=str(self.leg),side="sell",
             quantity=1,target_tag="T1",target_quantity=1,symbol="TEST")])
         self.assertNotIn("model_threshold",r)
+        self.assertEqual(r["condition_evidence"],"not_required")
         self.assertFalse(r["execution_eligible"])
 
     def test_pending_and_prior_session_skip_lookup(self):

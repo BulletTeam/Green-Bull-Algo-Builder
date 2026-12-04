@@ -361,6 +361,7 @@ function appendConfirmedRunReview(host,h){
     typeof r.state!=='string'||!Array.isArray(r.candidates)||r.candidates.length>24)
   throw Error('Unexpected exit review scope');
  const status=node('p',r.state.replaceAll('_',' '));status.setAttribute('role','status');card.append(status);
+ if(r.condition_evidence==='completed_session_bars')card.append(node('p','Condition evidence: complete same-session bars · shared Backtest rules.'));
  if(r.reason)card.append(node('p','Observed strategy trigger: '+r.reason+
     (r.historical_trigger?' · earlier completed minute':'')+' · no order sent'));
  if(r.candidates.length){
