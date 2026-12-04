@@ -240,7 +240,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -345,6 +345,8 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
     if len(rows)>=512 or (not same and len({x["leg_id"] for x in rows})>=32):
         raise ValueError("live run attempt capacity")
     if event_index!=len(same):raise ValueError("live leg event sequence")
+    if event_index==0 and run["snapshot"].get("_basket_abort"):
+        raise Denied("basket_recovery_required")
     if same:
         entry=same[0]
         if (contract!=entry["contract"] or terms["side"]==entry["terms"]["side"]
@@ -449,8 +451,68 @@ def read_live_run_state(c,owner,run_id):
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
+                basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
+                basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
                 dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
                     else row["dispatch_outcome"] or "unknown") for row in rows})
+
+
+
+def _review_evidence_digest(state):
+    """Stable digest of the exact observed run projection, not an order permit."""
+    from hashlib import sha256
+    import json
+    return sha256(json.dumps(state,sort_keys=True,separators=(",",":"),
+        ensure_ascii=False,allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def record_live_review_checkpoint(c,owner,run_id,state,review):
+    """Persist server-owned, non-executable review status under the owner lock.
+
+    A later observed fill, pending reservation or abort invalidates the record.
+    No terms, prices, settings, credentials or executable candidate are stored.
+    """
+    import json,re
+    from datetime import datetime
+    from groww_paper_candles import IST
+    run=_live_run(c,owner,run_id)
+    actual=read_live_run_state(c,owner,run_id)
+    if actual!=state:return False
+    if (review.get("run_id")!=str(run_id) or review.get("account_id")!=actual["account_id"]
+            or review.get("session_day")!=actual["session_day"]
+            or review.get("execution_eligible") is not False or review.get("live_orders_enabled") is not False
+            or not isinstance(review.get("state"),str) or not re.fullmatch("[a-z_]{1,100}",review["state"])
+            or not isinstance(review.get("candidates"),list) or len(review["candidates"])>32):
+        raise ValueError("invalid live review checkpoint")
+    stamp=datetime.fromisoformat(review["reviewed_at"])
+    if stamp.utcoffset() is None or stamp.astimezone(IST).date().isoformat()!=actual["session_day"]:
+        raise ValueError("invalid live review checkpoint time")
+    prior=run["snapshot"].get("_live_review_checkpoint")
+    if prior and stamp<datetime.fromisoformat(prior["reviewed_at"]):return False
+    record=dict(reviewed_at=stamp.isoformat(),decision_state=review["state"],
+        candidate_count=len(review["candidates"]),evidence_digest=_review_evidence_digest(actual))
+    if prior==record:return True
+    updated=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(snapshot,'{_live_review_checkpoint}',CAST(:p AS jsonb)),
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND status='interrupted' AND stop_requested
+          AND COALESCE(snapshot->'_live_review_checkpoint','null'::jsonb)=CAST(:prior AS jsonb)
+        RETURNING version""",u=owner,r=run_id,p=json.dumps(record,allow_nan=False),
+        prior=json.dumps(prior,allow_nan=False)).scalar()
+    return updated is not None
+
+
+def live_review_checkpoint_status(snapshot,state):
+    """Public owner projection of last review; never a current worker heartbeat."""
+    record=snapshot.get("_live_review_checkpoint")
+    base=dict(source="server_readonly_review",execution_eligible=False,live_orders_enabled=False,
+              worker_liveness="not_checked")
+    if not record:return dict(base,state="not_recorded")
+    if record["evidence_digest"]!=_review_evidence_digest(state):
+        return dict(base,state="evidence_changed",reviewed_at=record["reviewed_at"])
+    return dict(base,state="last_review_recorded",reviewed_at=record["reviewed_at"],
+        decision_state=record["decision_state"],candidate_count=record["candidate_count"])
 
 
 def live_chart_spot(state,instrument):
@@ -752,7 +814,7 @@ def confirmed_delta_inputs(engine,leg_specs,spot_samples,day,cutoff,session_date
         return {},{},None
 
 
-def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,_risk_only=False):
+def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,leg_samples=None,_risk_only=False):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
     Trusted host supplies exact case-leg mapping and complete, route-verified
@@ -770,11 +832,13 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
+    if state.get("basket_abort_requested"):return blocked("basket_recovery_required")
     if state.get("first_roll_recorded"):
         from .basket_close_coordination import review_post_roll_exit
         return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now,spot_samples=spot_samples,_risk_only=_risk_only)
     if state["pending_bindings"]:return blocked("pending_reconciliation")
-    if not state["legs"] or not any(l["remaining_quantity"] for l in state["legs"]):
+    if not state["legs"] or (not any(l["remaining_quantity"] for l in state["legs"])
+            and not state.get("basket_reentry_enabled")):
         return blocked("flat")
     local=now.astimezone(IST)
     if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
@@ -784,13 +848,24 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cs=cases[0]
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
-    if (cfg["size"]["mode"]!="fixed" or R["reentry_max"]
-            or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
+    per_leg=any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
+    reentry=bool(R["reentry_max"])
+    if (cfg["size"]["mode"]!="fixed" or (per_leg or reentry) and R["adjust"]):
         return blocked("competing_basket_rules_require_replay")
     actual={l["leg_id"]:l for l in state["legs"]}
     mult=engine.basket_size_multiplier(cfg)
-    specs=cfg["legs"]
-    if R["auto_hedge"]:
+    specs=cfg["legs"];reentries=[];original=set(actual)
+    if reentry:
+        from .basket_close_coordination import confirmed_reentry_lineage
+        try:
+            original,by_id,reentries=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now)
+        except (KeyError,TypeError,ValueError,InvalidOperation):
+            return blocked("basket_reentry_lineage_unavailable")
+        if not isinstance(leg_ids,list) or {str(x) for x in leg_ids} not in (original,set(actual)):
+            return blocked("basket_reentry_mapping_unavailable")
+        leg_ids=[UUID(lid) for lid in by_id]
+        specs=[by_id[str(lid)] for lid in leg_ids]
+    if R["auto_hedge"] and not reentry:
         from .strategy_model_orders import confirmed_auto_hedge_specs
         plan=_live_run(c,owner,run_id)["snapshot"].get("_initial_basket_plan") or {}
         try:
@@ -828,7 +903,8 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         minute=day+stamp.hour*60+stamp.minute
         lid=m["leg_id"]
         if m["kind"]=="entry":
-            entry_minutes.add(minute);entry_legs.add(lid)
+            if lid in original:entry_minutes.add(minute)
+            entry_legs.add(lid)
             entry_units[lid]=entry_units.get(lid,0)+m["quantity"]
             with localcontext() as ctx:
                 ctx.prec=40
@@ -899,6 +975,11 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     square=day+engine.hm(X["time"])
     time_stop=int(float(cs.get("time_stop",0) or 0))
     if time_stop>0:square=min(square,entry+time_stop)
+    if per_leg or reentry:
+        from .basket_close_coordination import review_static_basket_leg_exits
+        return review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
+            gross_series,first,cutoff,square,signal_minutes,base,provenance,local,
+            reentries=reentries,original=original)
     delta_required=adjustment and R["adj_delta"]>0
     spot_closes={};delta_legs={};delta_lot=None
     if delta_required:

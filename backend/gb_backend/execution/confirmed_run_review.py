@@ -23,7 +23,8 @@ def review_scope(state, now):
     if state["execution_mode"]!="live" or state["source"]!="live_run_broker_evidence":
         raise ValueError("invalid confirmed review scope")
     if state["pending_bindings"]:return "pending_reconciliation"
-    if not any(l["remaining_quantity"] for l in state["legs"]):return "flat"
+    if not any(l["remaining_quantity"] for l in state["legs"]) and not state.get("basket_reentry_enabled"):return "flat"
+    if state.get("basket_abort_requested"):return "basket_recovery_required"
     if now.astimezone(IST).date().isoformat()!=state["session_day"]:return "session_changed"
     if len(state["legs"])>24:return "review_contract_budget_exceeded"
     return None
@@ -194,6 +195,12 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             closed={p["close_leg_id"] for p in plans}
             review_legs=[l for l in review_legs if l["leg_id"] not in closed]
         case=cases[0]
+        reentry=state.get("basket_reentry_enabled",False)
+        if reentry:
+            from .pg_order_lifecycle import _live_run
+            pin=_live_run(c,owner,run_id)["snapshot"]["_initial_basket_plan"]
+            original={x["candidate_id"] for x in pin["reentry_candidates"]}
+            review_legs=[l for l in review_legs if l["leg_id"] in original]
         auto_hedge=bool(len(case["legs"])>1 and case["basket"].get("auto_hedge"))
         if not auto_hedge and len(case["legs"])!=len(review_legs):
             return blocked("case_leg_mapping_unavailable")
@@ -218,7 +225,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             from .basket_close_coordination import roll_risk_enabled,roll_mark_schedule
             cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
             full_risk=roll_risk_enabled(cfg,case)
-        start=min(entries) if full_risk else max(entries)
+        start=min(entries) if full_risk or reentry else max(entries)
         if start.date()!=local.date() or start>=local:return blocked("entry_time_unavailable")
         day=(local.date()-date(1970,1,1)).days*1440
         first=day+start.hour*60+start.minute+1
@@ -272,10 +279,13 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             else:
                 marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
                        for minute in range(first,cutoff)]
+            leg_samples={key:[(minute,*row) for minute,row in sorted(rows.items())]
+                         for key,rows in zip(keys,series_by_leg)}
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
                 leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
-                spot_samples=spot_samples)
+                spot_samples=spot_samples,leg_samples=leg_samples)
             candidates=result["legs"]
+            if result["state"]=="basket_reentry_signal_review":candidates=[result["reentry"]]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")
     # Expose only the evaluator's actual-position decision, no threshold price

@@ -13,17 +13,42 @@ from groww_paper_candles import IST
 from .pg_order_lifecycle import next_pending_live_attempt
 
 
+def next_live_review_run(c,owner,day,after=None):
+    """Bounded exact stopped run selection. Pending orders stay with reconciliation."""
+    row=c.execute(text("""SELECT r.run_id FROM gb_private.strategy_runs r
+        WHERE r.owner_id=:u AND r.execution_mode='live' AND r.status='interrupted'
+          AND r.stop_requested AND r.snapshot->>'source'='live_observation_only'
+          AND r.snapshot->>'session_day'=:day
+          AND EXISTS (SELECT 1 FROM gb_private.broker_run_attempts a
+            WHERE a.owner_id=r.owner_id AND a.run_id=r.run_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM gb_private.broker_run_attempts a LEFT JOIN LATERAL (
+              SELECT observation FROM gb_private.broker_order_observations
+              WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
+              ORDER BY version DESC LIMIT 1
+            ) o ON true WHERE a.owner_id=r.owner_id AND a.run_id=r.run_id
+              AND (o.observation IS NULL OR o.observation->>'state' NOT IN ('filled','cancelled','rejected')))
+        ORDER BY CASE WHEN CAST(:after AS uuid) IS NULL OR r.run_id>CAST(:after AS uuid)
+                      THEN 0 ELSE 1 END,r.run_id LIMIT 1"""),
+        dict(u=owner,day=day.isoformat(),after=after)).scalar()
+    return row
+
+
 class LiveReconciliation:
-    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False):
+    def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False):
         if type(interval) is not int or not 30<=interval<=3600:
             raise ValueError("invalid reconciliation interval")
         self.auth=auth
         self.interval=interval
         self.clock=clock or (lambda:datetime.now(timezone.utc))
         self.owner_page=owner_page or self._active_page
-        if type(reconcile_live) is not bool or type(recover_paper) is not bool or not (reconcile_live or recover_paper):
+        if (any(type(v) is not bool for v in (reconcile_live,recover_paper,review_live))
+                or not (reconcile_live or recover_paper or review_live)):
             raise ValueError("invalid recovery configuration")
-        self.reconcile_live,self.recover_paper=reconcile_live,recover_paper
+        self.reconcile_live,self.recover_paper,self.review_live=reconcile_live,recover_paper,review_live
+        self.review_cursor=None
+        self.review_run_cursors={}
+        self.review_day=None
         self.owner_cursor=None
         self.paper_cursor=None
         self.attempt_cursors={}
@@ -114,20 +139,50 @@ class LiveReconciliation:
             return "recovered"
         return "idle"
 
+    def review_cycle(self):
+        """At most one same-day settled run review; no order staging/dispatch."""
+        now=self.clock()
+        if not isinstance(now,datetime) or now.utcoffset() is None:
+            raise ValueError("timezone-aware review clock required")
+        local=now.astimezone(IST);day=local.date()
+        if not 555<local.hour*60+local.minute<=930:return "outside_regular_session"
+        if day!=self.review_day:
+            self.review_day=day;self.review_cursor=None;self.review_run_cursors.clear()
+        owners=self.owner_page(self.review_cursor)
+        if not owners and self.review_cursor is not None:
+            self.review_cursor=None;owners=self.owner_page(None)
+        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):
+            raise ValueError("invalid review owner page")
+        for owner in owners:
+            if self.stop.is_set():return "stopped"
+            self.review_cursor=owner
+            try:
+                with self.auth.paper_worker_workspace(owner) as c:
+                    run=next_live_review_run(c,owner,day,self.review_run_cursors.get(owner))
+            except Denied:continue
+            if run is None:continue
+            if not isinstance(run,UUID):raise ValueError("invalid review run identity")
+            if len(self.review_run_cursors)>=1024 and owner not in self.review_run_cursors:
+                self.review_run_cursors.pop(next(iter(self.review_run_cursors)))
+            self.review_run_cursors[owner]=run
+            if self.stop.is_set():return "stopped"
+            try:self.auth.review_saved_live_run(owner,run)
+            except (Denied,ValueError):return "unavailable"
+            return "reviewed"
+        return "idle"
+
     def _loop(self):
         import logging
         logger=logging.getLogger(__name__)
-        paper_turn=False
+        cycles=[fn for enabled,fn in ((self.reconcile_live,self.cycle),
+            (self.recover_paper,self.paper_cycle),(self.review_live,self.review_cycle)) if enabled]
+        turn=0
         while not self.stop.is_set():
-            try:
-                if self.recover_paper and (paper_turn or not self.reconcile_live):
-                    self.paper_cycle()
-                elif self.reconcile_live:
-                    self.cycle()
+            try:cycles[turn]()
             except Exception:
                 # Never log credentials, owner IDs, raw broker errors or terms.
                 logger.warning("Server recovery cycle unavailable")
-            paper_turn=not paper_turn
+            turn=(turn+1)%len(cycles)
             self.stop.wait(self.interval)
 
     def start(self):

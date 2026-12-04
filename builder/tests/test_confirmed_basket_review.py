@@ -43,7 +43,7 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.bars=[(m,{(exchange,"NSE-"+opt):v for (exchange,opt),v in prices.items()})
                    for m,prices in self.bars]
 
-    def review(self,bars=None,spot_samples=None):
+    def review(self,bars=None,spot_samples=None,leg_samples=None):
         digest=hashlib.sha256(json.dumps(self.settings,sort_keys=True,separators=(",",":"),
             allow_nan=False).encode()).hexdigest()
         def query(c,sql,**kw):
@@ -53,7 +53,7 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
                 patch.object(ledger,"read_live_run_state",return_value=self.state):
             return ledger.review_confirmed_basket_exit(None,self.owner,self.run,engine=gb,
                 settings=self.settings,leg_ids=[self.long,self.short],
-                bars=self.bars if bars is None else bars,now=self.now,spot_samples=spot_samples)
+                bars=self.bars if bars is None else bars,now=self.now,spot_samples=spot_samples,leg_samples=leg_samples)
 
     def test_actual_profit_lock_returns_confirmed_close_candidates(self):
         result=self.review()
@@ -70,7 +70,22 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.assertEqual(self.review()["state"],"pending_reconciliation")
         self.state["pending_bindings"]=[]
         self.settings["cases"][0]["legs"][0]["sl"]=dict(mode="pct",val=10)
-        self.assertEqual(self.review()["state"],"competing_basket_rules_require_replay")
+        self.assertEqual(self.review()["state"],"complete_basket_leg_ohlc_required")
+        # The new supported static-leg path requires full OHLC, not just closes.
+        for leg in self.state["legs"]:
+            leg.update(average_entry_price="100" if leg["entry_side"]=="sell" else "50",
+                       exit_attempts=[],target_progress={})
+        samples={key:[(m,prices[key],prices[key],prices[key],prices[key]) for m,prices in self.bars]
+                 for key in self.bars[0][1]}
+        samples[("NSE","NSE-PE")][0]=(self.bars[0][0],50,60,40,60)
+        result=self.review(leg_samples=samples)
+        self.assertEqual((result["state"],result["reason"]),("basket_exit_signal_review","Leg SL"))
+        self.assertEqual(result["legs"][0]["leg_id"],str(self.long))
+        invalid={k:list(v) for k,v in samples.items()}
+        invalid[("NSE","NSE-PE")][0]=(self.bars[0][0],50,60,40,55)
+        self.assertEqual(self.review(leg_samples=invalid)["state"],"basket_leg_close_series_mismatch")
+        self.settings["cases"][0]["basket"].update(adjust=True)
+        self.assertEqual(self.review(leg_samples=samples)["state"],"competing_basket_rules_require_replay")
 
     def test_whole_basket_spot_condition_and_risk_precedence(self):
         case=self.settings["cases"][0]

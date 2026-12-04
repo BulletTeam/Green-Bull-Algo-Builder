@@ -235,7 +235,7 @@ def read_chart(c,owner,run_id):
           u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     if row["execution_mode"]=="live":
-        from gb_backend.execution.pg_order_lifecycle import read_live_run_state,live_chart_spot
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state,live_chart_spot,live_review_checkpoint_status
         evidence=read_live_run_state(c,owner,run_id)
         spot=live_chart_spot(evidence,row["instrument"])
         # The observation-only run has no verified spot history. Preserve exact
@@ -251,7 +251,8 @@ def read_chart(c,owner,run_id):
                     observed_minute=None,bars=[],markers=markers,markers_truncated=len(fills)>400,
                     chart_spot_available=spot is not None,chart_spot=spot,
                     marker_source="groww_order_trade_observation",source="live_run_broker_evidence",
-                    execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False)
+                    execution_evidence=evidence,worker_liveness="not_started",live_orders_enabled=False,
+                    server_review=live_review_checkpoint_status(row["snapshot"],evidence))
     return checkpoint_chart(row,run_id)
 
 class PgPaperCheckpoints:
