@@ -1,0 +1,197 @@
+# GREEN BULL — MASTER BLUEPRINT / COMPLETION TRACKER
+
+Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
+
+**Progress at tracker initialization: 0/129 end-to-end items independently certified against this checklist.** This is NOT a claim that the existing system has zero implementation. Existing work must be reviewed and reused.
+
+## Completion rules
+
+- `[ ]` = pending, partial, not independently audited, or blocked. `[x]` = every acceptance condition for that item is verified; append a link to the implementing merged commit/PR, exact CI run, and real/device evidence where necessary.
+- Do not tick an item merely because its file, UI, API, test fixture or merged PR exists. Distinguish real data, simulations, unavailable sources and prospective analysis.
+- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One coherent vertical slice, no duplicated engines, no fake data, no unapproved live order or production migration.
+- For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
+- PostgreSQL is the final database. One GB AI + LLM, one shared chart, one Paper/Live engine. Standalone Strategy Optimizer is excluded. Do not interpret this blueprint as authorization to bypass existing risk or provider gates.
+- Work priority after the blueprint request: audit existing Workspace/Instrument Home research and consolidate its five independent engines with evidence; continue other sections by dependency. Preserve existing trading safety gates and the outstanding real-market certification work.
+
+## Verified starting evidence
+
+- Main baseline: [245baa654b655e91bce6f76fb3ee310fd110212c](https://github.com/BulletTeam/Green-Bull-Algo-Builder/commit/245baa654b655e91bce6f76fb3ee310fd110212c), merge of PR #159. Exact main Integrated workflow 47424308047 and Android workflow 47424308127 succeeded. These are baseline CI, not proof of full blueprint acceptance.
+- Existing canonical research modules: [backend/BACKEND_TREE.md](backend/BACKEND_TREE.md), [instrument_research.py](backend/gb_backend/ai/instrument_research.py), [desk_instrument_view.py](backend/gb_backend/web/desk_instrument_view.py). Daily technical and risk research exists; multiple data panels explicitly report unavailable sources.
+- Existing legacy navigation still includes Strategy Optimizer: [75_tabs.js](builder/ui/js/75_tabs.js). Remove exposed standalone optimizer through the normal source/rebuild/test process, not by manually editing generated output.
+- Existing native broker transports and shared ledger are not certified active supervisor routing for all providers; see the last entries in DEVELOPMENT_STATUS. No real order or physical device certification inferred from CI.
+- Initial audit is targeted, not an exhaustive repository source/test review. All feature boxes begin open until each item's evidence is checked.
+
+## 01 — Central data and database
+
+- [ ] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
+- [ ] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
+- [ ] **GB-01-03** — Historical spot/index candles with verified session calendar and gaps.
+- [ ] **GB-01-04** — Historical futures price, volume and OI.
+- [ ] **GB-01-05** — Dhan expired options history with contract/expiry/strike/lot metadata.
+- [ ] **GB-01-06** — Financial statements: income, balance sheet and cash flow with filing dates.
+- [ ] **GB-01-07** — Fundamentals, valuation ratios and historical shareholding filings.
+- [ ] **GB-01-08** — Corporate actions, earnings, announcements and events.
+- [ ] **GB-01-09** — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
+- [ ] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+- [ ] **GB-01-11** — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
+- [ ] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
+
+## 02 — Market Home, Instrument Home and Screener
+
+- [ ] **GB-02-01** — Market overview: indices, breadth, sectors, watchlists and verified market status.
+- [ ] **GB-02-02** — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
+- [ ] **GB-02-03** — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
+- [ ] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
+- [ ] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
+- [ ] **GB-02-06** — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
+- [ ] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
+- [ ] **GB-02-08** — Relative Strength Matrix and comparative instrument/sector analysis.
+
+## 03 — Workspace: independent research laboratory
+
+- [ ] **GB-03-01** — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
+- [ ] **GB-03-02** — Technical & Trend Genesis Engine: trend/structure, support/resistance, momentum, breakout and indicator mathematics.
+- [ ] **GB-03-03** — Fundamental & Financial Engine: statements, valuation, earnings, cash flow, debt, profitability and ownership.
+- [ ] **GB-03-04** — Volume & Liquidity Engine: relative volume, volume profile, available order flow/depth, coverage and unknowns.
+- [ ] **GB-03-05** — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
+- [ ] **GB-03-06** — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
+- [ ] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
+- [ ] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
+- [ ] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
+- [ ] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
+- [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
+- [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
+- [ ] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
+
+## 04 — Mathematical and market research tools
+
+- [ ] **GB-04-01** — Universal Price Mapping and Market Equation Workbench.
+- [ ] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
+- [ ] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
+- [ ] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
+- [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
+- [ ] **GB-04-06** — Option Premium Decomposition.
+- [ ] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
+- [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
+- [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
+- [ ] **GB-04-10** — Market Event Replay.
+- [ ] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics.
+- [ ] **GB-04-12** — Capital Stress Test.
+- [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
+
+## 05 — Derivatives and LTP Intelligence
+
+- [ ] **GB-05-01** — Options chain and futures analytics with exact contract identity, expiry, lot, tick and source time.
+- [ ] **GB-05-02** — LTP Calculator and Reverse LTP Calculator with explicit model assumptions.
+- [ ] **GB-05-03** — Options-derived support/resistance and conditional reversal research.
+- [ ] **GB-05-04** — Dynamic OI and OI Timeflow.
+- [ ] **GB-05-05** — Premium decay, Greeks Lab (delta/gamma/theta/vega/rho) and IV Simulator.
+- [ ] **GB-05-06** — Strike comparison and expiry intelligence.
+- [ ] **GB-05-07** — Historical LTP Replay and calculation-versus-observed accuracy research.
+- [ ] **GB-05-08** — Multi-leg premium/Greeks calculator.
+- [ ] **GB-05-09** — Integrate LTP intelligence into Options Chain, Derivatives Analytics, Instrument Home, existing Advanced Chart, Workspace, Strategy Studio and GB AI.
+
+## 06 — Advanced Chart Terminal
+
+- [ ] **GB-06-01** — One shared chart engine with verified instrument identity, history and live feed.
+- [ ] **GB-06-02** — Multi-timeframe/multi-chart layouts, overlays, indicators, custom studies and saved drawings.
+- [ ] **GB-06-03** — Comparative and synthetic charts, option straddle charts.
+- [ ] **GB-06-04** — Volume profile, OI, Greeks and IV overlays when data is available.
+- [ ] **GB-06-05** — Market replay, backtest trade visualization and historical data loading.
+- [ ] **GB-06-06** — Show Trades on Chart for every Paper/Live run; exact run, mode, data account, actual/simulated per-leg markers, times, prices and quantities.
+- [ ] **GB-06-07** — Market X-Ray and GB AI analysis overlays.
+- [ ] **GB-06-08** — Screenshot, fullscreen, undo/redo and saved layouts; responsive input and viewport testing.
+
+## 07 — GB AI and memory
+
+- [ ] **GB-07-01** — One user-facing GB AI + LLM integration, no duplicate advisor/assistant; reconcile legacy V4/V5 labels without deleting useful verified engines.
+- [ ] **GB-07-02** — Reuse existing quant, structure, regime, risk, validation, walk-forward and journal components.
+- [ ] **GB-07-03** — GB AI Home and contextual access inside Workspace, Instrument Home, chart and strategy analysis.
+- [ ] **GB-07-04** — Connect research engines and mathematical tools; show methods, sources and limitations.
+- [ ] **GB-07-05** — Chart Vision: accept a clean raw candlestick screenshot without user drawings or indicators.
+- [ ] **GB-07-06** — Derive structure independently, generate own chart annotations and calculate indicators only from verified matching market data.
+- [ ] **GB-07-07** — Conditional entry/exit/invalidation/risk analysis, explicit uncertainty and unavailable evidence; never invent indicator values.
+- [ ] **GB-07-08** — User-scoped memory, chat history, research context, explicit privacy and isolation.
+- [ ] **GB-07-09** — LLM/Hey GB interface with owner context and no unauthorized execution or data disclosure.
+
+## 08 — Strategy Studio and Vault
+
+- [ ] **GB-08-01** — Advanced strategy builder supporting equity/index/futures/options where mapped data is available.
+- [ ] **GB-08-02** — Multi-leg CE+PE and Buy+Sell baskets, fixed strike and hedges.
+- [ ] **GB-08-03** — ATM/ITM/OTM, delta and premium based strike selection.
+- [ ] **GB-08-04** — Current/next/selected expiry and cross-expiry legs.
+- [ ] **GB-08-05** — Price, indicator, volume, time and nested logical entry/exit rules.
+- [ ] **GB-08-06** — Entry start and end time, timed/conditional exit, per-leg SL/TP and trailing.
+- [ ] **GB-08-07** — Combined basket P&L/SL/TP/trailing, sizing, partial booking, re-entry and dynamic adjustment.
+- [ ] **GB-08-08** — Payoff chart for every strategy, current expiry fetched by default with user override; modeled versus actual marks distinct.
+- [ ] **GB-08-09** — Saved Strategy Vault/Library with immutable revisions, unique numeric sharing codes and independent private imports.
+- [ ] **GB-08-10** — Start Paper/Live only from explicitly saved authorized revision, freeze configuration for run; drafts allowed in backtest.
+- [ ] **GB-08-11** — Remove standalone Strategy Optimizer/Quant Optimizer from navigation and default workflow; no automatic profit-seeking optimization; retain scientific validation and explicit user-directed comparisons.
+
+## 09 — Backtest Analytics
+
+- [ ] **GB-09-01** — Shared strategy semantics and historical multi-leg evaluation with no look-ahead or survivorship claims.
+- [ ] **GB-09-02** — Equity curve, drawdown, risk/return, performance distribution and per-leg/basket P&L.
+- [ ] **GB-09-03** — Slippage, fees, transaction costs and stress scenarios.
+- [ ] **GB-09-04** — Daily Trade Details: entry/exit time and price, quantity/lot, leg, partial exits and source.
+- [ ] **GB-09-05** — Liquidity aggregate counts at top of Daily Trade Details: observed positive, observed zero, unknown; per-entry/exit evidence.
+- [ ] **GB-09-06** — Liquidity reporting only: no trade removal, resizing or P&L change based on evidence.
+- [ ] **GB-09-07** — Historical trade replay and existing Advanced Chart markers.
+- [ ] **GB-09-08** — Regime breakdown, MAE/MFE, robust scientific validation and user-directed scenario comparison.
+- [ ] **GB-09-09** — Reproducible report/export, input snapshots and coverage limitations.
+
+## 10 — Paper and Live Trading
+
+- [ ] **GB-10-01** — One Trading page with Paper/Live mode selector and shared feature layout.
+- [ ] **GB-10-02** — One strategy evaluator, risk and basket lifecycle; only execution adapters differ; parity tests for identical input/event fixtures.
+- [ ] **GB-10-03** — Immutable owner/run/mode/account/route/revision binding and independently chosen data, backup data and execution accounts.
+- [ ] **GB-10-04** — Server-owned concurrent strategy lifecycle, independent of app/logout; durable checkpoint, restart and reconciliation.
+- [ ] **GB-10-05** — Paper simulated acknowledgement/fill lifecycle with realistic provenance and no real order sends.
+- [ ] **GB-10-06** — Live actual order ledger with durable claim, idempotency, acknowledgement versus confirmed fill, partial fills, reject/cancel and uncertain-order recovery.
+- [ ] **GB-10-07** — Full multi-leg/multi-case parity: strike selection, next expiry, partial booking, roll, hedge, SL/TP, re-entry and dynamic adjustments.
+- [ ] **GB-10-08** — Exact account/instrument/tick/lot/freeze mapping, margin, depth freshness, exposure, daily loss, spread and kill switch.
+- [ ] **GB-10-09** — Run monitor: orders, positions, P&L, signals, actual trades, broker errors, latency, reconciliation and emergency stop.
+- [ ] **GB-10-10** — Show on Chart for each run and read-only recipient-bound expiring/revocable run sharing.
+- [ ] **GB-10-11** — Actual market/account/broker certification and authorized deployment; production gates remain closed until verified.
+
+## 11 — Broker accounts and portfolio
+
+- [ ] **GB-11-01** — Six extensible broker slots; Dhan, Upstox, Kotak Neo, Groww and two reserved slots.
+- [ ] **GB-11-02** — Owner-authorized independent account selection with per-strategy overrides; no hardcoded pairing or silent fallback.
+- [ ] **GB-11-03** — Encrypted account-scoped credential vault and broker-rule-compliant built-in TOTP.
+- [ ] **GB-11-04** — Daily/expiry-based connection reuse; no repeated authentication on normal app login; safe renewal and reconciliation.
+- [ ] **GB-11-05** — Dhan account/catalog/feed/portfolio and certified order adapter integration.
+- [ ] **GB-11-06** — Upstox account/catalog/feed/portfolio and certified order adapter integration.
+- [ ] **GB-11-07** — Kotak account identity/session/catalog/feed/portfolio and certified order adapter integration.
+- [ ] **GB-11-08** — Groww account/catalog/feed/portfolio and certified order adapter integration.
+- [ ] **GB-11-09** — Unified multi-broker portfolio, holdings, positions, orders, trades and margins with source/completeness.
+- [ ] **GB-11-10** — Real broker evidence and permitted account-specific tests; no real-money test order from development request alone.
+
+## 12 — Identity, sharing and administration
+
+- [ ] **GB-12-01** — Invite/login/signup, owner/trader/admin permissions and default-private owner isolation.
+- [ ] **GB-12-02** — Profile sharing toggle, searchable recipient and category selection with revoke controls.
+- [ ] **GB-12-03** — Private user research, strategies, runs and AI data isolated; sharing permission tests.
+- [ ] **GB-12-04** — Admin Control Centre for community, user permissions, data and broker administration.
+- [ ] **GB-12-05** — Central Data Centre only in admin; ordinary Profile for authorized accounts and user settings.
+- [ ] **GB-12-06** — Full Blind Market Research admin controls and research evidence audit.
+- [ ] **GB-12-07** — System health, storage, sync status, execution monitoring and audit logs.
+- [ ] **GB-12-08** — Security review, trusted local/TLS deployment, secrets protection, backups and restore rehearsal.
+
+## 13 — Frontend, design and release
+
+- [ ] **GB-13-01** — Canonical navigation: Market Home, Instrument Home, Screener, Derivatives Analytics, Workspace, GB AI, Research Library, Strategy Studio, Strategy Vault, Backtest Analytics, Trading Terminal, Portfolio, Profile, Admin Control Centre.
+- [ ] **GB-13-02** — Reuse existing authenticated desk and Builder components; no duplicate engines, obsolete visible pages or dummy production features.
+- [ ] **GB-13-03** — Institutional dark/emerald visual system, responsive mobile/desktop, purposeful animation, accessible charts and states.
+- [ ] **GB-13-04** — Loading, empty, stale, unauthorized, partial and error states; source and evidence labels.
+- [ ] **GB-13-05** — Measured performance, bounded data reads/cache, resource use on Termux and durable service recovery.
+- [ ] **GB-13-06** — End-to-end browser tests and full integrated CI on exact source commit.
+- [ ] **GB-13-07** — Physical Android/Termux test, authorized data/broker market-hour validation, signed final APK and release provenance.
+- [ ] **GB-13-08** — README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
+
+## Completion evidence log
+
+| Feature ID | Merged commit / PR | Exact CI and relevant runtime evidence | Date |
+| --- | --- | --- | --- |
+| — | Tracker initialized; no new runtime feature certified | Baseline CI only | 2026-12-05 |
+
