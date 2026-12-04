@@ -317,3 +317,20 @@ class TestLiveReconciliation(unittest.TestCase):
             validate_certified_limit(report,self.b,candidate,now+timedelta(seconds=6))
         with self.assertRaisesRegex(Denied,"execution_preflight_not_certified"):
             validate_certified_limit(report,self.a,candidate,now)
+
+
+    def test_active_runtime_default_closed_and_rotation(self):
+        from gb_backend.execution.live_dispatch import live_runtime_available
+        from gb_backend.execution.live_reconciliation import LiveReconciliation
+        self.auth.live_execution_enabled=True
+        self.auth.certified_live_account_risk=lambda *args:True
+        self.auth.paper_warmup=lambda *args:None
+        self.assertFalse(live_runtime_available(self.auth))
+        worker=LiveReconciliation(self.auth,clock=self.worker.clock,owner_page=lambda after:[self.a],
+            review_live=True,full_review=True,active_execution=True)
+        with patch("groww_readonly.LIVE_MUTATIONS_CERTIFIED",True), \
+                patch("gb_backend.execution.live_reconciliation.next_active_live_run",return_value=self.run), \
+                patch("gb_backend.execution.live_reconciliation.drive_active_live_run") as drive:
+            self.assertTrue(live_runtime_available(self.auth))
+            self.assertEqual(worker.active_cycle(),"processed")
+            drive.assert_called_once_with(self.auth,self.a,self.run)

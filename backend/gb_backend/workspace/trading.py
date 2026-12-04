@@ -207,6 +207,20 @@ class TradingMixin:
         if not live_runtime_available(self):raise Denied("live_mutations_disabled")
         if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
         owner,route,_=self._bind_paper_worker(token,b["route"])
+        from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied("not_found")
+            mid=uid(route["execution_account_id"])
+            policy=q(c,"""SELECT max_quantity,max_gross,emergency_latched,max_account_gross,
+                max_daily_loss,daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
+                WHERE owner_id=:u AND account_id=:a""",u=owner,a=mid).mappings().first()
+            if policy is None or any(policy[k] is None for k in ("max_quantity","max_gross",*LIVE_RISK_FIELDS)):
+                raise Denied("account_risk_limits_unconfigured")
+            if policy["emergency_latched"]:raise Denied("emergency_latched")
+            row=self._chart_account(c,owner,mid)
+            if row is None or row["groww_session"] is None or self.groww_sessions.read(
+                owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
+                raise Denied("connect_saved_execution_account_first")
         rid=uuid4()
         try:
             register_saved_live_supervisor(self,owner,rid,strategy_id=uid(b["strategy_id"]),

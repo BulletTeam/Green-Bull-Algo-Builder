@@ -15,6 +15,13 @@ def app_factory():
     auth.live_account_risk_check=os.environ.get("GB_LIVE_ACCOUNT_RISK")=="readonly"
     if auth.live_account_risk_check:auth.live_execution_preflight=True
     auth.live_execution_enabled=os.environ.get("GB_LIVE_EXECUTION")=="authorized"
+    auth.live_depth_check=os.environ.get("GB_LIVE_DEPTH")=="readonly" or auth.live_execution_enabled
+    if auth.live_depth_check:auth.live_execution_preflight=True
+    # An operator must independently certify the real provider/account and
+    # exchange permission; no default mutation activation or fake certification.
+    import groww_readonly
+    groww_readonly.LIVE_MUTATIONS_CERTIFIED=(auth.live_execution_enabled and
+        os.environ.get("GB_GROWW_MUTATION_CERTIFICATION")=="operator_verified")
     # Explicit enablement; runtime reads only PostgreSQL, never local archives.
     if os.environ.get("GB_PAPER_WARMUP")=="postgresql":
         from pg_paper_start import PostgresWarmup

@@ -472,7 +472,7 @@ def drive_active_live_run(auth,owner,run_id):
     External provider/depth and account-wide risk certification are mandatory.
     """
     from .pg_order_lifecycle import (require_active_live_run,read_live_run_state,
-        finish_active_live_stop,read_live_attempt,read_observed_order)
+        finish_active_live_stop,read_live_attempt,read_observed_order,request_active_live_stop,q)
     from .live_dispatch import (live_runtime_available,validate_certified_limit,
         submit_reserved_live_attempt,cancel_reserved_live_attempt,read_cancel_state)
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
@@ -481,6 +481,12 @@ def drive_active_live_run(auth,owner,run_id):
         run=require_active_live_run(c,owner,run_id)
         state=read_live_run_state(c,owner,run_id)
         stopping=run["stop_requested"]
+        emergency=q(c,"""SELECT emergency_latched FROM gb_private.execution_safety
+            WHERE owner_id=:u AND account_id=:a""",u=owner,a=run["execution_account_id"]).scalar()
+        if emergency and not stopping:
+            stopped=request_active_live_stop(c,owner,run_id,now)
+            if stopped["checkpoint_status"]=="stopped":return dict(run_id=str(run_id),state="stopped")
+            stopping=True
         if stopping and finish_active_live_stop(c,owner,run_id,now):
             return dict(run_id=str(run_id),state="stopped")
     if state["session_day"]!=now.astimezone(IST).date().isoformat():
@@ -488,17 +494,45 @@ def drive_active_live_run(auth,owner,run_id):
     if state["pending_bindings"]:
         attempt=UUID(state["pending_bindings"][0])
         auth.reconcile_saved_live_attempt(owner,run_id,attempt)
-        cancel=False
-        if stopping:
-            with auth.paper_worker_workspace(owner) as c:
-                if read_live_attempt(c,owner,attempt)["event_index"]==0:
-                    try:obs=read_observed_order(c,owner,attempt)["observation"]
-                    except Denied:obs=None
-                    cancel=bool(obs and obs["state"] in ("accepted","partially_filled")
-                        and read_cancel_state(c,owner,attempt)["state"]=="not_requested")
-            if cancel:cancel_reserved_live_attempt(auth,owner,attempt)
+        # A DAY order may remain open well beyond the decision minute. Never
+        # issue another attempt until terminal fill/cancel evidence arrives.
+        # An incomplete entry is aborted; a stale exit is cancelled and can
+        # only be replaced by a fresh independently reviewed residual.
+        purpose=None
+        with auth.paper_worker_workspace(owner) as c:
+            item=read_live_attempt(c,owner,attempt)
+            try:obs=read_observed_order(c,owner,attempt)["observation"]
+            except Denied:obs=None
+            if obs and obs["state"] in ("accepted","partially_filled"):
+                stamp=q(c,"""SELECT recorded_at FROM gb_private.broker_run_attempts
+                    WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt).scalar()
+                expired=stamp is not None and _minute(auth.groww_sessions.clock())>_minute(stamp)
+                if (stopping or expired) and read_cancel_state(c,owner,attempt)["state"]=="not_requested":
+                    if item["event_index"]==0:
+                        request_active_live_stop(c,owner,run_id,auth.groww_sessions.clock())
+                        purpose="cancel"
+                    elif expired:purpose="replace_exit"
+        if purpose is not None:
+            cancel_reserved_live_attempt(auth,owner,attempt,purpose=purpose)
         return dict(run_id=str(run_id),state="reconciliation_observed")
-    bundle,fence,minute=prepare_saved_live_bundle(auth,owner,run_id,now)
+    # A stopped strategy must be able to close confirmed residual exposure
+    # even when historical strategy candles are missing. The same serial
+    # recovery reservation still uses exact catalog and actual broker fills.
+    if stopping:
+        from groww_instruments import download,parse
+        from gb_backend.workspace import shared
+        import requests
+        with auth.paper_worker_workspace(owner) as c:
+            row,_,_,fence=_saved_market_scope(c,owner,run_id)
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            with requests.Session() as session:
+                session.trust_env=False;catalog,_=parse(download(session))
+        finally:shared.GROWW_FETCH_LOCK.release()
+        minute=_minute(now)
+        bundle=dict(engine=None,route=row["route_binding"],catalog=catalog,samples={})
+    else:
+        bundle,fence,minute=prepare_saved_live_bundle(auth,owner,run_id,now)
     proof=None
     def read_limit(u,account,candidate):
         nonlocal proof

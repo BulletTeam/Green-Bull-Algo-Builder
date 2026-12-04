@@ -141,6 +141,11 @@ def validate_certified_limit(report,account,candidate,now):
     except (KeyError,TypeError,ValueError):raise Denied("execution_preflight_stale") from None
     if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=5:
         raise Denied("execution_preflight_stale")
+    if report.get("depth_source") is not None:
+        broker=report.get("depth_broker_time_ms");receipt=report.get("depth_received_time_ms")
+        if (report["depth_source"]!="groww_sdk_market_depth" or type(broker) is not int or type(receipt) is not int
+                or not 0<=receipt-broker<=2000 or not 0<=int(now.timestamp()*1000)-broker<=2000):
+            raise Denied("execution_depth_stale")
     from decimal import InvalidOperation
     try:price=Decimal(report["limit_price"])
     except (KeyError,TypeError,ValueError,InvalidOperation):raise Denied("execution_limit_invalid") from None
@@ -159,6 +164,8 @@ def _authorize_reserved_submission(c,owner,attempt_id,report,now):
         raise Denied("dispatch_session_changed")
     if not 555<=local.hour*60+local.minute<930:raise Denied("outside_regular_session")
     candidate=dict(contract=attempt["contract"],side=terms["side"],quantity=terms["quantity"])
+    if not isinstance(report,dict) or report.get("depth_source")!="groww_sdk_market_depth":
+        raise Denied("execution_depth_source_unverified")
     proof=validate_certified_limit(report,attempt["account_id"],candidate,now)
     if Decimal(proof["limit_price"])!=Decimal(terms["limit_price"]):raise Denied("execution_limit_changed")
     if read_live_run_state(c,owner,attempt["run_id"])["pending_bindings"]!=[str(attempt_id)]:

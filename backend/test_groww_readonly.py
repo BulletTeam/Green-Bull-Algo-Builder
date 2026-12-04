@@ -489,3 +489,27 @@ class ExecutionPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(NeoError,"account_mismatch"):
             read_option_execution_preflight(session,"token-fixture","TEST",self.contract,"buy",50,clock=lambda:self.now)
         self.assertEqual(session.request.call_count,1)
+
+
+class TestExecutionDepth(unittest.TestCase):
+    def test_sdk_depth_timestamp_and_exact_limit(self):
+        import datetime as dt
+        from groww_stream import normalize_execution_depth
+        from groww_quotes import attach_execution_depth
+        from kotak_readonly import NeoError
+        now=dt.datetime(2026,12,4,5,tzinfo=dt.timezone.utc);ms=int(now.timestamp()*1000)
+        contract=dict(exchange="NSE",segment="FNO",exchange_token="35241",tick_size="0.05")
+        row=dict(tsInMillis=ms-100,buyBook={"1":{"price":100,"qty":50},"2":{"price":99.95,"qty":100}},
+            sellBook={"1":{"price":100.05,"qty":50}})
+        def snap(row):return {"NSE":{"FNO":{"35241":row}}}
+        depth=normalize_execution_depth(snap(row),contract,ms)
+        quote=dict(bid="100",ask="100.05",limit_price="100.05",depth_timestamp_verified=False)
+        result=attach_execution_depth(quote,depth,contract,"buy",50,now)
+        self.assertTrue(result["depth_timestamp_verified"])
+        self.assertEqual(result["depth_broker_time_ms"],ms-100)
+        for change in (dict(tsInMillis=ms//1000),dict(tsInMillis=ms-5000),
+                       dict(tsInMillis=ms+1),dict(buyBook={"1":{"price":101,"qty":50}})):
+            with self.assertRaises(ValueError):normalize_execution_depth(snap(dict(row,**change)),contract,ms)
+        with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",51,now)
+        with self.assertRaises(NeoError):attach_execution_depth(quote,depth,contract,"buy",50,now+dt.timedelta(seconds=3))
+        with self.assertRaises(NeoError):attach_execution_depth(dict(quote,ask="100.10"),depth,contract,"buy",50,now)
