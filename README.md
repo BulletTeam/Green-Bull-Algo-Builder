@@ -935,3 +935,7 @@ The previous AST audit found 14 shadowed declarations in the assembled Builder. 
 ### Explicit UI renderer composition
 
 Results, Data Manager and Settings now call their existing tab grouping, Data Center and broker actions directly. Removed three runtime renderer reassignments; no new UI or strategy engine. The Data Center UI test executes the actual Data Manager entrypoint. Builder regeneration and CI are required before merge.
+
+### Unified local app startup
+
+After PostgreSQL provisioning and trusted TLS setup, run `python backend/local_start.py app --cert /path/to/cert.pem --key /path/to/key.pem --runtime-dir /path/to/runtime` from the repository root. Existing market (8000), Builder (8001) and authenticated Private Desk (8443) services run under the same foreground supervisor. The `app` mode uses the existing private desk validation and a direct child process with its own HTTPS/runtime environment. No certificate creation, trust bypass, production migration, deployment or live-order activation is performed. Existing `both` remains unchanged. `--full-builder` and bounded restart options remain explicit. A failed child stops the owned service group; actual device and configured database connectivity must be verified separately.

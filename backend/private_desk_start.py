@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-def main(argv=None):
+def launch_spec(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cert", required=True, type=Path)
     p.add_argument("--key", required=True, type=Path)
@@ -41,7 +41,12 @@ def main(argv=None):
                "--factory", "--host", "127.0.0.1", "--port", str(a.port),
                "--ssl-certfile", str(cert), "--ssl-keyfile", str(key),
                "--no-proxy-headers", "--no-access-log", "--no-server-header"]
-    return subprocess.call(command, cwd=Path(__file__).resolve().parent, env=env)
+    return command, Path(__file__).resolve().parent, env
+
+
+def main(argv=None):
+    command, cwd, env = launch_spec(argv)
+    return subprocess.call(command, cwd=cwd, env=env)
 
 
 if __name__ == "__main__":
