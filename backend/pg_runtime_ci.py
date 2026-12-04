@@ -523,6 +523,94 @@ def exercise_observed_orders(pools,u,v):
         else:raise AssertionError("immutable evidence or live start accepted")
     with w._engine.begin() as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
+    # Port the existing serial coordinator from PR #128 into the tested
+    # owner-scoped lifecycle. Exercise actual SQL reservations and observations,
+    # not mocked state or transport. The fixture never dispatches orders.
+    from gb_backend.execution.basket_close_coordination import reserve_next_basket_close
+    basket_run,short_leg,long_leg=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+    basket_settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),
+        cases=[dict(on=True,entry=[],exit=[],basket=dict(lock_at=200,lock_to=100),
+            legs=[dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none")),
+                  dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none"))])])
+    basket_revision=hashlib.sha256(json.dumps(basket_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    basket_catalog={**catalog,
+        "NSE-NIFTYTEST":dict(catalog["NSE-NIFTYTEST"],lot_size_raw="10"),
+        "NSE-NIFTYTESTPE":dict(catalog["NSE-NIFTYTEST"],trading_symbol="NIFTYTESTPE",
+            groww_symbol="NSE-NIFTYTESTPE",exchange_token="3",instrument_type="PE",lot_size_raw="10")}
+    # The actual observations below are synthetic, but go through the same
+    # validation, append-only binding and cumulative fill projection as Live.
+    def terminal_fixture(c,bid,terms,price,when,filled=True):
+        binding=execution_binding(dict(terms,order_id="FIX"+bid.hex[:16]))
+        bind_observed_order(c,u,account,bid,binding)
+        qty=terms["quantity"] if filled else 0
+        fills=[dict(fill_id="F"+bid.hex,exchange_trade_id="T"+bid.hex,exchange_order_id="E"+bid.hex,
+            quantity=qty,price=price,timestamp=when.isoformat())] if filled else []
+        evidence=dict(source="groww_order_trade_observation",account_ucc_matched=True,
+            account_id=str(account),order_binding=binding,order_id=binding["order_id"],reference=binding["reference"],
+            broker_status="COMPLETED" if filled else "CANCELLED",state="filled" if filled else "cancelled",
+            quantity=terms["quantity"],filled_quantity=qty,remaining_quantity=terms["quantity"]-qty,
+            filled_notional=str(qty*int(price)),fills=fills,observed_at=when.isoformat(),
+            atomic_snapshot=False,execution_eligible=False,live_orders_enabled=False)
+        record_observed_order(c,u,bid,account,evidence)
+    entry_minute=(stamp.astimezone(IST).date()-datetime(1970,1,1).date()).days*1440+600
+    marks=[(entry_minute+1,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYTESTPE"):60}),
+           (entry_minute+2,{("NSE","NSE-NIFTYTEST"):95,("NSE","NSE-NIFTYTESTPE"):55})]
+    with w.workspace(u) as c:
+        register_live_observation_run(c,u,basket_run,**dict(run_args,strategy_id=uuid.uuid4(),
+            strategy_revision=basket_revision,name="Serial basket fixture"))
+        for lid,sym,side,price,ref in ((short_leg,"NIFTYTEST","sell","100","GBBASKETSHORT"),
+                                      (long_leg,"NIFTYTESTPE","buy","50","GBBASKETLONG")):
+            bid=uuid.uuid4()
+            req=dict(original,reference=ref,symbol=sym,side=side,quantity=10,limit_price=price)
+            terms=stage_live_order_attempt(c,u,basket_run,bid,lid,0,req,basket_catalog)["terms"]
+            terminal_fixture(c,bid,terms,price,stamp)
+        def reserve(now,bars,limit=None):
+            return reserve_next_basket_close(c,u,basket_run,engine=gb,settings=basket_settings,
+                leg_ids=[long_leg,short_leg],bars=bars,now=now,limit_evidence=limit,catalog=basket_catalog)
+        now=stamp+timedelta(minutes=3)
+        review=reserve(now,marks)
+        assert review["state"]=="fresh_execution_limit_required",review
+        first=review["candidate"]
+        assert first["leg_id"]==str(short_leg) and first["side"]=="buy" and first["quantity"]==10
+        limit=dict(account_id=str(account),contract=first["contract"],side="buy",quantity=10,
+                   limit_price="95",observed_at=now)
+        assert reserve(now,marks,dict(limit,observed_at=now-timedelta(seconds=6)))["state"]=="stale_or_mismatched_execution_limit"
+        short_close=reserve(now,marks,limit)
+        assert short_close["state"]=="reserved_for_review",short_close
+        assert short_close["terms"]["symbol"]=="NIFTYTEST" and not short_close["live_orders_enabled"]
+        assert reserve(now,marks,limit)["state"]=="pending_reconciliation"
+        terminal_fixture(c,uuid.UUID(short_close["attempt_id"]),short_close["terms"],"95",now)
+        state=read_live_run_state(c,u,basket_run)
+        assert next(l for l in state["legs"] if l["leg_id"]==str(short_leg))["remaining_quantity"]==0
+        marks.extend([(entry_minute+3,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYTESTPE"):60}),
+                      (entry_minute+4,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYTESTPE"):70})])
+        later=now+timedelta(minutes=2)
+        review=reserve(later,marks)
+        assert review["state"]=="fresh_execution_limit_required",review
+        candidate=review["candidate"]
+        assert candidate["leg_id"]==str(long_leg) and candidate["side"]=="sell"
+        long_limit=dict(account_id=str(account),contract=candidate["contract"],side="sell",quantity=10,
+                        limit_price="70",observed_at=later)
+        long_close=reserve(later,marks,long_limit)
+        assert long_close["state"]=="reserved_for_review",long_close
+        assert long_close["terms"]["symbol"]=="NIFTYTESTPE"
+        assert reserve(later,marks,long_limit)["state"]=="pending_reconciliation"
+        # Zero-fill cancellation must not create a new automatic retry.
+        terminal_fixture(c,uuid.UUID(long_close["attempt_id"]),long_close["terms"],"70",later,False)
+        review=reserve(later,marks,long_limit)
+        assert review["state"]=="zero_fill_exit_requires_review",review
+        state=read_live_run_state(c,u,basket_run)
+        assert state["recorded_attempts"]==4 and not state["pending_bindings"]
+        assert next(l for l in state["legs"] if l["leg_id"]==str(long_leg))["remaining_quantity"]==10
+        assert c.execute(text("""SELECT count(*) FROM gb_private.broker_dispatch_claims d
+            JOIN gb_private.broker_run_attempts a USING(owner_id,attempt_id)
+            WHERE a.run_id=:r"""),{"r":basket_run}).scalar_one()==0
+    with w.workspace(v) as c:
+        try:reserve_next_basket_close(c,v,basket_run,engine=gb,settings=basket_settings,
+            leg_ids=[long_leg,short_leg],bars=marks,now=later,limit_evidence=long_limit,catalog=basket_catalog)
+        except Denied:pass
+        else:raise AssertionError("foreign owner reserved basket close")
+    print("SERIAL BASKET CLOSE PASS: confirmed short before hedge, durable pending gate, zero-fill review, no transport",flush=True)
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 
