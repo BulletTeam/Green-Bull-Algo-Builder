@@ -17,9 +17,13 @@ def app_factory():
     async def lifespan(app):
         worker=None
         try:
-            if os.environ.get("GB_LIVE_RECONCILIATION")=="readonly":
+            live=os.environ.get("GB_LIVE_RECONCILIATION")=="readonly"
+            paper=os.environ.get("GB_PAPER_RECOVERY")=="auto"
+            if paper and not callable(getattr(auth,"paper_warmup",None)):
+                raise RuntimeError("Automatic Paper recovery requires PostgreSQL warmup")
+            if live or paper:
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
-                worker=LiveReconciliation(auth)
+                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper)
                 worker.start()
             yield
         finally:
@@ -28,5 +32,9 @@ def app_factory():
                 if worker is not None:
                     import asyncio
                     await asyncio.to_thread(worker.close)
-            finally:auth.dispose()
+            finally:
+                import asyncio
+                from pg_paper_checkpoints import shutdown_bound_paper_workers
+                try:await asyncio.to_thread(shutdown_bound_paper_workers,auth)
+                finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan)
