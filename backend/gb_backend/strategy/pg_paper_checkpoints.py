@@ -255,10 +255,11 @@ def read_chart(c,owner,run_id):
     return checkpoint_chart(row,run_id)
 
 class PgPaperCheckpoints:
-    def __init__(self,auth,owner,binding):
+    def __init__(self,auth,owner,binding,*,saved_revision=None):
         if not isinstance(owner,UUID) or binding.get("live_orders_enabled") is not False:
             raise ValueError("invalid paper scope")
         self.auth,self.owner,self.binding=auth,owner,copy.deepcopy(binding)
+        self.saved_revision=saved_revision
         self.lock=Lock()
         self.run_id=None
         self.version=None
@@ -296,6 +297,9 @@ class PgPaperCheckpoints:
                 if self.run_id is not None or sess["status"]!="running":raise ValueError("invalid new run")
                 route=self.binding
                 with self.auth.paper_worker_workspace(self.owner) as c:
+                    if self.saved_revision is not None:
+                        from .pg_strategy_library import lock_active_revision
+                        lock_active_revision(c,self.owner,UUID(sess["strategy_id"]),self.saved_revision)
                     slot=allocate_paper_slot(c,self.owner)
                     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
                         execution_mode,instrument,data_account_id,backup_account_id,execution_account_id,

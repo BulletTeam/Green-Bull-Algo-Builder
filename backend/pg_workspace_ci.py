@@ -59,6 +59,37 @@ def exercise_workspace(pools,directory):
         assert b.get(library).json()["items"]==[copied]
         with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
             assert c.execute(text("SELECT count(*) FROM gb_private.strategy_library WHERE code=:code"),{"code":original["code"]}).scalar_one()==0
+        # Public archive revokes future imports, not independently saved copies.
+        retired=post(a,library+"/save",{**body,"name":"ARCHIVE-FIXTURE"})
+        pub=post(a,library+"/visibility",{"strategy_id":retired["strategy_id"],"visibility_revision":1,"is_public":True})
+        arch={"strategy_id":retired["strategy_id"],"visibility_revision":2}
+        post(b,library+"/archive",arch,404)
+        post(a,library+"/archive",{**arch,"visibility_revision":1},404)
+        removed=post(a,library+"/archive",arch)
+        assert removed["archived"] and not removed["is_public"] and removed["visibility_revision"]==3
+        post(a,library+"/archive",arch,404)
+        post(b,library+"/import",{"code":pub["code"]},404)
+        post(a,library+"/export",{"strategy_id":retired["strategy_id"]},404)
+        post(a,library+"/visibility",{**arch,"visibility_revision":3,"is_public":True},404)
+        assert retired["strategy_id"] not in [x["strategy_id"] for x in a.get(library).json()["items"]]
+        assert retired["strategy_id"] not in [x["strategy_id"] for x in a.get("/api/workspace/trading/templates").json()["items"]]
+        post(a,"/api/workspace/trading/start",{"strategy_id":retired["strategy_id"],"source_id":retired["source_id"],"snapshot_hash":retired["snapshot_hash"],"route":{}},404)
+        from gb_backend.strategy.pg_strategy_library import lock_active_revision
+        from uuid import UUID
+        from desk_auth import Denied
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            assert c.execute(text("SELECT settings FROM gb_private.strategy_library WHERE strategy_id=:s"),
+                {"s":UUID(retired["strategy_id"])}).scalar_one()==settings
+            try:lock_active_revision(c,owner,UUID(retired["strategy_id"]),retired["snapshot_hash"])
+            except Denied:pass
+            else:raise AssertionError("Archived revision passed final checkpoint lock")
+            try:
+                with c.begin_nested():
+                    c.execute(text("UPDATE gb_private.strategy_library SET archived_at=NULL WHERE strategy_id=:s"),
+                        {"s":UUID(retired["strategy_id"])})
+                raise AssertionError("Archived revision could be reactivated")
+            except DBAPIError:pass
+        assert b.get(library).json()["items"]==[copied]
         h={"symbol":"TEST","exchange":"NSE","quantity":"2.5","average_price":"100.125"}
         path="/api/workspace/holdings/save"
         saved=post(a,path,h)
@@ -731,8 +762,26 @@ def exercise_workspace(pools,directory):
                     return owner,route,actual
                 from uuid import uuid5
                 expected_strategy=adopted['strategy_id']
-                fresh.paper_warmup=lambda inst:(gb,D)
+                # Archive after the initial selection but before checkpoint
+                # insertion. The second transactional gate must reject it.
+                raced=post(new,"/api/workspace/strategies/save",{"name":"ARCHIVE-RACE","instrument":"N50","settings":settings})
+                raced_body={k:raced[k] for k in ("source_id","strategy_id","snapshot_hash")}
+                raced_body["route"]=worker_body
+                def archive_during_warmup(inst):
+                    with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                        from gb_backend.strategy.pg_strategy_library import archive
+                        archive(c,owner,raced["strategy_id"],1)
+                    return gb,D
                 actual_start=fresh.start_bound_paper_run
+                fresh.paper_warmup=archive_during_warmup
+                before_runs=new.get("/api/workspace/trading/runs").json()["items"]
+                def race_start(*args,**kwargs):
+                    return actual_start(*args,**kwargs,band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
+                with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
+                     patch.object(fresh,"start_bound_paper_run",side_effect=race_start):
+                    post(new,start_path,raced_body,404)
+                assert new.get("/api/workspace/trading/runs").json()["items"]==before_runs
+                fresh.paper_warmup=lambda inst:(gb,D)
                 def timed_start(*args,**kwargs):
                     return actual_start(*args,**kwargs,band=0,clock=lambda:(minute,59),sleeper=lambda _:None)
                 with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
