@@ -360,7 +360,7 @@ function caseCard(ci) {
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking-এর সাথে auto-adjust/hedge/re-entry এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Partial booking-এর সাথে auto-adjust/hedge এখনো সমর্থিত নয়। লট = সাধারণ সেটিংসের লট × লেগ লট। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
