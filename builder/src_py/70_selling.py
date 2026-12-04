@@ -122,10 +122,13 @@ def sell_norm(raw):
                               "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
                                          "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+                              "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
+    for lg in d["legs"]:
+        validate_basket_leg_controls(lg)
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
         d["entry"][k] = float(d["entry"][k])
     for k in ("basket_sl", "basket_tp", "lock_at", "lock_to", "trail_step", "trail_lock"):
@@ -141,6 +144,26 @@ def sell_norm(raw):
     for k in ("capital", "slip", "brokerage", "charges_pct", "split"):
         d["general"][k] = float(d["general"][k])
     return d
+
+
+def validate_basket_leg_controls(lg):
+    """Validate explicit modes without changing legacy numeric %-only legs."""
+    for name,modes in (("sl",("none","pct","pts")),("tp",("none","pct","pts","rr"))):
+        mode=lg.get(name+"_mode","pct")
+        value=float(lg.get(name,0) or 0)
+        if mode not in modes or not math.isfinite(value) or value<0:
+            raise ValueError("Invalid basket leg "+name)
+    if lg.get("tp_mode")=="rr" and lg.get("tp",0)>0 and (lg.get("sl_mode")=="none" or lg.get("sl",0)<=0):
+        raise ValueError("Basket RR target requires a positive initial stop")
+    tr=lg.get("trail") or {};mode=tr.get("mode","none")
+    if mode not in ("none","pct","step"):raise ValueError("Invalid basket trailing mode")
+    if mode=="pct" and (not math.isfinite(float(tr.get("val",0))) or not 0<float(tr.get("val",0))<100
+                         or not math.isfinite(float(tr.get("act",0))) or float(tr.get("act",0))<0):
+        raise ValueError("Invalid basket percentage trailing")
+    if mode=="step":
+        trig=float(tr.get("trig",0));move=float(tr.get("move",0))
+        if tr.get("unit","pct") not in ("pct","pts") or not math.isfinite(trig) or not math.isfinite(move) or not 0<move<=trig:
+            raise ValueError("Basket step trailing requires 0 < move <= trigger")
 
 
 def _bar_at(ct, t):
@@ -317,7 +340,8 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         r = _find_ct(D, e2, lg["opt"], stk, te)
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
-        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
+        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"],
+                    "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),"role": lg["role"], "ct": r[0],
                     "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail"),"tg":lg.get("tg")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
@@ -359,13 +383,15 @@ def unified_to_sell_cfg(st, cs):
         spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
         if sk["mode"] in ("prem","delta"):
             spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
-        sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
-        tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
-        if lg["action"] == "SELL" and tp > 0:
+        sm,tm=lg["sl"]["mode"],lg["tp"]["mode"]
+        sl = float(lg["sl"]["val"]) if sm!="none" else 0.0
+        tp = float(lg["tp"]["val"]) if tm!="none" else 0.0
+        if lg["action"] == "SELL" and tm=="pct" and tp > 0:
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
+                     "sl_mode":sm,"tp_mode":tm,
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
-                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None,
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") != "none" else None,
                      "tg":lg.get("tg")})
     bk = cs["basket"]
 
@@ -379,7 +405,7 @@ def unified_to_sell_cfg(st, cs):
             "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
-            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
+            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
                       "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10),
                       "adjust_search_steps":basket_search_steps(bk.get("adjust_search_steps",5))},
@@ -463,10 +489,16 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
              orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e)
     for key in ("partial_plan","partial_records","remaining_qty","exit_is_mark","reent","adj"):
         leg.pop(key,None)
-    if leg["sl"]>0:
-        leg["sl_px"]=raw_e*(1+leg["sl"]/100.0) if side==-1 else max(raw_e*(1-leg["sl"]/100.0),.05)
-    if leg["tp"]>0:
-        leg["tp_px"]=raw_e*(1-leg["tp"]/100.0) if side==-1 else raw_e*(1+leg["tp"]/100.0)
+    sm,tm=leg.get("sl_mode","pct"),leg.get("tp_mode","pct")
+    if leg["sl"]>0 and sm!="none":
+        distance=raw_e*leg["sl"]/100.0 if sm=="pct" else leg["sl"]
+        leg["sl_px"]=max(raw_e-side*distance,.05)
+    leg["initial_sl"]=leg["sl_px"]
+    if leg["tp"]>0 and tm!="none":
+        if tm=="pct":distance=raw_e*leg["tp"]/100.0
+        elif tm=="pts":distance=leg["tp"]
+        else:distance=abs(raw_e-leg["initial_sl"])*leg["tp"]
+        leg["tp_px"]=max(raw_e+side*distance,.05)
     if (leg.get("tg") or {}).get("on"):
         leg["partial_plan"]=partial_target_plan(leg["tg"],leg["qty"]//leg["lot_size"],
                                                 raw_e,side,leg["sl_px"],leg["tp_px"])
@@ -733,7 +765,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     x["t_out"] = t
                     x["why"] = "Leg " + hit[0]
                     stopped.append((x, hit[0]))
-            # লেগ-লেভেল ব্রেকইভেন / ট্রেইলিং (শুধু % মোড)
+            # Leg-level break-even / percentage or step trailing.
+            # All updates apply from the next candle, including after a roll.
             for x in all_legs:
                 if not x["open"] or id(x) not in bars:
                     continue
@@ -756,6 +789,16 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     else:
                         ns = max(x["best"] * (1 - dist), 0.05)
                         x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
+                if tr_.get("mode")=="step":
+                    scale=1.0 if tr_.get("unit","pct")=="pts" else e0/100.0
+                    trigger=float(tr_["trig"])*scale
+                    move=float(tr_["move"])*scale
+                    steps=int(abs(x["best"]-e0)//trigger)
+                    if steps>=1:
+                        base=x["initial_sl"] if x["initial_sl"] is not None else e0
+                        ns=max(.05,base+x["side"]*steps*move)
+                        old=x["sl_px"]
+                        x["sl_px"]=ns if old is None else (max(old,ns) if x["side"]==1 else min(old,ns))
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
                 if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:
