@@ -114,7 +114,7 @@ class TradingMixin:
 
     def start_bound_paper_run(self,token,b,*,engine,dataset,instrument,strategy_id,snapshot_hash,name=None,band=3,
                               clock=None,sleeper=None):
-        """Resolve the saved revision again after the host has loaded historical data."""
+        """Trusted host start, resolving only an active owner-owned saved revision."""
         from pg_paper_start import selected_template
         from pg_paper_checkpoints import PgPaperCheckpoints
         owner,binding,feed=self._bind_paper_worker(token,b)
@@ -157,10 +157,10 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return visibility(c,owner,b["strategy_id"],b["is_public"],b["visibility_revision"])
 
-    def retire_library_strategy(self,token,b):
-        from ..strategy.pg_strategy_library import retire
+    def archive_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_library import archive
         with self.workspace(token) as (c,owner):
-            return retire(c,owner,b["strategy_id"],b["visibility_revision"])
+            return archive(c,owner,b["strategy_id"],b["visibility_revision"])
 
     def import_strategy_code(self,token,b):
         from ..strategy.pg_strategy_library import import_code

@@ -187,8 +187,6 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             return blocked("case_leg_mapping_unavailable")
         case=cases[0]
         conditional=any(x.get("on",True) for x in case["exit"])
-        if conditional and len(state["legs"])>1 and st["general"]["chart"]!="spot":
-            return blocked("basket_condition_requires_spot_chart")
         ordered=[]
         for spec in case["legs"]:
             matches=[l for l in state["legs"] if l["entry_side"]==spec["action"].lower()
@@ -219,7 +217,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                     selected[row[0]]=tuple(row[1:5])
             return selected
         signal_minutes=None
-        if conditional:
+        if conditional and len(ordered)==1:
             if not st.get("general"):
                 return blocked("condition_exit_evidence_required")
             contract=ordered[0]["contract_identity"]
@@ -245,13 +243,16 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
                    for minute in range(first,cutoff)]
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-                leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,exit_signal_minutes=signal_minutes)
+                leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
+                spot_samples=spot_samples)
             candidates=result["legs"]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
     fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger") if k in result}
-    return dict(base,state=result["state"],condition_evidence="completed_session_bars" if conditional else "not_required",candidates=[
+    provenance=(("completed_session_bars" if conditional else "not_required") if len(ordered)==1
+                else result.get("condition_evidence","unavailable" if conditional else "not_required"))
+    return dict(base,state=result["state"],condition_evidence=provenance,candidates=[
         {**{k:x[k] for k in ("leg_id","side","quantity","target_tag","target_quantity") if k in x},
          "symbol":x["contract"]["trading_symbol"]} for x in candidates],**fields)

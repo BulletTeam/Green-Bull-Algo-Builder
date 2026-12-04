@@ -201,7 +201,7 @@ async function libraryMutation(path,payload,button){
  try{
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
-  $('libraryStatus').textContent=path==='retire'?'Strategy retired':(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
+  $('libraryStatus').textContent=path==='archive'?'Strategy archived. Existing runs and history retained.':(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
   if(path==='import')$('libraryImport').reset();
   if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();
@@ -233,10 +233,10 @@ function renderStrategyLibrary(result,templates){
    }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
    finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
   };
-  const retire=node('button','Retire strategy');retire.type='button';
-  retire.onclick=()=>{if(confirm('Retire '+s.name+'? This removes this revision from new runs and code imports. Existing runs and imported copies keep their settings.'))
-   libraryMutation('retire',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},retire);};
-  row.append(copy,toggle,load,retire);items.append(row);
+  const remove=node('button','Archive strategy');remove.type='button';
+  remove.onclick=()=>{if(!confirm('Archive this saved revision? New runs and imports will be blocked. Existing runs and trade history will remain.'))return;
+   libraryMutation('archive',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},remove);};
+  row.append(copy,toggle,load,remove);items.append(row);
  }
  if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
  const legacy=templates;

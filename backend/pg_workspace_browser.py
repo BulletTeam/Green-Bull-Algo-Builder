@@ -372,9 +372,10 @@ def exercise_browser(pools,directory,root):
             assert json.loads(page.locator("#librarySettings").input_value())==configuration
             expect(page.locator("#tradingTemplate")).to_contain_text("BROWSER STRATEGY")
             page.once("dialog",lambda d:d.accept())
-            imported.get_by_role("button",name="Retire strategy").click()
+            imported.get_by_role("button",name="Archive strategy").click()
             expect(imported).to_have_count(0)
             expect(page.locator("#tradingTemplate")).not_to_contain_text("BROWSER STRATEGY")
+            expect(page.locator("#libraryStatus")).to_contain_text("Strategy archived")
             logout()
             expect(page.locator("#librarySettings")).to_have_value("")
             expect(page.locator("#libraryItems")).to_be_empty()

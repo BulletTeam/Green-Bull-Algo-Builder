@@ -849,7 +849,7 @@ def default_case(i=1):
         "sl": {"mode": "pct", "val": 20}, "tp": {"mode": "pct", "val": 40},
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
-        "trigger": "cond", "entry_time": "09:20",
+        "trigger": "cond", "entry_time": "09:20", "entry_start": "", "entry_end": "",
         "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "reentry_mode":"asap", "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
                    "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
         "legs": None,
@@ -996,6 +996,28 @@ def normalize_partial_targets(raw,name="Strategy"):
     return tg
 
 
+def entry_window_minute(value):
+    if (not isinstance(value,str) or len(value)!=5 or value[2]!=":" or
+            not value[:2].isascii() or not value[3:].isascii() or
+            not value[:2].isdigit() or not value[3:].isdigit() or
+            int(value[:2])>23 or int(value[3:])>59):
+        raise ValueError("Entry time must be HH:MM")
+    return hm(value)
+
+
+def case_entry_bounds(G,cs):
+    """Inclusive Case cutoff. Unset fields retain the original trigger window."""
+    mode=cs["trigger"]
+    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
+    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
+    if mode=="both":start=max(start,hm(cs["entry_time"]))
+    if mode=="cond" and cs.get("entry_start"):
+        start=max(start,entry_window_minute(cs["entry_start"]))
+    if cs.get("entry_end"):
+        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+    return start,end
+
+
 def norm_settings(inp):
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
@@ -1064,6 +1086,12 @@ def norm_settings(inp):
     if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
         raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
     for c in st["cases"]:
+        for field in ("entry_start","entry_end"):
+            if c[field]!="":entry_window_minute(c[field])
+        if c.get("entry_start") or c.get("entry_end"):
+            start,end=case_entry_bounds(G,c)
+            if c["on"] and start>end:
+                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
@@ -1384,16 +1412,40 @@ def contract_view(D, ct):
     return V
 
 
+def case_entry_signals(G,cs,B,ent,*,delay=0,premium=False):
+    """Restrict entries only; preserve legacy premium triggers if no window."""
+    emod=B.e%1440
+    first=np.r_[True,B.day[1:]!=B.day[:-1]]
+    explicit=bool(cs.get("entry_end") or cs.get("entry_start"))
+    trig=cs["trigger"] if not premium or explicit else "cond"
+    start,end=case_entry_bounds(G,cs if trig==cs["trigger"] else dict(cs,trigger=trig))
+    if trig=="time":
+        ready=emod>=hm(cs["entry_time"])
+        prev=np.r_[False,ready[:-1]]
+        prev[first]=False
+        sig=ready&~prev
+    else:
+        if ent is None:return np.zeros(B.n,dtype=bool)
+        sig=ent
+        if G["fresh"]:
+            prev=np.r_[False,ent[:-1]]
+            prev[first]=False
+            sig=ent&~prev
+    mask=sig&(emod>=start)&(emod<=end)
+    if cs.get("entry_end"):
+        mask &= (emod+delay<=end)
+    return mask
+
+
 def prem_signals(D, st, exset):
     """প্রতিটা কন্ট্র্যাক্টের প্রিমিয়াম চার্টে সিগন্যাল/এক্সিট সময় বের করে (ছোট অ্যারে হিসেবে ক্যাশ হয়)"""
     G = st["general"]
     ck = json.dumps([G["tf"], G["fresh"], G["win_from"], G["win_to"], st["ind"],
-                     [[c["opt"], c["on"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
+                     G["sqoff"], [[c["opt"], c["on"], c["trigger"], c["entry_time"], c["entry_start"], c["entry_end"], c["entry"], c["exit"]] for c in st["cases"]]], sort_keys=True)
     pc = D.__dict__.setdefault("_pc", {})
     store = pc.setdefault(ck, {})
     if len(pc) > 3:
         pc.pop(next(iter(pc)))
-    w0, w1 = hm(G["win_from"]), hm(G["win_to"])
     for (ex, typ, stk), ct in D.opt.items():
         if ex not in exset or (ex, typ, stk) in store:
             continue
@@ -1401,20 +1453,11 @@ def prem_signals(D, st, exset):
         V = contract_view(D, ct)
         if len(V.t) > 5:
             S, B = compute_sources(V, G["tf"], st["ind"])
-            emod = B.e % 1440
-            wm = (emod >= w0) & (emod <= w1)
-            first = np.r_[True, B.day[1:] != B.day[:-1]]
             for ci, cs in enumerate(st["cases"]):
                 if not cs["on"] or cs["opt"] != typ:
                     continue
                 ent = eval_cond(S, cs["entry"], B.n)
-                if ent is None:
-                    continue
-                if G["fresh"]:
-                    prev = np.r_[False, ent[:-1]]
-                    prev[first] = False
-                    ent = ent & ~prev
-                ent = ent & wm
+                ent = case_entry_signals(G,cs,B,ent,premium=True)
                 xx = eval_cond(S, cs["exit"], B.n)
                 res[ci] = (B.e[ent], B.c[ent], B.e[xx] if xx is not None else np.zeros(0, "int64"))
         V._cache.clear()
@@ -1758,9 +1801,6 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         SRC_CACHE.update(D=D, k=ck, v=(S, B), cond={})
     n = B.n
     w0, w1, sq = hm(G["win_from"]), hm(G["win_to"]), hm(G["sqoff"])
-    emod = B.e % 1440
-    wmask = (emod >= w0) & (emod <= w1)
-    first_of_day = np.r_[True, B.day[1:] != B.day[:-1]]
 
     cases, mcases = [], []
     et_cache = {}
@@ -1775,25 +1815,9 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 SRC_CACHE["cond"].clear()
             SRC_CACHE["cond"][cc] = hit
         ent = hit[0]
-        trig = cs["trigger"]
-        et = hm(cs["entry_time"])
-        if trig == "time":
-            m_ = emod >= et
-            prev = np.r_[False, m_[:-1]]
-            prev[first_of_day] = False
-            sg_ = m_ & ~prev & (emod < sq)
-        else:
-            if ent is None:
-                continue
-            if G["fresh"]:
-                prev = np.r_[False, ent[:-1]]
-                prev[first_of_day] = False
-                sig = ent & ~prev
-            else:
-                sig = ent
-            sg_ = sig & wmask
-            if trig == "both":
-                sg_ = sg_ & (emod >= et)
+        if ent is None and cs["trigger"]!="time":
+            continue
+        sg_ = case_entry_signals(G,cs,B,ent,delay=G["delay"]*int(D.base))
         ex = hit[1]
         xs = set(B.e[ex].tolist()) if ex is not None else set()
         (mcases if len(cs["legs"]) > 1 else cases).append((ci, cs, sg_, xs))
@@ -17025,7 +17049,10 @@ function caseCard(ci) {
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
     F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
-    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    h('div',{style:'flex:1 1 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px'},
+      c.trigger==='cond' ? F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_start',S.general.win_from)) : F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_time')),
+      F('এন্ট্রি শেষ (HH:MM)',txtCtl(p+'.entry_end',c.trigger==='time'?S.general.sqoff:S.general.win_to))),
+    h('div',{class:'note',style:'flex:1 1 100%'},'শেষ সময় পর্যন্ত নতুন এন্ট্রি। খালি রাখলে আগের global/trigger নিয়ম। SL, Target ও Square-off চলবে।'),
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),

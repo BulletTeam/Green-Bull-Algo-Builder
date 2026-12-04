@@ -77,7 +77,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
         post_ops['/api/workspace/strategies/adopt']=('adopt_library_strategy',{'source_id','strategy_id','snapshot_hash'})
         post_ops['/api/workspace/strategies/visibility']=('set_strategy_visibility',{'strategy_id','is_public','visibility_revision'})
-        post_ops['/api/workspace/strategies/retire']=('retire_library_strategy',{'strategy_id','visibility_revision'})
+        if hasattr(auth,'archive_library_strategy'):
+            post_ops['/api/workspace/strategies/archive']=('archive_library_strategy',{'strategy_id','visibility_revision'})
         post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
         post_ops['/api/workspace/strategies/export']=('export_library_strategy',{'strategy_id'})
 
