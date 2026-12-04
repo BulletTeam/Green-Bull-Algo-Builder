@@ -314,6 +314,10 @@ def exercise_observed_orders(pools,u,v):
     assert _dispatch_once(w.workspace,u,exit_id,accept_fixture,lambda:stamp)["state"]=="acknowledged"
     with w.workspace(u) as c:
         assert dispatch_state(c,u,exit_id)["acknowledgement"]==ack
+        from gb_backend.execution.pg_order_lifecycle import bind_observed_order
+        try:bind_observed_order(c,u,account,exit_id,dict(closing_terms,order_id="WRONGFIXTURE"))
+        except ValueError as exc:assert "acknowledgement identity conflict" in str(exc)
+        else:raise AssertionError("acknowledged order ID replaced")
         assert read_live_run_state(c,u,run_id)["legs"][0]["remaining_quantity"]==2
         assert read_live_run_state(c,u,run_id)["pending_bindings"]==[str(exit_id)]
     with w.workspace(v) as c:
