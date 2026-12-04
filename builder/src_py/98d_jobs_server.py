@@ -132,7 +132,7 @@ def data_info():
             "vol_days": int(len(np.unique(D.day[D.v > 0])))}
 
 
-class Handler(BaseHTTPRequestHandler):
+class BuilderRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 

@@ -69,9 +69,9 @@ class Tests(unittest.TestCase):
                 raw=json.dumps(obj).encode(); self.send_response(code); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
             def do_GET(self): self._json({'legacy':True})
             def do_POST(self): self._json({'legacy':True})
-        self.ns.update(Handler=Base,dc_local_request=dc.dc_local_request,_dc_urlsplit=dc._dc_urlsplit,_dc_json=json,get_current_user=lambda req:'u')
+        self.ns.update(DataCenterRequestHandler=Base,dc_local_request=dc.dc_local_request,_dc_urlsplit=dc._dc_urlsplit,_dc_json=json,get_current_user=lambda req:'u')
         exec(compile(HANDLER.read_text(),str(HANDLER),'exec'),self.ns)
-        s=ThreadingHTTPServer(('127.0.0.1',0),self.ns['Handler']); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); host='127.0.0.1:'+str(s.server_port)
+        s=ThreadingHTTPServer(('127.0.0.1',0),self.ns['BrokerRequestHandler']); t=threading.Thread(target=s.serve_forever,daemon=True); t.start(); host='127.0.0.1:'+str(s.server_port)
         def req(method,path,body=None,headers=None):
             c=http.client.HTTPConnection(host); c.request(method,path,body,headers or {}); r=c.getresponse(); out=r.status,json.loads(r.read()); c.close(); return out
         try:

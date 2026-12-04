@@ -58,7 +58,7 @@ def app_status():
             "market_hours":_chart_meta("db",[],1)["market_status"],
             "reason":"Real order routing is not implemented or authorized in this local workspace."}
 
-class Handler(Handler):
+class Handler(BrokerRequestHandler):
     def do_GET(self):
         path=_dc_urlsplit(self.path).path
         host=self.headers.get("Host","")

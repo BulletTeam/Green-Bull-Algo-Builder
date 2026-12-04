@@ -1,5 +1,5 @@
 # Restrict the market-data control surface to the local browser, and POST only.
-class Handler(Handler):
+class DataCenterRequestHandler(BuilderRequestHandler):
     def do_GET(self):
         if self.path != '/api/data-center/status':
             return super().do_GET()
