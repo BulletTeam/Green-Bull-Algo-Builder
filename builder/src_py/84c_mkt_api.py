@@ -30,7 +30,7 @@ def mkt_fund(sym):
     return {"sym": sym, "info": v, "demo": demo, "error": err}
 
 
-def mkt_portfolio_analytics(uid):
+def _portfolio_analytics_core(uid):
     """হোল্ডিং × ডেইলি ক্লোজ → মূল্য, P&L, অ্যালোকেশন; ইকুইটি-কার্ভ = বর্তমান পজিশন ধরে পেছনের ১ বছর (আনুমানিক, লেবেলসহ)"""
     hs = [h for h in STORE.list_holdings(uid) if (h.get("status") or "OPEN") == "OPEN" and (h.get("qty") or 0) > 0]
     if not hs:
@@ -83,7 +83,7 @@ def mkt_portfolio_analytics(uid):
             "bench": bench, "vol_ann": float(ret.std() * np.sqrt(252) * 100), "total_ret_1y": float((series[-1] / series[0] - 1) * 100), "curve_note": "বর্তমান হোল্ডিং পেছনের ১ বছরে ধরে রাখলে কেমন হতো (আনুমানিক; আসল ট্রেড-ইতিহাস নয়)"}
 
 
-def mkt_ai(b, key):
+def _market_ai_core(b, key):
     """Screen AI — গণনা-করা ডেটা প্রসঙ্গ হিসেবে দিয়ে LLM; Key না থাকলে নিয়ম-ভিত্তিক উত্তর"""
     mode, q, sym, lang = b.get("mode") or "ask", str(b.get("q") or "")[:600], (b.get("sym") or "").upper(), b.get("lang") or "bn"
     ctx = []
@@ -108,7 +108,7 @@ def mkt_ai(b, key):
 LAST_RUN_SUMMARY = {"txt": ""}
 
 
-def mkt_api(path, b, uid):
+def _market_api_dispatch(path, b, uid):
     if path == "scan":
         return scan(b)
     if path == "chart":

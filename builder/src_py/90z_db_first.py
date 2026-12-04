@@ -100,13 +100,6 @@ def db_market_info(home,sym):
 
 
 _DB_REFRESH_LOCK=threading.Lock()
-_DB_ORIGINAL_SCAN=scan
-_DB_ORIGINAL_API=mkt_api
-_DB_ORIGINAL_AI=mkt_ai
-_DB_ORIGINAL_PORT=mkt_portfolio_analytics
-_DB_ORIGINAL_SCORE=score_universe_quant
-_DB_ORIGINAL_EQ=analyze_equity_full
-_DB_ORIGINAL_QPORT=analyze_equity_portfolio_quant
 
 
 def db_refresh_universe():
@@ -212,9 +205,9 @@ def _db_scan_snapshot(home,today):
             deadline=time.monotonic()+25
             c.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
             c.execute('BEGIN')
-            result=_DB_ORIGINAL_SCAN({}, entries=db_scan_entries(c,today,coverage))
+            result=_scan_entries({}, entries=db_scan_entries(c,today,coverage))
     except (OSError,_db_sql.Error) as exc:
-        result=_DB_ORIGINAL_SCAN({}, entries=())
+        result=_scan_entries({}, entries=())
         result['errors']=['Local equity database unavailable: '+type(exc).__name__]
     result.update(coverage)
     if not result['errors'] and not coverage['eligible_symbols']:
@@ -228,10 +221,10 @@ def scan(p):
     coverage={'universe_total':None,'history_symbols':None,'eligible_symbols':None,'excluded_symbols':None,'asof':None}
     cached=False
     if MD_SRC.get('pref')=='demo':
-        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result=_scan_entries(p,entries=())
         result.update(coverage,demo=True,errors=['DEMO analytics disabled'])
     elif not _DB_SCAN_LOCK.acquire(timeout=30):
-        result=_DB_ORIGINAL_SCAN(p,entries=())
+        result=_scan_entries(p,entries=())
         result.update(coverage,errors=['Scanner busy — retry'])
     else:
         try:
@@ -262,7 +255,7 @@ def scan(p):
 
 def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,data_override=None):
     if data_override is not None:
-        return _DB_ORIGINAL_SCORE(syms,include_fundamentals,delivery_map,data_override)
+        return _score_universe_core(syms,include_fundamentals,delivery_map,data_override)
     db_refresh_universe()
     if MD_SRC.get('pref')=='demo':
         return {'ok':False,'demo_blocked':True,'rows':[],'message':'DEMO analytics disabled'}
@@ -284,7 +277,7 @@ def score_universe_quant(syms=None,include_fundamentals=True,delivery_map=None,d
         if _DB_RANK_SIGNATURE!=key:
             _AI_UNI_CACHE.clear()
             _DB_RANK_SIGNATURE=key
-    result=dict(_DB_ORIGINAL_SCORE(covered,include_fundamentals,delivery_map,data_override))
+    result=dict(_score_universe_core(covered,include_fundamentals,delivery_map,data_override))
     result.update(requested_symbols=len(requested),history_symbols=len(covered),source='yahoo_local')
     return result
 
@@ -295,7 +288,7 @@ def analyze_equity_full(sym,horizon='both',capital=500000,risk_pct=1.0,holding=N
         rows,demo,err=md_daily('^NSEI')
         if demo or len(rows)<130:
             return {'ok':False,'symbol':sym,'demo_blocked':demo,'error':'Verified benchmark history insufficient','verdict':None}
-    return _DB_ORIGINAL_EQ(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
+    return _analyze_equity_core(sym,horizon,capital,risk_pct,holding,data_override,include_fundamentals)
 
 
 def db_require_portfolio(hs,minimum=2):
@@ -323,7 +316,7 @@ def mkt_portfolio_analytics(uid):
         benchmark,demo,err=md_daily('^NSEI')
         if len(benchmark)>=len(dates) and tuple(r[0]//86400 for r in benchmark[-len(dates):])!=dates:
             raise ValueError('Portfolio benchmark dates differ; aligned analysis required')
-    return _DB_ORIGINAL_PORT(uid)
+    return _portfolio_analytics_core(uid)
 
 
 def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=None):
@@ -336,7 +329,7 @@ def analyze_equity_portfolio_quant(uid,capital=None,data_override=None,holdings=
                 bench,demo,err=md_daily('^NSEI')
                 if demo or len(bench)<130: raise ValueError('Verified benchmark history insufficient')
         except ValueError as exc: return {'ok':False,'demo_blocked':MD_SRC.get('pref')=='demo','error':str(exc)}
-    return _DB_ORIGINAL_QPORT(uid,capital,data_override,holdings)
+    return _analyze_portfolio_core(uid,capital,data_override,holdings)
 
 
 def mkt_ai(b,key):
@@ -347,13 +340,13 @@ def mkt_ai(b,key):
         if len(rows)<60: return {'text':'Verified local history insufficient: '+sym,'rule_based':True}
     elif not scan({}).get('total'):
         return {'text':'Verified local universe history unavailable','rule_based':True}
-    return _DB_ORIGINAL_AI(b,key)
+    return _market_ai_core(b,key)
 
 
 def mkt_api(path,b,uid):
     if path=='universe': db_refresh_universe()
     if path=='source' and b.get('pref'):
         with _AI_UNI_LOCK: _AI_UNI_CACHE.clear()
-    result=_DB_ORIGINAL_API(path,b,uid)
+    result=_market_api_dispatch(path,b,uid)
     if path=='source': result['database_first']=True
     return result
