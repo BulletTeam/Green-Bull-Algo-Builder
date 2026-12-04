@@ -77,7 +77,14 @@ INSTRUMENT_CSS += """
 .basket-review [data-sign=up]{color:#89edbd}.basket-review [data-sign=down]{color:#ffa79c}
 .basket-review dd,.basket-review b,.basket-review small{font-variant-numeric:tabular-nums}
 .basket-legs{list-style:none;padding:0;margin:10px 0}.basket-legs li{padding:9px 0;border-top:1px solid #34494d}
-.basket-legs header{align-items:center}.basket-legs strong{overflow-wrap:anywhere}.basket-legs small{display:block;margin-top:3px}
+.basket-legs header{align-items:center}.basket-legs strong{overflow-wrap:anywhere}
+.exit-evidence{min-width:0;border-top:1px solid #34494d;padding:10px 0;overflow-wrap:anywhere}
+.exit-evidence summary{cursor:pointer;font-weight:600}
+.exit-evidence ol{list-style:none;padding:0;margin:8px 0}
+.exit-evidence li{padding:9px;border:1px solid #34494d;border-radius:8px;margin:6px 0;min-width:0}
+.exit-evidence li header{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+.exit-evidence progress{display:block;width:100%;height:7px;accent-color:#4ebc94;margin:7px 0}
+.exit-evidence small{display:block;font-variant-numeric:tabular-nums}.basket-legs small{display:block;margin-top:3px}
 .basket-track{position:relative;height:5px;background:#2c4045;border-radius:4px;margin-top:8px}
 .basket-track:after{content:"";position:absolute;left:50%;width:1px;height:9px;top:-2px;background:#bfd0ce}
 .basket-track i{display:block;position:absolute;height:100%;border-radius:4px;background:currentColor;transform-origin:left}
@@ -384,6 +391,50 @@ function appendActualRunPayoff(host,h){
     rf:p.assumed_rate,atm_iv:p.assumed_iv_pct},scenario);
 }
 
+function appendExitEvidence(host,leg){
+ const attempts=leg.exit_attempts;
+ if(attempts===undefined)return; // Older servers do not expose attempt evidence.
+ if(!Array.isArray(attempts)||attempts.length>128)throw Error('Invalid exit attempt evidence');
+ if(!attempts.length)return;
+ const section=node('details','');section.className='exit-evidence';section.open=true;
+ section.append(node('summary',leg.contract.symbol+' · '+attempts.length+' exit attempts'));
+ const list=node('ol','');list.setAttribute('aria-label','Exit attempts for '+leg.contract.symbol);
+ const labels={unobserved:'Awaiting broker observation',accepted:'Working',partially_filled:'Working partial fill',
+  unknown:'Reconciliation required',filled:'Filled',cancelled:'Cancelled',rejected:'Rejected'};
+ const terminal=['filled','cancelled','rejected'],seen=new Set();
+ const quantity=x=>Number.isSafeInteger(x)&&x>=0;
+ const decimal=x=>typeof x==='string'&&/^[0-9]+(?:\.[0-9]+)?$/.test(x)&&Number.isFinite(Number(x));
+ for(const [i,a] of attempts.entries()){
+  if(!a||a.event_index!==i+1||typeof a.binding_id!=='string'||seen.has(a.binding_id)||
+     !Object.hasOwn(labels,a.state)||a.terminal!==terminal.includes(a.state)||
+     !quantity(a.requested_quantity)||a.requested_quantity===0)throw Error('Invalid exit attempt identity');
+  seen.add(a.binding_id);
+  const unknown=a.state==='unobserved';
+  if(unknown){
+   if([a.filled_quantity,a.unfilled_requested_quantity,a.filled_notional,a.average_fill_price,a.observation_version].some(x=>x!==null))
+    throw Error('Unobserved exit has amounts');
+  }else if(!quantity(a.filled_quantity)||!quantity(a.unfilled_requested_quantity)||
+      a.filled_quantity+a.unfilled_requested_quantity!==a.requested_quantity||
+      !decimal(a.filled_notional)||!Number.isSafeInteger(a.observation_version)||a.observation_version<1||
+      (a.filled_quantity===0?(a.average_fill_price!==null||Number(a.filled_notional)!==0):
+       (!decimal(a.average_fill_price)||Number(a.average_fill_price)<=0||Number(a.filled_notional)<=0)))
+   throw Error('Invalid exit attempt quantities');
+  const row=node('li',''),head=node('header','');
+  head.append(node('strong','Exit '+a.event_index),node('span',labels[a.state]));row.append(head);
+  row.append(node('small','Requested '+a.requested_quantity+' · Filled '+(unknown?'Unknown':a.filled_quantity)+
+   ' · Unfilled '+(unknown?'Unknown':a.unfilled_requested_quantity)));
+  if(!unknown){
+   const progress=node('progress','');progress.max=a.requested_quantity;progress.value=a.filled_quantity;
+   progress.setAttribute('aria-label','Exit '+a.event_index+' confirmed fill progress');row.append(progress);
+   row.append(node('small','Average fill '+(a.average_fill_price===null?'—':'₹'+a.average_fill_price)+
+    ' · Fill value ₹'+a.filled_notional));
+   if(a.terminal&&a.unfilled_requested_quantity)row.append(node('small','Unfilled portion is no longer working.'));
+  }
+  list.append(row);
+ }
+ section.append(list,node('small','Attempt order is not T1/T2 target attribution.'));host.append(section);
+}
+
 async function readRunChart(){
  const item=runChartSelection;if(!item||$('workspace').hidden)return;
  clearTimeout(runChartTimer);runChartTimer=null;
@@ -450,8 +501,11 @@ async function readRunChart(){
    const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Actual broker fill evidence'),
      node('p','Recorded order references: '+e.recorded_attempts+' · Pending reconciliation: '+e.pending_bindings.length),
      node('p','Gross realized P&L ₹'+e.realized_gross+' · Fees excluded · Selected run only'));
-   for(const l of e.legs)out.append(node('p',l.contract.symbol+' · Confirmed entry '+l.entry_quantity+
+   for(const l of e.legs){
+    out.append(node('p',l.contract.symbol+' · Confirmed entry '+l.entry_quantity+
       ' · Remaining '+l.remaining_quantity+' · '+l.state));
+    appendExitEvidence(out,l);
+   }
    if(e.pending_bindings.length){
     const status=node('p','Read-only lookup of saved broker references. No order is sent or cancelled.');
     status.setAttribute('role','status');

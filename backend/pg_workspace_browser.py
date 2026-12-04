@@ -368,6 +368,12 @@ def exercise_browser(pools,directory,root):
                     source="live_run_broker_evidence",execution_eligible=False,live_orders_enabled=False))
             def live_chart_fixture(route):
                 assert route.request.post_data_json=={"run_id":fixture_run}
+                attempt=dict(binding_id=fixture_attempt,event_index=1,requested_quantity=2,
+                    state="unobserved",filled_quantity=None,unfilled_requested_quantity=None,
+                    filled_notional=None,average_fill_price=None,observation_version=None,terminal=False)
+                if not pending:
+                    attempt.update(state="cancelled",filled_quantity=1,unfilled_requested_quantity=1,
+                        filled_notional="110",average_fill_price="110",observation_version=1,terminal=True)
                 route.fulfill(json=dict(run_id=fixture_run,instrument="N50",execution_mode="live",
                     checkpoint_status="interrupted",version=1,live_orders_enabled=False,bars=[],
                     chart_spot_available=True,chart_spot=dict(exchange="NSE",segment="CASH",exchange_token="26000"),
@@ -375,9 +381,11 @@ def exercise_browser(pools,directory,root):
                                        execution_account_id=fixture_execution,providers={"data_account_id":"groww"}),
                     execution_evidence=dict(source="live_run_broker_evidence",run_id=fixture_run,
                         account_id=fixture_execution,execution_mode="live",live_orders_enabled=False,
-                        session_day="2026-12-03",recorded_attempts=1,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0",
+                        session_day="2026-12-03",recorded_attempts=2,pending_bindings=pending,state="awaiting_reconciliation" if pending else "open",realized_gross="0" if pending else "11",
                         legs=[dict(contract=dict(symbol="NIFTYTEST"),entry_quantity=2,
-                                   remaining_quantity=2,state="open")]),
+                                   remaining_quantity=2 if pending else 1,
+                                   state="awaiting_reconciliation" if pending else "open",
+                                   exit_attempts=[attempt])]),
                     markers=[dict(id="actual-fixture",kind="entry",time_ms=1796272200000,
                                   contract_label="BUY NIFTYTEST",quantity=2,premium="99",
                                   source="groww_order_trade_observation")],markers_truncated=False))
@@ -390,6 +398,10 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunStatus")).to_contain_text(fixture_execution)
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Actual fill premium ₹99")
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Remaining 2")
+            exit_evidence=page.get_by_role("list",name="Exit attempts for NIFTYTEST")
+            expect(exit_evidence).to_contain_text("Awaiting broker observation")
+            expect(exit_evidence).to_contain_text("Filled Unknown")
+            expect(exit_evidence.locator("progress")).to_have_count(0)
             expect(page.locator("#advancedRunChart")).to_contain_text("overlay exact run fills")
             expect(page.locator("#runStreamPanel")).to_be_visible()
             marker_ms=1796272200000
@@ -473,6 +485,16 @@ def exercise_browser(pools,directory,root):
             page.route("**/api/workspace/trading/reconcile",live_reconcile_fixture)
             page.get_by_role("button",name="Reconcile selected order").click()
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Pending reconciliation: 0")
+            expect(page.locator("#advancedRunMarkers")).to_contain_text("Remaining 1")
+            expect(exit_evidence).to_contain_text("Cancelled")
+            expect(exit_evidence).to_contain_text("Requested 2 · Filled 1 · Unfilled 1")
+            expect(exit_evidence).to_contain_text("Average fill ₹110")
+            expect(exit_evidence).to_contain_text("Unfilled portion is no longer working.")
+            assert exit_evidence.locator("progress").evaluate("e=>[e.value,e.max]")==[1,2]
+            for width in (360,390,1366):
+                page.set_viewport_size({"width":width,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.set_viewport_size({"width":390,"height":844})
             expect(page.get_by_role("button",name="Reconcile selected order")).to_have_count(0)
             page.unroute("**/api/workspace/trading/reconcile",live_reconcile_fixture)
             page.locator("#advancedBack").click()
