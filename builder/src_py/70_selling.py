@@ -349,7 +349,7 @@ def unified_to_sell_cfg(st, cs):
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
                       "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
-            "size": {"mode": G["size_mode"], "lots": G["lots"], "risk_pct": G["risk_pct"], "max_lots":G["max_lots"]},
+            "size": {"mode": G["size_mode"] if len(cs["legs"])>1 else "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"], "max_lots":G["max_lots"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
 
