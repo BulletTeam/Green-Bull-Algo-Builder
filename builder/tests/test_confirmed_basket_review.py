@@ -1,0 +1,77 @@
+"""Shared basket risk decisions applied to scoped actual-fill evidence."""
+import hashlib
+import json
+import sys
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/"builder"))
+sys.path.insert(0,str(ROOT/"backend"))
+import algo_builder as gb
+from groww_paper_candles import IST
+from gb_backend.execution import pg_order_lifecycle as ledger
+
+
+class ConfirmedBasketReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.owner,self.run,self.short,self.long=(uuid4() for _ in range(4))
+        self.entry=datetime(2026,12,3,10,0,tzinfo=IST)
+        self.now=self.entry+timedelta(minutes=3)
+        minute=(self.entry.date()-date(1970,1,1)).days*1440+600
+        self.settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),
+            cases=[dict(on=True,entry=[],exit=[],basket=dict(lock_at=200,lock_to=100),
+                legs=[dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none")),
+                      dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none"))])])
+        def leg(lid,side,opt,cost):
+            return dict(leg_id=str(lid),entry_side=side,remaining_quantity=10,entry_quantity=10,
+                closed_quantity=0,remaining_cost=str(cost),contract_identity=dict(
+                    exchange="NSE",groww_symbol="NSE-"+opt,option_type=opt,lot_size=10))
+        self.state=dict(account_id=str(uuid4()),session_day="2026-12-03",pending_bindings=[],
+            legs=[leg(self.short,"sell","CE",1000),leg(self.long,"buy","PE",500)],
+            markers=[dict(leg_id=str(lid),kind="entry",timestamp=self.entry.isoformat())
+                     for lid in (self.short,self.long)])
+        self.bars=[(minute+1,{("NSE","CE"):80,("NSE","PE"):60}),
+                   (minute+2,{("NSE","CE"):95,("NSE","PE"):55})]
+        # The exact Groww contract key is required; use the persisted symbol.
+        self.bars=[(m,{(exchange,"NSE-"+opt):v for (exchange,opt),v in prices.items()})
+                   for m,prices in self.bars]
+
+    def review(self,bars=None):
+        digest=hashlib.sha256(json.dumps(self.settings,sort_keys=True,separators=(",",":"),
+            allow_nan=False).encode()).hexdigest()
+        def query(c,sql,**kw):
+            return SimpleNamespace(scalar=lambda:digest,scalars=lambda:
+                SimpleNamespace(all=lambda:[(self.now-timedelta(minutes=1)).isoformat()]))
+        with patch.object(ledger,"_live_run"),patch.object(ledger,"q",side_effect=query), \
+                patch.object(ledger,"read_live_run_state",return_value=self.state):
+            return ledger.review_confirmed_basket_exit(None,self.owner,self.run,engine=gb,
+                settings=self.settings,leg_ids=[self.long,self.short],
+                bars=self.bars if bars is None else bars,now=self.now)
+
+    def test_actual_profit_lock_returns_confirmed_close_candidates(self):
+        result=self.review()
+        self.assertEqual((result["state"],result["reason"],result["gross"],result["peak_gross"]),
+            ("basket_exit_signal_review","Lock/Trail Profit","100","300"))
+        self.assertEqual([(x["leg_id"],x["side"],x["quantity"]) for x in result["legs"]],
+            [(str(self.short),"buy",10),(str(self.long),"sell",10)])
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["live_orders_enabled"])
+
+    def test_missing_or_competing_evidence_blocks(self):
+        self.assertEqual(self.review(self.bars[:1])["state"],"incomplete_basket_marks")
+        self.state["pending_bindings"]=["pending"]
+        self.assertEqual(self.review()["state"],"pending_reconciliation")
+        self.state["pending_bindings"]=[]
+        self.settings["cases"][0]["legs"][0]["sl"]=dict(mode="pct",val=10)
+        self.assertEqual(self.review()["state"],"competing_basket_rules_require_replay")
+
+    def test_shared_rule_precedence_and_trailing(self):
+        self.assertEqual(gb.basket_mtm_exit_reason(-100,300,100,500,200,100,50,25),"Basket SL")
+        self.assertEqual(gb.basket_mtm_exit_reason(500,500,100,500,200,100,50,25),"Basket TP")
+        self.assertEqual(gb.basket_mtm_exit_reason(150,300,100,500,200,100,50,25),"Lock/Trail Profit")
+        self.assertIsNone(gb.basket_mtm_exit_reason(151,300,100,500,200,100,50,25))

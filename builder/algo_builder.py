@@ -2800,6 +2800,22 @@ def basket_size_multiplier(cfg,prior_realized=0):
     return min(int(maximum),units)
 
 
+def basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock):
+    """Shared basket gross P&L threshold decision, independent of fill source."""
+    if sl_b > 0 and mtm <= -sl_b:
+        return "Basket SL"
+    if tp_b > 0 and mtm >= tp_b:
+        return "Basket TP"
+    lk = None
+    if lock_at > 0 and peak >= lock_at:
+        lk = lock_to
+        if tr_step > 0 and tr_lock > 0:
+            lk = lock_to + int((peak - lock_at) // tr_step) * tr_lock
+    if lk is not None and mtm <= lk:
+        return "Lock/Trail Profit"
+    return None
+
+
 def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
     cfg = sell_norm(raw)
     G = cfg["general"]
@@ -3085,18 +3101,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             if not open_l and not pend:
                 done_reason = "সব লেগ SL/TP-তে"
                 break
-            if sl_b > 0 and mtm <= -sl_b:
-                done_reason = "Basket SL"
-            elif tp_b > 0 and mtm >= tp_b:
-                done_reason = "Basket TP"
-            else:
-                lk = None
-                if lock_at > 0 and peak >= lock_at:
-                    lk = lock_to
-                if tr_step > 0 and tr_lock > 0 and lock_at > 0 and peak >= lock_at:
-                    lk = lock_to + int((peak - lock_at) // tr_step) * tr_lock
-                if lk is not None and mtm <= lk:
-                    done_reason = "Lock/Trail Profit"
+            mtm_reason = basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock)
+            if mtm_reason is not None:
+                done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
             if done_reason is None and R["adjust"] and nadj<int(R["adj_max"]) and t<sqt:
                 sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]

@@ -692,3 +692,130 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
         # This may be an older unmet trigger, never a marketable price/order.
         review["historical_trigger"]=review["trigger_minute"]<cutoff-1
     return dict(base,**review)
+
+
+def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now):
+    """Read-only whole-basket risk review, not a broker execution instruction.
+
+    Trusted host supplies exact case-leg mapping and complete, route-verified
+    contract close samples. Only fixed-size baskets with no competing
+    leg-level/adjustment/condition exits are supported here. No fill is inferred.
+    """
+    from datetime import datetime,date
+    from hashlib import sha256
+    from math import isfinite
+    from decimal import InvalidOperation
+    from groww_paper_candles import IST
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid basket review time")
+    _live_run(c,owner,run_id)
+    revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
+    if sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()!=revision:
+        raise ValueError("strategy revision mismatch")
+    state=read_live_run_state(c,owner,run_id)
+    base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
+              account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
+    def blocked(reason):return dict(base,state=reason,legs=[])
+    if state["pending_bindings"]:return blocked("pending_reconciliation")
+    if not state["legs"] or not any(l["remaining_quantity"] for l in state["legs"]):
+        return blocked("flat")
+    local=now.astimezone(IST)
+    if local.date().isoformat()!=state["session_day"]:return blocked("session_changed")
+    with engine.RUN_LOCK:
+        previous=engine.BASE_TF
+        try:
+            engine.BASE_TF=1
+            st=engine.norm_settings(settings)
+        finally:engine.BASE_TF=previous
+    cases=[x for x in st["cases"] if x["on"]]
+    if len(cases)!=1 or len(cases[0]["legs"])<2:
+        return blocked("one_basket_case_required")
+    cs=cases[0]
+    cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
+    R=cfg["rules"]; X=cfg["exit"]
+    if (cfg["size"]["mode"]!="fixed" or R["adjust"] or R["auto_hedge"] or R["reentry_max"]
+            or any(x.get("on") for x in cs["exit"])
+            or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
+        return blocked("competing_basket_rules_require_replay")
+    if (not isinstance(leg_ids,list) or len(leg_ids)!=len(cfg["legs"])
+            or len(leg_ids)!=len(state["legs"]) or not all(isinstance(x,UUID) for x in leg_ids)
+            or len(set(leg_ids))!=len(leg_ids)):
+        raise ValueError("invalid basket leg mapping")
+    actual={l["leg_id"]:l for l in state["legs"]}
+    if set(actual)!={str(x) for x in leg_ids}:raise ValueError("basket leg scope mismatch")
+    mult=engine.basket_size_multiplier(cfg)
+    keys=set();selected=[]
+    for lid,spec in zip(leg_ids,cfg["legs"]):
+        leg=actual[str(lid)];contract=leg["contract_identity"]
+        qty=leg["remaining_quantity"]
+        if (leg["closed_quantity"] or qty<=0 or qty!=leg["entry_quantity"]
+                or qty!=spec["lots"]*mult*contract["lot_size"]
+                or leg["entry_side"]!=spec["act"].lower() or contract["option_type"]!=spec["opt"]):
+            return blocked("confirmed_basket_allocation_mismatch")
+        key=(contract["exchange"],contract["groww_symbol"])
+        cost=Decimal(leg["remaining_cost"])
+        if not cost.is_finite() or cost<=0:raise ValueError("invalid confirmed basket cost")
+        keys.add(key);selected.append((leg,key,cost))
+    day=(local.date()-date(1970,1,1)).days*1440
+    entry_minutes=set();entry_legs=set()
+    for m in state["markers"]:
+        stamp=datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+        if stamp.date()!=local.date() or m["kind"]!="entry":
+            return blocked("basket_fill_timeline_conflict")
+        entry_minutes.add(day+stamp.hour*60+stamp.minute);entry_legs.add(m["leg_id"])
+    if entry_legs!=set(actual) or len(entry_minutes)!=1:
+        return blocked("staggered_basket_entry_requires_replay")
+    entry=next(iter(entry_minutes));first=entry+1
+    cutoff=day+min(local.hour*60+local.minute,930)
+    if first>=cutoff:return blocked("awaiting_completed_post_fill_bar")
+    observations=q(c,"""SELECT o.observation->>'observed_at'
+        FROM gb_private.broker_run_attempts a JOIN LATERAL (
+          SELECT observation FROM gb_private.broker_order_observations
+          WHERE owner_id=a.owner_id AND binding_id=a.attempt_id
+          ORDER BY version DESC LIMIT 1
+        ) o ON true WHERE a.owner_id=:u AND a.run_id=:r""",u=owner,r=run_id).scalars().all()
+    if not observations or any(datetime.fromisoformat(x)>now for x in observations):
+        return blocked("broker_evidence_after_review")
+    if not isinstance(bars,list) or len(bars)>375 or len(bars)!=cutoff-first:
+        return blocked("incomplete_basket_marks")
+    limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
+    if not all(isfinite(x) and x>=0 for x in limits):raise ValueError("invalid basket risk thresholds")
+    # Validate every sample before returning even an earlier historical trigger.
+    gross_series=[]
+    for i,row in enumerate(bars):
+        if (not isinstance(row,(list,tuple)) or len(row)!=2 or type(row[0]) is not int
+                or row[0]!=first+i or not isinstance(row[1],dict) or set(row[1])!=keys):
+            return blocked("incomplete_basket_marks")
+        prices={}
+        for key,value in row[1].items():
+            if type(value) not in (int,float,str,Decimal):return blocked("invalid_basket_mark")
+            try:price=Decimal(str(value))
+            except InvalidOperation:return blocked("invalid_basket_mark")
+            if not price.is_finite() or price<=0 or price>Decimal("100000000000000"):
+                return blocked("invalid_basket_mark")
+            prices[key]=price
+        with localcontext() as ctx:
+            ctx.prec=40
+            gross=sum(((prices[key]*l["remaining_quantity"]-cost)*(1 if l["entry_side"]=="buy" else -1)
+                       for l,key,cost in selected),Decimal(0))
+        if not isfinite(float(gross)):return blocked("invalid_basket_mark")
+        gross_series.append((row[0],gross))
+    square=day+engine.hm(X["time"])
+    time_stop=int(float(cs.get("time_stop",0) or 0))
+    if time_stop>0:square=min(square,entry+time_stop)
+    peak=None
+    from .order_intents import validate_confirmed_exit
+    for minute,gross in gross_series:
+        peak=gross if peak is None else max(peak,gross)
+        reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
+        if reason is None and minute>=square:reason="Square-off"
+        if reason is not None:
+            candidates=[]
+            for leg,_,_ in sorted(selected,key=lambda x:x[0]["entry_side"]!="sell"):
+                qty=leg["remaining_quantity"];side="buy" if leg["entry_side"]=="sell" else "sell"
+                validate_confirmed_exit(leg["entry_side"],qty,side,qty)
+                candidates.append(dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],side=side,quantity=qty))
+            return dict(base,state="basket_exit_signal_review",reason=reason,trigger_minute=minute,
+                        historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),legs=candidates)
+    return dict(base,state="awaiting_basket_exit_signal",gross=str(gross_series[-1][1]),peak_gross=str(peak),legs=[])
