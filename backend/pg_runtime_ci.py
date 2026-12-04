@@ -540,7 +540,7 @@ def exercise_observed_orders(pools,u,v):
         # reserve the buy first, then advance only on complete actual evidence.
         from gb_backend.execution.strategy_model_orders import review_initial_live_entry,reserve_initial_live_entry
         sequence_settings=dict(general=dict(tf=1,lots=2,size_mode="fixed",
-            win_from="09:15",win_to="14:30",sqoff="15:20",max_trades=1,slip=0),
+            win_from="09:15",win_to="14:30",sqoff="15:20",max_trades=1,slip=0),ind={},
             cases=[dict(on=True,trigger="time",entry_time="10:00",entry=[],exit=[],
                 legs=[dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none")),
                       dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])])
