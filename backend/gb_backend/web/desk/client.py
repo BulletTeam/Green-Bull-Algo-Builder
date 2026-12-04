@@ -281,8 +281,91 @@ $('tradingStart').onclick=async()=>{
  }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
  finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
 };
+let diagnosticRevision=0,diagnosticTimer=null,diagnosticShare=null,diagnosticRenderer=null;
+function clearRunDiagnostics(){
+ diagnosticRevision++;clearTimeout(diagnosticTimer);diagnosticTimer=null;diagnosticShare=null;diagnosticRenderer=null;
+ $('runShareImport').reset();$('runShareOutgoing').replaceChildren();$('runShareIncoming').replaceChildren();$('runShareDetail').replaceChildren();
+ $('runShareStatus').textContent='';$('runDiagnostics').open=false;
+}
+async function refreshRunShares(){
+ const gen=epoch;
+ try{
+  const list=await api('/api/workspace/run-shares');if(gen!==epoch)return;
+  const outgoing=$('runShareOutgoing'),incoming=$('runShareIncoming');outgoing.replaceChildren();incoming.replaceChildren();
+  if(list.outgoing.length)outgoing.append(node('h4','Your active grants'));
+  for(const s of list.outgoing){
+   const row=node('article','Run '+s.run_id+' · expires '+s.expires_at);
+   const revoke=node('button','Revoke access');revoke.type='button';
+   revoke.onclick=async()=>{if(gen!==epoch||!confirm('Revoke this diagnostic grant?'))return;revoke.disabled=true;
+    try{await api('/api/workspace/run-shares/revoke',{share_id:s.share_id});if(gen===epoch)await refreshRunShares();}
+    catch(e){if(gen===epoch)$('runShareStatus').textContent=e.message;}finally{revoke.disabled=false;}};
+   row.append(revoke);outgoing.append(row);
+  }
+  incoming.append(node('h4','Imported read-only runs'));
+  for(const s of list.incoming){
+   const row=node('article','Run '+s.run_id+' · expires '+s.expires_at);
+   const open=node('button','Observe run');open.type='button';open.onclick=()=>openSharedRun(s);
+   row.append(open);incoming.append(row);
+  }
+  if(!list.incoming.length)incoming.append(node('p','No imported run grants'));
+  if(diagnosticShare&&!list.incoming.some(s=>s.share_id===diagnosticShare.share_id))closeSharedRun();
+ }catch(e){if(gen===epoch)$('runShareStatus').textContent=e.message;}
+}
+async function createDiagnosticShare(item){
+ const recipient=prompt('Developer / support user’s Green Bull username');
+ if(!recipient||!confirm('Allow this named user to observe this Live run for up to 24 hours?'))return;
+ const gen=epoch;
+ try{
+  const result=await api('/api/workspace/run-shares/create',{run_id:item.run_id,recipient:recipient.trim()});
+  if(gen!==epoch)return;
+  $('runDiagnostics').open=true;
+  const out=$('runShareStatus');out.replaceChildren(node('span','Run code for '+result.recipient+' (copy now): '+result.code));
+  const copy=node('button','Copy run code');copy.type='button';copy.onclick=async()=>{if(gen!==epoch)return;try{await navigator.clipboard.writeText(result.code);}catch(e){out.append(node('span',' · Select and copy the code manually.'));}};
+  out.append(copy);await refreshRunShares();
+ }catch(e){if(gen===epoch){$('runDiagnostics').open=true;$('runShareStatus').textContent=e.message;}}
+}
+function closeSharedRun(){
+ diagnosticRevision++;clearTimeout(diagnosticTimer);diagnosticTimer=null;diagnosticShare=null;diagnosticRenderer=null;$('runShareDetail').replaceChildren();
+}
+function openSharedRun(s){
+ closeSharedRun();diagnosticShare=s;readSharedRun();
+}
+async function readSharedRun(){
+ const s=diagnosticShare;if(!s||$('workspace').hidden)return;
+ const gen=epoch,rev=++diagnosticRevision,host=$('runShareDetail');
+ clearTimeout(diagnosticTimer);diagnosticTimer=null;
+ try{
+  const r=await api('/api/workspace/run-shares/read',{share_id:s.share_id});
+  if(gen!==epoch||rev!==diagnosticRevision||diagnosticShare!==s)return;
+  if(r.share_id!==s.share_id||r.run_id!==s.run_id||r.permission!=='read_only'||r.execution_eligible!==false)throw Error('Unexpected diagnostic scope');
+  host.replaceChildren(node('h3','Read-only run · '+r.instrument+' · '+r.status),
+    node('p','Checkpoint '+r.checkpoint_version+' · '+r.updated_at+' · Worker '+r.worker_liveness),
+    node('p','Feed: '+r.feed.state+(r.feed.market_data_authorized?' · authorized cached observations':' · raw market data not authorized')),
+    node('p','Orders '+r.execution.recorded_attempts+' · Pending '+r.execution.pending_count+' · Gross realized ₹'+r.execution.realized_gross+' · Fees excluded'));
+  const close=node('button','Close observation');close.type='button';close.onclick=closeSharedRun;host.append(close);
+  const plot=node('div','');host.append(plot);
+  if(r.feed.bars.length){
+   diagnosticRenderer=new DeskCandleChart(plot);
+   diagnosticRenderer.update({instrument:[r.instrument,'Shared run'],interval_seconds:60,run_checkpoint:true,chart:{closed:r.feed.bars,current:null,generation:r.share_id},markers:r.markers});
+  }else plot.append(node('p','Chart candles unavailable; no data reconstructed.'));
+  for(const l of r.execution.legs)host.append(node('p',l.contract.trading_symbol+' · '+l.entry_side+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity));
+  host.append(node('h4','Confirmed trade evidence'));
+  for(const m of r.markers)host.append(node('p',new Date(m.time_ms).toISOString()+' · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · ₹'+m.premium));
+  if(!r.markers.length)host.append(node('p','No confirmed fills'));
+  host.append(node('p','Strategy signals: '+r.signals.state+' · Confirmed fills are not strategy signals'));
+  if(r.strategy){const details=node('details','');details.append(node('summary','Public strategy · '+r.strategy.name+' · '+r.strategy.code),node('pre',JSON.stringify(r.strategy.settings,null,2)));host.append(details);}
+  else host.append(node('p','Strategy settings private or exact public revision unavailable'));
+  diagnosticTimer=setTimeout(()=>{if(gen===epoch&&rev===diagnosticRevision)readSharedRun();},5000);
+ }catch(e){if(gen===epoch&&rev===diagnosticRevision){closeSharedRun();$('runShareStatus').textContent='Observation unavailable: '+e.message;await refreshRunShares();}}
+}
+$('runShareImport').onsubmit=async e=>{
+ e.preventDefault();const gen=epoch,btn=e.currentTarget.querySelector('button');btn.disabled=true;
+ try{const s=await api('/api/workspace/run-shares/import',{code:$('runShareCode').value.trim()});if(gen!==epoch)return;$('runShareImport').reset();await refreshRunShares();if(gen===epoch)openSharedRun(s);}
+ catch(error){if(gen===epoch)$('runShareStatus').textContent=error.message;}finally{btn.disabled=false;}
+};
+$('runShareRefresh').onclick=refreshRunShares;
 function clearTradingRuns(){
- tradingRevision++;clearTradingTemplates();clearStrategyLibrary();$('tradingStartPanel').hidden=false;$('tradingMode').value='paper';$('paperFeedCheck').hidden=false;$('tradingRuns').replaceChildren();
+ tradingRevision++;clearTradingTemplates();clearStrategyLibrary();clearRunDiagnostics();$('tradingStartPanel').hidden=false;$('tradingMode').value='paper';$('paperFeedCheck').hidden=false;$('tradingRuns').replaceChildren();
  $('tradingStatus').textContent='';$('tradingRefresh').disabled=false;
 }
 async function refreshTradingRuns(){
@@ -295,6 +378,7 @@ async function refreshTradingRuns(){
   const [t,library]=await Promise.all([api('/api/workspace/trading/templates'),api('/api/workspace/strategies')]);
   if(gen!==epoch||rev!==tradingRevision)return;
   renderStrategyLibrary(library,t.archived_items||[]);
+  await refreshRunShares();if(gen!==epoch||rev!==tradingRevision)return;
   const selected=tradingTemplates[Number($('tradingTemplate').value)-1];
   tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;
   $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
@@ -313,6 +397,7 @@ async function refreshTradingRuns(){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);
    const open=node('button','Show Trades on Chart');open.type='button';
    open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
+   if(i.execution_mode==='live'){const share=node('button','Share run');share.type='button';share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);}
    if(i.recovery_candidate===true){
     row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
     for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
