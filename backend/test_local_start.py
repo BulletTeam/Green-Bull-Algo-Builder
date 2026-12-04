@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -144,6 +145,53 @@ class LocalStartTests(unittest.TestCase):
         self.assertEqual(supervise.call_args.kwargs,{"restart_attempts":3})
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
             local_start.main(["market","--restart-attempts","1"])
+
+    @patch("local_start.supervise", return_value=0)
+    def test_app_launch_uses_actual_desk_validation_and_fixed_origins(self, supervise):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cert, key = root / "cert.pem", root / "key.pem"
+            cert.write_text("fixture")
+            key.write_text("fixture")
+            key.chmod(0o600)
+            argv = ["app", "--cert", str(cert), "--key", str(key),
+                    "--runtime-dir", str(root), "--pg-port", "5434"]
+            self.assertEqual(local_start.main(argv), 0)
+            market, builder, desk = supervise.call_args.args[0]
+            self.assertEqual(market[0][-2:], ["--port", "8000"])
+            self.assertEqual(builder[0][4:6], ["--port", "8001"])
+            self.assertIn("pg_identity_api:app_factory", desk[0])
+            self.assertEqual(desk[2]["GB_AUTH_ORIGIN"], "https://127.0.0.1:8443")
+            self.assertEqual(desk[2]["GB_PG_PORT"], "5434")
+            self.assertEqual(desk[2]["GB_RUNTIME_DIR"], str(root))
+            self.assertIn("--no-proxy-headers", desk[0])
+            supervise.reset_mock()
+            key.chmod(0o644)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                local_start.main(argv)
+            supervise.assert_not_called()
+
+    @patch("local_start.subprocess.Popen")
+    def test_supervised_desk_receives_its_environment(self, popen):
+        market, builder, desk = [Mock() for _ in range(3)]
+        market.poll.return_value = None
+        builder.poll.return_value = None
+        desk.poll.return_value = 7
+        popen.side_effect = [market, builder, desk]
+        env = {"GB_AUTH_ORIGIN": "https://127.0.0.1:8443"}
+        self.assertEqual(local_start.supervise([(["market"], "."), (["builder"], "."),
+                                                (["desk"], ".", env)]), 7)
+        self.assertEqual(popen.call_args.kwargs, {"cwd": ".", "env": env})
+        market.terminate.assert_called_once()
+        builder.terminate.assert_called_once()
+
+    @patch("local_start.supervise")
+    def test_app_requires_tls_and_other_modes_reject_desk_options(self, supervise):
+        with contextlib.redirect_stderr(io.StringIO()):
+            for argv in (["app"], ["both", "--cert", "cert.pem"]):
+                with self.assertRaises(SystemExit):
+                    local_start.main(argv)
+        supervise.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

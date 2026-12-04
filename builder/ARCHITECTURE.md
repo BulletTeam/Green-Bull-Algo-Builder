@@ -882,3 +882,7 @@ Groww identity validation is consolidated in `groww_readonly._matched_profile`. 
 ### Explicit UI renderer composition
 
 `renderResults` calls `renderResultContent` and `tabifyResults` without replacing the global renderer. `renderData` owns Data Center tab registration and invokes `dcRender` on the current panel directly; detached responses remain guarded by `isConnected`. `renderSettings` calls `appendBrokerDataSettings` for the broker pane, with existing save/test/activate/remove actions retained. Removed `window.renderResults` reassignment, `dcPreviousRender` and `bcOldSettings`. Tests exercise actual Data Manager composition and broker action wiring; UI data-source text reflects the existing no-DEMO-fallback behavior.
+
+### Unified local app startup
+
+After PostgreSQL provisioning and trusted TLS setup, run `python backend/local_start.py app --cert /path/to/cert.pem --key /path/to/key.pem --runtime-dir /path/to/runtime` from the repository root. Existing market (8000), Builder (8001) and authenticated Private Desk (8443) services run under the same foreground supervisor. The `app` mode uses the existing private desk validation and a direct child process with its own HTTPS/runtime environment. No certificate creation, trust bypass, production migration, deployment or live-order activation is performed. Existing `both` remains unchanged. `--full-builder` and bounded restart options remain explicit. A failed child stops the owned service group; actual device and configured database connectivity must be verified separately.
