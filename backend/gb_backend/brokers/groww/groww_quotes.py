@@ -275,3 +275,42 @@ def read_intraday_account_risk(session,token,ucc,observations,catalog,*,clock):
     ended=clock()
     if not 0<=(ended-started).total_seconds()<=5:raise NeoError("account_risk_evidence_stale")
     return dict(basis=basis,marks=marks,started_at=started,observed_at=ended)
+
+
+def validate_sdk_depth(depth,contract,now):
+    """Check the authenticated child projection against its original scope."""
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None or not isinstance(depth,dict):
+        raise NeoError("execution_depth_invalid")
+    required={"source","exchange","segment","exchange_token","broker_time_ms","received_time_ms",
+        "bid","ask","bid_quantity","ask_quantity"}
+    if (set(depth)!=required or depth["source"]!="groww_sdk_market_depth"
+            or any(depth[k]!=contract[k] for k in ("exchange","segment","exchange_token"))):
+        raise NeoError("execution_depth_scope_mismatch")
+    now_ms=int(now.timestamp()*1000);stamp=depth["broker_time_ms"];received=depth["received_time_ms"]
+    if (type(stamp) is not int or type(received) is not int
+            or not 0<=received-stamp<=2000 or not 0<=now_ms-received<=2000 or not 0<=now_ms-stamp<=2000):
+        raise NeoError("execution_depth_stale")
+    bid=Decimal(number(depth["bid"],nonnegative=True));ask=Decimal(number(depth["ask"],nonnegative=True))
+    tick=Decimal(number(contract["tick_size"],nonnegative=True))
+    if not 0<bid<ask or tick<=0 or bid%tick or ask%tick:
+        raise NeoError("execution_depth_invalid")
+    if any(type(depth[k]) is not int or not 0<depth[k]<=999999999 for k in ("bid_quantity","ask_quantity")):
+        raise NeoError("execution_depth_invalid")
+    return dict(depth)
+
+
+def attach_execution_depth(report,depth,contract,side,quantity,now):
+    """REST margin/quote and separately timestamped SDK book must agree.
+    An SDK snapshot is not proof of fill; the immutable DAY limit bounds price.
+    """
+    book=validate_sdk_depth(depth,contract,now)
+    if side not in ("buy","sell") or type(quantity) is not int or quantity<=0:
+        raise NeoError("execution_depth_invalid")
+    if any(Decimal(book[k])!=Decimal(report[k]) for k in ("bid","ask")):
+        raise NeoError("execution_depth_quote_changed")
+    if book["ask_quantity" if side=="buy" else "bid_quantity"]<quantity:
+        raise NeoError("execution_top_depth_insufficient")
+    if Decimal(report["limit_price"])!=Decimal(book["ask" if side=="buy" else "bid"]):
+        raise NeoError("execution_depth_quote_changed")
+    return dict(report,depth_timestamp_verified=True,depth_source=book["source"],
+        depth_broker_time_ms=book["broker_time_ms"],depth_received_time_ms=book["received_time_ms"])

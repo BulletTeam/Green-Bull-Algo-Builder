@@ -64,7 +64,7 @@ class GrowwMixin:
         """Trusted host: exact saved execution account, never data-account fallback."""
         from uuid import UUID
         from gb_backend.execution.pg_order_lifecycle import _live_run,_run_contract,live_account_risk_scope
-        from groww_quotes import read_option_execution_preflight,read_intraday_account_risk
+        from groww_quotes import read_option_execution_preflight,read_intraday_account_risk,attach_execution_depth
         from gb_backend.execution.execution_safety import LIVE_RISK_FIELDS,evaluate_account_risk
         from groww_instruments import download,parse
         import requests
@@ -110,6 +110,10 @@ class GrowwMixin:
                     catalog,clock=self.groww_sessions.clock) if risk_scope is not None else None
                 report=read_option_execution_preflight(session,status.access,ucc,exact,side,qty,
                     clock=self.groww_sessions.clock)
+                if getattr(self,"live_depth_check",False) is True or getattr(self,"live_execution_enabled",False) is True:
+                    from groww_chart_transport import read_execution_depth
+                    depth=read_execution_depth(status.access,ucc,exact,clock=self.groww_sessions.clock)
+                    report=attach_execution_depth(report,depth,exact,side,qty,self.groww_sessions.clock())
                 if risk is not None:
                     decision=evaluate_account_risk(risk_scope["policy"],risk["basis"],risk["marks"],candidate,report)
                     if not 0<=(self.groww_sessions.clock()-risk["started_at"]).total_seconds()<=5:
