@@ -11,6 +11,8 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 - Private feeds stay owner-scoped. Shared feeds require separately verified provider/exchange entitlements; never repurpose personal credentials for cross-user sharing.
 - Brand: Green Bull AI / GB AI; planned wake phrase: Hey GB. Desktop: compact instrument home with key information visible in one screen where practical; mobile: responsive scrolling. Quant research must distinguish actual, simulated, missing and prospective data.
 
+- Only explicitly saved, non-deleted, owner-authorized Strategy Library items may start new Paper or Live strategy runs. Never accept unsaved Builder/editor settings as a run-start payload; resolve the saved revision server-side and freeze it for the run. Backtest may use draft settings. Recovery retains the original run snapshot and does not silently switch to an edited strategy.
+
 - Backtest liquidity is reporting only: never reject, remove, resize, or alter simulated trades/P&L based on liquidity evidence. Show aggregate counts at the top of Daily Trade Details and individual entry/exit evidence. Distinguish observed positive historical volume, observed zero volume, and unknown data. Historical volume is not a live fill guarantee; future real orders must still pass separate risk/liquidity gates.
 
 ## Work protocol
