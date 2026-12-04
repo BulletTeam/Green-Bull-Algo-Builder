@@ -13,6 +13,8 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 
 - Only explicitly saved, non-deleted, owner-authorized Strategy Library items may start new Paper or Live strategy runs. Never accept unsaved Builder/editor settings as a run-start payload; resolve the saved revision server-side and freeze it for the run. Backtest may use draft settings. Recovery retains the original run snapshot and does not silently switch to an edited strategy.
 
+- Strategy Library sharing: assign a unique numeric code to each immutable saved configuration revision; private by default; explicit owner-controlled public visibility; import by public code creates an independent private owner-scoped copy. Do not publish or copy credentials, accounts, routing or personal trading history. No unsaved strategy may run.
+
 - Backtest liquidity is reporting only: never reject, remove, resize, or alter simulated trades/P&L based on liquidity evidence. Show aggregate counts at the top of Daily Trade Details and individual entry/exit evidence. Distinguish observed positive historical volume, observed zero volume, and unknown data. Historical volume is not a live fill guarantee; future real orders must still pass separate risk/liquidity gates.
 
 ## Work protocol

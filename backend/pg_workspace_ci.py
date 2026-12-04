@@ -22,6 +22,41 @@ def exercise_workspace(pools,directory):
         def post(c,path,data,status=200):
             r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
             return r.json()
+        library="/api/workspace/strategies"
+        settings={"general":{"tf":1,"capital":12345},"ind":{"ema":20},"cases":[{"name":"A","legs":[{"action":"BUY","lots":2}]}]}
+        body={"name":"Shared fixture","instrument":"N50","settings":settings}
+        original=post(a,library+"/save",body)
+        assert len(original["code"])==24 and original["code"].isdigit() and not original["is_public"]
+        assert a.get(library).json()["items"]==[original] and b.get(library).json()["items"]==[]
+        post(b,library+"/import",{"code":original["code"]},404)
+        post(a,library+"/save",{**body,"settings":{**settings,"general":{"access_token":"fixture-secret"}}},400)
+        post(a,library+"/save",{**body,"owner_id":"fake"},400)
+        change={"strategy_id":original["strategy_id"],"is_public":True,"visibility_revision":1}
+        post(b,library+"/visibility",change,404)
+        published=post(a,library+"/visibility",change)
+        assert published["is_public"] and published["visibility_revision"]==2
+        post(a,library+"/visibility",change,404)
+        with client() as anonymous:
+            post(anonymous,library+"/import",{"code":original["code"]},401)
+        copied=post(b,library+"/import",{"code":original["code"]})
+        assert copied["code"]!=original["code"] and copied["strategy_id"]!=original["strategy_id"]
+        assert copied["snapshot_hash"]==original["snapshot_hash"] and not copied["is_public"]
+        assert b.get(library).json()["items"]==[copied]
+        from pg_paper_start import selected_template
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
+            selected=selected_template(c,owner,copied["source_id"],copied["strategy_id"],copied["snapshot_hash"])
+            assert selected["settings"]==settings
+            try:
+                selected_template(c,owner,original["source_id"],original["strategy_id"],original["snapshot_hash"])
+                raise AssertionError("Public strategy was runnable without import")
+            except Exception as exc:
+                from desk_auth import Denied
+                assert isinstance(exc,Denied)
+        assert not post(a,library+"/visibility",{**change,"is_public":False,"visibility_revision":2})["is_public"]
+        post(o,library+"/import",{"code":original["code"]},404)
+        assert b.get(library).json()["items"]==[copied]
+        with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
+            assert c.execute(text("SELECT count(*) FROM gb_private.strategy_library WHERE code=:code"),{"code":original["code"]}).scalar_one()==0
         h={"symbol":"TEST","exchange":"NSE","quantity":"2.5","average_price":"100.125"}
         path="/api/workspace/holdings/save"
         saved=post(a,path,h)
