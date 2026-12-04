@@ -43,7 +43,7 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.bars=[(m,{(exchange,"NSE-"+opt):v for (exchange,opt),v in prices.items()})
                    for m,prices in self.bars]
 
-    def review(self,bars=None):
+    def review(self,bars=None,spot_samples=None):
         digest=hashlib.sha256(json.dumps(self.settings,sort_keys=True,separators=(",",":"),
             allow_nan=False).encode()).hexdigest()
         def query(c,sql,**kw):
@@ -53,7 +53,7 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
                 patch.object(ledger,"read_live_run_state",return_value=self.state):
             return ledger.review_confirmed_basket_exit(None,self.owner,self.run,engine=gb,
                 settings=self.settings,leg_ids=[self.long,self.short],
-                bars=self.bars if bars is None else bars,now=self.now)
+                bars=self.bars if bars is None else bars,now=self.now,spot_samples=spot_samples)
 
     def test_actual_profit_lock_returns_confirmed_close_candidates(self):
         result=self.review()
@@ -71,6 +71,32 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.state["pending_bindings"]=[]
         self.settings["cases"][0]["legs"][0]["sl"]=dict(mode="pct",val=10)
         self.assertEqual(self.review()["state"],"competing_basket_rules_require_replay")
+
+    def test_whole_basket_spot_condition_and_risk_precedence(self):
+        case=self.settings["cases"][0]
+        case["basket"]={}
+        case["exit"]=[dict(l="close",op="above",r="number",num=24010)]
+        first=self.bars[0][0]
+        day=first//1440*1440
+        rows=[(m,p,p,p,p,None) for m in range(day+555,first+2)
+              for p in (24020. if m==first-1 else 24000.,)]
+        self.assertEqual(self.review()["state"],"condition_history_incomplete")
+        r=self.review(spot_samples=rows)
+        self.assertEqual((r["state"],r["reason"],r["trigger_minute"],r["condition_evidence"]),
+                         ("basket_exit_signal_review","Signal Exit",first,"completed_session_bars"))
+        self.assertEqual([x["leg_id"] for x in r["legs"]],[str(self.short),str(self.long)])
+        self.assertFalse(r["execution_eligible"])
+        self.assertEqual(self.review(spot_samples=rows[1:])["state"],"condition_history_incomplete")
+        case["basket"]={"mtm_tp":20}
+        self.assertEqual(self.review(spot_samples=rows)["reason"],"Basket TP")
+        case["basket"]={}
+        case["exit"][0]["num"]=25000
+        self.assertEqual(self.review(spot_samples=rows)["state"],"awaiting_basket_exit_signal")
+        case["exit"][0]["l"]="rsi"
+        self.assertEqual(self.review(spot_samples=rows)["state"],"condition_source_requires_warmup")
+        case["exit"][0]["l"]="close"
+        self.settings["general"]["chart"]="prem"
+        self.assertEqual(self.review(spot_samples=rows)["state"],"basket_premium_condition_mapping_unavailable")
 
     def test_shared_rule_precedence_and_trailing(self):
         self.assertEqual(gb.basket_mtm_exit_reason(-100,300,100,500,200,100,50,25),"Basket SL")

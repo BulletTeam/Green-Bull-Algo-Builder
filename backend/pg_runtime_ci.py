@@ -583,6 +583,34 @@ def exercise_observed_orders(pools,u,v):
         assert [x["side"] for x in reviewed["candidates"]]==["buy","sell"]
         assert not reviewed["live_orders_enabled"] and read_live_run_state(c,u,basket_run)==basket_state
         assert project_confirmed_review(c,u,basket_run,basket_state,{},now,engine=gb)["state"]=="incomplete_post_fill_bars"
+        # A second exact saved fixed basket has a whole-basket spot exit.
+        # Use the same ledger, same-day completed spot history and option marks.
+        import copy
+        signal_basket=copy.deepcopy(basket_settings)
+        signal_basket["cases"][0]["basket"]={}
+        signal_basket["cases"][0]["exit"]=condition_settings["cases"][0]["exit"]
+        sb=save_strategy(c,u,"Spot condition basket fixture","N50",signal_basket)
+        sr,slid,llid=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+        register_live_observation_run(c,u,sr,**dict(run_args,
+            strategy_id=uuid.UUID(sb["strategy_id"]),strategy_revision=sb["snapshot_hash"]))
+        for lid,symbol,side,price in ((slid,"NIFTYTEST","sell",100),(llid,"NIFTYPE","buy",50)):
+            aid=uuid.uuid4()
+            expected=dict(original,reference="GB"+aid.hex[:18].upper(),symbol=symbol,side=side,quantity=1,limit_price=str(price))
+            stage_live_order_attempt(c,u,sr,aid,lid,0,expected,basket_catalog)
+            observe_fixture(aid,expected,price,1,stamp)
+        signal_state=read_live_run_state(c,u,sr)
+        result=project_confirmed_review(c,u,sr,signal_state,samples,now,engine=gb,spot_samples=cond_spot)
+        assert result["state"]=="basket_exit_signal_review" and result["reason"]=="Signal Exit",result
+        assert result["trigger_minute"]==basket_minute+1 and result["condition_evidence"]=="completed_session_bars"
+        assert [x["leg_id"] for x in result["candidates"]]==[str(slid),str(llid)]
+        assert read_live_run_state(c,u,sr)==signal_state
+        def signal_reserve(spot):
+            return reserve_next_basket_close(c,u,sr,engine=gb,settings=signal_basket,
+                leg_ids=[llid,slid],bars=marks,now=now,limit_evidence={},catalog=basket_catalog,spot_samples=spot)
+        assert signal_reserve(None)["state"]=="condition_history_incomplete"
+        result=signal_reserve(cond_spot)
+        assert result["state"]=="fresh_execution_limit_required" and result["candidate"]["leg_id"]==str(slid)
+        assert read_live_run_state(c,u,sr)==signal_state
         candidate=reserve(marks,now,{})
         assert candidate["state"]=="fresh_execution_limit_required",candidate
         assert candidate["candidate"]["leg_id"]==str(short_leg)
