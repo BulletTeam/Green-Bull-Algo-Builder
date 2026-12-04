@@ -662,7 +662,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                         close=bars[id(win)][0]
                                         win.update(open=False,exit_raw=close,exit=close-win["side"]*slip,
                                                    t_out=t,why="Adjust (roll)")
-                                        nl=basket_open_leg(dict(win,strike=strike,ct=found[0],j0=found[1]),
+                                        nl=basket_open_leg(dict(win,strike=strike,ct=found[0],j0=found[1],orig=price),
                                             price,remaining,lot_new,t,slip,win["re_left"])
                                         nl["adj"]=True
                                         all_legs.append(nl)
