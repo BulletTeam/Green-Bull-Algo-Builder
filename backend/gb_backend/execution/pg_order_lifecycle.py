@@ -240,7 +240,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort","_basket_reentries","_live_review_checkpoint","_live_cancel_journal")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -448,11 +448,16 @@ def read_live_run_state(c,owner,run_id):
                    session_day=run["snapshot"]["session_day"],legs=[],markers=[],pending_bindings=[],
                    realized_gross="0",state="awaiting_reconciliation",complete_account_position=False,
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
-    return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
+    from .live_dispatch import cancel_projection
+    cancels=run["snapshot"].get("_live_cancel_journal",{})
+    cancel_states={str(row["attempt_id"]):cancel_projection(cancels[str(row["attempt_id"])],row["version"],row["observation"])
+        for row in rows if str(row["attempt_id"]) in cancels}
+    return dict(state,**({"cancel_states":cancel_states} if cancel_states else {}),run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
                 basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
                 basket_reentry_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("reentry_candidates")),
+                basket_mixed_roll_enabled=bool((run["snapshot"].get("_initial_basket_plan") or {}).get("mixed_roll_candidates")),
                 dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
                     else row["dispatch_outcome"] or "unknown") for row in rows})
 
@@ -833,7 +838,8 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
     if state.get("basket_abort_requested"):return blocked("basket_recovery_required")
-    if state.get("first_roll_recorded"):
+    mixed=bool(state.get("basket_mixed_roll_enabled"))
+    if state.get("first_roll_recorded") and not mixed:
         from .basket_close_coordination import review_post_roll_exit
         return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now,spot_samples=spot_samples,_risk_only=_risk_only)
     if state["pending_bindings"]:return blocked("pending_reconciliation")
@@ -850,22 +856,27 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     R=cfg["rules"]; X=cfg["exit"]
     per_leg=any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
     reentry=bool(R["reentry_max"])
-    if (cfg["size"]["mode"]!="fixed" or (per_leg or reentry) and R["adjust"]):
+    if (cfg["size"]["mode"]!="fixed" or (per_leg or reentry) and R["adjust"] and not mixed
+            or mixed and not (R["adjust"] and (per_leg or reentry))):
         return blocked("competing_basket_rules_require_replay")
     actual={l["leg_id"]:l for l in state["legs"]}
     mult=engine.basket_size_multiplier(cfg)
     specs=cfg["legs"];reentries=[];original=set(actual)
-    if reentry:
+    if reentry or mixed:
         from .basket_close_coordination import confirmed_reentry_lineage
+        if mixed and state.get("first_roll_recorded"):
+            plan=_live_run(c,owner,run_id)["snapshot"].get("_first_basket_roll")
+            if not plan or plan["replacement_leg_id"] not in actual:
+                return blocked("roll_completion_required")
         try:
-            original,by_id,reentries=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now)
+            original,by_id,reentries=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now,state=state)
         except (KeyError,TypeError,ValueError,InvalidOperation):
-            return blocked("basket_reentry_lineage_unavailable")
+            return blocked("basket_generation_lineage_unavailable" if mixed else "basket_reentry_lineage_unavailable")
         if not isinstance(leg_ids,list) or {str(x) for x in leg_ids} not in (original,set(actual)):
             return blocked("basket_reentry_mapping_unavailable")
         leg_ids=[UUID(lid) for lid in by_id]
         specs=[by_id[str(lid)] for lid in leg_ids]
-    if R["auto_hedge"] and not reentry:
+    if R["auto_hedge"] and not (reentry or mixed):
         from .strategy_model_orders import confirmed_auto_hedge_specs
         plan=_live_run(c,owner,run_id)["snapshot"].get("_initial_basket_plan") or {}
         try:
@@ -887,7 +898,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         leg=actual[str(lid)];contract=leg["contract_identity"]
         qty=leg["remaining_quantity"]
         if (qty<0 or qty%contract["lot_size"] or leg["entry_quantity"]-qty!=leg["closed_quantity"]
-                or leg["entry_quantity"]!=spec["lots"]*mult*contract["lot_size"]
+                or (str(lid) in original and leg["entry_quantity"]!=spec["lots"]*mult*contract["lot_size"])
                 or leg["entry_side"]!=spec["act"].lower() or contract["option_type"]!=spec["opt"]):
             return blocked("confirmed_basket_allocation_mismatch")
         key=(contract["exchange"],contract["groww_symbol"])
@@ -924,7 +935,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     first_exit=min(exit_minutes) if exit_minutes else None
     # First roll only. Once exposure has changed the original-entry replay
     # cannot establish the adjustment counter, replacement or new basis.
-    adjustment=bool(not _risk_only and R["adjust"] and int(R["adj_max"])>0)
+    adjustment=bool(not mixed and not _risk_only and R["adjust"] and int(R["adj_max"])>0)
     if adjustment:
         if exit_minutes and not (any(X[k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
                 or any(x.get("on",True) for x in cs["exit"])):
@@ -975,11 +986,11 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     square=day+engine.hm(X["time"])
     time_stop=int(float(cs.get("time_stop",0) or 0))
     if time_stop>0:square=min(square,entry+time_stop)
-    if per_leg or reentry:
+    if per_leg or reentry or mixed:
         from .basket_close_coordination import review_static_basket_leg_exits
         return review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             gross_series,first,cutoff,square,signal_minutes,base,provenance,local,
-            reentries=reentries,original=original)
+            reentries=reentries,original=original,mixed=mixed,spot_samples=spot_samples,risk_only=_risk_only)
     delta_required=adjustment and R["adj_delta"]>0
     spot_closes={};delta_legs={};delta_lot=None
     if delta_required:

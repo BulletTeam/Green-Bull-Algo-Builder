@@ -103,8 +103,14 @@ def _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,limit_evide
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
     def result(status,**fields):return dict(base,state=status,**fields)
     leg=next(l for l in state["legs"] if l["leg_id"]==candidate["leg_id"])
-    if leg["exit_attempts"] and leg["exit_attempts"][-1]["filled_quantity"]==0:
-        return result("zero_fill_exit_requires_review",leg_id=leg["leg_id"])
+    if leg["exit_attempts"]:
+        previous=leg["exit_attempts"][-1]
+        cancel=state.get("cancel_states",{}).get(previous["binding_id"],{})
+        replacement=cancel.get("replacement_review_allowed") is True
+        if cancel.get("state")=="cancelled_confirmed" and not replacement:
+            return result("operator_cancelled_exit_requires_review",leg_id=leg["leg_id"])
+        if previous["filled_quantity"]==0 and not replacement:
+            return result("zero_fill_exit_requires_review",leg_id=leg["leg_id"])
     if not isinstance(limit_evidence,dict) or set(limit_evidence)!={
             "account_id","contract","side","quantity","limit_price","observed_at"}:
         return result("fresh_execution_limit_required",candidate=candidate)
@@ -241,7 +247,7 @@ def _roll_history(c,owner,run_id,state,plans,now):
     return original,known,closed,max(initial),last
 
 def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
-                              spot_samples,dataset,route,limit_evidence,catalog,advance=False):
+                              spot_samples,dataset,route,limit_evidence,catalog,advance=False,leg_samples=None):
     """First or explicitly advanced roll reservation on a stopped observation run, no dispatch.
 
     Pin the shared next-open model choice with the first close reservation.
@@ -271,6 +277,10 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     plan=run["snapshot"].get("_first_basket_roll")
     history=run["snapshot"].get("_basket_roll_history",[])
     if history and not plan:return result("roll_ledger_conflict")
+    if state.get("basket_mixed_roll_enabled"):
+        return _reserve_mixed_basket_roll(c,owner,run_id,run,state,engine=engine,settings=settings,
+            leg_ids=leg_ids,bars=bars,leg_samples=leg_samples,now=now,spot_samples=spot_samples,
+            dataset=dataset,route=route,limit_evidence=limit_evidence,catalog=catalog,advance=advance)
     closed=set()
     if history:
         try:
@@ -416,6 +426,100 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         now=now,limit_evidence=limit_evidence,catalog=catalog)
     if reserved["state"]!="reserved_for_review":return reserved
     return dict(reserved,roll_phase="replacement_reserved")
+
+
+
+def _reserve_mixed_basket_roll(c,owner,run_id,run,state,*,engine,settings,leg_ids,bars,leg_samples,
+                               now,spot_samples,dataset,route,limit_evidence,catalog,advance):
+    """Use the same serial close/entry reservation path for generation replay.
+
+    No transport. Only a complete confirmed residual close on the pinned
+    decision minute may unlock its original replacement.
+    """
+    from .confirmed_run_review import review_confirmed_basket_replacement
+    from .strategy_model_orders import _reserve_initial_candidate
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    def result(status,**fields):return dict(base,state=status,**fields)
+    snap=run["snapshot"];plan=snap.get("_first_basket_roll")
+    history=snap.get("_basket_roll_history",[])
+    st,cases=_normalized_review_settings(engine,settings)
+    if len(cases)!=1:return result("one_basket_case_required")
+    cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
+    local=now.astimezone(IST);day=(local.date()-date(1970,1,1)).days*1440
+    minute=day+local.hour*60+local.minute
+    actual={l["leg_id"]:l for l in state["legs"]}
+    previous=plan
+    if plan is not None and plan["replacement_leg_id"] not in actual:
+        try:
+            _,specs,_=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now,
+                state=state,roll_plans=history)
+            last=_mixed_roll_prefix(run_id,state,plan,specs,now,complete=False)
+        except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+            return result("roll_close_partial_requires_review")
+        if minute!=plan["decision_minute"] or not day+555<=minute<day+930 or now<last:
+            return result("roll_window_expired")
+        if not _confirmed_observations_at(c,owner,run_id,now):
+            return result("roll_observation_unavailable")
+        candidate=dict(candidate_id=plan["replacement_leg_id"],contract=plan["replacement_contract"],
+            side="sell",quantity=plan["quantity"],signal_minute=plan["trigger_minute"])
+        reserved=_reserve_initial_candidate(c,owner,run_id,candidate,state["session_day"],
+            now=now,limit_evidence=limit_evidence,catalog=catalog)
+        return dict(reserved,roll_phase="replacement_reserved") if reserved["state"]=="reserved_for_review" else reserved
+    try:
+        _,specs,events=confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now,state=state)
+    except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
+        return result("basket_generation_lineage_unavailable")
+    if plan is not None and not advance:
+        return result("roll_confirmed",closed_leg_id=plan["close_leg_id"],
+            replacement_leg_id=plan["replacement_leg_id"],quantity=plan["quantity"],post_roll_replay_required=True)
+    if not 1<=int(cfg["rules"]["adj_max"])<=16 or len(history)+(previous is not None)>=int(cfg["rules"]["adj_max"]):
+        return result("roll_budget_exhausted")
+    if not day+555<=minute<day+930:return result("outside_regular_session")
+    square=day+engine.hm(cfg["exit"]["time"])
+    stop=int(float(cases[0].get("time_stop",0) or 0))
+    if stop>0:
+        entry=min(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+                  for m in state["markers"] if m["kind"]=="entry")
+        square=min(square,day+entry.hour*60+entry.minute+stop)
+    if minute>=square or (cfg["entry"].get("end_time") and
+            minute>day+engine.entry_window_minute(cfg["entry"]["end_time"])):
+        return result("roll_window_expired")
+    review=review_confirmed_basket_replacement(c,owner,run_id,engine=engine,settings=settings,
+        leg_ids=leg_ids,bars=bars,leg_samples=leg_samples,now=now,spot_samples=spot_samples,dataset=dataset,route=route)
+    if review["state"]!="basket_replacement_model_review":return result(review["state"])
+    if minute!=review["selection_minute"]+1:return result("roll_window_expired")
+    old=actual[review["close_leg_id"]];quantity=review["quantity"]
+    if (old["entry_side"]!="sell" or old["contract"]["product"]!="MIS" or specs[old["leg_id"]]["role"]!="core"
+            or quantity<=0 or quantity!=old["remaining_quantity"] or review["replacement"]["side"]!="sell"):
+        return result("roll_original_basis_unavailable")
+    replacement=_replacement_contract(run["instrument"],catalog,review["replacement"],
+        old["contract_identity"],quantity,state["session_day"])
+    if replacement is None:return result("replacement_contract_unavailable")
+    if any(l["remaining_quantity"] and l["contract_identity"]==replacement for l in actual.values()):
+        return result("replacement_contract_already_present")
+    candidate=dict(leg_id=old["leg_id"],contract=old["contract_identity"],side="buy",quantity=quantity)
+    close=_reserve_reviewed_exit(c,owner,run_id,state,candidate,
+        dict(trigger_minute=review["trigger_minute"],reason="Adjust (roll)"),now,
+        limit_evidence,catalog,namespace="first-roll-close")
+    if close["state"]!="reserved_for_review":return close
+    plan=dict(mixed=True,close_leg_id=old["leg_id"],close_attempt_id=close["attempt_id"],
+        replacement_leg_id=str(uuid5(run_id,"first-roll-replacement:"+old["leg_id"])),
+        replacement_contract=replacement,quantity=quantity,decision_minute=minute,
+        trigger_minute=review["trigger_minute"],selection_minute=review["selection_minute"],
+        reserved_at=now.isoformat(),basis={lid:_roll_leg_basis(l) for lid,l in actual.items()},
+        prefix_count=len(state["markers"]),entry_markers_digest=_roll_digest(state["markers"]))
+    prior_history=history+([previous] if previous is not None else [])
+    changed=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
+                '{_basket_roll_history}',CAST(:h AS jsonb)),version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live' AND status='interrupted' AND stop_requested
+          AND NOT (snapshot ? '_basket_abort')
+          AND COALESCE(snapshot->'_first_basket_roll','null'::jsonb)=CAST(:prior AS jsonb)
+        RETURNING version""",u=owner,r=run_id,p=json.dumps(plan,allow_nan=False),
+        h=json.dumps(prior_history,allow_nan=False),prior=json.dumps(previous,allow_nan=False)).scalar()
+    if changed is None:raise ValueError("mixed roll checkpoint conflict")
+    return dict(close,roll_phase="close_reserved")
+
 
 
 def roll_mark_schedule(state,plans,first,cutoff):
@@ -656,7 +760,8 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
 
 
 def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
-                                   gross_series,first,cutoff,square,signal_minutes,base,provenance,local,*,reentries=(),original=None):
+                                   gross_series,first,cutoff,square,signal_minutes,base,provenance,local,*,reentries=(),original=None,
+                                   mixed=False,spot_samples=None,risk_only=False):
     """Replay shared leg rules against actual fills; never book a model fill.
 
     Initial basket entries share one confirmed minute. Later re-entries
@@ -686,11 +791,17 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
     actual={leg["leg_id"]:leg for leg,_,_ in selected}
     original=set(actual) if original is None else original
     children={p["child"]:p for p in reentries}
-    by_parent={p["parent"]:p for p in reentries}
+    by_parent={p["parent"]:p for p in reentries if p.get("kind","reentry")=="reentry"}
+    rolls=[p for p in reentries if p.get("kind")=="roll"]
+    roll_triggers={p["trigger_minute"]:p for p in rolls}
+    roll_decisions={p["decision_minute"]:p for p in rolls}
+    if len(roll_triggers)!=len(rolls) or len(roll_decisions)!=len(rolls):
+        return blocked("mixed_roll_timeline_conflict")
     roots={lid:lid for lid in original};generation={lid:0 for lid in original}
     for p in reentries:
-        roots[p["child"]]=roots[p["parent"]]
-        generation[p["child"]]=generation[p["parent"]]+1
+        is_roll=p.get("kind")=="roll"
+        roots[p["child"]]=p["child"] if is_roll else roots[p["parent"]]
+        generation[p["child"]]=generation[p["parent"]]+(not is_roll)
     models={};keys={};remaining={};realized=Decimal(0)
     attempts={};fills={};target_filled={};entry={};entry_minutes={};entry_cost={};entry_units={}
     scheduled={};waiting={};seen_children=set()
@@ -739,6 +850,14 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
     limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
     pending=[];peak=None;gross=Decimal(0);whole_reason=None;last_trigger=None
     reentry_max=int(rules["reentry_max"])
+    roll_limit=int(rules["adj_max"]) if mixed else 0
+    roll_signal=None;completed_rolls=0
+    delta_required=bool(mixed and rules["adj_delta"]>0 and (rolls or not risk_only))
+    spot_closes={};delta_legs={};delta_lot=None
+    if delta_required:
+        spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,
+            [(l,spec) for (l,_,_),spec in zip(selected,specs)],spot_samples,day,cutoff,local.date())
+        if delta_lot is None:return blocked("adjustment_delta_evidence_required")
     deadline=min(square-1,day+engine.entry_window_minute(cfg["entry"]["end_time"])
                  if cfg["entry"].get("end_time") else square-1)
     def basket_reason(minute,gross,peak):
@@ -754,7 +873,7 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
     def all_close(reason,minute):
         for lid in ordered(remaining):
             queue(lid,reason,minute,remaining[lid])
-    def protected_reentry(lid):
+    def protected_reentry(lid,quantity=None):
         if not rules["auto_hedge"]:return True
         x=models[lid];contract=actual[lid]["contract_identity"]
         if x["act"]!="SELL" or x["role"]!="core":return False
@@ -770,22 +889,20 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                 qty+=remaining[wing]
         # Initial plan has only one core short of each option type.
         # The parent must be flat before its replacement is considered.
-        return qty>=actual[lid]["entry_quantity"] and not any(
+        return qty>=(actual[lid]["entry_quantity"] if quantity is None else quantity) and not any(
             remaining[other] and models[other]["act"]=="SELL"
             and actual[other]["contract_identity"]["option_type"]==contract["option_type"]
             and actual[other]["contract_identity"]["expiry"]==contract["expiry"]
             for other in remaining if other!=lid)
     for minute,_,prices in gross_series:
-        changed=set();started_pending=bool(pending)
-        # A re-entry fill is a new position, never a mutation of its parent.
-        # The selection was verified on the previous completed candle.
-        for lid,when in entry_minutes.items():
-            if when!=minute:continue
-            if scheduled.get(lid)!=minute or lid in seen_children:
-                return blocked("basket_reentry_fill_without_verified_signal")
-            seen_children.add(lid);remaining[lid]=actual[lid]["entry_quantity"]
-            models[lid]["t_in"]=minute
-            changed.add(lid)
+        changed=set()
+        roll=roll_decisions.get(minute)
+        if roll is not None:
+            parent=roll["parent"]
+            if (scheduled.get(roll["child"])!=minute or pending or whole_reason
+                    or remaining[parent]!=roll["quantity"] or not protected_reentry(parent,roll["quantity"])):
+                return blocked("mixed_roll_without_verified_signal")
+            queue(parent,"Adjust (roll)",roll["trigger_minute"],roll["quantity"])
         for _,lid,qty,price,tag in sorted(fills.get(minute,[]),key=lambda row:row[0]):
             if not pending:return blocked("basket_reduction_before_verified_trigger")
             action=pending[0]
@@ -814,6 +931,15 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                         for other,y in models.items():
                             if other!=lid and remaining[other] and y["role"]=="core" and y["act"]=="SELL":
                                 y["sl_px"]=y["entry_raw"] if y["sl_px"] is None else min(y["sl_px"],y["entry_raw"])
+        # Apply replacement entries only after the parent's actual close.
+        for lid,when in entry_minutes.items():
+            if when!=minute:continue
+            if scheduled.get(lid)!=minute or lid in seen_children or remaining[children[lid]["parent"]] or pending:
+                return blocked("basket_generation_fill_without_verified_signal")
+            seen_children.add(lid);remaining[lid]=actual[lid]["entry_quantity"]
+            models[lid]["t_in"]=minute
+            if children[lid].get("kind")=="roll":completed_rolls+=1
+            changed.add(lid)
         gross=realized+sum(((prices[keys[lid]]-entry[lid])*models[lid]["side"]*qty
                             for lid,qty in remaining.items()),Decimal(0))
         if not isfinite(float(gross)):return blocked("invalid_basket_leg_mark")
@@ -822,6 +948,7 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
         # Preserve the first unresolved exit and any later basket-wide stop.
         # No fresh entry is allowed while exit exposure is unresolved.
         if pending:
+            roll_signal=None
             if risk is not None:whole_reason=whole_reason or risk
             if whole_reason:waiting.clear()
             for lid in ordered(remaining):
@@ -856,14 +983,40 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             if hit:queue(lid,"Leg "+hit[0],minute,rest)
             else:engine.basket_update_leg_trailing(x,bar)
         if pending:
+            roll_signal=None
             if risk is not None:whole_reason=whole_reason or risk
             if whole_reason:waiting.clear()
             last_trigger=minute
             continue
         if risk:
-            all_close(risk,minute);last_trigger=minute;whole_reason=risk;waiting.clear()
+            all_close(risk,minute);last_trigger=minute;whole_reason=risk;waiting.clear();roll_signal=None
             continue
-        if whole_reason or minute>=deadline:waiting.clear();continue
+        if whole_reason or minute>=deadline:waiting.clear();roll_signal=None;continue
+        # A roll requires a completed trigger AND a completed selection bar.
+        # Leg exits and whole-basket risk on either bar take precedence over
+        # any fresh entry; never chase a missed historical reservation.
+        if roll_signal is not None:
+            winner,target,trigger=roll_signal;roll_signal=None
+            if minute==trigger+1:
+                lid=winner["leg_id"];qty=winner["qty"]
+                plan=roll_triggers.get(trigger)
+                if remaining[lid]!=qty or not protected_reentry(lid,qty):
+                    if plan:return blocked("mixed_roll_residual_conflict")
+                elif plan:
+                    if plan["parent"]!=lid or plan["quantity"]!=qty or plan["selection_minute"]!=minute:
+                        return blocked("mixed_roll_signal_history_conflict")
+                    scheduled[plan["child"]]=minute+1
+                    continue
+                elif minute==cutoff-1 and not risk_only:
+                    if set(children)!=seen_children or any(remaining[i]!=l["remaining_quantity"] for i,l in actual.items()):
+                        return blocked("confirmed_basket_residual_conflict")
+                    if any(target_filled[i].get(tag,0)!=p["confirmed_filled_quantity"]
+                           for i,l in actual.items() for tag,p in l["target_progress"].items()):
+                        return blocked("confirmed_basket_target_allocation_conflict")
+                    return dict(base,state="basket_adjustment_signal_review",reason="Adjust (roll)",
+                        trigger_minute=trigger,historical_trigger=True,adjustment_leg_id=lid,
+                        adjustment_quantity=qty,adjustment_target_premium=target,completed_rolls=completed_rolls,
+                        gross=str(gross),peak_gross=str(peak),condition_evidence=provenance,legs=[])
         for lid in ordered(waiting):
             if minute<=waiting[lid]:continue
             x=models[lid]
@@ -895,6 +1048,38 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
                 trigger_minute=minute,historical_trigger=False,legs=[],condition_evidence=provenance,
                 reentry=dict(leg_id=child,candidate_id=child,parent=lid,contract=leg["contract_identity"],
                              side=leg["entry_side"],quantity=leg["entry_quantity"],signal_minute=minute))
+        # Shared canonical trigger sees only currently open actual units.
+        if mixed and completed_rolls<roll_limit and (not risk_only or completed_rolls<len(rolls)):
+            legs=[]
+            for lid in ordered(remaining):
+                if not remaining[lid]:continue
+                x=models[lid]
+                item=dict(act=x["act"],opt=x["opt"],role=x["role"],leg_id=lid,
+                    last=float(prices[keys[lid]]),qty=remaining[lid],remaining_qty=remaining[lid])
+                if delta_required:item.update(delta_legs[lid])
+                legs.append(item)
+            try:
+                signal=engine.basket_adjustment_trigger(legs,rules,delta_lot or 1,mult,minute,
+                    lambda:spot_closes.get(minute),require_delta=delta_required)
+            except (ValueError,OverflowError,ZeroDivisionError):
+                return blocked("adjustment_delta_evidence_required")
+            if signal is not None:
+                winner,target,trigger=signal
+                if trigger in roll_triggers:
+                    p=roll_triggers[trigger]
+                    if p["parent"]!=winner["leg_id"] or p["quantity"]!=winner["qty"]:
+                        return blocked("mixed_roll_signal_history_conflict")
+                roll_signal=signal
+                if minute==cutoff-1 and not risk_only:
+                    if set(children)!=seen_children or any(remaining[i]!=l["remaining_quantity"] for i,l in actual.items()):
+                        return blocked("confirmed_basket_residual_conflict")
+                    if any(target_filled[i].get(tag,0)!=p["confirmed_filled_quantity"]
+                           for i,l in actual.items() for tag,p in l["target_progress"].items()):
+                        return blocked("confirmed_basket_target_allocation_conflict")
+                    return dict(base,state="basket_adjustment_signal_review",reason="Adjust (roll)",
+                        trigger_minute=trigger,historical_trigger=False,adjustment_leg_id=winner["leg_id"],
+                        adjustment_quantity=winner["qty"],adjustment_target_premium=target,completed_rolls=completed_rolls,
+                        gross=str(gross),peak_gross=str(peak),condition_evidence=provenance,legs=[])
     if set(children)!=seen_children:
         return blocked("basket_reentry_fill_without_verified_signal")
     if any(remaining[lid]!=leg["remaining_quantity"] for lid,leg in actual.items()):
@@ -905,7 +1090,7 @@ def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
             return blocked("confirmed_basket_target_allocation_conflict")
     if not pending:
         return dict(base,state="awaiting_basket_exit_signal" if any(remaining.values()) or waiting else "flat",
-                    gross=str(gross),peak_gross=str(peak),
+                    gross=str(gross),peak_gross=str(peak),completed_rolls=completed_rolls,
                     condition_evidence=provenance,legs=[])
     action=pending[0];lid=action["lid"];leg=actual[lid]
     qty=action["left"];side="buy" if leg["entry_side"]=="sell" else "sell"
@@ -990,10 +1175,85 @@ def reserve_basket_recovery_close(c,owner,run_id,*,now,limit_evidence,catalog):
         namespace="basket-recovery-close")
 
 
-def confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now):
+def _mixed_roll_prefix(run_id,state,plan,specs,now,*,complete):
+    """Verify exact pre-roll marker prefix, terminal close and new fill.
+    Earlier T1/T2 fills are retained, never folded into a replacement price.
+    """
+    actual={l["leg_id"]:l for l in state["legs"]}
+    old=plan["close_leg_id"];new=plan["replacement_leg_id"];qty=plan["quantity"]
+    if (plan.get("mixed") is not True or old not in specs or new in specs
+            or new!=str(uuid5(run_id,"first-roll-replacement:"+old))
+            or set(plan["basis"])!=set(specs)
+            or any(_roll_leg_basis(actual[lid])!=basis for lid,basis in plan["basis"].items())
+            or specs[old]["act"]!="SELL" or specs[old]["role"]!="core"
+            or type(qty) is not int or qty<=0
+            or plan["selection_minute"]!=plan["trigger_minute"]+1
+            or plan["decision_minute"]!=plan["selection_minute"]+1):
+        raise ValueError("mixed roll identity conflict")
+    a=actual[old];contract=a["contract_identity"];replacement=plan["replacement_contract"]
+    if (any(replacement[k]!=contract[k] for k in
+            ("exchange","segment","expiry","option_type","underlying_symbol","underlying_token"))
+            or replacement["groww_symbol"]==contract["groww_symbol"]
+            or qty%contract["lot_size"] or qty%replacement["lot_size"]
+            or a["entry_quantity"]<qty):
+        raise ValueError("mixed roll contract conflict")
+    stamp=datetime.fromisoformat(plan["reserved_at"]);local=stamp.astimezone(IST)
+    day=(local.date()-date(1970,1,1)).days*1440
+    if (stamp.utcoffset() is None or stamp>now or local.date().isoformat()!=state["session_day"]
+            or day+local.hour*60+local.minute!=plan["decision_minute"]):
+        raise ValueError("mixed roll clock conflict")
+    count=plan["prefix_count"];markers=state["markers"]
+    if (type(count) is not int or not 0<count<=len(markers)
+            or _roll_digest(markers[:count])!=plan["entry_markers_digest"]
+            or any(m["leg_id"] not in specs or datetime.fromisoformat(m["timestamp"])>stamp
+                   for m in markers[:count])):
+        raise ValueError("mixed roll prefix conflict")
+    prefix=markers[:count]
+    entered=sum(m["quantity"] for m in prefix if m["leg_id"]==old and m["kind"]=="entry")
+    reduced=sum(m["quantity"] for m in prefix if m["leg_id"]==old and m["kind"]=="exit")
+    if entered-reduced!=qty or entered!=a["entry_quantity"]:
+        raise ValueError("mixed roll residual conflict")
+    exits=a["exit_attempts"]
+    if (not exits or exits[-1]["binding_id"]!=plan["close_attempt_id"]
+            or exits[-1]["target_tag"] is not None or not exits[-1]["terminal"]
+            or exits[-1]["requested_quantity"]!=qty or exits[-1]["filled_quantity"]!=qty
+            or a["remaining_quantity"] or a["closed_quantity"]!=a["entry_quantity"]):
+        raise ValueError("mixed roll close not fully confirmed")
+    closing=[m for m in markers[count:] if m["binding_id"]==plan["close_attempt_id"]]
+    if (not closing or sum(m["quantity"] for m in closing)!=qty
+            or any(m["leg_id"]!=old or m["kind"]!="exit" or
+                not stamp<=datetime.fromisoformat(m["timestamp"])<=now for m in closing)):
+        raise ValueError("mixed roll close evidence conflict")
+    last=max(datetime.fromisoformat(m["timestamp"]) for m in closing)
+    if not complete:
+        if new in actual or len(markers)!=count+len(closing):
+            raise ValueError("mixed roll pending prefix conflict")
+        return last
+    b=actual[new];entry_id=uuid5(run_id,"initial-entry:"+new)
+    opening=[m for m in markers[count:] if m["leg_id"]==new and m["kind"]=="entry"]
+    if (b["entry_side"]!="sell" or b["entry_quantity"]!=qty or b["contract_identity"]!=replacement
+            or not opening or sum(m["quantity"] for m in opening)!=qty
+            or any(m["binding_id"]!=str(entry_id) or not last<=datetime.fromisoformat(m["timestamp"])<=now
+                   for m in opening)
+            or any((datetime.fromisoformat(m["timestamp"]).astimezone(IST).hour*60+
+                    datetime.fromisoformat(m["timestamp"]).astimezone(IST).minute)!=plan["decision_minute"]%1440
+                   or datetime.fromisoformat(m["timestamp"]).astimezone(IST).date()!=local.date()
+                   for m in closing+opening)):
+        raise ValueError("mixed roll replacement not fully confirmed")
+    tail=markers[count:count+len(closing)+len(opening)]
+    if {m["binding_id"] for m in tail}!={plan["close_attempt_id"],str(entry_id)}:
+        raise ValueError("mixed roll interleaved fill conflict")
+    return last
+
+
+def confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now,*,state=None,roll_plans=None):
     """Validate the immutable initial candidate set and append-only generation chain."""
     run=_live_run(c,owner,run_id);snapshot=run["snapshot"]
-    pin=snapshot["_initial_basket_plan"];candidates=pin["reentry_candidates"]
+    pin=snapshot["_initial_basket_plan"]
+    mixed=pin.get("mixed_roll_candidates") is not None
+    candidates=pin["mixed_roll_candidates"] if mixed else pin["reentry_candidates"]
+    if mixed and pin.get("reentry_candidates",candidates)!=candidates:
+        raise ValueError("conflicting generation plan")
     if not isinstance(candidates,list) or _roll_digest(candidates)!=pin["digest"]:
         raise ValueError("invalid initial re-entry plan")
     original={d["candidate_id"] for d in candidates}
@@ -1019,30 +1279,51 @@ def confirmed_reentry_lineage(c,owner,run_id,engine,cfg,actual,now):
     generation={lid:0 for lid in specs}
     history=snapshot.get("_basket_reentries",[])
     if not isinstance(history,list) or len(history)>30:raise ValueError("invalid re-entry history")
-    used=set()
-    for plan in history:
-        parent=plan["parent"];child=plan["child"]
-        if (parent not in specs or parent in used or child in specs
-                or child!=str(uuid5(run_id,"basket-reentry:"+parent))
-                or generation[parent]>=int(cfg["rules"]["reentry_max"])
-                or cfg["rules"]["auto_hedge"] and (specs[parent]["role"]!="core" or specs[parent]["act"]!="SELL")
+    if roll_plans is None:
+        roll_plans=(snapshot.get("_basket_roll_history",[])+([snapshot["_first_basket_roll"]]
+                   if snapshot.get("_first_basket_roll") else [])) if mixed else []
+    if (not isinstance(roll_plans,list) or len(roll_plans)>16
+            or len(roll_plans)>int(cfg["rules"]["adj_max"]) or roll_plans and not mixed):
+        raise ValueError("invalid generation roll history")
+    events=[dict(p,kind="reentry") for p in history]+[
+        dict(p,kind="roll",parent=p["close_leg_id"],child=p["replacement_leg_id"],
+             contract=p["replacement_contract"],side="sell") for p in roll_plans]
+    events.sort(key=lambda p:datetime.fromisoformat(p["reserved_at"]))
+    used=set();last_stamp=None
+    for plan in events:
+        parent=plan["parent"];child=plan["child"];kind=plan["kind"]
+        stamp=datetime.fromisoformat(plan["reserved_at"])
+        if (parent not in specs or parent in used or child in specs or stamp.utcoffset() is None
+                or stamp>now or last_stamp is not None and stamp<=last_stamp
                 or plan["decision_minute"]!=plan["selection_minute"]+1):
-            raise ValueError("invalid re-entry generation")
+            raise ValueError("invalid generation order")
         a=actual[parent];b=actual[child]
-        if (a["remaining_quantity"] or a["closed_quantity"]!=a["entry_quantity"]
-                or b["contract_identity"]!=a["contract_identity"] or b["entry_side"]!=a["entry_side"]
-                or b["entry_quantity"]!=a["entry_quantity"] or b["entry_quantity"]!=plan["quantity"]
-                or plan["contract"]!=a["contract_identity"] or plan["side"]!=a["entry_side"]
-                or datetime.fromisoformat(plan["reserved_at"])>now):
-            raise ValueError("re-entry requires full exact confirmed entry")
+        if kind=="roll":
+            if state is None:raise ValueError("roll evidence required")
+            _mixed_roll_prefix(run_id,state,plan,specs,now,complete=True)
+            if cfg["rules"]["auto_hedge"]:
+                old=Decimal(a["contract_identity"]["strike"]);new=Decimal(b["contract_identity"]["strike"])
+                if (new>old if specs[parent]["opt"]=="CE" else new<old):
+                    raise ValueError("mixed roll protection conflict")
+            generation[child]=generation[parent]
+        else:
+            if (child!=str(uuid5(run_id,"basket-reentry:"+parent))
+                    or generation[parent]>=int(cfg["rules"]["reentry_max"])
+                    or cfg["rules"]["auto_hedge"] and (specs[parent]["role"]!="core" or specs[parent]["act"]!="SELL")
+                    or a["remaining_quantity"] or a["closed_quantity"]!=a["entry_quantity"]
+                    or b["contract_identity"]!=a["contract_identity"] or b["entry_side"]!=a["entry_side"]
+                    or b["entry_quantity"]!=a["entry_quantity"] or b["entry_quantity"]!=plan["quantity"]
+                    or plan["contract"]!=a["contract_identity"] or plan["side"]!=a["entry_side"]):
+                raise ValueError("re-entry requires full exact confirmed entry")
+            generation[child]=generation[parent]+1
         attempt=read_live_attempt(c,owner,uuid5(run_id,"initial-entry:"+child))
         if (attempt["run_id"]!=run_id or str(attempt["leg_id"])!=child or attempt["event_index"]!=0
                 or attempt["contract"]!=plan["contract"] or attempt["terms"]["quantity"]!=plan["quantity"]
                 or attempt["terms"]["side"]!=plan["side"]):
-            raise ValueError("re-entry binding mismatch")
-        specs[child]=specs[parent];generation[child]=generation[parent]+1;used.add(parent)
-    if set(specs)!=set(actual):raise ValueError("unbound re-entry leg")
-    return original,specs,history
+            raise ValueError("generation binding mismatch")
+        specs[child]=specs[parent];used.add(parent);last_stamp=stamp
+    if set(specs)!=set(actual):raise ValueError("unbound generation leg")
+    return original,specs,events
 
 
 def reserve_basket_reentry(c,owner,run_id,*,engine,settings,leg_ids,bars,leg_samples,

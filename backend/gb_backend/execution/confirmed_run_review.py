@@ -160,7 +160,7 @@ def completed_condition_minutes(engine,st,case,rows,day,first,cutoff):
             engine.BASE_TF=previous
 
 
-def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None):
+def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot_samples=None,_coordinate=None):
     """Owner-scoped, non-executable projection from the existing review gates."""
     if state["run_id"]!=str(run_id):raise ValueError("run review identity mismatch")
     base=dict(source="confirmed_run_exit_review",run_id=str(run_id),
@@ -186,7 +186,8 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
         st,cases=_normalized_review_settings(engine,settings)
         if len(cases)!=1:return blocked("case_leg_mapping_unavailable")
         review_legs=state["legs"];plans=[]
-        if state.get("first_roll_recorded"):
+        mixed=bool(state.get("basket_mixed_roll_enabled"))
+        if state.get("first_roll_recorded") and not mixed:
             from .pg_order_lifecycle import _live_run
             plan=_live_run(c,owner,run_id)["snapshot"].get("_first_basket_roll")
             if not plan or not any(l["leg_id"]==plan["replacement_leg_id"] for l in review_legs):
@@ -196,10 +197,10 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             review_legs=[l for l in review_legs if l["leg_id"] not in closed]
         case=cases[0]
         reentry=state.get("basket_reentry_enabled",False)
-        if reentry:
+        if reentry or mixed:
             from .pg_order_lifecycle import _live_run
             pin=_live_run(c,owner,run_id)["snapshot"]["_initial_basket_plan"]
-            original={x["candidate_id"] for x in pin["reentry_candidates"]}
+            original={x["candidate_id"] for x in pin["mixed_roll_candidates" if mixed else "reentry_candidates"]}
             review_legs=[l for l in review_legs if l["leg_id"] in original]
         auto_hedge=bool(len(case["legs"])>1 and case["basket"].get("auto_hedge"))
         if not auto_hedge and len(case["legs"])!=len(review_legs):
@@ -225,7 +226,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             from .basket_close_coordination import roll_risk_enabled,roll_mark_schedule
             cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
             full_risk=roll_risk_enabled(cfg,case)
-        start=min(entries) if full_risk or reentry else max(entries)
+        start=min(entries) if full_risk or reentry or mixed else max(entries)
         if start.date()!=local.date() or start>=local:return blocked("entry_time_unavailable")
         day=(local.date()-date(1970,1,1)).days*1440
         first=day+start.hour*60+start.minute+1
@@ -252,21 +253,24 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
                          samples.get((contract["exchange"],contract["groww_symbol"])))
             error,signal_minutes=completed_condition_minutes(engine,st,case,signal_rows,day,first,cutoff)
             if error:return blocked(error)
-        series_by_leg=[series(leg) for leg in ordered]
+        mark_legs=state["legs"] if mixed else ordered
+        series_by_leg=[series(leg) for leg in mark_legs]
         if not full_risk and any(set(rows)!=set(range(first,cutoff)) for rows in series_by_leg):
             return blocked("incomplete_post_fill_bars")
         if len(ordered)==1:
             leg=ordered[0];rows=series_by_leg[0]
+            single_bars=[(minute,*rows[minute]) for minute in range(first,cutoff)]
             result=review_confirmed_single_leg_exit(c,owner,run_id,UUID(leg["leg_id"]),
                 engine=engine,settings=settings,contract=leg["contract_identity"],
-                bars=[(minute,*rows[minute]) for minute in range(first,cutoff)],now=now,
-                exit_signal_minutes=signal_minutes)
+                bars=single_bars,now=now,exit_signal_minutes=signal_minutes)
+            context=dict(leg_id=UUID(leg["leg_id"]),contract=leg["contract_identity"],
+                bars=single_bars,condition_samples=signal_rows if conditional else None)
             candidates=[dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],
                 side=result["side"],quantity=result["quantity"])] if result["state"]=="exit_signal_review" else []
             if candidates and "target_tag" in result:
                 candidates[0].update(target_tag=result["target_tag"],target_quantity=result["target_quantity"])
         else:
-            keys=[(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]) for l in ordered]
+            keys=[(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]) for l in mark_legs]
             if full_risk:
                 schedule=roll_mark_schedule(state,plans,first,cutoff)
                 all_series={l["leg_id"]:series(l) for l in state["legs"]}
@@ -284,10 +288,17 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
                 leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
                 spot_samples=spot_samples,leg_samples=leg_samples)
+            context=dict(leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,
+                leg_samples=leg_samples,spot_samples=spot_samples)
             candidates=result["legs"]
             if result["state"]=="basket_reentry_signal_review":candidates=[result["reentry"]]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")
+    # Only the trusted host coordinator may reuse these validated private
+    # inputs. Browser projections remain non-mutating. Reservation exceptions
+    # must propagate outside the evidence-validation catch to roll back writes.
+    if _coordinate is not None:
+        return _coordinate(result,settings,engine,context)
     # Expose only the evaluator's actual-position decision, no threshold price
     # represented as an executable order price, and no stored private settings.
     fields={k:result[k] for k in ("reason","trigger_minute","historical_trigger","completed_rolls") if k in result}
@@ -303,7 +314,7 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
 
 
 def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids,bars,
-                                        now,spot_samples,dataset,route):
+                                        now,spot_samples,dataset,route,leg_samples=None):
     """Trusted-host historical next-open roll selection, never a reservation.
 
     Reuses the confirmed first-roll decision and strict Paper candidate window.
@@ -321,7 +332,7 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
         u=owner,r=run_id).scalar()
     if saved_route is None or route!=saved_route:return blocked("route_binding_changed")
     review=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples)
+        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,leg_samples=leg_samples)
     if review["state"]!="basket_adjustment_signal_review":return blocked(review["state"])
     local=now.astimezone(IST)
     day=(local.date()-date(1970,1,1)).days*1440
@@ -338,9 +349,11 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
     if cfg["entry"].get("end_time") and minute>day+engine.entry_window_minute(cfg["entry"]["end_time"]):
         return blocked("replacement_window_expired")
     from .basket_close_coordination import roll_risk_enabled
-    if roll_risk_enabled(cfg,cases[0]):
+    mixed=bool(cfg["rules"]["adjust"] and (cfg["rules"]["reentry_max"] or any(
+        l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])))
+    if roll_risk_enabled(cfg,cases[0]) or mixed:
         risk=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-            leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,_risk_only=True)
+            leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,leg_samples=leg_samples,_risk_only=True)
         if risk["state"]!="awaiting_basket_exit_signal":return blocked(risk["state"])
     state=read_live_run_state(c,owner,run_id)
     time_stop=int(float(cases[0].get("time_stop",0) or 0))
