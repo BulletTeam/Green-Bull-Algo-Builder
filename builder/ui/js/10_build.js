@@ -349,7 +349,10 @@ function caseCard(ci) {
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
     F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
-    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    h('div',{style:'flex:1 1 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px'},
+      c.trigger==='cond' ? F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_start',S.general.win_from)) : F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_time')),
+      F('এন্ট্রি শেষ (HH:MM)',txtCtl(p+'.entry_end',c.trigger==='time'?S.general.sqoff:S.general.win_to))),
+    h('div',{class:'note',style:'flex:1 1 100%'},'শেষ সময় পর্যন্ত নতুন এন্ট্রি। খালি রাখলে আগের global/trigger নিয়ম। SL, Target ও Square-off চলবে।'),
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
