@@ -351,6 +351,19 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(new["exit_details"][-1]["quantity"],130)
         final=gb.sell_backtest(D,raw,only_day=d,now=te+4)["trades"][0]
         self.assertEqual(old,final["legs"][2])
+        # Explicit case cutoff permits the original entry and partial exit,
+        # but not the replacement roll at the next minute.
+        cutoff=dict(raw,entry=dict(raw["entry"],end_time="09:16"))
+        limited=gb.sell_backtest(D,cutoff,only_day=d,now=te+2)["trades"][0]
+        shorts=[x for x in limited["legs"] if x["act"]=="SELL" and x["opt"]=="CE"]
+        self.assertEqual(len(shorts),1)
+        self.assertEqual(shorts[0]["strike"],24000.)
+        self.assertNotEqual(shorts[0]["why"],"Adjust (roll)")
+        self.assertEqual(shorts[0]["exit_details"][0]["quantity"],130)
+        # A signal scheduled after the explicit cutoff cannot open a basket.
+        self.assertFalse(gb.sell_backtest(D,cutoff,only_day=d,now=te+2,
+            etimes={d:te+1})["trades"])
+
         from gb_backend.execution.strategy_model_orders import model_orders
         from uuid import uuid4
         rid=uuid4()
