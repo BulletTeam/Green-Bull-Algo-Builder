@@ -298,6 +298,12 @@ def review_confirmed_basket_replacement(c,owner,run_id,*,engine,settings,leg_ids
     if cfg["entry"].get("end_time") and minute>day+engine.entry_window_minute(cfg["entry"]["end_time"]):
         return blocked("replacement_window_expired")
     state=read_live_run_state(c,owner,run_id)
+    time_stop=int(float(cases[0].get("time_stop",0) or 0))
+    if time_stop>0:
+        entry=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+                  for m in state["markers"] if m["kind"]=="entry")
+        if minute>=day+entry.hour*60+entry.minute+time_stop:
+            return blocked("replacement_window_expired")
     leg=next(x for x in state["legs"] if x["leg_id"]==review["adjustment_leg_id"])
     contract=leg["contract_identity"]
     try:

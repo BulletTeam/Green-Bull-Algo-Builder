@@ -202,3 +202,60 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
     def test_shared_roll_choice_tie_break(self):
         self.assertIsNone(gb.basket_roll_choice([],100))
         self.assertEqual(gb.basket_roll_choice([(24100,None,110),(23900,None,90)],100)[0],23900)
+
+
+    def test_replacement_review_uses_exact_next_open_and_existing_choice(self):
+        from gb_backend.execution import confirmed_run_review as projection
+        case=self.settings["cases"][0]
+        case["legs"][0]["action"]="SELL"
+        self.state["legs"][1]["entry_side"]="sell"
+        case["basket"]=dict(adjust=True,adj_ratio=2,adj_delta=0,adj_max=1,adjust_search_steps=1)
+        minute=self.bars[0][0];day=minute//1440*1440
+        expiry=gb.day_int("2026-12-10")
+        for leg in self.state["legs"]:
+            leg["contract_identity"].update(expiry="2026-12-10",strike="24000")
+        self.bars=[(m,{("NSE","NSE-CE"):100,("NSE","NSE-PE"):40})
+                   for m in (minute,minute+1)]
+        D=gb.Data()
+        D.t=gb.np.arange(day+555,minute+2,dtype="int64")
+        n=len(D.t);D.o=D.c=gb.np.full(n,24000.)
+        D.base=1;D._strict_paper=True
+        def series(price):
+            x=gb.np.full(n,float(price))
+            return D.t,x,x,x,x
+        D.opt={(expiry,"CE",24000.):series(100),(expiry,"PE",24000.):series(40),
+               (expiry,"PE",23900.):series(100),(expiry,"PE",24100.):series(150)}
+        D.strikes={(expiry,"PE"):gb.np.array([23900.,24000.,24100.]),
+                   (expiry,"CE"):gb.np.array([24000.])}
+        D._basket_catalog_strikes=D.strikes.copy()
+        D.opt_contract_lot={k:10 for k in D.opt}
+        rows=[(int(m),24000.,24001.,23999.,24000.,10) for m in D.t]
+        route={"scope":"fixture"}
+        def run(**kw):
+            def query(c,sql,**params):
+                digest=hashlib.sha256(json.dumps(self.settings,sort_keys=True,
+                    separators=(",",":"),allow_nan=False).encode()).hexdigest()
+                return SimpleNamespace(scalar=lambda:digest,scalars=lambda:
+                    SimpleNamespace(all=lambda:[(self.now-timedelta(minutes=1)).isoformat()]))
+            args=dict(engine=gb,settings=self.settings,leg_ids=[self.long,self.short],
+                bars=self.bars,now=self.now,spot_samples=rows,dataset=D,route=route)
+            args.update(kw)
+            with patch.object(ledger,"_live_run"),patch.object(ledger,"q",side_effect=query), \
+                    patch.object(ledger,"read_live_run_state",return_value=self.state), \
+                    patch.object(projection,"q",return_value=SimpleNamespace(scalar=lambda:route)):
+                return projection.review_confirmed_basket_replacement(None,self.owner,self.run,**args)
+        result=run()
+        self.assertEqual(result["state"],"basket_replacement_model_review",result)
+        self.assertEqual(result["replacement"],dict(expiry="2026-12-10",option_type="PE",
+            strike=23900.,side="sell",lot_size=10))
+        self.assertEqual(result["selection_minute"],minute+1)
+        self.assertEqual(result["quantity"],10)
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertNotIn("price",result["replacement"])
+        self.assertEqual(run(route={})["state"],"route_binding_changed")
+        self.assertEqual(run(spot_samples=rows[1:])["state"],"replacement_spot_history_incomplete")
+        D.opt_contract_lot[(expiry,"PE",23900.)]=3
+        self.assertEqual(run()["state"],"replacement_lot_mismatch")
+        D.opt_contract_lot[(expiry,"PE",23900.)]=10
+        D.opt.pop((expiry,"PE",24100.))
+        self.assertEqual(run()["state"],"replacement_evidence_unavailable")
