@@ -57,13 +57,31 @@ def exercise_browser(pools,directory,root):
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_role("link",name="Strategy Library",exact=True).click()
             expect(page.locator("#libraryItems")).to_contain_text("Shared fixture")
-            page.locator("#librarySave").locator("..").locator("summary").click()
-            page.locator("#libraryName").fill("BROWSER STRATEGY")
-            page.locator("#libraryInstrument").select_option("N50")
+            # Two actual browser origins; the local sender has no access to
+            # authenticated cookies or the HTTPS save API. A staged draft is
+            # not stored until the recipient explicitly reviews and saves.
             import json
             configuration={"general":{"tf":1,"capital":1000},"ind":{},"cases":[]}
-            page.locator("#librarySettings").fill(json.dumps(configuration))
-            page.locator("#librarySave button").click()
+            draft=json.dumps({"name":"BROWSER STRATEGY","instrument":"N50","settings":configuration})
+            sender=ctx.new_page()
+            sender.route("http://127.0.0.1:8001/**",lambda route:route.fulfill(status=200,content_type="text/html",body="<html><title>Local draft fixture</title></html>"))
+            sender.goto("http://127.0.0.1:8001/")
+            with sender.expect_popup() as popup:
+                sender.evaluate("(origin)=>{window.desk=window.open(origin+'/','_blank')}",origin)
+            review=popup.value
+            expect(review.locator("#principal")).to_contain_text("alice",timeout=15000)
+            sender.evaluate("""({origin,draft})=>window.desk.postMessage({type:'gb-library-draft',nonce:'a'.repeat(32),raw:draft},origin)""",{"origin":origin,"draft":draft})
+            expect(review.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
+            assert json.loads(review.locator("#librarySettings").input_value())==configuration
+            expect(review.locator("#libraryItems")).not_to_contain_text("BROWSER STRATEGY")
+            # Replayed handoff cannot overwrite an existing reviewed draft.
+            sender.evaluate("""({origin,draft})=>window.desk.postMessage({type:'gb-library-draft',nonce:'b'.repeat(32),raw:draft},origin)""",{"origin":origin,"draft":draft.replace("BROWSER STRATEGY","UNWANTED DRAFT")})
+            expect(review.locator("#libraryName")).to_have_value("BROWSER STRATEGY")
+            review.once("dialog",lambda d:d.accept())
+            review.locator("#librarySave button").first.click()
+            expect(review.locator("#libraryItems")).to_contain_text("BROWSER STRATEGY")
+            review.close();sender.close()
+            page.locator("#libraryRefresh").click()
             strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
             expect(strategy).to_contain_text("Private")
             code=strategy.locator("p").inner_text().split(": ")[1]
