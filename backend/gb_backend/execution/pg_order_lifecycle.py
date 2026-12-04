@@ -582,8 +582,9 @@ def _confirmed_review_state(c,owner,run_id,settings):
     _live_run(c,owner,run_id)
     revision=q(c,"""SELECT strategy_revision FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).scalar()
-    digest=sha256(json.dumps(settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
-    if digest!=revision:raise ValueError("strategy revision mismatch")
+    digests={sha256(json.dumps(settings,ensure_ascii=ascii_only,sort_keys=True,
+        separators=(",",":"),allow_nan=False).encode()).hexdigest() for ascii_only in (True,False)}
+    if revision not in digests:raise ValueError("strategy revision mismatch")
     return read_live_run_state(c,owner,run_id)
 
 
