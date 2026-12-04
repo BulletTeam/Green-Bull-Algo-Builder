@@ -75,7 +75,7 @@ def _walk_secrets(obj, fn):
 
 
 def default_profile_parts():
-    return {
+    p = {
         "prefs": {"default_capital": 100000, "default_lots": 1, "daily_kill_switch": 0, "feed_fail_stop": 5,
                   "default_brokerage": 20, "default_slip": 0.5, "default_charges_pct": 0.15},
         "brokers": {"active": "upstox",
@@ -90,6 +90,14 @@ def default_profile_parts():
                    "events": {"entry_exit": True, "partial": True, "kill_switch": True, "feed_error": True, "eod_summary": True, "alert_rule": True}},
         "llm": {"provider": "auto", "gemini_key": "", "anthropic_key": "", "model": "gemini-3.5-flash-lite"},
     }
+    b = p['brokers']
+    b['upstox']['analytics_token'] = ''
+    b['angel'].update(refresh_token='',feed_token='')
+    b['kotak']['session_id'] = ''
+    b['fyers'] = dict(app_id='',api_secret='',access_token='',refresh_token='',updated_at='')
+    b['breeze'] = dict(api_key='',api_secret='',session_token='',updated_at='')
+    b['shoonya'] = dict(user_id='',vendor_code='',api_key='',token='',updated_at='')
+    return p
 
 
 def paper_archive_trades(session):

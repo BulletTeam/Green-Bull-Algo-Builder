@@ -134,55 +134,6 @@ def profile_token(uid, broker="upstox"):
         return ""
 
 
-def sync_token_file(token):
-    """লোকাল মোডে প্রোফাইলের Upstox-টোকেন আবার upstox_token.txt-এ লিখি, যাতে downloader.py/options.py আগের মতো চলে"""
-    d = (DATA.get("src") or {}).get("db_dir")
-    if not d or not token:
-        return False
-    try:
-        fp = os.path.join(d, "upstox_token.txt")
-        with open(fp + ".tmp", "w", encoding="utf-8") as f:
-            f.write(token)
-        os.replace(fp + ".tmp", fp)
-        return True
-    except Exception:
-        return False
-
-
-def profile_api(path, body, uid):
-    """/api/profile/* — সব uid-স্কোপড"""
-    S = STORE
-    if path == "get":
-        return {"user": S.get_user(uid), "profile": S.get_profile(uid), "db": S.info(uid), "users": S.list_users(), "active": uid}
-    if path == "save":
-        r = S.save_profile(uid, body or {})
-        if r["upstox_token_changed"]:
-            sync_token_file(r["upstox_token"])
-        return profile_api("get", {}, uid)
-    if path == "list":
-        return {"users": S.list_users(), "active": uid}
-    if path == "create":
-        nid = S.create_user(body.get("name"), body.get("phone", ""), body.get("email", ""))
-        S.set_active_user(nid)
-        return {"ok": True, "user_id": nid}
-    if path == "switch":
-        S.set_active_user(str(body.get("user_id", "")))
-        return {"ok": True, "user_id": body.get("user_id")}
-    if path == "test-alert":
-        return test_alert(uid, str(body.get("channel", "")))
-    if path == "test-broker":
-        return live_selftest(body.get("inst") or (DATA.get("src") or {}).get("inst") or "N50", body.get("provider", "upstox"))
-    if path == "backup":
-        return S.export_user_bundle(uid, bool(body.get("include_secrets")))
-    if path == "restore":
-        b = body.get("bundle")
-        if isinstance(b, str):
-            b = json.loads(b)
-        return {"ok": True, "imported": S.import_user_bundle(uid, b, body.get("mode", "merge"))}
-    raise ValueError("অজানা প্রোফাইল-API: " + path)
-
-
-
 def list_api(path, b, uid):
     """/api/portfolio/*, /api/watchlist/*"""
     S = STORE
