@@ -679,6 +679,95 @@ def exercise_observed_orders(pools,u,v):
             leg_ids=hids,bars=hmarks,now=hnow,limit_evidence=hlimit,catalog=hc)
         assert hexit["state"]=="reserved_for_review" and hexit["terms"]["side"]=="buy",hexit
         assert not hexit["live_orders_enabled"]
+        # Combined auto-hedge + adjustment + profit lock, including the
+        # pre-roll peak and the exact inward replacement with both wings intact.
+        from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
+        combined=deepcopy(hedge_settings)
+        combined["cases"][0]["basket"]=dict(auto_hedge=True,hedge_prem=10,
+            adjust=True,adj_ratio=2,adj_delta=0,adj_max=1,adjust_search_steps=1,
+            lock_at=20,lock_to=5)
+        saved=save_strategy(c,u,"Combined hedge roll risk fixture","N50",combined)
+        hedge_run=uuid.uuid4()
+        register_live_observation_run(c,u,hedge_run,**dict(run_args,
+            strategy_id=uuid.UUID(saved["strategy_id"]),strategy_revision=saved["snapshot_hash"]))
+        extra=(expiry,"PE",25100.)
+        hd.opt[extra]=constant(80)
+        hd.opt_liq[extra]=(gb.np.full(n,100.),None,1);hd.opt_contract_lot[extra]=1
+        hd.strikes={};gb._opt_finish(hd,lambda *args:None)
+        hd._basket_catalog_strikes=hd.strikes.copy()
+        hc["NSE-NIFTYPEIN"]={**basket_catalog["NSE-NIFTYPE"],"exchange_token":"6",
+            "trading_symbol":"NIFTYPEIN","groww_symbol":"NSE-NIFTYPEIN","strike_price_raw":"25100"}
+        hcontracts.append(dict(expiry="2026-12-10",option_type="PE",strike="25100",
+            lot_size=1,tick_size=".05",groww_symbol="NSE-NIFTYPEIN",exchange_token="6"))
+        initial=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,route=route,
+            contracts=hcontracts,now=decision)
+        assert initial["state"]=="initial_entry_signal_review",initial
+        ordered=sorted(initial["candidates"],key=lambda x:(x["side"]!="buy",x["candidate_id"]))
+        assert len(ordered)==4 and [x["side"] for x in ordered]==["buy","buy","sell","sell"]
+        for i,candidate in enumerate(ordered):
+            when=decision+timedelta(seconds=3*i)
+            staged=reserve_hedge(candidate,when)
+            assert staged["state"]=="reserved_for_review",staged
+            observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],
+                int(staged["terms"]["limit_price"]),staged["terms"]["quantity"],when+timedelta(seconds=1))
+        hs=read_live_run_state(c,u,hedge_run)
+        hids=[uuid.UUID(l["leg_id"]) for l in hs["legs"]]
+        old_pe=next(l for l in hs["legs"] if l["entry_side"]=="sell" and l["contract_identity"]["option_type"]=="PE")
+        old_contract=old_pe["contract_identity"]
+        from gb_backend.execution.pg_order_lifecycle import _run_contract
+        new_contract=_run_contract("N50",dict(exchange="NSE",segment="FNO",symbol="NIFTYPEIN",
+            session_day="2026-12-03",quantity=2,limit_price="80"),hc)
+        hr=gb.Data();hr.t=gb.np.arange(d*1440+555,basket_minute+4,dtype="int64")
+        hr.o=hr.c=gb.np.full(len(hr.t),25000.);hr.base=1;hr._strict_paper=True
+        def hseries(p):
+            x=gb.np.full(len(hr.t),float(p));return hr.t,x,x,x,x
+        hr.opt={(expiry,"CE",25000.):hseries(80),(expiry,"PE",25000.):hseries(20),
+                (expiry,"CE",25100.):hseries(10),(expiry,"PE",24900.):hseries(10),
+                (expiry,"PE",25100.):hseries(80)}
+        hr.strikes=hd.strikes.copy();hr._basket_catalog_strikes=hr.strikes.copy()
+        hr.opt_contract_lot={k:1 for k in hr.opt}
+        hrows=[(int(t),25000.,25001.,24999.,25000.,10) for t in hr.t]
+        initial_marks={("NSE",l["contract_identity"]["groww_symbol"]):
+            10 if l["entry_side"]=="buy" else (80 if l["contract_identity"]["option_type"]=="CE" else 20)
+            for l in hs["legs"]}
+        hbars=[(m,dict(initial_marks)) for m in (basket_minute+2,basket_minute+3)]
+        clock=decision+timedelta(minutes=3)
+        def combine_reserve(side,when=clock,marks=hbars):
+            evidence=dict(account_id=str(account),contract=old_contract if side=="buy" else new_contract,
+                side=side,quantity=2,limit_price="20" if side=="buy" else "80",observed_at=when)
+            if side=="sell":evidence["product"]="MIS"
+            return reserve_first_basket_roll(c,u,hedge_run,engine=gb,settings=combined,leg_ids=hids,
+                bars=marks,now=when,spot_samples=hrows,dataset=hr,route=route,limit_evidence=evidence,catalog=hc)
+        risk_marks=[hbars[0],(hbars[1][0],dict(hbars[1][1]))]
+        risk_marks[1][1][("NSE","NSE-NIFTYTEST")]=150
+        assert combine_reserve("buy",marks=risk_marks)["state"]=="basket_exit_signal_review"
+        assert read_live_run_state(c,u,hedge_run)["recorded_attempts"]==4
+        close=combine_reserve("buy")
+        assert close["state"]=="reserved_for_review" and close["leg_id"]==old_pe["leg_id"],close
+        observe_fixture(uuid.UUID(close["attempt_id"]),close["terms"],20,2,clock+timedelta(seconds=1))
+        opened=combine_reserve("sell",clock+timedelta(seconds=3))
+        assert opened["state"]=="reserved_for_review" and opened["terms"]["symbol"]=="NIFTYPEIN",opened
+        observe_fixture(uuid.UUID(opened["attempt_id"]),opened["terms"],80,2,clock+timedelta(seconds=4))
+        settled=read_live_run_state(c,u,hedge_run)
+        active_ids=[uuid.UUID(l["leg_id"]) for l in settled["legs"] if l["leg_id"]!=old_pe["leg_id"]]
+        after=dict(initial_marks);after.pop(("NSE","NSE-NIFTYPE"));after[("NSE","NSE-NIFTYPEIN")]=80
+        loss=dict(after);loss[("NSE","NSE-NIFTYTEST")]=120;loss[("NSE","NSE-NIFTYPEIN")]=110
+        full_marks=hbars+[(basket_minute+4,after),(basket_minute+5,loss)]
+        later=clock+timedelta(minutes=2)
+        def combined_review(marks):
+            return review_confirmed_basket_exit(c,u,hedge_run,engine=gb,settings=combined,
+                leg_ids=active_ids,bars=marks,now=later)
+        combined_exit=combined_review(full_marks)
+        assert combined_exit["state"]=="basket_exit_signal_review" and combined_exit["reason"]=="Lock/Trail Profit",combined_exit
+        assert combined_exit["peak_gross"]=="100" and combined_exit["gross"]=="-40",combined_exit
+        assert [x["side"] for x in combined_exit["legs"]]==["buy","buy","sell","sell"]
+        assert combined_review(full_marks[2:])["state"]=="incomplete_post_roll_marks"
+        hsamples={}
+        for m,prices in full_marks:
+            for k,p in prices.items():hsamples.setdefault(k,[]).append((m,p,p,p,p,10))
+        projection=project_confirmed_review(c,u,hedge_run,settled,hsamples,later,engine=gb)
+        assert projection["state"]=="basket_exit_signal_review" and len(projection["candidates"])==4,projection
+        assert not projection["live_orders_enabled"]
         # Actual first-roll review and two durable reservations. The broker
         # observations are disposable fixtures, not requests or inferred fills.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll

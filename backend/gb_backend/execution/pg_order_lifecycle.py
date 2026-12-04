@@ -752,7 +752,7 @@ def confirmed_delta_inputs(engine,leg_specs,spot_samples,day,cutoff,session_date
         return {},{},None
 
 
-def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None):
+def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,_risk_only=False):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
     Trusted host supplies exact case-leg mapping and complete, route-verified
@@ -772,7 +772,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     def blocked(reason):return dict(base,state=reason,legs=[])
     if state.get("first_roll_recorded"):
         from .basket_close_coordination import review_post_roll_exit
-        return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now,spot_samples=spot_samples)
+        return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now,spot_samples=spot_samples,_risk_only=_risk_only)
     if state["pending_bindings"]:return blocked("pending_reconciliation")
     if not state["legs"] or not any(l["remaining_quantity"] for l in state["legs"]):
         return blocked("flat")
@@ -784,30 +784,19 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cs=cases[0]
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
-    if (cfg["size"]["mode"]!="fixed" or R["reentry_max"] or R["auto_hedge"] and R["adjust"]
+    if (cfg["size"]["mode"]!="fixed" or R["reentry_max"]
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_basket_rules_require_replay")
     actual={l["leg_id"]:l for l in state["legs"]}
     mult=engine.basket_size_multiplier(cfg)
     specs=cfg["legs"]
     if R["auto_hedge"]:
-        from hashlib import sha256
-        from .strategy_model_orders import auto_hedge_entry_specs
+        from .strategy_model_orders import confirmed_auto_hedge_specs
         plan=_live_run(c,owner,run_id)["snapshot"].get("_initial_basket_plan") or {}
-        candidates=plan.get("auto_hedge_candidates")
         try:
-            if (not isinstance(candidates,list) or
-                    sha256(json.dumps(candidates,sort_keys=True,separators=(",",":"),
-                    allow_nan=False).encode()).hexdigest()!=plan["digest"]):
-                return blocked("auto_hedge_checkpoint_unavailable")
-            by_id=auto_hedge_entry_specs(engine,cfg,candidates)
-            if set(actual)!=set(by_id):return blocked("auto_hedge_completion_required")
-            for d in candidates:
-                leg=actual[d["candidate_id"]]
-                if (leg["entry_side"]!=d["side"] or leg["entry_quantity"]!=d["quantity"]
-                        or any(leg["contract_identity"].get(k)!=v for k,v in d["contract"].items()
-                               if k!="data_provider")):
-                    return blocked("auto_hedge_completion_required")
+            if set(actual)!={d["candidate_id"] for d in plan.get("auto_hedge_candidates",[])}:
+                return blocked("auto_hedge_completion_required")
+            by_id=confirmed_auto_hedge_specs(engine,cfg,plan,actual)
             if not isinstance(leg_ids,list) or {str(x) for x in leg_ids}!=set(by_id):
                 return blocked("auto_hedge_mapping_unavailable")
             specs=[by_id[str(lid)] for lid in leg_ids]
@@ -859,10 +848,12 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     first_exit=min(exit_minutes) if exit_minutes else None
     # First roll only. Once exposure has changed the original-entry replay
     # cannot establish the adjustment counter, replacement or new basis.
-    adjustment=bool(R["adjust"] and int(R["adj_max"])>0)
+    adjustment=bool(not _risk_only and R["adjust"] and int(R["adj_max"])>0)
     if adjustment:
-        if exit_minutes:return blocked("adjustment_fill_replay_required")
-        core=[(l,s) for (l,_,_),s in zip(selected,cfg["legs"])
+        if exit_minutes and not (any(X[k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+                or any(x.get("on",True) for x in cs["exit"])):
+            return blocked("adjustment_fill_replay_required")
+        core=[(l,s) for (l,_,_),s in zip(selected,specs)
               if s["act"]=="SELL" and s["role"]=="core"]
         if sorted(s["opt"] for _,s in core)!=["CE","PE"]:
             return blocked("adjustment_core_mapping_unavailable")
@@ -912,7 +903,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     spot_closes={};delta_legs={};delta_lot=None
     if delta_required:
         spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,
-            [(l,s) for (l,_,_),s in zip(selected,cfg["legs"])],
+            [(l,s) for (l,_,_),s in zip(selected,specs)],
             spot_samples,day,cutoff,local.date())
     peak=None
     from .order_intents import validate_confirmed_exit
@@ -937,7 +928,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
                 or minute<day+engine.entry_window_minute(cfg["entry"]["end_time"])):
             legs=[dict(act=s["act"],role=s["role"],opt=s["opt"],
                        last=float(prices[key]),leg_id=l["leg_id"],qty=l["remaining_quantity"])
-                  for (l,key,_),s in zip(selected,cfg["legs"])]
+                  for (l,key,_),s in zip(selected,specs)]
             if delta_required:
                 if delta_lot is None:return blocked("adjustment_delta_evidence_required")
                 for leg in legs:leg.update(delta_legs[leg["leg_id"]])
@@ -947,6 +938,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             except (ValueError,OverflowError,ZeroDivisionError):
                 return blocked("adjustment_delta_evidence_required")
             if signal is not None:
+                if exit_minutes:return blocked("adjustment_fill_replay_required")
                 winner,target,trigger=signal
                 leg=actual[winner["leg_id"]]
                 # Read-only roll decision. Never use target as an execution price.

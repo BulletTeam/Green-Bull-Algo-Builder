@@ -246,8 +246,8 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     Pin the shared next-open model choice with the first close reservation.
     Only exact full, terminal broker fills unlock one replacement reservation.
     Any partial, changed or expired sequence requires reconciliation.
-    This narrow slice excludes competing basket risk/condition rules until
-    their post-roll replay is implemented. No real execution authorization.
+    Whole-basket risk and spot-condition rules use complete historical replay.
+    Competing per-leg exits and re-entry remain unavailable. No real execution authorization.
     """
     from .confirmed_run_review import review_confirmed_basket_replacement
     from .strategy_model_orders import _reserve_initial_candidate
@@ -289,9 +289,8 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
         cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
         if not 1<=int(cfg["rules"]["adj_max"])<=16 or len(history)+(previous is not None)>=int(cfg["rules"]["adj_max"]):
             return result("roll_budget_exhausted")
-        if (any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
-                or any(x.get("on",True) for x in cases[0]["exit"])):
-            return result("competing_roll_rules_require_replay")
+        if any(x.get("on",True) for x in cases[0]["exit"]) and st["general"]["chart"]!="spot":
+            return result("basket_premium_condition_mapping_unavailable")
         review=review_confirmed_basket_replacement(c,owner,run_id,engine=engine,settings=settings,
             leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,dataset=dataset,route=route)
         if review["state"]!="basket_replacement_model_review":return result(review["state"])
@@ -417,11 +416,40 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     return dict(reserved,roll_phase="replacement_reserved")
 
 
-def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples=None):
+def roll_mark_schedule(state,plans,first,cutoff):
+    """Exact leg identities open at each completed minute of a full roll replay.
+
+    Closed legs remain in the ledger; the replacement is used only from
+    its confirmed decision minute. A complete chain is verified separately.
+    """
+    actual={l["leg_id"]:l for l in state["legs"]}
+    active=set(plans[0]["basis"])
+    schedule={}
+    closed=set()
+    index=0
+    for minute in range(first,cutoff):
+        while index<len(plans) and plans[index]["decision_minute"]<=minute:
+            plan=plans[index]
+            active.remove(plan["close_leg_id"]);closed.add(plan["close_leg_id"])
+            if plan["replacement_leg_id"] in active:raise ValueError("duplicate roll leg")
+            active.add(plan["replacement_leg_id"]);index+=1
+        schedule[minute]=([actual[lid] for lid in sorted(active)],set(closed))
+    if index!=len(plans):raise ValueError("uncompleted roll minute")
+    return schedule
+
+
+def roll_risk_enabled(cfg,case):
+    return bool(any(cfg["exit"][k] for k in
+        ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+        or any(x.get("on",True) for x in case["exit"]))
+
+
+def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples=None,_risk_only=False):
     """Read confirmed first-roll basis and review final time exit/residuals.
 
-    This covers a bounded chain of completed premium-ratio/delta rolls without
-    competing risk/condition or leg exits. No fabricated candles or fills.
+    This covers a bounded chain of completed premium-ratio/delta rolls,
+    with protective wings and complete basket risk/condition replay.
+    Competing per-leg exits and re-entry remain unavailable. No fabricated fills.
     The original time-stop clock is retained, never restarted on replacement.
     """
     from decimal import localcontext
@@ -444,10 +472,8 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
     if len(cases)!=1:return blocked("one_basket_case_required")
     case=cases[0];cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,case))
     rules=cfg["rules"];X=cfg["exit"]
-    if (not rules["adjust"] or not 1<=int(rules["adj_max"])<=16 or rules["auto_hedge"] or rules["reentry_max"]
+    if (not rules["adjust"] or not 1<=int(rules["adj_max"])<=16 or rules["reentry_max"]
             or cfg["size"]["mode"]!="fixed"
-            or any(X[k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
-            or any(x.get("on",True) for x in case["exit"])
             or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
         return blocked("competing_post_roll_rules_require_replay")
     plans=run["snapshot"].get("_basket_roll_history",[])+[plan]
@@ -456,7 +482,7 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
         original,known,closed,initial_stamp,fill_stamp=_roll_history(c,owner,run_id,state,plans,now)
     except (KeyError,TypeError,ValueError,InvalidOperation):
         return blocked("roll_completion_required")
-    if set(actual)!=known or len(original)!=len(cfg["legs"]) or len(plans)>int(rules["adj_max"]):
+    if set(actual)!=known or len(plans)>int(rules["adj_max"]):
         return blocked("roll_ledger_conflict")
     if state["recorded_attempts"]!=len(actual)+sum(len(l["exit_attempts"]) for l in actual.values()):
         return blocked("roll_ledger_conflict")
@@ -478,11 +504,33 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
         if stop>0:square=min(square,initial+stop)
         if square<=fill_minute:return blocked("roll_completed_after_exit_deadline")
         active=[l for lid,l in actual.items() if lid not in closed]
-        if len(active)!=len(cfg["legs"]):return blocked("roll_ledger_conflict")
-        if sorted((l["entry_side"],l["contract_identity"]["option_type"]) for l in active)!=sorted(
-                (l["act"].lower(),l["opt"]) for l in cfg["legs"]):
-            return blocked("roll_ledger_conflict")
-        entry_cost={};entry_qty={};exit_qty={}
+        if rules["auto_hedge"]:
+            from .strategy_model_orders import confirmed_auto_hedge_specs
+            by_id=confirmed_auto_hedge_specs(engine,cfg,run["snapshot"]["_initial_basket_plan"],actual)
+            if set(by_id)!=original:return blocked("roll_ledger_conflict")
+            for p in plans:
+                old=p["close_leg_id"];new=p["replacement_leg_id"]
+                old_contract=actual[old]["contract_identity"];new_contract=actual[new]["contract_identity"]
+                if (by_id[old]["act"]!="SELL" or old_contract["expiry"]!=new_contract["expiry"]
+                        or old_contract["option_type"]!=new_contract["option_type"]
+                        or (Decimal(new_contract["strike"])>Decimal(old_contract["strike"])
+                            if old_contract["option_type"]=="CE" else
+                            Decimal(new_contract["strike"])<Decimal(old_contract["strike"]))):
+                    return blocked("roll_protection_conflict")
+                by_id[new]=by_id.pop(old)
+            if set(by_id)!={l["leg_id"] for l in active}:return blocked("roll_ledger_conflict")
+            mapping=[(l,by_id[l["leg_id"]]) for l in active]
+        else:
+            if len(original)!=len(cfg["legs"]) or len(active)!=len(cfg["legs"]):
+                return blocked("roll_ledger_conflict")
+            mapping=[]
+            for spec in cfg["legs"]:
+                matches=[l for l in active if l["entry_side"]==spec["act"].lower()
+                         and l["contract_identity"]["option_type"]==spec["opt"]]
+                if len(matches)!=1:return blocked("adjustment_core_mapping_unavailable")
+                mapping.append((matches[0],spec))
+            if len({l["leg_id"] for l,_ in mapping})!=len(active):return blocked("roll_ledger_conflict")
+        entry_cost={};entry_qty={};exit_qty={};final_exit_minutes=[]
         for m in state["markers"]:
             lid=m["leg_id"];stamp=time_of(m)
             if lid not in actual:raise ValueError("unknown roll leg")
@@ -494,8 +542,7 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
                     entry_cost[lid]=entry_cost.get(lid,Decimal(0))+Decimal(m["premium"])*qty
             elif m["kind"]=="exit":
                 exit_qty[lid]=exit_qty.get(lid,0)+qty
-                if lid not in closed and minute_of(stamp)<=square:
-                    return blocked("roll_reduction_before_verified_exit")
+                if lid not in closed:final_exit_minutes.append(minute_of(stamp))
             else:raise ValueError("invalid roll marker")
         if any(entry_qty.get(l["leg_id"])!=l["entry_quantity"]
                or exit_qty.get(l["leg_id"],0)!=l["closed_quantity"]
@@ -504,14 +551,32 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
             return blocked("roll_fill_timeline_conflict")
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
         return blocked("roll_fill_timeline_conflict")
+    if fill_minute>=cutoff:return blocked("awaiting_completed_post_roll_bar")
+    full_risk=roll_risk_enabled(cfg,case)
+    signal_minutes=set()
+    conditional=any(x.get("on",True) for x in case["exit"])
+    if conditional:
+        if st["general"]["chart"]!="spot":return blocked("basket_premium_condition_mapping_unavailable")
+        from .confirmed_run_review import completed_condition_minutes
+        error,signal_minutes=completed_condition_minutes(engine,st,case,spot_samples,day,initial+1,cutoff)
+        if error:return blocked(error)
+    provenance="completed_session_bars" if conditional else "not_required"
+    if full_risk:
+        first=initial+1
     if first>=cutoff:return blocked("awaiting_completed_post_roll_bar")
-    keys={(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]) for l in active}
     if (not isinstance(bars,list) or len(bars)!=cutoff-first or len(bars)>375):
         return blocked("incomplete_post_roll_marks")
+    try:
+        schedule=roll_mark_schedule(state,plans,first,cutoff) if full_risk else {}
+    except (KeyError,ValueError,TypeError):
+        return blocked("roll_ledger_conflict")
     series=[]
     for i,row in enumerate(bars):
+        minute=first+i
+        replay_legs,replay_closed=schedule[minute] if full_risk else (active,closed)
+        keys={(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"]) for l in replay_legs}
         if (not isinstance(row,(list,tuple)) or len(row)!=2 or type(row[0]) is not int
-                or row[0]!=first+i or not isinstance(row[1],dict) or set(row[1])!=keys):
+                or row[0]!=minute or not isinstance(row[1],dict) or set(row[1])!=keys):
             return blocked("incomplete_post_roll_marks")
         try:
             prices={k:Decimal(str(v)) for k,v in row[1].items()}
@@ -519,34 +584,34 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
                 return blocked("invalid_post_roll_mark")
             with localcontext() as ctx:
                 ctx.prec=40
-                # Replay at each completed bar before any final reduction:
-                # actual realized roll gain plus actual entry basis of survivors.
-                gross=sum((Decimal(actual[lid]["realized_gross"]) for lid in closed),Decimal(0))+sum(
+                gross=sum((Decimal(actual[lid]["realized_gross"]) for lid in replay_closed),Decimal(0))+sum(
                     ((prices[(l["contract_identity"]["exchange"],l["contract_identity"]["groww_symbol"])]
                       *l["entry_quantity"]-entry_cost[l["leg_id"]])*(1 if l["entry_side"]=="buy" else -1)
-                     for l in active),Decimal(0))
+                     for l in replay_legs),Decimal(0))
             if not isfinite(float(gross)):return blocked("invalid_post_roll_mark")
         except (InvalidOperation,ValueError,TypeError,OverflowError):
             return blocked("invalid_post_roll_mark")
-        series.append((row[0],gross,prices))
+        series.append((minute,gross,prices))
     peak=None
-    remaining_rolls=len(plans)<int(rules["adj_max"])
+    remaining_rolls=not _risk_only and len(plans)<int(rules["adj_max"])
     delta_required=remaining_rolls and rules["adj_delta"]>0
     spot_closes={};delta_legs={};delta_lot=None
     mult=engine.basket_size_multiplier(cfg)
-    mapping=[]
-    if remaining_rolls:
-        for spec in cfg["legs"]:
-            matches=[l for l in active if l["entry_side"]==spec["act"].lower()
-                     and l["contract_identity"]["option_type"]==spec["opt"]]
-            if len(matches)!=1:return blocked("adjustment_core_mapping_unavailable")
-            mapping.append((matches[0],spec))
-        if delta_required:
-            spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,mapping,
-                spot_samples,day,cutoff,local.date())
+    limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
+    if not all(isfinite(x) and x>=0 for x in limits):raise ValueError("invalid basket risk thresholds")
+    if delta_required:
+        spot_closes,delta_legs,delta_lot=confirmed_delta_inputs(engine,mapping,
+            spot_samples,day,cutoff,local.date())
+    first_final_exit=min(final_exit_minutes) if final_exit_minutes else None
     for minute,gross,prices in series:
+        if first_final_exit is not None and minute>=first_final_exit:
+            return blocked("roll_reduction_before_verified_exit")
         peak=gross if peak is None else max(peak,gross)
-        if minute>=square:
+        reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
+        if reason is None and minute>=square:reason="Square-off"
+        reason=engine.basket_signal_exit_reason(reason,minute,initial,signal_minutes)
+        if reason is not None:
+            if minute<fill_minute:return blocked("roll_after_exit_signal_requires_review")
             candidates=[]
             for leg in sorted(active,key=lambda l:l["entry_side"]!="sell"):
                 qty=leg["remaining_quantity"];side="buy" if leg["entry_side"]=="sell" else "sell"
@@ -554,10 +619,11 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
                 validate_confirmed_exit(leg["entry_side"],qty,side,qty)
                 candidates.append(dict(leg_id=leg["leg_id"],contract=leg["contract_identity"],
                                        side=side,quantity=qty))
-            return dict(base,state="basket_exit_signal_review",reason="Square-off",trigger_minute=minute,
+            return dict(base,state="basket_exit_signal_review",reason=reason,trigger_minute=minute,
                 historical_trigger=minute<cutoff-1,gross=str(gross),peak_gross=str(peak),
-                residual_review=any(l["closed_quantity"] for l in active),condition_evidence="not_required",
+                residual_review=any(l["closed_quantity"] for l in active),condition_evidence=provenance,
                 completed_rolls=len(plans),legs=candidates)
+        if minute<=fill_minute:continue
         if remaining_rolls and (not cfg["entry"].get("end_time") or
                 minute<day+engine.entry_window_minute(cfg["entry"]["end_time"])):
             legs=[]
@@ -582,6 +648,6 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
                     trigger_minute=trigger,historical_trigger=trigger<cutoff-1,
                     adjustment_leg_id=winner["leg_id"],adjustment_target_premium=target,
                     adjustment_quantity=winner["qty"],completed_rolls=len(plans),
-                    gross=str(gross),peak_gross=str(peak),condition_evidence="not_required",legs=[])
+                    gross=str(gross),peak_gross=str(peak),condition_evidence=provenance,legs=[])
     return dict(base,state="awaiting_basket_exit_signal",gross=str(series[-1][1]),peak_gross=str(peak),
-                completed_rolls=len(plans),condition_evidence="not_required",legs=[])
+                completed_rolls=len(plans),condition_evidence=provenance,legs=[])
