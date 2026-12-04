@@ -1,4 +1,5 @@
 """Package refactor: existing import names must keep the same implementation."""
+import ast
 import importlib
 import inspect
 import unittest
@@ -101,3 +102,43 @@ class BackendPackageLayout(unittest.TestCase):
         self.assertEqual(ROOT,Path(__file__).resolve().parents[1])
         import pg_paper_start
         self.assertEqual(Path(pg_paper_start.__file__).resolve().parents[3],Path(__file__).resolve().parents[1])
+
+    def test_source_definitions_are_not_silently_shadowed(self):
+        """Check canonical Python source, including the concatenated Builder.
+
+        Separate modules may intentionally expose equally named APIs. Detect
+        repeated definitions within one actual namespace instead of treating
+        import compatibility aliases or generated artifacts as duplicates.
+        """
+        root=Path(__file__).resolve().parents[1]
+        builder=root/"builder"
+        units=[]
+        for path in sorted((root/"backend").rglob("*.py")):
+            if "__pycache__" in path.parts or path.name.startswith("test_"):
+                continue
+            units.append((str(path.relative_to(root)),path.read_text(encoding="utf-8")))
+        parts=sorted((builder/"src_py").glob("*.py"))
+        units.append(("builder/src_py (assembled)", "".join(
+            p.read_text(encoding="utf-8") for p in parts)))
+        for path in sorted(builder.glob("*.py")):
+            if path.name not in ("algo_builder.py","algo_builder.tpl.py"):
+                units.append((str(path.relative_to(root)),path.read_text(encoding="utf-8")))
+        duplicates=[]
+        definitions=(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)
+        def check_scope(node,label):
+            names={}
+            for item in node.body:
+                if not isinstance(item,definitions):continue
+                if item.name in names:
+                    # Python's descriptor setter/deleter intentionally replaces
+                    # a property using the same declaration name.
+                    descriptor=any(isinstance(d,ast.Attribute) and
+                        isinstance(d.value,ast.Name) and d.value.id==item.name and
+                        d.attr in ("setter","deleter") for d in getattr(item,"decorator_list",[]))
+                    if not descriptor:
+                        duplicates.append(f"{label}: {item.name} at {names[item.name]} and {item.lineno}")
+                names[item.name]=item.lineno
+                check_scope(item,label+"."+item.name)
+        for label,source in units:
+            check_scope(ast.parse(source,filename=label),label)
+        self.assertFalse(duplicates,"Repeated definitions shadow earlier code:\n"+"\n".join(duplicates))
