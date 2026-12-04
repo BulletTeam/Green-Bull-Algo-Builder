@@ -98,6 +98,10 @@ def bind_observed_order(c,owner,account,binding_id,expected):
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
     expected=execution_binding(expected)
+    ack=q(c,"""SELECT acknowledgement FROM gb_private.broker_dispatch_outcomes
+        WHERE owner_id=:u AND attempt_id=:b AND outcome='acknowledged'""",u=owner,b=binding_id).scalar()
+    if ack is not None and (ack["reference"]!=expected["reference"] or ack["order_id"]!=expected["order_id"]):
+        raise ValueError("dispatch acknowledgement identity conflict")
     # A previously reserved run reference cannot be attached to a different
     # order/basket, and original terms cannot change after loss of an ACK.
     reserved=q(c,"""SELECT attempt_id,account_id,terms FROM gb_private.broker_run_attempts
@@ -371,8 +375,11 @@ def read_live_run_state(c,owner,run_id):
     from .order_intents import project_observed_basket
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
     rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,
-        b.terms,b.account_id,o.version,o.observation
+        b.terms,b.account_id,o.version,o.observation,
+        d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
         FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
+        LEFT JOIN gb_private.broker_dispatch_outcomes do_ ON do_.owner_id=a.owner_id AND do_.attempt_id=a.attempt_id
         LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
         LEFT JOIN LATERAL (SELECT version,observation FROM gb_private.broker_order_observations
           WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
@@ -403,7 +410,9 @@ def read_live_run_state(c,owner,run_id):
                    realized_gross="0",state="awaiting_reconciliation",complete_account_position=False,
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
-                recorded_attempts=len(rows),worker_liveness="not_started")
+                recorded_attempts=len(rows),worker_liveness="not_started",
+                dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
+                    else row["dispatch_outcome"] or "unknown") for row in rows})
 
 
 def live_chart_spot(state,instrument):

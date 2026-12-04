@@ -10,7 +10,7 @@ from alembic.migration import MigrationContext
 
 ROOT = Path(__file__).resolve().parent / 'pg_migrations'
 DATABASES = {'core': 'gb_core', 'market': 'gb_market'}
-HEADS = {'core': 'core_017', 'market': 'market_003'}
+HEADS = {'core': 'core_018', 'market': 'market_003'}
 
 
 def config_for(name, connection=None, output=None):
