@@ -240,7 +240,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                 or prior["strategy_id"]!=strategy_id or prior["strategy_revision"]!=strategy_revision
                 or prior["dataset_digest"]!=dataset_digest or prior["instrument"]!=instrument
                 or prior["route_binding"]!=route or {k:v for k,v in prior["snapshot"].items()
-                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history")}!=snapshot):
+                    if k not in ("_initial_basket_plan","_first_basket_roll","_basket_roll_history","_basket_abort")}!=snapshot):
             raise ValueError("run identity conflict")
         return snapshot
     q(c,"""INSERT INTO gb_private.strategy_runs(owner_id,run_id,strategy_id,strategy_revision,
@@ -345,6 +345,8 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
     if len(rows)>=512 or (not same and len({x["leg_id"] for x in rows})>=32):
         raise ValueError("live run attempt capacity")
     if event_index!=len(same):raise ValueError("live leg event sequence")
+    if event_index==0 and run["snapshot"].get("_basket_abort"):
+        raise Denied("basket_recovery_required")
     if same:
         entry=same[0]
         if (contract!=entry["contract"] or terms["side"]==entry["terms"]["side"]
@@ -449,6 +451,7 @@ def read_live_run_state(c,owner,run_id):
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
                 recorded_attempts=len(rows),worker_liveness="not_started",
                 first_roll_recorded=bool(run["snapshot"].get("_first_basket_roll")),
+                basket_abort_requested=bool(run["snapshot"].get("_basket_abort")),
                 dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
                     else row["dispatch_outcome"] or "unknown") for row in rows})
 
@@ -752,7 +755,7 @@ def confirmed_delta_inputs(engine,leg_specs,spot_samples,day,cutoff,session_date
         return {},{},None
 
 
-def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,_risk_only=False):
+def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,now,spot_samples=None,leg_samples=None,_risk_only=False):
     """Read-only whole-basket risk review, not a broker execution instruction.
 
     Trusted host supplies exact case-leg mapping and complete, route-verified
@@ -770,6 +773,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     base=dict(source="confirmed_basket_exit_review",run_id=str(run_id),
               account_id=state["account_id"],execution_eligible=False,live_orders_enabled=False)
     def blocked(reason):return dict(base,state=reason,legs=[])
+    if state.get("basket_abort_requested"):return blocked("basket_recovery_required")
     if state.get("first_roll_recorded"):
         from .basket_close_coordination import review_post_roll_exit
         return review_post_roll_exit(c,owner,run_id,engine=engine,settings=settings,bars=bars,now=now,spot_samples=spot_samples,_risk_only=_risk_only)
@@ -784,8 +788,9 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     cs=cases[0]
     cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cs))
     R=cfg["rules"]; X=cfg["exit"]
+    per_leg=any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])
     if (cfg["size"]["mode"]!="fixed" or R["reentry_max"]
-            or any(l["sl"] or l["tp"] or l["be"] or l["trail"] or l["tg"].get("on") for l in cfg["legs"])):
+            or per_leg and (R["adjust"] or R["auto_hedge"])):
         return blocked("competing_basket_rules_require_replay")
     actual={l["leg_id"]:l for l in state["legs"]}
     mult=engine.basket_size_multiplier(cfg)
@@ -899,6 +904,10 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     square=day+engine.hm(X["time"])
     time_stop=int(float(cs.get("time_stop",0) or 0))
     if time_stop>0:square=min(square,entry+time_stop)
+    if per_leg:
+        from .basket_close_coordination import review_static_basket_leg_exits
+        return review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
+            gross_series,first,cutoff,square,signal_minutes,base,provenance,local)
     delta_required=adjustment and R["adj_delta"]>0
     spot_closes={};delta_legs={};delta_lot=None
     if delta_required:

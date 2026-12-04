@@ -24,6 +24,7 @@ def review_scope(state, now):
         raise ValueError("invalid confirmed review scope")
     if state["pending_bindings"]:return "pending_reconciliation"
     if not any(l["remaining_quantity"] for l in state["legs"]):return "flat"
+    if state.get("basket_abort_requested"):return "basket_recovery_required"
     if now.astimezone(IST).date().isoformat()!=state["session_day"]:return "session_changed"
     if len(state["legs"])>24:return "review_contract_budget_exceeded"
     return None
@@ -272,9 +273,11 @@ def project_confirmed_review(c,owner,run_id,state,samples,now,*,engine=None,spot
             else:
                 marks=[(minute,{key:rows[minute][3] for key,rows in zip(keys,series_by_leg)})
                        for minute in range(first,cutoff)]
+            leg_samples={key:[(minute,*row) for minute,row in sorted(rows.items())]
+                         for key,rows in zip(keys,series_by_leg)}
             result=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
                 leg_ids=[UUID(l["leg_id"]) for l in ordered],bars=marks,now=now,
-                spot_samples=spot_samples)
+                spot_samples=spot_samples,leg_samples=leg_samples)
             candidates=result["legs"]
     except (ImportError,ValueError,TypeError,KeyError,OverflowError):
         return blocked("review_evidence_unavailable")

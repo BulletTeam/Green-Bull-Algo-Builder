@@ -136,3 +136,31 @@ class BasketCloseCoordinationTests(unittest.TestCase):
             self.assertEqual(stage.call_count,1)
             self.assertEqual(run(rows)["state"],"reserved_for_review")
             self.assertEqual(stage.call_count,2)
+
+    def test_abort_recovery_reserves_short_before_hedge(self):
+        short=dict(self.leg,entry_side="sell",contract_identity=dict(self.contract,lot_size=5))
+        long=dict(self.leg,leg_id=str(self.long),entry_side="buy",
+                  contract_identity=dict(self.contract,lot_size=5))
+        self.state.update(legs=[long,short],markers=[])
+        snapshot=dict(session_day="2026-12-03",_basket_abort=dict(requested_at=self.now.isoformat()))
+        with patch.object(coord,"_live_run",return_value={"snapshot":snapshot}), \
+                patch.object(coord,"read_live_run_state",return_value=self.state), \
+                patch.object(coord,"_confirmed_observations_at",return_value=True), \
+                patch.object(coord,"stage_live_order_attempt",side_effect=lambda *a,**k:dict(terms=a[6])) as stage:
+            def run(limit):
+                return coord.reserve_basket_recovery_close(None,self.owner,self.run,now=self.now,
+                    limit_evidence=limit,catalog={})
+            self.assertEqual(run({})["candidate"]["leg_id"],str(self.short))
+            limit=dict(self.limit,contract=short["contract_identity"])
+            self.assertEqual(run(limit)["state"],"reserved_for_review")
+            self.assertEqual(stage.call_count,1)
+            self.state["pending_bindings"]=["unresolved"]
+            self.assertEqual(run(limit)["state"],"pending_reconciliation")
+            self.state["pending_bindings"]=[]
+            short["exit_attempts"]=[dict(filled_quantity=0)]
+            self.assertEqual(run(limit)["state"],"zero_fill_exit_requires_review")
+            short["remaining_quantity"]=0
+            self.assertEqual(run({})["candidate"]["leg_id"],str(self.long))
+            long["remaining_quantity"]=0
+            self.assertEqual(run({})["state"],"basket_recovery_flat")
+            self.assertEqual(stage.call_count,1)

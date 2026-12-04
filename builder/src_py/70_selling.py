@@ -514,6 +514,74 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
     return leg
 
 
+def basket_leg_signal(x,bar):
+    """Shared SL-first basket leg and whole-lot target decisions."""
+    o_,h_,l_,c_=bar
+    hit = None
+    if x["act"] == "SELL":
+        if x["sl_px"] is not None and h_ >= x["sl_px"]:
+            hit = ("SL", max(x["sl_px"], o_))
+        elif x["tp_px"] is not None and l_ <= x["tp_px"]:
+            hit = ("TP", min(x["tp_px"], o_))
+    else:
+        if x["sl_px"] is not None and l_ <= x["sl_px"]:
+            hit = ("SL", min(x["sl_px"], o_))
+        elif x["tp_px"] is not None and h_ >= x["tp_px"]:
+            hit = ("TP", max(x["tp_px"], o_))
+    targets=[]
+    if "partial_plan" in x and (hit is None or (hit[0]=="TP" and hit[1]==x["tp_px"])):
+        for p,n,tag in x["partial_plan"][len(x["partial_records"]):]:
+            if (h_>=p if x["side"]==1 else l_<=p):
+                targets.append((p,n,tag))
+            else:break
+    return hit,targets
+
+
+def basket_apply_target_stop(x,p,tag):
+    """Advance stop only after a completed booking; effective next candle."""
+    tg=x["tg"];action=tg["a1"] if tag=="T1" else tg["a2"]
+    mode=action["mode"];level=None
+    if mode=="be":level=x["entry_raw"]
+    elif mode=="lock":level=x["entry_raw"]*(1+x["side"]*action["val"]/100)
+    elif mode=="t1":level=x["partial_plan"][0][0]
+    if level is not None and level>0:
+        old=x["sl_px"]
+        x["sl_px"]=level if old is None else (max(old,level) if x["side"]==1 else min(old,level))
+
+
+def basket_update_leg_trailing(x,bar):
+    """Shared basket break-even and trailing transition."""
+    o_,h_,l_,c_=bar
+    e0 = x["entry_raw"]
+    if x["act"] == "SELL":
+        x["best"] = min(x.get("best", e0), l_)
+        fav = (e0 - x["best"]) / e0 * 100.0
+    else:
+        x["best"] = max(x.get("best", e0), h_)
+        fav = (x["best"] - e0) / e0 * 100.0
+    be_, tr_ = x.get("be") or {}, x.get("trail") or {}
+    if be_.get("on") and fav >= float(be_.get("val", 0) or 0):
+        x["sl_px"] = e0 if x["sl_px"] is None else (min(x["sl_px"], e0) if x["act"] == "SELL" else max(x["sl_px"], e0))
+    if tr_.get("mode") == "pct" and float(tr_.get("val", 0) or 0) > 0 and fav >= float(tr_.get("act", 0) or 0):
+        dist = float(tr_["val"]) / 100.0
+        if x["act"] == "SELL":
+            ns = x["best"] * (1 + dist)
+            x["sl_px"] = ns if x["sl_px"] is None else min(x["sl_px"], ns)
+        else:
+            ns = max(x["best"] * (1 - dist), 0.05)
+            x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
+    if tr_.get("mode")=="step":
+        scale=1.0 if tr_.get("unit","pct")=="pts" else e0/100.0
+        trigger=float(tr_["trig"])*scale
+        move=float(tr_["move"])*scale
+        steps=int(abs(x["best"]-e0)//trigger)
+        if steps>=1:
+            base=x["initial_sl"] if x["initial_sl"] is not None else e0
+            ns=max(.05,base+x["side"]*steps*move)
+            old=x["sl_px"]
+            x["sl_px"]=ns if old is None else (max(old,ns) if x["side"]==1 else min(old,ns))
+
+
 def basket_size_multiplier(cfg,prior_realized=0):
     """Whole-basket units using configured capital and closed case P&L.
 
@@ -779,40 +847,16 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     continue
                 o_, h_, l_, c_ = bars[id(x)]
                 x["last"] = c_
-                hit = None
-                if x["act"] == "SELL":
-                    if x["sl_px"] is not None and h_ >= x["sl_px"]:
-                        hit = ("SL", max(x["sl_px"], o_))
-                    elif x["tp_px"] is not None and l_ <= x["tp_px"]:
-                        hit = ("TP", min(x["tp_px"], o_))
-                else:
-                    if x["sl_px"] is not None and l_ <= x["sl_px"]:
-                        hit = ("SL", min(x["sl_px"], o_))
-                    elif x["tp_px"] is not None and h_ >= x["tp_px"]:
-                        hit = ("TP", max(x["tp_px"], o_))
-                # Preserve the basket's existing SL-first convention.
-                # Target-based stop adjustment applies from the next candle.
-                if "partial_plan" in x and (hit is None or (hit[0]=="TP" and hit[1]==x["tp_px"])):
-                    booked=[]
-                    for p,n,tag in x["partial_plan"][len(x["partial_records"]):]:
-                        if (h_>=p if x["side"]==1 else l_<=p):
-                            fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
-                            q=n*x["lot_size"]
-                            x["partial_records"].append((q,fill,t,tag))
-                            x["remaining_qty"]-=q
-                            booked.append((p,tag))
-                            events.append("%s %s %s %s × %d" % (hm_str(t%1440),x["opt"],int(x["strike"]),tag,n))
-                        else:break
-                    if hit is None:
-                        for p,tag in booked:
-                            tg=x["tg"];action=tg["a1"] if tag=="T1" else tg["a2"]
-                            mode=action["mode"];level=None
-                            if mode=="be":level=x["entry_raw"]
-                            elif mode=="lock":level=x["entry_raw"]*(1+x["side"]*action["val"]/100)
-                            elif mode=="t1":level=x["partial_plan"][0][0]
-                            if level is not None and level>0:
-                                old=x["sl_px"]
-                                x["sl_px"]=level if old is None else (max(old,level) if x["side"]==1 else min(old,level))
+                hit,targets=basket_leg_signal(x,bars[id(x)])
+                for p,n,tag in targets:
+                    fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
+                    q=n*x["lot_size"]
+                    x["partial_records"].append((q,fill,t,tag))
+                    x["remaining_qty"]-=q
+                    events.append("%s %s %s %s × %d" % (hm_str(t%1440),x["opt"],int(x["strike"]),tag,n))
+                if hit is None:
+                    for p,n,tag in targets:
+                        basket_apply_target_stop(x,p,tag)
                 if hit:
                     x["open"] = False
                     x["exit_raw"] = hit[1]
@@ -826,34 +870,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 if not x["open"] or id(x) not in bars:
                     continue
                 o_, h_, l_, c_ = bars[id(x)]
-                e0 = x["entry_raw"]
-                if x["act"] == "SELL":
-                    x["best"] = min(x.get("best", e0), l_)
-                    fav = (e0 - x["best"]) / e0 * 100.0
-                else:
-                    x["best"] = max(x.get("best", e0), h_)
-                    fav = (x["best"] - e0) / e0 * 100.0
-                be_, tr_ = x.get("be") or {}, x.get("trail") or {}
-                if be_.get("on") and fav >= float(be_.get("val", 0) or 0):
-                    x["sl_px"] = e0 if x["sl_px"] is None else (min(x["sl_px"], e0) if x["act"] == "SELL" else max(x["sl_px"], e0))
-                if tr_.get("mode") == "pct" and float(tr_.get("val", 0) or 0) > 0 and fav >= float(tr_.get("act", 0) or 0):
-                    dist = float(tr_["val"]) / 100.0
-                    if x["act"] == "SELL":
-                        ns = x["best"] * (1 + dist)
-                        x["sl_px"] = ns if x["sl_px"] is None else min(x["sl_px"], ns)
-                    else:
-                        ns = max(x["best"] * (1 - dist), 0.05)
-                        x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
-                if tr_.get("mode")=="step":
-                    scale=1.0 if tr_.get("unit","pct")=="pts" else e0/100.0
-                    trigger=float(tr_["trig"])*scale
-                    move=float(tr_["move"])*scale
-                    steps=int(abs(x["best"]-e0)//trigger)
-                    if steps>=1:
-                        base=x["initial_sl"] if x["initial_sl"] is not None else e0
-                        ns=max(.05,base+x["side"]*steps*move)
-                        old=x["sl_px"]
-                        x["sl_px"]=ns if old is None else (max(old,ns) if x["side"]==1 else min(old,ns))
+                basket_update_leg_trailing(x,bars[id(x)])
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
                 if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:

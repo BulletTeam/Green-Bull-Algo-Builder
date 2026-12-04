@@ -31,6 +31,9 @@ def claim_dispatch(c,owner,attempt_id,claim_id,now):
          WHERE owner_id=:u AND binding_id=:a""",u=owner,a=attempt_id).scalar():
         raise Denied("dispatch_already_observed")
     terms=attempt["terms"]
+    from .pg_order_lifecycle import _live_run
+    if attempt.get("event_index")==0 and _live_run(c,owner,attempt["run_id"])["snapshot"].get("_basket_abort"):
+        raise Denied("basket_recovery_required")
     row=q(c,"""SELECT max_quantity,max_gross,emergency_latched FROM gb_private.execution_safety
         WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=attempt["account_id"]).mappings().first()
     with localcontext() as ctx:

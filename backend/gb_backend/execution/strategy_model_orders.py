@@ -363,6 +363,7 @@ def _review_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if row is None:return blocked("active_saved_revision_required")
     if row["route_binding"]!=route:return blocked("route_binding_changed")
     state=_confirmed_review_state(c,owner,run_id,row["settings"])
+    if state.get("basket_abort_requested"):return blocked("basket_recovery_required")
     if state["pending_bindings"]:return blocked("pending_reconciliation")
     if not basket_prefix and (state["recorded_attempts"] or state["legs"]):
         return blocked("initial_entry_requires_empty_ledger")
@@ -438,6 +439,9 @@ def reserve_initial_live_entry(c,owner,run_id,*,engine,dataset,route,contracts,n
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid entry review clock")
     run=_live_run(c,owner,run_id)
+    if run.get("snapshot",{}).get("_basket_abort"):
+        return dict(run_id=str(run_id),state="basket_recovery_required",
+                    execution_eligible=False,live_orders_enabled=False)
     plan=run.get("snapshot",{}).get("_initial_basket_plan")
     base=dict(run_id=str(run_id),source="initial_entry_reservation",
               execution_eligible=False,live_orders_enabled=False)

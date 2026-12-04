@@ -20,7 +20,7 @@ from .pg_order_lifecycle import (
 
 
 def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
-                              now,limit_evidence,catalog,spot_samples=None):
+                              now,limit_evidence,catalog,spot_samples=None,leg_samples=None):
     if not isinstance(now,datetime) or now.utcoffset() is None:
         raise ValueError("invalid basket coordination time")
     _live_run(c,owner,run_id)
@@ -29,8 +29,9 @@ def reserve_next_basket_close(c,owner,run_id,*,engine,settings,leg_ids,bars,
     state=read_live_run_state(c,owner,run_id)
     if state["pending_bindings"]:
         return result("pending_reconciliation",pending_bindings=state["pending_bindings"])
+    if state.get("basket_abort_requested"):return result("basket_recovery_required")
     review=review_confirmed_basket_exit(c,owner,run_id,engine=engine,settings=settings,
-        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples)
+        leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,leg_samples=leg_samples)
     if review["state"]!="basket_exit_signal_review":
         return result(review["state"])
     # Always close short exposure first. Do not reserve another leg until
@@ -257,6 +258,7 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     state=_confirmed_review_state(c,owner,run_id,settings)
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
     def result(status,**fields):return dict(base,state=status,**fields)
+    if state.get("basket_abort_requested"):return result("basket_recovery_required")
     saved_route=q(c,"""SELECT route_binding FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
         u=owner,r=run_id).scalar()
@@ -651,3 +653,224 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
                     gross=str(gross),peak_gross=str(peak),condition_evidence=provenance,legs=[])
     return dict(base,state="awaiting_basket_exit_signal",gross=str(series[-1][1]),peak_gross=str(peak),
                 completed_rolls=len(plans),condition_evidence=provenance,legs=[])
+
+
+def review_static_basket_leg_exits(engine,cfg,selected,specs,state,leg_samples,
+                                   gross_series,first,cutoff,square,signal_minutes,base,provenance,local):
+    """Replay shared leg rules against actual fills; never book a model fill.
+
+    Static same-minute-entry baskets only. Serialize exit reservations; a
+    historical sequence that spans several minutes cannot be replayed as if
+    every fill had arrived on the first bar. Return its unmet residual or
+    require a more complete staggered-fill replay before further decisions.
+    """
+    from math import isfinite
+    from .order_intents import validate_confirmed_exit
+    def blocked(reason):return dict(base,state=reason,legs=[])
+    if not isinstance(leg_samples,dict) or set(leg_samples)!={key for _,key,_ in selected}:
+        return blocked("complete_basket_leg_ohlc_required")
+    samples={}
+    for key,rows in leg_samples.items():
+        if not isinstance(rows,list) or len(rows)!=cutoff-first:
+            return blocked("complete_basket_leg_ohlc_required")
+        series={}
+        for i,row in enumerate(rows):
+            if (not isinstance(row,(list,tuple)) or len(row)!=5 or type(row[0]) is not int
+                    or row[0]!=first+i or any(type(v) not in (float,int) or not isfinite(v) or v<=0 for v in row[1:])
+                    or row[2]<max(row[1],row[4]) or row[3]>min(row[1],row[4])):
+                return blocked("invalid_basket_leg_ohlc")
+            series[row[0]]=tuple(row[1:])
+        samples[key]=series
+    for minute,_,prices in gross_series:
+        if any(Decimal(str(samples[key][minute][3]))!=price for key,price in prices.items()):
+            return blocked("basket_leg_close_series_mismatch")
+    actual={leg["leg_id"]:leg for leg,_,_ in selected}
+    models={};keys={};remaining={};realized=Decimal(0)
+    attempts={};fills={};target_filled={};entry={}
+    try:
+        for (leg,key,_),spec in zip(selected,specs):
+            lid=leg["leg_id"];price=Decimal(leg["average_entry_price"]);lot=leg["contract_identity"]["lot_size"]
+            if not price.is_finite() or price<=0:return blocked("invalid_confirmed_basket_entry")
+            entry[lid]=price;remaining[lid]=leg["entry_quantity"];keys[lid]=key
+            models[lid]=engine.basket_open_leg(spec,float(price),remaining[lid],lot,first-1,0,0)
+            for attempt in leg["exit_attempts"]:attempts[attempt["binding_id"]]=attempt
+            planned={tag:n*lot for _,n,tag in models[lid].get("partial_plan",[])}
+            for tag,progress in leg["target_progress"].items():
+                if planned.get(tag)!=progress["planned_quantity"]:
+                    return blocked("confirmed_basket_target_allocation_conflict")
+            target_filled[lid]={}
+        day=(local.date()-date(1970,1,1)).days*1440
+        for m in state["markers"]:
+            if m["kind"]!="exit":continue
+            stamp=datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+            minute=day+stamp.hour*60+stamp.minute
+            attempt=attempts[m["binding_id"]]
+            qty=m["quantity"];price=Decimal(m["premium"])
+            if (not first<=minute<cutoff or type(qty) is not int or qty<=0
+                    or not price.is_finite() or price<=0 or stamp.date()!=local.date()):
+                return blocked("confirmed_basket_fill_timeline_conflict")
+            fills.setdefault(minute,[]).append((stamp,m["leg_id"],qty,price,attempt["target_tag"]))
+    except (ValueError,KeyError,TypeError,InvalidOperation,OverflowError):
+        return blocked("confirmed_basket_leg_evidence_unavailable")
+    rules=cfg["rules"];X=cfg["exit"];mult=engine.basket_size_multiplier(cfg)
+    limits=[X[k]*mult for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock")]
+    pending=[];peak=None;gross=Decimal(0);whole_reason=None;last_trigger=None
+    def queue(lid,reason,minute,qty,tag=None,level=None,move=False):
+        if qty<=0:return
+        pending.append(dict(lid=lid,reason=reason,minute=minute,left=qty,total=qty,
+                            tag=tag,level=level,move=move))
+    def ordered(ids):
+        return sorted(ids,key=lambda lid:(actual[lid]["entry_side"]!="sell",lid))
+    def all_close(reason,minute):
+        for lid in ordered(remaining):
+            queue(lid,reason,minute,remaining[lid])
+    for minute,_,prices in gross_series:
+        changed=set();started_pending=bool(pending)
+        for _,lid,qty,price,tag in sorted(fills.get(minute,[]),key=lambda row:row[0]):
+            if not pending:return blocked("basket_reduction_before_verified_trigger")
+            action=pending[0]
+            if (action["lid"]!=lid or action["tag"]!=tag or minute<=action["minute"]
+                    or qty>action["left"] or qty>remaining[lid]):
+                return blocked("confirmed_basket_fill_sequence_conflict")
+            x=models[lid]
+            realized+=(price-entry[lid])*x["side"]*qty
+            remaining[lid]-=qty;action["left"]-=qty;changed.add(lid)
+            if "remaining_qty" in x:x["remaining_qty"]=remaining[lid]
+            if tag is not None:target_filled[lid][tag]=target_filled[lid].get(tag,0)+qty
+            if action["left"]:continue
+            pending.pop(0)
+            if tag is not None:
+                x["partial_records"].append((action["total"],action["level"],minute,tag))
+                if action["move"]:engine.basket_apply_target_stop(x,action["level"],tag)
+            elif remaining[lid]!=0:return blocked("confirmed_basket_fill_sequence_conflict")
+            if remaining[lid]==0:
+                x["open"]=False
+                if action["reason"]=="Leg SL":
+                    if x["role"]=="core" and rules.get("exit_all_on_sl"):
+                        whole_reason="Leg SL → সব বন্ধ"
+                    if rules["sl_to_cost"]:
+                        for other,y in models.items():
+                            if other!=lid and remaining[other] and y["role"]=="core" and y["act"]=="SELL":
+                                y["sl_px"]=y["entry_raw"] if y["sl_px"] is None else min(y["sl_px"],y["entry_raw"])
+        gross=realized+sum(((prices[keys[lid]]-entry[lid])*models[lid]["side"]*qty
+                            for lid,qty in remaining.items()),Decimal(0))
+        if not isfinite(float(gross)):return blocked("invalid_basket_leg_mark")
+        peak=gross if peak is None else max(peak,gross)
+        if pending:continue
+        if started_pending and last_trigger is not None and minute>last_trigger+1 and any(remaining.values()):
+            return blocked("staggered_basket_exit_requires_replay")
+        if whole_reason:
+            all_close(whole_reason,minute);last_trigger=minute
+            if pending:continue
+        if not any(remaining.values()):continue
+        # An actual fill within a minute has unknown intrabar chronology.
+        # Do not run a new threshold on that leg's pre-fill high/low.
+        for lid in ordered(remaining):
+            if not remaining[lid] or lid in changed:continue
+            x=models[lid];bar=samples[keys[lid]][minute]
+            hit,targets=engine.basket_leg_signal(x,bar)
+            rest=remaining[lid]
+            for p,n,tag in targets:
+                qty=n*x["lot_size"]
+                if qty>rest:return blocked("confirmed_basket_target_allocation_conflict")
+                queue(lid,tag,minute,qty,tag,p,hit is None);rest-=qty
+            if hit:queue(lid,"Leg "+hit[0],minute,rest)
+            else:engine.basket_update_leg_trailing(x,bar)
+        if pending:
+            last_trigger=minute
+            continue
+        reason=engine.basket_mtm_exit_reason(float(gross),float(peak),*limits)
+        if reason is None and minute>=square:reason="Square-off"
+        reason=engine.basket_signal_exit_reason(reason,minute,first-1,signal_minutes)
+        if reason:
+            all_close(reason,minute);last_trigger=minute;whole_reason=reason
+    if any(remaining[lid]!=leg["remaining_quantity"] for lid,leg in actual.items()):
+        return blocked("confirmed_basket_residual_conflict")
+    for lid,leg in actual.items():
+        if any(target_filled[lid].get(tag,0)!=p["confirmed_filled_quantity"]
+               for tag,p in leg["target_progress"].items()):
+            return blocked("confirmed_basket_target_allocation_conflict")
+    if not pending:
+        return dict(base,state="awaiting_basket_exit_signal",gross=str(gross),peak_gross=str(peak),
+                    condition_evidence=provenance,legs=[])
+    action=pending[0];lid=action["lid"];leg=actual[lid]
+    qty=action["left"];side="buy" if leg["entry_side"]=="sell" else "sell"
+    if qty%leg["contract_identity"]["lot_size"]:return blocked("non_whole_lot_position")
+    validate_confirmed_exit(leg["entry_side"],leg["remaining_quantity"],side,qty)
+    candidate=dict(leg_id=lid,contract=leg["contract_identity"],side=side,quantity=qty)
+    target={} if action["tag"] is None else dict(target_tag=action["tag"],target_quantity=action["total"])
+    return dict(base,state="basket_exit_signal_review",reason=action["reason"],
+        trigger_minute=action["minute"],historical_trigger=action["minute"]<cutoff-1,
+        gross=str(gross),peak_gross=str(peak),condition_evidence=provenance,
+        residual_review=any(l["closed_quantity"] for l in actual.values()),
+        legs=[dict(candidate,**target)],**target)
+
+
+def request_basket_abort(c,owner,run_id,*,now,reason):
+    """Trusted-host latch, not an order or cancellation.
+
+    May be set while a prior reservation is unresolved. The latch prevents
+    new entries/roll replacements; existing claims still require reconciliation.
+    It is irreversible for this run and requires explicit host selection.
+    """
+    if (not isinstance(now,datetime) or now.utcoffset() is None or
+            reason not in ("incomplete_entry","incomplete_roll","operator_abort")):
+        raise ValueError("invalid basket abort request")
+    run=_live_run(c,owner,run_id);snap=run["snapshot"]
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    if now.astimezone(IST).date().isoformat()!=snap["session_day"]:
+        return dict(base,state="session_changed")
+    if snap.get("_basket_abort"):return dict(base,state="basket_abort_latched")
+    if not (snap.get("_initial_basket_plan") or snap.get("_first_basket_roll")):
+        return dict(base,state="basket_plan_required")
+    if reason=="incomplete_entry" and not snap.get("_initial_basket_plan"):
+        return dict(base,state="basket_plan_required")
+    if reason=="incomplete_roll" and not snap.get("_first_basket_roll"):
+        return dict(base,state="basket_plan_required")
+    record=dict(reason=reason,requested_at=now.isoformat())
+    changed=q(c,"""UPDATE gb_private.strategy_runs
+        SET snapshot=jsonb_set(snapshot,'{_basket_abort}',CAST(:p AS jsonb)),
+            version=version+1,updated_at=clock_timestamp()
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+          AND status='interrupted' AND stop_requested
+          AND NOT (snapshot ? '_basket_abort') RETURNING version""",
+        u=owner,r=run_id,p=json.dumps(record,allow_nan=False)).scalar()
+    if changed is None:raise ValueError("basket abort checkpoint conflict")
+    return dict(base,state="basket_abort_latched")
+
+
+def reserve_basket_recovery_close(c,owner,run_id,*,now,limit_evidence,catalog):
+    """Reserve one actual residual after explicit abort, shorts before longs.
+
+    No price inference, dispatch, automatic retry, or new position. In-flight
+    orders must first become terminal and independently reconciled. A
+    zero-fill exit remains an operator-review blocker.
+    """
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid basket recovery clock")
+    run=_live_run(c,owner,run_id);snap=run["snapshot"]
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    if not snap.get("_basket_abort"):return dict(base,state="basket_abort_required")
+    if now.astimezone(IST).date().isoformat()!=snap["session_day"]:
+        return dict(base,state="session_changed")
+    if now<datetime.fromisoformat(snap["_basket_abort"]["requested_at"]):
+        return dict(base,state="basket_abort_clock_conflict")
+    state=read_live_run_state(c,owner,run_id)
+    if state["pending_bindings"]:
+        return dict(base,state="pending_reconciliation",pending_bindings=state["pending_bindings"])
+    if not _confirmed_observations_at(c,owner,run_id,now):
+        return dict(base,state="broker_evidence_after_review")
+    if any(datetime.fromisoformat(m["timestamp"])>now for m in state["markers"]):
+        return dict(base,state="broker_evidence_after_review")
+    active=sorted((leg for leg in state["legs"] if leg["remaining_quantity"]),
+                  key=lambda leg:(leg["entry_side"]!="sell",leg["leg_id"]))
+    if not active:return dict(base,state="basket_recovery_flat")
+    leg=active[0];qty=leg["remaining_quantity"];contract=leg["contract_identity"]
+    if qty<=0 or qty%contract["lot_size"]:return dict(base,state="non_whole_lot_position")
+    candidate=dict(leg_id=leg["leg_id"],contract=contract,
+                   side="buy" if leg["entry_side"]=="sell" else "sell",quantity=qty)
+    local=now.astimezone(IST)
+    minute=(local.date()-date(1970,1,1)).days*1440+local.hour*60+local.minute
+    return _reserve_reviewed_exit(c,owner,run_id,state,candidate,
+        dict(trigger_minute=minute,reason="Basket recovery"),now,limit_evidence,catalog,
+        namespace="basket-recovery-close")
