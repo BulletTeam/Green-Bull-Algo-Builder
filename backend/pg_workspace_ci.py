@@ -729,16 +729,35 @@ def exercise_workspace(pools,directory):
                     post(new,recover_path,{**body,"version":body["version"]+1},400)
                     waiting.clear();release.clear()
                     fresh.paper_warmup=lambda inst:(gb,D)
-                    actual_recover=fresh.recover_bound_paper_run
-                    def timed_recover(token,b):
-                        return actual_recover(token,b,clock=lambda:(minute-3,59),sleeper=wait_before_open)
-                    with patch.object(fresh,"_bind_paper_worker",side_effect=fixture_bind), \
-                         patch.object(fresh,"recover_bound_paper_run",side_effect=timed_recover):
-                        resumed=post(new,recover_path,body)
-                        assert resumed["run_id"]==sid
+                    from gb_backend.strategy.pg_paper_checkpoints import next_expired_paper_run
+                    from gb_backend.execution.live_reconciliation import LiveReconciliation
+                    from groww_paper_candles import IST
+                    from datetime import datetime,date,timedelta
+                    from uuid import UUID
+                    with fresh.workspace(new.cookies[COOKIE]) as (c,owner):
+                        day=date(1970,1,1)+timedelta(days=minute//1440)
+                        assert next_expired_paper_run(c,owner,day)==dict(run_id=UUID(sid),version=body["version"])
+                        assert next_expired_paper_run(c,owner,day+timedelta(days=1)) is None
+                    from gb_backend.workspace.trading import GrowwPaperFeed as OriginalFeed
+                    def fixture_feed(*args,**kw):
+                        actual=OriginalFeed(*args,**kw)
+                        actual.catalog_loader=catalog
+                        actual.session_factory=Session
+                        actual.pause=lambda _:None
+                        return actual
+                    actual_recover=fresh.recover_saved_paper_run
+                    def timed_recover(*args):
+                        return actual_recover(*args,clock=lambda:(minute-3,59),sleeper=wait_before_open)
+                    supervisor=LiveReconciliation(fresh,reconcile_live=False,recover_paper=True,
+                        owner_page=lambda after:[owner] if after is None else [],
+                        clock=lambda:datetime.combine(day,datetime.min.time(),tzinfo=IST))
+                    with patch("gb_backend.workspace.trading.GrowwPaperFeed",side_effect=fixture_feed), \
+                         patch.object(fresh,"recover_saved_paper_run",side_effect=timed_recover):
+                        assert supervisor.paper_cycle()=="recovered"
                         assert waiting.wait(5)
                         post(new,recover_path,body,400)
                         post(new,interrupt_path,body,400)
+                        assert supervisor.paper_cycle()=="idle"
                     del fresh.paper_warmup
                     assert fresh.bound_paper_run(new.cookies[COOKIE],sid)["version"]==body["version"]+1
                     assert not next(x for x in new.get(runs).json()["items"] if x["run_id"]==sid)["recovery_candidate"]
