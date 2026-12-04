@@ -548,6 +548,28 @@ def basket_signal_exit_reason(reason,minute,entry,signal_minutes):
     return reason
 
 
+def basket_adjustment_trigger(open_l,R,lot,mult,t,spot_close):
+    """Shared roll trigger; uses completed marks, never a fill or order price."""
+    sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]
+    ce=[x for x in sh if x["opt"]=="CE"]
+    pe=[x for x in sh if x["opt"]=="PE"]
+    if not ce or not pe:return None
+    pc,pp=ce[0]["last"],pe[0]["last"]
+    trig=R["adj_ratio"]>1 and (pc>=R["adj_ratio"]*pp or pp>=R["adj_ratio"]*pc)
+    if R["adj_delta"]>0 and not trig:
+        sp_=spot_close()
+        nd=0.;valid=sp_ is not None and sp_>0
+        if valid:
+            for x in open_l:
+                T=_T_years(x["ex"],t)
+                iv=bs_iv(x["last"],sp_,x["strike"],T,x["opt"])
+                if not np.isfinite(iv):
+                    valid=False;break
+                nd+=float(bs_greeks(sp_,x["strike"],T,iv,x["opt"])["delta"])*x["side"]*x.get("remaining_qty",x["qty"])/lot/max(mult,1)
+        trig=valid and abs(nd)>R["adj_delta"]
+    return (ce[0] if pc<pp else pe[0],max(pc,pp),t) if trig else None
+
+
 def basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock):
     """Shared basket gross P&L threshold decision, independent of fill source."""
     if sl_b > 0 and mtm <= -sl_b:
@@ -857,26 +879,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
             if done_reason is None and R["adjust"] and nadj<int(R["adj_max"]) and t<sqt and (not E.get("end_time") or t<entry_deadline):
-                sh=[x for x in open_l if x["act"]=="SELL" and x["role"]=="core"]
-                ce=[x for x in sh if x["opt"]=="CE"]
-                pe=[x for x in sh if x["opt"]=="PE"]
-                if ce and pe and all(id(x) in bars for x in open_l):
-                    pc,pp=ce[0]["last"],pe[0]["last"]
-                    trig=R["adj_ratio"]>1 and (pc>=R["adj_ratio"]*pp or pp>=R["adj_ratio"]*pc)
-                    if R["adj_delta"]>0 and not trig:
+                if all(id(x) in bars for x in open_l):
+                    def spot_close():
                         ix=int(np.searchsorted(D.t,t))
-                        sp_=float(D.c[ix]) if ix<len(D.t) and D.t[ix]==t else None
-                        nd=0.;valid=sp_ is not None and sp_>0
-                        if valid:
-                            for x in open_l:
-                                T=_T_years(x["ex"],t)
-                                iv=bs_iv(x["last"],sp_,x["strike"],T,x["opt"])
-                                if not np.isfinite(iv):
-                                    valid=False;break
-                                nd+=float(bs_greeks(sp_,x["strike"],T,iv,x["opt"])["delta"])*x["side"]*x.get("remaining_qty",x["qty"])/lot/max(mult,1)
-                        trig=valid and abs(nd)>R["adj_delta"]
-                    if trig:
-                        roll_pending=(ce[0] if pc<pp else pe[0],max(pc,pp),t)
+                        return float(D.c[ix]) if ix<len(D.t) and D.t[ix]==t else None
+                    signal=basket_adjustment_trigger(open_l,R,lot,mult,t,spot_close)
+                    if signal is not None:roll_pending=signal
             done_reason = basket_signal_exit_reason(done_reason,t,te,xset)
             if done_reason:
                 break
