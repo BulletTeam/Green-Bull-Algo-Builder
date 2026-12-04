@@ -353,7 +353,34 @@ def supervise_saved_live_run(auth,owner,run_id):
             decision="candidate_ready" if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
-        if not record_live_review_checkpoint(c,owner,run_id,current,review):
+        # Optional actual execution-account preflight runs outside owner lock.
+        # Never persist quote prices, margins, or a reservation in this cycle.
+        candidate=action.get("candidate") if bundle is not None and count else None
+        diagnostic=getattr(auth,"live_execution_preflight",False) is True and candidate is not None
+        if not diagnostic:
+            if not record_live_review_checkpoint(c,owner,run_id,current,review):
+                return dict(base,state="execution_evidence_changed")
+            return dict(base,state=decision,candidate_count=count)
+    try:
+        evidence=auth.read_saved_execution_preflight(owner,run_id,candidate)
+        expected={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
+        if (evidence.get("account_id")!=current["account_id"] or evidence.get("contract")!=expected
+                or evidence.get("side")!=candidate["side"] or evidence.get("quantity")!=candidate["quantity"]
+                or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
+                or evidence.get("margin_pass") is not True):
+            raise ValueError("preflight scope mismatch")
+        decision="quote_margin_observed"
+    except (Denied,ValueError,KeyError,TypeError):
+        decision="execution_preflight_unavailable"
+    checked=clock()
+    with auth.paper_worker_workspace(owner) as c:
+        latest,_,fresh,version=_saved_market_scope(c,owner,run_id)
+        if latest!=row or version!=fence or fresh!=current:
+            return dict(base,state="execution_evidence_changed")
+        if checked<after or _minute(checked)!=sample_minute:
+            return dict(base,state="decision_window_changed")
+        review.update(state=decision,reviewed_at=checked.isoformat())
+        if not record_live_review_checkpoint(c,owner,run_id,fresh,review):
             return dict(base,state="execution_evidence_changed")
     return dict(base,state=decision,candidate_count=count)
 

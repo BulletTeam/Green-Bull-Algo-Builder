@@ -132,3 +132,100 @@ def attach_holding_quotes(session,token,report,exchange,*,clock=lambda:dt.dateti
                 result.update(state="complete_recent_quotes",market_value=total["value"],
                     unrealized_difference=format(Decimal(total["value"])-Decimal(cost["value"]),"f"))
     return report
+
+
+def option_execution_quote(body,contract,side,quantity,now):
+    """Normalize exact requested FNO quote; REST has no certified book timestamp.
+
+    Strictly require top-of-book quantity for the whole order. Never use LTP
+    or a historical model premium as a marketable order limit. The documented
+    last_trade_time is NOT the depth timestamp.
+    """
+    if (not isinstance(body,dict) or side not in ("buy","sell") or type(quantity) is not int
+            or quantity<=0 or type(contract.get("lot_size")) is not int
+            or contract["lot_size"]<=0 or quantity%contract["lot_size"]):
+        raise NeoError("invalid_execution_quote_scope")
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None:
+        raise NeoError("invalid_quote_clock")
+    def price(value):
+        x=Decimal(number(value,nonnegative=True))
+        if x<=0:raise NeoError("invalid_quote_price")
+        return x
+    def units(value):
+        return int(number(value,integer=True,nonnegative=True))
+    tick=price(contract["tick_size"])
+    bid=price(body.get("bid_price"));ask=price(body.get("offer_price"))
+    bq=units(body.get("bid_quantity"));aq=units(body.get("offer_quantity"))
+    book=body.get("depth")
+    if not isinstance(book,dict) or set(book)!={"buy","sell"}:
+        raise NeoError("execution_depth_unavailable")
+    for name,p,q in (("buy",bid,bq),("sell",ask,aq)):
+        levels=book[name]
+        if not isinstance(levels,list) or not 1<=len(levels)<=20 or not isinstance(levels[0],dict):
+            raise NeoError("execution_depth_unavailable")
+        if price(levels[0].get("price"))!=p or units(levels[0].get("quantity"))!=q:
+            raise NeoError("execution_depth_inconsistent")
+    if not bid<ask or bid%tick or ask%tick:
+        raise NeoError("execution_book_invalid")
+    if (aq if side=="buy" else bq)<quantity:
+        raise NeoError("execution_top_depth_insufficient")
+    trade=normalize(body,contract["exchange"],contract["trading_symbol"],now)
+    if trade["broker_time"] is None or not 0<=(now-dt.datetime.fromisoformat(trade["broker_time"])).total_seconds()<=5:
+        raise NeoError("execution_trade_timestamp_stale")
+    limit=ask if side=="buy" else bid
+    return dict(limit_price=format(limit,"f"),bid=format(bid,"f"),ask=format(ask,"f"),
+        bid_quantity=bq,ask_quantity=aq,spread=format(ask-bid,"f"),
+        last_trade_time=trade["broker_time"],observed_at=now.isoformat(),
+        depth_timestamp_verified=False,execution_eligible=False)
+
+
+def read_option_execution_preflight(session,token,ucc,contract,side,quantity,*,clock):
+    """Authenticated quote + available/required margin, no order mutation.
+
+    Required-margin POST is a calculation endpoint, not order creation.
+    Documentation: https://groww.in/trade-api/docs/curl/live-data
+    https://groww.in/trade-api/docs/curl/margin
+    """
+    import json
+    from groww_readonly import _matched_profile,BASE
+    from kotak_readonly import request
+    if (contract.get("segment")!="FNO" or contract.get("option_type") not in ("CE","PE")
+            or contract.get("exchange") not in ("NSE","BSE")
+            or not isinstance(contract.get("trading_symbol"),str)
+            or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",contract["trading_symbol"])):
+        raise NeoError("invalid_execution_quote_scope")
+    headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json",
+        "Content-Type":"application/json","X-API-VERSION":"1.0"}
+    started=clock()
+    _matched_profile(session,headers,ucc,segment="FNO")
+    params=dict(exchange=contract["exchange"],segment="FNO",trading_symbol=contract["trading_symbol"])
+    raw=payload(session,headers,"/live-data/quote",params)
+    quote=option_execution_quote(raw,contract,side,quantity,clock())
+    available=payload(session,headers,"/margins/detail/user")
+    fno=available.get("fno_margin_details")
+    if not isinstance(fno,dict):raise NeoError("execution_margin_unavailable")
+    balance=Decimal(number(fno.get("option_buy_balance_available" if side=="buy" else
+        "option_sell_balance_available")))
+    order=dict(trading_symbol=contract["trading_symbol"],transaction_type=side.upper(),
+        quantity=quantity,order_type="LIMIT",product="MIS",exchange=contract["exchange"])
+    # Use exact decimal JSON number, not a float round-trip.
+    encoded=json.dumps(order,separators=(",",":"))[:-1]+',"price":'+quote["limit_price"]+'}]'
+    response=request(session,"POST",BASE+"/margins/detail/orders",headers,
+        params={"segment":"FNO"},data="["+encoded)
+    if not isinstance(response,dict) or response.get("status")!="SUCCESS" or not isinstance(response.get("payload"),dict):
+        raise NeoError("execution_margin_unavailable")
+    required=Decimal(number(response["payload"].get("total_requirement"),nonnegative=True))
+    if balance<required:raise NeoError("execution_margin_insufficient")
+    # Confirm the same executable side and limit after the margin calculation.
+    # This is deliberately a non-atomic diagnostic, never a fill guarantee.
+    raw=payload(session,headers,"/live-data/quote",params)
+    latest=option_execution_quote(raw,contract,side,quantity,clock())
+    ended=clock()
+    if (latest["limit_price"]!=quote["limit_price"] or not 0<=(ended-started).total_seconds()<=5
+            or not 0<=(ended-dt.datetime.fromisoformat(latest["last_trade_time"])).total_seconds()<=5):
+        raise NeoError("execution_preflight_changed")
+    _matched_profile(session,headers,ucc,segment="FNO")
+    if not 0<=(clock()-started).total_seconds()<=5:
+        raise NeoError("execution_preflight_stale")
+    return dict(latest,available_margin=format(balance,"f"),required_margin=format(required,"f"),
+        margin_pass=True,atomic_snapshot=False,account_identity_matched=True,live_orders_enabled=False)

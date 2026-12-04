@@ -272,3 +272,29 @@ class TestLiveReconciliation(unittest.TestCase):
             engine.replay_dataset_digest.return_value="changed"
             with self.assertRaisesRegex(Denied,"warmup_digest_changed"):
                 prepare_saved_live_bundle(self.auth,self.a,self.run,now)
+
+
+    def test_supervisor_execution_preflight_fenced_without_reservation(self):
+        from gb_backend.execution.live_reconciliation import supervise_saved_live_run,_minute
+        now=self.worker.clock()
+        self.auth.groww_sessions=SimpleNamespace(clock=lambda:now)
+        self.auth.live_execution_preflight=True
+        row={"instrument":"N50","route_binding":{}}
+        state={"session_day":"2026-12-04","pending_bindings":[],"account_id":str(self.b)}
+        fence=(1,"digest")
+        candidate={"contract":{"trading_symbol":"TEST"},"side":"buy","quantity":50}
+        self.auth.read_saved_execution_preflight=Mock(return_value=dict(candidate,account_id=str(self.b),
+            execution_eligible=False,live_orders_enabled=False,margin_pass=True))
+        with patch("gb_backend.execution.live_reconciliation._saved_market_scope",return_value=(row,{},state,fence)), \
+                patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",return_value=({},fence,_minute(now))), \
+                patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                      return_value={"state":"fresh_execution_limit_required","candidate":candidate}) as preview, \
+                patch("gb_backend.execution.pg_order_lifecycle.record_live_review_checkpoint",return_value=True) as checkpoint:
+            result=supervise_saved_live_run(self.auth,self.a,self.run)
+            self.assertEqual(result["state"],"quote_margin_observed")
+            self.assertFalse(result["live_orders_enabled"])
+            self.auth.read_saved_execution_preflight.assert_called_once_with(self.a,self.run,candidate)
+            self.assertNotIn("limit_evidence",preview.call_args.kwargs)
+            self.assertEqual(checkpoint.call_args.args[-1]["state"],"quote_margin_observed")
+            self.auth.read_saved_execution_preflight.return_value["account_id"]=str(self.a)
+            self.assertEqual(supervise_saved_live_run(self.auth,self.a,self.run)["state"],"execution_preflight_unavailable")

@@ -60,6 +60,52 @@ class GrowwMixin:
         finally:
             shared.GROWW_FETCH_LOCK.release()
 
+    def read_saved_execution_preflight(self,owner,run_id,candidate):
+        """Trusted host: exact saved execution account, never data-account fallback."""
+        from uuid import UUID
+        from gb_backend.execution.pg_order_lifecycle import _live_run,_run_contract
+        from groww_quotes import read_option_execution_preflight
+        from groww_instruments import download,parse
+        import requests
+        if not isinstance(owner,UUID) or not isinstance(run_id,UUID):
+            raise ValueError("trusted run required")
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        if not isinstance(candidate,dict):raise ValueError("candidate required")
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        def binding():
+            with self.paper_worker_workspace(owner) as c:
+                run=_live_run(c,owner,run_id)
+                account=run["execution_account_id"]
+                row=q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+                    FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                    ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                    WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'""",
+                    u=owner,i=account).mappings().first()
+                if row is None or row["groww_session"] is None:raise Denied("connect_saved_broker_first")
+                envelope=bytes(row["envelope"]);issued=bytes(row["groww_session"])
+                status=self.groww_sessions.read(owner,account,envelope,issued)
+                if status is None:raise Denied("connect_saved_broker_first")
+                return account,run["instrument"],run["snapshot"]["session_day"],row["canonical_account_id"],envelope,issued,status
+        try:
+            account,instrument,day,ucc,envelope,issued,status=binding()
+            contract=candidate["contract"];qty=candidate["quantity"];side=candidate["side"]
+            with requests.Session() as session:
+                session.trust_env=False
+                catalog,_=parse(download(session))
+                exact=_run_contract(instrument,dict(exchange=contract["exchange"],segment="FNO",
+                    symbol=contract["trading_symbol"],session_day=day,quantity=qty,
+                    limit_price=contract["tick_size"]),catalog)
+                if exact!={k:v for k,v in contract.items() if k!="data_provider"}:
+                    raise Denied("execution_contract_mapping_changed")
+                report=read_option_execution_preflight(session,status.access,ucc,exact,side,qty,
+                    clock=self.groww_sessions.clock)
+            if binding()[:6]!=(account,instrument,day,ucc,envelope,issued):
+                raise Denied("stale_or_missing")
+            return dict(report,account_id=str(account),contract=exact,side=side,quantity=qty)
+        except NeoError as exc:
+            raise Denied("groww_"+str(exc)) from None
+        finally:shared.GROWW_FETCH_LOCK.release()
+
     def bind_groww_order_observation(self,owner,account_id,binding_id,expected):
         """Trusted host-only registration of an already identified broker order."""
         from gb_backend.execution.pg_order_lifecycle import bind_observed_order

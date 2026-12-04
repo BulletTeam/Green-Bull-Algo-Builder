@@ -11,6 +11,7 @@ def app_factory():
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
     # Operator assertion only after independent provider/exchange entitlement verification.
     auth.diagnostic_feed_sharing_authorized=os.environ.get("GB_RUN_DIAGNOSTIC_FEED_SHARE")=="authorized"
+    auth.live_execution_preflight=os.environ.get("GB_LIVE_EXECUTION_PREFLIGHT")=="readonly"
     # Explicit enablement; runtime reads only PostgreSQL, never local archives.
     if os.environ.get("GB_PAPER_WARMUP")=="postgresql":
         from pg_paper_start import PostgresWarmup
