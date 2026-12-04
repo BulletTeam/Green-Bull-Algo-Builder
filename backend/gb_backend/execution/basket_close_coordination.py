@@ -246,8 +246,8 @@ def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
     Pin the shared next-open model choice with the first close reservation.
     Only exact full, terminal broker fills unlock one replacement reservation.
     Any partial, changed or expired sequence requires reconciliation.
-    This narrow slice excludes competing basket risk/condition rules until
-    their post-roll replay is implemented. No real execution authorization.
+    Whole-basket risk and spot-condition rules use complete historical replay.
+    Competing per-leg exits and re-entry remain unavailable. No real execution authorization.
     """
     from .confirmed_run_review import review_confirmed_basket_replacement
     from .strategy_model_orders import _reserve_initial_candidate
@@ -447,8 +447,9 @@ def roll_risk_enabled(cfg,case):
 def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples=None,_risk_only=False):
     """Read confirmed first-roll basis and review final time exit/residuals.
 
-    This covers a bounded chain of completed premium-ratio/delta rolls without
-    competing risk/condition or leg exits. No fabricated candles or fills.
+    This covers a bounded chain of completed premium-ratio/delta rolls,
+    with protective wings and complete basket risk/condition replay.
+    Competing per-leg exits and re-entry remain unavailable. No fabricated fills.
     The original time-stop clock is retained, never restarted on replacement.
     """
     from decimal import localcontext
@@ -550,6 +551,7 @@ def review_post_roll_exit(c,owner,run_id,*,engine,settings,bars,now,spot_samples
             return blocked("roll_fill_timeline_conflict")
     except (KeyError,TypeError,ValueError,InvalidOperation,OverflowError):
         return blocked("roll_fill_timeline_conflict")
+    if fill_minute>=cutoff:return blocked("awaiting_completed_post_roll_bar")
     full_risk=roll_risk_enabled(cfg,case)
     signal_minutes=set()
     conditional=any(x.get("on",True) for x in case["exit"])

@@ -850,7 +850,9 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
     # cannot establish the adjustment counter, replacement or new basis.
     adjustment=bool(not _risk_only and R["adjust"] and int(R["adj_max"])>0)
     if adjustment:
-        if exit_minutes:return blocked("adjustment_fill_replay_required")
+        if exit_minutes and not (any(X[k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+                or any(x.get("on",True) for x in cs["exit"])):
+            return blocked("adjustment_fill_replay_required")
         core=[(l,s) for (l,_,_),s in zip(selected,specs)
               if s["act"]=="SELL" and s["role"]=="core"]
         if sorted(s["opt"] for _,s in core)!=["CE","PE"]:
@@ -936,6 +938,7 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
             except (ValueError,OverflowError,ZeroDivisionError):
                 return blocked("adjustment_delta_evidence_required")
             if signal is not None:
+                if exit_minutes:return blocked("adjustment_fill_replay_required")
                 winner,target,trigger=signal
                 leg=actual[winner["leg_id"]]
                 # Read-only roll decision. Never use target as an execution price.
