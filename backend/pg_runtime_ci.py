@@ -607,6 +607,80 @@ def exercise_observed_orders(pools,u,v):
         complete=seq_reserve("sell",decision+timedelta(seconds=6))
         assert complete["state"]=="basket_entry_complete" and complete["confirmed_legs"]==2,complete
         assert not complete["live_orders_enabled"] and read_live_run_state(c,u,seq_run)["recorded_attempts"]==2
+        # Actual first-roll review and two durable reservations. The broker
+        # observations are disposable fixtures, not requests or inferred fills.
+        from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
+        roll_settings=dict(general=dict(tf=1,lots=2,size_mode="fixed",sqoff="15:20"),ind={},
+            cases=[dict(on=True,entry=[],exit=[],basket=dict(adjust=True,adj_ratio=2,
+                adj_delta=0,adj_max=1,adjust_search_steps=1),
+                legs=[dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none")),
+                      dict(action="SELL",opt="PE",sl=dict(mode="none"),tp=dict(mode="none"))])])
+        roll_saved=save_strategy(c,u,"Confirmed roll fixture","N50",roll_settings)
+        roll_run,roll_ce,roll_pe=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+        roll_args=dict(run_args,strategy_id=uuid.UUID(roll_saved["strategy_id"]),
+                       strategy_revision=roll_saved["snapshot_hash"])
+        roll_snapshot=register_live_observation_run(c,u,roll_run,**roll_args)
+        roll_catalog=dict(basket_catalog)
+        roll_catalog["NSE-NIFTYPELOW"]={**basket_catalog["NSE-NIFTYPE"],
+            "exchange_token":"4","trading_symbol":"NIFTYPELOW","groww_symbol":"NSE-NIFTYPELOW","strike_price_raw":"24900"}
+        roll_catalog["NSE-NIFTYPEHIGH"]={**basket_catalog["NSE-NIFTYPE"],
+            "exchange_token":"5","trading_symbol":"NIFTYPEHIGH","groww_symbol":"NSE-NIFTYPEHIGH","strike_price_raw":"25100"}
+        for lid,symbol in ((roll_ce,"NIFTYTEST"),(roll_pe,"NIFTYPE")):
+            aid=uuid.uuid4()
+            expected=dict(original,reference="GB"+aid.hex[:18].upper(),symbol=symbol,side="sell",quantity=2,limit_price="100")
+            stage_live_order_attempt(c,u,roll_run,aid,lid,0,expected,roll_catalog)
+            observe_fixture(aid,expected,100,2,stamp)
+        rd=gb.Data();rd.t=gb.np.arange(d*1440+555,basket_minute+3,dtype="int64")
+        rn=len(rd.t);rd.o=rd.c=gb.np.full(rn,25000.);rd.base=1;rd._strict_paper=True
+        def roll_series(price):
+            x=gb.np.full(rn,float(price))
+            return rd.t,x,x,x,x
+        rd.opt={(expiry,"CE",25000.):roll_series(100),(expiry,"PE",25000.):roll_series(40),
+                (expiry,"PE",24900.):roll_series(100),(expiry,"PE",25100.):roll_series(150)}
+        rd.strikes={(expiry,"PE"):gb.np.array([24900.,25000.,25100.]),
+                    (expiry,"CE"):gb.np.array([25000.])}
+        rd._basket_catalog_strikes=rd.strikes.copy();rd.opt_contract_lot={k:1 for k in rd.opt}
+        roll_rows=[(int(t),25000.,25001.,24999.,25000.,10) for t in rd.t]
+        roll_bars=[(m,{("NSE","NSE-NIFTYTEST"):100,("NSE","NSE-NIFTYPE"):40})
+                   for m in (basket_minute+1,basket_minute+2)]
+        roll_now=stamp+timedelta(minutes=3)
+        roll_state=read_live_run_state(c,u,roll_run)
+        old=next(l["contract_identity"] for l in roll_state["legs"] if l["leg_id"]==str(roll_pe))
+        from gb_backend.execution.pg_order_lifecycle import _run_contract
+        replacement=_run_contract("N50",dict(exchange="NSE",segment="FNO",symbol="NIFTYPELOW",
+            session_day="2026-12-03",quantity=2,limit_price="100"),roll_catalog)
+        def roll_reserve(side,when=roll_now,**changes):
+            limit=dict(account_id=str(account),contract=old if side=="buy" else replacement,
+                side=side,quantity=2,limit_price="45" if side=="buy" else "95",observed_at=when)
+            if side=="sell":limit["product"]="MIS"
+            limit.update(changes)
+            return reserve_first_basket_roll(c,u,roll_run,engine=gb,settings=roll_settings,
+                leg_ids=[roll_ce,roll_pe],bars=roll_bars,now=when,spot_samples=roll_rows,
+                dataset=rd,route=route,limit_evidence=limit,catalog=roll_catalog)
+        assert roll_reserve("buy",account_id=str(other))["state"]=="stale_or_mismatched_execution_limit"
+        assert read_live_run_state(c,u,roll_run)["recorded_attempts"]==2
+        first_roll=roll_reserve("buy")
+        assert first_roll["state"]=="reserved_for_review" and first_roll["roll_phase"]=="close_reserved",first_roll
+        assert register_live_observation_run(c,u,roll_run,**roll_args)==roll_snapshot
+        assert roll_reserve("sell")["state"]=="pending_reconciliation"
+        partial=c.begin_nested()
+        observe_fixture(uuid.UUID(first_roll["attempt_id"]),first_roll["terms"],40,1,
+                        roll_now+timedelta(seconds=1),"CANCELLED")
+        assert roll_reserve("sell",roll_now+timedelta(seconds=3))["state"]=="roll_close_partial_requires_review"
+        partial.rollback()
+        observe_fixture(uuid.UUID(first_roll["attempt_id"]),first_roll["terms"],40,2,roll_now+timedelta(seconds=1))
+        assert roll_reserve("sell",roll_now+timedelta(minutes=1))["state"]=="roll_window_expired"
+        assert roll_reserve("sell",roll_now+timedelta(seconds=1))["state"]=="roll_observation_unavailable"
+        assert roll_reserve("sell",roll_now+timedelta(seconds=3),contract=old)["state"]=="stale_or_mismatched_execution_limit"
+        second_roll=roll_reserve("sell",roll_now+timedelta(seconds=3))
+        assert second_roll["state"]=="reserved_for_review" and second_roll["roll_phase"]=="replacement_reserved",second_roll
+        assert second_roll["terms"]["symbol"]=="NIFTYPELOW" and second_roll["terms"]["quantity"]==2
+        assert roll_reserve("sell",roll_now+timedelta(seconds=4))["state"]=="pending_reconciliation"
+        observe_fixture(uuid.UUID(second_roll["attempt_id"]),second_roll["terms"],100,2,roll_now+timedelta(seconds=4))
+        rolled=roll_reserve("sell",roll_now+timedelta(minutes=1))
+        assert rolled["state"]=="roll_confirmed" and rolled["post_roll_replay_required"],rolled
+        assert not rolled["live_orders_enabled"] and read_live_run_state(c,u,roll_run)["recorded_attempts"]==4
+        assert roll_reserve("sell",roll_now+timedelta(minutes=1))==rolled
         # One saved single-leg condition strategy, same confirmed ledger and
         # actual shared signal evaluator; signal at completed 10:00 spot bar
         # becomes an exit-review trigger at 10:01, not an order/fill.
