@@ -415,12 +415,38 @@ def day_filters(D, eligible, G, te_m):
     return ok, skipped
 
 
+def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
+    """Initialize each new basket entry from its own fill and whole lots.
+
+    Re-entry uses the original configured lot ratio, not the old remaining
+    runner quantity. Never carry a closed leg's partial fills or trailing
+    extremes into a new trade. Preserve the original recost reference.
+    """
+    side=-1 if lg["act"]=="SELL" else 1
+    leg=dict(lg,side=side,lot_size=int(lot_size),qty=int(qty),entry_raw=raw_e,
+             entry=raw_e+side*slip,open=True,exit=None,exit_raw=None,t_in=int(minute),
+             t_out=None,why=None,last=raw_e,sl_px=None,tp_px=None,
+             orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e)
+    for key in ("partial_plan","partial_records","remaining_qty","exit_is_mark","reent","adj"):
+        leg.pop(key,None)
+    if leg["sl"]>0:
+        leg["sl_px"]=raw_e*(1+leg["sl"]/100.0) if side==-1 else max(raw_e*(1-leg["sl"]/100.0),.05)
+    if leg["tp"]>0:
+        leg["tp_px"]=raw_e*(1-leg["tp"]/100.0) if side==-1 else raw_e*(1+leg["tp"]/100.0)
+    if (leg.get("tg") or {}).get("on"):
+        leg["partial_plan"]=partial_target_plan(leg["tg"],leg["qty"]//leg["lot_size"],
+                                                raw_e,side,leg["sl_px"],leg["tp_px"])
+        leg["partial_records"]=[]
+        leg["remaining_qty"]=leg["qty"]
+    return leg
+
+
 def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
-    if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"] or R["reentry_max"]):
-        raise ValueError("Partial basket targets with automatic adjustment, hedge or re-entry are not supported yet")
+    if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"]):
+        raise ValueError("Partial basket targets with automatic adjustment or hedge are not supported yet")
     te_m, sq_m = hm(E["time"]), hm(X["time"])
     slip, brk, chg = G["slip"], G["brokerage"], G["charges_pct"]
     d_from = day_int(G["from"]) if G["from"] else -10 ** 9
@@ -503,17 +529,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 if strict and not exact:
                     raise ValueError("Exact basket contract lot unavailable")
                 leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
-            legs.append(dict(lg, side=side, lot_size=int(leg_lot), qty=lg["lots"] * mult * int(leg_lot), entry_raw=raw_e, entry=raw_e + side * slip, open=True, exit=None, exit_raw=None,
-                             t_in=int(lg["ct"][0][lg["j0"]]), t_out=None, why=None, last=raw_e, sl_px=None, tp_px=None, orig=raw_e, re_left=int(R["reentry_max"])))
-            L = legs[-1]
-            if L["sl"] > 0:
-                L["sl_px"] = raw_e * (1 + L["sl"] / 100.0) if L["act"] == "SELL" else max(raw_e * (1 - L["sl"] / 100.0), 0.05)
-            if L["tp"] > 0:
-                L["tp_px"] = raw_e * (1 - L["tp"] / 100.0) if L["act"] == "SELL" else raw_e * (1 + L["tp"] / 100.0)
-            if (L.get("tg") or {}).get("on"):
-                L["partial_plan"]=partial_target_plan(L["tg"],L["qty"]//L["lot_size"],raw_e,side,L["sl_px"],L["tp_px"])
-                L["partial_records"]=[]
-                L["remaining_qty"]=L["qty"]
+            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*int(leg_lot),leg_lot,
+                                        lg["ct"][0][lg["j0"]],slip,R["reentry_max"]))
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -552,14 +569,14 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             for pr in list(pend):
                 x0 = pr["leg"]
                 b = _bar_at(x0["ct"], t)
-                if b is None or t <= pr["after"]:
+                if b is None or t <= pr["after"] or t>=sqt:
                     continue
-                go = pr["mode"] == "asap" or (pr["mode"] == "recost" and ((b[3] <= pr["cost"]) if x0["act"] == "SELL" else (b[3] >= pr["cost"])))
+                # A recost decision at the open must use that open, never
+                # the future close of the same candle.
+                go = pr["mode"] == "asap" or (pr["mode"] == "recost" and ((b[0] <= pr["cost"]) if x0["act"] == "SELL" else (b[0] >= pr["cost"])))
                 if go:
-                    side = x0["side"]
-                    nl = dict(x0, entry_raw=b[0], entry=b[0] + side * slip, open=True, exit=None, exit_raw=None, t_in=t, t_out=None, why=None, last=b[0], re_left=pr["left"] - 1, reent=True)
-                    if nl["sl"] > 0:
-                        nl["sl_px"] = b[0] * (1 + nl["sl"] / 100.0) if nl["act"] == "SELL" else max(b[0] * (1 - nl["sl"] / 100.0), 0.05)
+                    nl=basket_open_leg(x0,b[0],x0["qty"],x0["lot_size"],t,slip,pr["left"]-1)
+                    nl["reent"]=True
                     all_legs.append(nl)
                     bars[id(nl)] = b
                     pend.remove(pr)
