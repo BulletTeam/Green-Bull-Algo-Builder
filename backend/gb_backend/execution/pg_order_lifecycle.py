@@ -371,8 +371,11 @@ def read_live_run_state(c,owner,run_id):
     from .order_intents import project_observed_basket
     run=_live_run(c,owner,run_id);account=run["execution_account_id"]
     rows=q(c,"""SELECT a.attempt_id,a.leg_id,a.event_index,a.terms AS original,a.contract,
-        b.terms,b.account_id,o.version,o.observation
+        b.terms,b.account_id,o.version,o.observation,
+        d.claim_id AS dispatch_claim,do_.outcome AS dispatch_outcome
         FROM gb_private.broker_run_attempts a
+        LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
+        LEFT JOIN gb_private.broker_dispatch_outcomes do_ ON do_.owner_id=a.owner_id AND do_.attempt_id=a.attempt_id
         LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
         LEFT JOIN LATERAL (SELECT version,observation FROM gb_private.broker_order_observations
           WHERE owner_id=a.owner_id AND binding_id=a.attempt_id ORDER BY version DESC LIMIT 1) o ON true
@@ -403,7 +406,9 @@ def read_live_run_state(c,owner,run_id):
                    realized_gross="0",state="awaiting_reconciliation",complete_account_position=False,
                    fees_included=False,execution_eligible=False,live_orders_enabled=False)
     return dict(state,run_id=str(run_id),execution_mode="live",source="live_run_broker_evidence",
-                recorded_attempts=len(rows),worker_liveness="not_started")
+                recorded_attempts=len(rows),worker_liveness="not_started",
+                dispatch_states={str(row["attempt_id"]):("not_claimed" if row["dispatch_claim"] is None
+                    else row["dispatch_outcome"] or "unknown") for row in rows})
 
 
 def live_chart_spot(state,instrument):
