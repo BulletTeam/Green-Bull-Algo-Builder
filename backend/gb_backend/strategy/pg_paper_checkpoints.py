@@ -1,6 +1,6 @@
 """PostgreSQL implementation of the existing Builder checkpoint contract.
 Trusted server-owned store only; immutable route and paper execution scope.
-No broker orders or automatic recovery.
+No broker orders; recovery is version-fenced and uses the original route.
 """
 import copy
 import json
@@ -40,6 +40,37 @@ def list_runs(c,owner):
         "version":r["version"],"name":r["name"],"updated_at":r["updated_at"].isoformat(),
         "stop_requested":r["stop_requested"],"recovery_candidate":r["recovery_candidate"]}
         for r in rows[:100]],"truncated":len(rows)>100,"live_orders_enabled":False}
+
+def next_expired_paper_run(c,owner,session_day):
+    """One expired same-session Paper checkpoint, never a stopped or Live run."""
+    if not isinstance(owner,UUID) or type(session_day) is not date:
+        raise ValueError("invalid recovery scope")
+    day=str((session_day-date(1970,1,1)).days)
+    row=q(c,"""SELECT run_id,version FROM gb_private.strategy_runs
+          WHERE owner_id=:u AND execution_mode='paper' AND status='running'
+          AND NOT stop_requested AND snapshot->>'feed_day'=:day
+          AND updated_at<=clock_timestamp()-make_interval(secs=>:ttl)
+          ORDER BY updated_at,run_id LIMIT 1""",u=owner,day=day,ttl=RECOVERY_SECONDS).mappings().first()
+    return None if row is None else dict(row)
+
+
+def shutdown_bound_paper_workers(auth):
+    """Drain only this service's existing Builder workers, preserving checkpoints."""
+    import sys
+    engine=sys.modules.get("algo_builder")
+    if engine is None:return
+    threads=[]
+    with engine.PAPER_CONTROL:
+        for slot in list(engine.REPLAY_SLOTS.values()):
+            sess=slot.get("sess") or {}
+            thread=slot.get("thread")
+            if (thread is not None and thread.is_alive()
+                    and getattr(sess.get("_checkpoint_store"),"auth",None) is auth):
+                slot.update(shutdown=True,stop=True)
+                sess["_wake"].set()
+                threads.append(thread)
+    for thread in threads:thread.join()
+
 
 def recovery_candidate(c,owner,run_id,version):
     """Read the private candidate; only a later versioned CAS can claim it."""
