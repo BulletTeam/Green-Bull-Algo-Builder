@@ -284,7 +284,7 @@ $('tradingStart').onclick=async()=>{
 let diagnosticRevision=0,diagnosticTimer=null,diagnosticShare=null,diagnosticRenderer=null;
 function clearRunDiagnostics(){
  diagnosticRevision++;clearTimeout(diagnosticTimer);diagnosticTimer=null;diagnosticShare=null;diagnosticRenderer=null;
- $('runShareImport').reset();$('runShareOutgoing').replaceChildren();$('runShareIncoming').replaceChildren();$('runShareDetail').replaceChildren();
+ $('runShareImport').reset();$('runShareImport').querySelector('button').disabled=false;$('runShareOutgoing').replaceChildren();$('runShareIncoming').replaceChildren();$('runShareDetail').replaceChildren();
  $('runShareStatus').textContent='';$('runDiagnostics').open=false;
 }
 async function refreshRunShares(){
@@ -338,22 +338,28 @@ async function readSharedRun(){
   const r=await api('/api/workspace/run-shares/read',{share_id:s.share_id});
   if(gen!==epoch||rev!==diagnosticRevision||diagnosticShare!==s)return;
   if(r.share_id!==s.share_id||r.run_id!==s.run_id||r.permission!=='read_only'||r.execution_eligible!==false)throw Error('Unexpected diagnostic scope');
+  const wasOpen=host.querySelector('details')?.open===true;
   host.replaceChildren(node('h3','Read-only run · '+r.instrument+' · '+r.status),
     node('p','Checkpoint '+r.checkpoint_version+' · '+r.updated_at+' · Worker '+r.worker_liveness),
     node('p','Feed: '+r.feed.state+(r.feed.market_data_authorized?' · authorized cached observations':' · raw market data not authorized')),
     node('p','Orders '+r.execution.recorded_attempts+' · Pending '+r.execution.pending_count+' · Gross realized ₹'+r.execution.realized_gross+' · Fees excluded'));
   const close=node('button','Close observation');close.type='button';close.onclick=closeSharedRun;host.append(close);
   const plot=node('div','');host.append(plot);
-  if(r.feed.bars.length){
+  if(r.feed.last_observed_second){const s=r.feed.last_observed_second;host.append(node('p','Latest observed second · O/H/L/C '+[s.open,s.high,s.low,s.close].join(' / ')+' · Not verified continuous data'));}
+  if(r.feed.bars.length||r.feed.current){
    diagnosticRenderer=new DeskCandleChart(plot);
-   diagnosticRenderer.update({instrument:[r.instrument,'Shared run'],interval_seconds:60,run_checkpoint:true,chart:{closed:r.feed.bars,current:null,generation:r.share_id},markers:r.markers});
+   diagnosticRenderer.update({instrument:[r.instrument,'Shared run'],interval_seconds:60,run_checkpoint:true,chart:{closed:r.feed.bars,current:r.feed.current,generation:r.share_id},markers:r.markers});
   }else plot.append(node('p','Chart candles unavailable; no data reconstructed.'));
-  for(const l of r.execution.legs)host.append(node('p',l.contract.trading_symbol+' · '+l.entry_side+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity));
+  for(const l of r.execution.legs){
+   host.append(node('p',l.contract.trading_symbol+' · '+l.entry_side+' · Entry '+l.entry_quantity+' · Remaining '+l.remaining_quantity+' · '+(l.state||'Observed')));
+   for(const a of l.exit_attempts||[])host.append(node('p','Exit attempt '+a.event_index+' · '+a.state+' · Requested '+a.requested_quantity+' · Filled '+(a.filled_quantity??'Unknown')));
+  }
+  if(r.execution.dispatch_states.length)host.append(node('p','Dispatch states: '+r.execution.dispatch_states.join(' · ')));
   host.append(node('h4','Confirmed trade evidence'));
   for(const m of r.markers)host.append(node('p',new Date(m.time_ms).toISOString()+' · '+m.kind+' · '+m.contract_label+' · Qty '+m.quantity+' · ₹'+m.premium));
   if(!r.markers.length)host.append(node('p','No confirmed fills'));
   host.append(node('p','Strategy signals: '+r.signals.state+' · Confirmed fills are not strategy signals'));
-  if(r.strategy){const details=node('details','');details.append(node('summary','Public strategy · '+r.strategy.name+' · '+r.strategy.code),node('pre',JSON.stringify(r.strategy.settings,null,2)));host.append(details);}
+  if(r.strategy){const details=node('details','');details.open=wasOpen;details.append(node('summary','Public strategy · '+r.strategy.name+' · '+r.strategy.code),node('pre',JSON.stringify(r.strategy.settings,null,2)));host.append(details);}
   else host.append(node('p','Strategy settings private or exact public revision unavailable'));
   diagnosticTimer=setTimeout(()=>{if(gen===epoch&&rev===diagnosticRevision)readSharedRun();},5000);
  }catch(e){if(gen===epoch&&rev===diagnosticRevision){closeSharedRun();$('runShareStatus').textContent='Observation unavailable: '+e.message;await refreshRunShares();}}

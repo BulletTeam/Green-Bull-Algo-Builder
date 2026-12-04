@@ -331,6 +331,27 @@ def exercise_workspace(pools,directory):
         assert private["execution_eligible"] is False and private["signals"]["state"]=="unavailable"
         assert "PRIVATE DIAGNOSTIC NAME" not in str(private) and diag_account not in str(private)
         assert private["feed"]["bars"]==[]
+        from gb_backend.market_data.observation_candles import ObservationCandles
+        from unittest.mock import patch as diagnostic_patch
+        stamp=1796260500000
+        candle=ObservationCandles("groww","nse_cm","26000",60)
+        observation={"source":"groww","segment":"nse_cm","token":"26000",
+                     "broker_time_ms":stamp,"ltp":"24001.125","execution_eligible":False}
+        candle.push(observation)
+        closed=candle.push({**observation,"broker_time_ms":stamp+60000,"ltp":"24002.25"})
+        cached={"state":"receiving","chart":{"closed":[closed],"current":candle.snapshot()}}
+        with diagnostic_patch.object(auth,"_run_observation_scope",return_value=("fixture","revision")), \
+             diagnostic_patch.object(auth.chart_sessions,"snapshot",return_value=cached) as snapshot:
+            denied_feed=post(b,shares+"/read",ref)["feed"]
+            assert denied_feed["state"]=="receiving" and not denied_feed["bars"] and denied_feed["current"] is None
+            auth.diagnostic_feed_sharing_authorized=True
+            try:
+                allowed_feed=post(b,shares+"/read",ref)["feed"]
+                assert allowed_feed["bars"][0]["close"]=="24001.125"
+                assert allowed_feed["current"]["close"]=="24002.25"
+                assert allowed_feed["bars"][0]["continuity_verified"] is False
+                assert "26000" not in str(allowed_feed) and snapshot.call_count==2
+            finally:auth.diagnostic_feed_sharing_authorized=False
         post(b,shares+"/revoke",ref,404)
         post(b,"/api/workspace/trading/chart",{"run_id":str(diag_run)},404)
         post(b,"/api/workspace/trading/stop",{"run_id":str(diag_run)},404)
@@ -772,7 +793,9 @@ def exercise_workspace(pools,directory):
                     assert post(new,run_stream+"read",rb)["chart"] is None
                 assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
                 assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
-                assert not a.get(runs).json()["items"]
+                alice_runs=a.get(runs).json()["items"]
+                assert {x["run_id"] for x in alice_runs}=={str(diag_run)}
+                assert all(x["execution_mode"]=="live" for x in alice_runs)
                 post(a,cp,{"run_id":started["run_id"]},404)
                 post(new,cp,{"run_id":started["run_id"],"owner_id":"forged"},400)
                 try:

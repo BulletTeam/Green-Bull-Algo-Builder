@@ -6,7 +6,7 @@ owner-supplied SQL. A viewer never starts/stops a feed or an execution worker.
 """
 import hashlib
 import secrets
-from math import isfinite
+from decimal import Decimal,InvalidOperation
 from uuid import uuid4
 from sqlalchemy import text
 from desk_auth import Denied,username
@@ -34,21 +34,30 @@ def _metadata(row):
 def _fields(row,names):
     return {k:row[k] for k in names if k in row}
 
+def _candle(row,interval):
+    """Validate existing Decimal-string OHLC without exposing feed IDs."""
+    if not isinstance(row,dict):return None
+    start=row.get("start_ms")
+    if type(start) is not int or start<946684800000 or start%interval:return None
+    values={}
+    for key in ("open","high","low","close"):
+        raw=row.get(key)
+        if type(raw) not in (int,float,str) or len(str(raw))>40:return None
+        try:price=Decimal(str(raw))
+        except InvalidOperation:return None
+        if not price.is_finite() or not 0<price<=1000000000 or price.as_tuple().exponent<-12:return None
+        values[key]=price
+    if values["low"]>min(values["open"],values["close"]) or values["high"]<max(values["open"],values["close"]):return None
+    return {"start_ms":start,**{k:str(v) for k,v in values.items()},
+            "interval_ms":interval,"volume":None,"complete":False,"continuity_verified":False}
+
 def _bars(chart):
-    # Existing owner-bound candle projection, not a new provider subscription.
-    if not isinstance(chart,dict):return []
-    raw=chart.get("closed")
-    if not isinstance(raw,list):return []
+    if not isinstance(chart,dict) or not isinstance(chart.get("closed"),list):return []
     result=[]
-    for row in raw[-400:]:
-        if not isinstance(row,dict):continue
-        bar=_fields(row,("start_ms","open","high","low","close","volume"))
-        if (type(bar.get("start_ms")) is not int or any(type(bar.get(k)) not in (int,float)
-                or not isfinite(bar[k]) for k in ("open","high","low","close"))):
-            continue
-        if "volume" in bar and (type(bar["volume"]) not in (int,float) or not isfinite(bar["volume"])):
-            bar.pop("volume")
-        result.append(bar)
+    for raw in chart["closed"][-400:]:
+        bar=_candle(raw,60000)
+        if bar is not None and (not result or bar["start_ms"]>result[-1]["start_ms"]):
+            result.append(bar)
     return result
 
 class RunDiagnosticsMixin:
@@ -128,21 +137,31 @@ class RunDiagnosticsMixin:
             legs=[]
             for leg in evidence["legs"]:
                 item=_fields(leg,("entry_side","entry_quantity","remaining_quantity","closed_quantity",
-                                  "remaining_cost","realized_gross","average_entry_price"))
+                                  "remaining_cost","realized_gross","average_entry_price","state"))
+                item["exit_attempts"]=[_fields(a,("event_index","state","requested_quantity","filled_quantity",
+                    "unfilled_requested_quantity","average_fill_price","observation_version","terminal",
+                    "target_tag","target_quantity")) for a in leg.get("exit_attempts",[])]
                 item["contract"]=_fields(leg["contract_identity"],("exchange","trading_symbol","expiry","lot_size","strike","option_type"))
                 legs.append(item)
             strategy=q(c,"""SELECT name,code,settings FROM gb_private.strategy_library
                 WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h AND is_public""",
                 u=owner,s=row["strategy_id"],h=row["strategy_revision"]).mappings().first()
-            feed={"state":"unavailable","bars":[],"market_data_authorized":False}
+            allowed=getattr(self,"diagnostic_feed_sharing_authorized",False) is True
+            feed={"state":"unavailable","bars":[],"current":None,"last_observed_second":None,
+                  "market_data_authorized":allowed}
             try:
                 key,rev,*_=self._run_observation_scope(c,owner,run)
                 current=self.chart_sessions.snapshot(key,rev)
                 # No viewer-initiated broker I/O, and no redistribution of private
                 # market data unless the deployment has separately authorized it.
-                allowed=getattr(self,"diagnostic_feed_sharing_authorized",False) is True
-                feed={"state":current["state"],"bars":_bars(current.get("chart")) if allowed else [],
-                      "market_data_authorized":allowed}
+                cached=current.get("chart")
+                feed["state"]=current["state"]
+                if allowed and isinstance(cached,dict):
+                    feed["bars"]=_bars(cached)
+                    partial=_candle(cached.get("current"),60000)
+                    if partial is not None and (not feed["bars"] or partial["start_ms"]>feed["bars"][-1]["start_ms"]):
+                        feed["current"]=partial
+                    feed["last_observed_second"]=_candle(cached.get("last_observed_second"),1000)
             except (Denied,ValueError,KeyError):
                 pass
             result={**_metadata(grant),"execution_mode":"live","instrument":row["instrument"],
