@@ -197,7 +197,7 @@ def exercise_observed_orders(pools,u,v):
     import hashlib,json
     review_settings=dict(general=dict(tf=1,sqoff="15:20",lots=99),
         cases=[dict(name="Actual fill fixture",action="BUY",opt="CE",entry=[],exit=[],
-                   sl=dict(mode="pct",val=10),tp=dict(mode="pct",val=10))])
+                   time_stop=5,sl=dict(mode="pct",val=10),tp=dict(mode="pct",val=10))])
     review_revision=hashlib.sha256(json.dumps(review_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     run_args=dict(strategy_id=uuid.uuid4(),strategy_revision=review_revision,dataset_digest="b"*64,
                   instrument="N50",name="actual evidence fixture",route=route,session_day="2026-12-03")
@@ -297,6 +297,8 @@ def exercise_observed_orders(pools,u,v):
         assert abs(decision["target"]-108.9)<1e-8 and not decision["live_orders_enabled"]
         waiting=review(complete)
         assert waiting["state"]=="awaiting_exit_signal" and waiting["quantity"]==0
+        timeout=review(complete+[(minute+4,100.,108.,99.,108.)],now=stamp+timedelta(minutes=6))
+        assert (timeout["reason"],timeout["trigger_minute"])==("Time Stop",minute+4),timeout
         assert review([])["state"]=="incomplete_post_fill_bars"
         assert read_live_run_state(c,u,run_id)==state
         chart=read_chart(c,u,run_id)

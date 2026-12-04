@@ -1459,6 +1459,238 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, slip, sl_first,
+                       *, confirmed_entry=None):
+    """Shared single-leg exit evaluator. Normal path is the existing model.
+    For a confirmed-entry review, stop at the FIRST unsatisfied exit trigger;
+    never simulate a fill, move the stop after a hypothetical booking, or
+    convert historical candle prices into executable limits. Caller validates
+    actual fill identity, quantity and complete post-fill candle evidence.
+    """
+    t, o, h, l, c = ct
+    side = 1 if cs["action"] == "BUY" else -1
+    review = confirmed_entry is not None
+    raw_e = float(confirmed_entry[0]) if review else float(o[j])
+    if review and (not math.isfinite(raw_e) or raw_e<=0 or
+            type(confirmed_entry[1]) is not int or confirmed_entry[1]<=0 or confirmed_entry[1]%lot):
+        raise ValueError("Invalid confirmed entry price or whole-lot quantity")
+    sl = tp = None
+    sm, sv = cs["sl"]["mode"], float(cs["sl"]["val"])
+    if sm == "pct":
+        sl = raw_e * (1 - side * sv / 100)
+    elif sm == "pts":
+        sl = raw_e - side * sv
+    if sl is not None and side == 1 and sl < 0.05:
+        sl = 0.05              # লং-এ SL ঋণাত্মক/শূন্য প্রিমিয়াম হতে পারে না
+    sl0 = sl
+    tm, tv = cs["tp"]["mode"], float(cs["tp"]["val"])
+    if tm == "pct":
+        if side == -1:
+            tv = min(max(tv, 0.05), 95.0)      # সেল-লেগে TP ≤ ৯৫% (প্রিমিয়াম শূন্য ছোঁয়া অসম্ভব)
+        tp = raw_e * (1 + side * tv / 100)
+    elif tm == "pts":
+        tp = raw_e + side * tv
+        if side == -1:
+            tp = max(tp, 0.05)
+    elif tm == "rr" and sl is not None:
+        tp = raw_e + side * tv * abs(raw_e - sl)
+    # ---- আংশিক প্রফিট বুকিং (T1/T2) — লট পূর্ণসংখ্যায়, অন্তত ১ লট রানারের জন্য থাকে ----
+    if review:
+        L=confirmed_entry[1]//lot
+    else:
+        L = G["lots"]
+        _cur = max(G["capital"] + size_state["cum"], 0.2 * G["capital"])
+        if G["size_mode"] == "compound":
+            L = max(1, min(G["max_lots"], int(G["lots"] * _cur / G["capital"])))
+        elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
+            L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
+    tg = cs.get("tg", {})
+    books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
+    a1, a2 = tg.get("a1", {}), tg.get("a2", {})
+    tr = cs["trail"]
+    tmode = tr.get("mode", "none")
+    trail_v = float(tr.get("val", 15))
+    trail_act = float(tr.get("act", 0) or 0)
+    t_pts = tr.get("unit", "pct") == "pts"
+    t_trig = float(tr.get("trig", 10) or 0)
+    t_move = float(tr.get("move", 5) or 0)
+    trig_pts = t_trig if t_pts else raw_e * t_trig / 100.0
+    move_pts = t_move if t_pts else raw_e * t_move / 100.0
+    be_on = bool(cs["be"]["on"])
+    be_v = float(cs["be"]["val"])
+    tstop = int(float(cs.get("time_stop", 0) or 0))
+    peak = raw_e
+    mfe = mae = 0.0
+    nb = len(t)
+    jj = j
+    rem = L
+    bk = 0
+    legs = []
+    reason = px = None
+    exit_idx = None
+
+    def tighten(cur, new):
+        if cur is None:
+            return new
+        return max(cur, new) if side == 1 else min(cur, new)
+    slh = []
+    last_sl = sl
+    while jj < nb and t[jj] < day_end and (now is None or t[jj] <= now):
+        s = int(t[jj])
+        oo, hh, ll = float(o[jj]), float(h[jj]), float(l[jj])
+        if now is not None and s == now:
+            hh = ll = oo       # চলতি মিনিটের শুধু open জানা (লাইভে হাই/লো এখনো গঠনাধীন)
+        full = None
+        if jj > j or review:
+            if s % 1440 >= sq:
+                full = ("Square-off", oo)
+            elif s in xs:
+                full = ("Signal Exit", oo)
+            elif tstop and s - te >= tstop:
+                full = ("Time Stop", oo)
+        hits = []
+        if full is None:
+            if side == 1:
+                sl_hit = sl is not None and ll <= sl
+                tp_hit = tp is not None and hh >= tp
+                gap_sl = (jj > j or review) and sl is not None and oo <= sl
+                gap_tp = (jj > j or review) and tp is not None and oo >= tp
+            else:
+                sl_hit = sl is not None and hh >= sl
+                tp_hit = tp is not None and ll <= tp
+                gap_sl = (jj > j or review) and sl is not None and oo >= sl
+                gap_tp = (jj > j or review) and tp is not None and oo <= tp
+            kk = bk
+            while kk < len(books):
+                p = books[kk][0]
+                g = (jj > j or review) and ((oo >= p) if side == 1 else (oo <= p))
+                hit = (hh >= p) if side == 1 else (ll <= p)
+                if hit or g:
+                    hits.append((kk, oo if g else p))
+                    kk += 1
+                else:
+                    break
+            if gap_sl:
+                full, hits = ("SL (gap)", oo), []
+            elif gap_tp:
+                full, hits = ("Target (gap)", oo), []
+            elif sl_hit and tp_hit:
+                full = ("SL", sl) if sl_first else ("Target", tp)
+                if sl_first:
+                    hits = []
+            elif sl_hit:
+                full = ("SL", sl)
+                if sl_first:
+                    hits = []
+            elif tp_hit:
+                full = ("Target", tp)
+        if review and (full is not None or hits):
+            # One candidate quantity, not several competing exit orders.
+            # A full exit takes precedence over simultaneous partial targets.
+            n=rem if full is not None else sum(books[k][1] for k,_ in hits)
+            return dict(state="exit_signal_review",trigger_minute=s,
+                        reason=full[0] if full is not None else "+".join(books[k][2] for k,_ in hits),
+                        quantity=int(n*lot),entry_price=raw_e,entry_quantity=int(L*lot),
+                        stop=sl,target=tp,model_threshold=full[1] if full is not None else hits[0][1])
+        # MAE/MFE: বারের ভেতরের ক্রম অজানা, তাই ইঞ্জিনের নিজের ধারণা (sl_first) মেনেই হিসাব।
+        # ট্রেড বন্ধের পরের দাম ধরা হয় না; এক্সিট বারের খোলার দাম ধরা হয়।
+        f_full, a_full = (hh, ll) if side == 1 else (ll, hh)
+        if full is None:
+            fav, adv = f_full, a_full
+        elif full[0] == "SL":
+            fav, adv = (oo if sl_first else f_full), sl
+        elif full[0] == "Target":
+            fav = tp
+            adv = oo if (sl is not None and ((ll <= sl) if side == 1 else (hh >= sl))) else a_full
+        else:
+            fav = adv = oo
+        mfe = max(mfe, (fav - raw_e) * side)
+        mae = max(mae, (raw_e - adv) * side)
+        for kk, fp in hits:
+            legs.append((books[kk][1], fp, s, books[kk][2]))
+            rem -= books[kk][1]
+            bk = kk + 1
+        if full is not None:
+            legs.append((rem, full[1], s, full[0]))
+            reason, px = full
+            exit_idx = jj
+            break
+        # টার্গেট লাগার পর SL সরানো (পরের বার থেকে কার্যকর)
+        for kk, _ in hits:
+            tag = books[kk][2]
+            if tag == "T1":
+                m1 = a1.get("mode", "be")
+                if m1 == "be":
+                    sl = tighten(sl, raw_e)
+                elif m1 == "lock":
+                    sl = tighten(sl, raw_e * (1 + side * float(a1.get("val", 5) or 0) / 100.0))
+            elif tag == "T2":
+                m2 = a2.get("mode", "t1")
+                if m2 == "t1" and books:
+                    sl = tighten(sl, books[0][0])
+                elif m2 == "be":
+                    sl = tighten(sl, raw_e)
+        # বারের শেষে ট্রেইলিং / ব্রেকইভেন আপডেট
+        peak = max(peak, hh) if side == 1 else min(peak, ll)
+        if be_on and (peak - raw_e) * side / raw_e * 100 >= be_v:
+            sl = tighten(sl, raw_e)
+        fav = (peak - raw_e) * side
+        lvl = None
+        if tmode == "pct" and fav / raw_e * 100 >= trail_act:
+            lvl = peak * (1 - side * trail_v / 100)
+        elif tmode == "step" and trig_pts > 0:
+            k = int(fav // trig_pts)
+            if k >= 1:
+                lvl = (sl0 if sl0 is not None else raw_e) + side * k * move_pts
+        if lvl is not None:
+            sl = tighten(sl, lvl)
+        if sl is not None and sl != last_sl:
+            slh.append((int(t[jj + 1]) if jj + 1 < nb else s, float(sl)))
+            last_sl = sl
+        jj += 1
+    if review:
+        return dict(state="awaiting_exit_signal",entry_price=raw_e,entry_quantity=int(L*lot),
+                    stop=sl,target=tp,quantity=0)
+    is_open = False
+    if exit_idx is None:
+        exit_idx = jj - 1
+        if now is not None and (now % 1440) < sq:
+            is_open = True       # ট্রেড এখনো চলছে (পেপার/লাইভ) — চলতি দামে MTM
+            reason = "OPEN"
+            px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
+        else:
+            reason, px = "Day End", float(c[exit_idx])
+        legs.append((rem, px, int(t[exit_idx]), reason))
+    entry_eff = raw_e + side * slip
+    qty = L * lot
+    gross = 0.0
+    costs = G["brokerage"]
+    sell_turn = 0.0
+    wsum = 0.0
+    ltxt = []
+    exit_events = []
+    raw_w = 0.0
+    for (q_l, p_l, t_l, why) in legs:
+        raw_w += p_l * q_l
+        q_ = q_l * lot
+        ex_eff = p_l - side * slip
+        gross += (ex_eff - entry_eff) * side * q_
+        costs += G["brokerage"]
+        sell_turn += (ex_eff if side == 1 else entry_eff) * q_
+        wsum += ex_eff * q_
+        ltxt.append(dict(q=int(q_l), px=round(ex_eff, 2), t=hm_str(t_l), why=why))
+        exit_events.append(dict(minute=int(t_l), lots=int(q_l), quantity=int(q_), price=round(ex_eff,2),
+                                kind="mark" if why=="OPEN" else "exit"))
+    costs += G["charges_pct"] / 100.0 * sell_turn
+    exit_eff = (legs[0][1] - side * slip) if len(legs) == 1 else (wsum / qty if qty else 0.0)
+    return dict(exit_t=int(t[exit_idx]), exit_px=float(px), entry_eff=entry_eff, exit_eff=exit_eff,
+                reason=reason, qty=qty, exit_events=exit_events, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
+                bars=int(exit_idx - j + 1), mae=float(mae / raw_e * 100) if raw_e else 0.0,
+                mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
+                rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
+                risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
+                ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
+
 def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=None):
     st = norm_settings(raw)
     G = st["general"]
@@ -1575,213 +1807,6 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
         if r is None:return None
         return (r[0],r[1],s_)
 
-    def run_trade(cs, xs, ct, j, te, day_end, lot):
-        t, o, h, l, c = ct
-        side = 1 if cs["action"] == "BUY" else -1
-        raw_e = float(o[j])
-        sl = tp = None
-        sm, sv = cs["sl"]["mode"], float(cs["sl"]["val"])
-        if sm == "pct":
-            sl = raw_e * (1 - side * sv / 100)
-        elif sm == "pts":
-            sl = raw_e - side * sv
-        if sl is not None and side == 1 and sl < 0.05:
-            sl = 0.05              # লং-এ SL ঋণাত্মক/শূন্য প্রিমিয়াম হতে পারে না
-        sl0 = sl
-        tm, tv = cs["tp"]["mode"], float(cs["tp"]["val"])
-        if tm == "pct":
-            if side == -1:
-                tv = min(max(tv, 0.05), 95.0)      # সেল-লেগে TP ≤ ৯৫% (প্রিমিয়াম শূন্য ছোঁয়া অসম্ভব)
-            tp = raw_e * (1 + side * tv / 100)
-        elif tm == "pts":
-            tp = raw_e + side * tv
-            if side == -1:
-                tp = max(tp, 0.05)
-        elif tm == "rr" and sl is not None:
-            tp = raw_e + side * tv * abs(raw_e - sl)
-        # ---- আংশিক প্রফিট বুকিং (T1/T2) — লট পূর্ণসংখ্যায়, অন্তত ১ লট রানারের জন্য থাকে ----
-        L = G["lots"]
-        _cur = max(G["capital"] + size_state["cum"], 0.2 * G["capital"])
-        if G["size_mode"] == "compound":
-            L = max(1, min(G["max_lots"], int(G["lots"] * _cur / G["capital"])))
-        elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
-            L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
-        tg = cs.get("tg", {})
-        books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
-        a1, a2 = tg.get("a1", {}), tg.get("a2", {})
-        tr = cs["trail"]
-        tmode = tr.get("mode", "none")
-        trail_v = float(tr.get("val", 15))
-        trail_act = float(tr.get("act", 0) or 0)
-        t_pts = tr.get("unit", "pct") == "pts"
-        t_trig = float(tr.get("trig", 10) or 0)
-        t_move = float(tr.get("move", 5) or 0)
-        trig_pts = t_trig if t_pts else raw_e * t_trig / 100.0
-        move_pts = t_move if t_pts else raw_e * t_move / 100.0
-        be_on = bool(cs["be"]["on"])
-        be_v = float(cs["be"]["val"])
-        tstop = int(float(cs.get("time_stop", 0) or 0))
-        peak = raw_e
-        mfe = mae = 0.0
-        nb = len(t)
-        jj = j
-        rem = L
-        bk = 0
-        legs = []
-        reason = px = None
-        exit_idx = None
-
-        def tighten(cur, new):
-            if cur is None:
-                return new
-            return max(cur, new) if side == 1 else min(cur, new)
-        slh = []
-        last_sl = sl
-        while jj < nb and t[jj] < day_end and (now is None or t[jj] <= now):
-            s = int(t[jj])
-            oo, hh, ll = float(o[jj]), float(h[jj]), float(l[jj])
-            if now is not None and s == now:
-                hh = ll = oo       # চলতি মিনিটের শুধু open জানা (লাইভে হাই/লো এখনো গঠনাধীন)
-            full = None
-            if jj > j:
-                if s % 1440 >= sq:
-                    full = ("Square-off", oo)
-                elif s in xs:
-                    full = ("Signal Exit", oo)
-                elif tstop and s - te >= tstop:
-                    full = ("Time Stop", oo)
-            hits = []
-            if full is None:
-                if side == 1:
-                    sl_hit = sl is not None and ll <= sl
-                    tp_hit = tp is not None and hh >= tp
-                    gap_sl = jj > j and sl is not None and oo <= sl
-                    gap_tp = jj > j and tp is not None and oo >= tp
-                else:
-                    sl_hit = sl is not None and hh >= sl
-                    tp_hit = tp is not None and ll <= tp
-                    gap_sl = jj > j and sl is not None and oo >= sl
-                    gap_tp = jj > j and tp is not None and oo <= tp
-                kk = bk
-                while kk < len(books):
-                    p = books[kk][0]
-                    g = jj > j and ((oo >= p) if side == 1 else (oo <= p))
-                    hit = (hh >= p) if side == 1 else (ll <= p)
-                    if hit or g:
-                        hits.append((kk, oo if g else p))
-                        kk += 1
-                    else:
-                        break
-                if gap_sl:
-                    full, hits = ("SL (gap)", oo), []
-                elif gap_tp:
-                    full, hits = ("Target (gap)", oo), []
-                elif sl_hit and tp_hit:
-                    full = ("SL", sl) if sl_first else ("Target", tp)
-                    if sl_first:
-                        hits = []
-                elif sl_hit:
-                    full = ("SL", sl)
-                    if sl_first:
-                        hits = []
-                elif tp_hit:
-                    full = ("Target", tp)
-            # MAE/MFE: বারের ভেতরের ক্রম অজানা, তাই ইঞ্জিনের নিজের ধারণা (sl_first) মেনেই হিসাব।
-            # ট্রেড বন্ধের পরের দাম ধরা হয় না; এক্সিট বারের খোলার দাম ধরা হয়।
-            f_full, a_full = (hh, ll) if side == 1 else (ll, hh)
-            if full is None:
-                fav, adv = f_full, a_full
-            elif full[0] == "SL":
-                fav, adv = (oo if sl_first else f_full), sl
-            elif full[0] == "Target":
-                fav = tp
-                adv = oo if (sl is not None and ((ll <= sl) if side == 1 else (hh >= sl))) else a_full
-            else:
-                fav = adv = oo
-            mfe = max(mfe, (fav - raw_e) * side)
-            mae = max(mae, (raw_e - adv) * side)
-            for kk, fp in hits:
-                legs.append((books[kk][1], fp, s, books[kk][2]))
-                rem -= books[kk][1]
-                bk = kk + 1
-            if full is not None:
-                legs.append((rem, full[1], s, full[0]))
-                reason, px = full
-                exit_idx = jj
-                break
-            # টার্গেট লাগার পর SL সরানো (পরের বার থেকে কার্যকর)
-            for kk, _ in hits:
-                tag = books[kk][2]
-                if tag == "T1":
-                    m1 = a1.get("mode", "be")
-                    if m1 == "be":
-                        sl = tighten(sl, raw_e)
-                    elif m1 == "lock":
-                        sl = tighten(sl, raw_e * (1 + side * float(a1.get("val", 5) or 0) / 100.0))
-                elif tag == "T2":
-                    m2 = a2.get("mode", "t1")
-                    if m2 == "t1" and books:
-                        sl = tighten(sl, books[0][0])
-                    elif m2 == "be":
-                        sl = tighten(sl, raw_e)
-            # বারের শেষে ট্রেইলিং / ব্রেকইভেন আপডেট
-            peak = max(peak, hh) if side == 1 else min(peak, ll)
-            if be_on and (peak - raw_e) * side / raw_e * 100 >= be_v:
-                sl = tighten(sl, raw_e)
-            fav = (peak - raw_e) * side
-            lvl = None
-            if tmode == "pct" and fav / raw_e * 100 >= trail_act:
-                lvl = peak * (1 - side * trail_v / 100)
-            elif tmode == "step" and trig_pts > 0:
-                k = int(fav // trig_pts)
-                if k >= 1:
-                    lvl = (sl0 if sl0 is not None else raw_e) + side * k * move_pts
-            if lvl is not None:
-                sl = tighten(sl, lvl)
-            if sl is not None and sl != last_sl:
-                slh.append((int(t[jj + 1]) if jj + 1 < nb else s, float(sl)))
-                last_sl = sl
-            jj += 1
-        is_open = False
-        if exit_idx is None:
-            exit_idx = jj - 1
-            if now is not None and (now % 1440) < sq:
-                is_open = True       # ট্রেড এখনো চলছে (পেপার/লাইভ) — চলতি দামে MTM
-                reason = "OPEN"
-                px = float(o[exit_idx]) if int(t[exit_idx]) == now else float(c[exit_idx])
-            else:
-                reason, px = "Day End", float(c[exit_idx])
-            legs.append((rem, px, int(t[exit_idx]), reason))
-        entry_eff = raw_e + side * slip
-        qty = L * lot
-        gross = 0.0
-        costs = G["brokerage"]
-        sell_turn = 0.0
-        wsum = 0.0
-        ltxt = []
-        exit_events = []
-        raw_w = 0.0
-        for (q_l, p_l, t_l, why) in legs:
-            raw_w += p_l * q_l
-            q_ = q_l * lot
-            ex_eff = p_l - side * slip
-            gross += (ex_eff - entry_eff) * side * q_
-            costs += G["brokerage"]
-            sell_turn += (ex_eff if side == 1 else entry_eff) * q_
-            wsum += ex_eff * q_
-            ltxt.append(dict(q=int(q_l), px=round(ex_eff, 2), t=hm_str(t_l), why=why))
-            exit_events.append(dict(minute=int(t_l), lots=int(q_l), quantity=int(q_), price=round(ex_eff,2),
-                                    kind="mark" if why=="OPEN" else "exit"))
-        costs += G["charges_pct"] / 100.0 * sell_turn
-        exit_eff = (legs[0][1] - side * slip) if len(legs) == 1 else (wsum / qty if qty else 0.0)
-        return dict(exit_t=int(t[exit_idx]), exit_px=float(px), entry_eff=entry_eff, exit_eff=exit_eff,
-                    reason=reason, qty=qty, exit_events=exit_events, gross=float(gross), costs=float(costs), net=float(gross - costs), is_open=is_open, rem=int(rem), sl_now=(float(sl) if sl is not None else None), slh=slh, sl_init=(float(sl0) if sl0 is not None else None), tp_now=(float(tp) if tp is not None else None),
-                    bars=int(exit_idx - j + 1), mae=float(mae / raw_e * 100) if raw_e else 0.0,
-                    mfe=float(mfe / raw_e * 100) if raw_e else 0.0,
-                    rret=float((raw_w / L - raw_e) * side / raw_e * 100) if raw_e and L else 0.0, legs=ltxt if len(ltxt) > 1 else None,
-                    risk=float(abs(raw_e - sl0) * qty) if sl0 is not None else None,
-                    ret=float((exit_eff - entry_eff) * side / entry_eff * 100) if entry_eff else 0.0)
-
     total = max(len(eligible), 1)
     for di, (d, ex) in enumerate(eligible):
         if progress and di % 15 == 0:
@@ -1885,7 +1910,7 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 exact_lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
                 lot=int(exact_lot)
-            r = run_trade(cs, xs, ct, j, te, day_end, lot)
+            r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:

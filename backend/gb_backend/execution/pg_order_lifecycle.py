@@ -585,7 +585,7 @@ def review_confirmed_single_leg_exit(c,owner,run_id,leg_id,*,engine,settings,con
     if not premium.is_finite() or premium<=0:raise ValueError("invalid confirmed average")
     ct=tuple(engine.np.array(col,dtype="int64" if i==0 else "float64")
              for i,col in enumerate(zip(*bars)))
-    review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes or ()),ct,0,first,day+1440,lot,G,{},cutoff,
+    review=engine.evaluate_leg_trade(cs,set(exit_signal_minutes or ()),ct,0,first-1,day+1440,lot,G,{},cutoff,
                                     engine.hm(G["sqoff"]),0,bool(G["sl_first"]),confirmed_entry=(float(premium),qty))
     if review["state"]=="exit_signal_review":
         from .order_intents import validate_confirmed_exit
