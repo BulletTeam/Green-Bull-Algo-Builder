@@ -172,3 +172,33 @@ class ConfirmedBasketReviewTests(unittest.TestCase):
         self.state["markers"].append(dict(leg_id=str(self.short),kind="exit",quantity=10,
             premium="100",timestamp=(self.entry+timedelta(minutes=1)).isoformat()))
         self.assertEqual(self.review()["state"],"adjustment_fill_replay_required")
+
+
+    def test_confirmed_delta_review_uses_actual_contracts_and_complete_spot(self):
+        case=self.settings["cases"][0]
+        case["legs"][0]["action"]="SELL"
+        self.state["legs"][1]["entry_side"]="sell"
+        for leg in self.state["legs"]:
+            leg["contract_identity"].update(expiry="2026-12-10",strike="24000")
+        case["basket"]=dict(adjust=True,adj_ratio=1,adj_delta=0.01,adj_max=1)
+        minute=self.bars[0][0]
+        day=minute//1440*1440
+        self.bars=[(m,{("NSE","NSE-CE"):100,("NSE","NSE-PE"):100})
+                   for m in (minute,minute+1)]
+        rows=[(m,24000.,24001.,23999.,24000.,10) for m in range(day+555,minute+2)]
+        self.assertEqual(self.review(spot_samples=rows[1:])["state"],"adjustment_delta_evidence_required")
+        # Deterministic IV/Greek fixture verifies actual signed quantities and
+        # that the existing shared engine, not a duplicate delta rule, decides.
+        with patch.object(gb,"bs_iv",return_value=0.2),patch.object(gb,"bs_greeks",
+                side_effect=lambda spot,strike,t,iv,opt:{"delta":0.6 if opt=="CE" else -0.4}):
+            result=self.review(spot_samples=rows)
+        self.assertEqual(result["state"],"basket_adjustment_signal_review",result)
+        self.assertEqual(result["adjustment_quantity"],10)
+        with patch.object(gb,"bs_iv",return_value=float("nan")):
+            self.assertEqual(self.review(spot_samples=rows)["state"],"adjustment_delta_evidence_required")
+        self.state["legs"][1]["contract_identity"]["expiry"]="2026-12-17"
+        self.assertEqual(self.review(spot_samples=rows)["state"],"adjustment_delta_evidence_required")
+
+    def test_shared_roll_choice_tie_break(self):
+        self.assertIsNone(gb.basket_roll_choice([],100))
+        self.assertEqual(gb.basket_roll_choice([(24100,None,110),(23900,None,90)],100)[0],23900)

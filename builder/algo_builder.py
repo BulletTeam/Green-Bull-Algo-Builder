@@ -2606,6 +2606,11 @@ def basket_exact_candidates(D,ex,typ,t,spot,steps,eligible=lambda strike:True):
     return result
 
 
+def basket_roll_choice(candidates,target):
+    """Nearest premium in the exact candidate window; lower strike wins ties."""
+    return min(candidates,key=lambda x:(abs(x[2]-target),x[0])) if candidates else None
+
+
 def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
     """এন্ট্রি-মুহূর্তে লেগগুলো বেছে নেয়। ফেরত: (legs, spot) বা (None, কারণ)"""
     spot = _spot_at(D, te)
@@ -3016,7 +3021,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                             candidates=basket_exact_candidates(D,win["ex"],win["opt"],t,sp_,
                                 R["adjust_search_steps"],allowed)
                             if candidates:
-                                strike,found,price=min(candidates,key=lambda x:(abs(x[2]-target),x[0]))
+                                strike,found,price=basket_roll_choice(candidates,target)
                                 if strike!=win["strike"]:
                                     key=(win["ex"],win["opt"],strike)
                                     lot_new=getattr(D,"opt_contract_lot",{}).get(key)
