@@ -481,6 +481,81 @@ def exercise_observed_orders(pools,u,v):
             dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
         except ValueError as exc:assert "over-exit" in str(exc)
         else:raise AssertionError("closed leg exited again")
+    # Exercise the existing whole-basket risk evaluator, real PG reservation,
+    # exact contract catalog and confirmed residual quantities together. All
+    # records are fixture observations; no transport is invoked.
+    from gb_backend.execution.basket_close_coordination import reserve_next_basket_close
+    with w.workspace(u) as c:
+        save=c.begin_nested()
+        basket_run,short_leg,long_leg=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+        basket_settings=dict(general=dict(tf=1,lots=1,size_mode="fixed"),
+            cases=[dict(on=True,entry=[],exit=[],basket=dict(lock_at=20,lock_to=10),
+                legs=[dict(action="BUY",opt="PE",sl=dict(mode="none"),tp=dict(mode="none")),
+                      dict(action="SELL",opt="CE",sl=dict(mode="none"),tp=dict(mode="none"))])])
+        # Use exact lot sizes from the fixture catalog (one unit).
+        basket_revision=hashlib.sha256(json.dumps(basket_settings,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        basket_catalog={**catalog,"NSE-NIFTYPE":{**catalog["NSE-NIFTYTEST"],
+            "exchange_token":"3","trading_symbol":"NIFTYPE","groww_symbol":"NSE-NIFTYPE","instrument_type":"PE"}}
+        register_live_observation_run(c,u,basket_run,**dict(run_args,strategy_id=uuid.uuid4(),strategy_revision=basket_revision))
+        def observe_fixture(aid,expected,price,quantity,when,status="COMPLETED"):
+            binding=execution_binding(dict(expected,order_id="B"+aid.hex[:20]))
+            bind_observed_order(c,u,account,aid,binding)
+            fills=[dict(fill_id="F"+aid.hex[:20],exchange_trade_id="T"+aid.hex[:20],
+                exchange_order_id="E"+aid.hex[:20],quantity=quantity,price=str(price),timestamp=when.isoformat())] if quantity else []
+            obs=dict(actual,order_binding=binding,reference=binding["reference"],order_id=binding["order_id"],
+                quantity=expected["quantity"],filled_quantity=quantity,remaining_quantity=expected["quantity"]-quantity,
+                filled_notional=str(price*quantity),broker_status=status,
+                state="filled" if status=="COMPLETED" else "cancelled",
+                observed_at=(when+timedelta(seconds=1)).isoformat(),fills=fills)
+            record_observed_order(c,u,aid,account,obs)
+        for lid,symbol,side,price in ((short_leg,"NIFTYTEST","sell",100),(long_leg,"NIFTYPE","buy",50)):
+            aid=uuid.uuid4()
+            expected=dict(original,reference="GB"+aid.hex[:18].upper(),symbol=symbol,side=side,quantity=1,limit_price=str(price))
+            stage_live_order_attempt(c,u,basket_run,aid,lid,0,expected,basket_catalog)
+            observe_fixture(aid,expected,price,1,stamp)
+        basket_minute=(stamp.astimezone(IST).date()-datetime(1970,1,1).date()).days*1440+600
+        marks=[(basket_minute+1,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYPE"):60}),
+               (basket_minute+2,{("NSE","NSE-NIFTYTEST"):95,("NSE","NSE-NIFTYPE"):55})]
+        def reserve(bars,when,evidence):
+            return reserve_next_basket_close(c,u,basket_run,engine=gb,settings=basket_settings,
+                leg_ids=[long_leg,short_leg],bars=bars,now=when,limit_evidence=evidence,catalog=basket_catalog)
+        now=stamp+timedelta(minutes=3)
+        candidate=reserve(marks,now,{})
+        assert candidate["state"]=="fresh_execution_limit_required",candidate
+        assert candidate["candidate"]["leg_id"]==str(short_leg)
+        limit=dict(account_id=str(account),contract=candidate["candidate"]["contract"],side="buy",quantity=1,
+                   limit_price="95",observed_at=now)
+        first=reserve(marks,now,limit)
+        assert first["state"]=="reserved_for_review" and first["terms"]["symbol"]=="NIFTYTEST"
+        assert reserve(marks,now,limit)["state"]=="pending_reconciliation"
+        first_id=uuid.UUID(first["attempt_id"])
+        observe_fixture(first_id,first["terms"],95,1,now)
+        marks.extend([(basket_minute+3,{("NSE","NSE-NIFTYTEST"):80,("NSE","NSE-NIFTYPE"):60}),
+                      (basket_minute+4,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYPE"):70})])
+        now+=timedelta(minutes=2)
+        candidate=reserve(marks,now,{})
+        assert candidate["state"]=="fresh_execution_limit_required",candidate
+        assert candidate["candidate"]["leg_id"]==str(long_leg)
+        last=reserve(marks,now,dict(account_id=str(account),contract=candidate["candidate"]["contract"],
+            side="sell",quantity=1,limit_price="70",observed_at=now))
+        assert last["state"]=="reserved_for_review" and last["terms"]["symbol"]=="NIFTYPE"
+        # A terminal zero-fill observation must not reserve a retry. Roll
+        # back only this fixture branch, then verify the successful flat path.
+        cancel_branch=c.begin_nested()
+        observe_fixture(uuid.UUID(last["attempt_id"]),last["terms"],70,0,now,status="CANCELLED")
+        later=now+timedelta(minutes=2)
+        more_marks=marks+[(basket_minute+5,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYPE"):70}),
+                          (basket_minute+6,{("NSE","NSE-NIFTYTEST"):75,("NSE","NSE-NIFTYPE"):70})]
+        assert reserve(more_marks,later,{})["state"]=="zero_fill_exit_requires_review"
+        cancelled=read_live_run_state(c,u,basket_run)
+        assert not cancelled["pending_bindings"]
+        assert next(l for l in cancelled["legs"] if l["leg_id"]==str(long_leg))["remaining_quantity"]==1
+        assert c.execute(text("""SELECT count(*) FROM gb_private.broker_run_attempts
+            WHERE owner_id=:u AND run_id=:r"""),{"u":u,"r":basket_run}).scalar_one()==4
+        cancel_branch.rollback()
+        observe_fixture(uuid.UUID(last["attempt_id"]),last["terms"],70,1,now)
+        assert read_live_run_state(c,u,basket_run)["state"]=="flat"
+        save.rollback()
     # Prior session history uses the original run route and no browser-supplied date.
     from unittest.mock import patch
     from groww_paper_candles import EPOCH
