@@ -99,7 +99,7 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
 
 
 def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, slip, sl_first,
-                       *, confirmed_entry=None):
+                       *, confirmed_entry=None, confirmed_targets=None):
     """Shared single-leg exit evaluator. Normal path is the existing model.
     For a confirmed-entry review, stop at the FIRST unsatisfied exit trigger;
     never simulate a fill, move the stop after a hypothetical booking, or
@@ -109,6 +109,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     t, o, h, l, c = ct
     side = 1 if cs["action"] == "BUY" else -1
     review = confirmed_entry is not None
+    if confirmed_targets is not None and not review:
+        raise ValueError("Confirmed target evidence requires confirmed entry")
     raw_e = float(confirmed_entry[0]) if review else float(o[j])
     if review and (not math.isfinite(raw_e) or raw_e<=0 or
             type(confirmed_entry[1]) is not int or confirmed_entry[1]<=0 or confirmed_entry[1]%lot):
@@ -145,6 +147,29 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
             L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
     tg = cs.get("tg", {})
     books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
+    # The model path is unchanged. Review replays only actual attributed fills;
+    # a target touch alone never reduces remaining quantity or moves its stop.
+    review_remaining = L * lot
+    review_quota = {tag:n*lot for _,n,tag in books}
+    review_filled = {tag:0 for tag in review_quota}
+    triggered = {}
+    fills_by_minute = {}
+    last_fill = te
+    def review_block(reason):
+        return dict(state=reason,quantity=0)
+    if confirmed_targets is not None:
+        allocations=confirmed_targets["allocations"]
+        for tag,qty in allocations.items():
+            if type(qty) is not int or review_quota.get(tag)!=qty:
+                return review_block("confirmed_target_plan_mismatch")
+        previous_minute=te
+        for minute,tag,qty in confirmed_targets["fills"]:
+            if (type(minute) is not int or minute<previous_minute or minute<=te
+                    or minute<int(t[j]) or minute>int(t[-1])
+                    or tag not in allocations or type(qty) is not int or qty<=0):
+                return review_block("confirmed_target_timeline_conflict")
+            fills_by_minute.setdefault(minute,[]).append((tag,qty))
+            previous_minute=last_fill=minute
     a1, a2 = tg.get("a1", {}), tg.get("a2", {})
     tr = cs["trail"]
     tmode = tr.get("mode", "none")
@@ -223,14 +248,41 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
                     hits = []
             elif tp_hit:
                 full = ("Target", tp)
-        if review and (full is not None or hits):
-            # One candidate quantity, not several competing exit orders.
-            # A full exit takes precedence over simultaneous partial targets.
-            n=rem if full is not None else sum(books[k][1] for k,_ in hits)
-            return dict(state="exit_signal_review",trigger_minute=s,
-                        reason=full[0] if full is not None else "+".join(books[k][2] for k,_ in hits),
-                        quantity=int(n*lot),entry_price=raw_e,entry_quantity=int(L*lot),
-                        stop=sl,target=tp,model_threshold=full[1] if full is not None else hits[0][1])
+        if review:
+            if full is not None:
+                # An earlier full exit competes with the later actual target
+                # fills. Minute OHLC cannot prove the execution sequence.
+                if s<=last_fill:
+                    return review_block("confirmed_target_timeline_conflict")
+                return dict(state="exit_signal_review",trigger_minute=s,reason=full[0],
+                            quantity=review_remaining,entry_price=raw_e,entry_quantity=int(L*lot),
+                            stop=sl,target=tp,model_threshold=full[1])
+            for k,fp in hits:
+                triggered.setdefault(books[k][2],(s,fp))
+            if s>last_fill and bk<len(books):
+                tag=books[bk][2]
+                if tag in triggered:
+                    minute,threshold=triggered[tag]
+                    quantity=review_quota[tag]-review_filled[tag]
+                    if quantity%lot or quantity>review_remaining:
+                        return review_block("non_whole_lot_target_residual")
+                    return dict(state="exit_signal_review",trigger_minute=minute,reason=tag,
+                                quantity=quantity,entry_price=raw_e,entry_quantity=int(L*lot),
+                                stop=sl,target=tp,model_threshold=threshold,target_tag=tag,
+                                target_quantity=review_quota[tag])
+            # A fill must follow an already completed trigger minute. Never
+            # use this bar's high/low to justify a fill inside the same bar.
+            hits=[]
+            for tag,quantity in fills_by_minute.pop(s,[]):
+                if (bk>=len(books) or books[bk][2]!=tag or tag not in triggered
+                        or triggered[tag][0]>=s or quantity>review_remaining
+                        or review_filled[tag]+quantity>review_quota[tag]):
+                    return review_block("confirmed_target_timeline_conflict")
+                review_filled[tag]+=quantity
+                review_remaining-=quantity
+                if review_filled[tag]==review_quota[tag]:
+                    hits.append((bk,books[bk][0]))
+                    bk+=1
         # MAE/MFE: বারের ভেতরের ক্রম অজানা, তাই ইঞ্জিনের নিজের ধারণা (sl_first) মেনেই হিসাব।
         # ট্রেড বন্ধের পরের দাম ধরা হয় না; এক্সিট বারের খোলার দাম ধরা হয়।
         f_full, a_full = (hh, ll) if side == 1 else (ll, hh)
@@ -245,10 +297,11 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
             fav = adv = oo
         mfe = max(mfe, (fav - raw_e) * side)
         mae = max(mae, (raw_e - adv) * side)
-        for kk, fp in hits:
-            legs.append((books[kk][1], fp, s, books[kk][2]))
-            rem -= books[kk][1]
-            bk = kk + 1
+        if not review:
+            for kk, fp in hits:
+                legs.append((books[kk][1], fp, s, books[kk][2]))
+                rem -= books[kk][1]
+                bk = kk + 1
         if full is not None:
             legs.append((rem, full[1], s, full[0]))
             reason, px = full
@@ -288,6 +341,8 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
             last_sl = sl
         jj += 1
     if review:
+        if fills_by_minute:
+            return review_block("confirmed_target_timeline_conflict")
         return dict(state="awaiting_exit_signal",entry_price=raw_e,entry_quantity=int(L*lot),
                     stop=sl,target=tp,quantity=0)
     is_open = False
