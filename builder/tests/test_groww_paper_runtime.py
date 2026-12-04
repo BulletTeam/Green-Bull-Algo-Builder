@@ -351,6 +351,20 @@ class GrowwBuilderTests(unittest.TestCase):
         self.assertEqual(new["exit_details"][-1]["quantity"],130)
         final=gb.sell_backtest(D,raw,only_day=d,now=te+4)["trades"][0]
         self.assertEqual(old,final["legs"][2])
+        from gb_backend.execution.strategy_model_orders import model_orders
+        from uuid import uuid4
+        rid=uuid4()
+        contracts=[dict(expiry=gb.day_str(ex),option_type=typ,strike=strike,lot_size=65,
+                       groww_symbol="NSE-FIX"+typ+str(int(strike)),exchange_token=str(i+1),tick_size=".05")
+                   for i,(ex,typ,strike) in enumerate(D.opt)]
+        previous={}
+        for now in range(te+1,te+5):
+            t=dict(gb.sell_backtest(D,raw,only_day=d,now=now)["trades"][0],
+                   basket=True,case_index=0,entry_minute=te)
+            orders=model_orders(rid,dict(now=now,execution_started_minute=te,closed=[],today=[t]),contracts,"NSE")
+            self.assertTrue(previous.keys()<=orders.keys())
+            self.assertTrue(all(orders[k]==value for k,value in previous.items()))
+            previous=orders
         # Catalog candidate absent: strict Paper cannot silently pick another.
         saved=D.opt.pop((e,"CE",24100.))
         with self.assertRaisesRegex(ValueError,"Incomplete basket adjustment"):
