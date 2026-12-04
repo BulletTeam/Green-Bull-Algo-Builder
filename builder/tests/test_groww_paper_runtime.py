@@ -282,6 +282,47 @@ class GrowwBuilderTests(unittest.TestCase):
         raw["rules"]["adjust"]=True
         with self.assertRaisesRegex(ValueError,"Partial basket targets"):
             result(te+6)
+        raw["rules"]={}
+        raw["size"]={"mode":"risk","lots":1,"risk_pct":2,"max_lots":3}
+        raw["general"]["capital"]=100000
+        raw["exit"]["basket_sl"]=500
+        sized=result(te+2)
+        self.assertEqual(sized["lots"],3)
+        self.assertTrue(all(x["qty"]==195 for x in sized["legs"]))
+        reduced=gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=-50000)["trades"][0]
+        self.assertEqual(reduced["lots"],2)
+        blocked=gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=-99000)
+        self.assertFalse(blocked["trades"])
+        self.assertEqual(blocked["meta"]["skipped"]["Basket sizing budget below one unit"],1)
+        raw["size"]={"mode":"compound","lots":2,"max_lots":5}
+        self.assertEqual(gb.sell_backtest(D,raw,only_day=d,now=te+2,prior_realized=50000)["trades"][0]["lots"],3)
+
+    def test_basket_sizing_uses_closed_case_equity_and_caps_whole_units(self):
+        cfg=gb.sell_norm(dict(general=dict(capital=100000),
+            size=dict(mode="risk",lots=2,risk_pct=2,max_lots=4),
+            exit=dict(basket_sl=500)))
+        self.assertEqual(gb.basket_size_multiplier(cfg),4)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-50000),2)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-90000),0)
+        self.assertEqual(gb.basket_size_multiplier(cfg,100000),4)
+        cfg["exit"]["basket_sl"]=0
+        with self.assertRaisesRegex(ValueError,"positive basket SL"):
+            gb.basket_size_multiplier(cfg)
+        cfg["size"]["mode"]="compound"
+        self.assertEqual(gb.basket_size_multiplier(cfg,50000),3)
+        self.assertEqual(gb.basket_size_multiplier(cfg,-60000),0)
+        self.assertEqual(gb.basket_size_multiplier(cfg,900000),4)
+        cfg["size"]["mode"]="fixed"
+        self.assertEqual(gb.basket_size_multiplier(cfg,-100000),2)
+        with patch.object(gb,"BASE_TF",1):
+            st=gb.norm_settings(dict(general=dict(tf=1,capital=100000,size_mode="risk",risk_pct=2,max_lots=3),
+                cases=[dict(name="Sized",trigger="time",entry_time="09:16",basket=dict(mtm_sl=500),
+                            legs=[dict(action="BUY",opt="CE"),dict(action="BUY",opt="PE")])]))
+            self.assertTrue(gb.bound_basket_offsets(st))
+            self.assertEqual(gb.basket_size_multiplier(gb.unified_to_sell_cfg(st,st["cases"][0])),3)
+            st["cases"][0]["basket"]["mtm_sl"]=0
+            with self.assertRaisesRegex(ValueError,"positive basket SL"):
+                gb.bound_basket_offsets(st)
 
     def test_same_day_open_position_recovery_catches_up_each_completed_minute(self):
         import copy
