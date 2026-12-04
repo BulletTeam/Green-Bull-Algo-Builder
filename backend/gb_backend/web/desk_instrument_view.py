@@ -78,6 +78,18 @@ function h(tag,attrs,...children){
  for(const [key,value] of Object.entries(attrs||{})) e.setAttribute(key,value);
  e.append(...children.flat(Infinity));return e;
 }
+function impliedCloseIV(spot,leg,price,rate){
+ const years=leg.T_days/365;
+ if(!(price>0&&years>1e-6))return null;
+ const model=vol=>jP(spot,leg.strike,years,vol,leg.opt,rate);
+ let low=.02,high=4;
+ if(!(model(low)<price&&price<model(high)))return null;
+ for(let i=0;i<48;i++){
+  const mid=(low+high)/2;
+  if(model(mid)<price)low=mid;else high=mid;
+ }
+ return 50*(low+high);
+}
 function tbl(headers,rows){
  const table=h('table',{},h('thead',{},h('tr',{},headers.map(v=>h('th',{},v)))),
      h('tbody',{},rows.map(row=>h('tr',{},row.map(v=>h('td',{},String(v??'–')))))));
@@ -85,8 +97,8 @@ function tbl(headers,rows){
 }
 """
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
-                 +"\nreturn drawPayoff;})()") if _payoff_asset.is_file() else "null"
-INSTRUMENT_JS = "const drawRunPayoff="+_run_renderer+";\n" + r"""
+                 +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
+INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + r"""
 let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
 let researchRevision=0,researchData=null,researchRange=60;
@@ -277,6 +289,20 @@ function appendActualRunPayoff(host,h){
     p.session_day!==h.session_day||p.live_orders_enabled!==false||p.execution_eligible!==false||p.fees_included!==false)
   throw Error('Unexpected actual payoff scope');
  host.replaceChildren(node('h3','Actual-fill position payoff'));
+ const mark=h.basket_valuation;
+ if(mark&&(mark.source!=='groww_completed_minute_history'||mark.run_id!==h.run_id||
+    mark.account_id!==h.execution_account_id||mark.fees_included!==false))throw Error('Unexpected basket valuation scope');
+ if(mark){
+  if(mark.state==='marked'&&mark.anchor_ms===p.anchor_ms){
+   const time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(mark.anchor_ms));
+   host.append(node('p','Basket P&L at '+time+' IST · Gross ₹'+mark.gross+' · Realized ₹'+mark.realized+' · Open ₹'+mark.unrealized+' · Fees excluded'));
+   for(const leg of mark.legs)host.append(node('p',leg.symbol+' · Qty '+leg.quantity+' · Close ₹'+leg.close+' · Open P&L ₹'+leg.unrealized));
+  }else if(mark.state==='flat'){
+   host.append(node('p','Realized gross P&L ₹'+mark.realized+' · Fees excluded'));
+  }else if(mark.state==='missing_contract_close'){
+   host.append(node('p','Basket P&L unavailable. A contract close is missing for the spot candle minute.'));
+  }
+ }
  const reasons={pending_reconciliation:'Pending orders must be reconciled before a position scenario.',
   flat:'No remaining confirmed open quantity in this run.',spot_unavailable:'Completed spot observation unavailable.',
   spot_precedes_fill:'Latest completed spot observation precedes a recorded fill.',
@@ -297,7 +323,12 @@ function appendActualRunPayoff(host,h){
     !Number.isFinite(l.T_days)||l.T_days<=0))throw Error('Invalid actual payoff leg');
  const near=legs.reduce((a,b)=>a.T_days<=b.T_days?a:b),box=node('div','');
  const anchor=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}).format(new Date(p.anchor_ms));
- host.append(node('p','Confirmed remaining fills at historical spot observation '+anchor+' IST. Open legs only; actual entry cost, assumed 20% IV and 7% rate. Not current MTM, market IV, realized P&L or margin. Fees excluded.'),box);
+ const closes=new Map((['marked','missing_contract_close'].includes(mark?.state)&&mark.anchor_ms===p.anchor_ms?mark.legs:[]).map(l=>[l.leg_id,Number(l.close)]));
+ for(const leg of legs)leg.iv=runPayoffTools.impliedCloseIV(p.spot,leg,closes.get(leg.leg_id),p.assumed_rate);
+ const fitted=legs.filter(leg=>leg.iv!==null).length;
+ const ivText=fitted===0?'assumed 20% IV for all legs':
+  fitted+' of '+legs.length+' legs use IV implied by the option close'+(fitted<legs.length?' (others assume 20%)':'');
+ host.append(node('p','Confirmed remaining fills at '+anchor+' IST. Open legs only, '+ivText+'. Annual rate 7%. Probability model assumes 20% volatility. Fees excluded.'),box);
  const scenario={spot:0,iv:0,day:0};
  drawRunPayoff(box,{recordedEntry:true,date:p.session_day,spot:p.spot,legs,expiry:near.ex,T_days:near.T_days,
     rf:p.assumed_rate,atm_iv:p.assumed_iv_pct},scenario);

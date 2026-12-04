@@ -392,6 +392,17 @@ def exercise_observed_orders(pools,u,v):
     with w.workspace(u) as c:
         state=read_live_run_state(c,u,run_id)
         assert state["legs"][0]["remaining_quantity"]==1 and state["realized_gross"]=="11"
+    # Terminal cancellation with one confirmed fill leaves one unit to close.
+    # Exercise this alternate broker outcome in a rolled-back savepoint.
+    with w.workspace(u) as c:
+        assert review(triggered)["state"]=="pending_reconciliation"
+        save=c.begin_nested()
+        cancelled=dict(close_fill,broker_status="CANCELLED",state="cancelled",
+                       observed_at=(stamp+timedelta(minutes=6)).isoformat())
+        record_observed_order(c,u,exit_id,account,cancelled)
+        residual=review(complete+[(minute+4,100.,108.,99.,108.)],now=stamp+timedelta(minutes=6))
+        assert (residual["entry_quantity"],residual["quantity"],residual["side"])==(2,1,"sell"),residual
+        save.rollback()
     close_fill=dict(close_fill,broker_status="COMPLETED",state="filled",filled_quantity=2,
         remaining_quantity=0,filled_notional="220",observed_at=(stamp+timedelta(minutes=6)).isoformat(),
         fills=close_fill["fills"]+[dict(fill_id="RUNEXIT2",exchange_trade_id="RUNEXITTRADE2",

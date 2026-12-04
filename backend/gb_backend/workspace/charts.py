@@ -111,11 +111,31 @@ class ChartsMixin:
                 spot=evidence["chart_spot"]
             cutoff=now if session_day==now.astimezone(IST).date() else datetime.combine(session_day,time(15,30),tzinfo=IST)
             bounds(cutoff)
+            evidence_state=evidence["execution_evidence"]
+            marks={}
             try:
                 with requests.Session() as session:
                     session.trust_env=False
                     sample=shared.fetch_paper_candles(session,status.access,ucc,
                         exchange=spot["exchange"],segment="CASH",groww_symbol=spot["groww_symbol"],now=cutoff)
+                    if sample["rows"] and not evidence_state["pending_bindings"]:
+                        minute=sample["rows"][-1][0]
+                        for leg in evidence_state["legs"]:
+                            if not leg["remaining_quantity"]:
+                                continue
+                            contract=leg["contract_identity"]
+                            identity=(contract["exchange"],contract["groww_symbol"])
+                            if identity in marks:
+                                continue
+                            try:
+                                candles=shared.fetch_paper_candles(session,status.access,ucc,
+                                    exchange=identity[0],segment="FNO",groww_symbol=identity[1],now=cutoff)
+                            except NeoError as exc:
+                                if str(exc)!="groww_report_unavailable":
+                                    raise
+                                marks[identity]=None
+                                continue
+                            marks[identity]=next((row[4] for row in candles["rows"] if row[0]==minute),None)
             except NeoError as exc:
                 if str(exc)=="rate_limited":raise Denied("rate_limited") from None
                 raise Denied("run_history_unavailable") from None
@@ -133,12 +153,15 @@ class ChartsMixin:
             matched=sum((m["time_ms"]//60000*60000 in times) for m in fresh["markers"])
             from gb_backend.execution.pg_order_lifecycle import live_run_payoff_basis
             payoff=live_run_payoff_basis(fresh["execution_evidence"],bars)
+            from gb_backend.execution.pg_order_lifecycle import marked_basket_result
+            valuation=marked_basket_result(fresh["execution_evidence"],bars,
+                marks if fresh["execution_evidence"]==evidence_state else {})
             return dict(run_id=str(run_id),execution_mode="live",data_account_id=str(key.account),
                 execution_account_id=fresh["execution_evidence"]["account_id"],instrument=list(inst),
                 interval_seconds=60,run_checkpoint=True,session_day=session_day.isoformat(),
                 source="groww_completed_minute_history",marker_source="groww_order_trade_observation",
                 markers=fresh["markers"],markers_truncated=fresh["markers_truncated"],
-                payoff_basis=payoff,matched_markers=matched,expected_minutes=sample["expected_minutes"],
+                payoff_basis=payoff,basket_valuation=valuation,matched_markers=matched,expected_minutes=sample["expected_minutes"],
                 missing_minutes=sample["missing_minutes"],
                 chart=dict(generation=str(run_id)+":history",closed=bars,current=None),
                 continuity_verified=False,execution_eligible=False,live_orders_enabled=False)
