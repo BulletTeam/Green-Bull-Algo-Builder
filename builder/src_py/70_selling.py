@@ -99,7 +99,7 @@ def sell_defaults():
         "exit": {"time": "15:15", "basket_sl": 0, "basket_tp": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0},
         "rules": {"sl_to_cost": True, "reentry_max": 0, "reentry_mode": "asap", "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2,
                   "auto_hedge": False, "hedge_prem": 10},
-        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0},
+        "size": {"mode": "fixed", "lots": 1, "risk_pct": 1.0, "max_lots":20},
         "margin": {"pct": 13.0, "hedge_benefit": 1.0},
         "general": {"capital": 500000, "from": "", "to": "", "slip": 0.5, "brokerage": 20, "charges_pct": 0.15, "split": 70},
     }
@@ -349,7 +349,7 @@ def unified_to_sell_cfg(st, cs):
             "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
                       "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10)},
-            "size": {"mode": "fixed", "lots": G["lots"], "risk_pct": G["risk_pct"]},
+            "size": {"mode": G["size_mode"], "lots": G["lots"], "risk_pct": G["risk_pct"], "max_lots":G["max_lots"]},
             "margin": {"pct": 13.0, "hedge_benefit": 1.0, "flat_naked": G["margin_naked"], "flat_hedged": G["margin_hedged"]},
             "general": {"capital": G["capital"], "from": G["from"], "to": G["to"], "slip": G["slip"], "brokerage": G["brokerage"], "charges_pct": G["charges_pct"], "split": G["split"]}}
 
@@ -441,10 +441,46 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
     return leg
 
 
-def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None):
+def basket_size_multiplier(cfg,prior_realized=0):
+    """Whole-basket units using configured capital and closed case P&L.
+
+    The risk budget scales the configured gross basket stop, not broker margin
+    or guaranteed worst-case loss. Gaps, leg sequencing and fees can exceed it.
+    Each case is independently sized, not a portfolio-level capital allocator.
+    """
+    from decimal import Decimal,InvalidOperation
+    def number(value):
+        try:v=Decimal(str(value))
+        except InvalidOperation:raise ValueError("Invalid basket sizing number") from None
+        if not v.is_finite():raise ValueError("Invalid basket sizing number")
+        return v
+    size=cfg["size"];mode=size["mode"]
+    lots=number(size["lots"])
+    if lots<=0 or lots!=int(lots):raise ValueError("Basket lots must be positive whole units")
+    if mode=="fixed":return int(lots)
+    if mode not in ("compound","risk"):raise ValueError("Unsupported basket sizing mode")
+    capital=number(cfg["general"]["capital"])
+    maximum=number(size["max_lots"])
+    if capital<=0 or maximum<=0 or maximum!=int(maximum):
+        raise ValueError("Invalid basket capital or maximum units")
+    equity=capital+number(prior_realized)
+    if mode=="risk":
+        stop=number(cfg["exit"]["basket_sl"]);risk=number(size["risk_pct"])
+        if stop<=0 or not 0<risk<=100:
+            raise ValueError("Risk basket sizing requires positive basket SL and risk percentage")
+        units=int(max(equity,0)*risk/100//stop)
+    else:
+        units=int(lots*max(equity,0)//capital)
+    return min(int(maximum),units)
+
+
+def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, time_stop=0, now=None, *, prior_realized=0):
     cfg = sell_norm(raw)
     G = cfg["general"]
     E, X, R = cfg["entry"], cfg["exit"], cfg["rules"]
+    # Validate before signal/data filtering, even if there are no trades.
+    basket_size_multiplier(cfg,prior_realized)
+    realized=float(prior_realized)
     if any((lg.get("tg") or {}).get("on") for lg in cfg["legs"]) and (R["adjust"] or R["auto_hedge"]):
         raise ValueError("Partial basket targets with automatic adjustment or hedge are not supported yet")
     te_m, sq_m = hm(E["time"]), hm(X["time"])
@@ -512,11 +548,12 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
             sk(spot)
             continue
         lot = D.exp_lot.get(ex, 1)
-        # লট-সাইজিং
-        lots = int(cfg["size"]["lots"])
-        if cfg["size"]["mode"] == "risk" and X["basket_sl"] > 0:
-            lots = max(1, int(G["capital"] * float(cfg["size"]["risk_pct"]) / 100.0 // X["basket_sl"]))
-        mult = lots
+        # Whole basket ratios are frozen at entry; only prior closed case
+        # returns can change the next basket's size.
+        mult=basket_size_multiplier(cfg,realized)
+        if mult==0:
+            sk("Basket sizing budget below one unit")
+            continue
         legs = []
         later_expiry=any(lg["ex"]!=ex for lg in legs0)
         for i, lg in enumerate(legs0):
@@ -796,6 +833,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                        "iv": round(iv_now * 100, 2) if iv_now else None, "ivp": round(ivp, 0) if ivp is not None else None,
                        "hold": int(t_end - te), "r": round(net / sl_b, 2) if sl_b else None, "ret": 0.0, "entry": 0.0, "exit": 0.0, "bars": 0,
                        "te_abs": int(te), "open": bool(is_open_now), "deployed": round(margin, 0)})
+        if not is_open_now:realized+=trades[-1]["net"]
     cap = G["capital"]
     days_list = [day_str(d) for d, _ in eligible]
     cut = int(len(days_list) * G["split"] / 100.0)
@@ -921,9 +959,10 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     if not np.isfinite(spot) or spot <= 0:
         raise ValueError("Invalid historical spot")
     lot = D.exp_lot.get(ex)
-    mult = int(cfg["size"]["lots"])
-    if mult <= 0:
-        raise ValueError("Preview lots must be positive")
+    # Preview is a standalone hypothetical entry at configured initial
+    # capital; no unobserved previous trades are assumed.
+    mult=basket_size_multiplier(cfg)
+    if mult<=0:raise ValueError("Preview sizing budget below one unit")
     res = []
     ivs = []
     for lg in legs:
@@ -952,6 +991,7 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
+            "size_mode":cfg["size"]["mode"],"basket_units":mult,
             "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
             "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
 
