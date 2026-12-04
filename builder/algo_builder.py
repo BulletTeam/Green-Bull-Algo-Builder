@@ -850,7 +850,7 @@ def default_case(i=1):
         "trail": {"mode": "none", "val": 15, "act": 0, "trig": 10, "move": 5, "unit": "pct"}, "be": {"on": False, "val": 20},
         "time_stop": 0,
         "trigger": "cond", "entry_time": "09:20",
-        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
+        "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "reentry_mode":"asap", "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
                    "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
         "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
@@ -1029,6 +1029,8 @@ def norm_settings(inp):
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
         bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
+        if bk.get("reentry_mode") not in ("asap","recost"):
+            bk["reentry_mode"]="asap"
         for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
             try:
                 bk[_k] = max(0.0, float(bk.get(_k) or 0))
@@ -2300,10 +2302,13 @@ def sell_norm(raw):
                               "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
                                          "search_steps": basket_search_steps(s.get("search_steps",45))},
                               "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+                              "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
                               "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
+    for lg in d["legs"]:
+        validate_basket_leg_controls(lg)
     for k in ("min_dte", "max_dte", "ivp_min", "ivp_max", "gap_max"):
         d["entry"][k] = float(d["entry"][k])
     for k in ("basket_sl", "basket_tp", "lock_at", "lock_to", "trail_step", "trail_lock"):
@@ -2319,6 +2324,26 @@ def sell_norm(raw):
     for k in ("capital", "slip", "brokerage", "charges_pct", "split"):
         d["general"][k] = float(d["general"][k])
     return d
+
+
+def validate_basket_leg_controls(lg):
+    """Validate explicit modes without changing legacy numeric %-only legs."""
+    for name,modes in (("sl",("none","pct","pts")),("tp",("none","pct","pts","rr"))):
+        mode=lg.get(name+"_mode","pct")
+        value=float(lg.get(name,0) or 0)
+        if mode not in modes or not math.isfinite(value) or value<0:
+            raise ValueError("Invalid basket leg "+name)
+    if lg.get("tp_mode")=="rr" and lg.get("tp",0)>0 and (lg.get("sl_mode")=="none" or lg.get("sl",0)<=0):
+        raise ValueError("Basket RR target requires a positive initial stop")
+    tr=lg.get("trail") or {};mode=tr.get("mode","none")
+    if mode not in ("none","pct","step"):raise ValueError("Invalid basket trailing mode")
+    if mode=="pct" and (not math.isfinite(float(tr.get("val",0))) or not 0<float(tr.get("val",0))<100
+                         or not math.isfinite(float(tr.get("act",0))) or float(tr.get("act",0))<0):
+        raise ValueError("Invalid basket percentage trailing")
+    if mode=="step":
+        trig=float(tr.get("trig",0));move=float(tr.get("move",0))
+        if tr.get("unit","pct") not in ("pct","pts") or not math.isfinite(trig) or not math.isfinite(move) or not 0<move<=trig:
+            raise ValueError("Basket step trailing requires 0 < move <= trigger")
 
 
 def _bar_at(ct, t):
@@ -2495,7 +2520,8 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         r = _find_ct(D, e2, lg["opt"], stk, te)
         if r is None:
             return None, "কন্ট্র্যাক্টে বার নেই"
-        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"], "role": lg["role"], "ct": r[0],
+        out.append({"act": lg["act"], "opt": lg["opt"], "strike": float(stk), "ex": e2, "lots": lg["lots"], "sl": lg["sl"], "tp": lg["tp"],
+                    "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),"role": lg["role"], "ct": r[0],
                     "j0": r[1], "spec": lg["strike"], "be": lg.get("be"), "trail": lg.get("trail"),"tg":lg.get("tg")})
     rules = cfg["rules"]
     if rules.get("auto_hedge"):
@@ -2537,13 +2563,15 @@ def unified_to_sell_cfg(st, cs):
         spec = {"mode": "atm", "val": sk["off"]} if sk["mode"] == "offset" else ({"mode": "prem", "val": sk["prem"]} if sk["mode"] == "prem" else {"mode": "delta", "val": sk["delta"]})
         if sk["mode"] in ("prem","delta"):
             spec["search_steps"]=basket_search_steps(sk.get("search_steps",45))
-        sl = float(lg["sl"]["val"]) if lg["sl"]["mode"] == "pct" else 0.0
-        tp = float(lg["tp"]["val"]) if lg["tp"]["mode"] == "pct" else 0.0
-        if lg["action"] == "SELL" and tp > 0:
+        sm,tm=lg["sl"]["mode"],lg["tp"]["mode"]
+        sl = float(lg["sl"]["val"]) if sm!="none" else 0.0
+        tp = float(lg["tp"]["val"]) if tm!="none" else 0.0
+        if lg["action"] == "SELL" and tm=="pct" and tp > 0:
             tp = min(max(tp, 0.05), 95.0)
         legs.append({"act": lg["action"], "opt": lg["opt"], "strike": spec, "lots": lg["lots"], "sl": sl, "tp": tp,
+                     "sl_mode":sm,"tp_mode":tm,
                      "role": "core" if lg["role"] == "main" else "hedge", "exp": 1 if lg["exp"] == "next" else 0,
-                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") == "pct" else None,
+                     "be": lg["be"] if lg["be"].get("on") else None, "trail": lg["trail"] if lg["trail"].get("mode") != "none" else None,
                      "tg":lg.get("tg")})
     bk = cs["basket"]
 
@@ -2557,7 +2585,7 @@ def unified_to_sell_cfg(st, cs):
             "entry": {"time": G["win_from"], "min_dte": G["min_dte"], "max_dte": G["max_dte"], "dows": G["dows"], "ivp_min": G["ivp_min"], "ivp_max": G["ivp_max"], "gap_max": G["gap_max"]},
             "exit": {"time": G["sqoff"], "basket_sl": bk["mtm_sl"], "basket_tp": bk["mtm_tp"], "lock_at": _bk("lock_at", 0), "lock_to": _bk("lock_to", 0),
                      "trail_step": _bk("trail_step", 0), "trail_lock": _bk("trail_lock", 0)},
-            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": "asap",
+            "rules": {"sl_to_cost": bk["on_leg_sl"] == "cost", "exit_all_on_sl": bk["on_leg_sl"] == "exit_all", "reentry_max": bk["reentry"], "reentry_mode": bk.get("reentry_mode","asap"),
                       "adjust": bool(_bk("adjust", False)), "adj_ratio": _bk("adj_ratio", 2.0), "adj_delta": _bk("adj_delta", 0.0), "adj_max": int(_bk("adj_max", 2)),
                       "auto_hedge": bool(_bk("auto_hedge", False)), "hedge_prem": _bk("hedge_prem", 10),
                       "adjust_search_steps":basket_search_steps(bk.get("adjust_search_steps",5))},
@@ -2641,10 +2669,16 @@ def basket_open_leg(lg,raw_e,qty,lot_size,minute,slip,re_left):
              orig=lg.get("orig",raw_e),re_left=int(re_left),best=raw_e)
     for key in ("partial_plan","partial_records","remaining_qty","exit_is_mark","reent","adj"):
         leg.pop(key,None)
-    if leg["sl"]>0:
-        leg["sl_px"]=raw_e*(1+leg["sl"]/100.0) if side==-1 else max(raw_e*(1-leg["sl"]/100.0),.05)
-    if leg["tp"]>0:
-        leg["tp_px"]=raw_e*(1-leg["tp"]/100.0) if side==-1 else raw_e*(1+leg["tp"]/100.0)
+    sm,tm=leg.get("sl_mode","pct"),leg.get("tp_mode","pct")
+    if leg["sl"]>0 and sm!="none":
+        distance=raw_e*leg["sl"]/100.0 if sm=="pct" else leg["sl"]
+        leg["sl_px"]=max(raw_e-side*distance,.05)
+    leg["initial_sl"]=leg["sl_px"]
+    if leg["tp"]>0 and tm!="none":
+        if tm=="pct":distance=raw_e*leg["tp"]/100.0
+        elif tm=="pts":distance=leg["tp"]
+        else:distance=abs(raw_e-leg["initial_sl"])*leg["tp"]
+        leg["tp_px"]=max(raw_e+side*distance,.05)
     if (leg.get("tg") or {}).get("on"):
         leg["partial_plan"]=partial_target_plan(leg["tg"],leg["qty"]//leg["lot_size"],
                                                 raw_e,side,leg["sl_px"],leg["tp_px"])
@@ -2911,7 +2945,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     x["t_out"] = t
                     x["why"] = "Leg " + hit[0]
                     stopped.append((x, hit[0]))
-            # লেগ-লেভেল ব্রেকইভেন / ট্রেইলিং (শুধু % মোড)
+            # Leg-level break-even / percentage or step trailing.
+            # All updates apply from the next candle, including after a roll.
             for x in all_legs:
                 if not x["open"] or id(x) not in bars:
                     continue
@@ -2934,6 +2969,16 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     else:
                         ns = max(x["best"] * (1 - dist), 0.05)
                         x["sl_px"] = ns if x["sl_px"] is None else max(x["sl_px"], ns)
+                if tr_.get("mode")=="step":
+                    scale=1.0 if tr_.get("unit","pct")=="pts" else e0/100.0
+                    trigger=float(tr_["trig"])*scale
+                    move=float(tr_["move"])*scale
+                    steps=int(abs(x["best"]-e0)//trigger)
+                    if steps>=1:
+                        base=x["initial_sl"] if x["initial_sl"] is not None else e0
+                        ns=max(.05,base+x["side"]*steps*move)
+                        old=x["sl_px"]
+                        x["sl_px"]=ns if old is None else (max(old,ns) if x["side"]==1 else min(old,ns))
             for x, kind in stopped:
                 events.append("%s %s %s %s" % (hm_str(t % 1440), x["opt"], int(x["strike"]), x["why"]))
                 if kind == "SL" and x["role"] == "core" and R.get("exit_all_on_sl") and done_reason is None:
@@ -14836,7 +14881,8 @@ def bound_basket_offsets(st):
                     raise ValueError("Invalid single-leg dynamic strike target")
             continue
         bk=case["basket"]
-        basket_size_multiplier(unified_to_sell_cfg(st,case))
+        cfg=sell_norm(unified_to_sell_cfg(st,case))
+        basket_size_multiplier(cfg)
         for leg in case["legs"]:
             sk=leg["strike"]
             if leg["exp"] not in ("near","next") or sk["mode"] not in ("offset","prem","delta"):
@@ -14846,9 +14892,6 @@ def bound_basket_offsets(st):
                 target=sk["prem"] if sk["mode"]=="prem" else sk["delta"]
                 if not math.isfinite(target) or target<=0 or (sk["mode"]=="delta" and target>1):
                     raise ValueError("Invalid basket dynamic strike target")
-            if (leg["sl"]["mode"] not in ("none","pct") or leg["tp"]["mode"] not in ("none","pct")
-                    or leg["trail"]["mode"] not in ("none","pct")):
-                raise ValueError("Basket leg uses unsupported stop/target mode")
             if sk["mode"]=="offset":
                 offsets.add((leg["opt"],int(sk["off"]),leg["exp"]))
     return sorted(offsets)
@@ -16789,12 +16832,15 @@ function legCard(ci, k) {
     });
     box.append(F('ATM search ± strikes', range), h('div', {class:'note'}, 'Same search range in Backtest and Paper. Paper needs complete candles for the window; its total 24-contract budget is not silently widened or truncated.'));
   }
-  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.sl.mode !== 'none') box.append(F('SL %', numCtl(p + '.sl.val', 'লেগ SL', 1)));
-  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%']], rb)));
-  if (lg.tp.mode !== 'none') box.append(F('TP %' + (lg.action === 'SELL' ? ' (সর্বোচ্চ ৯৫)' : ''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
-  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে']], rb)));
+  box.append(F('Stop Loss', selCtl(p + '.sl.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points']], rb)));
+  if (lg.sl.mode !== 'none') box.append(F('SL '+lg.sl.mode, numCtl(p + '.sl.val', 'লেগ SL', 1)));
+  box.append(F('Target', selCtl(p + '.tp.mode', [['none', 'নেই'], ['pct', '%'],['pts','Points'],['rr','Risk reward × SL']], rb)));
+  if (lg.tp.mode !== 'none') box.append(F('TP '+lg.tp.mode+(lg.action==='SELL'&&lg.tp.mode==='pct'?' (সর্বোচ্চ ৯৫)':''), numCtl(p + '.tp.val', 'লেগ TP', 1)));
+  box.append(F('Trailing SL', selCtl(p + '.trail.mode', [['none', 'নেই'], ['pct', 'পিক থেকে % পিছনে'],['step','Step trailing']], rb)));
   if (lg.trail.mode === 'pct') box.append(F('দূরত্ব %', numCtl(p + '.trail.val', 'লেগ Trail %', 1)), F('শুরু লাভ ≥ %', numCtl(p + '.trail.act', 'লেগ Trail শুরু', 1)));
+  if (lg.trail.mode === 'step') box.append(F('Step unit',selCtl(p+'.trail.unit',[['pct','%'],['pts','Points']],rb)),
+      F('Favourable move X',numCtl(p+'.trail.trig','লেগ Trail X',1)),
+      F('SL shift Y (≤ X)',numCtl(p+'.trail.move','লেগ Trail Y',1)));
   box.append(FC('Breakeven', chkCtl(p + '.be.on', rb)));
   if (lg.be.on) box.append(F('BE ট্রিগার %', numCtl(p + '.be.val', 'লেগ BE', 1)));
   box.append(...tgBlock({...lg,name:c.name+' leg '+(k+1)},p,Number(S.general.lots)*Number(lg.lots)));
@@ -16920,6 +16966,11 @@ function caseCard(ci) {
     body.append(F('বাস্কেট MTM SL ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_sl', c.name + ' বাস্কেট SL', 100)), F('বাস্কেট MTM টার্গেট ₹/লট (0=বন্ধ)', numCtl(p + '.basket.mtm_tp', c.name + ' বাস্কেট TP', 100)),
       F('মূল লেগ SL হলে', selCtl(p + '.basket.on_leg_sl', [['none', 'কিছু নয়'], ['cost', 'বাকি মূল লেগের SL = কস্ট'], ['exit_all', 'সব লেগ স্কোয়ার-অফ']])),
       F('রি-এন্ট্রি (বার, 0=বন্ধ)', numCtl(p + '.basket.reentry', c.name + ' রি-এন্ট্রি', 1)),
+      F('Re-entry mode',selCtl(p+'.basket.reentry_mode',[['asap','Next observed open'],['recost','Original entry cost']])),
+      F('Basket profit lock trigger ₹/unit',numCtl(p+'.basket.lock_at',c.name+' Lock trigger',100)),
+      F('Basket locked profit ₹/unit',numCtl(p+'.basket.lock_to',c.name+' Locked profit',100)),
+      F('Basket trailing profit step ₹/unit',numCtl(p+'.basket.trail_step',c.name+' Profit step',100)),
+      F('Basket lock increment ₹/unit',numCtl(p+'.basket.trail_lock',c.name+' Lock increment',100)),
       FC('Auto strike roll',chkCtl(p+'.basket.adjust')),
       F('Roll premium ratio',numCtl(p+'.basket.adj_ratio',c.name+' Roll ratio',0.1)),
       F('Roll net delta threshold (0=off)',numCtl(p+'.basket.adj_delta',c.name+' Roll delta',0.05)),
@@ -16928,7 +16979,7 @@ function caseCard(ci) {
       F('Hedge target premium ₹',numCtl(p+'.basket.hedge_prem',c.name+' Hedge premium',1)),
       F('Adjustment ATM search ± strikes',numCtl(p+'.basket.adjust_search_steps',c.name+' Adjustment window',1)),
       F('টাইম স্টপ (মিনিট, 0=বন্ধ)', numCtl(p + '.time_stop', c.name + ' টাইম স্টপ', 5)),
-      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL/TP/Trail(%)/BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
+      h('div', {class: 'note', style: 'flex:1 1 100%'}, 'মাল্টি-লেগে লেগ-লেভেল SL (%/points), TP (%/points/RR), trailing (%/step), BE ও T1/T2 চলে; partial booking ও re-entry একসঙ্গে চলে; re-entry-তে নতুন entry price থেকে target ও stop আবার শুরু হয়। Auto roll: completed candle signal, next observed open, remaining whole quantity; auto hedge: entry-time same-expiry protective wing. Paper requires complete selected candidate windows within 24-contract budget; no fallback if hedge unavailable। Fixed: সাধারণ লট × লেগ লট। Compound: পূর্বের closed case P&L অনুযায়ী basket units। Risk: basket SL আবশ্যক; budget-এর মধ্যে পূর্ণ basket units, max-lots সীমা। এটি portfolio-level risk limit নয়; gap ও fees-এ loss বেশি হতে পারে। Authenticated Paper: supported intraday baskets only; broker Live remains disabled.'));
   } else {
     if (c.strike.mode === 'offset') body.append(F('স্ট্রাইক', selCtl(p + '.strike.off', OFFS, null, true)));
     else if(c.strike.mode==='delta') body.append(F('|ডেল্টা| ≈',numCtl(p+'.strike.delta',c.name+' Delta',0.05)));
