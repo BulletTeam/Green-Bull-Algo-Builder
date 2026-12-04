@@ -244,6 +244,14 @@ def exercise_observed_orders(pools,u,v):
         assert len(chart["markers"])==1 and chart["markers"][0]["source"]=="groww_order_trade_observation"
         assert chart["markers"][0]["premium"]=="99" and chart["markers"][0]["quantity"]==2
         assert chart["markers"][0]["time_ms"]==int(stamp.timestamp()*1000)
+        from gb_backend.execution.pg_order_lifecycle import live_run_payoff_basis
+        bar=dict(start_ms=int(stamp.timestamp()*1000),close=24000.)
+        basis=live_run_payoff_basis(state,[bar])
+        assert basis["state"]=="scenario_available" and basis["legs"][0]["qty"]==2
+        assert basis["legs"][0]["premium"]=="99" and basis["legs"][0]["expiry"]=="2026-12-10"
+        assert basis["legs"][0]["T_days"]>7 and basis["anchor_ms"]==bar["start_ms"]+60000
+        assert live_run_payoff_basis(state,[dict(bar,start_ms=bar["start_ms"]-60000)])["state"]=="spot_precedes_fill"
+        assert live_run_payoff_basis(state,[])["state"]=="spot_unavailable"
         try:stage_live_order_attempt(c,u,run_id,exit_id,leg_id,1,
             dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=3,limit_price="110"),catalog)
         except ValueError as exc:assert "over-exit" in str(exc)
@@ -253,6 +261,7 @@ def exercise_observed_orders(pools,u,v):
         state=read_live_run_state(c,u,run_id)
         assert state["state"]=="awaiting_reconciliation" and state["pending_bindings"]==[str(exit_id)]
         assert state["legs"][0]["remaining_quantity"]==2 and len(state["markers"])==1
+        assert live_run_payoff_basis(state,[bar])["state"]=="pending_reconciliation"
         try:stage_live_order_attempt(c,u,run_id,uuid.uuid4(),leg_id,2,
             dict(original,reference="GBRUNFIXTURE3",side="sell",quantity=1,limit_price="110"),catalog)
         except ValueError as exc:assert "awaiting reconciliation" in str(exc)
@@ -356,6 +365,7 @@ def exercise_observed_orders(pools,u,v):
         assert history["chart"]["closed"][0]["start_ms"]==int(stamp.timestamp()*1000)
         assert not history["continuity_verified"] and not history["live_orders_enabled"]
         assert len(history["markers"])==3 and reader.call_count==1
+        assert history["payoff_basis"]["state"]=="flat"
     with w.workspace(v) as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.broker_run_attempts")).scalar_one()==0
         for fn,ident in ((read_live_attempt,attempt_id),(read_chart,run_id)):

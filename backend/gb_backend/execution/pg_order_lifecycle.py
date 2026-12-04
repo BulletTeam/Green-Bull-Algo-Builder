@@ -422,3 +422,49 @@ def live_chart_spot(state,instrument):
     if len(spots)!=1:raise ValueError("conflicting persisted underlying identity")
     return dict(exchange=expected[0],segment="CASH",exchange_token=next(iter(spots)),
                 trading_symbol=expected[1],groww_symbol="-".join(expected))
+
+
+def live_run_payoff_basis(state,bars):
+    """Scenario inputs from confirmed run fills, not a live valuation.
+
+    A historical spot observation must not precede any fill in the current
+    projection. Pending orders and expired open legs block the scenario.
+    Never round a partially filled lot to a different quantity.
+    """
+    from datetime import datetime,time,timezone
+    from groww_paper_candles import IST
+    from math import isfinite
+    if state["source"]!="live_run_broker_evidence" or state["execution_mode"]!="live":
+        raise ValueError("invalid payoff evidence scope")
+    base=dict(source="confirmed_run_fill_basis",run_id=state["run_id"],
+        account_id=state["account_id"],session_day=state["session_day"],
+        fees_included=False,execution_eligible=False,live_orders_enabled=False)
+    if state["pending_bindings"]:return dict(base,state="pending_reconciliation")
+    opened=[l for l in state["legs"] if l["remaining_quantity"]>0]
+    if not opened:return dict(base,state="flat")
+    if not bars:return dict(base,state="spot_unavailable")
+    last=bars[-1]
+    anchor=datetime.fromtimestamp((last["start_ms"]+60000)/1000,timezone.utc)
+    local=anchor.astimezone(IST)
+    if local.date().isoformat()!=state["session_day"]:
+        return dict(base,state="spot_unavailable")
+    if any(datetime.fromisoformat(m["timestamp"])>=anchor for m in state["markers"]):
+        return dict(base,state="spot_precedes_fill")
+    spot=float(last["close"])
+    if not isfinite(spot) or spot<=0:raise ValueError("invalid payoff spot")
+    legs=[]
+    for l in opened:
+        c=l["contract_identity"]
+        expiry=datetime.fromisoformat(c["expiry"]).date()
+        expiry_time=datetime.combine(expiry,time(15,30),tzinfo=IST)
+        seconds=(expiry_time-anchor).total_seconds()
+        if seconds<=0:return dict(base,state="expiry_horizon_unavailable")
+        qty=l["remaining_quantity"];lot=c["lot_size"]
+        premium=Decimal(l["average_entry_price"])
+        if not premium.is_finite() or premium<=0 or type(qty) is not int or qty<=0 or type(lot) is not int or lot<=0:
+            raise ValueError("invalid payoff position")
+        legs.append(dict(act=l["entry_side"].upper(),opt=c["option_type"],strike=c["strike"],
+            expiry=c["expiry"],qty=qty,lot_size=lot,premium=format(premium,"f"),
+            T_days=seconds/86400))
+    return dict(base,state="scenario_available",spot=spot,anchor_ms=last["start_ms"]+60000,
+        legs=legs,assumed_iv_pct=20,assumed_rate=0.07)
