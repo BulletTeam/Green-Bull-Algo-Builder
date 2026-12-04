@@ -7,11 +7,14 @@ limit, never a historical signal candle price.
 """
 from datetime import date, datetime
 from hashlib import sha256
+from decimal import Decimal, InvalidOperation
+import json
 from uuid import UUID, uuid5
 from groww_paper_candles import IST
 from .pg_order_lifecycle import (
     _live_run, read_live_run_state, review_confirmed_basket_exit,
     stage_live_order_attempt, review_confirmed_single_leg_exit, _normalized_review_settings,
+    _confirmed_review_state, _confirmed_observations_at, _run_contract, q, read_live_attempt,
 )
 
 
@@ -135,3 +138,190 @@ def _reserve_reviewed_exit(c,owner,run_id,state,candidate,review,now,limit_evide
     return result("reserved_for_review",attempt_id=str(attempt_id),leg_id=str(lid),
         event_index=index,trigger_minute=review["trigger_minute"],reason=review["reason"],
         terms=staged["terms"],**target)
+
+
+def _roll_leg_basis(leg):
+    """Immutable original entry basis; observation versions can advance."""
+    return {k:leg[k] for k in ("leg_id","entry_side","entry_quantity","contract_identity","contract")}
+
+
+def _roll_digest(value):
+    return sha256(json.dumps(value,sort_keys=True,separators=(",",":"),
+                             allow_nan=False).encode()).hexdigest()
+
+
+def _replacement_contract(instrument,catalog,model,old,quantity,session_day):
+    """Map the shared model choice to a unique exact execution catalog row."""
+    matches=[]
+    for row in catalog.values():
+        if (row.get("exchange")!=old["exchange"] or row.get("segment")!="FNO"
+                or row.get("underlying_symbol_raw")!=old["underlying_symbol"]
+                or row.get("underlying_exchange_token_raw")!=old["underlying_token"]
+                or row.get("expiry_date_raw")!=model["expiry"]
+                or row.get("instrument_type")!=model["option_type"]):
+            continue
+        try:
+            if Decimal(row["strike_price_raw"])==Decimal(str(model["strike"])):
+                matches.append(row)
+        except (KeyError,InvalidOperation,TypeError):
+            continue
+    if len(matches)!=1:return None
+    row=matches[0]
+    try:
+        # The tick is used only to validate catalog identity. It is never
+        # persisted or returned as a trading price.
+        contract=_run_contract(instrument,dict(exchange=row["exchange"],segment="FNO",
+            symbol=row["trading_symbol"],session_day=session_day,quantity=quantity,
+            limit_price=row["tick_size_raw"]),catalog)
+    except (ValueError,KeyError,TypeError,InvalidOperation):
+        return None
+    if (contract["lot_size"]!=model["lot_size"] or contract["groww_symbol"]==old["groww_symbol"]):
+        return None
+    return contract
+
+
+def reserve_first_basket_roll(c,owner,run_id,*,engine,settings,leg_ids,bars,now,
+                              spot_samples,dataset,route,limit_evidence,catalog):
+    """First roll reservation on a stopped observation run, no dispatch.
+
+    Pin the shared next-open model choice with the first close reservation.
+    Only exact full, terminal broker fills unlock one replacement reservation.
+    Any partial, changed or expired sequence requires reconciliation.
+    This narrow slice excludes competing basket risk/condition rules until
+    their post-roll replay is implemented. No real execution authorization.
+    """
+    from .confirmed_run_review import review_confirmed_basket_replacement
+    from .strategy_model_orders import _reserve_initial_candidate
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("invalid roll coordination clock")
+    run=_live_run(c,owner,run_id)
+    state=_confirmed_review_state(c,owner,run_id,settings)
+    base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    def result(status,**fields):return dict(base,state=status,**fields)
+    saved_route=q(c,"""SELECT route_binding FROM gb_private.strategy_runs
+        WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",
+        u=owner,r=run_id).scalar()
+    if saved_route is None or saved_route!=route:return result("route_binding_changed")
+    local=now.astimezone(IST)
+    if local.date().isoformat()!=state["session_day"]:return result("session_changed")
+    if state["pending_bindings"]:return result("pending_reconciliation")
+    day=(local.date()-date(1970,1,1)).days*1440
+    minute=day+local.hour*60+local.minute
+    plan=run["snapshot"].get("_first_basket_roll")
+    if plan is None:
+        st,cases=_normalized_review_settings(engine,settings)
+        if len(cases)!=1:return result("one_basket_case_required")
+        cfg=engine.sell_norm(engine.unified_to_sell_cfg(st,cases[0]))
+        if (any(cfg["exit"][k] for k in ("basket_sl","basket_tp","lock_at","lock_to","trail_step","trail_lock"))
+                or any(x.get("on",True) for x in cases[0]["exit"])):
+            return result("competing_roll_rules_require_replay")
+        review=review_confirmed_basket_replacement(c,owner,run_id,engine=engine,settings=settings,
+            leg_ids=leg_ids,bars=bars,now=now,spot_samples=spot_samples,dataset=dataset,route=route)
+        if review["state"]!="basket_replacement_model_review":return result(review["state"])
+        if (minute>=day+engine.hm(cfg["exit"]["time"]) or
+                cfg["entry"].get("end_time") and minute>day+engine.entry_window_minute(cfg["entry"]["end_time"])):
+            return result("roll_window_expired")
+        if not day+555<=minute<day+930:return result("outside_regular_session")
+        time_stop=int(float(cases[0].get("time_stop",0) or 0))
+        if time_stop>0:
+            entry=max(datetime.fromisoformat(m["timestamp"]).astimezone(IST)
+                      for m in state["markers"] if m["kind"]=="entry")
+            if minute>=day+entry.hour*60+entry.minute+time_stop:return result("roll_window_expired")
+        legs={l["leg_id"]:l for l in state["legs"]}
+        if (state["recorded_attempts"]!=len(legs) or not legs
+                or any(l["exit_attempts"] or l["entry_quantity"]<=0
+                       or l["remaining_quantity"]!=l["entry_quantity"] or l["closed_quantity"]
+                       or l["state"]!="open" for l in legs.values())):
+            return result("roll_original_basis_unavailable")
+        old=legs[review["close_leg_id"]]
+        quantity=review["quantity"]
+        if (old["entry_side"]!="sell" or old["contract"]["product"]!="MIS"
+                or quantity!=old["remaining_quantity"] or review["replacement"]["side"]!="sell"):
+            return result("roll_original_basis_unavailable")
+        replacement=_replacement_contract(run["instrument"],catalog,review["replacement"],
+                                          old["contract_identity"],quantity,state["session_day"])
+        if replacement is None:return result("replacement_contract_unavailable")
+        if any(l["contract_identity"]==replacement for l in legs.values()):
+            return result("replacement_contract_already_present")
+        candidate=dict(leg_id=old["leg_id"],contract=old["contract_identity"],side="buy",quantity=quantity)
+        close=_reserve_reviewed_exit(c,owner,run_id,state,candidate,
+            dict(trigger_minute=review["trigger_minute"],reason="Adjust (roll)"),now,
+            limit_evidence,catalog,namespace="first-roll-close")
+        if close["state"]!="reserved_for_review":return close
+        plan=dict(close_leg_id=old["leg_id"],close_attempt_id=close["attempt_id"],
+            replacement_leg_id=str(uuid5(run_id,"first-roll-replacement:"+old["leg_id"])),
+            replacement_contract=replacement,quantity=quantity,decision_minute=minute,
+            trigger_minute=review["trigger_minute"],selection_minute=review["selection_minute"],
+            reserved_at=now.isoformat(),basis={lid:_roll_leg_basis(l) for lid,l in legs.items()},
+            entry_markers_digest=_roll_digest(state["markers"]))
+        changed=q(c,"""UPDATE gb_private.strategy_runs
+            SET snapshot=jsonb_set(snapshot,'{_first_basket_roll}',CAST(:p AS jsonb)),
+                version=version+1,updated_at=clock_timestamp()
+            WHERE owner_id=:u AND run_id=:r AND execution_mode='live'
+              AND status='interrupted' AND stop_requested
+              AND NOT (snapshot ? '_first_basket_roll') RETURNING version""",
+            u=owner,r=run_id,p=json.dumps(plan,allow_nan=False)).scalar()
+        if changed is None:raise ValueError("roll checkpoint conflict")
+        return dict(close,roll_phase="close_reserved")
+
+    # Recover the exact original plan, never recompute a new roll after fills.
+    old_id=plan["close_leg_id"];new_id=plan["replacement_leg_id"]
+    legs={l["leg_id"]:l for l in state["legs"]}
+    original_ids=set(plan["basis"])
+    if set(legs) not in (original_ids,original_ids|{new_id}):
+        return result("roll_ledger_conflict")
+    if state["recorded_attempts"]!=len(legs)+1:
+        return result("roll_ledger_conflict")
+    if any(_roll_leg_basis(legs[lid])!=basis for lid,basis in plan["basis"].items()):
+        return result("roll_ledger_conflict")
+    entry_markers=[m for m in state["markers"] if m["kind"]=="entry" and m["leg_id"] in original_ids]
+    if _roll_digest(entry_markers)!=plan["entry_markers_digest"]:
+        return result("roll_ledger_conflict")
+    if any(legs[lid]["exit_attempts"] or legs[lid]["closed_quantity"]
+           or legs[lid]["remaining_quantity"]!=legs[lid]["entry_quantity"]
+           for lid in original_ids-{old_id}):
+        return result("roll_ledger_conflict")
+    old=legs[old_id];exits=old["exit_attempts"]
+    if len(exits)!=1 or exits[0]["binding_id"]!=plan["close_attempt_id"]:
+        return result("roll_ledger_conflict")
+    quantity=plan["quantity"]
+    if (not exits[0]["terminal"] or exits[0]["requested_quantity"]!=quantity
+            or exits[0]["filled_quantity"]!=quantity or old["remaining_quantity"]!=0
+            or old["closed_quantity"]!=quantity):
+        return result("roll_close_partial_requires_review")
+    if not _confirmed_observations_at(c,owner,run_id,now):
+        return result("roll_observation_unavailable")
+    close_markers=[m for m in state["markers"] if m["kind"]=="exit"]
+    started=datetime.fromisoformat(plan["reserved_at"])
+    if (not close_markers or sum(m["quantity"] for m in close_markers)!=quantity
+            or any(m["leg_id"]!=old_id or m["binding_id"]!=plan["close_attempt_id"]
+                   or not started<=datetime.fromisoformat(m["timestamp"])<=now for m in close_markers)):
+        return result("roll_fill_timeline_conflict")
+    last_close=max(datetime.fromisoformat(m["timestamp"]) for m in close_markers)
+    new_contract=plan["replacement_contract"]
+    if new_id in legs:
+        new=legs[new_id]
+        attempt_id=uuid5(run_id,"initial-entry:"+new_id)
+        entry=read_live_attempt(c,owner,attempt_id)
+        if (entry["run_id"]!=run_id or str(entry["leg_id"])!=new_id or entry["event_index"]!=0
+                or new["contract_identity"]!=new_contract or entry["contract"]!=new_contract
+                or new["entry_side"]!="sell" or new["exit_attempts"]
+                or entry["terms"]["quantity"]!=quantity):
+            return result("roll_ledger_conflict")
+        if new["entry_quantity"]!=quantity or new["remaining_quantity"]!=quantity:
+            return result("roll_replacement_partial_requires_review")
+        fills=[m for m in state["markers"] if m["leg_id"]==new_id]
+        if (not fills or sum(m["quantity"] for m in fills)!=quantity
+                or any(m["kind"]!="entry" or m["binding_id"]!=str(attempt_id)
+                       or not last_close<=datetime.fromisoformat(m["timestamp"])<=now for m in fills)):
+            return result("roll_fill_timeline_conflict")
+        return result("roll_confirmed",closed_leg_id=old_id,replacement_leg_id=new_id,
+                      quantity=quantity,post_roll_replay_required=True)
+    if minute!=plan["decision_minute"] or not day+555<=minute<day+930 or now<last_close:
+        return result("roll_window_expired")
+    candidate=dict(candidate_id=new_id,contract=new_contract,side="sell",quantity=quantity,
+                   signal_minute=plan["trigger_minute"])
+    reserved=_reserve_initial_candidate(c,owner,run_id,candidate,state["session_day"],
+        now=now,limit_evidence=limit_evidence,catalog=catalog)
+    if reserved["state"]!="reserved_for_review":return reserved
+    return dict(reserved,roll_phase="replacement_reserved")
