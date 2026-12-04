@@ -607,6 +607,78 @@ def exercise_observed_orders(pools,u,v):
         complete=seq_reserve("sell",decision+timedelta(seconds=6))
         assert complete["state"]=="basket_entry_complete" and complete["confirmed_legs"]==2,complete
         assert not complete["live_orders_enabled"] and read_live_run_state(c,u,seq_run)["recorded_attempts"]==2
+        # Auto protective wings are selected by the real shared Builder, not
+        # supplied as extra caller legs. Reserve all buys before any short.
+        hedge_settings=deepcopy(sequence_settings)
+        hedge_case=hedge_settings["cases"][0]
+        hedge_case["legs"][1]["action"]="SELL"
+        hedge_case["basket"]=dict(auto_hedge=True,hedge_prem=10,adjust_search_steps=1,mtm_tp=20)
+        hedge_saved=save_strategy(c,u,"Auto protective basket fixture","N50",hedge_settings)
+        hedge_run=uuid.uuid4()
+        register_live_observation_run(c,u,hedge_run,**dict(run_args,
+            strategy_id=uuid.UUID(hedge_saved["strategy_id"]),strategy_revision=hedge_saved["snapshot_hash"]))
+        hd=deepcopy(dataset)
+        hc=dict(basket_catalog);hcontracts=deepcopy(seq_contracts)
+        for typ,strike,symbol,token,base_symbol in (
+                ("CE",25100.,"NIFTYCEWING","4","NSE-NIFTYTEST"),
+                ("PE",24900.,"NIFTYPEWING","5","NSE-NIFTYPE")):
+            key=(expiry,typ,strike)
+            hd.opt[key]=constant(10)
+            hd.opt_liq[key]=(gb.np.full(n,100.),None,1)
+            hd.opt_contract_lot[key]=1
+            full="NSE-"+symbol
+            hc[full]={**basket_catalog[base_symbol],"exchange_token":token,
+                "trading_symbol":symbol,"groww_symbol":full,"strike_price_raw":str(int(strike))}
+            hcontracts.append(dict(expiry="2026-12-10",option_type=typ,strike=str(int(strike)),
+                lot_size=1,tick_size=".05",groww_symbol=full,exchange_token=token))
+        hd.strikes={};gb._opt_finish(hd,lambda *args:None)
+        hd._basket_catalog_strikes=hd.strikes.copy()
+        hreview=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,
+            route=route,contracts=hcontracts,now=decision)
+        assert hreview["state"]=="initial_entry_signal_review" and hreview["auto_hedge"],hreview
+        planned=sorted(hreview["candidates"],key=lambda x:(x["side"]!="buy",x["candidate_id"]))
+        assert [x["side"] for x in planned]==["buy","buy","sell","sell"]
+        def reserve_hedge(candidate,when):
+            premium="10" if candidate["side"]=="buy" else ("100" if candidate["contract"]["option_type"]=="CE" else "50")
+            evidence=dict(account_id=str(account),contract=candidate["contract"],
+                side=candidate["side"],quantity=candidate["quantity"],product="MIS",
+                limit_price=premium,observed_at=when)
+            return reserve_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,route=route,
+                contracts=hcontracts,now=when,limit_evidence=evidence,catalog=hc)
+        assert reserve_hedge(planned[2],decision)["state"]=="stale_or_mismatched_execution_limit"
+        for i,candidate in enumerate(planned):
+            when=decision+timedelta(seconds=3*i)
+            staged=reserve_hedge(candidate,when)
+            assert staged["state"]=="reserved_for_review" and staged["confirmed_legs"]==i,staged
+            assert reserve_hedge(candidate,when)["state"]=="pending_reconciliation"
+            observe_fixture(uuid.UUID(staged["attempt_id"]),staged["terms"],
+                int(staged["terms"]["limit_price"]),staged["terms"]["quantity"],when+timedelta(seconds=1))
+        assert reserve_hedge(planned[-1],decision+timedelta(seconds=12))["state"]=="basket_entry_complete"
+        from gb_backend.execution.pg_order_lifecycle import review_confirmed_basket_exit
+        from gb_backend.execution.confirmed_run_review import project_confirmed_review
+        hnow=decision+timedelta(minutes=2)
+        hstate=read_live_run_state(c,u,hedge_run)
+        hids=[uuid.UUID(x["leg_id"]) for x in hstate["legs"]]
+        hmarks=[(basket_minute+2,{("NSE",x["contract_identity"]["groww_symbol"]):
+            10 if x["entry_side"]=="buy" else (80 if x["contract_identity"]["option_type"]=="CE" else 40)
+            for x in hstate["legs"]})]
+        def hedge_review():
+            return review_confirmed_basket_exit(c,u,hedge_run,engine=gb,settings=hedge_settings,
+                leg_ids=hids,bars=hmarks,now=hnow)
+        hclose=hedge_review()
+        assert hclose["state"]=="basket_exit_signal_review" and hclose["reason"]=="Basket TP",hclose
+        assert [x["side"] for x in hclose["legs"]]==["buy","buy","sell","sell"],hclose
+        assert hclose["gross"]=="60",hclose
+        hsamples={k:[(basket_minute+2,v,v,v,v,10)] for k,v in hmarks[0][1].items()}
+        hprojection=project_confirmed_review(c,u,hedge_run,hstate,hsamples,hnow,engine=gb)
+        assert hprojection["state"]=="basket_exit_signal_review" and len(hprojection["candidates"])==4,hprojection
+        choice=hclose["legs"][0]
+        hlimit=dict(account_id=str(account),contract=choice["contract"],side="buy",
+                    quantity=choice["quantity"],limit_price="80",observed_at=hnow)
+        hexit=reserve_next_basket_close(c,u,hedge_run,engine=gb,settings=hedge_settings,
+            leg_ids=hids,bars=hmarks,now=hnow,limit_evidence=hlimit,catalog=hc)
+        assert hexit["state"]=="reserved_for_review" and hexit["terms"]["side"]=="buy",hexit
+        assert not hexit["live_orders_enabled"]
         # Actual first-roll review and two durable reservations. The broker
         # observations are disposable fixtures, not requests or inferred fills.
         from gb_backend.execution.basket_close_coordination import reserve_first_basket_roll
