@@ -220,6 +220,35 @@ def exercise_observed_orders(pools,u,v):
             dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2),catalog)
         except ValueError as exc:assert "awaiting reconciliation" in str(exc)
         else:raise AssertionError("exit staged before confirmed entry")
+    from gb_backend.execution.live_dispatch import (_dispatch_once,claim_dispatch,dispatch_state,
+        record_dispatch_outcome,submit_reserved_live_attempt)
+    # Existing risk policy blocks claiming until explicitly configured.
+    with w.workspace(u) as c:
+        try:claim_dispatch(c,u,attempt_id,uuid.uuid4(),stamp)
+        except Denied as exc:assert str(exc)=="risk_limits_unconfigured"
+        else:raise AssertionError("unconfigured dispatch risk accepted")
+        c.execute(text("""INSERT INTO gb_private.execution_safety(owner_id,account_id,max_quantity,max_gross)
+            VALUES(:u,:a,10,10000)"""),dict(u=u,a=account))
+    send_calls=[]
+    def lost_response(owner,mid,expected):
+        assert (owner,mid,expected)==(u,account,original)
+        # The claim must be visible on a separate transaction BEFORE adapter I/O.
+        with w.workspace(u) as c:
+            assert dispatch_state(c,u,attempt_id)["state"]=="unknown"
+        send_calls.append(expected)
+        raise TimeoutError("fixture lost acknowledgement")
+    try:submit_reserved_live_attempt(w.workspace,u,attempt_id,lost_response,lambda:stamp)
+    except Denied:pass
+    else:raise AssertionError("live gate opened")
+    assert not send_calls
+    assert _dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)["state"]=="unknown"
+    try:_dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)
+    except Denied:pass
+    else:raise AssertionError("duplicate submission allowed")
+    assert len(send_calls)==1
+    with w.workspace(u) as c:
+        assert read_live_run_state(c,u,run_id)["dispatch_states"]=={str(attempt_id):"unknown"}
+        assert read_live_run_state(c,u,run_id)["markers"]==[]
     run_terms=execution_binding(dict(original,order_id="ACTUALFIXTURE"))
     actual=dict(observation(2,"CANCELLED",4),order_binding=run_terms,
         reference=run_terms["reference"],order_id=run_terms["order_id"],
@@ -277,6 +306,19 @@ def exercise_observed_orders(pools,u,v):
     host.reconcile_saved_live_attempt=lambda *args:GrowwMixin.reconcile_saved_live_attempt(host,*args)
     closing=dict(original,reference="GBRUNFIXTURE2",side="sell",quantity=2,limit_price="110")
     closing_terms=execution_binding(dict(closing,order_id="FIXTURERUNEXIT"))
+    ack=dict(reference=closing["reference"],order_id=closing_terms["order_id"],broker_status="OPEN",
+             state="awaiting_reconciliation",confirmed_fill=False,execution_eligible=False)
+    def accept_fixture(owner,mid,expected):
+        assert (owner,mid,expected)==(u,account,closing)
+        return ack
+    assert _dispatch_once(w.workspace,u,exit_id,accept_fixture,lambda:stamp)["state"]=="acknowledged"
+    with w.workspace(u) as c:
+        assert dispatch_state(c,u,exit_id)["acknowledgement"]==ack
+        assert read_live_run_state(c,u,run_id)["legs"][0]["remaining_quantity"]==2
+        assert read_live_run_state(c,u,run_id)["pending_bindings"]==[str(exit_id)]
+    with w.workspace(v) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_claims")).scalar_one()==0
+        assert c.execute(text("SELECT count(*) FROM gb_private.broker_dispatch_outcomes")).scalar_one()==0
     close_fill=dict(observation(2,"OPEN",5),order_binding=closing_terms,
         reference=closing_terms["reference"],order_id=closing_terms["order_id"],
         quantity=2,filled_quantity=1,remaining_quantity=1,filled_notional="110",
@@ -387,7 +429,9 @@ def exercise_observed_orders(pools,u,v):
             try:fn(c,v,ident)
             except Denied:pass
             else:raise AssertionError("cross-owner live run evidence")
-    for sql_statement in ("DELETE FROM gb_private.broker_run_attempts",
+    for sql_statement in ("DELETE FROM gb_private.broker_dispatch_claims",
+                          "UPDATE gb_private.broker_dispatch_outcomes SET outcome='unknown'",
+                          "DELETE FROM gb_private.broker_run_attempts",
                           "UPDATE gb_private.broker_run_attempts SET event_index=0",
                           "UPDATE gb_private.strategy_runs SET status='running' WHERE execution_mode='live'"):
         try:
