@@ -802,7 +802,8 @@ def review_confirmed_basket_exit(c,owner,run_id,*,engine,settings,leg_ids,bars,n
         if not isfinite(float(gross)):return blocked("invalid_basket_mark")
         gross_series.append((row[0],gross))
     square=day+engine.hm(X["time"])
-    if cs.get("time_stop",0)>0:square=min(square,entry+int(cs["time_stop"]))
+    time_stop=int(float(cs.get("time_stop",0) or 0))
+    if time_stop>0:square=min(square,entry+time_stop)
     peak=None
     from .order_intents import validate_confirmed_exit
     for minute,gross in gross_series:
