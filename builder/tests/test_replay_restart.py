@@ -81,15 +81,17 @@ def fixture(directory, phase):
     gb.PaperReplayStore.save = save
     gb.start_replay_supervisor(checkpoint_dir)
     if phase in ("crash", "baseline", "stop", "feed-crash", "feed-baseline", "feed-running-gap", "feed-stale"):
-        gb.paper_start({**({"_test_clock": clock, "_test_sleep": lambda _: None}
-                           if phase in ("feed-running-gap", "feed-stale") else {}), "mode": "live" if live else "replay", "feed": "upstox" if live else None, "settings": {"general": {"min_dte": 0, "tf": 5, "sqoff": "09:22", "capital": 100},
-                                     "cases": []}, "from": gb.day_str(1), "to": gb.day_str(2),
-                        "step": 1, "delay": 10 if phase == "stop" else 0})
+        sid=gb.STORE.save_strategy("local_admin","Saved fixture",{"general":{"min_dte":0,"tf":5,"sqoff":"09:22","capital":100},"cases":[]})
+        gb.paper_start({"strategy_id":sid,"mode":"live" if live else "replay","feed":"upstox" if live else None,
+                        "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":10 if phase=="stop" else 0},
+                       **({"test_clock":clock,"test_sleep":lambda _:None} if phase in ("feed-running-gap","feed-stale") else {}))
     if phase in ("multi-stop","multi-crash"):
-        payload={"mode":"replay","settings":{"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]},
-                 "from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
-        first=gb.paper_start({**payload,"name":"First"})
-        second=gb.paper_start({**payload,"name":"Second"})
+        settings={"general":{"tf":5,"sqoff":"09:22","capital":100},"cases":[]}
+        first_id=gb.STORE.save_strategy("local_admin","First",settings)
+        second_id=gb.STORE.save_strategy("local_admin","Second",settings)
+        payload={"mode":"replay","from":gb.day_str(1),"to":gb.day_str(2),"step":1,"delay":.25}
+        first=gb.paper_start({**payload,"strategy_id":first_id})
+        second=gb.paper_start({**payload,"strategy_id":second_id})
         assert first!=second
         assert gb.paper_status(first)["sess"]["id"]==first
         assert gb.paper_status(second)["sess"]["id"]==second
@@ -222,6 +224,29 @@ class RestartTests(unittest.TestCase):
             self.assertTrue(saved["open"]["open"])
             self.assertEqual(saved["closed"], [])
             self.assertEqual([e["k"] for e in saved["events"]], ["ENTRY"])
+
+    def test_saved_library_only_and_owner_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=gb.SQLiteStore(os.path.join(directory,"app.db"))
+            settings={"general":{"tf":5,"capital":100},"cases":[]}
+            own=store.save_strategy("local_admin","Saved",settings,inst="N50")
+            other=store.create_user("Other")
+            foreign=store.save_strategy(other,"Private",settings,inst="N50")
+            deleted=store.save_strategy("local_admin","Deleted",settings,inst="N50")
+            store.delete_strategy("local_admin",deleted)
+            wrong=store.save_strategy("local_admin","Wrong instrument",settings,inst="BN")
+            with unittest.mock.patch.object(gb,"STORE",store), unittest.mock.patch.object(gb,"DATA",{"src":{"inst":"N50"}}), unittest.mock.patch.object(gb,"get_current_user",return_value="local_admin"), unittest.mock.patch.object(gb,"_paper_start",return_value="run") as start:
+                for request in ({"settings":settings},{"strategy_id":own,"settings":settings},
+                                {"strategy_id":foreign},{"strategy_id":deleted},{"strategy_id":wrong},
+                                {"strategy_id":"missing"},{"strategy_id":own,"_test_clock":True}):
+                    with self.subTest(request=request), self.assertRaises(ValueError):
+                        gb.paper_start(request)
+                start.assert_not_called()
+                self.assertEqual(gb.paper_start({"strategy_id":own,"mode":"replay"}),"run")
+                resolved=start.call_args.args[0]
+                self.assertEqual(resolved["settings"],settings)
+                self.assertEqual(resolved["name"],"Saved")
+                self.assertEqual(start.call_args.kwargs,{"library_owner":"local_admin"})
 
     def test_explicit_supported_provider_required(self):
         for name in (None, "", "kotak", [], True):

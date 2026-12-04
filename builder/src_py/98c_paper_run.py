@@ -234,9 +234,33 @@ REPLAY_SLOTS = {}
 PAPER_CONTROL = threading.RLock()
 
 
-def paper_start(payload):
+def paper_start(payload, *, test_clock=None, test_sleep=None):
+    """New local Paper runs accept only an explicitly saved owner-scoped strategy."""
+    allowed = {"strategy_id", "mode", "from", "to", "step", "delay", "band",
+               "feed", "kill_loss", "kill_feed"}
+    if not isinstance(payload, dict) or set(payload)-allowed:
+        raise ValueError("Start Paper from a saved Strategy Library item; raw settings are not accepted")
+    sid = payload.get("strategy_id")
+    if not isinstance(sid, str) or not 1 <= len(sid) <= 128:
+        raise ValueError("Select a saved Strategy Library item")
     with PAPER_CONTROL:
-        return _paper_start(payload)
+        owner = get_current_user()
+        if STORE is None:
+            raise ValueError("Strategy Library unavailable")
+        saved = STORE.get_strategy(owner, sid)
+        if not saved or saved.get("deleted_at"):
+            raise ValueError("Saved strategy not found")
+        inst = (DATA.get("src") or {}).get("inst", "")
+        if saved.get("inst") and saved["inst"] != inst:
+            raise ValueError("Saved strategy instrument differs from the loaded dataset")
+        settings = saved.get("settings")
+        if (not isinstance(settings, dict) or not isinstance(settings.get("general"), dict)
+                or not isinstance(settings.get("cases"), list)):
+            raise ValueError("Invalid saved strategy settings")
+        request = dict(payload, settings=copy.deepcopy(settings), name=saved["name"])
+        if test_clock is not None:
+            request.update(_test_clock=test_clock, _test_sleep=test_sleep or (lambda _:None))
+        return _paper_start(request, library_owner=owner)
 
 
 def start_bound_paper_run(owner, route, feed, store, dataset, instrument, strategy_id, settings,
@@ -365,10 +389,12 @@ def bound_basket_dynamic(st):
     return sorted(windows)
 
 
-def _paper_start(payload, *, trusted=None):
+def _paper_start(payload, *, trusted=None, library_owner=None):
     if PAPER["thread"] is not None and PAPER["thread"].is_alive():
         raise ValueError("একটি পেপার সেশন চলছে — আগে থামান")
-    uid = trusted["owner"] if trusted is not None else get_current_user()
+    uid = trusted["owner"] if trusted is not None else library_owner
+    if uid is None:
+        raise ValueError("Saved Strategy Library selection required")
     mode = payload.get("mode", "replay")
     if mode not in ("replay", "live"):
         raise ValueError("Unknown paper feed mode")
@@ -426,6 +452,11 @@ def _paper_start(payload, *, trusted=None):
                     _bound_feed=trusted["feed"],_checkpoint_store=trusted["store"],
                     _route_binding={"authority":"postgresql","provider":"groww","owner":uid,
                                     "instrument":sess["inst"],"route":trusted["route"]})
+    if trusted is None:
+        sess.update(execution_mode="paper", strategy_id=payload["strategy_id"],
+                    strategy_revision=hashlib.sha256(json.dumps(st, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
+                    live_orders_enabled=False, execution_eligible=False)
     if mode == "live":
         sess["feed_binding"] = paper_feed_binding(sess)
     if payload.get("_test_clock"):

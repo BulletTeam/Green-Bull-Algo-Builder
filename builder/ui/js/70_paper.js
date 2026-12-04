@@ -1,5 +1,5 @@
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {strategyId: '', library: [], selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
 function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
 function updatePaperSessions(r) {
@@ -34,12 +34,12 @@ function paperPoll() {
 function renderPaper() {
   const root = window.PP_ROOT || $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
-    h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
+    h('div', {class: 'note'}, 'শুধু Strategy Library-তে সংরক্ষিত স্ট্র্যাটেজি একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   const gen=++PP.generation;
-  PP.selected='';
-  api(paperStatusPath()).then(r => { if(gen!==PP.generation)return; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
+  PP.selected=''; PP.strategyId=''; PP.library=[];
+  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
@@ -48,7 +48,13 @@ function drawPaperForm() {
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
   ms.addEventListener('change', () => { PP.mode = ms.value; drawPaperForm(); });
-  const box = h('div', {class: 'body'}, F('মোড', ms));
+  const chosen = h('select', {'aria-label':'Saved strategy'}, h('option',{value:''},'Strategy Library থেকে বাছুন'),
+    PP.library.map(item=>h('option',{value:item.id},item.name)));
+  chosen.value=PP.strategyId;
+  chosen.onchange=()=>{PP.strategyId=chosen.value;};
+  const box = h('div', {class: 'body'}, F('সংরক্ষিত স্ট্র্যাটেজি', chosen), F('মোড', ms));
+  if(!PP.library.length)box.append(h('div',{class:'note'},'প্রথমে Strategy Library-তে স্ট্র্যাটেজি Save করুন।'));
+  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!PP.library.some(x=>x.id===PP.strategyId))PP.strategyId='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
   if (PP.mode === 'replay') {
     const a = h('input', {type: 'date', value: PP.from}), b = h('input', {type: 'date', value: PP.to});
     a.addEventListener('change', () => PP.from = a.value); b.addEventListener('change', () => PP.to = b.value);
@@ -76,11 +82,12 @@ function drawPaperForm() {
   }
   box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
+    if (!PP.strategyId || !PP.library.some(item=>item.id===PP.strategyId)) { alert('Strategy Library থেকে সংরক্ষিত স্ট্র্যাটেজি বাছুন'); return; }
     if(PP.starting)return;
     PP.starting=true; e.currentTarget.disabled=true;
     const btn=e.currentTarget;
     let r;
-    try { r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: PP.strategyId, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
     catch(err) { alert(String(err)); return; }
     finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
