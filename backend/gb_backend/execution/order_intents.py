@@ -276,7 +276,7 @@ def project_observed_leg(account,entry,exits):
     entry_side=terms["side"]
     if entry_side not in ("buy","sell"):raise ValueError("invalid entry side")
     seen=set();seen_fills=set();seen_exchange=set();versions={}
-    position=None;pending=[];last_entry=None;exit_fills=[]
+    position=None;pending=[];last_entry=None;exit_fills=[];exit_attempts=[]
     terminal=("filled","cancelled","rejected")
     for index,row in enumerate([entry]+exits):
         bid=row["binding_id"]
@@ -292,10 +292,24 @@ def project_observed_leg(account,entry,exits):
         if o is None:
             if version is not None:raise ValueError("missing observed version")
             pending.append(str(bid))
+            if index:
+                exit_attempts.append(dict(binding_id=str(bid),event_index=index,state="unobserved",
+                    requested_quantity=t["quantity"],filled_quantity=None,unfilled_requested_quantity=None,
+                    filled_notional=None,average_fill_price=None,observation_version=None,terminal=False))
             continue
         if type(version) is not int or not 1<=version<=2048:raise ValueError("invalid observed version")
         reconcile_order_observation(t,account,o)
         if o["state"] not in terminal:pending.append(str(bid))
+        if index:
+            with localcontext() as ctx:
+                ctx.prec=40
+                filled=Decimal(o["filled_notional"])
+                average=filled/o["filled_quantity"] if o["filled_quantity"] else None
+            exit_attempts.append(dict(binding_id=str(bid),event_index=index,state=o["state"],
+                requested_quantity=t["quantity"],filled_quantity=o["filled_quantity"],
+                unfilled_requested_quantity=o["remaining_quantity"],filled_notional=format(filled,"f"),
+                average_fill_price=format(average,"f") if average is not None else None,
+                observation_version=version,terminal=o["state"] in terminal))
         for f in o["fills"]:
             exid=(t["exchange"],f["exchange_trade_id"])
             if f["fill_id"] in seen_fills or exid in seen_exchange:
@@ -320,6 +334,7 @@ def project_observed_leg(account,entry,exits):
     return dict(result,source="selected_broker_fill_observations",account_id=str(account),
                 contract=dict(zip(("exchange","segment","symbol","product","session_day"),identity)),
                 entry_side=entry_side,observation_versions=versions,pending_bindings=pending,
+                exit_attempts=exit_attempts,
                 state="awaiting_reconciliation" if pending else "open" if totals["remaining_quantity"] else "flat",
                 confirmed_quantity_for_review=0 if pending else totals["remaining_quantity"],
                 complete_account_position=False,fees_included=False,execution_eligible=False,
