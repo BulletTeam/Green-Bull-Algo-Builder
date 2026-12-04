@@ -1,5 +1,7 @@
 # Green Bull Algo Builder — কোড-মানচিত্র
 
+**Canonical feature checklist:** [MASTER_BLUEPRINT.md](../MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items; existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
+
 **Development handover:** Read [AGENTS.md](../AGENTS.md) and [DEVELOPMENT_STATUS.md](../DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
 
 **নিয়ম:** `algo_builder.py` জেনারেটেড, হাতে এডিট করবেন না। এডিট করুন `src_py/` ও `ui/`-এর ছোট ফাইলে, তারপর `python make.py`।
