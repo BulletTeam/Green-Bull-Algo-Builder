@@ -64,6 +64,11 @@ def record_dispatch_outcome(c,owner,attempt_id,claim_id,ack=None):
     if claim!=claim_id or not isinstance(claim_id,UUID):raise Denied("dispatch_claim_mismatch")
     ack=normalize_ack(attempt["terms"],ack) if ack is not None else None
     outcome="unknown" if ack is None else "acknowledged"
+    if ack is not None:
+        bound=q(c,"""SELECT terms FROM gb_private.broker_order_bindings
+          WHERE owner_id=:u AND binding_id=:a""",u=owner,a=attempt_id).scalar()
+        if bound is not None and (bound["reference"]!=ack["reference"] or bound["order_id"]!=ack["order_id"]):
+            raise ValueError("dispatch acknowledgement identity conflict")
     prior=q(c,"""SELECT outcome,acknowledgement FROM gb_private.broker_dispatch_outcomes
         WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt_id).mappings().first()
     result=dict(outcome=outcome,acknowledgement=ack)
