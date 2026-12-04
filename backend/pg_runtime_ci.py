@@ -1051,7 +1051,28 @@ def exercise_observed_orders(pools,u,v):
         initial=review_initial_live_entry(c,u,hedge_run,engine=gb,dataset=hd,route=route,
             contracts=hcontracts,now=decision)
         assert initial["state"]=="initial_entry_signal_review" and initial["mixed_roll_enabled"],initial
-        from gb_backend.execution.live_reconciliation import reserve_next_saved_live_action
+        # Real PG ledger + shared coordinator: the server can preview a pristine
+        # run without inventing a fill, reserving an order or enabling live POST.
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gb_backend.execution.live_reconciliation import (
+            reserve_next_saved_live_action,supervise_saved_live_run,_saved_market_scope,_minute)
+        @contextmanager
+        def fixture_workspace(owner):
+            assert owner==u
+            yield c
+        host=SimpleNamespace(paper_worker_workspace=fixture_workspace,
+            groww_sessions=SimpleNamespace(clock=lambda:decision))
+        _,_,_,fence=_saved_market_scope(c,u,hedge_run)
+        bundle=dict(engine=gb,route=route,catalog=hc,samples={},spot_samples=None,
+            dataset=hd,contracts=hcontracts)
+        with patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",
+                   return_value=(bundle,fence,_minute(decision))):
+            supervised=supervise_saved_live_run(host,u,hedge_run)
+        assert supervised["state"]=="candidate_ready" and supervised["candidate_count"]==1,supervised
+        assert supervised["live_orders_enabled"] is False
+        assert read_live_run_state(c,u,hedge_run)["recorded_attempts"]==0
         def next_action(when,limit=None,rows=None,spot=None,ds=None,contracts=None,selected_route=route):
             return reserve_next_saved_live_action(c,u,hedge_run,engine=gb,route=selected_route,now=when,
                 catalog=hc,samples=rows or {},spot_samples=spot,dataset=ds,contracts=contracts,

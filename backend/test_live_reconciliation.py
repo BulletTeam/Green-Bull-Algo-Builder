@@ -156,3 +156,119 @@ class TestLiveReconciliation(unittest.TestCase):
                       side_effect=[preview,dict(preview,candidate=dict(candidate,quantity=6))]) as reserve:
             self.assertEqual(run(lambda:now)["state"],"execution_decision_changed")
             self.assertEqual(reserve.call_count,2)
+
+
+    def test_full_worker_selects_empty_observation_runs(self):
+        worker=LiveReconciliation(self.auth,clock=self.worker.clock,owner_page=lambda after:[self.a],
+            review_live=True,full_review=True)
+        with patch("gb_backend.execution.live_reconciliation.next_live_review_run",return_value=self.run) as lookup, \
+                patch("gb_backend.execution.live_reconciliation.supervise_saved_live_run") as supervise:
+            self.assertEqual(worker.review_cycle(),"reviewed")
+            self.assertTrue(lookup.call_args.kwargs["include_empty"])
+            supervise.assert_called_once_with(self.auth,self.a,self.run)
+        with self.assertRaises(ValueError):
+            LiveReconciliation(self.auth,full_review=True)
+
+    def test_supervisor_pending_first_and_readonly_checkpoint(self):
+        from gb_backend.execution.live_reconciliation import supervise_saved_live_run,_minute
+        now=self.worker.clock()
+        self.auth.groww_sessions=SimpleNamespace(clock=lambda:now)
+        row={"instrument":"N50","route_binding":{}}
+        state={"session_day":"2026-12-04","pending_bindings":[str(self.attempt)],"account_id":str(self.b)}
+        fence=(1,"digest")
+        with patch("gb_backend.execution.live_reconciliation._saved_market_scope",return_value=(row,{},state,fence)), \
+                patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle") as prepare:
+            self.assertEqual(supervise_saved_live_run(self.auth,self.a,self.run)["state"],"pending_reconciliation_observed")
+            self.auth.reconcile_saved_live_attempt.assert_called_once_with(self.a,self.run,self.attempt)
+            prepare.assert_not_called()
+        state=dict(state,pending_bindings=[])
+        with patch("gb_backend.execution.live_reconciliation._saved_market_scope",return_value=(row,{},state,fence)), \
+                patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",return_value=({},fence,_minute(now))), \
+                patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                      return_value={"state":"fresh_execution_limit_required","candidate":{"side":"buy"}}) as preview, \
+                patch("gb_backend.execution.pg_order_lifecycle.record_live_review_checkpoint",return_value=True) as checkpoint:
+            result=supervise_saved_live_run(self.auth,self.a,self.run)
+            self.assertEqual(result["state"],"candidate_ready")
+            self.assertEqual(result["candidate_count"],1)
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertNotIn("limit_evidence",preview.call_args.kwargs)
+            self.assertEqual(checkpoint.call_args.args[-1]["candidates"],[{}])
+
+    def test_certification_cycle_never_retries_pending_or_stale_attempt(self):
+        from gb_backend.execution.live_reconciliation import _drive_certification_cycle
+        from datetime import timedelta
+        now=self.worker.clock()
+        terms={"reference":"fixture"}
+        state={"pending_bindings":[]}
+        pending={"pending_bindings":[str(self.attempt)]}
+        quote=Mock(return_value={"observed_at":now})
+        submit=Mock()
+        reconcile=Mock()
+        def reserve(workspace,owner,run,**kw):
+            kw["read_limit"](owner,self.b,{})
+            return {"state":"reserved_for_review","attempt_id":str(self.attempt),"terms":terms}
+        def drive(clock):
+            return _drive_certification_cycle(self.auth.paper_worker_workspace,self.a,self.run,clock=clock,
+                bundle={},read_limit=quote,submit_fixture=submit,reconcile=reconcile)
+        with patch("gb_backend.execution.pg_order_lifecycle.read_live_run_state",side_effect=[state,pending,pending]), \
+                patch("gb_backend.execution.pg_order_lifecycle.read_live_attempt",return_value={"run_id":self.run,"terms":terms}), \
+                patch("gb_backend.execution.live_reconciliation.coordinate_saved_live_action",side_effect=reserve) as coordinator, \
+                patch("gb_backend.execution.live_dispatch.dispatch_state",return_value={"state":"not_claimed"}), \
+                patch("gb_backend.execution.live_dispatch._dispatch_once",return_value={"state":"unknown"}) as dispatch:
+            self.assertEqual(drive(lambda:now)["state"],"dispatch_unknown")
+            self.assertEqual(drive(lambda:now)["state"],"reconciliation_observed")
+            dispatch.assert_called_once()
+            coordinator.assert_called_once()
+            reconcile.assert_called_once_with(self.a,self.run,self.attempt)
+        with patch("gb_backend.execution.pg_order_lifecycle.read_live_run_state",side_effect=[state,pending]), \
+                patch("gb_backend.execution.pg_order_lifecycle.read_live_attempt",return_value={"run_id":self.run,"terms":terms}), \
+                patch("gb_backend.execution.live_reconciliation.coordinate_saved_live_action",side_effect=reserve), \
+                patch("gb_backend.execution.live_dispatch.dispatch_state",return_value={"state":"not_claimed"}), \
+                patch("gb_backend.execution.live_dispatch._dispatch_once") as dispatch:
+            ticks=iter((now,now+timedelta(seconds=6)))
+            self.assertEqual(drive(lambda:next(ticks))["state"],"reserved_requires_reconciliation")
+            dispatch.assert_not_called()
+
+    def test_bundle_reuses_paper_feed_and_historical_contracts(self):
+        from gb_backend.execution.live_reconciliation import prepare_saved_live_bundle,_minute
+        now=self.worker.clock()
+        minute=_minute(now)
+        opening=minute-minute%1440+555
+        rows=[(t,100,101,99,100,10) for t in range(opening,minute)]
+        key=("CE",25000.0)
+        ls=Mock()
+        ls.contracts={key:("NSE-TEST",50)}
+        ls.contract_key.return_value=key
+        ls.spot=rows
+        ls.opt={key:rows}
+        ls.refresh.return_value=True
+        ls.build.return_value="dataset"
+        engine=Mock()
+        engine.replay_dataset_digest.return_value="digest"
+        engine.LiveState.return_value=ls
+        engine.bound_basket_offsets.return_value=[("CE",0,"near")]
+        engine.bound_basket_dynamic.return_value=[]
+        feed=Mock(strict_complete=True,exchange="NSE",catalog={},mapping={"options":[]})
+        feed.has_token.return_value=True
+        self.auth.groww_sessions=SimpleNamespace(clock=lambda:now)
+        self.auth.paper_warmup=Mock(return_value=(engine,"warmup"))
+        self.auth._bound_paper_credentials=Mock()
+        self.auth._make_bound_paper_feed=Mock(return_value=feed)
+        row={"instrument":"N50","route_binding":{},"dataset_digest":"digest"}
+        state={"session_day":"2026-12-04","pending_bindings":[],"legs":[{"contract_identity":{
+            "option_type":"CE","strike":25000,"expiry":"2026-12-10","groww_symbol":"NSE-TEST","lot_size":50}}]}
+        fence=(1,"digest")
+        with patch("gb_backend.execution.live_reconciliation._saved_market_scope",return_value=(row,{},state,fence)), \
+                patch("gb_backend.execution.live_reconciliation._bound_live_data",return_value=(self.b,"ucc","env","issued")), \
+                patch("gb_backend.execution.pg_order_lifecycle._normalized_review_settings",return_value=({"general":{"min_dte":0}},[{}])):
+            bundle,actual,stamp=prepare_saved_live_bundle(self.auth,self.a,self.run,now)
+            self.assertEqual((actual,stamp),(fence,minute))
+            self.assertEqual(bundle["dataset"],"dataset")
+            self.assertEqual(bundle["samples"][("NSE","NSE-TEST")],rows)
+            self.assertEqual(ls.hold_keys,{key})
+            ls.contracts[key]=("WRONG",50)
+            with self.assertRaisesRegex(Denied,"saved_contract_mapping_changed"):
+                prepare_saved_live_bundle(self.auth,self.a,self.run,now)
+            engine.replay_dataset_digest.return_value="changed"
+            with self.assertRaisesRegex(Denied,"warmup_digest_changed"):
+                prepare_saved_live_bundle(self.auth,self.a,self.run,now)

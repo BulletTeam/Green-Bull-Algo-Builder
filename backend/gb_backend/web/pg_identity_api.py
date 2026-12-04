@@ -19,14 +19,16 @@ def app_factory():
     async def lifespan(app):
         worker=None
         try:
-            live=os.environ.get("GB_LIVE_RECONCILIATION")=="readonly"
+            review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
+            full=review_mode=="full_readonly"
+            live=os.environ.get("GB_LIVE_RECONCILIATION")=="readonly" or full
             paper=os.environ.get("GB_PAPER_RECOVERY")=="auto"
-            review=os.environ.get("GB_LIVE_STRATEGY_REVIEW")=="readonly"
-            if paper and not callable(getattr(auth,"paper_warmup",None)):
-                raise RuntimeError("Automatic Paper recovery requires PostgreSQL warmup")
+            review=review_mode in ("readonly","full_readonly")
+            if (paper or full) and not callable(getattr(auth,"paper_warmup",None)):
+                raise RuntimeError("Automatic recovery and full strategy review require PostgreSQL warmup")
             if live or paper or review:
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
-                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review)
+                worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review,full_review=full)
                 worker.start()
             yield
         finally:
