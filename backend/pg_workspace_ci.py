@@ -41,6 +41,8 @@ def exercise_workspace(pools,directory):
         copied=post(b,library+"/import",{"code":original["code"]})
         assert copied["code"]!=original["code"] and copied["strategy_id"]!=original["strategy_id"]
         assert copied["snapshot_hash"]==original["snapshot_hash"] and not copied["is_public"]
+        post(b,library+"/export",{"strategy_id":original["strategy_id"]},404)
+        assert post(b,library+"/export",{"strategy_id":copied["strategy_id"]})["settings"]==settings
         assert b.get(library).json()["items"]==[copied]
         from pg_paper_start import selected_template
         with auth.workspace(b.cookies["__Host-gb_session"]) as (c,owner):
@@ -645,6 +647,13 @@ def exercise_workspace(pools,directory):
             post(a,start_path,start_body,404)
             post(new,start_path,{**start_body,"snapshot_hash":"c"*64},404)
             post(new,start_path,{**start_body,"execution_mode":"live"},400)
+            post(new,start_path,start_body,404)
+            archive_body={k:v for k,v in start_body.items() if k!="route"}
+            post(a,"/api/workspace/strategies/adopt",archive_body,404)
+            adopted=post(new,"/api/workspace/strategies/adopt",archive_body)
+            assert post(new,"/api/workspace/strategies/adopt",archive_body)==adopted
+            start_body={k:adopted[k] for k in ("source_id","strategy_id","snapshot_hash")}
+            start_body["route"]=worker_body
             post(new,start_path,start_body,400)
             assert not new.get("/api/workspace/trading/templates").json()["warmup_configured"]
             with patch("groww_builder_feed.verify_account",return_value="synthetic-issued-token"), \
@@ -658,7 +667,7 @@ def exercise_workspace(pools,directory):
                     actual.pause=lambda _:None
                     return owner,route,actual
                 from uuid import uuid5
-                expected_strategy=str(uuid5(source_id,strategy_id))
+                expected_strategy=adopted['strategy_id']
                 fresh.paper_warmup=lambda inst:(gb,D)
                 actual_start=fresh.start_bound_paper_run
                 def timed_start(*args,**kwargs):

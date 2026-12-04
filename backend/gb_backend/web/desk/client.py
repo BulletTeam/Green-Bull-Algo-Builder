@@ -218,10 +218,24 @@ function renderStrategyLibrary(result,templates){
   const toggle=node('button',s.is_public?'Make private':'Make public');toggle.type='button';
   toggle.onclick=()=>{if(!confirm(s.is_public?'Prevent new imports of this code?':'Allow other signed-in users to copy this strategy revision?'))return;
    libraryMutation('visibility',{strategy_id:s.strategy_id,is_public:!s.is_public,visibility_revision:s.visibility_revision},toggle);};
-  row.append(copy,toggle);items.append(row);
+  const load=node('button','Load settings');load.type='button';
+  load.onclick=async()=>{
+   const gen=epoch;load.disabled=true;
+   try{
+    const v=await api('/api/workspace/strategies/export',{strategy_id:s.strategy_id});
+    if(gen!==epoch)return;
+    $('libraryName').value=v.name;$('libraryInstrument').value=v.instrument;
+    $('librarySettings').value=JSON.stringify(v.settings,null,2);
+    $('librarySave').closest('details').open=true;
+    $('libraryStatus').textContent='Saved settings loaded. Copy to Builder or save changes as a new private revision.';
+    $('librarySettings').focus();
+   }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
+   finally{if(gen===epoch&&load.isConnected)load.disabled=false;}
+  };
+  row.append(copy,toggle,load);items.append(row);
  }
  if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
- const legacy=templates.filter(s=>!s.code);
+ const legacy=templates;
  if(legacy.length)archive.append(node('h4','Previously saved archive strategies'));
  for(const s of legacy){
   const row=node('article',s.name+' · '+s.instrument);
@@ -280,11 +294,11 @@ async function refreshTradingRuns(){
   if(gen!==epoch||rev!==tradingRevision)return;
   const [t,library]=await Promise.all([api('/api/workspace/trading/templates'),api('/api/workspace/strategies')]);
   if(gen!==epoch||rev!==tradingRevision)return;
-  renderStrategyLibrary(library,t.items);
+  renderStrategyLibrary(library,t.archived_items||[]);
   const selected=tradingTemplates[Number($('tradingTemplate').value)-1];
   tradingTemplates=t.items;tradingWarmup=t.warmup_configured===true;
   $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
-  tradingTemplates.forEach((s,j)=>$('tradingTemplate').append(new Option(s.name+' · '+s.instrument+(s.code?' · '+s.code:' · Saved archive'),String(j+1))));
+  tradingTemplates.forEach((s,j)=>$('tradingTemplate').append(new Option(s.name+' · '+s.instrument+' · '+s.code,String(j+1))));
   const index=selected?tradingTemplates.findIndex(s=>s.source_id===selected.source_id&&s.strategy_id===selected.strategy_id&&s.snapshot_hash===selected.snapshot_hash):-1;
   if(index>=0)$('tradingTemplate').value=String(index+1);
   if(!tradingWarmup)$('tradingStartStatus').textContent='Host one-minute warm-up source not configured.';

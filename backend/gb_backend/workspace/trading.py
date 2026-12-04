@@ -130,12 +130,17 @@ class TradingMixin:
 
     def adopt_library_strategy(self,token,b):
         from ..strategy.pg_strategy_library import adopt,own_selected
-        from ..strategy.pg_paper_start import selected_template
+        from ..strategy.pg_paper_start import archive_selected
         with self.workspace(token) as (c,owner):
             if own_selected(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"]):
                 raise Denied("already_in_library")
-            template=selected_template(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
+            template=archive_selected(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"])
             return adopt(c,owner,b["source_id"],b["strategy_id"],b["snapshot_hash"],template)
+
+    def export_library_strategy(self,token,b):
+        from ..strategy.pg_strategy_library import export_owned
+        with self.workspace(token) as (c,owner):
+            return export_owned(c,owner,b["strategy_id"])
 
     def set_strategy_visibility(self,token,b):
         from ..strategy.pg_strategy_library import visibility

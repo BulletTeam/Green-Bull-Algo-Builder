@@ -78,6 +78,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/strategies/adopt']=('adopt_library_strategy',{'source_id','strategy_id','snapshot_hash'})
         post_ops['/api/workspace/strategies/visibility']=('set_strategy_visibility',{'strategy_id','is_public','visibility_revision'})
         post_ops['/api/workspace/strategies/import']=('import_strategy_code',{'code'})
+        post_ops['/api/workspace/strategies/export']=('export_library_strategy',{'strategy_id'})
 
     if operational and hasattr(auth,'bound_paper_runs'):
         get_ops['/api/workspace/trading/runs']='bound_paper_runs'

@@ -93,6 +93,14 @@ def import_code(c,owner,code):
     if row is None:raise Denied("not_found")
     return save(c,owner,row["name"],row["instrument"],row["settings"])
 
+def export_owned(c,owner,strategy_id):
+    try:sid=UUID(strategy_id)
+    except (TypeError,ValueError,AttributeError):raise Denied("invalid_id") from None
+    row=_q(c,f"""SELECT {FIELDS},settings FROM gb_private.strategy_library
+       WHERE owner_id=:u AND strategy_id=:sid""",u=owner,sid=sid).mappings().first()
+    if row is None:raise Denied("not_found")
+    return {**_public(row),"settings":row["settings"]}
+
 def own_selected(c,owner,source_id,strategy_id,snapshot_hash):
     if source_id!=strategy_id:return None
     try:sid=UUID(source_id)
