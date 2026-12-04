@@ -18,7 +18,7 @@ def default_case(i=1):
         "time_stop": 0,
         "trigger": "cond", "entry_time": "09:20",
         "basket": {"mtm_sl": 0, "mtm_tp": 0, "on_leg_sl": "none", "reentry": 0, "lock_at": 0, "lock_to": 0, "trail_step": 0, "trail_lock": 0,
-                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10},
+                   "adjust": False, "adj_ratio": 2.0, "adj_delta": 0.0, "adj_max": 2, "auto_hedge": False, "hedge_prem": 10, "adjust_search_steps":5},
         "legs": None,
         "tg": {"on": False, "unit": "pct", "t1": {"val": 20, "qty": 50}, "t2": {"on": False, "val": 40, "qty": 25},
                "a1": {"mode": "be", "val": 5}, "a2": {"mode": "t1"}},
@@ -208,6 +208,7 @@ def norm_settings(inp):
         except (TypeError, ValueError):
             bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
         bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
+        bk["adjust_search_steps"]=basket_search_steps(bk.get("adjust_search_steps",5))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
