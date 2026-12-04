@@ -286,12 +286,16 @@ def exercise_observed_orders(pools,u,v):
         minute=(stamp.astimezone(IST).date()-datetime(1970,1,1).date()).days*1440+601
         def review(bars,**kw):
             return review_confirmed_single_leg_exit(c,u,run_id,leg_id,engine=gb,
-                settings=review_settings,contract=contract,bars=bars,now=stamp+timedelta(minutes=2),**kw)
-        decision=review([(minute,100.,109.,99.,108.)])
+                settings=review_settings,contract=contract,bars=bars,
+                now=kw.pop("now",stamp+timedelta(minutes=5)),**kw)
+        complete=[(minute+i,100.,108.,99.,108.) for i in range(4)]
+        triggered=complete[:-1]+[(minute+3,100.,109.,99.,108.)]
+        assert review(complete[:1],now=stamp+timedelta(minutes=2))["state"]=="broker_evidence_after_review"
+        decision=review(triggered)
         assert decision["state"]=="exit_signal_review" and decision["quantity"]==2,decision
         assert decision["side"]=="sell" and decision["entry_price"]==99
         assert abs(decision["target"]-108.9)<1e-8 and not decision["live_orders_enabled"]
-        waiting=review([(minute,100.,108.,99.,108.)])
+        waiting=review(complete)
         assert waiting["state"]=="awaiting_exit_signal" and waiting["quantity"]==0
         assert review([])["state"]=="incomplete_post_fill_bars"
         assert read_live_run_state(c,u,run_id)==state
