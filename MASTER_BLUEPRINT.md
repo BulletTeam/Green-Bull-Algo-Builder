@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 16/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 18/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -57,7 +57,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-02-01** — Market overview: indices, breadth, sectors, watchlists and verified market status.
 - [x] **GB-02-02** — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
 - [ ] **GB-02-03** — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
-- [ ] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
+- [x] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
 - [ ] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
 - [ ] **GB-02-06** — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
 - [ ] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
@@ -83,7 +83,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
 - [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
-- [ ] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
+- [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
 
 - [ ] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
 - [ ] **GB-03-15** — Docked research tools inherit the current typed Lab master selection by default, including newly added tools; each has a context header, evidence and loading/error/unknown states. Explicitly pinned or independently overridden tools retain their own context and display that override. No silent propagation across Labs. Multiple tool instances can coexist; reuse canonical chart and data/math engines.
@@ -286,6 +286,10 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 **GB-03 modular Lab candidate evidence (PR #164):** Seven actual tool adapters, independent tabs and master selection, blank canvas, drag/tap docking, weighted observed portfolio calculation, saved-strategy configuration review, plain notes, shared stored charts/metrics and revisioned owner-scoped layout persistence. Combined CI pending; exact contract selection, full toolbox, spreadsheet and wider acceptance remain open.
 
+**Merged PR #164 evidence:** Exact head `f31dcae335db44c8602098d07d362eb23d6ca093` passed Integrated 47505350323 and Android 47505350391, merged at `3c26d928e1fdf87e2cc709bd8236fd75e821cae9`. GB-02-04 basic reproducible stored-data scanner and GB-03-13 reproducible canonical research report export now certified at their stated software scope. Advanced scan, actual derivatives/market-wide coverage and complete modular Lab acceptance remain open.
+
+**Workspace analytics and sheet candidate:** Branch `feat/lab-analytics-sheet` extends the existing dock with listed index contract metadata, user-assumed option model/Greeks/payoff/IV/time sensitivity and intrinsic/time-value panels using shared Builder math, portfolio matched-interval correlation and concentration/stress, bounded editable spreadsheet with safe formulas and selected-member data functions, and persistent cells/option research assumptions. No observed premium or live chain quotes, full spreadsheet or actual broker portfolio coverage claimed; exact combined CI pending.
+
 ## Completion evidence log
 
 | Feature ID | Merged commit / PR | Exact CI and relevant runtime evidence | Date |
@@ -307,3 +311,6 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 | GB-03-07 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Five independent observed-data readings fused without strategy input; available/unknown separation and price-volume/regime conclusions; five-reading and sparse-sample tests, disposable RELIANCE evidence recorded in DEVELOPMENT_STATUS. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
 | GB-14-01 | [#162](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/162) | Versioned Flutter fresh-launch modal gates both launch paths, no server effects; widget cold-launch/back/barrier and launch tests; [Android exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47495581610) | 2026-12-05 |
 | GB-14-02 | [#162](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/162) | Responsive authenticated notice list, unread badge, severity/category/time/mode, persistent read/unread, cursor history and authorized run link; PostgreSQL owner isolation and browser tests [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47495581598) | 2026-12-05 |
+
+| GB-02-04 | [#164](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/164) | Nested reproducible shared-math daily criteria, immutable owner-scoped saved scans, source timestamps and condition evidence, SQL/HTTP and browser regressions; [Integrated exact-head](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47505350323) | 2026-12-05 |
+| GB-03-13 | [#164](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/164) | Server-computed immutable research reports with canonical SHA-256 and original JSON bytes, provenance/limitations, exact retrieval validation and JSON export; [Integrated exact-head](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47505350323) | 2026-12-05 |

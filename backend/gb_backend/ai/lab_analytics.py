@@ -1,0 +1,163 @@
+"""Read-only research analytics using existing Builder pricing and research math.
+
+Catalog metadata is not a quote or order authority. Model prices and entry prices
+are user assumptions, not observed premiums. Nothing here can execute a trade.
+"""
+from datetime import datetime, date, timedelta, timezone
+from decimal import Decimal, InvalidOperation, localcontext
+from threading import Lock
+from time import monotonic
+from pathlib import Path
+import math
+import sys
+from .research_evidence import relationships
+from .lab_layout import portfolio
+
+_LOCK=Lock()
+_CACHE=None
+IST=timezone(timedelta(hours=5,minutes=30))
+INDEXES={"NIFTY":("NSE","NIFTY"),"BANKNIFTY":("NSE","BANKNIFTY"),"SENSEX":("BSE","SENSEX")}
+
+def catalog_groups(underlying,catalog,now):
+    from groww_paper_mapping import _resolve_option_groups
+    if underlying not in INDEXES:raise ValueError("unsupported index")
+    exchange,symbol=INDEXES[underlying]
+    spots=[x for x in catalog.values() if (x["exchange"],x["segment"],x["trading_symbol"],x["instrument_type"])==(exchange,"CASH",symbol,"INDEX")]
+    if len(spots)!=1:raise ValueError("ambiguous underlying")
+    local=now.astimezone(IST)
+    day=local.date()+timedelta(days=int((local.hour,local.minute)>=(15,30)))
+    _,groups=_resolve_option_groups(catalog,exchange=exchange,spot_symbol=symbol,spot_token=spots[0]["exchange_token"],as_of=day)
+    return {k.isoformat():v for k,v in groups.items() if {x["option_type"] for x in v}=={"CE","PE"}}
+
+def current_catalog(underlying,expiry=None,prefix="",after=0):
+    global _CACHE
+    if underlying not in INDEXES or not isinstance(prefix,str) or len(prefix)>20 or (prefix and not all(c in "0123456789." for c in prefix)):
+        raise ValueError("invalid catalog query")
+    if type(after) is not int or not 0<=after<=10000:raise ValueError("invalid cursor")
+    if expiry is not None and (not isinstance(expiry,str) or date.fromisoformat(expiry).isoformat()!=expiry):raise ValueError("invalid expiry")
+    from groww_instruments import download,parse
+    import requests
+    if not _LOCK.acquire(blocking=False):raise ValueError("catalog busy; retry")
+    try:
+        if _CACHE is None or monotonic()-_CACHE[0]>=120:
+            # Failed download is also throttled; never serve stale metadata as fresh.
+            _CACHE=(monotonic(),None,None)
+            with requests.Session() as session:
+                session.trust_env=False
+                catalog,_=parse(download(session))
+            _CACHE=(monotonic(),catalog,datetime.now(timezone.utc).isoformat())
+        _,catalog,acquired=_CACHE
+        if catalog is None:raise ValueError("catalog unavailable; retry after cache interval")
+        groups=catalog_groups(underlying,catalog,datetime.now(timezone.utc))
+        dates=sorted(groups)
+        if not dates:raise ValueError("no complete expiry")
+        selected=expiry or dates[0]
+        if selected not in groups:raise ValueError("expiry unavailable")
+        rows=[r for r in groups[selected] if r["strike"].startswith(prefix)]
+        return dict(underlying=underlying,exchange=INDEXES[underlying][0],expiry=selected,expiries=dates,
+                    contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
+                    source="groww_public_csv",acquired_at=acquired,master_date_verified=False,
+                    quotes_available=False,execution_eligible=False)
+    finally:_LOCK.release()
+
+def number(v,lo,hi):
+    if type(v) not in (str,int,float) or len(str(v))>32:raise ValueError("invalid model value")
+    try:d=Decimal(str(v))
+    except InvalidOperation:raise ValueError("invalid model value") from None
+    if not d.is_finite() or not Decimal(str(lo))<=d<=Decimal(str(hi)):raise ValueError("model value outside bounds")
+    return float(d)
+
+def validate_draft(draft):
+    if not isinstance(draft,dict) or set(draft)!={"underlying","spot","valuation_day","rate_pct","legs"}:raise ValueError("invalid option draft")
+    underlying=draft["underlying"]
+    if underlying not in INDEXES:raise ValueError("invalid underlying")
+    day=date.fromisoformat(draft["valuation_day"])
+    if day.isoformat()!=draft["valuation_day"]:raise ValueError("invalid valuation day")
+    spot=number(draft["spot"],.01,10000000);rate=number(draft["rate_pct"],-10,30)
+    if not isinstance(draft["legs"],list) or len(draft["legs"])>8:raise ValueError("invalid legs")
+    legs=[]
+    for r in draft["legs"]:
+        if not isinstance(r,dict) or set(r)!={"expiry","option_type","strike","quantity","side","entry","iv_pct","exchange_token"}:
+            raise ValueError("invalid leg")
+        expiry=date.fromisoformat(r["expiry"])
+        if not 0<=(expiry-day).days<=730 or r["option_type"] not in ("CE","PE") or r["side"] not in ("BUY","SELL"):raise ValueError("invalid leg scope")
+        qty=r["quantity"]
+        if type(qty) is not int or not 1<=qty<=1000000:raise ValueError("invalid unit quantity")
+        token=r["exchange_token"]
+        if token is not None and (not isinstance(token,str) or not token.isascii() or not token.isdigit() or not 1<=len(token)<=20):raise ValueError("invalid catalog reference")
+        legs.append(dict(expiry=expiry.isoformat(),option_type=r["option_type"],strike=number(r["strike"],.01,10000000),
+                         quantity=qty,side=r["side"],entry=number(r["entry"],0,10000000),iv_pct=number(r["iv_pct"],.01,500),exchange_token=token))
+    return dict(underlying=underlying,spot=spot,valuation_day=day.isoformat(),rate_pct=rate,legs=legs)
+
+def model(draft,engine=None):
+    d=validate_draft(draft)
+    if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
+    if engine is None:
+        builder=str(Path(__file__).resolve().parents[3]/"builder")
+        if builder not in sys.path:sys.path.insert(0,builder)
+        import algo_builder as engine
+    S=d["spot"];day=date.fromisoformat(d["valuation_day"]);rate=d["rate_pct"]/100
+    out=[];totals={k:0.0 for k in ("delta","gamma","vega","theta")};cash=0;mtm=0
+    def finite(v):
+        x=float(v)
+        if not math.isfinite(x):raise ValueError("nonfinite model result")
+        return x
+    for l in d["legs"]:
+        T=((date.fromisoformat(l["expiry"])-day).days+0.25)/365
+        sign=1 if l["side"]=="BUY" else -1
+        signed=sign*l["quantity"]
+        g=engine.bs_greeks(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate)
+        price=finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
+        greeks={k:finite(g[k])*signed for k in totals}
+        for k in totals:totals[k]+=greeks[k]
+        pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
+        intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)
+        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),model_time_value=round(price-intrinsic,6),greeks={k:round(v,6) for k,v in greeks.items()}))
+    same=len({l["expiry"] for l in d["legs"]})==1
+    curve=[]
+    for i in range(-20,21):
+        s=S*(1+i/100);pnl=0;expiry_pnl=0
+        for l in d["legs"]:
+            signed=l["quantity"]*(1 if l["side"]=="BUY" else -1)
+            T=((date.fromisoformat(l["expiry"])-day).days+.25)/365
+            p=finite(engine.bs_price(s,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
+            pnl+=signed*(p-l["entry"])
+            intrinsic=max(0,s-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-s)
+            expiry_pnl+=signed*(intrinsic-l["entry"])
+        curve.append(dict(spot=round(s,4),model_pnl=round(pnl,4),expiry_pnl=round(expiry_pnl,4) if same else None))
+    iv_scenarios=[];time_scenarios=[]
+    for shift in (-10,-5,0,5,10):
+        if any(l["iv_pct"]+shift<=0 for l in d["legs"]):
+            iv_scenarios.append(dict(shift_pp=shift,pnl=None,reason="nonpositive IV assumption"));continue
+        pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
+            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days+.25)/365,(l["iv_pct"]+shift)/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+        iv_scenarios.append(dict(shift_pp=shift,pnl=round(pnl,4),reason=None))
+    remaining=min((date.fromisoformat(l["expiry"])-day).days for l in d["legs"])
+    for elapsed in (0,1,3,7,14,30):
+        if elapsed>remaining:
+            time_scenarios.append(dict(elapsed_days=elapsed,pnl=None,reason="past first nominal expiry"));continue
+        pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
+            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+        time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
+    return dict(iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+                same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
+                assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff.")
+
+def portfolio_extras(members,results):
+    base=portfolio(members,results)
+    pairs=[]
+    for i,a in enumerate(results):
+        for j in range(i+1,len(results)):
+            b=results[j];r=relationships(a["bars"],b["bars"])
+            pairs.append(dict(left=a["symbol"],right=b["symbol"],pairs=r["pairs"],correlation=r["correlation"]))
+    allocation=base["allocation"]
+    total=sum(Decimal(m["weight"]) for m in members)
+    weights=[Decimal(m["weight"])/total for m in members] if total else []
+    hhi=sum(w*w for w in weights)
+    scenarios=[]
+    for shock in (-20,-10,-5,5,10,20):
+        scenarios.append(dict(shock_pct=shock,basket_return_pct=str(shock),basis="uniform instantaneous shock; no fees or rebalancing"))
+    isolated=[dict(symbol=m["symbol"],exchange=m["exchange"],shock_pct=shock,basket_return_pct=format(w*shock,".4f"))
+              for m,w in zip(members,weights) for shock in (-20,-10,10)]
+    return dict(isolated_stress=isolated,correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
+                scenarios=scenarios if weights else [],method="Normalized initial weight concentration, exact matched observed returns, and user-independent uniform stress illustrations")

@@ -441,8 +441,33 @@ class MarketMixin:
             review=self.review_strategy_revision(token,strategy) if strategy else None
             return dict(kind=kind,review=review,live=False,execution_eligible=False)
         results=[self.instrument_research(token,m) for m in members]
+        from gb_backend.ai.lab_analytics import portfolio_extras
         return dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
+                    extras=portfolio_extras(members,results) if kind=="portfolio" else None,
                     live=False,execution_eligible=False,snapshot_atomic=False)
+
+    def lab_option_catalog(self,token,body):
+        from gb_backend.ai.lab_analytics import current_catalog
+        from kotak_readonly import NeoError
+        with self.identity.transaction() as c:self.principal(c,token)
+        try:r=current_catalog(body["underlying"],body["expiry"],body["prefix"],body["after"])
+        except NeoError:raise Denied("catalog_unavailable") from None
+        with self.identity.transaction() as c:self.principal(c,token)
+        return r
+
+    def lab_option_model(self,token,body):
+        from gb_backend.ai.lab_analytics import model
+        with self.identity.transaction() as c:self.principal(c,token)
+        return model(body["draft"])
+
+    def lab_sheet(self,token,body):
+        from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
+        from gb_backend.ai.lab_layout import selection
+        cells=validate_cells(body["cells"])
+        members,_=selection(body["kind"],body["members"],None)
+        with self.identity.transaction() as c:self.principal(c,token)
+        results=[self.instrument_research(token,m) for m in members]
+        return evaluate_sheet(cells,results)
 
     def lab_layout(self,token):
         with self.workspace(token) as (c,owner):

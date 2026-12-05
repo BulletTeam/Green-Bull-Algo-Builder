@@ -1,0 +1,108 @@
+"""Small deterministic spreadsheet with allowlisted arithmetic and Lab evidence.
+
+No eval, macros, URLs, external links, imports or executable cells. Market
+functions use only the caller's current authorized Lab selection.
+"""
+import ast
+import re
+from decimal import Decimal, DecimalException, localcontext
+
+ROWS=8
+COLS=4
+CELL=re.compile(r"[A-D][1-8]")
+MAX_TEXT=96
+
+def validate_cells(cells):
+    if not isinstance(cells,dict) or len(cells)>ROWS*COLS:raise ValueError("invalid sheet")
+    for key,value in cells.items():
+        if not isinstance(key,str) or not CELL.fullmatch(key) or not isinstance(value,str) or len(value)>MAX_TEXT:
+            raise ValueError("invalid cell")
+    return dict(cells)
+
+class CellError(ValueError):pass
+
+def evaluate_sheet(cells,results):
+    cells=validate_cells(cells);cache={};active=set();evidence={}
+    by={}
+    for r in results:
+        for key in (r["symbol"],r["exchange"]+":"+r["symbol"]):
+            by.setdefault(key,[]).append(r)
+    def num(v):
+        if isinstance(v,Decimal):return v
+        try:
+            if isinstance(v,str) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):raise CellError("VALUE")
+            d=Decimal(str(v))
+            if not d.is_finite() or d.copy_abs()>Decimal("1e20"):raise CellError("NUM")
+            return d
+        except DecimalException:raise CellError("VALUE") from None
+    def bounded(v):
+        if isinstance(v,Decimal) and (not v.is_finite() or v.copy_abs()>Decimal("1e20")):raise CellError("NUM")
+        return v
+    def read(key):
+        if key in active:raise CellError("CYCLE")
+        if key in cache:
+            v=cache[key]
+            if isinstance(v,CellError):raise v
+            return v
+        raw=cells.get(key,"")
+        if not raw:return ""
+        active.add(key)
+        try:
+            if raw.startswith("="):
+                formula=raw[1:].strip()
+                # Only rectangular ranges in the four aggregate functions.
+                def expand(m):
+                    a,b=m.group(2),m.group(3)
+                    x1,x2=sorted((ord(a[0]),ord(b[0])));y1,y2=sorted((int(a[1]),int(b[1])))
+                    return m.group(1)+"("+",".join(chr(x)+str(y) for y in range(y1,y2+1) for x in range(x1,x2+1))+")"
+                formula=re.sub(r"\b(SUM|AVG|MIN|MAX)\(([A-D][1-8]):([A-D][1-8])\)",expand,formula)
+                try:tree=ast.parse(formula,mode="eval")
+                except (SyntaxError,ValueError):raise CellError("FORMULA") from None
+                if sum(1 for _ in ast.walk(tree))>128:raise CellError("LIMIT")
+                def visit(n):
+                    if isinstance(n,ast.Constant) and type(n.value) in (int,float):
+                        raw_num=ast.get_source_segment(formula,n)
+                        return num(raw_num or n.value)
+                    if isinstance(n,ast.Name) and CELL.fullmatch(n.id):return read(n.id)
+                    if isinstance(n,ast.UnaryOp) and type(n.op) in (ast.UAdd,ast.USub):
+                        v=num(visit(n.operand));return v if isinstance(n.op,ast.UAdd) else -v
+                    if isinstance(n,ast.BinOp) and type(n.op) in (ast.Add,ast.Sub,ast.Mult,ast.Div):
+                        a,b=num(visit(n.left)),num(visit(n.right))
+                        if isinstance(n.op,ast.Add):return bounded(a+b)
+                        if isinstance(n.op,ast.Sub):return bounded(a-b)
+                        if isinstance(n.op,ast.Mult):return bounded(a*b)
+                        if not b:raise CellError("DIV0")
+                        return bounded(a/b)
+                    if isinstance(n,ast.Call) and not n.keywords:
+                        if isinstance(n.func,ast.Name) and n.func.id in ("SUM","AVG","MIN","MAX") and 1<=len(n.args)<=32:
+                            values=[num(visit(x)) for x in n.args]
+                            return bounded(sum(values) if n.func.id=="SUM" else sum(values)/len(values) if n.func.id=="AVG" else min(values) if n.func.id=="MIN" else max(values))
+                        if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=="GB"
+                            and n.func.attr in ("PRICE","RSI","SMA20","VOLUME") and len(n.args)==1):
+                            symbol=visit(n.args[0])
+                            if not isinstance(symbol,str) or len(by.get(symbol,[]))!=1:raise CellError("UNAVAILABLE")
+                            r=by[symbol][0];bars=r.get("bars",[])
+                            if not bars:raise CellError("UNAVAILABLE")
+                            field=n.func.attr
+                            v=bars[-1].get("close" if field=="PRICE" else "volume") if field in ("PRICE","VOLUME") else r.get("metrics",{}).get("rsi14" if field=="RSI" else "sma20")
+                            if v is None:raise CellError("UNAVAILABLE")
+                            evidence.setdefault(key,[]).append(dict(symbol=r["symbol"],exchange=r["exchange"],field=field,day=bars[-1]["day"],fetched_at=bars[-1]["fetched_at"]))
+                            return num(v)
+                    raise CellError("FORMULA")
+                value=bounded(visit(tree.body))
+                if not isinstance(value,Decimal):raise CellError("VALUE")
+            else:
+                value=num(raw) if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",raw) else raw
+            cache[key]=value;return value
+        except CellError as e:cache[key]=e;raise
+        except (DecimalException,OverflowError,RecursionError):cache[key]=CellError("NUM");raise cache[key] from None
+        finally:active.remove(key)
+    out={}
+    with localcontext() as ctx:
+        ctx.prec=28
+        for key in cells:
+            try:
+                v=read(key)
+                out[key]=dict(value=format(v,"f") if isinstance(v,Decimal) else v,error=None)
+            except CellError as e:out[key]=dict(value=None,error=str(e))
+    return dict(cells=out,evidence=evidence,live=False,execution_eligible=False,method="bounded_decimal_sheet_v1")

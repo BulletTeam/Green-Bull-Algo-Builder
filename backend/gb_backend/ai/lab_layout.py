@@ -11,6 +11,15 @@ TOOLS={
     "strategy":("options",),
     "notes":("stock","portfolio","options"),
     "table":("stock","portfolio"),
+    "sheet":("stock","portfolio","options"),
+    "correlation":("portfolio",),
+    "concentration":("portfolio",),
+    "stress":("portfolio",),
+    "payoff":("options",),
+    "greeks":("options",),
+    "premium":("options",),
+    "vol_scenario":("options",),
+    "time_scenario":("options",),
 }
 def ident(value):
     if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError("invalid layout id")
@@ -47,7 +56,7 @@ def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
-        if not isinstance(lab,dict) or set(lab)!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
+        if not isinstance(lab,dict) or set(lab)-{"draft"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
         i=ident(lab["id"])
         if i in seen:raise ValueError("duplicate lab")
         seen.add(i)
@@ -55,11 +64,20 @@ def validate(layout):
         if not isinstance(lab["panels"],list) or len(lab["panels"])>8:raise ValueError("too many tools")
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
+            if "cells" in p:
+                from .research_sheet import validate_cells
+                if tool!="sheet":raise ValueError("invalid sheet scope")
+                validate_cells(p["cells"])
             pids.add(pid);panels.append(dict(p))
-        result.append(dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels))
+        item=dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels)
+        if "draft" in lab:
+            if lab["kind"]!="options":raise ValueError("invalid option scope")
+            from .lab_analytics import validate_draft
+            item["draft"]=validate_draft(lab["draft"])
+        result.append(item)
     if layout["active"] not in seen:raise ValueError("invalid active lab")
     return dict(active=layout["active"],labs=result)
 
