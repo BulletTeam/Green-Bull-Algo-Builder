@@ -22,7 +22,7 @@ CSS = """
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
-#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
+#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
 JS = """
@@ -137,7 +137,7 @@ async function refreshResearchLibrary(){
      $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
      $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
         node('p',report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
-     const pre=node('pre',JSON.stringify(report,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';$('labDetailBody').append(pre);
+     const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
      if(!$('labDetail').open)$('labDetail').showModal();
     }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
     finally{view.disabled=false;}
