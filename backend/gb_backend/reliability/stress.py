@@ -123,8 +123,9 @@ class StressObserver:
             bucket=evidence["last_ms"]//300000
             scope=sha256(repr((key.owner,key.account,instrument,revision)).encode()).hexdigest()
             eid="stress:"+scope+":"+str(bucket)+":"+evidence["direction"]+":"+evidence["state"]
-            msg=("Observed "+evidence["direction"]+" price stress: "+evidence["return_pct"]+
-                 "% / "+str(evidence["minutes"])+" minute bucket(s). Alert only; incomplete observations.")
+            label=" ".join(instrument)
+            msg=("Observed "+label+" "+evidence["direction"]+" price stress: "+evidence["return_pct"]+
+                 "% / "+str(evidence["minutes"])+" minute bucket(s). Groww diagnostic; alert only, incomplete observations.")
             c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
                 VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
                 dict(u=key.owner,e=eid,s=evidence["state"],m=msg))
