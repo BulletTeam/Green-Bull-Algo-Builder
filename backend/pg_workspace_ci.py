@@ -63,7 +63,7 @@ def exercise_workspace(pools,directory):
         with pools["identity"].transaction() as c:
             c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
                 VALUES('disk',((clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date-1)::timestamp AT TIME ZONE 'Asia/Kolkata',
-                'warning','{"free_pct":4}'::jsonb) ON CONFLICT DO NOTHING"""))
+                'warning',jsonb_build_object('free_pct',4)) ON CONFLICT DO NOTHING"""))
             c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
                 VALUES('memory',clock_timestamp()-interval '8 days','healthy','{}'::jsonb)"""))
         record_daily_report(pools["identity"]);record_daily_report(pools["identity"])
