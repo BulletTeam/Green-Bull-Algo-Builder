@@ -4532,6 +4532,123 @@ def _q_pm(q):
     with PM["lock"]:
         return [dict(r) for r in PM["db"].execute(q)]
 # ============================================================
+# Transaction cost + execution quality (GB-04-11). Same math as
+# backend/gb_backend/execution/transaction_cost.py; parity is enforced by
+# backend/test_transaction_cost.py. No statutory rate is hardcoded.
+# ============================================================
+from decimal import Decimal as _TcD, InvalidOperation as _TcInv
+
+tc_SIDES = ('BUY', 'SELL')
+tc_COMPONENTS = ('brokerage', 'stt', 'exchange', 'sebi', 'stamp', 'other')
+tc_BPS = _TcD(10000)
+
+
+def tc_d(v, name, lo=_TcD(0)):
+    if isinstance(v, bool) or v is None:
+        raise ValueError('invalid ' + name)
+    try:
+        x = _TcD(str(v))
+    except _TcInv:
+        raise ValueError('invalid ' + name) from None
+    if not x.is_finite() or x < lo:
+        raise ValueError('invalid ' + name)
+    return x
+
+
+def tc_rule(name, r):
+    if not isinstance(r, dict) or set(r) - {'pct', 'flat', 'cap', 'sides', 'gst'}:
+        raise ValueError('invalid rule ' + name)
+    if 'pct' not in r and 'flat' not in r:
+        raise ValueError('invalid rule ' + name)
+    sides = tuple(r.get('sides', tc_SIDES))
+    if not sides or any(s not in tc_SIDES for s in sides):
+        raise ValueError('invalid sides ' + name)
+    return (tc_d(r.get('pct', 0), name + ' pct'), tc_d(r.get('flat', 0), name + ' flat'),
+            None if r.get('cap') is None else tc_d(r['cap'], name + ' cap'), sides, bool(r.get('gst')))
+
+
+def tc_validate_schedule(s):
+    if not isinstance(s, dict) or not s.get('source') or not s.get('effective_from'):
+        raise ValueError('schedule needs source and effective_from')
+    rules = s.get('rules')
+    if not isinstance(rules, dict) or set(rules) - set(tc_COMPONENTS):
+        raise ValueError('invalid rules')
+    parsed = {k: tc_rule(k, v) for k, v in rules.items()}
+    gst = None if s.get('gst_pct') is None else tc_d(s['gst_pct'], 'gst_pct')
+    if gst is None and any(p[4] for p in parsed.values()):
+        raise ValueError('gst_pct required')
+    return parsed, gst
+
+
+def tc_fill_cost(schedule, side, qty, price):
+    """Cost of one fill. Returns components, total (known only) and unknowns."""
+    parsed, gst = tc_validate_schedule(schedule)
+    if side not in tc_SIDES:
+        raise ValueError('invalid side')
+    q, p = tc_d(qty, 'qty'), tc_d(price, 'price')
+    if q == 0 or p == 0:
+        raise ValueError('invalid fill')
+    turnover = q * p
+    comp, taxable = {}, _TcD(0)
+    for name in tc_COMPONENTS:
+        rule = parsed.get(name)
+        if rule is None:
+            continue
+        pct, flat, cap, sides, gst_on = rule
+        v = _TcD(0) if side not in sides else turnover * pct / 100 + flat
+        if cap is not None and v > cap:
+            v = cap
+        comp[name] = v
+        if gst_on:
+            taxable += v
+    if gst is not None:
+        comp['gst'] = taxable * gst / 100
+    unknown = [n for n in tc_COMPONENTS if n not in parsed]
+    total = sum(comp.values(), _TcD(0))
+    return {'turnover': turnover, 'components': comp, 'total': total, 'unknown': unknown,
+            'cost_bps': total / turnover * tc_BPS, 'source': schedule['source'],
+            'effective_from': schedule['effective_from']}
+
+
+def tc_slippage_bps(side, reference, fill):
+    """Signed adverse slippage in bps: positive means worse than reference."""
+    if side not in tc_SIDES:
+        raise ValueError('invalid side')
+    r, f = tc_d(reference, 'reference', _TcD('0.0000000001')), tc_d(fill, 'fill')
+    diff = f - r if side == 'BUY' else r - f
+    return diff / r * tc_BPS
+
+
+def tc_execution_quality(schedule, side, qty, reference, fills):
+    """fills: [(qty, price)]. Slippage vs reference, VWAP, shortfall and cost."""
+    q = tc_d(qty, 'qty', _TcD('0.0000000001'))
+    if not fills:
+        return {'status': 'no_fills', 'filled_qty': _TcD(0), 'unfilled_qty': q}
+    n, val, cost = _TcD(0), _TcD(0), _TcD(0)
+    unknown = None
+    for fq, fp in fills:
+        c = tc_fill_cost(schedule, side, fq, fp)
+        n += tc_d(fq, 'qty')
+        val += c['turnover']
+        cost += c['total']
+        unknown = c['unknown']
+    if n > q:
+        raise ValueError('overfilled')
+    vwap = val / n
+    ref = tc_d(reference, 'reference', _TcD('0.0000000001'))
+    sign = 1 if side == 'BUY' else -1
+    shortfall = sign * (vwap - ref) * n
+    return {'status': 'complete' if n == q else 'partial', 'filled_qty': n, 'unfilled_qty': q - n,
+            'vwap': vwap, 'tc_slippage_bps': tc_slippage_bps(side, ref, vwap),
+            'slippage_amount': shortfall, 'explicit_cost': cost,
+            'implementation_shortfall': shortfall + cost, 'unknown_components': unknown}
+
+
+def tc_round_trip_drag(gross_pnl, total_cost):
+    """Cost as share of gross P&L; None when gross P&L is not positive."""
+    g, c = tc_d(gross_pnl, 'gross_pnl', _TcD('-1e30')), tc_d(total_cost, 'total_cost')
+    return {'net_pnl': g - c, 'cost_drag_pct': (c / g * 100) if g > 0 else None}
+# ============================================================
 # Paper Trading (ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট) — সম্পূর্ণ সিমুলেটেড, কোনো ব্রোকার-কল নেই
 # * MARKET / LIMIT / SL / SL-M, ইকুইটি (CNC) ও ইন্ট্রাডে (MIS, ২০% মার্জিন, শর্টসহ)
 # * দাম: দৈনিক বন্ধ-দাম (Yahoo বিলম্বিত); পরের দিনের বার এলে তার হাই/লো দিয়ে পেন্ডিং অর্ডার/SL/টার্গেট ট্রিগার
@@ -4553,6 +4670,8 @@ def init_manual_paper(app_dir):
     CREATE TABLE IF NOT EXISTS mp_trades(id TEXT PRIMARY KEY, user_id TEXT, sym TEXT, side TEXT, qty INTEGER, entry REAL, exit_p REAL, entry_ts TEXT, exit_ts TEXT, pnl REAL, charges REAL, reason TEXT,
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
+    db.execute("CREATE TABLE IF NOT EXISTS mp_cost_schedule(user_id TEXT PRIMARY KEY, schedule_json TEXT NOT NULL, updated TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS mp_exec_quality(order_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, ts TEXT NOT NULL, sym TEXT NOT NULL, side TEXT NOT NULL, qty INTEGER NOT NULL, ref_price REAL NOT NULL, fill_price REAL NOT NULL, slippage_bps REAL NOT NULL, slippage_amount REAL NOT NULL, explicit_cost REAL, cost_json TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
     db.execute("CREATE TABLE IF NOT EXISTS mp_risk(user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), daily_loss_limit REAL CHECK(daily_loss_limit>0))")
     db.execute("CREATE INDEX IF NOT EXISTS mp_trades_risk_day ON mp_trades(user_id,exit_ts)")
@@ -4614,7 +4733,25 @@ def pm_last(sym):
     return {"ltp": prices[0], "hi": prices[1], "lo": prices[2], "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo,"source":"demo" if demo else "stored_daily","live":False}
 
 
-def _charges(uid, turnover):
+def _cost_schedule(uid):
+    r = _q("SELECT schedule_json FROM mp_cost_schedule WHERE user_id=?", (uid,))
+    if not r:
+        return None
+    sch = json.loads(r[0]["schedule_json"])
+    return sch if sch.get("rules") else None
+
+
+def _cost_detail(uid, side, qty, px):
+    """Schedule-based breakdown for one fill, or None when the user has no schedule."""
+    sch = _cost_schedule(uid)
+    return tc_fill_cost(sch, side, qty, px) if sch else None
+
+
+def _charges(uid, turnover, side=None, qty=None, px=None):
+    if side and qty and px:
+        d = _cost_detail(uid, side, qty, px)
+        if d is not None:
+            return float(d["total"])
     p = STORE.get_profile_secret(uid)["prefs"]
     fee=float(p.get("default_brokerage") or 0)
     rate=float(p.get("default_charges_pct") or 0)
@@ -4638,7 +4775,7 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
     """পজিশনের qty অংশ px-এ বন্ধ → ট্রেড রেকর্ড + ক্যাশ"""
     long = pos["qty"] > 0
     pnl = (px - pos["avg"]) * qty if long else (pos["avg"] - px) * qty
-    ch = _charges(uid, qty * px)
+    ch = _charges(uid, qty * px, "SELL" if long else "BUY", qty, px)
     basis=pos.get("entry_fee")
     allocated=basis*qty/abs(pos["qty"]) if basis is not None else None
     # Entry fee was already debited at open; attribute it to closed P&L,
@@ -4650,9 +4787,25 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
         _x("DELETE FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, pos["sym"], pos["product"]))
     else:
         _x("UPDATE mp_positions SET qty=?,entry_fee=? WHERE user_id=? AND sym=? AND product=?", (nq, None if basis is None else max(0,basis-allocated), uid, pos["sym"], pos["product"]))
+    return ch
 
 
-def _fill(uid, o, px, demo):
+def _record_execq(uid, o, px, ref, cost):
+    """Execution-quality row for one filled market order; reference price must be observed."""
+    if ref is None or not math.isfinite(ref) or ref<=0:
+        return
+    side=o["side"]; qty=int(o["qty"])
+    bps=float(tc_slippage_bps(side,ref,px))
+    amt=float((1 if side=="BUY" else -1)*(tc_d(px,"px")-tc_d(ref,"ref"))*qty)
+    sch=_cost_schedule(uid)
+    detail=None
+    if sch:
+        d=tc_fill_cost(sch,side,qty,px)
+        detail=json.dumps({"components":{k:str(v) for k,v in d["components"].items()},"unknown":d["unknown"],"source":d["source"],"effective_from":d["effective_from"],"basis":"single fill of full order qty"})
+    _x("INSERT OR REPLACE INTO mp_exec_quality VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(o["id"],uid,_now(),o["sym"],side,qty,float(ref),float(px),bps,amt,float(cost),detail))
+
+
+def _fill(uid, o, px, demo, ref=None):
     """অর্ডার px-এ ফিল; নেটিং + মার্জিন-চেক। ব্যর্থ হলে REJECTED"""
     sym, prod, qty = o["sym"], o["product"], int(o["qty"])
     sgn = 1 if o["side"] == "BUY" else -1
@@ -4674,21 +4827,23 @@ def _fill(uid, o, px, demo):
     projected_cash=acct["cash"]
     projected_margin=_margin_used(uid)
     if close_qty:
-        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px)
+        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px,"SELL" if pos["qty"]>0 else "BUY",close_qty,px)
         projected_margin-=close_qty*pos["avg"]*PM_MARGIN[prod]
     if opening and sgn<0 and prod=="CNC":
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("CNC short sale not allowed",o["id"]))
         return
-    ch=_charges(uid,opening*px) if opening else 0
+    ch=_charges(uid,opening*px,o["side"],opening,px) if opening else 0
     need=opening*px*PM_MARGIN[prod]+ch
     avail=projected_cash-projected_margin
     if opening and need>avail+1e-6:
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("Insufficient simulated margin including charges",o["id"]))
         return
+    paid=0.0
     if close_qty:
-        _close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
+        paid+=_close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
         if not opening:
             _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=?,demo=? WHERE id=?",(px,_now(),int(bool(demo)),o["id"]))
+            _record_execq(uid,o,px,ref,paid)
             return
         pos=None
     qty=opening
@@ -4703,6 +4858,7 @@ def _fill(uid, o, px, demo):
     if o["sl"] or o["target"]:
         _x("UPDATE mp_positions SET sl=COALESCE(?,sl), target=COALESCE(?,target) WHERE user_id=? AND sym=? AND product=?", (o["sl"], o["target"], uid, sym, prod))
     _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=?,demo=? WHERE id=?", (px, _now(),int(bool(demo)), o["id"]))
+    _record_execq(uid,o,px,ref,paid+ch)
 
 
 def pm_tick(uid):
@@ -4940,7 +5096,7 @@ def _pm_api(path, b, uid):
         o = _q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if ot == "MARKET":
             sp = _slip(uid) / 100.0
-            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"])
+            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"], ref=L["ltp"])
         order=_q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if order["status"]=="REJECTED":
             return {"ok":False,"error":order["note"] or "Order rejected","order":order}
@@ -4977,6 +5133,23 @@ def _pm_api(path, b, uid):
     if path == "journal":
         _x("UPDATE mp_trades SET note=?, tags=?, rating=? WHERE id=? AND user_id=?", (str(b.get("note", ""))[:1000], str(b.get("tags", ""))[:200], int(b.get("rating") or 0), b.get("id"), uid))
         return {"ok": True}
+    if path == "costsched":
+        if "schedule" in b:
+            sch=b["schedule"]
+            if sch in (None,{}):
+                _x("DELETE FROM mp_cost_schedule WHERE user_id=?",(uid,))
+            else:
+                tc_validate_schedule(sch)
+                _x("INSERT OR REPLACE INTO mp_cost_schedule VALUES(?,?,?)",(uid,json.dumps(sch,sort_keys=True),_now()))
+        return {"ok":True,"schedule":_cost_schedule(uid),"basis":"user-supplied schedule; no statutory rate is built in"}
+    if path == "execq":
+        rows=_q("SELECT * FROM mp_exec_quality WHERE user_id=? ORDER BY ts DESC LIMIT 200",(uid,))
+        n=len(rows); tq=sum(r["qty"] for r in rows)
+        wavg=(sum(r["slippage_bps"]*r["qty"] for r in rows)/tq) if tq else None
+        return {"ok":True,"orders":n,"qty_weighted_slippage_bps":wavg,"total_slippage_amount":sum(r["slippage_amount"] for r in rows) if n else None,
+                "total_explicit_cost":sum(r["explicit_cost"] or 0 for r in rows) if n else None,
+                "schedule":bool(_cost_schedule(uid)),"rows":rows,
+                "scope":"market orders with an observed stored-quote reference only; limit/stop fills have no reference and are not included"}
     if path == "settings":
         _x("UPDATE mp_account SET allow_demo=? WHERE user_id=?", (1 if b.get("allow_demo") else 0, uid))
         return {"ok": True}
@@ -19431,7 +19604,7 @@ async function loadPaperList() {
 
 /* ---------- Paper Trading ওয়ার্কস্টেশন: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট + স্ট্র্যাটেজি রিপ্লে/লাইভ ---------- */
 const PM = {tab: 'term', st: null, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
-const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['strat', 'Strategy Replay / Live', 'flask']];
+const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['cost', 'Cost & Execution', 'data'], ['strat', 'Strategy Replay / Live', 'flask']];
 const pmApi = (p, b) => homeRequest('/api/pm/' + p,b||{},20000);
 async function renderPaperPage() {
   const root = $('#t-paper'); root.innerHTML = '';
@@ -19444,7 +19617,7 @@ async function renderPaperPage() {
   body.append(aiPsychStrip());
   body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…'));
   try { PM.st = await pmApi('status'); } catch (e) { body.innerHTML = ''; body.append(emptyState('Paper স্টোর পাওয়া যায়নি', String(e))); return; }
-  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf})[PM.tab](body, PM.st);
+  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf, cost: pmCost})[PM.tab](body, PM.st);
 }
 function emptyState(t, s) { return h('div', {class: 'empty'}, h('b', {}, t), h('span', {}, s || '')); }
 const pmInr = v => Number.isFinite(v)?(v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0}):'—';
@@ -19546,6 +19719,49 @@ function pmPerf(body, st) {
   body.append(h('div', {class: 'kpirow'}, k('ট্রেড', p.n), k('Win %', p.win.toFixed(1) + '%'), k('Net', pmInr(p.net), pctCls(p.net)), k('PF', p.pf == null ? '—' : p.pf.toFixed(2)), k('Max DD', pmInr(p.maxdd), 'dn'), k('Best / Worst', pmInr(p.best) + ' / ' + pmInr(p.worst))),
     h('div', {class: 'pmgrid'}, h('div', {class: 'card', style: 'padding:10px'}, h('b', {}, 'Realized P&L কার্ভ'), cv),
       h('div', {class: 'card', style: 'padding:12px;display:flex;gap:12px;align-items:center'}, dn ? [dn.cv, h('div', {}, st.exposure.map((x, i) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[i % 8]}, '● ' + x.name), h('span', {}, x.pct.toFixed(0) + '%'))))] : emptyState('Exposure নেই'))));
+}
+
+// Cost & Execution (GB-04-11): user-supplied charge schedule + slippage on observed-reference market orders.
+async function pmCost(body) {
+  let q, c;
+  try { [q, c] = await Promise.all([pmApi('execq'), pmApi('costsched')]); } catch (e) { return body.append(emptyState('Cost data unavailable', String(e.message || e))); }
+  const sc = c.schedule || {rules: {}}, R = sc.rules || {}, v = (k, f) => (R[k] && R[k][f] != null) ? R[k][f] : '';
+  const F = {source: sc.source || '', eff: sc.effective_from || '', gst: sc.gst_pct == null ? '' : sc.gst_pct};
+  const inp = (key, label, ph) => h('label', {class: 'f'}, label, h('input', {value: F[key] == null ? '' : F[key], placeholder: ph || '', inputmode: 'decimal', on: {input: e => { F[key] = e.target.value; }}}));
+  [['brokerage', 'flat'], ['brokerage', 'pct'], ['brokerage', 'cap'], ['stt', 'pct'], ['exchange', 'pct'], ['sebi', 'pct'], ['stamp', 'pct']].forEach(([k, f]) => { F[k + '_' + f] = v(k, f); });
+  const num = (k, f, label) => inp(k + '_' + f, label);
+  const save = async () => {
+    const rules = {};
+    const add = (k, o, sides, gst) => { const r = {}; if (o.pct !== '' && o.pct != null) r.pct = o.pct; if (o.flat !== '' && o.flat != null) r.flat = o.flat; if (o.cap !== '' && o.cap != null) r.cap = o.cap; if (!Object.keys(r).length) return; if (sides) r.sides = sides; if (gst) r.gst = true; rules[k] = r; };
+    add('brokerage', {pct: F.brokerage_pct, flat: F.brokerage_flat, cap: F.brokerage_cap}, null, F.gst !== '');
+    add('stt', {pct: F.stt_pct}, ['SELL'], false);
+    add('exchange', {pct: F.exchange_pct}, null, F.gst !== '');
+    add('sebi', {pct: F.sebi_pct}, null, F.gst !== '');
+    add('stamp', {pct: F.stamp_pct}, ['BUY'], false);
+    try {
+      if (!Object.keys(rules).length) { await pmApi('costsched', {schedule: {}}); toastMsg('Schedule cleared'); }
+      else {
+        if (!F.source.trim() || !F.eff.trim()) { toastMsg('Source and effective date are required'); return; }
+        const sch = {source: F.source.trim(), effective_from: F.eff.trim(), rules}; if (F.gst !== '') sch.gst_pct = F.gst;
+        await pmApi('costsched', {schedule: sch}); toastMsg('Schedule saved');
+      }
+      renderPaperPage();
+    } catch (e) { toastMsg(String(e.message || e)); }
+  };
+  const bps = x => x == null ? '—' : x.toFixed(2) + ' bps';
+  body.append(h('div', {class: 'kpirow'},
+    h('div', {class: 'kpi'}, h('small', {}, 'Orders measured'), h('b', {}, q.orders)),
+    h('div', {class: 'kpi'}, h('small', {}, 'Avg slippage (qty-wtd)'), h('b', {}, bps(q.qty_weighted_slippage_bps))),
+    h('div', {class: 'kpi'}, h('small', {}, 'Slippage amount'), h('b', {}, pmInr(q.total_slippage_amount))),
+    h('div', {class: 'kpi'}, h('small', {}, 'Explicit costs'), h('b', {}, pmInr(q.total_explicit_cost)))));
+  body.append(h('div', {class: 'note'}, q.schedule ? 'Charges follow your schedule below.' : 'No schedule set: charges use the flat brokerage and percentage from Settings. Components not in a schedule are shown as unknown, never as zero.'));
+  body.append(h('div', {class: 'card', style: 'padding:12px'}, h('b', {}, 'Charge schedule (percent of turnover unless flat)'),
+    h('div', {class: 'grid2'}, inp('source', 'Source (document / circular)'), inp('eff', 'Effective from (YYYY-MM-DD)'), num('brokerage', 'flat', 'Brokerage flat per fill'), num('brokerage', 'pct', 'Brokerage %'), num('brokerage', 'cap', 'Brokerage cap per fill'), num('stt', 'pct', 'STT % (sell side)'), num('exchange', 'pct', 'Exchange transaction %'), num('sebi', 'pct', 'SEBI %'), num('stamp', 'pct', 'Stamp duty % (buy side)'), inp('gst', 'GST % on brokerage, exchange and SEBI')),
+    h('div', {style: 'margin-top:8px'}, h('button', {class: 'btn p', on: {click: save}}, 'Save schedule'))));
+  if (!q.rows.length) return body.append(emptyState('No measured orders yet', 'Market orders with a stored-quote reference appear here. ' + q.scope));
+  body.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Symbol', 'Side', 'Qty', 'Reference', 'Fill', 'Slippage', 'Cost'].map(x => h('th', {}, x)))),
+    h('tbody', {}, q.rows.map(r => h('tr', {}, h('td', {}, String(r.ts).slice(0, 16).replace('T', ' ')), h('td', {}, r.sym), h('td', {}, r.side), h('td', {}, r.qty), h('td', {}, fmtP(r.ref_price)), h('td', {}, fmtP(r.fill_price)), h('td', {}, bps(r.slippage_bps)), h('td', {}, pmInr(r.explicit_cost))))))));
+  body.append(h('div', {class: 'note'}, q.scope));
 }
 /* ---------- পেজ রেজিস্ট্রি + ট্যাব বদল ---------- */
 const PAGES = [

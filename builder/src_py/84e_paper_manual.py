@@ -20,6 +20,8 @@ def init_manual_paper(app_dir):
     CREATE TABLE IF NOT EXISTS mp_trades(id TEXT PRIMARY KEY, user_id TEXT, sym TEXT, side TEXT, qty INTEGER, entry REAL, exit_p REAL, entry_ts TEXT, exit_ts TEXT, pnl REAL, charges REAL, reason TEXT,
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
+    db.execute("CREATE TABLE IF NOT EXISTS mp_cost_schedule(user_id TEXT PRIMARY KEY, schedule_json TEXT NOT NULL, updated TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS mp_exec_quality(order_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, ts TEXT NOT NULL, sym TEXT NOT NULL, side TEXT NOT NULL, qty INTEGER NOT NULL, ref_price REAL NOT NULL, fill_price REAL NOT NULL, slippage_bps REAL NOT NULL, slippage_amount REAL NOT NULL, explicit_cost REAL, cost_json TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
     db.execute("CREATE TABLE IF NOT EXISTS mp_risk(user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), daily_loss_limit REAL CHECK(daily_loss_limit>0))")
     db.execute("CREATE INDEX IF NOT EXISTS mp_trades_risk_day ON mp_trades(user_id,exit_ts)")
@@ -81,7 +83,25 @@ def pm_last(sym):
     return {"ltp": prices[0], "hi": prices[1], "lo": prices[2], "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo,"source":"demo" if demo else "stored_daily","live":False}
 
 
-def _charges(uid, turnover):
+def _cost_schedule(uid):
+    r = _q("SELECT schedule_json FROM mp_cost_schedule WHERE user_id=?", (uid,))
+    if not r:
+        return None
+    sch = json.loads(r[0]["schedule_json"])
+    return sch if sch.get("rules") else None
+
+
+def _cost_detail(uid, side, qty, px):
+    """Schedule-based breakdown for one fill, or None when the user has no schedule."""
+    sch = _cost_schedule(uid)
+    return tc_fill_cost(sch, side, qty, px) if sch else None
+
+
+def _charges(uid, turnover, side=None, qty=None, px=None):
+    if side and qty and px:
+        d = _cost_detail(uid, side, qty, px)
+        if d is not None:
+            return float(d["total"])
     p = STORE.get_profile_secret(uid)["prefs"]
     fee=float(p.get("default_brokerage") or 0)
     rate=float(p.get("default_charges_pct") or 0)
@@ -105,7 +125,7 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
     """পজিশনের qty অংশ px-এ বন্ধ → ট্রেড রেকর্ড + ক্যাশ"""
     long = pos["qty"] > 0
     pnl = (px - pos["avg"]) * qty if long else (pos["avg"] - px) * qty
-    ch = _charges(uid, qty * px)
+    ch = _charges(uid, qty * px, "SELL" if long else "BUY", qty, px)
     basis=pos.get("entry_fee")
     allocated=basis*qty/abs(pos["qty"]) if basis is not None else None
     # Entry fee was already debited at open; attribute it to closed P&L,
@@ -117,9 +137,25 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
         _x("DELETE FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, pos["sym"], pos["product"]))
     else:
         _x("UPDATE mp_positions SET qty=?,entry_fee=? WHERE user_id=? AND sym=? AND product=?", (nq, None if basis is None else max(0,basis-allocated), uid, pos["sym"], pos["product"]))
+    return ch
 
 
-def _fill(uid, o, px, demo):
+def _record_execq(uid, o, px, ref, cost):
+    """Execution-quality row for one filled market order; reference price must be observed."""
+    if ref is None or not math.isfinite(ref) or ref<=0:
+        return
+    side=o["side"]; qty=int(o["qty"])
+    bps=float(tc_slippage_bps(side,ref,px))
+    amt=float((1 if side=="BUY" else -1)*(tc_d(px,"px")-tc_d(ref,"ref"))*qty)
+    sch=_cost_schedule(uid)
+    detail=None
+    if sch:
+        d=tc_fill_cost(sch,side,qty,px)
+        detail=json.dumps({"components":{k:str(v) for k,v in d["components"].items()},"unknown":d["unknown"],"source":d["source"],"effective_from":d["effective_from"],"basis":"single fill of full order qty"})
+    _x("INSERT OR REPLACE INTO mp_exec_quality VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(o["id"],uid,_now(),o["sym"],side,qty,float(ref),float(px),bps,amt,float(cost),detail))
+
+
+def _fill(uid, o, px, demo, ref=None):
     """অর্ডার px-এ ফিল; নেটিং + মার্জিন-চেক। ব্যর্থ হলে REJECTED"""
     sym, prod, qty = o["sym"], o["product"], int(o["qty"])
     sgn = 1 if o["side"] == "BUY" else -1
@@ -141,21 +177,23 @@ def _fill(uid, o, px, demo):
     projected_cash=acct["cash"]
     projected_margin=_margin_used(uid)
     if close_qty:
-        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px)
+        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px,"SELL" if pos["qty"]>0 else "BUY",close_qty,px)
         projected_margin-=close_qty*pos["avg"]*PM_MARGIN[prod]
     if opening and sgn<0 and prod=="CNC":
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("CNC short sale not allowed",o["id"]))
         return
-    ch=_charges(uid,opening*px) if opening else 0
+    ch=_charges(uid,opening*px,o["side"],opening,px) if opening else 0
     need=opening*px*PM_MARGIN[prod]+ch
     avail=projected_cash-projected_margin
     if opening and need>avail+1e-6:
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("Insufficient simulated margin including charges",o["id"]))
         return
+    paid=0.0
     if close_qty:
-        _close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
+        paid+=_close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
         if not opening:
             _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=?,demo=? WHERE id=?",(px,_now(),int(bool(demo)),o["id"]))
+            _record_execq(uid,o,px,ref,paid)
             return
         pos=None
     qty=opening
@@ -170,6 +208,7 @@ def _fill(uid, o, px, demo):
     if o["sl"] or o["target"]:
         _x("UPDATE mp_positions SET sl=COALESCE(?,sl), target=COALESCE(?,target) WHERE user_id=? AND sym=? AND product=?", (o["sl"], o["target"], uid, sym, prod))
     _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=?,demo=? WHERE id=?", (px, _now(),int(bool(demo)), o["id"]))
+    _record_execq(uid,o,px,ref,paid+ch)
 
 
 def pm_tick(uid):
@@ -407,7 +446,7 @@ def _pm_api(path, b, uid):
         o = _q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if ot == "MARKET":
             sp = _slip(uid) / 100.0
-            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"])
+            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"], ref=L["ltp"])
         order=_q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if order["status"]=="REJECTED":
             return {"ok":False,"error":order["note"] or "Order rejected","order":order}
@@ -444,6 +483,23 @@ def _pm_api(path, b, uid):
     if path == "journal":
         _x("UPDATE mp_trades SET note=?, tags=?, rating=? WHERE id=? AND user_id=?", (str(b.get("note", ""))[:1000], str(b.get("tags", ""))[:200], int(b.get("rating") or 0), b.get("id"), uid))
         return {"ok": True}
+    if path == "costsched":
+        if "schedule" in b:
+            sch=b["schedule"]
+            if sch in (None,{}):
+                _x("DELETE FROM mp_cost_schedule WHERE user_id=?",(uid,))
+            else:
+                tc_validate_schedule(sch)
+                _x("INSERT OR REPLACE INTO mp_cost_schedule VALUES(?,?,?)",(uid,json.dumps(sch,sort_keys=True),_now()))
+        return {"ok":True,"schedule":_cost_schedule(uid),"basis":"user-supplied schedule; no statutory rate is built in"}
+    if path == "execq":
+        rows=_q("SELECT * FROM mp_exec_quality WHERE user_id=? ORDER BY ts DESC LIMIT 200",(uid,))
+        n=len(rows); tq=sum(r["qty"] for r in rows)
+        wavg=(sum(r["slippage_bps"]*r["qty"] for r in rows)/tq) if tq else None
+        return {"ok":True,"orders":n,"qty_weighted_slippage_bps":wavg,"total_slippage_amount":sum(r["slippage_amount"] for r in rows) if n else None,
+                "total_explicit_cost":sum(r["explicit_cost"] or 0 for r in rows) if n else None,
+                "schedule":bool(_cost_schedule(uid)),"rows":rows,
+                "scope":"market orders with an observed stored-quote reference only; limit/stop fills have no reference and are not included"}
     if path == "settings":
         _x("UPDATE mp_account SET allow_demo=? WHERE user_id=?", (1 if b.get("allow_demo") else 0, uid))
         return {"ok": True}
