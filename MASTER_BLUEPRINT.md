@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Progress at tracker initialization: 0/129 end-to-end items independently certified against this checklist.** This is NOT a claim that the existing system has zero implementation. Existing work must be reviewed and reused.
+**Current progress: 0/154 end-to-end items independently certified against this checklist.** This is NOT a claim that the existing system has zero implementation. Existing work must be reviewed and reused.
 
 ## Completion rules
 
@@ -12,6 +12,10 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 - For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
 - PostgreSQL is the final database. One GB AI + LLM, one shared chart, one Paper/Live engine. Standalone Strategy Optimizer is excluded. Do not interpret this blueprint as authorization to bypass existing risk or provider gates.
 - Work priority after the blueprint request: audit existing Workspace/Instrument Home research and consolidate its five independent engines with evidence; continue other sections by dependency. Preserve existing trading safety gates and the outstanding real-market certification work.
+
+## Scope amendment — 2026-12-05
+
+Added launch disclaimer, unified notifications, market crash/stress protection, and independent 24x7 Master System Observation with bounded self-healing and Admin incident reporting (sections 14–16). Reuse the existing alert, risk, service health, recovery and execution components after source audit; do not create duplicate authorities. These are target requirements, not implemented or certified functionality. Monitoring continues independently of market hours when hosting resources are available.
 
 ## Verified starting evidence
 
@@ -188,6 +192,40 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 - [ ] **GB-13-06** — End-to-end browser tests and full integrated CI on exact source commit.
 - [ ] **GB-13-07** — Physical Android/Termux test, authorized data/broker market-hour validation, signed final APK and release provenance.
 - [ ] **GB-13-08** — README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
+
+## 14 — App disclaimer and unified notification centre
+
+- [ ] **GB-14-01** — Display a versioned risk disclaimer modal on each fresh app launch, before interactive trading access; clear acknowledgement, market risk, model/backtest limitations, real versus simulated trading and no return guarantee. Acknowledgement must not start, stop or otherwise mutate server-owned runs; retain versioned acknowledgement evidence if required.
+- [ ] **GB-14-02** — One notification centre with unread badge, timestamp, category, severity, read/unread state, history and deep links to authorized relevant context; responsive Android and desktop UI.
+- [ ] **GB-14-03** — Deliver owner-scoped order/fill/rejection, strategy start/stop, SL/TP, risk, broker/session, data freshness, market, system and admin notices from verified events; distinguish Paper, Live and informational events.
+- [ ] **GB-14-04** — Support in-app alerts and Android notification delivery when app is closed where permissions and transport permit; optional approved external channels, without sensitive credentials or private trading data on lock screen.
+- [ ] **GB-14-05** — Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
+- [ ] **GB-14-06** — User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
+
+## 15 — Market fall / crash protection and risk alerts
+
+- [ ] **GB-15-01** — Central market crash/stress detector consumes verified benchmark, sector, instrument and authorized derivatives feeds; evaluate fast decline, gaps, abnormal volatility, breadth, liquidity/spread deterioration and exchange halt evidence using configurable windows and thresholds. No invented values or certainty of prediction.
+- [ ] **GB-15-02** — Detect both sudden falls and adverse upside spikes relevant to short exposure; distinguish market-wide, sector, instrument and account-specific risks; label data gaps/staleness separately from genuine market events.
+- [ ] **GB-15-03** — Multi-level warning / critical alerts with affected instruments/runs, observed change, source/time, threshold, evidence, uncertainty and protective status; alert users and authorized admin through the unified notification centre.
+- [ ] **GB-15-04** — Connect verified stress state to existing unified execution risk gate, per-account exposure and basket risk, with explicit operator-configured policies; default alert-only until policy and provider/account authorization are verified.
+- [ ] **GB-15-05** — Authorized protection may block new/increasing-risk entries and use the existing durable cancel/exit/reconciliation path only according to approved policies. Never blindly flatten, resend unknown orders, switch broker, promise fills or bypass existing gates. Preserve emergency and manual recovery paths.
+- [ ] **GB-15-06** — Replay and stress-test historical crash, flash move, gap, illiquidity, false alarm, stale feed, exchange halt and broker outage; measure detection latency, false positives and delivery, verify Paper/Live policy parity and recovery before real deployment.
+
+## 16 — Master System Observation / 24x7 Reliability Centre
+
+- [ ] **GB-16-01** — One server-owned independent supervisory service, intended to observe the whole running system 24x7, across app close/logout and trading/non-trading hours; register service heartbeat, liveness/readiness, schedule and dependencies. Detect absent supervisor via independent watchdog and external heartbeat where configured; no promise of uptime when device/network/power is unavailable.
+- [ ] **GB-16-02** — Observe APIs, worker/task loops, market feed, data ingestion, database, cache, storage, memory/CPU, network, authentication/session, broker adapters, execution ledger, strategy runners, backtest, chart, notification and GB AI/LLM dependencies through existing domain health hooks.
+- [ ] **GB-16-03** — Detect exceptions, timeouts, failed/stuck jobs, deadlocks/heartbeat loss, stale or missing data, inconsistent state, duplicate work, reconciliation discrepancies, performance degradation, configuration drift and invariant breaches; distinguish scheduled inactivity and upstream/provider outages from faults.
+- [ ] **GB-16-04** — Use structured redacted logs, metrics, trace/correlation IDs and durable incident journal in PostgreSQL; restrict private run/account details by permission; never collect secrets, tokens, TOTP, passwords or unredacted broker payloads.
+- [ ] **GB-16-05** — Classify severity, affected scope, first/last seen, frequency and likely cause with evidence; correlate repeated events into one incident and avoid notification storms; show diagnosis confidence and unresolved root causes.
+- [ ] **GB-16-06** — Apply only approved bounded deterministic self-healing playbooks: restart isolated failed workers, reconnect approved feeds, retry idempotent jobs, resume missing-data fetch, invalidate safe caches and recover from confirmed checkpoints with locks, backoff, retry budgets and circuit breakers.
+- [ ] **GB-16-07** — Before and after recovery check dependencies, data integrity, ownership, leases, run/checkpoint version and relevant invariants; validate actual health and reconciliation, record outcome, roll back safe reversible changes when supported; otherwise isolate or escalate.
+- [ ] **GB-16-08** — Trading safety: on unknown order/fill state, stale or inconsistent feed, or ownership/risk mismatch, fence unsafe actions and reconcile using exact account/run and broker evidence. Never retry uncertain mutations, fabricate fills, auto-enable Live, change strategy parameters, force exits or bypass risk controls.
+- [ ] **GB-16-09** — Never automatically rewrite production source, deploy unreviewed patches, alter security permissions, delete data, reset ledgers or run destructive migrations. Code defects and uncertain repairs produce an admin incident with proposed patch/evidence for reviewed tests and deployment.
+- [ ] **GB-16-10** — Admin Reliability Centre: live service topology/status, uptime and heartbeat age, incidents, severity, root-cause evidence, recovery attempts, unresolved issues, resource graphs, logs and action history; authorized acknowledge/assign/resolve and disable individual recovery playbooks.
+- [ ] **GB-16-11** — Report each significant incident and recovery result to authorized admin through notification centre, with critical immediate escalation, recurrence and unresolved incident reminders, plus daily system health/reliability summary and audit trail.
+- [ ] **GB-16-12** — Retain observation and incident state across process restarts; use resource-bounded sampling, retention and independent watchdog; test Termux/Android background, Doze, reboot, power/network loss, and external monitor if needed for genuine continuous observation.
+- [ ] **GB-16-13** — Fault-injection and integration acceptance: crashed worker, blocked scheduler, database outage, stale feed, disk pressure, token expiry, broker timeout/unknown order, duplicate event, supervisor death and failed recovery; verify safe actions, bounded retries, no order duplication, permissions and admin delivery.
 
 ## Completion evidence log
 
