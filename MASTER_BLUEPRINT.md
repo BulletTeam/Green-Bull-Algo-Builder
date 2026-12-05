@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 44/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 46/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -73,8 +73,8 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 - [x] **GB-03-01** — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
 - [x] **GB-03-02** — Technical & Trend Genesis Engine: trend/structure, support/resistance, momentum, breakout and indicator mathematics.
-- [ ] **GB-03-03** — Fundamental & Financial Engine: statements, valuation, earnings, cash flow, debt, profitability and ownership.
-- [ ] **GB-03-04** — Volume & Liquidity Engine: relative volume, volume profile, available order flow/depth, coverage and unknowns.
+- [x] **GB-03-03** — Fundamental & Financial Engine: statements, valuation, earnings, cash flow, debt, profitability and ownership.
+- [x] **GB-03-04** — Volume & Liquidity Engine: relative volume, volume profile, available order flow/depth, coverage and unknowns.
 - [x] **GB-03-05** — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
 - [x] **GB-03-06** — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
 - [x] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
@@ -481,6 +481,16 @@ The following remain OPEN: GB-04-05 and GB-04-08 (complete end-to-end synthetic/
 
 Current checklist: 44/181 checked, 137 open (41 prior checks including the owner-approved Paper cost item plus three verified research tools). Exact implementation CI is cited above; subsequent main push CI is separate.
 
+
+## Verified engine acceptance — 2026-12-05
+
+Merged [PR #184](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/184) at `8b0b195b04914758f458ce09152de33facb52204`. Exact tested head `2f342445ab8bac80d2289a589396a257a3ba1a32`: [Integrated CI 47551923033](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47551923033) PASS (Python 3.11/3.13, Mongo recovery, disposable PostgreSQL and authenticated browser); [Android CI 47551923023](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47551923023) PASS.
+
+- GB-03-03: the canonical financial fact importer and latest-facts queries support annual/quarterly income, balance sheet, cash flow, reported valuation/earnings and ownership facts. The authenticated shared engine API and Toolbox panel retain metric, value, unit, period, source, publication/acquisition and source evidence hash; compatible financial ratios and explicit unknown values. Evidence: test_normalize_data, test_shareholding_ingest, test_research_evidence, test_workspace_research and pg_market_ci. No claim that all listed instruments have complete provider data, or that unknown filing units/dates were certified; collection coverage remains GB-01.
+- GB-03-04: canonical volume profile (closing-price attribution), relative volume, missing/zero observations, observed-volume sum, turnover proxy, liquidity proxy and concentration with bounded daily/weekly scope. Equity depth and executed order-flow remain explicitly unavailable in the stored daily source. Separate authorized option top-book depth remains GB-04-03; no fabricated market-wide depth. Evidence: test_workspace_research, test_research_evidence, authenticated pg_market_ci engine report, existing research browser and exact-head CI.
+- GB-03-18/20/21/28/29, GB-04-02 and remaining derivative items retain pending status; linked groups, panel sizes, project revisions, mathematical measurements and selected-contract research are implemented but broader acceptance has gaps. No physical device or production migration/provider certification.
+
+Current checklist: 46/181 checked; 135 open. Sections 03–05: 26/52 checked, 26 open.
 
 ## Coordinated Workspace / mathematical / derivatives batch — 2026-12-05 candidate
 
