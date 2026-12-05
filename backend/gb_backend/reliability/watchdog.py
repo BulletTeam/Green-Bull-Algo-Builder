@@ -53,7 +53,7 @@ def main(argv=None):
     a=p.parse_args(argv)
     if not 15<=a.interval<=300 or not 1<=a.pg_port<=65535 or not 1<=a.desk_port<=65535:p.error("invalid bounds")
     if a.mode=="check":
-        status=inspect_heartbeat(a.runtime_dir)
+        status=inspect_heartbeat(a.runtime_dir,require_lock=True)
         print(json.dumps(status),flush=True)
         return 0 if status["state"]=="observed" else 2
     directory=private_dir(a.runtime_dir)
