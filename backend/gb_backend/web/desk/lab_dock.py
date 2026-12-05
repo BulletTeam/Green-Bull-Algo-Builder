@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools
+from . import lab_tools, lab_artifacts
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -151,7 +151,7 @@ function dockPanel(p,index,l){
  context.className='dock-context';const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.collapsed){body.hidden=true;return panel;}
  if(p.tool==='notes'){
-  const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.oninput=()=>{p.note=area.value;dockTouch();};body.append(area,node('p','Private note · save workspace to persist.'));
+  dockNotebook(body,p);
  }else if(p.tool==='sheet')dockSheet(body,p,selected);
  else body.textContent='Waiting for master context…';
  return panel;
@@ -161,8 +161,8 @@ function dockFill(data,l,panels=l.panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);continue;}
-  if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[]);continue;}
-  if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l));continue;}
+  if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
+  if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l),p);continue;}
   if(p.tool==='strategy'){
    if(!data.review){host.textContent='Select a saved strategy revision.';continue;}
    const r=data.review;host.append(node('p','Normalized configuration only · not a backtest'));
@@ -342,5 +342,5 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 CSS += lab_tools.CSS
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + JS + '\nclearDock();\n'
 

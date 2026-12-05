@@ -295,6 +295,23 @@ def exercise_market(pools,root):
         assert saved.json()=={"revision":1,"layout":state}
         assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
         assert c.get(dock+"/layout").json()==saved.json()
+        day=stored["report"]["bars"][-1]["day"]
+        ds=c.post(dock+"/dataset",json={"report_id":stored["report_id"],"start":day,"end":day})
+        assert ds.status_code==200,ds.text
+        ds=ds.json();member=[dict(exchange="NSE",symbol="FIXTUREB",weight="1")]
+        args=dict(kind="stock",members=member,cells=ds["cells"],report_ids=[ds["report_id"]])
+        pinned=c.post(dock+"/sheet/snapshot",json=args)
+        assert pinned.status_code==200,pinned.text
+        from decimal import Decimal
+        assert Decimal(pinned.json()["cells"]["C1"]["value"])==Decimal(ds["rows"][0]["close"])
+        assert pinned.json()["lineage"]["C1"][0]["evidence_sha256"]==ds["evidence_sha256"]
+        assert c.post(dock+"/sheet/snapshot",json={**args,"members":[]}).status_code==400
+        assert c.post(dock+"/sheet/import",json={"csv":"=1+2"}).status_code==400
+        assert c.post(dock+"/sheet/import",json={"csv":"A,12"}).json()["cells"]=={"A1":"A","B1":"12"}
+        branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
+        board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
+        assert board.status_code==200,board.text
+        assert board.json()["branches"][0]["result"]["after_return_pct"]=="-10.000000"
         pid=str(uuid4())
         named={"project_id":pid,"name":"Alice research project","revision":0,"layout":state}
         first=c.post(dock+"/projects/save",json=named)
@@ -317,6 +334,8 @@ def exercise_market(pools,root):
         assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
         assert c.get(dock+"/projects").json()=={"items":[]}
         assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
+        assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200

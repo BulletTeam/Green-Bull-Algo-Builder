@@ -140,7 +140,7 @@ def validate(layout):
         if not isinstance(lab["panels"],list) or len(lab["panels"])>8:raise ValueError("too many tools")
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             if "cells" in p:
@@ -148,6 +148,11 @@ def validate(layout):
                 if tool!="sheet":raise ValueError("invalid sheet scope")
                 validate_cells(p["cells"])
             item=dict(p)
+            from .research_artifacts import notebook,report_ids,branches
+            for field,allowed,validator in (("notebook","notes",notebook),("sheet_pins","sheet",report_ids),("sheet_name","sheet",lambda v:label(v,60)),("branches","scenario",branches)):
+                if field in p:
+                    if tool!=allowed:raise ValueError("invalid artifact scope")
+                    item[field]=validator(p[field])
             if "collapsed" in p and type(p["collapsed"]) is not bool:raise ValueError("invalid collapsed state")
             if "context" in p:
                 if tool=="notes":raise ValueError("notes do not inherit market context")
