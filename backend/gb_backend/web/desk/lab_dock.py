@@ -7,7 +7,7 @@ HTML = """
 <div class="dock-controls"><label>New Lab<select id="dockKind"><option value="stock">Stock Lab</option><option value="portfolio">Portfolio Lab</option><option value="options">Options Lab</option></select></label><button id="dockNew" type="button">New blank Lab</button><button id="dockSave" type="button">Save workspace</button><button id="dockLoad" type="button">Restore workspace</button><button id="dockRefresh" type="button">Refresh observations</button></div>
 <p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
 <div id="dockSelection"></div>
-<div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label></div>
+<div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label><label>Add at slot<select id="dockSlot" aria-label="Add tool at slot"></select></label></div>
 <div class="dock-shell"><aside id="dockTools" aria-label="Research toolbox"></aside><div id="dockCanvas" aria-label="Research docks"></div></div>
 </section>
 """
@@ -16,7 +16,7 @@ CSS = """
 @media(max-width:700px){.dock-shell{grid-template-columns:1fr}.dock-shell aside{flex-direction:row;flex-wrap:wrap}#dockCanvas{grid-template-columns:1fr}}
 """
 JS = r"""
-const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']],vol_scenario:['IV Sensitivity',['options']],time_scenario:['Time Decay Scenarios',['options']]};
+const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']],vol_scenario:['IV Sensitivity',['options']],time_scenario:['Time Decay Scenarios',['options']],exposure:['Selected Option Exposure',['options']],parity:['Straddle & Model Parity',['options']]};
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
 const dockId=()=>crypto.randomUUID();
 const dockCurrent=()=>dockState.labs.find(l=>l.id===dockState.active);
@@ -31,7 +31,7 @@ function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[]
 function clearDock(){
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
- $('dockSearch').value='';$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
+ $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));
 }
 function dockChange(){dockMutation++;dockSelectionRequest++;renderDock();}
@@ -49,9 +49,10 @@ function dockDrop(e,index){e.preventDefault();const tool=e.dataTransfer.getData(
 function dockPalette(){
  const host=$('dockTools');host.replaceChildren();if(!dockState)return;
  const query=$('dockSearch').value.toLowerCase(),l=dockCurrent();
+ const slots=$('dockSlot'),old=slots.value;slots.replaceChildren(new Option('End','end'));for(let i=0;i<l.panels.length;i++)slots.append(new Option('Before slot '+(i+1),String(i)));if([...slots.options].some(o=>o.value===old))slots.value=old;
  for(const [tool,[title,kinds]] of Object.entries(DOCK_TOOLS)){
   if(!title.toLowerCase().includes(query))continue;
-  const b=dockButton(title,()=>dockAdd(tool));b.disabled=!kinds.includes(l.kind)||l.panels.length>=8;b.draggable=!b.disabled;
+  const b=dockButton(title,()=>dockAdd(tool,$('dockSlot').value==='end'?undefined:Number($('dockSlot').value)));b.disabled=!kinds.includes(l.kind)||l.panels.length>=8;b.draggable=!b.disabled;
   b.ondragstart=e=>{e.dataTransfer.setData('application/x-gb-tool',tool);e.dataTransfer.effectAllowed='copy';};host.append(b);
  }
 }
@@ -94,7 +95,7 @@ function dockPanel(p,index,l){
  panel.ondragover=e=>e.preventDefault();panel.ondrop=e=>dockDrop(e,index);
  const header=node('header',''),title=node('strong',DOCK_TOOLS[p.tool][0]);title.draggable=true;title.ondragstart=e=>{e.dataTransfer.setData('application/x-gb-panel',p.id);e.dataTransfer.effectAllowed='move';};
  header.append(title,dockButton('↑',()=>dockMove(p.id,index-1)),dockButton('↓',()=>dockMove(p.id,index+1)),dockButton(p.wide?'Narrow':'Widen',()=>{p.wide=!p.wide;dockChange();}),dockButton('Close',()=>{l.panels=l.panels.filter(x=>x!==p);dockChange();}));
- const context=node('p',l.kind==='options'?(l.strategy?'Saved strategy revision':'No strategy selected'):(l.members.map(m=>m.symbol).join(', ')||'No instruments selected'));
+ const context=node('p',l.kind==='options'?(l.draft?.legs.length?l.draft.underlying+' · '+l.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(l.strategy?'Saved strategy revision':'No contracts selected')):(l.members.map(m=>m.symbol).join(', ')||'No instruments selected'));
  const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.tool==='notes'){
   const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.oninput=()=>{p.note=area.value;dockTouch();};body.append(area,node('p','Private note · save workspace to persist.'));
@@ -167,7 +168,7 @@ async function dockRead(force=false){
 function renderDock(force=false){
  dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
  $('dockSave').disabled=!dockState;$('dockRefresh').disabled=!dockState;
- if(!dockState){$('dockTools').replaceChildren();$('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));return;}
+ if(!dockState){$('dockTools').replaceChildren();$('dockSlot').replaceChildren();$('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));return;}
  for(const l of dockState.labs){const b=dockButton(l.name,()=>{dockState.active=l.id;dockChange();});b.className=l.id===dockState.active?'dock-active':'';b.setAttribute('aria-pressed',String(l.id===dockState.active));$('dockTabs').append(b);}
  const l=dockCurrent();dockSelector(l);dockPalette();l.panels.forEach((p,i)=>$('dockCanvas').append(dockPanel(p,i,l)));
  const drop=node('div','Drop tools here or tap a tool in the Toolbox');drop.className='dock-drop';drop.ondragover=e=>e.preventDefault();drop.ondrop=e=>dockDrop(e,l.panels.length);$('dockCanvas').append(drop);

@@ -3,7 +3,7 @@ CSS = """
 .dock-sheet-wrap{overflow:auto;max-height:28rem}.dock-sheet{border-collapse:collapse;width:100%;min-width:22rem}.dock-sheet th,.dock-sheet td{border:1px solid #64748b;padding:3px;vertical-align:top}.dock-sheet input{box-sizing:border-box;min-width:4rem;width:100%}.dock-sheet output{display:block;font-size:.82em;min-height:1.2em;overflow-wrap:anywhere}.dock-option-grid{display:flex;flex-wrap:wrap;gap:6px;align-items:end}.dock-option-grid label{flex:1 1 7rem;min-width:0}.dock-option-grid input,.dock-option-grid select{width:100%;box-sizing:border-box}.dock-curve{display:block;width:100%;max-height:14rem}.dock-model-note{font-size:.88em}
 """
 JS = r"""
-const DOCK_MODEL_TOOLS=['payoff','greeks','premium','vol_scenario','time_scenario'];
+const DOCK_MODEL_TOOLS=['payoff','greeks','premium','vol_scenario','time_scenario','exposure','parity'];
 let dockModelCache=null;
 function dockField(label,type,value,options={}){
  const control=node('input','');control.type=type;control.value=value??'';
@@ -105,9 +105,15 @@ function dockModelFill(host,tool,m){
   if(!m.same_expiry)host.append(node('p','Mixed expiries: common-expiry payoff unavailable.'));
   dockModelCurve(host,m.curve);labTable(host,['Underlying scenario','Model P&L','Common-expiry P&L'],m.curve.map(r=>[r.spot,r.model_pnl,r.expiry_pnl]));
  }else if(tool==='greeks'){
-  host.append(node('p','Assumed net entry cash '+m.net_entry_cash+' · modeled basket P&L '+m.model_pnl));
+  host.append(node('p','Assumed net entry cash '+m.net_entry_cash+' · signed model value '+m.signed_model_value+' · modeled basket P&L '+m.model_pnl));
   labTable(host,['Basket Greek','Signed quantity total'],Object.entries(m.greeks));
   labTable(host,['Expiry','Contract','Side','Units','Delta','Gamma','Vega / vol point','Theta / day','Rho / rate point'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta,r.greeks.rho]));
+ }else if(tool==='exposure'){
+  host.append(node('p','Selected signed positions only; not exchange open interest or market-wide exposure. Forward assumes zero dividends and the entered financing rate.'));
+  labTable(host,['Expiry','Strike','Signed CE units','Signed PE units','Signed model value','Delta','Gamma','Vega','Theta','Rho','Model forward','Nominal DTE'],m.exposure.map(r=>[r.expiry,r.strike,r.ce_units,r.pe_units,r.signed_model_value,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta,r.greeks.rho,r.model_forward,r.days_to_nominal_expiry]));
+ }else if(tool==='parity'){
+  host.append(node('p','Matched same-expiry and same-strike CE/PE only. Unit straddle and parity use assumed premiums, not synchronized market quotes. Different IV assumptions can generate nonzero model residual. Not an arbitrage signal.'));
+  labTable(host,['Expiry','Strike','Assumed straddle','Model straddle','Theory C−P','Assumed residual','Model residual','Same IV','Status'],m.comparisons.map(r=>[r.expiry,r.strike,r.assumed_straddle,r.model_straddle,r.theoretical_difference,r.assumed_parity_residual,r.model_parity_residual,r.state==='modeled'?String(r.same_iv):null,r.reason??'Hypothetical']));
  }else if(tool==='vol_scenario'){
   labTable(host,['IV shift (percentage points)','Model P&L','Unavailable reason'],m.iv_scenarios.map(r=>[r.shift_pp,r.pnl,r.reason]));
  }else if(tool==='time_scenario'){

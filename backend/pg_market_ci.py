@@ -272,7 +272,10 @@ def exercise_market(pools,root):
         model=modeled.json()
         assert model["model_only"] and not model["execution_eligible"] and not model["quotes_available"]
         assert model["model_pnl"]==0 and model["net_entry_cash"]==0
+        assert set(model["greeks"])=={"delta","gamma","vega","theta","rho"}
         assert all(v==0 for v in model["greeks"].values())
+        assert model["signed_model_value"]==0 and model["exposure"][0]["ce_units"]==0
+        assert model["comparisons"][0]["state"]=="unavailable"
         assert all(x["model_pnl"]==0 and x["expiry_pnl"]==0 for x in model["curve"])
         assert all(x["pnl"]==0 for x in model["iv_scenarios"])
         mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()

@@ -76,3 +76,25 @@ class PricingTests(TestCase):
             self.assertAlmostEqual(result["legs"][0]["model_time_value"]+result["legs"][0]["intrinsic"],target,places=5)
             self.assertGreater(result["legs"][0]["greeks"]["rho"]*(1 if kind=="CE" else -1),0)
             self.assertEqual(result["legs"][0]["greeks"]["rho"],-result["legs"][1]["greeks"]["rho"])
+
+    def test_mixed_call_put_exposure_and_parity(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+        import algo_builder as engine
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        put=dict(leg,option_type="PE",quantity=130,side="SELL",entry=90,exchange_token="3")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg,put])
+        r=model(draft,engine)
+        self.assertEqual(r["net_entry_cash"],5200)
+        self.assertAlmostEqual(r["model_pnl"],r["signed_model_value"]+r["net_entry_cash"],places=3)
+        self.assertEqual((r["exposure"][0]["ce_units"],r["exposure"][0]["pe_units"]),(65,-130))
+        self.assertAlmostEqual(r["comparisons"][0]["model_parity_residual"],0,places=2)
+        self.assertEqual(r["comparisons"][0]["assumed_straddle"],190)
+        self.assertTrue(r["comparisons"][0]["same_iv"])
+        for key in r["greeks"]:
+            self.assertAlmostEqual(sum(l["greeks"][key] for l in r["legs"]),r["greeks"][key],places=4)
+        ambiguous=model(dict(draft,legs=[leg,leg,put]),engine)
+        self.assertEqual(ambiguous["comparisons"][0]["state"],"unavailable")
+        cross=model(dict(draft,legs=[leg,dict(put,expiry="2027-01-07")]),engine)
+        self.assertTrue(all(x["state"]=="unavailable" for x in cross["comparisons"]))

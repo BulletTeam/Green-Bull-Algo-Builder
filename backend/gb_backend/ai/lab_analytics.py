@@ -125,6 +125,37 @@ def inverse_model_value(engine, *, target, spot, strike, years, iv, kind, rate, 
     return dict(value=round(root*(100 if variable=="iv" else 1),8),reason=None,
                 repriced_premium=round(achieved,8))
 
+def option_exposure(legs, spot, day, rate):
+    """Selected hypothetical positions, not exchange OI or observed quotes."""
+    groups={}
+    for l in legs:
+        groups.setdefault((l["expiry"],l["strike"]),[]).append(l)
+    exposure=[];comparisons=[]
+    for (expiry,strike),items in sorted(groups.items()):
+        def signed(l):return l["quantity"]*(1 if l["side"]=="BUY" else -1)
+        years=((date.fromisoformat(expiry)-day).days+.25)/365
+        forward=spot*math.exp(rate*years)
+        exposure.append(dict(expiry=expiry,strike=strike,
+            ce_units=sum(signed(l) for l in items if l["option_type"]=="CE"),
+            pe_units=sum(signed(l) for l in items if l["option_type"]=="PE"),
+            signed_model_value=round(sum(signed(l)*l["model_price"] for l in items),4),
+            greeks={k:round(sum(l["greeks"][k] for l in items),6) for k in ("delta","gamma","vega","theta","rho")},
+            model_forward=round(forward,6),days_to_nominal_expiry=(date.fromisoformat(expiry)-day).days))
+        calls=[l for l in items if l["option_type"]=="CE"]
+        puts=[l for l in items if l["option_type"]=="PE"]
+        if len(calls)!=1 or len(puts)!=1:
+            comparisons.append(dict(expiry=expiry,strike=strike,state="unavailable",reason="requires one unambiguous selected CE and PE"))
+            continue
+        call,put=calls[0],puts[0]
+        parity=spot-strike*math.exp(-rate*years)
+        comparisons.append(dict(expiry=expiry,strike=strike,state="modeled",reason=None,
+            assumed_straddle=round(call["entry"]+put["entry"],6),
+            model_straddle=round(call["model_price"]+put["model_price"],6),
+            assumed_parity_residual=round(call["entry"]-put["entry"]-parity,6),
+            model_parity_residual=round(call["model_price"]-put["model_price"]-parity,6),
+            same_iv=call["iv_pct"]==put["iv_pct"],theoretical_difference=round(parity,6)))
+    return dict(exposure=exposure,comparisons=comparisons)
+
 def model(draft,engine=None):
     d=validate_draft(draft)
     if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
@@ -154,7 +185,7 @@ def model(draft,engine=None):
         pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
         intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)
         args=dict(target=l["entry"],spot=S,strike=l["strike"],years=T,iv=l["iv_pct"]/100,kind=l["option_type"],rate=rate)
-        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),
+        out.append(dict(l,signed_units=signed,signed_entry_value=round(signed*l["entry"],4),signed_model_value=round(signed*price,4),model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),
                         model_time_value=round(price-intrinsic,6),assumed_entry_minus_intrinsic=round(l["entry"]-intrinsic,6),
                         inverse_spot=inverse_model_value(engine,**args,variable="spot"),
                         inverse_iv_pct=inverse_model_value(engine,**args,variable="iv"),
@@ -185,7 +216,8 @@ def model(draft,engine=None):
         pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
             finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
         time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
-    return dict(iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+    exposure=option_exposure(out,S,day,rate)
+    return dict(**exposure,signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 
