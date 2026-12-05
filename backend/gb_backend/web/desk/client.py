@@ -237,7 +237,24 @@ function renderStrategyLibrary(result,templates){
   const remove=node('button','Archive strategy');remove.type='button';
   remove.onclick=()=>{if(!confirm('Archive this saved revision? New runs and imports will be blocked. Existing runs and trade history will remain.'))return;
    libraryMutation('archive',{strategy_id:s.strategy_id,visibility_revision:s.visibility_revision},remove);};
-  row.append(copy,toggle,load,remove);items.append(row);
+  const review=node('button','Review normalized strategy');review.type='button';const detail=node('div','');
+  review.onclick=async()=>{
+   const gen=epoch;review.disabled=true;detail.textContent='Reviewing saved revision…';
+   try{
+    const r=await api('/api/workspace/strategies/review',{strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash});
+    if(gen!==epoch||!row.isConnected)return;
+    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.execution_eligible!==false||r.backtest_performed!==false)throw Error('Invalid review scope');
+    detail.replaceChildren(node('p','Shared Builder normalization · '+r.timeframe+'m · '+r.signal_chart+' signals · Not a backtest'));
+    for(const c of r.cases){
+     const section=node('article','');section.append(node('strong','Case '+(c.case_index+1)+' · '+(c.enabled?'Enabled':'Disabled')+' · '+c.trigger),node('p','Entry '+c.entry_start+' to '+c.entry_end+' · '+c.entry_conditions+' entry / '+c.exit_conditions+' exit conditions'));
+     labTable(section,['Side','Option','Expiry','Role','Lots','Strike','SL','TP','Partial'],c.legs.map(l=>[l.action,l.option_type,l.expiry,l.role,l.lots,l.strike_mode,l.stop_mode,l.target_mode,l.partial_targets?'Yes':'No']));
+     section.append(node('p','Dynamic adjustment '+(c.dynamic_adjustment?'On':'Off')+' · Re-entry '+c.reentry));detail.append(section);
+    }
+    for(const note of r.limitations)detail.append(node('p',note));
+   }catch(e){if(gen===epoch&&row.isConnected)detail.textContent=e.message;}
+   finally{if(gen===epoch&&row.isConnected)review.disabled=false;}
+  };
+  row.append(copy,toggle,load,review,remove,detail);items.append(row);
  }
  if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
  const legacy=templates;
