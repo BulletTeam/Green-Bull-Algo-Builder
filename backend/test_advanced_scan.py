@@ -120,3 +120,20 @@ class AdvancedScanTests(TestCase):
         self.assertNotIn("transition",after[0])
         with self.assertRaises(ValueError):history_transitions(after+[after[0]],before,"2025-10-02")
         with self.assertRaises(ValueError):history_transitions(after,before,"2025-10-01")
+
+    def test_late_daily_and_completed_week_advance_observation_identity(self):
+        from gb_backend.ai.advanced_scan import history_transitions
+        old=[dict(instrument_id="1",day="2025-09-26",state="no_match")]
+        newer=[dict(instrument_id="1",day="2025-10-03",state="match")]
+        items,counts=history_transitions(newer,old,"2025-10-05")
+        self.assertEqual(counts["new_observation_match"],1)
+        self.assertTrue(items[0]["transition"]["observation_advanced"])
+        self.assertFalse(items[0]["transition"]["on_cutoff_observation"])
+        same=[dict(instrument_id="1",day="2025-10-03",state="no_match")]
+        items,counts=history_transitions(newer,same,"2025-10-06")
+        self.assertEqual(counts["older_match"],1)
+        self.assertFalse(items[0]["transition"]["observation_advanced"])
+        with self.assertRaises(ValueError):
+            history_transitions(newer,[dict(old[0],state="invalid")],"2025-10-05")
+        with self.assertRaises(ValueError):
+            history_transitions([dict(newer[0],day=None)],old,"2025-10-05")

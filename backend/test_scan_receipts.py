@@ -1,0 +1,22 @@
+from unittest import TestCase
+
+from gb_backend.ai.research_evidence import canonical
+from gb_backend.ai.scan_receipts import observation_digest, seal_page
+
+
+class ScanReceiptTests(TestCase):
+    def test_digest_binds_observations_in_order_and_revision(self):
+        first = dict(day="2025-10-01", close="10", fetched_at="2025-10-01T18:00:00+05:30")
+        second = dict(day="2025-10-02", close="11", fetched_at="2025-10-02T18:00:00+05:30")
+        self.assertEqual(observation_digest([first, second]), canonical([first, second])[1])
+        self.assertNotEqual(observation_digest([first, second]), observation_digest([second, first]))
+        self.assertNotEqual(observation_digest([first]), observation_digest([dict(first, close="12")]))
+
+    def test_reseal_does_not_hash_stale_digest(self):
+        page = dict(items=[dict(symbol="ABC", state="match")], scanned=1)
+        sealed = seal_page(page)
+        self.assertNotIn("evidence_sha256", page)
+        self.assertEqual(sealed, seal_page(sealed))
+        changed = seal_page(dict(sealed, scanned=2))
+        self.assertNotEqual(changed["evidence_sha256"], sealed["evidence_sha256"])
+        self.assertEqual(changed["evidence_sha256"], canonical(dict(page, scanned=2))[1])

@@ -761,6 +761,7 @@ class MarketMixin:
     def _scan_page(self,token,criteria,after):
         from gb_backend.ai.advanced_scan import evaluate,VERSION
         from gb_backend.ai.research_evidence import canonical
+        from gb_backend.ai.scan_receipts import observation_digest,seal_page
         from gb_backend.ai.workspace_research import weekly_bars
         timeframe=criteria.get("timeframe","daily")
         symbols=criteria.get("symbols",[])
@@ -799,24 +800,27 @@ class MarketMixin:
         for r in selected:
             ident=str(r["instrument_id"]);rows=grouped[ident]
             if timeframe=="weekly":rows=weekly_bars(rows,limit,len(rows)==history_limit)[-131:]
-            result=evaluate(rows if r["isin"] else [],criteria["filters"])
+            inputs=rows if r["isin"] else []
+            result=evaluate(inputs,criteria["filters"])
             # The requested day is a cutoff, not proof of a fresh session.
-            items.append(dict(result,instrument_id=ident,symbol=r["symbol"],exchange=criteria["exchange"]))
+            items.append(dict(result,instrument_id=ident,symbol=r["symbol"],exchange=criteria["exchange"],
+                              observation_sha256=observation_digest(inputs)))
             counts[result["state"]]+=1
         # Explicit symbols absent from the catalog are not silently treated as no match.
         missing=sorted(set(symbols)-{r["symbol"] for r in items}) if symbols and cursor is None else []
         with self.identity.transaction() as c:self.principal(c,token)
-        return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method=VERSION,items=items,counts=counts,
+        return seal_page(dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method=VERSION,items=items,counts=counts,
                     timeframe=timeframe,missing_catalog_symbols=missing,
                     next=str(selected[-1]["instrument_id"]) if len(ids)>50 else None,scanned=len(items),
                     source="stored_yahoo_daily",live=False,execution_eligible=False,calendar_verified=False,
                     historical_catalog_verified=False,whole_universe_complete=False,
-                    page_snapshot_atomic=True,across_pages_snapshot_atomic=False,as_of_cutoff_exclusive=limit.isoformat())
+                    page_snapshot_atomic=True,across_pages_snapshot_atomic=False,as_of_cutoff_exclusive=limit.isoformat()))
 
     def advanced_scan_history(self,token,body):
         """Bounded historical snapshots of the exact same filter; no fills or look-ahead."""
         from gb_backend.ai.research_evidence import canonical
         from gb_backend.ai.advanced_scan import history_window,history_coverage,history_transitions
+        from gb_backend.ai.scan_receipts import seal_page
         criteria=self._resolve_scan(token,body)
         start,end=bounds(body["start"],body["end"])
         last,next_start=history_window(start,end)
@@ -837,15 +841,15 @@ class MarketMixin:
             prior=page["items"]
             record=dict(cutoff_day=day,coverage=history_coverage(items,day),**{**page,"items":items},
                         transition_counts=transitions)
-            pages.append(dict(record,evidence_sha256=canonical(record)[1]))
+            pages.append(seal_page(record))
         # Recheck saved ownership/availability after the bounded batch.
         if self._resolve_scan(token,body)!=criteria:raise Denied("scan_changed_retry")
         receipt=dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],days=pages,
                     next=pages[-1]["next"],window_start=start.isoformat(),window_end=last.isoformat(),
                     range_end=end.isoformat(),next_start=next_start.isoformat() if next_start else None,
                     live=False,execution_eligible=False,across_days_snapshot_atomic=False,
-                    method="Historical acquisition-time snapshots; compare adjacent cutoff states. New observation matches require a current-cutoff observation and a known prior no-match. Older observations and unknown prior conditions remain distinct. Not trades or verified exchange sessions.")
-        return dict(receipt,evidence_sha256=canonical(receipt)[1])
+                    method="Historical acquisition-time snapshots; compare adjacent cutoff states. New observation matches require an advancing observation date and a known prior no-match; a completed week or late-acquired day may predate the cutoff. Same-bar revisions and unknown prior conditions remain distinct. Not trades or verified exchange sessions.")
+        return seal_page(receipt)
 
     def save_advanced_scan(self,token,body):
         from gb_backend.ai.research_evidence import canonical

@@ -653,6 +653,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#scanStatus")).to_contain_text("scanned")
             page.locator("#scanResults").get_by_role("button",name="Conditions",exact=True).first.click()
             expect(page.locator("#labDetail")).to_be_visible()
+            expect(page.locator("#labDetailBody")).to_contain_text("Observation input SHA-256")
             expect(page.locator("#labDetailBody")).to_contain_text("Left expression")
             expect(page.locator("#labDetailBody")).to_contain_text("(close [0] + 0)")
             expect(page.locator("#labDetailBody")).to_contain_text("Disabled")
@@ -671,6 +672,16 @@ def exercise_browser(pools,directory,root):
                 for i in range(1,4):
                     root=ET.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml"))
                     assert root.findall(".//s:c",ns) and not root.findall(".//s:f",ns)
+                assert b"Page evidence SHA256" in archive.read("xl/worksheets/sheet3.xml")
+                assert b"Observation SHA256" in archive.read("xl/worksheets/sheet1.xml")
+            with page.expect_download() as evidence:
+                page.locator("#scanEvidence").click()
+            import json
+            with open(evidence.value.path(),encoding="utf-8") as stream:
+                receipt=json.load(stream)
+            from gb_backend.ai.scan_receipts import seal_page
+            assert receipt==seal_page(receipt)
+            assert all(len(row["observation_sha256"])==64 for row in receipt["items"])
             page.locator("#scanSymbols").fill("FIXTUREB")
             page.locator("#scanTimeframe").select_option("weekly")
             page.locator("#scanRun").click()
