@@ -652,6 +652,7 @@ async function refreshGuardian(){
   if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
   renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
+  if(r.prepared_math){const a=node('article','');a.append(node('strong','Prepared research math · this process'),node('p',Object.entries(r.prepared_math).map(([k,v])=>k+' '+v).join(' · ')));$('guardianChecks').append(a);}
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
     node('p',(check.stale?'Stale sample · ':'')+check.state+' · '+check.age_seconds+' seconds old'),
@@ -753,8 +754,10 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeou
 async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
  $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;loadNotifications();
+ // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
+ const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
- try{const r=await api('/api/workspace/history');if(gen!==epoch)return;$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));if(gen===epoch)detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
+ try{const loaded=await historyRead;if(gen!==epoch)return;if(loaded.error)throw loaded.error;const r=loaded.value;$('history').replaceChildren();for(const i of r.items){const row=node('article',i.category+' · '+i.reconciliation.state+' · '+i.created_at);const btn=node('button','View archived records');const detail=node('pre','');btn.onclick=async()=>{btn.disabled=true;try{const d=await api('/api/workspace/history/snapshot?source_id='+encodeURIComponent(i.source_id)+'&category='+encodeURIComponent(i.category));if(gen===epoch)detail.textContent=JSON.stringify(d.records,null,2);}catch(e){msg(e.message);}finally{btn.disabled=false;}};row.append(btn,detail);$('history').append(row);}if(!r.items.length)$('history').textContent='No imported history';}catch(e){msg(e.message);}
  if(gen!==epoch)return;try{await operational();if(gen===epoch)connectSaved(connectItems).catch(e=>{if(gen===epoch)msg(e.message);});}catch(e){msg(e.message);}
  if(gen===epoch)await intentJournal();
  if(gen===epoch)await refreshTradingRuns();
