@@ -58,6 +58,23 @@ class Tests(unittest.TestCase):
             self.assertTrue(self.service.start(self.a,R,I,interval,lambda _:None))
             self.assertEqual(self.service.snapshot(self.a,R)['interval_seconds'],interval)
             self.assertTrue(self.service.stop(self.a))
+    def test_stream_reader_exact_session_and_owner(self):
+        self.start()
+        reader=self.service.stream_reader(self.a,R)
+        self.assertIsNotNone(reader()['chart'])
+        self.assertIsNone(self.service.stream_reader(self.b,R)()['chart'])
+        self.assertIsNone(self.service.stream_reader(self.a,'b'*64)()['chart'])
+        self.assertTrue(self.service.stop(self.a))
+        self.start()
+        self.assertIsNone(reader()['chart'])
+        self.assertIsNotNone(self.service.stream_reader(self.a,R)()['chart'])
+        self.service.invalidate(owner=self.a.owner)
+        self.assertIsNone(reader()['chart'])
+
+    def test_stream_reader_excludes_strategy_run(self):
+        self.service.start(self.a,R,I,60,lambda _:None,mode='strategy_run_observation')
+        self.assertIsNone(self.service.stream_reader(self.a,R)()['chart'])
+
     def test_closed(self):
         self.service.close()
         with self.assertRaises(ValueError):self.start()
