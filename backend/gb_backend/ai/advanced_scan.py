@@ -18,7 +18,7 @@ def validate(tree):
             if type(obj["number"]) not in (int,float,str):raise ValueError("invalid number")
             try:d=Decimal(str(obj["number"]))
             except InvalidOperation:raise ValueError("invalid number") from None
-            if not d.is_finite() or abs(d)>Decimal("1e15"):raise ValueError("invalid number")
+            if not d.is_finite() or d.copy_abs()>Decimal("1e15") or (d and d.adjusted() < -15):raise ValueError("invalid number")
             return {"number":str(d)}
         if set(obj)!={"field","offset"} or obj["field"] not in FIELDS or type(obj["offset"]) is not int or not 0<=obj["offset"]<=10:
             raise ValueError("invalid field or observation offset")
