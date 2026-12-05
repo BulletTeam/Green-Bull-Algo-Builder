@@ -155,7 +155,7 @@ function dockModelFill(host,tool,m){
 function dockDownload(name,data,type='application/json'){
  const url=URL.createObjectURL(new Blob([data],{type}));try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
-function dockEvidenceFill(host,tool,items){
+function dockEvidenceFill(host,tool,items,p,l){
  if(!items.length){host.textContent='Select instruments in the master Lab.';return;}
  const [label,pick]=dockChoice('Evidence instrument',items.map((x,i)=>[String(i),x.exchange+':'+x.symbol]),'0'),content=node('div','');host.append(label,content);
  const render=()=>{
@@ -170,7 +170,7 @@ function dockEvidenceFill(host,tool,items){
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
   else if(tool==='replay'){dockReplay(content,r.timeline);}
-  else if(tool==='workbench'){dockDataset(content,item);}
+  else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);}
   for(const caveat of r.limitations)content.append(node('p',caveat));
   if(!r.timeline.length)content.append(node('p','No stored observations available.'));
  };
@@ -195,7 +195,7 @@ function dockDataset(host,item){
  };
  host.append(node('p','Explicit read-only evidence selection, not a write to the market source.'),fromLabel,toLabel,sortLabel,dockButton('Apply data filter',show),dockButton('Export selected dataset',()=>dockDownload('greenbull-dataset.json',JSON.stringify({exchange:item.exchange,symbol:item.symbol,source_evidence_sha256:item.evidence_sha256,rows:selected,live:false},null,2))),result);show();
 }
-function dockScenario(host,l){
+function dockScenario(host,l,p){
  const input=node('div');input.className='dock-option-grid';const result=node('div',''),status=node('p','');let rev=0;
  const fields=[['Spot shock (%)','spot_shift_pct',-90,200],['IV shift (pp)','iv_shift_pp',-100,100],['Elapsed days','elapsed_days',0,365],['Rate shift (pp)','rate_shift_pp',-20,20],['Scenario costs (INR)','cost',0,1000000000]];
  const controls={};for(const [name,key,min,max] of fields){const [label,control]=dockField(name,'number','0',{min:String(min),max:String(max),step:key==='elapsed_days'?'1':'any'});control.disabled=l.kind!=='options'&&key!=='spot_shift_pct';control.oninput=()=>{rev++;result.replaceChildren();status.textContent='Inputs changed; calculate again.';};controls[key]=control;input.append(label);}
@@ -215,17 +215,18 @@ function dockScenario(host,l){
   finally{if(gen===epoch&&host.isConnected)calculate.disabled=false;}
  });
  host.append(node('p','Independent what-if assumptions; never changes the Lab master or starts a strategy.'),input,calculate,status,result);
+ dockBranchBoard(host,l,p,controls);
 }
 function dockSheet(host,p,l){
  p.cells??={};let revision=0,last=null;
- const status=node('p','Editable 8 × 4 research grid. =A1+B1, =SUM(A1:B2), =AVG(A1:B2), =GB.PRICE(A1), =GB.RSI(A1), =GB.SMA20(A1), =GB.VOLUME(A1). Market functions use selected Lab members only; daily stored observations.');
+ const status=node('p','Editable 12 × 6 research grid. =A1+B1, =SUM(A1:B2), =AVG(A1:B2), =GB.PRICE(A1), =GB.RSI(A1), =GB.SMA20(A1), =GB.VOLUME(A1). Market functions use selected Lab members only; daily stored observations.');
  const wrap=node('div','');wrap.className='dock-sheet-wrap';const table=node('table','');table.className='dock-sheet';
- const head=table.createTHead().insertRow();head.append(node('th',''));for(const col of 'ABCD')head.append(node('th',col));
+ const head=table.createTHead().insertRow();head.append(node('th',''));for(const col of 'ABCDEF')head.append(node('th',col));
  const outputs={},inputs={};const body=table.createTBody();
  function invalidate(){revision++;last=null;for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
- for(let i=1;i<=8;i++){
+ for(let i=1;i<=12;i++){
   const tr=body.insertRow();tr.append(node('th',String(i)));
-  for(const col of 'ABCD'){
+  for(const col of 'ABCDEF'){
    const key=col+i,td=tr.insertCell(),input=node('input',''),out=node('output','');
    input.maxLength=96;input.value=p.cells[key]||'';input.setAttribute('aria-label','Cell '+key);
    input.oninput=()=>{if(input.value)p.cells[key]=input.value;else delete p.cells[key];invalidate();dockTouch();};
@@ -235,12 +236,12 @@ function dockSheet(host,p,l){
  wrap.append(table);host.append(status,wrap);
  const calc=dockButton('Calculate sheet',async()=>{
   const gen=epoch,req=++revision;calc.disabled=true;status.textContent='Calculating with current Lab selection…';
-  try{const r=await api('/api/workspace/labs/sheet',{kind:l.kind,members:l.members,cells:structuredClone(p.cells)});
+  try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};const r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
    if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid sheet scope');
    last=r;for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.value??''):'';}
-   status.textContent='Calculated · '+Object.keys(r.lineage||r.evidence).length+' source-linked cells';
-   for(const [key,refs] of Object.entries(r.lineage||r.evidence))outputs[key].title=refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at).join('; ');
+   status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(r.lineage||r.evidence).length+' source-linked cells';
+   for(const [key,refs] of Object.entries(r.lineage||r.evidence))outputs[key].title=refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at+(x.report_id?' · saved '+x.report_id+' · '+x.evidence_sha256:'')).join('; ');
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
   finally{if(gen===epoch&&host.isConnected)calc.disabled=false;}
  });
@@ -252,9 +253,9 @@ function dockSheet(host,p,l){
  const exportButton=dockButton('Export calculated CSV',()=>{
   if(!last){status.textContent='Calculate the sheet before exporting';return;}
   const quote=v=>{let t=String(v??'');if(t&&('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&!/^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
-  const lines=[];for(let i=1;i<=8;i++)lines.push([...('ABCD')].map(c=>{const r=last.cells[c+i];return quote(r?.error?'#'+r.error:r?.value);}).join(','));
+  const lines=[];for(let i=1;i<=12;i++)lines.push([...('ABCDEF')].map(c=>{const r=last.cells[c+i];return quote(r?.error?'#'+r.error:r?.value);}).join(','));
   const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));try{const a=node('a','');a.href=url;a.download='greenbull-research-sheet.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
  });
- host.append(calc,insert,exportButton);
+ host.append(calc,insert,exportButton);dockSheetArtifacts(host,p,l,invalidate,inputs);
 }
 """

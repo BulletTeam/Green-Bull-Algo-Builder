@@ -1,0 +1,111 @@
+"""Private research artifacts, sourced exclusively from authorized saved reports."""
+import csv
+import io
+import re
+from datetime import date
+from decimal import Decimal, localcontext
+from .lab_layout import ident, label, selection
+from .lab_analytics import number, scenario_compare
+from .research_evidence import canonical
+from .instrument_research import summarize
+
+
+def report_ids(ids):
+    if not isinstance(ids,list) or len(ids)>8:raise ValueError('invalid report references')
+    result=[ident(i) for i in ids]
+    if len(set(result))!=len(result):raise ValueError('duplicate report reference')
+    return result
+
+
+def notebook(value):
+    if not isinstance(value,dict) or set(value)!={'title','tags','hypothesis','decision','tasks','reports'}:
+        raise ValueError('invalid notebook')
+    def text(v,n):
+        if not isinstance(v,str) or len(v)>n:raise ValueError('invalid notebook text')
+        return v
+    tags=value['tags'];tasks=value['tasks']
+    if not isinstance(tags,list) or len(tags)>8 or not isinstance(tasks,list) or len(tasks)>10:
+        raise ValueError('notebook limits')
+    tags=[label(t,32) for t in tags]
+    if len({t.casefold() for t in tags})!=len(tags):raise ValueError('duplicate tags')
+    for task in tasks:
+        if not isinstance(task,dict) or set(task)!={'text','done'} or type(task['done']) is not bool:raise ValueError('invalid task')
+    return dict(title=text(value['title'],80),tags=tags,hypothesis=text(value['hypothesis'],500),decision=text(value['decision'],500),
+                tasks=[dict(text=label(t['text'],120),done=t['done']) for t in tasks],reports=report_ids(value['reports']))
+
+
+def pinned_results(members,receipts):
+    allowed={(m['exchange'],m['symbol']) for m in members};seen=set();result=[]
+    for receipt in receipts:
+        r=receipt['report'];key=(r['exchange'],r['symbol'])
+        if key not in allowed or key in seen or r['timeframe']!='daily' or not r['bars']:
+            raise ValueError('saved report outside selected daily scope')
+        seen.add(key)
+        result.append(dict(exchange=key[0],symbol=key[1],bars=r['bars'],metrics=summarize(r['bars']),
+                           report_id=receipt['report_id'],evidence_sha256=receipt['evidence_sha256']))
+    return result
+
+
+def dataset(receipt,start,end):
+    a,b=date.fromisoformat(start),date.fromisoformat(end)
+    if a.isoformat()!=start or b.isoformat()!=end or a>b:raise ValueError('invalid range')
+    r=receipt['report']
+    if r['timeframe']!='daily':raise ValueError('daily report required')
+    rows=[x for x in r['bars'] if start<=x['day']<=end]
+    if not 1<=len(rows)<=12:raise ValueError('select one to twelve observed rows')
+    cells={};symbol=r['exchange']+':'+r['symbol']
+    for i,row in enumerate(rows,1):
+        cells.update({f'A{i}':symbol,f'B{i}':row['day'],f'C{i}':f'=GB.CLOSEAT(A{i},B{i})',f'D{i}':f'=GB.VOLUMEAT(A{i},B{i})'})
+    return dict(cells=cells,rows=rows,report_id=receipt['report_id'],evidence_sha256=receipt['evidence_sha256'],live=False,execution_eligible=False)
+
+
+def literal_csv(raw):
+    from .research_sheet import ROWS,COLS,validate_cells
+    if not isinstance(raw,str) or len(raw.encode())>6000:raise ValueError('CSV too large')
+    cells={}
+    try:
+        for i,row in enumerate(csv.reader(io.StringIO(raw,newline=''),strict=True),1):
+            if i>ROWS or len(row)>COLS:raise ValueError('CSV exceeds grid')
+            for j,v in enumerate(row):
+                if v.lstrip().startswith(('=','+','-','@')) and not re.fullmatch(r'[+-]?[0-9]+(?:\.[0-9]+)?',v):
+                    raise ValueError('formula-like CSV text is not accepted')
+                if v:cells[chr(65+j)+str(i)]=v
+    except csv.Error:raise ValueError('invalid CSV') from None
+    return validate_cells(cells)
+
+
+def branches(value):
+    if not isinstance(value,list) or len(value)>6:raise ValueError('scenario limit')
+    out=[];seen=set()
+    for row in value:
+        if not isinstance(row,dict) or set(row)!={'name','assumptions','shocks'}:raise ValueError('invalid scenario')
+        name=label(row['name'],60);a=row['assumptions'];s=row['shocks']
+        if name.casefold() in seen:raise ValueError('duplicate scenario')
+        seen.add(name.casefold())
+        if not isinstance(a,dict) or set(a)!={'spot_shift_pct','iv_shift_pp','elapsed_days','rate_shift_pp','cost'}:raise ValueError('invalid assumptions')
+        if type(a['elapsed_days']) is not int or not 0<=a['elapsed_days']<=365:raise ValueError('invalid elapsed days')
+        if not isinstance(s,dict) or len(s)>8 or any(not isinstance(k,str) or not re.fullmatch(r'(NSE|BSE):[A-Z0-9][A-Z0-9&._-]{0,39}',k) for k in s):raise ValueError('invalid shock scope')
+        out.append(dict(name=name,assumptions=dict(spot_shift_pct=number(a['spot_shift_pct'],-90,200),iv_shift_pp=number(a['iv_shift_pp'],-100,100),
+                    elapsed_days=a['elapsed_days'],rate_shift_pp=number(a['rate_shift_pp'],-20,20),cost=number(a['cost'],0,1e9)),shocks={k:number(v,-90,200) for k,v in s.items()}))
+    return out
+
+
+def board(kind,members,draft,rows):
+    selected,_=selection(kind,members,None);out=[]
+    for b in branches(rows):
+        a=b['assumptions'];s=b['shocks']
+        if not s:
+            r=scenario_compare(kind,selected,draft,a)
+        else:
+            keys={m['exchange']+':'+m['symbol'] for m in selected}
+            if kind=='options' or not selected or set(s)-keys or draft is not None or any(a[k] for k in ('iv_shift_pp','elapsed_days','rate_shift_pp','cost')):
+                raise ValueError('member shocks require selected equity context')
+            with localcontext() as ctx:
+                ctx.prec=40;total=sum(Decimal(m['weight']) for m in selected);parts=[];change=Decimal(0)
+                for m in selected:
+                    key=m['exchange']+':'+m['symbol'];w=Decimal(m['weight'])/total;shock=Decimal(str(s.get(key,a['spot_shift_pct'])))
+                    change+=w*shock;parts.append(dict(instrument=key,weight_pct=format(w*100,'.6f'),shock_pct=str(shock),contribution_pp=format(w*shock,'.6f')))
+            r=dict(baseline=selected,before_return_pct=0,after_return_pct=format(change,'.6f'),delta_return_pct=format(change,'.6f'),contributions=parts,method='Fixed initial weights, instantaneous modeled shocks')
+        receipt=dict(branch=b,result=r,live=False,execution_eligible=False)
+        out.append(dict(receipt,evidence_sha256=canonical(receipt)[1]))
+    return dict(branches=out,live=False,execution_eligible=False)

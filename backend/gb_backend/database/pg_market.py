@@ -496,6 +496,33 @@ class MarketMixin:
         results=[self.instrument_research(token,m) for m in members]
         return evaluate_sheet(cells,results)
 
+    def lab_sheet_snapshot(self,token,body):
+        from gb_backend.ai.research_artifacts import report_ids,pinned_results
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
+        members,_=selection(body["kind"],body["members"],None)
+        cells=validate_cells(body["cells"]);ids=report_ids(body["report_ids"])
+        if not ids:raise ValueError("select saved evidence")
+        result=evaluate_sheet(cells,pinned_results(members,[self.read_research(token,{"report_id":i}) for i in ids]))
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(result,snapshot_mode=True,report_ids=ids)
+
+    def lab_dataset(self,token,body):
+        from gb_backend.ai.research_artifacts import dataset
+        return dataset(self.read_research(token,{"report_id":body["report_id"]}),body["start"],body["end"])
+
+    def lab_sheet_import(self,token,body):
+        from gb_backend.ai.research_artifacts import literal_csv
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(cells=literal_csv(body["csv"]),live=False,execution_eligible=False)
+
+    def lab_scenario_board(self,token,body):
+        from gb_backend.ai.research_artifacts import board
+        with self.identity.transaction() as c:self.principal(c,token)
+        result=board(body["kind"],body["members"],body["draft"],body["branches"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        return result
+
     def lab_layout(self,token):
         with self.workspace(token) as (c,owner):
             row=q(c,"SELECT revision,layout FROM gb_private.lab_layout WHERE owner_id=:u",u=owner).mappings().first()
@@ -509,6 +536,16 @@ class MarketMixin:
         layout=validate(layout)
         for strategy in strategy_references(layout):
             self.review_strategy_revision(token,strategy)
+        receipts={}
+        def receipt(i):
+            if i not in receipts:receipts[i]=self.read_research(token,{"report_id":i})
+            return receipts[i]
+        for lab in layout["labs"]:
+            for panel in lab["panels"]:
+                for i in panel.get("notebook",{}).get("reports",[]):receipt(i)
+                if panel.get("sheet_pins"):
+                    # Validate ownership even if current master selection changed; calculation itself fails closed.
+                    for i in panel["sheet_pins"]:receipt(i)
         return layout
 
     def lab_projects(self,token):
