@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts
+from . import lab_tools, lab_artifacts, lab_market_workbench
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -153,6 +153,7 @@ function dockPanel(p,index,l){
  if(p.tool==='notes'){
   dockNotebook(body,p);
  }else if(p.tool==='sheet')dockSheet(body,p,selected);
+ else if(DOCK_DIRECT_TOOLS.includes(p.tool))dockDirectTool(body,p,selected);
  else body.textContent='Waiting for master context…';
  return panel;
 }
@@ -161,7 +162,7 @@ function dockFill(data,l,panels=l.panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
-  if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);continue;}
+  if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(p.tool==='parity')dockHistoricalResearch(host,dockPanelContext(p,l),'parity',false);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
   if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l),p);continue;}
   if(p.tool==='strategy'){
@@ -211,7 +212,7 @@ function dockFill(data,l,panels=l.panels){
 }
 async function dockRead(force=false){
  const l=dockCurrent(),gen=epoch,req=++dockRequest;
- const panels=l.panels.filter(p=>!p.collapsed&&(!dockFocus||dockFocus===p.id)&&!['notes','sheet'].includes(p.tool));
+ const panels=l.panels.filter(p=>!p.collapsed&&(!dockFocus||dockFocus===p.id)&&!['notes','sheet',...DOCK_DIRECT_TOOLS].includes(p.tool));
  if(!panels.length)return;
  const controller=new AbortController();dockReadController=controller;
  const valid=()=>gen===epoch&&req===dockRequest&&!controller.signal.aborted;
@@ -344,5 +345,5 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 CSS += lab_tools.CSS
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + JS + '\nclearDock();\n'
 

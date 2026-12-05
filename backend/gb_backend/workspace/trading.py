@@ -300,6 +300,11 @@ class TradingMixin:
             return read_chart(c,owner,uid(b["run_id"]))
 
 
+    def lab_execution_quality(self,token,body):
+        from gb_backend.ai.market_workbench import execution_quality
+        chart=self.bound_paper_chart(token,{'run_id':body['run_id']})
+        return execution_quality(chart,body['reference_prices'])
+
     def bound_paper_run(self,token,run_id):
         from pg_paper_checkpoints import read_run
         with self.workspace(token) as (c,owner):

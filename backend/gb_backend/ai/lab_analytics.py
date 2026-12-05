@@ -298,7 +298,18 @@ def model(draft,engine=None):
             finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
         time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
     exposure=option_exposure(out,S,day,rate)
-    return dict(**exposure,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+    straddle_curves=[]
+    for expiry,strike in sorted({(l['expiry'],l['strike']) for l in d['legs']}):
+        ce=[l for l in d['legs'] if l['expiry']==expiry and l['strike']==strike and l['option_type']=='CE']
+        pe=[l for l in d['legs'] if l['expiry']==expiry and l['strike']==strike and l['option_type']=='PE']
+        if len(ce)!=1 or len(pe)!=1:continue
+        T=((date.fromisoformat(expiry)-day).days+.25)/365
+        points=[]
+        for row in curve:
+            spot=row['spot'];premium=sum(finite(engine.bs_price(spot,strike,T,l['iv_pct']/100,l['option_type'],r=rate)) for l in (ce[0],pe[0]))
+            points.append(dict(spot=spot,model=round(premium,6),expiry_value=round(abs(spot-strike),6)))
+        straddle_curves.append(dict(expiry=expiry,strike=strike,points=points))
+    return dict(**exposure,straddle_curves=straddle_curves,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 

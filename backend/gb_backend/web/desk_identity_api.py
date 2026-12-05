@@ -83,6 +83,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
+        if hasattr(auth,'lab_historical_options'):
+            post_ops['/api/workspace/labs/options/history/expiries']=('lab_historical_expiries',{'account_id','underlying','year','month'})
+            post_ops['/api/workspace/labs/options/history/contracts']=('lab_historical_contracts',{'account_id','underlying','expiry','prefix','after'})
+            post_ops['/api/workspace/labs/options/history/read']=('lab_historical_options',{'account_id','underlying','expiry','contracts','day','assumptions'})
         if hasattr(auth,'lab_option_depth'):
             post_ops['/api/workspace/labs/options/depth']=('lab_option_depth',{'account_id','underlying','expiry','option_type','strike','exchange_token','side','quantity'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
@@ -95,6 +99,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
         post_ops['/api/workspace/labs/evidence']=('lab_evidence',{'kind','members'})
         post_ops['/api/workspace/labs/scenario']=('lab_scenario',{'kind','members','draft','assumptions'})
+        post_ops['/api/workspace/labs/equation']=('lab_equation',{'kind','members','assumptions'})
+        post_ops['/api/workspace/labs/financial-history']=('lab_financial_history',{'member'})
+        post_ops['/api/workspace/labs/cost']=('lab_transaction_cost',{'assumptions'})
+        if hasattr(auth,'lab_execution_quality'):
+            post_ops['/api/workspace/labs/execution-quality']=('lab_execution_quality',{'run_id','reference_prices'})
 
     if operational and hasattr(auth,'run_advanced_scan'):
         get_ops['/api/workspace/scans/library']='advanced_scan_library'

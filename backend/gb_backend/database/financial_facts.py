@@ -84,3 +84,33 @@ def latest_facts(c, instrument_id):
     return [{**r, 'period':r['period'].isoformat(), 'observed_at':r['observed_at'].isoformat(),
              'published_day':r['published_day'].isoformat() if r['published_day'] else None,
              'value':str(r['value'])} for r in rows]
+
+
+def research_history(c,instrument_id):
+    """Bounded acquisition-day revisions of observed financial metrics.
+
+    Retrospective only: do not infer release dates or combine incompatible units.
+    At most sixteen acquisition-day revisions per metric, with truncation flags.
+    """
+    wanted=[(dataset,metric) for dataset in ('info','ownership','income_stmt','quarterly_income_stmt')
+            for metric in METRICS[dataset.removeprefix('quarterly_')]
+            if dataset!='info' or metric in ('pe','pb','eps')]
+    rows=c.execute(text("""SELECT f.* FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
+        AS w(dataset text,metric text) CROSS JOIN LATERAL (
+           SELECT * FROM (
+             SELECT DISTINCT ON (period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date)
+              source,dataset,metric,period,observed_at,published_day,version,value,unit
+              FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
+              AND observed_at<=now() AND (published_day IS NULL OR published_day<=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+              ORDER BY period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date,observed_at DESC
+           ) history ORDER BY observed_at DESC,period DESC LIMIT 17
+        ) f ORDER BY f.dataset,f.metric,f.observed_at DESC,f.period DESC"""),
+        dict(id=instrument_id,wanted=json.dumps([dict(dataset=d,metric=m) for d,m in wanted]))).mappings().all()
+    counts={};truncated=[];result=[]
+    for r in rows:
+        key=(r['dataset'],r['metric']);counts[key]=counts.get(key,0)+1
+        if counts[key]>16:
+            truncated.append(dict(dataset=key[0],metric=key[1]));continue
+        result.append({**r,'period':r['period'].isoformat(),'observed_at':r['observed_at'].isoformat(),
+                       'published_day':r['published_day'].isoformat() if r['published_day'] else None,'value':str(r['value'])})
+    return dict(facts=result,truncated=truncated,per_metric_limit=16)
