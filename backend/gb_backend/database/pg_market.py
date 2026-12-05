@@ -688,10 +688,9 @@ class MarketMixin:
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None}
               for x in reversed(rows)]
-        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
         sample=bars[-MAX_BARS:]
-        prepared=PUBLIC_MATH.get("daily-metrics-chart-v1",sample,lambda:dict(
-            metrics={**summarize(sample),**risk_metrics(sample)},chart_sma=chart_sma_series(sample)))
+        prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=PUBLIC_MATH.get("chart-sma-v1",sample,lambda:chart_sma_series(sample)))
         result.update(bars=bars,status="stored_history" if bars else "no_history",**prepared)
         return result
 
