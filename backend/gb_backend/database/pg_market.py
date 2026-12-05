@@ -424,7 +424,7 @@ class MarketMixin:
             report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==limit)
             report["evidence_sha256"]=canonical(report)[1]
             return report
-        return PUBLIC_MATH.get("workspace-daily-weekly-v1",[data,timeframe,window,limit,today.isoformat()],prepare)
+        return PUBLIC_MATH.get("workspace-daily-weekly-v2",[data,timeframe,window,limit,today.isoformat()],prepare)
 
     def lab_catalog(self,token,body):
         symbol,exchange=body["prefix"],body["exchange"]

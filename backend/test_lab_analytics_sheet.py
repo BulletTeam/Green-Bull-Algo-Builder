@@ -27,6 +27,7 @@ class ResearchSheetTests(TestCase):
         r=portfolio_extras(members,result)
         self.assertEqual(r["concentration"]["hhi"],"0.6250")
         self.assertIsNone(r["correlation"][0]["correlation"])
+        self.assertIsNone(r["correlation"][0]["relative_strength"][0]["relative_pct"])
         self.assertEqual(r["isolated_stress"][0]["basket_return_pct"],"-5.0000")
 
 class CatalogTests(TestCase):

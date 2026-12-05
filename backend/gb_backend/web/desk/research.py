@@ -72,6 +72,17 @@ function movementDetail(m,component){
  if(!$('labDetail').open)$('labDetail').showModal();
 }
 $('labDetailClose').onclick=()=>$('labDetail').close();
+function renderDNAValidation(host,d){
+ const v=d?.validation;if(!v)return;
+ host.append(node('p','Chronological holdouts: '+v.samples+' · pattern MAE (pp) '+(v.mae_pp??'Unavailable')+' · prior-mean MAE (pp) '+(v.baseline_mae_pp??'Unavailable')),node('p',v.method));
+ labTable(host,['Target start','Target end','Outcome end','Prior samples','Pattern estimate (%)','Observed (%)','Prior mean (%)'],v.folds.map(x=>[x.target_start,x.target_end,x.outcome_end,x.candidates,x.estimated_pct,x.actual_pct,x.baseline_pct]));
+}
+function renderRelationship(host,r){
+ host.append(node('p',r.method),node('p','Separate stored snapshots; corporate actions and calendar not verified.'));
+ labTable(host,['Lag (matched observations)','Pairs','Correlation'],r.lags.map(x=>[x.lag,x.pairs,x.correlation]));
+ labTable(host,['Matched observations','Start','End','Left (%)','Right (%)','Relative strength (%)'],r.relative_strength.map(x=>[x.observations,x.start,x.end,x.left_pct,x.right_pct,x.relative_pct]));
+ labTable(host,['Start','End','Left return (%)','Right return (%)'],r.observations.map(x=>[x.start,x.end,x.left_pct,x.right_pct]));
+}
 function renderEvidence(r){
  const e=r.advanced_evidence;if(!e||!r.instrument||!r.bars.length)return;
  labReport=r;labSaved=null;$('labEvidence').hidden=false;$('labSave').disabled=false;$('labExport').disabled=true;
@@ -92,6 +103,7 @@ function renderEvidence(r){
  labTable(telescope,['Observations','Start','End','Return (%)'],e.telescope.map(x=>[x.observations,x.start,x.end,x.return_pct]));
  const dna=evidenceSection(host,'Historical Instrument DNA','Five-return vector matches against disjoint older windows; no future outcome forecast. Candidates: '+e.dna.candidates);
  labTable(dna,['Start','End','RMS distance (pp)','Observed returns (%)'],e.dna.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));
+ renderDNAValidation(dna,e.dna);
  const dist=evidenceSection(host,'Historical return distribution','Empirical frequencies, not calibrated future probabilities. Samples: '+e.distribution.samples);
  labTable(dist,['Lower (%) inclusive','Upper (%) exclusive','Count','Frequency (%)'],e.distribution.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct]));
  const fin=evidenceSection(host,'Matched financial ratios','Only same-period, same-source, matching known units; no division by nonpositive denominator.');
@@ -167,8 +179,7 @@ $('labCompareForm').onsubmit=async event=>{
  try{
   const r=await api('/api/workspace/research/compare',selection);if(gen!==epoch||rev!==labComparison)return;
   $('labCompareStatus').textContent=r.left.symbol+' vs '+r.right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable');
-  const host=$('labCompareResults');host.append(node('p',r.method),node('p','Separate stored snapshots; corporate actions and calendar not verified.'));
-  labTable(host,['Start','End','Left return (%)','Right return (%)'],r.observations.map(x=>[x.start,x.end,x.left_pct,x.right_pct]));
+  renderRelationship($('labCompareResults'),r);
  }catch(e){if(gen===epoch&&rev===labComparison)$('labCompareStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
 };

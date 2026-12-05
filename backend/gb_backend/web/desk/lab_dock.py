@@ -128,12 +128,17 @@ function dockFill(data,l){
    labTable(host,['Instrument','Normalized weight (%)'],data.portfolio.allocation.map(x=>[x.symbol,x.weight_pct]));
   }else if(p.tool==='correlation'){
    host.append(node('p','Pearson correlation using exact matched daily observation intervals; no forecast.'));
-   labTable(host,['Left','Right','Matched pairs','Correlation'],data.extras.correlation.map(x=>[x.left,x.right,x.pairs,x.correlation]));
+   const pairs=data.extras.correlation;
+   labTable(host,['Left','Right','Matched pairs','Correlation'],pairs.map(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,x.pairs,x.correlation]));
+   dockCorrelationHeatmap(host,rows,pairs);
+   labTable(host,['Left','Right','Observations','From','To','Relative strength (%)'],pairs.flatMap(x=>x.relative_strength.map(y=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,y.observations,y.start,y.end,y.relative_pct])));
+   labTable(host,['Left','Right','Lag','Pairs','Correlation'],pairs.flatMap(x=>x.lags.map(y=>[x.left,x.right,y.lag,y.pairs,y.correlation])));
   }else if(p.tool==='concentration'){
    labTable(host,['Measure','Value'],Object.entries(data.extras.concentration));host.append(node('p','Initial weight concentration, not sector exposure.'));
   }else if(p.tool==='stress'){
    labTable(host,['Uniform instantaneous shock (%)','Basket return (%)'],data.extras.scenarios.map(x=>[x.shock_pct,x.basket_return_pct]));host.append(node('p','Hypothetical uniform shock, not a forecast.'));
    labTable(host,['Isolated member','Shock (%)','Basket contribution (%)'],data.extras.isolated_stress.map(x=>[x.exchange+' '+x.symbol,x.shock_pct,x.basket_return_pct]));
+   dockCapitalStress(host,data.extras.scenarios.map(x=>({label:'Uniform '+x.shock_pct+'%',pct:Number(x.basket_return_pct)})));
   }else if(p.tool==='performance'){
    const r=data.portfolio;host.append(node('p','Fixed initial weights; no rebalancing. Common observation dates: '+r.common_days),node('p','Observed return (%) '+(r.return_pct??'Unavailable')+' · Drawdown (%) '+(r.drawdown_pct??'Unavailable')));
    labTable(host,['Common date','Research index (base 100)'],r.series.map(x=>[x.day,x.value]));

@@ -8,7 +8,7 @@ INSTRUMENT_HTML = """
 <div class="research-nav"><button id="researchLabOpen" type="button">Research Workspace</button><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
 <article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>GB AI v5 · Research Lab</h3><span class="research-state">Not connected</span></div><button id="gbResearchOpen" type="button">Ask GB AI</button><button id="gbBacktestOpen" type="button">AI Analysis Backtest Lab</button><p>Dedicated AI research workspace · Hey GB</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
 <article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
-<div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
+<article class="research-card" id="researchPatterns"><h3>Historical DNA &amp; instrument relationships</h3><button id="researchDNA" type="button">Analyze historical patterns</button><div id="researchDNAResult" class="research-metric" role="status"></div><form id="researchCompareForm"><label>Peer exchange<select id="researchPeerExchange"><option>NSE</option><option>BSE</option></select></label><label>Peer symbol<input id="researchPeer" maxlength="40" required></label><button>Compare instrument</button></form><div id="researchPeerResult" role="status"></div></article><div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
 <article id="researchFundamentals" class="research-card"><h3>Fundamentals</h3><p>Valuation, ROE, ROCE, debt, ownership and peer comparison: source not connected.</p></article><article id="researchFinancials" class="research-card"><h3>Financials</h3><p>Revenue, earnings, cash flow and balance sheet: source not connected.</p></article>
 <article id="researchDerivatives" class="research-card"><h3>Derivatives</h3><p>Option chain, Greeks, OI, IV and futures: verified data unavailable. No contract mapping inferred.</p></article><article id="researchDepth" class="research-card"><h3>Market depth</h3><p>Verified bid/ask and order book unavailable.</p></article><article id="researchNews" class="research-card"><h3>News &amp; events</h3><p>Filings, announcements and news: source not connected.</p></article></div>
 <article id="researchRisk" class="research-card"><h3>Risk &amp; volatility</h3><div id="researchRiskMetrics" class="research-grid"></div><p>Historical sample only. Volatility per observed return, not annualized; drawdown is from stored closes, not portfolio P&amp;L. Corporate actions and missing sessions are unverified.</p></article>
@@ -177,7 +177,10 @@ $('storedSave').onclick=async()=>{
  }catch(e){if(gen===epoch&&rev===researchRevision)$('storedDrawingStatus').textContent=e.message+' · Refresh instrument before retrying';}
  finally{if(gen===epoch&&rev===researchRevision){storedSaveBusy=false;storedDrawingControls();}}
 };
+let instrumentEvidenceRevision=0,instrumentPeerRevision=0;
+function clearInstrumentEvidence(){instrumentEvidenceRevision++;instrumentPeerRevision++;$('researchDNAResult').replaceChildren();$('researchPeerResult').replaceChildren();$('researchCompareForm').reset();$('researchDNA').disabled=false;$('researchCompareForm').querySelector('button').disabled=false;}
 function clearResearch(){
+ clearInstrumentEvidence();
  researchRevision++;researchData=null;researchRange=60;clearStoredHistory();
  for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
@@ -243,7 +246,7 @@ function takeInstrumentWarm(selection,generation){
 async function loadInstrumentResearch(useWarm=false){
  if(!instrumentSelection||$('instrumentHome').hidden)return;
  const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
- researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+ clearInstrumentEvidence();researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
  $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
  try{
   const pending=useWarm===true?takeInstrumentWarm(selection,gen):null;
@@ -262,6 +265,34 @@ async function loadInstrumentResearch(useWarm=false){
   researchChart();renderStoredHistory();preloadStoredDrawings(r,gen,rev);
  }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
 }
+$('researchDNA').onclick=async()=>{
+ if(!instrumentSelection||$('instrumentHome').hidden)return;
+ const gen=epoch,rev=++instrumentEvidenceRevision,selection={...instrumentSelection,timeframe:'daily',window:120},host=$('researchDNAResult');
+ $('researchDNA').disabled=true;host.textContent='Loading historical patterns…';
+ try{
+  const r=await api('/api/workspace/research',selection);
+  if(gen!==epoch||rev!==instrumentEvidenceRevision)return;
+  if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid evidence scope');
+  host.replaceChildren();const d=r.advanced_evidence?.dna;
+  if(!d){host.textContent='Historical patterns unavailable';return;}
+  host.append(node('p','Historical Instrument DNA · '+d.candidates+' candidates · '+r.evidence_sha256));
+  labTable(host,['Start','End','Distance (pp)','Returns (%)'],d.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));renderDNAValidation(host,d);
+ }catch(e){if(gen===epoch&&rev===instrumentEvidenceRevision)host.textContent=e.message;}
+ finally{if(gen===epoch&&rev===instrumentEvidenceRevision)$('researchDNA').disabled=false;}
+};
+$('researchCompareForm').onsubmit=async e=>{
+ e.preventDefault();if(!instrumentSelection||$('instrumentHome').hidden)return;
+ const gen=epoch,rev=++instrumentPeerRevision,host=$('researchPeerResult'),btn=$('researchCompareForm').querySelector('button');
+ const left={...instrumentSelection},right={exchange:$('researchPeerExchange').value,symbol:$('researchPeer').value.trim().toUpperCase()};
+ btn.disabled=true;host.textContent='Matching stored intervals…';
+ try{
+  const r=await api('/api/workspace/research/compare',{left,right});
+  if(gen!==epoch||rev!==instrumentPeerRevision)return;
+  if(r.left.symbol!==left.symbol||r.left.exchange!==left.exchange||r.right.symbol!==right.symbol||r.right.exchange!==right.exchange||r.execution_eligible!==false)throw Error('Invalid comparison scope');
+  host.replaceChildren(node('p',left.symbol+' vs '+right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable')));renderRelationship(host,r);
+ }catch(e){if(gen===epoch&&rev===instrumentPeerRevision)host.textContent=e.message;}
+ finally{if(gen===epoch&&rev===instrumentPeerRevision)btn.disabled=false;}
+};
 $('researchRefresh').onclick=loadInstrumentResearch;
 for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{researchRange=Number(btn.dataset.bars);researchChart();};
 
