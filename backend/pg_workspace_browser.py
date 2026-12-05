@@ -695,6 +695,31 @@ def exercise_browser(pools,directory,root):
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.evaluate("document.getElementById('chartFixture').remove()")
+            # Exercise the actual local timeframe selector and shared renderer.
+            page.evaluate("""()=>{const t=Date.UTC(2026,11,4,3,45),row=(minute,o,h,l,c)=>({start_ms:t+minute*60000,open:String(o),high:String(h),low:String(l),close:String(c)});
+              const closed=[row(0,100,109,99,105),row(1,105,111,103,108),row(4,108,110,97,101)],current=row(10,101,104,100,103);
+              const result={instrument:['NSE','CASH','2885'],interval_seconds:60,state:'receiving',chart:{generation:4,closed,current}};
+              const before=window.fetch;let requests=0;window.fetch=(...args)=>{requests++;return before(...args);};
+              try{
+                $('chartInterval').value='60';drawChart(result);
+                const c=chartRenderer,svg=c.svg;
+                const change=value=>{$('chartInterval').value=String(value);$('chartInterval').dispatchEvent(new Event('change'));};
+                change(300);
+                if(c.bars.length!==2||c.bars[0].t!==t||c.bars[0].o!==100||c.bars[0].h!==111||c.bars[0].l!==97||c.bars[0].c!==101||c.bars[1].t!==t+600000)throw Error('incorrect OHLC or fabricated gap');
+                change(3600);
+                if(c.bars.length!==1||c.bars[0].t!==t||c.bars[0].c!==103)throw Error('nominal session alignment');
+                change(180);if(c.bars.length!==3)throw Error('3 minute aggregation');
+                change(1800);if(c.bars.length!==1)throw Error('30 minute aggregation');
+                change(900);if(c.bars.length!==1)throw Error('15 minute aggregation');
+                change(60);if(c.bars.length!==4||c.svg!==svg||requests!==0)throw Error('warm switch rebuilt chart or requested data');
+                change(300);drawChart({...result,chart:{...result.chart,current:{...current,close:'104'}}});
+                if(c.bars.at(-1).c!==104)throw Error('current minute revision was not aggregated');
+                drawChart({...result,chart:null});if(c.masterMinutes!==null||c.setTimeframe(60)||c.bars.length)throw Error('stale cache retained');
+                drawChart({...result,chart:{generation:5,closed:[],current}});if(c.masterMinutes.length!==1||c.bars.length!==1)throw Error('generation mix');
+                drawChart({...result,interval_seconds:300,chart:{generation:6,closed:[],current}});
+                if(c.masterMinutes!==null||c.setTimeframe(60))throw Error('legacy session invented minute data');
+              }finally{window.fetch=before;clearChart();$('chartInterval').value='60';}
+            }""")
             expect(page.locator("#chartStatus")).to_have_text("No configured Groww account",timeout=15000)
             expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
             expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)
