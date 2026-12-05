@@ -450,6 +450,29 @@ class MarketMixin:
                     extras=portfolio_extras(members,results) if kind=="portfolio" else None,
                     live=False,execution_eligible=False,snapshot_atomic=False)
 
+    def lab_evidence(self,token,body):
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.research_evidence import evidence,canonical
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        kind=body["kind"];members,_=selection(kind,body["members"],None)
+        if kind=="options":raise ValueError("equity observations only")
+        with self.identity.transaction() as c:self.principal(c,token)
+        items=[]
+        for member in members:
+            data=self.instrument_research(token,member,include_facts=True)
+            def prepare():
+                r=evidence(data["bars"],data.get("facts",[]))
+                return dict(report=r,evidence_sha256=canonical(r)[1])
+            prepared=PUBLIC_MATH.get("lab-evidence-v2",[data["bars"],data.get("facts",[])],prepare)
+            items.append(dict(exchange=data["exchange"],symbol=data["symbol"],status=data["status"],source=data["source"],**prepared))
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(items=items,live=False,execution_eligible=False,snapshot_atomic=False)
+
+    def lab_scenario(self,token,body):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        with self.identity.transaction() as c:self.principal(c,token)
+        return scenario_compare(body["kind"],body["members"],body["draft"],body["assumptions"])
+
     def lab_option_catalog(self,token,body):
         from gb_backend.ai.lab_analytics import current_catalog
         from kotak_readonly import NeoError

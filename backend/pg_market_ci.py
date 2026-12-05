@@ -281,6 +281,13 @@ def exercise_market(pools,root):
         mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
         assert not mixed["same_expiry"] and all(x["expiry_pnl"] is None for x in mixed["curve"])
         assert c.post(dock+"/options/model",json={"draft":{**draft,"spot":"NaN"}}).status_code==400
+        ev=c.post(dock+"/evidence",json={"kind":"stock","members":[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]})
+        assert ev.status_code==200,ev.text
+        item=ev.json()["items"][0]
+        assert len(item["evidence_sha256"])==64 and item["report"]["timeline"] and not ev.json()["execution_eligible"]
+        assumptions=dict(spot_shift_pct=-10,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        compare=c.post(dock+"/scenario",json={"kind":"options","members":[],"draft":draft,"assumptions":assumptions})
+        assert compare.status_code==200 and compare.json()["delta_pnl"]==0,compare.text
         state["labs"][0]["panels"].append({"id":str(uuid4()),"tool":"sheet","wide":True,"note":"","cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)"}})
 
         saved=c.post(dock+"/save",json={"revision":0,"layout":state})

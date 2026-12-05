@@ -152,13 +152,77 @@ function dockModelFill(host,tool,m){
   labTable(host,['Contract','Inverse model spot','Inverse model IV (%)','Spot inverse status','IV inverse status'],m.legs.map(r=>[r.expiry+' '+r.strike+' '+r.option_type,r.inverse_spot.value,r.inverse_iv_pct.value,r.inverse_spot.reason??'Repriced target '+r.inverse_spot.repriced_premium,r.inverse_iv_pct.reason??'Repriced target '+r.inverse_iv_pct.repriced_premium]));
  }
 }
+function dockDownload(name,data,type='application/json'){
+ const url=URL.createObjectURL(new Blob([data],{type}));try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+function dockEvidenceFill(host,tool,items){
+ if(!items.length){host.textContent='Select instruments in the master Lab.';return;}
+ const [label,pick]=dockChoice('Evidence instrument',items.map((x,i)=>[String(i),x.exchange+':'+x.symbol]),'0'),content=node('div','');host.append(label,content);
+ const render=()=>{
+  content.replaceChildren();const item=items[Number(pick.value)],r=item.report;
+  content.append(node('p',item.exchange+':'+item.symbol+' · '+item.source+' · '+item.status),node('p','Evidence SHA-256 '+item.evidence_sha256));
+  if(tool==='microscope'){labTable(content,['OHLC anatomy','Value'],Object.entries(r.microscope||{}));}
+  else if(tool==='telescope'){labTable(content,['Observations','Start','End','Return (%)'],r.telescope.map(x=>[x.observations,x.start,x.end,x.return_pct]));}
+  else if(tool==='dna'){labTable(content,['Start','End','Distance (pp)','Returns (%)'],r.dna.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));renderDNAValidation(content,r.dna);}
+  else if(tool==='movement'){if(r.movement){const m=r.movement;content.append(node('p','Total '+m.total_pct+'% · residual '+m.rounding_residual_pp+' pp'));for(const c of m.components)content.append(dockButton(c.name+': '+c.contribution_pp+' pp',()=>movementDetail(m,c)));}else content.append(node('p','Insufficient observations'));}
+  else if(tool==='distribution'){labTable(content,['Lower (%)','Upper (%)','Count','Empirical frequency (%)'],r.distribution.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct]));}
+  else if(tool==='financial'){labTable(content,['Metric','Frequency','Period','Value','Reason'],r.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.reason??'Matched']));}
+  else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
+  else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
+  else if(tool==='replay'){dockReplay(content,r.timeline);}
+  else if(tool==='workbench'){dockDataset(content,item);}
+  for(const caveat of r.limitations)content.append(node('p',caveat));
+  if(!r.timeline.length)content.append(node('p','No stored observations available.'));
+ };
+ pick.onchange=render;render();
+}
+function dockReplay(host,rows){
+ if(!rows.length)return;
+ const [label,slider]=dockField('Observation index','range','0',{min:'0',max:String(rows.length-1),step:'1'}),detail=node('div','');
+ const show=()=>{const i=Number(slider.value);detail.replaceChildren();labTable(detail,['Observation','Close','Volume','Acquired'],rows.slice(0,i+1).slice(-20).map(x=>[x.day,x.close,x.volume,x.fetched_at]));};
+ slider.oninput=show;host.append(node('p','Manual historical observation seek; latest stored revisions, not point-in-time or live.'),label,dockButton('Previous observation',()=>{slider.value=String(Math.max(0,Number(slider.value)-1));show();}),dockButton('Next observation',()=>{slider.value=String(Math.min(rows.length-1,Number(slider.value)+1));show();}),detail);show();
+}
+function dockDataset(host,item){
+ const [fromLabel,from]=dockField('From observation','date',item.report.timeline[0]?.day??'');
+ const [toLabel,to]=dockField('Through observation','date',item.report.timeline.at(-1)?.day??'');
+ const [sortLabel,sort]=dockChoice('Sort observations',[['day','Date ascending'],['close','Close descending']],'day');
+ const result=node('div','');let selected=[];
+ const show=()=>{
+  result.replaceChildren();selected=item.report.timeline.filter(x=>(!from.value||x.day>=from.value)&&(!to.value||x.day<=to.value));
+  if(sort.value==='close')selected.sort((a,b)=>Number(b.close)-Number(a.close)||a.day.localeCompare(b.day));
+  result.append(node('p',selected.length+' selected observations · source '+item.evidence_sha256));
+  labTable(result,['Date','Close','Volume','Acquired'],selected.map(x=>[x.day,x.close,x.volume,x.fetched_at]));
+ };
+ host.append(node('p','Explicit read-only evidence selection, not a write to the market source.'),fromLabel,toLabel,sortLabel,dockButton('Apply data filter',show),dockButton('Export selected dataset',()=>dockDownload('greenbull-dataset.json',JSON.stringify({exchange:item.exchange,symbol:item.symbol,source_evidence_sha256:item.evidence_sha256,rows:selected,live:false},null,2))),result);show();
+}
+function dockScenario(host,l){
+ const input=node('div');input.className='dock-option-grid';const result=node('div',''),status=node('p','');let rev=0;
+ const fields=[['Spot shock (%)','spot_shift_pct',-90,200],['IV shift (pp)','iv_shift_pp',-100,100],['Elapsed days','elapsed_days',0,365],['Rate shift (pp)','rate_shift_pp',-20,20],['Scenario costs (INR)','cost',0,1000000000]];
+ const controls={};for(const [name,key,min,max] of fields){const [label,control]=dockField(name,'number','0',{min:String(min),max:String(max),step:key==='elapsed_days'?'1':'any'});control.disabled=l.kind!=='options'&&key!=='spot_shift_pct';control.oninput=()=>{rev++;result.replaceChildren();status.textContent='Inputs changed; calculate again.';};controls[key]=control;input.append(label);}
+ const calculate=dockButton('Compare what-if scenario',async()=>{
+  const gen=epoch,req=++rev;result.replaceChildren();
+  if(Object.values(controls).some(x=>!x.value||!x.checkValidity())){status.textContent='Invalid scenario input';return;}
+  calculate.disabled=true;status.textContent='Calculating explicit scenario…';
+  const assumptions=Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,Number(v.value)]));
+  try{const r=await api('/api/workspace/labs/scenario',{kind:l.kind,members:l.members,draft:l.draft??null,assumptions});
+   if(gen!==epoch||req!==rev||!host.isConnected)return;
+   if(r.live!==false||r.execution_eligible!==false)throw Error('Invalid scenario scope');
+   status.textContent=r.method;
+   if(l.kind==='options'){labTable(result,['Baseline P&L','Scenario P&L','Difference'],[[r.before_pnl,r.after_pnl,r.delta_pnl]]);labTable(result,['Greek','Baseline','Scenario'],Object.keys(r.before_greeks).map(k=>[k,r.before_greeks[k],r.after_greeks[k]]));}
+   else labTable(result,['Baseline return (%)','Scenario return (%)','Difference (pp)'],[[r.before_return_pct,r.after_return_pct,r.delta_return_pct]]);
+   result.append(dockButton('Export scenario comparison',()=>dockDownload('greenbull-scenario.json',JSON.stringify(r,null,2))));
+  }catch(e){if(gen===epoch&&req===rev&&host.isConnected)status.textContent=e.message;}
+  finally{if(gen===epoch&&host.isConnected)calculate.disabled=false;}
+ });
+ host.append(node('p','Independent what-if assumptions; never changes the Lab master or starts a strategy.'),input,calculate,status,result);
+}
 function dockSheet(host,p,l){
  p.cells??={};let revision=0,last=null;
  const status=node('p','Editable 8 × 4 research grid. =A1+B1, =SUM(A1:B2), =AVG(A1:B2), =GB.PRICE(A1), =GB.RSI(A1), =GB.SMA20(A1), =GB.VOLUME(A1). Market functions use selected Lab members only; daily stored observations.');
  const wrap=node('div','');wrap.className='dock-sheet-wrap';const table=node('table','');table.className='dock-sheet';
  const head=table.createTHead().insertRow();head.append(node('th',''));for(const col of 'ABCD')head.append(node('th',col));
  const outputs={},inputs={};const body=table.createTBody();
- function invalidate(){revision++;last=null;for(const output of Object.values(outputs))output.textContent='';status.textContent='Edited · calculate to refresh formula results.';}
+ function invalidate(){revision++;last=null;for(const output of Object.values(outputs)){output.textContent='';output.title='';}status.textContent='Edited · calculate to refresh formula results.';}
  for(let i=1;i<=8;i++){
   const tr=body.insertRow();tr.append(node('th',String(i)));
   for(const col of 'ABCD'){
@@ -175,8 +239,8 @@ function dockSheet(host,p,l){
    if(gen!==epoch||req!==revision||!host.isConnected)return;
    if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid sheet scope');
    last=r;for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.value??''):'';}
-   status.textContent='Calculated · '+Object.keys(r.evidence).length+' directly sourced cells';
-   for(const [key,refs] of Object.entries(r.evidence))outputs[key].title=refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at).join('; ');
+   status.textContent='Calculated · '+Object.keys(r.lineage||r.evidence).length+' source-linked cells';
+   for(const [key,refs] of Object.entries(r.lineage||r.evidence))outputs[key].title=refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at).join('; ');
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
   finally{if(gen===epoch&&host.isConnected)calc.disabled=false;}
  });

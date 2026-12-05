@@ -1,5 +1,7 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
 from . import lab_tools
+from gb_backend.ai.lab_layout import tool_registry
+import json
 HTML = """
 <section id="labDock" class="research-card" aria-labelledby="dockHeading">
 <h3 id="dockHeading">Modular Research Workspace</h3>
@@ -16,7 +18,8 @@ CSS = """
 @media(max-width:700px){.dock-shell{grid-template-columns:1fr}.dock-shell aside{flex-direction:row;flex-wrap:wrap}#dockCanvas{grid-template-columns:1fr}}
 """
 JS = r"""
-const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']],vol_scenario:['IV Sensitivity',['options']],time_scenario:['Time Decay Scenarios',['options']],exposure:['Selected Option Exposure',['options']],parity:['Straddle & Model Parity',['options']]};
+const DOCK_TOOLS=Object.fromEntries(Object.entries(DOCK_REGISTRY).map(([key,r])=>[key,[r.title,r.kinds]]));
+const DOCK_EVIDENCE_TOOLS=["microscope","telescope","dna","movement","distribution","timeline","replay","workbench","financial","research_export"];
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
 let dockProject=null,dockProjectRequest=0,dockProjectBusy=false,dockFocus=null,dockReadController=null;
 const dockEvidenceCache=new Map();
@@ -56,8 +59,8 @@ function dockPalette(){
  const query=$('dockSearch').value.toLowerCase(),l=dockCurrent();
  const slots=$('dockSlot'),old=slots.value;slots.replaceChildren(new Option('End','end'));for(let i=0;i<l.panels.length;i++)slots.append(new Option('Before slot '+(i+1),String(i)));if([...slots.options].some(o=>o.value===old))slots.value=old;
  for(const [tool,[title,kinds]] of Object.entries(DOCK_TOOLS)){
-  if(!title.toLowerCase().includes(query))continue;
-  const b=dockButton(title,()=>dockAdd(tool,$('dockSlot').value==='end'?undefined:Number($('dockSlot').value)));b.disabled=!kinds.includes(l.kind)||l.panels.length>=8;b.draggable=!b.disabled;
+  if(!(title+' '+DOCK_REGISTRY[tool].category).toLowerCase().includes(query))continue;
+  const b=dockButton(title,()=>dockAdd(tool,$('dockSlot').value==='end'?undefined:Number($('dockSlot').value)));b.disabled=!kinds.includes(l.kind)||l.panels.length>=8;b.draggable=!b.disabled;b.title=DOCK_REGISTRY[tool].category+' · '+DOCK_REGISTRY[tool].freshness;
   b.ondragstart=e=>{e.dataTransfer.setData('application/x-gb-tool',tool);e.dataTransfer.effectAllowed='copy';};host.append(b);
  }
 }
@@ -120,6 +123,8 @@ function dockFill(data,l,panels=l.panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);continue;}
+  if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[]);continue;}
+  if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l));continue;}
   if(p.tool==='strategy'){
    if(!data.review){host.textContent='Select a saved strategy revision.';continue;}
    const r=data.review;host.append(node('p','Normalized configuration only · not a backtest'));
@@ -192,6 +197,18 @@ async function dockRead(force=false){
     if(!valid())return;
     if(model.model_only!==true||model.execution_eligible!==false)throw Error('Invalid model result');
     dockModelCache={key:mk,data:model};data={...data,model};
+   }
+   if(group.panels.some(p=>DOCK_EVIDENCE_TOOLS.includes(p.tool))){
+    const evidenceKey='evidence:'+contextKey,cachedEvidence=dockEvidenceCache.get(evidenceKey);
+    let report=cachedEvidence&&performance.now()-cachedEvidence.at<15000?cachedEvidence.data:null;
+    if(!report){
+     report=await api('/api/workspace/labs/evidence',{kind:l.kind,members:group.context.members},controller.signal);
+     if(!valid())return;
+     if(report.live!==false||report.execution_eligible!==false)throw Error('Invalid evidence');
+     if(dockEvidenceCache.size>=8)dockEvidenceCache.delete(dockEvidenceCache.keys().next().value);
+     dockEvidenceCache.set(evidenceKey,{at:performance.now(),data:report});
+    }
+    data={...data,evidence:report};
    }
    if(valid())dockFill(data,l,group.panels);
   }catch(error){
@@ -280,5 +297,5 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 CSS += lab_tools.CSS
-JS = lab_tools.JS + JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + JS + '\nclearDock();\n'
 

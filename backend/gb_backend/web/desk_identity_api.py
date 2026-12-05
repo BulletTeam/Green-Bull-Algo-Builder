@@ -87,6 +87,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
         post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
+        post_ops['/api/workspace/labs/evidence']=('lab_evidence',{'kind','members'})
+        post_ops['/api/workspace/labs/scenario']=('lab_scenario',{'kind','members','draft','assumptions'})
 
     if operational and hasattr(auth,'run_advanced_scan'):
         get_ops['/api/workspace/scans/library']='advanced_scan_library'
