@@ -119,3 +119,78 @@ class LabTests(TestCase):
         with self.assertRaises(ValueError):validate(state)
         a["benchmark"]=reference;a["kind"]="stock"
         with self.assertRaises(ValueError):validate(state)
+
+
+    def test_context_bus_revision_pin_group_and_cross_lab_fences(self):
+        from copy import deepcopy
+        from gb_backend.ai.research_context import ContextBus, resolve_context
+        owner=uuid4()
+        a,b=lab("stock"),lab("stock")
+        group=str(uuid4())
+        a["groups"]=[dict(id=group,name="Reference",context=dict(members=[dict(exchange="NSE",symbol="GROUP",weight="1")],strategy=None))]
+        master=dict(id=str(uuid4()),tool="metrics",wide=False,note="")
+        pinned=dict(id=str(uuid4()),tool="metrics",wide=False,note="",context=dict(members=[dict(exchange="NSE",symbol="PIN",weight="1")],strategy=None))
+        linked=dict(id=str(uuid4()),tool="chart",wide=False,note="",group_id=group)
+        a["panels"].extend((master,pinned,linked))
+        state=dict(active=a["id"],labs=[a,b])
+        allow=[True]
+        def check(uid,selection):
+            self.assertEqual(uid,owner)
+            self.assertFalse(selection["execution_eligible"])
+            return allow[0]
+        bus=ContextBus(owner,state,check)
+        def ticket(p):return bus.subscribe(a["id"],p["id"])
+        t=ticket(master)
+        self.assertEqual(bus.read(t)["selection"]["members"][0]["symbol"],"ABC")
+        self.assertEqual(bus.read(ticket(pinned))["source"],"pinned")
+        self.assertEqual(bus.read(ticket(linked))["selection"]["members"][0]["symbol"],"GROUP")
+        note=bus.read(ticket(a["panels"][0]))
+        self.assertEqual(note["source"],"explicit_only")
+        self.assertEqual(note["selection"]["members"],[])
+        with self.assertRaises(ValueError):
+            bus.subscribe(b["id"],master["id"])
+        with self.assertRaises(PermissionError):
+            resolve_context(state,a["id"],master["id"],authorize=lambda x:False)
+        updated=deepcopy(state)
+        updated["labs"][0]["members"][0]["symbol"]="NEXT"
+        bus.publish(updated)
+        with self.assertRaises(PermissionError):bus.read(t)
+        self.assertEqual(bus.read(ticket(master))["selection"]["members"][0]["symbol"],"NEXT")
+        self.assertEqual(bus.read(ticket(pinned))["selection"]["members"][0]["symbol"],"PIN")
+        self.assertEqual(bus.read(ticket(linked))["selection"]["members"][0]["symbol"],"GROUP")
+        t=ticket(master)
+        other=ContextBus(owner,state,check)
+        with self.assertRaises(PermissionError):other.read(t)
+        allow[0]=False
+        with self.assertRaises(PermissionError):bus.read(t)
+        allow[0]=True
+        bus.close()
+        with self.assertRaises(PermissionError):bus.read(t)
+
+    def test_context_clock_references_and_acyclic_dependencies(self):
+        from gb_backend.ai.research_context import ContextBus,validate_reference
+        a=lab("stock")
+        p=dict(id=str(uuid4()),tool="chart",wide=False,note="")
+        q=dict(id=str(uuid4()),tool="metrics",wide=False,note="")
+        r=dict(id=str(uuid4()),tool="table",wide=False,note="")
+        a["panels"].extend((p,q,r))
+        state=dict(active=a["id"],labs=[a])
+        bus=ContextBus(uuid4(),state,lambda uid,value:True)
+        lid=a["id"]
+        bus.link_dependency(lid,p["id"],q["id"])
+        bus.link_dependency(lid,q["id"],r["id"])
+        with self.assertRaises(ValueError):bus.link_dependency(lid,r["id"],p["id"])
+        t=bus.subscribe(lid,p["id"])
+        self.assertEqual(bus.dependency(t,q["id"]).panel_id,q["id"])
+        with self.assertRaises(PermissionError):bus.dependency(t,r["id"])
+        ref=dict(kind="scenario",id=str(uuid4()),sha256="a"*64)
+        n=bus.set_research_view(lid,p["id"],as_of="2025-01-02T15:30:00+05:30",scenario=ref)
+        self.assertEqual(bus.read(n)["as_of"],"2025-01-02T10:00:00+00:00")
+        self.assertEqual(bus.read(n)["scenario"],ref)
+        with self.assertRaises(PermissionError):bus.read(t)
+        with self.assertRaises(ValueError):
+            bus.set_research_view(lid,p["id"],as_of="2025-01-02")
+        with self.assertRaises(ValueError):
+            validate_reference(dict(ref,token="secret"))
+        bus.invalidate()
+        with self.assertRaises(PermissionError):bus.read(n)

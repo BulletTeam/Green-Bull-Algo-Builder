@@ -1676,6 +1676,13 @@ def exercise_batch01_schema(pools,u,v,instrument):
       (digest,dataset,provider,scope_key,from_day,through_day,observed_count,expected_count,missing_count,observed_at,evidence)
       VALUES(:d,'derivative','fixture','BAD',:day,:day,1,1,0,:t,'{}')""",
       dict(d="b"*64,day=stamp.date(),t=stamp))
+    from database_inventory import postgres_inventory
+    inventory=postgres_inventory(reader,limit=1)
+    assert inventory["status"]=="ok",inventory
+    assert inventory["counts_are_estimates"] and not inventory["complete_history_verified"]
+    assert inventory["coverage"][0]["expected_count"] is None
+    assert inventory["coverage"][0]["scope_key"]=="FIX-CE"
+    assert inventory["total_relation_bytes"]>0
     print("BATCH 01 SCHEMA: artifact grants, append-only contract evidence, unknown coverage and alert-only protection PASS",flush=True)
 
 
