@@ -226,8 +226,21 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
     T = _T_years(ex, te)
     for s_ in basket_strike_window(stk,spot,spec.get("search_steps",45)):
         r = _find_ct(D, ex, typ, s_, te)
-        # Dynamic selection cannot compare a future candle to entry-time data.
-        if r is None or r[0][0][r[1]]!=te:
+        # Selection may only use a candle at or before entry time (never a future
+        # one). Strict Paper/Live needs the exact candle; historical datasets with
+        # a coarser grid use the latest candle at/before entry (max 10 minutes
+        # stale) so liquidity gaps never silently remove every trade candidate.
+        if getattr(D,"_strict_paper",False):
+            if r is not None and r[0][0][r[1]]!=te:
+                r = None
+        else:
+            r = None
+            ct_ = D.opt.get((ex, typ, float(s_)))
+            if ct_ is not None:
+                j_ = int(np.searchsorted(ct_[0], te, side="right")) - 1
+                if j_ >= 0 and te - int(ct_[0][j_]) <= 10:
+                    r = (ct_, j_)
+        if r is None:
             if strict_catalog:
                 raise ValueError("Incomplete dynamic strike candidate window")
             continue

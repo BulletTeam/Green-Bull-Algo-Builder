@@ -32,11 +32,22 @@ def _ai_kwset():
     return _AI_KWSET
 
 
+_AI_NOT_SYM = frozenset(("SL", "TG", "IV", "OI", "AI", "ATM", "ITM", "OTM", "CE", "PE", "DTE", "DD", "MTM", "FNO", "LLM", "API", "CSV", "RR", "EOD", "IVP", "VIX", "NIFTY", "BANKNIFTY",
+                         "SENSEX", "FINNIFTY", "BUY", "SELL", "HOLD", "EXIT", "ETF", "IPO", "PDF", "UI", "SMC", "FVG", "TEST", "TRAIN", "DSR", "CVAR", "NSE", "BSE", "ROE", "PNL"))
+
+
 def _ai_sym_from(msg):
+    """সিম্বল শনাক্তকরণ: ইউনিভার্স (লোকাল ডেটাবেস থেকে লোড হওয়া) আগে; না মিললে বার্তায় বড়-হাতের টিকার-আকৃতির শব্দ।
+    ভুল শনাক্ত হলেও বিশ্লেষণ ডেটা-অনুপলব্ধ ত্রুটি দেয়, কোনো রায় তৈরি হয় না।"""
+    text = str(msg or "")
     syms = {s for s, _ in UNIVERSE}
-    for t in re.findall(r"[A-Za-z&^.\-]{2,20}", str(msg or "")):
+    toks = re.findall(r"[A-Za-z&^.\-]{2,20}", text)
+    for t in toks:
         if t.upper() in syms:
             return t.upper()
+    for t in toks:
+        if t.isupper() and 3 <= len(t) <= 15 and t not in _AI_NOT_SYM and t.isalpha():
+            return t
     return None
 
 

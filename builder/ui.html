@@ -960,6 +960,7 @@ function renderBuild() {
 
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
     h('b', {}, 'Strategy Workspace'),
+    h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
@@ -1261,7 +1262,10 @@ function caseCard(ci) {
     FC('চালু', chkCtl(p + '.on')),
     F('⚡ Quick Template', (() => { const sl = h('select', {}, h('option', {value: ''}, '— বেছে নিন —'), ...Object.keys(META.case_templates).map(k => h('option', {value: k}, META.case_templates[k].name))); sl.addEventListener('change', () => { if (sl.value && confirm('এই Case-এর ট্রিগার/বাস্কেট/লেগ টেমপ্লেট দিয়ে বদলাবে। চালিয়ে যাবেন?')) applyTemplate(ci, sl.value); else sl.value = ''; }); return sl; })()),
     F('এন্ট্রি ট্রিগার', selCtl(p + '.trigger', [['cond', 'ইন্ডিকেটর শর্ত'], ['time', 'নির্দিষ্ট সময়'], ['both', 'সময়ের পর + শর্ত']], () => renderBuild())),
-    c.trigger !== 'cond' ? F('এন্ট্রি সময় (HH:MM)', txtCtl(p + '.entry_time')) : h('span'),
+    h('div',{style:'flex:1 1 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px'},
+      c.trigger==='cond' ? F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_start',S.general.win_from)) : F('এন্ট্রি শুরু (HH:MM)',txtCtl(p+'.entry_time')),
+      F('এন্ট্রি শেষ (HH:MM)',txtCtl(p+'.entry_end',c.trigger==='time'?S.general.sqoff:S.general.win_to))),
+    h('div',{class:'note',style:'flex:1 1 100%'},'শেষ সময় পর্যন্ত নতুন এন্ট্রি। খালি রাখলে আগের global/trigger নিয়ম। SL, Target ও Square-off চলবে।'),
     ...(isMulti(c) ? [] : [
       F('Action', selCtl(p + '.action', [['BUY', 'BUY (কেনা)'], ['SELL', 'SELL (বিক্রি)']], () => renderBuild())),
       F('অপশন', selCtl(p + '.opt', [['CE', 'CE'], ['PE', 'PE']])),
@@ -1488,6 +1492,11 @@ function grpTable(root, title, arr, note) {
   if (note) root.append(h('div', {class: 'note'}, note));
 }
 function renderResults(res) {
+  renderResultContent(res);
+  try { tabifyResults(); } catch (e) { console.error(e); }
+}
+
+function renderResultContent(res) {
   LAST = res;
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
@@ -1617,7 +1626,6 @@ function tabifyResults() {
   RES_TABS.forEach(([k, l, i]) => bar.append(h('button', {'data-k': k, html: ic(i) + '<span>' + l + '</span>', on: {click: () => pick(k)}})));
   root.innerHTML = ''; root.append(bar, ...Object.values(panels)); pick(RES_CUR);
 }
-(function () { const _rr = renderResults; window.renderResults = function (res) { _rr(res); try { tabifyResults(); } catch (e) { console.error(e); } }; })();
 /* ---------- উন্নত অ্যানালিটিক্স ও চার্ট ---------- */
 function heatCell(v, mx) {
   const a = Math.min(1, Math.abs(v) / (mx || 1)) * 0.75;
@@ -2203,6 +2211,50 @@ function renderSweep() {
 
 /* ---------- প্রিসেট ---------- */
 
+// Explicit one-way transfer. No Desk cookies, credentials or private data ever
+// cross back to this unauthenticated local Builder origin.
+function builderLibraryDraft(name=''){
+  if(!S||!META?.info||!['N50','BN','SEN','FIN'].includes(META.info.inst))
+    throw Error('Select an instrument and load the Builder first.');
+  const active=(META.vault?.items||[]).find(x=>x.id===VLT.active);
+  const draft={name:(String(name||active?.name||'Builder strategy').trim()).slice(0,100),
+    instrument:META.info.inst,settings:{general:S.general,ind:S.ind,cases:S.cases}};
+  const raw=JSON.stringify(draft);
+  if(new TextEncoder().encode(raw).length>132000)throw Error('Strategy exceeds the secure import size limit.');
+  return raw;
+}
+let secureLibraryTransfer=null;
+function sendToSecureLibrary(name=''){
+  let raw;
+  try{raw=builderLibraryDraft(name);}catch(e){alert(e.message);return;}
+  if(location.origin!=='http://127.0.0.1:8001'){
+    alert('Open the local Builder at http://127.0.0.1:8001 for secure Library transfer.');return;
+  }
+  if(!confirm('Send this configuration to the HTTPS Desk for review? It will not start a run or save automatically.'))return;
+  const origin='https://127.0.0.1:8443';
+  const target=window.open(origin+'/','_blank');
+  if(!target){alert('Open Secure Private Desk in the app, or allow the browser popup.');return;}
+  if(secureLibraryTransfer)secureLibraryTransfer();
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+  const until=Date.now()+120000;
+  let timer=null;
+  const stop=()=>{clearInterval(timer);window.removeEventListener('message',reply);if(secureLibraryTransfer===stop)secureLibraryTransfer=null;raw='';};
+  const reply=e=>{
+    if(e.origin!==origin||e.source!==target||e.data?.type!=='gb-library-draft-result'||e.data.nonce!==nonce)return;
+    if(e.data.status==='authentication_required')return;
+    const status=e.data.status;stop();
+    $('#status').textContent=status==='staged'?'Review and save the strategy in Secure Private Desk.':'Secure Desk did not accept the draft; review any existing draft and retry.';
+  };
+  const send=()=>{
+    if(target.closed||Date.now()>=until){stop();return;}
+    target.postMessage({type:'gb-library-draft',nonce,raw},origin);
+  };
+  secureLibraryTransfer=stop;
+  window.addEventListener('message',reply);
+  timer=setInterval(send,1000);send();
+  $('#status').textContent='Secure Desk opened. Sign in there, review the strategy, then Save private strategy.';
+}
+
 /* ---------- 📊 পোর্টফোলিও: একাধিক স্ট্র্যাটেজি একসাথে + কোরিলেশন ---------- */
 let PORT = {sel: {}, w: {}, res: null, sellOn: false};
 function renderPortfolio(root) {
@@ -2260,6 +2312,7 @@ function renderPresets() {
   if (act) sb.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, '📌 লোড করা আছে: ', h('b', {}, act.name)), h('button', {class: 'btn p', on: {click: updateActive}}, '🔄 আপডেট করুন'));
   sb.append(F(act ? 'নতুন কপি হিসেবে সেভ (নাম)' : 'বর্তমান সেটিং সেভ করুন', nm), F('নোট', nt), F('ফোল্ডার', fsel),
     h('button', {class: 'btn ' + (act ? 's' : 'p'), style: 'align-self:flex-end', on: {click: () => saveStrategy(nm.value, nt.value, fsel.value)}}, act ? '💾 নতুন কপি সেভ' : '💾 সেভ'));
+  sb.append(h('button',{class:'btn g',on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
   root.append(h('div', {class: 'card'}, sb));
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);
@@ -2373,7 +2426,7 @@ function renderDataDatasets(root) {
 
 /* ---------- Data Manager ওয়ার্কস্পেস (৬ ট্যাব) ---------- */
 const DMS = {tab: 'ds'};
-const DMT = [['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
+const DMT = [['dc', 'Data Center', 'data'], ['ds', 'Datasets', 'data'], ['qa', 'Quality', 'shield'], ['pv', 'Providers', 'globe'], ['st', 'Storage', 'wallet'], ['io', 'Import / Export', 'paper'], ['lg', 'Logs & Symbols', 'bell']];
 const dmApi = (p, b) => api('/api/dm/' + p, b);
 const fmtB = n => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e3).toFixed(0) + ' KB';
 async function renderData() {
@@ -2381,6 +2434,7 @@ async function renderData() {
   const body = h('div', {});
   root.append(h('div', {class: 'seg'}, DMT.map(([k, l, i]) => h('button', {class: DMS.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { DMS.tab = k; renderData(); }}}))), body);
   try {
+    if (DMS.tab === 'dc') { await dcRender(body); return; }
     if (DMS.tab === 'ds') { const box = h('div', {}); body.append(box); renderDataDatasets(box); return; }
     if (DMS.tab === 'qa') {
       const r = await dmApi('health'); if (!r.loaded) return body.append(emptyState('ডেটা লোড নেই', 'Datasets ট্যাবে ডেটা লোড করুন'));
@@ -2416,19 +2470,7 @@ async function renderData() {
     }
   } catch (e) { body.append(emptyState('ডেটা পাওয়া যায়নি', String(e))); }
 }
-/* Data Center tab, extending the existing Data Manager without replacing its pages. */
-DMT.unshift(['dc', 'Data Center', 'data']);
-const dcPreviousRender = renderData;
-let dcRequestId = 0;
-renderData = async function () {
-  const request = ++dcRequestId;
-  const active = DMS.tab === 'dc';
-  await dcPreviousRender();
-  if (active && request === dcRequestId && DMS.tab === 'dc') {
-    const root = $('#t-data');
-    if (root && root.lastElementChild) await dcRender(root.lastElementChild);
-  }
-};
+/* Data Center rendering, called directly by the Data Manager. */
 async function dcFetch(path, action) {
   const opts = action ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action})} : {};
   const res = await fetch('/api/data-center/' + path, {...opts, cache:'no-store'});
@@ -3286,7 +3328,7 @@ function aiPsychStrip() {
   return box;
 }
 /* ---------- 📄 Paper (রিপ্লে + লাইভ) ---------- */
-let PP = {selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
+let PP = {strategyId: '', library: [], selected: '', sessions: [], generation: 0, mode: 'replay', from: '', to: '', step: 30, delay: 0, band: 3, feed: '', timer: null, last: null, test: null, sig: '', run: null, stopping: false};
 function ppRun() { return !!(PP.last && PP.last.running); }
 function paperStatusPath() { return '/api/paper/status' + (PP.selected ? '?id='+encodeURIComponent(PP.selected) : ''); }
 function updatePaperSessions(r) {
@@ -3321,12 +3363,12 @@ function paperPoll() {
 function renderPaper() {
   const root = window.PP_ROOT || $('#t-paper'); root.innerHTML = '';
   root.append(h('div', {class: 'h2'}, '📄 Paper Trading'),
-    h('div', {class: 'note'}, 'আপনার বর্তমান স্ট্র্যাটেজি (Strategy ট্যাবের সেটিংস) একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
+    h('div', {class: 'note'}, 'শুধু Strategy Library-তে সংরক্ষিত স্ট্র্যাটেজি একই ব্যাকটেস্ট-কোডে চালিয়ে "এখন পর্যন্ত জানা ডেটা" দিয়ে ট্রেড দেখায়; আসল অর্ডার যায় না। রিপ্লে = পুরনো দিন লাইভের মতো চালানো (ফিড ছাড়া); লাইভ = আপনার নির্বাচিত সমর্থিত ডেটা ব্রোকার থেকে আজকের বাজার।'),
     h('div', {class: 'h2'}, '📈 লাইভ চার্ট'), liveChartCard({open: false}),
     h('div', {id: 'pp-active'}), h('div', {id: 'pp-form'}), h('div', {id: 'pp-stat'}), h('div', {id: 'pp-list'}));
   const gen=++PP.generation;
-  PP.selected='';
-  api(paperStatusPath()).then(r => { if(gen!==PP.generation)return; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
+  PP.selected=''; PP.strategyId=''; PP.library=[];
+  Promise.all([api(paperStatusPath()),api('/api/vault/list',{})]).then(([r,library]) => { if(gen!==PP.generation)return; PP.library=Array.isArray(library.items)?library.items:[]; updatePaperSessions(r); PP.run = ppRun(); drawPaperForm(); drawPaperStat(); loadPaperList(); if (PP.run||PP.sessions.some(s=>s.running)) paperPoll(); });
 }
 function drawPaperForm() {
   const f = $('#pp-form'); if (!f) return; f.innerHTML = '';
@@ -3335,7 +3377,13 @@ function drawPaperForm() {
   if (!PP.from) PP.from = d0.toISOString().slice(0, 10); if (!PP.to) PP.to = dEnd;
   const ms = h('select', {}, h('option', {value: 'replay'}, '🔁 রিপ্লে (পুরনো দিন)'), h('option', {value: 'live'}, '🟢 লাইভ (আজকের বাজার)')); ms.value = PP.mode;
   ms.addEventListener('change', () => { PP.mode = ms.value; drawPaperForm(); });
-  const box = h('div', {class: 'body'}, F('মোড', ms));
+  const chosen = h('select', {'aria-label':'Saved strategy'}, h('option',{value:''},'Strategy Library থেকে বাছুন'),
+    PP.library.map(item=>h('option',{value:item.id},item.name)));
+  chosen.value=PP.strategyId;
+  chosen.onchange=()=>{PP.strategyId=chosen.value;};
+  const box = h('div', {class: 'body'}, F('সংরক্ষিত স্ট্র্যাটেজি', chosen), F('মোড', ms));
+  if(!PP.library.length)box.append(h('div',{class:'note'},'প্রথমে Strategy Library-তে স্ট্র্যাটেজি Save করুন।'));
+  box.append(h('button',{class:'btn s',on:{click:async()=>{const gen=PP.generation;try{const r=await api('/api/vault/list',{});if(gen!==PP.generation||!f.isConnected)return;if(r.error)throw Error(r.error);PP.library=r.items||[];if(!PP.library.some(x=>x.id===PP.strategyId))PP.strategyId='';drawPaperForm();}catch(e){alert(String(e));}}}},'Refresh Library'));
   if (PP.mode === 'replay') {
     const a = h('input', {type: 'date', value: PP.from}), b = h('input', {type: 'date', value: PP.to});
     a.addEventListener('change', () => PP.from = a.value); b.addEventListener('change', () => PP.to = b.value);
@@ -3363,11 +3411,12 @@ function drawPaperForm() {
   }
   box.append(h('button', {class: 'btn g', on: {click: async e => {
     if (PP.mode === 'live' && !PP.feed) { alert('ডেটা ব্রোকার বাছুন'); return; }
+    if (!PP.strategyId || !PP.library.some(item=>item.id===PP.strategyId)) { alert('Strategy Library থেকে সংরক্ষিত স্ট্র্যাটেজি বাছুন'); return; }
     if(PP.starting)return;
     PP.starting=true; e.currentTarget.disabled=true;
     const btn=e.currentTarget;
     let r;
-    try { r = await api('/api/paper/start', {mode: PP.mode, settings: S, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, inst: META.info.inst, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
+    try { r = await api('/api/paper/start', {mode: PP.mode, strategy_id: PP.strategyId, from: PP.from, to: PP.to, delay: PP.delay, step: PP.step, band: PP.band, feed: PP.mode === 'live' ? PP.feed : null, kill_loss: PP.kill_loss || 0, kill_feed: PP.kill_feed || 0}); }
     catch(err) { alert(String(err)); return; }
     finally { PP.starting=false;btn.disabled=false; }
     if (r.error) { alert(r.error); return; }
@@ -4232,7 +4281,7 @@ async function renderSettings() {
       h('div', {class: 'note'}, 'এই অ্যাপ ব্রোকারে আসল অর্ডার পাঠায় না। ব্রোকার-কী শুধু লাইভ ডেটা/পেপার ট্রেডিংয়ের জন্য এনক্রিপ্টেড সংরক্ষিত।')),
       ...Object.keys(BROKERS).map(k => { const [nm, fl] = BROKERS[k], b = P.brokers[k]; return h('details', {class: 'card', open: k === P.brokers.active}, h('summary', {style: 'padding:10px 14px'}, nm), h('div', {style: 'padding:0 14px 12px'}, fl.map(f => pfield(b, f[0], f[1], f[2])))); })); }
   if (S_ === 'api') { const L = P.llm; pane.append(panel('AI / LLM কী', fld('প্রোভাইডার', selOpt([['auto', 'Auto'], ['gemini', 'Gemini'], ['anthropic', 'Anthropic']], L.provider, v => L.provider = v)), pfield(L, 'gemini_key', 'Gemini API Key', 1), pfield(L, 'anthropic_key', 'Anthropic API Key', 1), pfield(L, 'model', 'মডেল (ঐচ্ছিক)'), h('div', {class: 'note'}, 'কী সার্ভারে এনক্রিপ্টেড থাকে; ব্রাউজারে কখনো প্লেইন দেখানো হয় না।'))); }
-  if (S_ === 'dsrc') { const box = h('div', {}); pane.append(panel('বাজার-ডেটা উৎস (Scanner, Charts, Intel, Alerts)', box)); api('/api/mkt/source', {}).then(r => { box.append(fld('পছন্দের উৎস', selOpt(r.sources.map(s => [s, s === 'yahoo' ? 'Yahoo Finance (ইন্টারনেট)' : s === 'demo' ? 'DEMO (নকল, শুধু পরীক্ষা)' : s]), r.pref, async v => { await api('/api/mkt/source', {pref: v}); renderSettings(); })), h('div', {class: 'note'}, 'Yahoo ব্যর্থ হলে সিস্টেম স্বয়ংক্রিয়ভাবে DEMO-তে নামে এবং প্রতিটি পেজে "DEMO ডেটা" ব্যাজ দেখায়। শেষ ত্রুটি: ' + (Object.values(r.last_errors)[0] || 'নেই'))); }); }
+  if (S_ === 'dsrc') { const box = h('div', {}); pane.append(panel('বাজার-ডেটা উৎস (Scanner, Charts, Intel, Alerts)', box)); api('/api/mkt/source', {}).then(r => { box.append(fld('পছন্দের উৎস', selOpt(r.sources.map(s => [s, s === 'yahoo' ? 'Yahoo Finance (ইন্টারনেট)' : s === 'demo' ? 'DEMO (নকল, শুধু পরীক্ষা)' : s]), r.pref, async v => { await api('/api/mkt/source', {pref: v}); renderSettings(); })), h('div', {class: 'note'}, 'যাচাইকৃত ডেটা অনুপলব্ধ হলে unavailable দেখায়; DEMO fallback ব্যবহার হয় না। শেষ ত্রুটি: ' + (Object.values(r.last_errors)[0] || 'নেই'))); }); }
   if (S_ === 'sec') pane.append(panel('এনক্রিপশন ও অ্যাক্সেস', h('div', {class: 'kv'}, h('span', {}, 'কী/টোকেন সংরক্ষণ'), h('span', {}, badge('AES-স্টাইল স্ট্রিম + HMAC', 'ok')), h('span', {}, 'ডাটাবেস ফাইল'), h('span', {}, badge('chmod 600', 'ok')), h('span', {}, 'সার্ভার বাইন্ড'), h('span', {}, location.hostname), h('span', {}, 'টু-ফ্যাক্টর (2FA)'), h('span', {}, badge('সমর্থিত নয়', 'off'))),
     h('div', {class: 'note'}, 'অ্যাপটি আপনার ডিভাইসে লোকাল চলে (127.0.0.1); লগইন-সিস্টেম নেই, তাই 2FA প্রযোজ্য নয়। হোস্ট বদলে নেটওয়ার্কে খুললে নিজে প্রক্সি/পাসওয়ার্ড বসান। মাস্টার-কী: GB_MASTER_KEY বা app_data/.master.key — এটা ব্যাকআপে রাখুন।')));
   if (S_ === 'backup') { const inc = h('input', {type: 'checkbox'}), fi = h('input', {type: 'file', accept: '.json', style: 'display:none'}), ro = h('div', {class: 'note'});
@@ -4240,14 +4289,11 @@ async function renderSettings() {
     pane.append(panel('প্রোফাইল ব্যাকআপ / রিস্টোর', h('label', {class: 'pill-s'}, inc, ' API Key/Token সহ (ফাইল গোপন রাখুন)'), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn', on: {click: async () => { const r = await fetch('/api/profile/backup?include_secrets=' + (inc.checked ? 1 : 0)); const bl = await r.blob(); const a = h('a', {href: URL.createObjectURL(bl), download: 'greenbull_backup.json'}); document.body.append(a); a.click(); a.remove(); }}}, h('span', {html: ic('download')}), ' ব্যাকআপ নামান'), h('button', {class: 'btn', on: {click: () => fi.click()}}, h('span', {html: ic('upload')}), ' রিস্টোর (মার্জ)'), fi), ro),
       panel('UI সেটিংস এক্সপোর্ট', h('button', {class: 'btn', on: {click: () => { const a = h('a', {href: URL.createObjectURL(new Blob([JSON.stringify(LP, null, 2)], {type: 'application/json'})), download: 'greenbull_ui_settings.json'}); document.body.append(a); a.click(); a.remove(); }}}, 'ui-settings.json'))); }
   if (S_ === 'about') pane.append(panel('Green Bull — The Quant Analysis Lab', h('div', {class: 'kv'}, h('span', {}, 'ডেটা-ইঞ্জিন'), h('span', {}, PD.db.engine), h('span', {}, 'স্কিমা'), h('span', {}, 'v' + PD.db.schema_ver), h('span', {}, 'ডেটা ফাইল'), h('span', {style: 'word-break:break-all'}, PD.db.path), h('span', {}, 'স্ট্র্যাটেজি / হোল্ডিং'), h('span', {}, PD.db.counts.strategies + ' / ' + PD.db.counts.holdings)), h('div', {class: 'note'}, 'আসল ব্রোকার-অর্ডার এই অ্যাপে তৈরি করা হয়নি। পেপার ট্রেডিং সম্পূর্ণ সিমুলেটেড।')));
+  if (S_ === 'broker') appendBrokerDataSettings(pane);
   root.append(h('div', {class: 'setwrap'}, side, pane));
 }
 /* Add Data Engine actions to the existing Settings > Broker pane. */
-const bcOldSettings=renderSettings;
-renderSettings=async function(){
-  await bcOldSettings();
-  if(SET.sec!=='broker'||!PROF) return;
-  const pane=$('#t-settings .setpane'); if(!pane) return;
+function appendBrokerDataSettings(pane){
   const names=['upstox','dhan','angel','kotak','fyers','breeze','shoonya'];
   const run=async (action,k,msg,button)=>{
     button.disabled=true;
@@ -4271,7 +4317,7 @@ renderSettings=async function(){
         h('button',{class:'btn p',on:{click:e=>run('activate',k,msg,e.currentTarget)}},'Save & Use for Data Engine'),
         h('button',{class:'btn',on:{click:e=>{if(confirm('Remove the local data token? Unsaved edits will be discarded.')) run('disable',k,msg,e.currentTarget);}}},'Remove Data Token')):null);
     })));
-};
+}
 /* ---------- Profile পেজ ---------- */
 async function renderProfilePage() {
   await loadProf(); const root = $('#t-profile'); root.innerHTML = '';

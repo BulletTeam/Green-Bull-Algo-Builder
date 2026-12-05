@@ -62,6 +62,17 @@ class PayoffWorkspaceTests(unittest.TestCase):
 
 
 class DynamicBasketStrikeTests(unittest.TestCase):
+    def test_historical_coarse_grid_uses_latest_candle_at_or_before_entry(self):
+        e=gb.day_int("2026-12-10")
+        t=gb.day_int("2026-12-03")*1440+560
+        strikes=gb.np.array([23900.,24000.,24100.])
+        D=SimpleNamespace(strikes={(e,"CE"):strikes},opt={})
+        # Candles are 2 minutes before entry (coarse grid) or after it (future).
+        for k,when,price in [(23900.,t-2,120.),(24000.,t-2,100.),(24100.,t+2,100.)]:
+            D.opt[e,"CE",k]=(gb.np.array([when]),gb.np.array([price]))
+        spec={"mode":"prem","val":100,"search_steps":1}
+        self.assertEqual(gb._pick_strike(D,e,"CE",spec,t,24000.),24000.)
+
     def test_exact_window_and_no_future_premium(self):
         e=gb.day_int("2026-12-10")
         t=gb.day_int("2026-12-03")*1440+560
