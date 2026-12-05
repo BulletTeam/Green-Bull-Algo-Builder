@@ -31,7 +31,7 @@ CSS = """
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
-#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
+#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
 JS = """
@@ -196,7 +196,7 @@ let scanTree=scanDefault();
 function scanSelect(options,value,change){
  const e=node('select','');for(const [v,l] of options)e.append(new Option(l,v));e.value=value;e.onchange=()=>change(e.value);return e;
 }
-function scanLabel(label,control){const e=node('label',label);e.append(control);return e;}
+function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
 function invalidateScan(){scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
@@ -262,6 +262,7 @@ function visibleScanRows(){
   return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
  });
 }
+function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;
@@ -273,7 +274,7 @@ function renderScanResults(){
   const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations));
-   labTable(d,['Condition path','Left','Operator','Right','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),x.left,x.op,x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
    if(!$('labDetail').open)$('labDetail').showModal();
   }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}));
  }
