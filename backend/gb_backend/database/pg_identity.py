@@ -115,7 +115,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         heartbeat=None
         if hasattr(self,"guardian_runtime_dir"):
             from gb_backend.reliability.heartbeat import inspect_heartbeat
-            heartbeat=inspect_heartbeat(self.guardian_runtime_dir)
+            heartbeat=inspect_heartbeat(self.guardian_runtime_dir,require_lock=True)
             heartbeat.pop("pid",None)
         def serialize(row):
             return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
