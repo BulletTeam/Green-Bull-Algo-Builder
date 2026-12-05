@@ -34,7 +34,7 @@ function aiPlanWidget(sym) {
       time_stop: p.time_stop_rule, hold_conditions: p.hold_conditions, exit_triggers: p.exit_triggers, qty: (p.sizing || {}).qty, risk_amount: (p.sizing || {}).risk_amount, rr_t1: p.rr_t1, rr_t2: p.rr_t2, notes: p.notes, disclaimer: p.disclaimer}));
   };
   const go = h('button', {class: 'btn p', on: {click: async () => { go.disabled = true; go.textContent = 'গণনা চলছে…'; try { AIW.plan[sym] = await api('/api/ai/analyze', {kind: 'equity', symbol: sym, horizon: 'both'}); } catch (e) { AIW.plan[sym] = {ok: false, error: String(e)}; } go.disabled = false; go.textContent = 'প্ল্যান হালনাগাদ'; draw(); }}}, AIW.plan[sym] ? 'প্ল্যান হালনাগাদ' : 'AI এক্সিকিউশন-প্ল্যান');
-  box.append(h('div', {class: 'frow'}, h('b', {}, sym + ' — এক্সিকিউশন-প্ল্যান'), go, h('button', {class: 'btn', on: {click: () => openOmniAI(sym + ' এর প্ল্যান ব্যাখ্যা করো')}}, 'Omni-AI')), out); draw();
+  box.append(h('div', {class: 'frow'}, h('b', {}, sym + ' — এক্সিকিউশন-প্ল্যান'), go, h('button', {class: 'btn', on: {click: () => openOmniAI(sym + ' এর প্ল্যান ব্যাখ্যা করো')}}, 'GB AI')), out); draw();
   return box;
 }
 function aiPortShield() {
@@ -51,7 +51,7 @@ function aiPortShield() {
     out.append(h('details', {class: 'xr'}, h('summary', {}, 'Quant X-Ray'), xrayTable({risk: r.risk, tail_correlation: r.tail_correlation, stress: r.stress, rebalance: r.rebalance})));
   };
   const go = h('button', {class: 'btn p', on: {click: async () => { go.disabled = true; go.textContent = 'গণনা চলছে…'; try { AIW.port = await api('/api/ai/analyze', {kind: 'portfolio'}); } catch (e) { AIW.port = {error: String(e)}; } go.disabled = false; go.textContent = 'যাচাই হালনাগাদ'; draw(); }}}, AIW.port ? 'যাচাই হালনাগাদ' : 'AI Portfolio Shield চালান');
-  box.append(h('div', {class: 'frow'}, h('b', {}, 'AI Portfolio Shield'), go, h('button', {class: 'btn', on: {click: () => openOmniAI('আমার পোর্টফোলিওর ঝুঁকি যাচাই করো')}}, 'Omni-AI')), out); draw();
+  box.append(h('div', {class: 'frow'}, h('b', {}, 'AI Portfolio Shield'), go, h('button', {class: 'btn', on: {click: () => openOmniAI('আমার পোর্টফোলিওর ঝুঁকি যাচাই করো')}}, 'GB AI')), out); draw();
   return box;
 }
 function aiPsychStrip() {

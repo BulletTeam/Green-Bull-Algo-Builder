@@ -111,10 +111,10 @@ function omniBody() {
 }
 function mountOmniAI() {
   if ($('#omni')) return;
-  const dr = h('aside', {id: 'omni', hidden: true, 'aria-label': 'Omni-AI'},
+  const dr = h('aside', {id: 'omni', hidden: true, 'aria-label': 'GB AI'},
     h('div', {class: 'obg', on: {click: closeOmniAI}}),
     h('div', {class: 'opn'},
-      h('div', {class: 'ohd'}, h('span', {class: 'obull', html: '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'}), h('div', {}, h('b', {}, 'GB-QAI · Omni-AI'), h('small', {id: 'octx'}, '')),
+      h('div', {class: 'ohd'}, h('span', {class: 'obull', html: '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'}), h('div', {}, h('b', {}, 'GB AI'), h('small', {id: 'octx'}, '')),
         h('button', {class: 'ibtn', title: 'পূর্ণ পর্দা', 'aria-label': 'পূর্ণ পর্দা', html: ic('expand'), on: {click: () => { closeOmniAI(); showTab('sai'); }}}),
         h('button', {class: 'ibtn', title: 'বন্ধ', 'aria-label': 'বন্ধ', html: ic('close'), on: {click: closeOmniAI}})),
       omniBody()));
@@ -129,6 +129,6 @@ function closeOmniAI() { const d = $('#omni'); if (d) d.hidden = true; OMNI.open
 /* পূর্ণ-পর্দা পেজ (sai) — একই কথোপকথন-অবস্থা */
 function renderScreenAI() {
   const root = $('#t-sai'); root.innerHTML = '';
-  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB-QAI · Quant Analysis Assistant'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI · Quant Analysis'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
   omniPaint();
 }

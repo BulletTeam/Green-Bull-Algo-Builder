@@ -1,5 +1,11 @@
 # Green Bull — development handover and backlog
 
+## GB-07-01 user-facing label reconciliation (Builder) — 2026-12-05
+
+Builder UI text now presents one assistant, **GB AI** (drawer, full-screen page, sidebar entry, AI tab "GB AI Advisor", scanner/stock/portfolio buttons, in-app manual titles). Version suffixes ("Omni-AI", "Screen AI", "v4") were removed from user-visible strings only; engine/module names, job kind `advise_v4` and `/api/ai/*` routes are unchanged. Local evidence: build, `node --check`, nine scratch AI suites, builder unit tests (PostgreSQL-dependent modules not executable here), headless Chromium at 1280 and 390 px.
+
+**GB-07-01 is NOT ticked.** The Builder assistant (rule-based execution plans, SQLite/stdlib) and the PostgreSQL backend `gb_ai` (read-only historical research commands, "no recommendation") are still two implementations with different output contracts. Merging them needs a product decision (should the backend GB AI emit verdicts/execution plans at all?) and PostgreSQL CI evidence; recorded here instead of guessed.
+
 ## GB-QAI v4 compatibility and dynamic-strike regression repair — 2026-12-05
 
 Review of main after the 2026-12-04 work (generated `algo_builder.py` matched `make.py`; `node --check` clean on all UI scripts; Omni-AI drawer, Advisor v4 card and `/api/ai/*` verified in headless Chromium at 1280 and 390 px; all nine scratch AI suites pass on the current build). Findings fixed in this change:

@@ -1,5 +1,5 @@
 /* ---------- গ্লোবাল শেল: সাইডবার, ড্রয়ার, নিচের নেভ, সার্চ, বেল, ফুলস্ক্রিন ---------- */
-const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = Screen AI); বাকিটা "Menu" ড্রয়ারে
+const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = GB AI); বাকিটা "Menu" ড্রয়ারে
 function navBtn(p, cls) { const b = h('button', {'data-tab': p[0], class: cls || '', on: {click: () => showTab(p[0])}}); b.innerHTML = ic(p[3]) + '<span>' + p[1] + '</span>'; return b; }
 function buildShell() {
   const side = $('#side'), dr = $('#drawer .dpn'); side.innerHTML = ''; dr.innerHTML = '';
@@ -14,7 +14,7 @@ function buildShell() {
   const bn = $('#bnav'); bn.innerHTML = '';
   const mk_ = id => navBtn(PAGES.find(p => p[0] === id));
   bn.append(mk_('home'), mk_('scan'));
-  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'Omni-AI', on: {click: () => openOmniAI()}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
+  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'GB AI', on: {click: () => openOmniAI()}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
   bn.append(mk_('pf'));
   const mb = h('button', {class: 'menu', on: {click: shellOpen}}); mb.innerHTML = ic('menu') + '<span>Menu</span>'; bn.append(mb);
   $('#menubtn').innerHTML = ic('menu'); $('#bellbtn').insertAdjacentHTML('afterbegin', ic('bell')); $('#fsbtn').innerHTML = ic('expand'); $('.gsi').innerHTML = ic('search');

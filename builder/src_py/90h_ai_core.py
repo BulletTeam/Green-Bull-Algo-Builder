@@ -323,7 +323,7 @@ class UnifiedGreenBullAI:
                         summary.append("%s টেমপ্লেট প্রস্তুত। লোড করে এন্ট্রি/এক্সিট শর্ত ও SL নির্ধারণ করুন; এরপর AI Advisor দিয়ে TRAIN/TEST যাচাই চালান।" % c.get("name", tpl))
                     else:
                         und = cp.get("understood") or []
-                        summary.append("শর্ত শনাক্ত: %s। AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
+                        summary.append("শর্ত শনাক্ত: %s। GB AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
                     adv = ctx.get("advisor")
                     if isinstance(adv, dict) and adv.get("status"):
                         fl = [str(x.get("rule")) + " (" + str(x.get("value")) + ")" for x in (adv.get("failed") or []) if isinstance(x, dict)]

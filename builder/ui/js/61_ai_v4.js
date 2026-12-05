@@ -7,7 +7,7 @@ async function runAdviseV4() {
   if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
   let cons = null;
   try { const p = await api('/api/copilot', {mode: 'constraints', text: AIV4.req}); cons = p.constraints || null; } catch (e) {}
-  const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'AI Advisor v4');
+  const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'GB AI Advisor');
   if (r) { AIV4.res = r; if (CUR_TAB === 'ai') renderAI(); }
 }
 function mcFan(mc) {
@@ -25,7 +25,7 @@ function drawAdviseV4(root, A) {
   const kv = (k, v, t) => h('div', {class: 'pcell', title: t || ''}, h('small', {}, k), h('b', {}, v == null ? '—' : v));
   const dsr = (q.dsr || {}).dsr, tail = q.tail || {};
   root.append(h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'},
-    h('div', {class: 'ohead'}, h('span', {class: 'vpill ' + gu[1]}, 'Promotion Gate: ' + gu[0]), h('span', {class: 'olens'}, A.engine || 'GB-QAI v4')),
+    h('div', {class: 'ohead'}, h('span', {class: 'vpill ' + gu[1]}, 'Promotion Gate: ' + gu[0]), h('span', {class: 'olens'}, 'GB AI')),
     h('p', {class: 'osum'}, g.message || ''),
     h('table', {class: 'xray'}, h('tbody', {}, (g.checks || []).map(c => h('tr', {}, h('td', {}, c.rule), h('td', {style: 'width:80px;text-align:right'}, c.value), h('td', {style: 'width:70px;text-align:right;color:var(' + (c.ok ? '--up' : '--dn') + ')'}, c.ok ? 'পাস' : 'ব্যর্থ'))))),
     h('div', {class: 'plangrid'}, kv('Deflated Sharpe', dsr != null ? dsr.toFixed(2) : null, 'কতগুলো সেটিং চেষ্টা হয়েছে তা বাদ দিয়ে Sharpe-এর সম্ভাব্যতা'), kv('চেষ্টা-সংখ্যা', q.n_trials), kv('Skew (ট্রেড)', q.skew != null ? Number(q.skew).toFixed(2) : null),
@@ -39,7 +39,7 @@ function drawAdviseV4(root, A) {
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => AIV4.req = ta.value}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => AIOPT.case = parseInt(e.target.value)}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
-  root.append(h('div', {class: 'h2'}, 'AI Advisor v4 — Promotion Gate'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
-    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', on: {click: runAdviseV4}}, 'v4 বিশ্লেষণ চালান'))));
+  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Promotion Gate'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
+    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', on: {click: runAdviseV4}}, 'বিশ্লেষণ চালান'))));
   if (AIV4.res) drawAdviseV4(root, AIV4.res);
 }

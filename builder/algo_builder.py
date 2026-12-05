@@ -9657,11 +9657,11 @@ AI_MANUAL = [
        ["১. Market Intelligence খুলুন।", "২. Global Markets-এ সূচকের পরিবর্তন দেখুন।", "৩. News ট্যাবে প্রাসঙ্গিক শিরোনাম খুঁজুন।"],
        ["নিউজ খালি: নিউজ-সোর্স অনুপলব্ধ বা DEMO মোড।"],
        "intel ইন্টেলিজেন্স news নিউজ global গ্লোবাল fii dii economy অর্থনীতি sector সেক্টর", [{"type": "navigate", "tab": "intel", "label": "Market Intelligence খুলুন"}]),
-    _m("sai", "স্ক্রিন AI", "Screen AI", "Market", "পূর্ণ-পর্দার AI কথোপকথন; যেকোনো পাতা থেকে খোলা Omni-AI এখানে বড় করা যায়।",
+    _m("sai", "GB AI", "GB AI", "Market", "পূর্ণ-পর্দার AI কথোপকথন; যেকোনো পাতা থেকে খোলা GB AI এখানে বড় করা যায়।",
        ["প্রশ্ন-বক্স", "কনটেক্সট-চিপ", "ব্যাখ্যা/প্ল্যান কার্ড"],
-       ["১. Omni-AI বুল-বোতামে চাপুন।", "২. প্রশ্ন লিখুন, প্রয়োজনে কনটেক্সট-চিপ বাছুন।", "৩. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।"],
+       ["১. GB AI বুল-বোতামে চাপুন।", "২. প্রশ্ন লিখুন, প্রয়োজনে কনটেক্সট-চিপ বাছুন।", "৩. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।"],
        ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।"],
-       "screen ai স্ক্রিন এআই chat চ্যাট প্রশ্ন question omni সহকারী", [{"type": "navigate", "tab": "sai", "label": "Screen AI খুলুন"}]),
+       "screen ai স্ক্রিন এআই chat চ্যাট প্রশ্ন question omni সহকারী", [{"type": "navigate", "tab": "sai", "label": "GB AI খুলুন"}]),
     _m("fund", "ফান্ডামেন্টাল রিসার্চ", "Fundamental Research", "Market", "আর্থিক অনুপাত, সেক্টর-তুলনা ও মূল্যায়ন।",
        ["স্টক-নির্বাচন", "অনুপাত-কার্ড (ROE, D/E, P/E, রাজস্ব-বৃদ্ধি, মার্জিন)", "সেক্টর-তুলনা"],
        ["১. Fundamental Research খুলুন।", "২. স্টক বাছুন।", "৩. সেক্টর-তুলনায় নিজের স্টকের অবস্থান দেখুন।"],
@@ -9692,11 +9692,11 @@ AI_MANUAL = [
        ["১. Strategy Optimizer-এ প্যারামিটার ও পরিসর বাছুন।", "২. টিউনিং চালান চাপুন।", "৩. স্থিতিশীল (চারপাশের মানও ভালো) অঞ্চল বাছুন; একক সর্বোচ্চ বিন্দু নয়।"],
        ["ফল অস্থির: নমুনা কম বা অতি-সূক্ষ্ম গ্রিড; পরিসর সরল করুন।"],
        "tune optimizer অপটিমাইজার sweep সুইপ parameter প্যারামিটার walk forward optimize টিউন", [{"type": "navigate", "tab": "tune", "label": "Optimizer খুলুন"}]),
-    _m("ai", "এআই অ্যাডভাইজার", "AI Advisor", "Strategy", "TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo ও প্রমোশন-গেট।",
+    _m("ai", "GB AI অ্যাডভাইজার", "GB AI Advisor", "Strategy", "TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo ও প্রমোশন-গেট।",
        ["AI বিশ্লেষণ চালান", "শর্ত-বক্স (ড্রডাউন সীমা, স্থির/বন্ধ নিয়ম)", "Promotion Gate", "প্রোফাইল (Safe / Balanced / Aggressive)", "সুপারিশ প্রয়োগ"],
-       ["১. আগে Algo Builder-এ একটি Case ঠিক করুন।", "২. AI Advisor-এ শর্ত লিখুন (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত)।", "৩. বিশ্লেষণ চালান এবং Promotion Gate দেখুন।", "৪. VERIFIED/SANDBOX হলে প্রোফাইল প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।"],
+       ["১. আগে Algo Builder-এ একটি Case ঠিক করুন।", "২. GB AI Advisor-এ শর্ত লিখুন (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত)।", "৩. বিশ্লেষণ চালান এবং Promotion Gate দেখুন।", "৪. VERIFIED/SANDBOX হলে প্রোফাইল প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।"],
        ["স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
-       "ai advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ", [{"type": "navigate", "tab": "ai", "label": "AI Advisor খুলুন"}]),
+       "ai advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ", [{"type": "navigate", "tab": "ai", "label": "GB AI Advisor খুলুন"}]),
     _m("paper", "পেপার ট্রেডিং", "Paper Trading", "Strategy", "ভার্চুয়াল ট্রেডিং (ম্যানুয়াল ও অ্যালগো)। আসল ব্রোকার-অর্ডার কখনও যায় না।",
        ["অর্ডার-টিকেট", "পজিশন ও P&L", "জার্নাল", "রিস্ক-সেটিং", "সাইকোলজি/টিল্ট স্ট্রিপ"],
        ["১. Paper Trading খুলে মূলধন নির্ধারণ করুন।", "২. অর্ডার-টিকেটে সিম্বল, পরিমাণ, SL ও টার্গেট দিন।", "৩. জার্নালে প্রতিটি ট্রেডের কারণ লিখুন।", "৪. টিল্ট স্ট্রিপের কুলডাউন-সতর্কতা মানুন।"],
@@ -10165,7 +10165,7 @@ class UnifiedGreenBullAI:
                         summary.append("%s টেমপ্লেট প্রস্তুত। লোড করে এন্ট্রি/এক্সিট শর্ত ও SL নির্ধারণ করুন; এরপর AI Advisor দিয়ে TRAIN/TEST যাচাই চালান।" % c.get("name", tpl))
                     else:
                         und = cp.get("understood") or []
-                        summary.append("শর্ত শনাক্ত: %s। AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
+                        summary.append("শর্ত শনাক্ত: %s। GB AI Advisor TRAIN-ডেটায় নির্বাচন ও TEST-ডেটায় যাচাই করে Promotion Gate রায় দেয়।" % ("; ".join(und) if und else "নির্দিষ্ট শর্ত নেই (Balanced)"))
                     adv = ctx.get("advisor")
                     if isinstance(adv, dict) and adv.get("status"):
                         fl = [str(x.get("rule")) + " (" + str(x.get("value")) + ")" for x in (adv.get("failed") or []) if isinstance(x, dict)]
@@ -18595,7 +18595,7 @@ async function renderScanner() {
         h('button', {class: 'btn', on: {click: run}}, 'স্ক্যান')));
     } else if (SC.tab === 'ai') {
       fl.append(h('div', {class: 'note'}, 'বাজারের নিয়ম-ভিত্তিক সারাংশ (গণনা-করা সংখ্যা থেকে):'), h('ul', {class: 'ins'}, ((d && d.insight) || []).map(x => h('li', {}, x))),
-        h('button', {class: 'btn', on: {click: () => openOmniAI()}}, 'Omni-AI-তে জিজ্ঞাসা করুন'));
+        h('button', {class: 'btn', on: {click: () => openOmniAI()}}, 'GB AI-তে জিজ্ঞাসা করুন'));
     } else {
       fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
     }
@@ -18899,7 +18899,7 @@ async function runAdviseV4() {
   if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
   let cons = null;
   try { const p = await api('/api/copilot', {mode: 'constraints', text: AIV4.req}); cons = p.constraints || null; } catch (e) {}
-  const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'AI Advisor v4');
+  const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'GB AI Advisor');
   if (r) { AIV4.res = r; if (CUR_TAB === 'ai') renderAI(); }
 }
 function mcFan(mc) {
@@ -18917,7 +18917,7 @@ function drawAdviseV4(root, A) {
   const kv = (k, v, t) => h('div', {class: 'pcell', title: t || ''}, h('small', {}, k), h('b', {}, v == null ? '—' : v));
   const dsr = (q.dsr || {}).dsr, tail = q.tail || {};
   root.append(h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'},
-    h('div', {class: 'ohead'}, h('span', {class: 'vpill ' + gu[1]}, 'Promotion Gate: ' + gu[0]), h('span', {class: 'olens'}, A.engine || 'GB-QAI v4')),
+    h('div', {class: 'ohead'}, h('span', {class: 'vpill ' + gu[1]}, 'Promotion Gate: ' + gu[0]), h('span', {class: 'olens'}, 'GB AI')),
     h('p', {class: 'osum'}, g.message || ''),
     h('table', {class: 'xray'}, h('tbody', {}, (g.checks || []).map(c => h('tr', {}, h('td', {}, c.rule), h('td', {style: 'width:80px;text-align:right'}, c.value), h('td', {style: 'width:70px;text-align:right;color:var(' + (c.ok ? '--up' : '--dn') + ')'}, c.ok ? 'পাস' : 'ব্যর্থ'))))),
     h('div', {class: 'plangrid'}, kv('Deflated Sharpe', dsr != null ? dsr.toFixed(2) : null, 'কতগুলো সেটিং চেষ্টা হয়েছে তা বাদ দিয়ে Sharpe-এর সম্ভাব্যতা'), kv('চেষ্টা-সংখ্যা', q.n_trials), kv('Skew (ট্রেড)', q.skew != null ? Number(q.skew).toFixed(2) : null),
@@ -18931,8 +18931,8 @@ function drawAdviseV4(root, A) {
 function advV4Card(root) {
   const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => AIV4.req = ta.value}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => AIOPT.case = parseInt(e.target.value)}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
-  root.append(h('div', {class: 'h2'}, 'AI Advisor v4 — Promotion Gate'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
-    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', on: {click: runAdviseV4}}, 'v4 বিশ্লেষণ চালান'))));
+  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Promotion Gate'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
+    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', on: {click: runAdviseV4}}, 'বিশ্লেষণ চালান'))));
   if (AIV4.res) drawAdviseV4(root, AIV4.res);
 }
 /* ---------- Portfolio + Analytics (হোল্ডিং আসে Profile Hub-এর Portfolio থেকে) ---------- */
@@ -19090,10 +19090,10 @@ function omniBody() {
 }
 function mountOmniAI() {
   if ($('#omni')) return;
-  const dr = h('aside', {id: 'omni', hidden: true, 'aria-label': 'Omni-AI'},
+  const dr = h('aside', {id: 'omni', hidden: true, 'aria-label': 'GB AI'},
     h('div', {class: 'obg', on: {click: closeOmniAI}}),
     h('div', {class: 'opn'},
-      h('div', {class: 'ohd'}, h('span', {class: 'obull', html: '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'}), h('div', {}, h('b', {}, 'GB-QAI · Omni-AI'), h('small', {id: 'octx'}, '')),
+      h('div', {class: 'ohd'}, h('span', {class: 'obull', html: '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'}), h('div', {}, h('b', {}, 'GB AI'), h('small', {id: 'octx'}, '')),
         h('button', {class: 'ibtn', title: 'পূর্ণ পর্দা', 'aria-label': 'পূর্ণ পর্দা', html: ic('expand'), on: {click: () => { closeOmniAI(); showTab('sai'); }}}),
         h('button', {class: 'ibtn', title: 'বন্ধ', 'aria-label': 'বন্ধ', html: ic('close'), on: {click: closeOmniAI}})),
       omniBody()));
@@ -19108,7 +19108,7 @@ function closeOmniAI() { const d = $('#omni'); if (d) d.hidden = true; OMNI.open
 /* পূর্ণ-পর্দা পেজ (sai) — একই কথোপকথন-অবস্থা */
 function renderScreenAI() {
   const root = $('#t-sai'); root.innerHTML = '';
-  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB-QAI · Quant Analysis Assistant'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI · Quant Analysis'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
   omniPaint();
 }
 /* ---------- Omni-AI ইনলাইন উইজেট: স্ক্যানার স্কোর, এক্সিকিউশন-প্ল্যান, পোর্টফোলিও শিল্ড, আচরণ-স্ট্রিপ ---------- */
@@ -19147,7 +19147,7 @@ function aiPlanWidget(sym) {
       time_stop: p.time_stop_rule, hold_conditions: p.hold_conditions, exit_triggers: p.exit_triggers, qty: (p.sizing || {}).qty, risk_amount: (p.sizing || {}).risk_amount, rr_t1: p.rr_t1, rr_t2: p.rr_t2, notes: p.notes, disclaimer: p.disclaimer}));
   };
   const go = h('button', {class: 'btn p', on: {click: async () => { go.disabled = true; go.textContent = 'গণনা চলছে…'; try { AIW.plan[sym] = await api('/api/ai/analyze', {kind: 'equity', symbol: sym, horizon: 'both'}); } catch (e) { AIW.plan[sym] = {ok: false, error: String(e)}; } go.disabled = false; go.textContent = 'প্ল্যান হালনাগাদ'; draw(); }}}, AIW.plan[sym] ? 'প্ল্যান হালনাগাদ' : 'AI এক্সিকিউশন-প্ল্যান');
-  box.append(h('div', {class: 'frow'}, h('b', {}, sym + ' — এক্সিকিউশন-প্ল্যান'), go, h('button', {class: 'btn', on: {click: () => openOmniAI(sym + ' এর প্ল্যান ব্যাখ্যা করো')}}, 'Omni-AI')), out); draw();
+  box.append(h('div', {class: 'frow'}, h('b', {}, sym + ' — এক্সিকিউশন-প্ল্যান'), go, h('button', {class: 'btn', on: {click: () => openOmniAI(sym + ' এর প্ল্যান ব্যাখ্যা করো')}}, 'GB AI')), out); draw();
   return box;
 }
 function aiPortShield() {
@@ -19164,7 +19164,7 @@ function aiPortShield() {
     out.append(h('details', {class: 'xr'}, h('summary', {}, 'Quant X-Ray'), xrayTable({risk: r.risk, tail_correlation: r.tail_correlation, stress: r.stress, rebalance: r.rebalance})));
   };
   const go = h('button', {class: 'btn p', on: {click: async () => { go.disabled = true; go.textContent = 'গণনা চলছে…'; try { AIW.port = await api('/api/ai/analyze', {kind: 'portfolio'}); } catch (e) { AIW.port = {error: String(e)}; } go.disabled = false; go.textContent = 'যাচাই হালনাগাদ'; draw(); }}}, AIW.port ? 'যাচাই হালনাগাদ' : 'AI Portfolio Shield চালান');
-  box.append(h('div', {class: 'frow'}, h('b', {}, 'AI Portfolio Shield'), go, h('button', {class: 'btn', on: {click: () => openOmniAI('আমার পোর্টফোলিওর ঝুঁকি যাচাই করো')}}, 'Omni-AI')), out); draw();
+  box.append(h('div', {class: 'frow'}, h('b', {}, 'AI Portfolio Shield'), go, h('button', {class: 'btn', on: {click: () => openOmniAI('আমার পোর্টফোলিওর ঝুঁকি যাচাই করো')}}, 'GB AI')), out); draw();
   return box;
 }
 function aiPsychStrip() {
@@ -19499,14 +19499,14 @@ const PAGES = [
   ['stock', 'Stock Analysis', 'Market', 'stock', 'renderStock', 1],
   ['mchart', 'Advanced Charts', 'Market', 'chart', 'renderMChart', 1],
   ['intel', 'Market Intelligence', 'Market', 'globe', 'renderIntel', 1],
-  ['sai', 'Screen AI', 'Market', 'ai', 'renderScreenAI', 1],
+  ['sai', 'GB AI', 'Market', 'ai', 'renderScreenAI', 1],
   ['fund', 'Fundamental Research', 'Market', 'fund', 'renderFund', 1],
   ['pf', 'Portfolio', 'Portfolio', 'wallet', 'renderPortAna', 1],
   ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
   ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
   ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
   ['tune', 'Strategy Optimizer', 'Strategy', 'tune', null, 0],
-  ['ai', 'AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
+  ['ai', 'GB AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
   ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
   ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
   ['data', 'Data Manager', 'System', 'data', 'renderData', 1],
@@ -19519,7 +19519,7 @@ const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
   tune: ['Strategy Optimizer', 'প্যারামিটার সুইপ, স্ক্যাটার ও Walk-Forward — সেরা প্রোফাইল খুঁজুন', 'tune'],
-  ai: ['AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
+  ai: ['GB AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
   paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
   pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
   data: ['Data Manager', 'ডেটাসেট, কভারেজ ও গুণমান', 'data'],
@@ -19559,7 +19559,7 @@ $('#run').addEventListener('click', async () => {
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
 /* ---------- গ্লোবাল শেল: সাইডবার, ড্রয়ার, নিচের নেভ, সার্চ, বেল, ফুলস্ক্রিন ---------- */
-const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = Screen AI); বাকিটা "Menu" ড্রয়ারে
+const BNAV = ['home', 'scan', 'sai', 'pf'];            // নিচের নেভ (মাঝে বুল = GB AI); বাকিটা "Menu" ড্রয়ারে
 function navBtn(p, cls) { const b = h('button', {'data-tab': p[0], class: cls || '', on: {click: () => showTab(p[0])}}); b.innerHTML = ic(p[3]) + '<span>' + p[1] + '</span>'; return b; }
 function buildShell() {
   const side = $('#side'), dr = $('#drawer .dpn'); side.innerHTML = ''; dr.innerHTML = '';
@@ -19574,7 +19574,7 @@ function buildShell() {
   const bn = $('#bnav'); bn.innerHTML = '';
   const mk_ = id => navBtn(PAGES.find(p => p[0] === id));
   bn.append(mk_('home'), mk_('scan'));
-  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'Omni-AI', on: {click: () => openOmniAI()}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
+  const bull = h('button', {'data-tab': 'sai', class: 'bull', 'aria-label': 'GB AI', on: {click: () => openOmniAI()}}); bull.innerHTML = '<svg viewBox="0 0 64 64"><use href="#bull"/></svg>'; bn.append(bull);
   bn.append(mk_('pf'));
   const mb = h('button', {class: 'menu', on: {click: shellOpen}}); mb.innerHTML = ic('menu') + '<span>Menu</span>'; bn.append(mb);
   $('#menubtn').innerHTML = ic('menu'); $('#bellbtn').insertAdjacentHTML('afterbegin', ic('bell')); $('#fsbtn').innerHTML = ic('expand'); $('.gsi').innerHTML = ic('search');
