@@ -422,6 +422,52 @@ class MarketMixin:
         report["evidence_sha256"]=canonical(report)[1]
         return report
 
+    def lab_catalog(self,token,body):
+        symbol,exchange=body["prefix"],body["exchange"]
+        if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9&.-]{1,40}",symbol) or exchange not in ("NSE","BSE"):raise ValueError("invalid catalog search")
+        with self.identity.transaction() as c:self.principal(c,token)
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        with self.market_reader.transaction() as c:
+            rows=q(c,"""SELECT symbol,isin FROM gb_market.instruments WHERE exchange=:e AND symbol LIKE :p
+                AND isin IS NOT NULL ORDER BY symbol LIMIT 30""",e=exchange,p=symbol+"%").mappings().all()
+        return dict(items=[dict(r,exchange=exchange) for r in rows])
+
+    def lab_data(self,token,body):
+        from gb_backend.ai.lab_layout import selection,portfolio
+        kind=body["kind"]
+        members,strategy=selection(kind,body["members"],body["strategy"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        if kind=="options":
+            review=self.review_strategy_revision(token,strategy) if strategy else None
+            return dict(kind=kind,review=review,live=False,execution_eligible=False)
+        results=[self.instrument_research(token,m) for m in members]
+        return dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
+                    live=False,execution_eligible=False,snapshot_atomic=False)
+
+    def lab_layout(self,token):
+        with self.workspace(token) as (c,owner):
+            row=q(c,"SELECT revision,layout FROM gb_private.lab_layout WHERE owner_id=:u",u=owner).mappings().first()
+        return dict(revision=row["revision"],layout=row["layout"]) if row else dict(revision=0,layout=None)
+
+    def save_lab_layout(self,token,body):
+        from gb_backend.ai.lab_layout import validate
+        layout=validate(body["layout"]);revision=body["revision"]
+        if type(revision) is not int or not 0<=revision<2**53-1:raise ValueError("invalid revision")
+        raw=json.dumps(layout,ensure_ascii=False,allow_nan=False)
+        if len(raw.encode())>7600:raise ValueError("layout too large")
+        # Validate saved strategy references before writing; no credentials or runtime state.
+        for lab in layout["labs"]:
+            if lab["strategy"]:self.review_strategy_revision(token,lab["strategy"])
+        with self.workspace(token) as (c,owner):
+            if revision==0:
+                new=q(c,"""INSERT INTO gb_private.lab_layout(owner_id,revision,layout)
+                    VALUES(:u,1,CAST(:l AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",u=owner,l=raw).scalar()
+            else:
+                new=q(c,"""UPDATE gb_private.lab_layout SET revision=revision+1,layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
+                    WHERE owner_id=:u AND revision=:r RETURNING revision""",u=owner,l=raw,r=revision).scalar()
+            if new is None:raise Denied("stale_or_missing")
+        return dict(revision=new,layout=layout)
+
     def _scan_criteria(self,body):
         from gb_backend.ai.advanced_scan import validate
         if not isinstance(body,dict) or set(body)!={"exchange","as_of","filters"} or body["exchange"] not in ("NSE","BSE"):
