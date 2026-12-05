@@ -289,11 +289,11 @@ async function refreshScanLibrary(){
 $('scanLibraryRefresh').onclick=refreshScanLibrary;
 $('scanCSV').onclick=()=>{
  if(!scanPage)return;
- const quote=value=>{let t=String(value??'');if(/^[=+\-@\t\r]/.test(t)&&! /^-?\d+(\.\d+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
+ const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
  const fields=['exchange','symbol','state','close','change_pct','volume','day','fetched_at'];
  const lines=[fields.concat(['criteria_sha256','cutoff_exclusive']).map(quote).join(',')];
  for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive)]).join(','));
- const url=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+ const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
  try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
 renderScanFilters();
