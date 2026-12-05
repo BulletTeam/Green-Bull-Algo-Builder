@@ -16581,7 +16581,7 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
   <div class="hact"><button class="ibtn" id="bellbtn" aria-label="Alerts"><b id="bellc" hidden>0</b></button><button class="ibtn desk" id="fsbtn" aria-label="Fullscreen"></button>
   <button class="avpill" id="avatar" title="প্রোফাইল"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></div>
   <div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div>
-  <div id="gbQuickBar" class="gb-quick-bar"><span id="gbQuickContext"></span><nav id="gbQuickTabs" aria-label="Related page shortcuts"></nav></div>
+  <div id="gbQuickBar" class="gb-quick-bar"><span id="gbQuickContext"></span><div id="gbQuickTabs" role="navigation" aria-label="Related page shortcuts"></div></div>
 </header>
 <aside id="side"></aside>
 <nav id="bnav"></nav>

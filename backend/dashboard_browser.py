@@ -63,6 +63,13 @@ def additional_viewports(browser,url,pages):
                 expect(pane).to_be_visible(timeout=10000)
                 expect(page.locator('#gbQuickBar')).to_be_visible()
                 assert 4<=page.locator('#gbQuickTabs button').count()<=5
+                # Legacy global nav CSS must not turn shortcuts into fixed bottom/sidebar navigation.
+                assert page.locator('#gbQuickTabs').get_attribute('role')=='navigation'
+                assert page.evaluate("""() => {
+                    const q=document.getElementById('gbQuickTabs'), b=q.querySelector('button');
+                    const r=b.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                    return getComputedStyle(q).position!=='fixed' && r.top>=0 && r.bottom<=innerHeight && !!hit && b.contains(hit);
+                }"""),(profile,tab,'shortcut occluded')
                 assert page.evaluate("()=>Array.from(document.querySelectorAll('#gbQuickTabs button')).every(b=>b.dataset.quickTab!==CUR_TAB && b.dataset.quickTab!=='tune' && document.getElementById('t-'+b.dataset.quickTab))")
                 page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                 page.wait_for_timeout(180)
