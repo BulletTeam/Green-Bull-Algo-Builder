@@ -370,6 +370,30 @@ def exercise_market(pools,root):
         mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
         assert not mixed["same_expiry"] and all(x["expiry_pnl"] is None for x in mixed["curve"])
         assert c.post(dock+"/options/model",json={"draft":{**draft,"spot":"NaN"}}).status_code==400
+        from gb_backend.ai.option_risk_terms import default_terms
+        from gb_backend.ai.lab_analytics import validate_draft
+        risk_terms=default_terms(validate_draft(draft))
+        risk_terms["legs"][0].update(role="primary",lot_size=65,entry_cost="20",exit_cost="10")
+        risk_terms["legs"][1].update(role="hedge",lot_size=65,entry_cost="5",exit_cost="5")
+        risk_terms["branches"]=[dict(name="IV skew",spot_shift_pct="0",elapsed_days=0,rate_shift_pp="0",iv_shifts_pp=["5","-5"]),
+                               dict(name="Expired",spot_shift_pct="0",elapsed_days=31,rate_shift_pp="0",iv_shifts_pp=["0","0"])]
+        risk_route=dock+"/options/risk"
+        risk_body=dict(draft=draft,terms=risk_terms)
+        risk_response=c.post(risk_route,json=risk_body)
+        assert risk_response.status_code==200,risk_response.text
+        risk=risk_response.json()
+        assert risk==seal_page(risk) and risk["model_only"] and not risk["execution_eligible"]
+        assert risk["baseline"]["gross_pnl"]=="0.000000"
+        assert risk["baseline"]["net_pnl"]=="-40.000000"
+        assert risk["expiry"]["basket"]["maximum_loss"]=="40.000000"
+        assert risk["expiry"]["basket"]["maximum_profit"]=="0.000000"
+        assert risk["branches"][0]["state"]=="modeled" and risk["branches"][1]["reason"]=="past_first_nominal_expiry"
+        assert risk["grid"]["known_cells"]==45
+        assert c.post(risk_route,json=dict(risk_body,account_id="not_allowed")).status_code==400
+        assert c.post(risk_route,json=dict(risk_body,draft=dict(draft,legs=[dict(leg,quantity=130),draft["legs"][1]]))).status_code==400
+        assert c.post(risk_route,json=dict(risk_body,terms=dict(risk_terms,grid=dict(risk_terms["grid"],spot_step_pct=1)))).status_code==400
+        mixed_risk=c.post(risk_route,json=dict(draft=dict(draft,legs=[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]),terms=None))
+        assert mixed_risk.status_code==200 and mixed_risk.json()["expiry"]["basket"] is None
         ev=c.post(dock+"/evidence",json={"kind":"stock","members":[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]})
         assert ev.status_code==200,ev.text
         item=ev.json()["items"][0]
@@ -379,6 +403,11 @@ def exercise_market(pools,root):
         assert compare.status_code==200 and compare.json()["delta_pnl"]==0,compare.text
         state["labs"][0]["panels"].append({"id":str(uuid4()),"tool":"sheet","wide":True,"note":"","cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)"}})
 
+        option_lab_id=str(uuid4())
+        state["labs"].append(dict(id=option_lab_id,name="Options risk",kind="options",members=[],strategy=None,
+            draft=validate_draft(draft),risk_terms=risk_terms,
+            panels=[dict(id=str(uuid4()),tool="option_risk",wide=False,note=""),
+                    dict(id=str(uuid4()),tool="option_sensitivity",wide=True,note="")]))
         saved=c.post(dock+"/save",json={"revision":0,"layout":state})
         assert saved.status_code==200,saved.text
         assert saved.json()=={"revision":1,"layout":state}

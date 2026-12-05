@@ -1020,3 +1020,9 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 Previous benchmark head `7f47b3b11653b0626baca769a149436465470a99`: Integrated 47564361620 and Android 47564361708 passed. This follow-up delivers typed quantity books, Decimal valuation/risk/scenario engine, master editor, dock adapters, linked/pinned context persistence, exact holding copy, JSON and Excel reports, and unit/PostgreSQL/Chromium regressions.
 
 Verification scope: exact common stored price dates only; static assumed holdings and cash; unverified user sector labels; no annualization, corporate-action-adjusted performance, official account valuation or atomic cross-instrument snapshot claim. New exact-head CI pending. No production deployment, live order, or completion tick claimed.
+
+### Options risk and sensitivity batch
+
+Previous quantity-book head `58b0b4929aff8c02c03cbb6dbcb91a6155bb303e` passed Integrated 47565472609 and Android 47565472585 and merged into main `24f9eaf7c9fe4951460cdbe497be3269147ffeea`. New work adds exact terminal payoff envelope mathematics, typed research costs/roles/lots, canonical pricing sensitivity and named scenarios, master/pin/group context integration, JSON/Excel evidence, unit and actual PostgreSQL/Chromium regression checks. Exact-head CI pending.
+
+No production data migration, quote verification, real orders, automatic optimization or device certification. Mixed expiry terminal basket risk is explicitly unavailable, not approximated with a common expiry.
