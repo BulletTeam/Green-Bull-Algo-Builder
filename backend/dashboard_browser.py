@@ -426,7 +426,7 @@ def main():
                         page.evaluate("""() => {
                             S.cases[0].on=true; AIV4.res=null; renderAI();
                         }""")
-                        expect(pane.get_by_role('button',name='v4 বিশ্লেষণ চালান',exact=True)).to_have_count(1)
+                        expect(pane.get_by_role('button',name='বিশ্লেষণ চালান',exact=True)).to_have_count(1)
                         pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
                         expect(pane.get_by_text('আগে V4 বিশ্লেষণ চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
