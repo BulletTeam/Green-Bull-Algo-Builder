@@ -61,3 +61,41 @@ class HostProbeTests(TestCase):
             self.assertEqual(tcp_probe(8000)["evidence"]["reason"],"unreachable")
         with patch("os.getloadavg",return_value=(20,0,0)),patch("os.cpu_count",return_value=2):
             self.assertEqual(load_probe()["state"],"warning")
+
+class HeartbeatWatchdogTests(TestCase):
+    def test_private_heartbeat_and_staleness(self):
+        import json
+        import os
+        from gb_backend.reliability.heartbeat import NAME,write_heartbeat,inspect_heartbeat
+        with TemporaryDirectory() as d:
+            write_heartbeat(d,interval=30,phase="journal_unavailable")
+            self.assertEqual(inspect_heartbeat(d)["state"],"degraded")
+            self.assertEqual(inspect_heartbeat(d,expected_pid=os.getpid()+1)["reason"],"different_process")
+            p=Path(d)/NAME
+            data=json.loads(p.read_text())
+            self.assertEqual(inspect_heartbeat(d,now=data["stamp"]+400,monotonic_now=data["monotonic"]+400)["state"],"stale")
+            p.unlink();p.symlink_to("/etc/passwd")
+            self.assertEqual(inspect_heartbeat(d)["state"],"unavailable")
+    def test_bounded_restart_of_only_owned_guardian(self):
+        from unittest.mock import Mock
+        from gb_backend.reliability.watchdog import supervise
+        failed=Mock();failed.poll.return_value=3;failed.returncode=3
+        clean=Mock();clean.poll.return_value=0;clean.returncode=0
+        stop=Mock();stop.is_set.return_value=False;stop.wait.return_value=False
+        with patch("subprocess.Popen",side_effect=[failed,clean]) as launch:
+            self.assertEqual(supervise(["guardian"],restart_budget=1,stop=stop),0)
+            self.assertEqual(launch.call_count,2)
+            failed.wait.assert_called_once();clean.wait.assert_called_once()
+            failed.terminate.assert_not_called();clean.terminate.assert_not_called()
+        with patch("subprocess.Popen",return_value=failed) as launch:
+            self.assertEqual(supervise(["guardian"],restart_budget=0,stop=stop),1)
+            launch.assert_called_once()
+    def test_market_http_liveness_requires_expected_response(self):
+        from gb_backend.reliability.guardian import market_http_probe
+        with patch("http.client.HTTPConnection") as conn:
+            response=conn.return_value.getresponse.return_value
+            response.status=200;response.read.return_value=b'{"ok":true}'
+            self.assertIn(market_http_probe()["state"],("healthy","warning"))
+            response.read.return_value=b'{"unrelated":true}'
+            self.assertEqual(market_http_probe()["state"],"critical")
+            conn.return_value.request.assert_called_with("GET","/health",headers={"Connection":"close"})
