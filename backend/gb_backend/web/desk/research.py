@@ -127,7 +127,22 @@ async function refreshResearchLibrary(){
     try{const report=await api('/api/workspace/research/read',{report_id:item.report_id});if(gen===epoch&&rev===labLibraryRevision)exportResearch(report);}
     catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
     finally{btn.disabled=false;}
-   };row.append(btn);$('labLibrary').append(row);
+   };
+   const view=node('button','View saved evidence');view.type='button';view.onclick=async()=>{
+    if(gen!==epoch||rev!==labLibraryRevision)return;view.disabled=true;
+    try{
+     const saved=await api('/api/workspace/research/read',{report_id:item.report_id});
+     if(gen!==epoch||rev!==labLibraryRevision)return;
+     const report=saved.report;
+     $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
+     $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
+        node('p',report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
+     const pre=node('pre',JSON.stringify(report,null,2));pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';$('labDetailBody').append(pre);
+     if(!$('labDetail').open)$('labDetail').showModal();
+    }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    finally{view.disabled=false;}
+   };
+   row.append(view,btn);$('labLibrary').append(row);
   }
  }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labLibraryRevision)$('labLibraryRefresh').disabled=false;}
