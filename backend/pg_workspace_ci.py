@@ -58,6 +58,31 @@ def exercise_workspace(pools,directory):
         assert o.get(guardian).json()["supervisor_state"]=="stale"
         record_cycle(pools["identity"],healthy)
         assert o.get(guardian).json()["supervisor_state"]=="observed"
+        from gb_backend.reliability.guardian import record_daily_report,deliver_periodic
+        # Historical synthetic telemetry only, no changes to actual trading data.
+        with pools["identity"].transaction() as c:
+            c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
+                VALUES('disk',((clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date-1)::timestamp AT TIME ZONE 'Asia/Kolkata',
+                'warning','{"free_pct":4}'::jsonb) ON CONFLICT DO NOTHING"""))
+            c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
+                VALUES('memory',clock_timestamp()-interval '8 days','healthy','{}'::jsonb)"""))
+        record_daily_report(pools["identity"]);record_daily_report(pools["identity"])
+        deliver_periodic(pools["identity"],pools["workspace"]);deliver_periodic(pools["identity"],pools["workspace"])
+        status=o.get(guardian).json()
+        assert len(status["daily_reports"])==1 and status["daily_reports"][0]["delivered"]
+        assert status["daily_reports"][0]["evidence"]["samples"]=={"warning":1}
+        with pools["identity"].transaction() as c:
+            assert c.execute(text("SELECT count(*) FROM gb_identity.guardian_samples WHERE bucket<clock_timestamp()-interval '7 days'")).scalar_one()==0
+        memory_fault={**healthy,"memory":dict(state="critical",evidence={"available_pct":2,"interval_seconds":30})}
+        record_cycle(pools["identity"],memory_fault)
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET first_seen=clock_timestamp()-interval '20 minutes' WHERE check_id='memory' AND resolved_at IS NULL"))
+        deliver_periodic(pools["identity"],pools["workspace"]);deliver_periodic(pools["identity"],pools["workspace"])
+        items=post(o,notices,{"before":None})["items"]
+        assert sum(x["event_id"].startswith("guardian:daily:") for x in items)==1
+        assert sum("Unacknowledged critical incident: memory"==x["message"] for x in items)==1
+        record_cycle(pools["identity"],healthy)
+        deliver_notices(pools["identity"],pools["workspace"])
         library="/api/workspace/strategies"
         settings={"general":{"tf":1,"capital":12345},"ind":{"ema":20},"cases":[{"name":"A","legs":[{"action":"BUY","lots":2}]}]}
         body={"name":"Shared fixture","instrument":"N50","settings":settings}
