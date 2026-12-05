@@ -417,7 +417,66 @@ class MarketMixin:
         selection(timeframe, window)
         limit = MAX_HISTORY if timeframe == "weekly" else MAX_BARS
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True)
-        return analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+        report=analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+        from gb_backend.ai.research_evidence import canonical
+        report["evidence_sha256"]=canonical(report)[1]
+        return report
+
+    def compare_research(self,token,body):
+        from gb_backend.ai.research_evidence import relationships
+        left,right=body["left"],body["right"]
+        for item in (left,right):
+            if not isinstance(item,dict) or set(item)!={"symbol","exchange"}:raise ValueError("invalid comparison")
+        if left==right:raise ValueError("choose distinct instruments")
+        a=self.instrument_research(token,left);b=self.instrument_research(token,right)
+        return dict(relationships(a["bars"],b["bars"]),left=left,right=right,
+                    left_status=a["status"],right_status=b["status"],source="stored_yahoo_daily",
+                    snapshot_atomic=False,corporate_actions_verified=False,calendar_verified=False)
+
+    def save_research(self,token,body):
+        from gb_backend.ai.research_evidence import canonical
+        selection=body["selection"];expected=body["evidence_sha256"]
+        if (not isinstance(selection,dict) or set(selection)!={"symbol","exchange","timeframe","window"}
+            or selection["timeframe"] not in ("daily","weekly")
+            or not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected)):
+            raise ValueError("invalid research snapshot")
+        # Recompute server-side; never accept a client-provided calculation or market snapshot.
+        report=self.workspace_research(token,selection)
+        if not report.get("instrument") or not report["bars"]:raise Denied("not_found")
+        digest=report.pop("evidence_sha256")
+        raw,actual=canonical(report)
+        if digest!=expected or actual!=expected:raise Denied("research_changed_refresh")
+        if len(raw.encode("utf-8"))>524288:raise ValueError("report too large")
+        with self.workspace(token) as (c,owner):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+            existing=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+            if existing is None:
+                if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                    raise Denied("research_library_full")
+                existing=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                    VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+        return dict(report_id=str(existing["report_id"]),evidence_sha256=digest,created_at=existing["created_at"].isoformat())
+
+    def research_library(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT report_id,digest,created_at,report::jsonb->>'symbol' AS symbol,
+                report::jsonb->>'exchange' AS exchange,report::jsonb->>'timeframe' AS timeframe,
+                report::jsonb->>'as_of' AS as_of FROM gb_private.research_library
+                WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
+        return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
+
+    def read_research(self,token,body):
+        from gb_backend.ai.research_evidence import canonical
+        if not isinstance(body["report_id"],str):raise ValueError("invalid report id")
+        ident=uuid.UUID(body["report_id"])
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT report,digest,created_at FROM gb_private.research_library
+                WHERE owner_id=:u AND report_id=:i""",u=owner,i=ident).mappings().first()
+            if row is None:raise Denied("not_found")
+        report=json.loads(row["report"])
+        if canonical(report)[1]!=row["digest"]:raise Denied("research_integrity_failure")
+        return dict(report_id=str(ident),evidence_sha256=row["digest"],created_at=row["created_at"].isoformat(),
+                    report=report,private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
