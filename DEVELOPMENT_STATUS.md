@@ -1020,3 +1020,9 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 Previous benchmark head `7f47b3b11653b0626baca769a149436465470a99`: Integrated 47564361620 and Android 47564361708 passed. This follow-up delivers typed quantity books, Decimal valuation/risk/scenario engine, master editor, dock adapters, linked/pinned context persistence, exact holding copy, JSON and Excel reports, and unit/PostgreSQL/Chromium regressions.
 
 Verification scope: exact common stored price dates only; static assumed holdings and cash; unverified user sector labels; no annualization, corporate-action-adjusted performance, official account valuation or atomic cross-instrument snapshot claim. New exact-head CI pending. No production deployment, live order, or completion tick claimed.
+
+### Central archive/reference and Smart Data Inspector batch
+
+Main base `24f9eaf7c9fe4951460cdbe497be3269147ffeea`. Prior Options PR #189 at `7a0868c0b64329fe43eeecb1c2e438a7b74e7bce`: Android 47566661881 passed, Integrated 47566661877 failed in the existing PostgreSQL/Chromium suite locating Portfolio Lab 1; offline test jobs and preceding PostgreSQL checks passed. Kept separate from this market data batch; no failed head merged.
+
+New market_005 schema, canonical reference plan/store, resumable opt-in archive sync and private checkpoints, Admin Data Centre inspector and evidence export, regression tests and actual PG/Chromium acceptance hooks. No production migration or worker startup. Current source availability, actual disk reserve, historical data completeness, provider certification and separate derivatives/futures import integration remain unverified. Exact new-head CI pending.

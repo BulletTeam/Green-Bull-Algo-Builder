@@ -36,6 +36,10 @@ def plan(home, env, day):
     if (home / 'gb_gaps.db').is_file():
         jobs += [('audit', ['gap_recovery.py', 'audit', '--from', (day-dt.timedelta(days=30)).isoformat(), '--to', day.isoformat()], 86400, 1800, None),
                  ('queue', ['gap_recovery.py', 'queue'], 3600, 300, 'audit')]
+    # Explicit opt-in only. Reuse the bounded scheduler rather than adding a
+    # competing supervisor or downloading a second copy of the archive.
+    if (home / '.pg_archive_sync.enabled').is_file():
+        jobs.append(('pg_archive', ['central_archive_sync.py','sync'], 900, 1800, None))
     return jobs
 
 

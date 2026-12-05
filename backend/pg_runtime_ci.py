@@ -1690,6 +1690,10 @@ def main():
         exercise_market(pools,Path(tmp.name))
         from pg_index_minutes_ci import exercise_minutes
         exercise_minutes(pools,Path(tmp.name))
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_reference_ci import exercise_reference
+        exercise_reference(pools,Path(tmp.name))
         # Earlier HTTP suites intentionally exercise login throttling and
         # repeated sign-ins. The browser suite gets its own quota on this
         # disposable cluster only; production rate limits are unchanged.

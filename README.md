@@ -1430,3 +1430,19 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 6. Open Position book evidence and limitations to export the exact receipt as JSON or an inert, thirteen-sheet Excel workbook.
 
 Relative-weight analysis remains separate and clearly labeled. The quantity book is a retrospective fixed-position model, not a historical account statement. Common-date valuations, coverage and unknowns are explicit. Sector labels are user assumptions. No trading or actual account mutation.
+
+### Central archive synchronization and Smart Data Inspector
+
+The existing PostgreSQL market service now has an opt-in archive-sync worker and reviewed reference archive (market migration 005). Apply the reviewed development migration before enabling the worker. Existing SQLite ingestion remains the source adapter; no extra market database or copied historical archive is created.
+
+From the backend directory, explicitly configure the existing local installation:
+
+```sh
+python central_archive_sync.py init --first 2021-01-01 --confirm-local
+python central_archive_sync.py status
+python central_archive_sync.py sync
+```
+
+The normal central_sync scheduler recognizes the private configuration marker and runs bounded cycles. Configure the earliest date for the actual stored archive rather than assuming provider coverage. It rotates recent and historical OHLCV, normalized financial facts, index minute bars, reviewed calendars, corporate actions and recorded universe history. Failed pages keep their cursor; retry and idempotence preserve already imported evidence. Stop with the existing .central_sync.pause marker or the archive-specific .pg_archive_sync.pause marker. Reset a changed checkpoint only through the explicit reset-checkpoint command; no market rows are deleted. No new credentials are generated.
+
+Admin → Central Market Data Center shows stored counts, reviewed reference coverage, recent sync receipts, exact-ISIN and index-date gap inspections, and archived corporate-action search. Unknown membership/calendar, inactive snapshots, null volume, missing candidate minutes and unexpected observations remain distinguishable. The JSON exports include evidence digests. The source archive and the PostgreSQL destination still require disk space; do not enable on an insufficient device or treat a completed sweep as complete provider coverage.
