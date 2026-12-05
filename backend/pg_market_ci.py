@@ -256,6 +256,30 @@ def exercise_market(pools,root):
         assert result.status_code==200,result.text
         assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
         assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
+        assert float(result.json()["extras"]["concentration"]["hhi"])==1
+        sheet_body={"kind":"portfolio","members":members,"cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)","B2":"=B1*2","C1":"=D1","D1":"=C1"}}
+        sheet=c.post(dock+"/sheet",json=sheet_body)
+        assert sheet.status_code==200,sheet.text
+        assert float(sheet.json()["cells"]["B1"]["value"])==365
+        assert float(sheet.json()["cells"]["B2"]["value"])==730
+        assert sheet.json()["cells"]["C1"]["error"]=="CYCLE" and not sheet.json()["execution_eligible"]
+        assert sheet.json()["evidence"]["B1"][0]["symbol"]=="FIXTUREB"
+        assert c.post(dock+"/sheet",json={**sheet_body,"members":[]}).json()["cells"]["B1"]["error"]=="UNAVAILABLE"
+        leg=dict(expiry="2026-12-31",option_type="CE",strike="26000",quantity=65,side="BUY",entry="100",iv_pct="20",exchange_token="2")
+        draft=dict(underlying="NIFTY",spot="26000",valuation_day="2026-12-01",rate_pct="7",legs=[leg,{**leg,"side":"SELL"}])
+        modeled=c.post(dock+"/options/model",json={"draft":draft})
+        assert modeled.status_code==200,modeled.text
+        model=modeled.json()
+        assert model["model_only"] and not model["execution_eligible"] and not model["quotes_available"]
+        assert model["model_pnl"]==0 and model["net_entry_cash"]==0
+        assert all(v==0 for v in model["greeks"].values())
+        assert all(x["model_pnl"]==0 and x["expiry_pnl"]==0 for x in model["curve"])
+        assert all(x["pnl"]==0 for x in model["iv_scenarios"])
+        mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
+        assert not mixed["same_expiry"] and all(x["expiry_pnl"] is None for x in mixed["curve"])
+        assert c.post(dock+"/options/model",json={"draft":{**draft,"spot":"NaN"}}).status_code==400
+        state["labs"][0]["panels"].append({"id":str(uuid4()),"tool":"sheet","wide":True,"note":"","cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)"}})
+
         saved=c.post(dock+"/save",json={"revision":0,"layout":state})
         assert saved.status_code==200,saved.text
         assert saved.json()=={"revision":1,"layout":state}
