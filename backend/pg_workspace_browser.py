@@ -734,9 +734,19 @@ def exercise_browser(pools,directory,root):
             with open(setup_download.value.path(),encoding="utf-8") as stream:
                 setup_receipt=json.load(stream)
             assert setup_receipt==seal_page(setup_receipt) and not setup_receipt["execution_eligible"]
+            assert setup_receipt["cases"][0]["entry_conditions"][0]["num"]=="100.0"
+            expect(page.locator("#setupScanResults")).to_contain_text("Supported sources for this revision")
+            with page.expect_download() as setup_xlsx:
+                page.locator("#setupScanExcel").click()
+            with zipfile.ZipFile(setup_xlsx.value.path()) as archive:
+                assert archive.testzip() is None
+                assert [x.attrib["name"] for x in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",ns)]==["Daily evidence","Occurrences","Saved rules","Provenance"]
+                assert setup_receipt["evidence_sha256"].encode() in archive.read("xl/worksheets/sheet4.xml")
+                assert all(not ET.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml")).findall(".//s:f",ns) for i in range(1,5))
             page.locator("#setupScanEnd").fill("2025-10-02")
             expect(page.locator("#setupScanResults")).to_be_empty()
             expect(page.locator("#setupScanExport")).to_be_disabled()
+            expect(page.locator("#setupScanExcel")).to_be_disabled()
             page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
               strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",setup_item)
             page.locator("#labSymbol").fill("FIXTUREB")

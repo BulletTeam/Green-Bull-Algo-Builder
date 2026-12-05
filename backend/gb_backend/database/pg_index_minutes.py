@@ -156,5 +156,7 @@ def setup_scan_minutes(pool,instrument,start,end):
             WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
             ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,lo=lo,hi=hi,cap=cap+1)).mappings().all()
     if len(rows)>cap:raise ValueError("archive exceeds nominal minute bounds")
+    if any(type(r["minute"]) is not int or not lo<=r["minute"]<hi or not 555<=r["minute"]%1440<930 for r in rows):
+        raise ValueError("invalid archived minute identity")
     return [dict(minute=r["minute"],**{k:str(r[k]) if r[k] is not None else None
                 for k in ("open","high","low","close","volume")}) for r in rows]

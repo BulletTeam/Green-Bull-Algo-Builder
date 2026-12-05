@@ -764,7 +764,9 @@ class MarketMixin:
             saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
         start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
         rows=setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
-        result=scan(saved,rows,start,end)
+        try:result=scan(saved,rows,start,end)
+        except (KeyError,AttributeError,OverflowError,IndexError,TypeError,ValueError):
+            raise Denied("strategy_setup_research_unavailable") from None
         # Reauthorize immediately before releasing private evidence.
         with self.workspace(token) as (c,owner):
             owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])

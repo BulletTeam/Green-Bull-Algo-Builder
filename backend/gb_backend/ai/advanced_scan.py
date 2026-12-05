@@ -22,6 +22,8 @@ def indicator_operand(obj):
         v=params[k]
         if k=="width":
             if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("invalid band width")
+            # Preserve canonical JSON digest across browser number serialization.
+            if int(v)==v:v=int(v)
         elif type(v) is not int or not lo<=v<=hi:raise ValueError("invalid indicator period")
         out[k]=v
     if "fast" in out and (out["fast"]>=out["slow"] or out["slow"]+out["signal"]>120):raise ValueError("invalid MACD periods")

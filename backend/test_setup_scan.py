@@ -47,3 +47,29 @@ class SavedSetupScanTests(TestCase):
         for a,b in [("2025-10-01","2025-10-08"),("2025-10-02","2025-10-01"),("2025-10-01","2025-10-10")]:
             with self.assertRaises(ValueError):date_window(a,b,date(2025,10,10))
         self.assertEqual(date_window("2025-10-01","2025-10-07",date(2025,10,10))[0],self.day)
+
+    def test_candle_and_finite_moving_average_with_operand_evidence(self):
+        self.settings["ind"]["ma1"].update(type="sma",len=3)
+        self.settings["general"].update(win_to="09:40")
+        self.settings["cases"][0]["entry"]=[self.engine.slot("ma1","above","number",100),
+            self.engine.slot("body","below","number",1)]
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        case=result["days"][0]["cases"][0]
+        self.assertEqual(case["unknown_bars"],2)
+        self.assertEqual(case["matches"],3)
+        self.assertEqual(case["samples"][0]["conditions"][0]["left"],"101.0")
+        self.assertEqual(case["samples"][0]["conditions"][1]["state"],"match")
+        self.assertEqual(result["cases"][0]["entry_conditions"][0]["num"],"100.0")
+
+    def test_missing_volume_not_a_zero_volume_match(self):
+        self.settings["cases"][0]["entry"]=[self.engine.slot("volume","below","number",1)]
+        case=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual(case["state"],"unknown")
+        self.assertEqual(case["unknown_bars"],3)
+        for row in self.rows:row["volume"]="0"
+        case=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)["days"][0]["cases"][0]
+        self.assertEqual(case["matches"],3)
+
+    def test_oversized_condition_budget(self):
+        self.settings["cases"][0]["entry"]=[self.engine.slot()]*17
+        with self.assertRaises(ValueError):scan(self.saved,self.rows,self.day,self.day,engine=self.engine)

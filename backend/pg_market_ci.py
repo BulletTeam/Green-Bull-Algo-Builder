@@ -427,6 +427,11 @@ def exercise_market(pools,root):
         from gb_backend.ai.scan_receipts import seal_page
         assert setup_result==seal_page(setup_result) and not setup_result["execution_eligible"]
         assert setup_result["instrument"]=="FIN" and setup_result["scope"]=="spot_entry_condition_only"
+        assert setup_result["method"]=="builder_session_local_v2"
+        assert setup_result["cases"][0]["entry_conditions"][0]["num"]=="100.0"
+        assert setup_result["cases"][0]["entry_conditions"][0]["mul"]=="1.0"
+        assert c.post(setup,json={**setup_body,"snapshot_hash":"z"*64}).status_code==400
+        assert c.post(setup,json={**setup_body,"end":"2025-10-08"}).status_code==400
         assert setup_result["days"][0]["cases"][0]["state"]=="missing_or_incomplete_nominal_session"
         assert c.post(setup,json={**setup_body,"snapshot_hash":"0"*64}).status_code==404
         assert c.post(setup,json={**setup_body,"instrument":"N50"}).status_code==400
