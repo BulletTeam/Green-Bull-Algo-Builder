@@ -229,7 +229,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## 13 — Frontend, design and release
 
-- [ ] **GB-13-01** — Canonical navigation: Market Home, Instrument Home, Screener, Derivatives Analytics, Workspace, GB AI, Research Library, Strategy Studio, Strategy Vault, Backtest Analytics, Trading Terminal, Portfolio, Profile, Admin Control Centre.
+- [ ] **GB-13-01** — Canonical navigation: Market Home, Instrument Home, Screener, Derivatives Analytics, Workspace, GB AI, Research Library, Strategy Studio, Strategy Vault, Backtest Analytics, Trading Terminal, Portfolio, Profile, Admin Control Centre. Consistent top contextual quick navigation: 4–5 relevant destination shortcuts per page, not a fixed global list; direct Backtest ↔ Builder roundtrip retains draft and result; Chart ↔ Workspace/GB AI retains authorized instrument context; responsive touch/desktop, no hidden or unauthorized destinations, no implicit execution.
 - [ ] **GB-13-02** — Reuse existing authenticated desk and Builder components; no duplicate engines, obsolete visible pages or dummy production features.
 - [ ] **GB-13-03** — Institutional dark/emerald visual system, responsive mobile/desktop, purposeful animation, accessible charts and states.
 - [ ] **GB-13-04** — Loading, empty, stale, unauthorized, partial and error states; source and evidence labels.
@@ -289,6 +289,8 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 **Merged PR #164 evidence:** Exact head `f31dcae335db44c8602098d07d362eb23d6ca093` passed Integrated 47505350323 and Android 47505350391, merged at `3c26d928e1fdf87e2cc709bd8236fd75e821cae9`. GB-02-04 basic reproducible stored-data scanner and GB-03-13 reproducible canonical research report export now certified at their stated software scope. Advanced scan, actual derivatives/market-wide coverage and complete modular Lab acceptance remain open.
 
 **Workspace analytics and sheet candidate:** Branch `feat/lab-analytics-sheet` extends the existing dock with listed index contract metadata, user-assumed option model/Greeks/payoff/IV/time sensitivity and intrinsic/time-value panels using shared Builder math, portfolio matched-interval correlation and concentration/stress, bounded editable spreadsheet with safe formulas and selected-member data functions, and persistent cells/option research assumptions. No observed premium or live chain quotes, full spreadsheet or actual broker portfolio coverage claimed; exact combined CI pending.
+
+**GB-13-01 candidate:** Existing Builder pages and authenticated Desk views have context-specific sticky shortcut bars, with roundtrip and logout regression coverage. Cross-activity navigation and full canonical page consolidation remain open; exact-head CI pending.
 
 ## Completion evidence log
 

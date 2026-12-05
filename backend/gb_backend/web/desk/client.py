@@ -1,7 +1,7 @@
 """Existing desk browser logic."""
 from desk_instrument_view import INSTRUMENT_JS
 from desk_gb_ai import AI_JS
-from . import research
+from . import research, quick_nav
 JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
@@ -1009,6 +1009,6 @@ $('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoc
  catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
-""" + INSTRUMENT_JS + research.JS + AI_JS + """
+""" + INSTRUMENT_JS + research.JS + AI_JS + quick_nav.JS + """
 refresh().catch(e=>msg(e.message));
 """

@@ -1,5 +1,6 @@
 """Existing desk CSS."""
 from .research import CSS as RESEARCH_CSS
+from .quick_nav import CSS as QUICK_CSS
 
 CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;font:16px system-ui,sans-serif}main{max-width:780px;margin:auto;padding:24px}section{background:#13271b;border:1px solid #34513d;border-radius:14px;padding:18px;margin:16px 0}label{display:block;margin:12px 0}input,select,button{font:inherit;padding:10px;border:1px solid #64816c;border-radius:8px}input,select{width:100%;background:#0a1710;color:white}button{background:#91e5a9;color:#102418;margin:6px 8px 6px 0;cursor:pointer}button:disabled{opacity:.5}output{overflow-wrap:anywhere}article{border-top:1px solid #34513d;padding:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}
 #deskNavigation{display:flex;gap:6px;flex-wrap:wrap;padding:12px 0 16px;margin-top:8px;border-top:1px solid #34513d}
@@ -37,4 +38,4 @@ CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;fo
 }
 """
 
-CSS += RESEARCH_CSS
+CSS += RESEARCH_CSS + QUICK_CSS

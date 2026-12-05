@@ -61,6 +61,9 @@ def additional_viewports(browser,url,pages):
                 page.evaluate("(t)=>showTab(t)",tab)
                 pane=page.locator('#t-'+tab)
                 expect(pane).to_be_visible(timeout=10000)
+                expect(page.locator('#gbQuickBar')).to_be_visible()
+                assert 4<=page.locator('#gbQuickTabs button').count()<=5
+                assert page.evaluate("()=>Array.from(document.querySelectorAll('#gbQuickTabs button')).every(b=>b.dataset.quickTab!==CUR_TAB && b.dataset.quickTab!=='tune' && document.getElementById('t-'+b.dataset.quickTab))")
                 page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                 page.wait_for_timeout(180)
                 capture_visual(page,profile,tab)
@@ -476,6 +479,18 @@ def main():
                 page.evaluate("location.hash='scan'")
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
                 assert not errors,errors
+                # The shortcut is real navigation, not a second strategy instance.
+                page.evaluate("showTab('res')")
+                expect(page.locator('#gbQuickTabs button[data-quick-tab="build"]')).to_be_visible()
+                draft_before=page.evaluate("JSON.stringify(S)")
+                result_before=page.locator('#t-res').inner_text()
+                page.locator('#gbQuickTabs button[data-quick-tab="build"]').click()
+                expect(page.locator('#t-build')).to_be_visible()
+                assert page.evaluate("JSON.stringify(S)")==draft_before
+                page.locator('#gbQuickTabs button[data-quick-tab="res"]').click()
+                expect(page.locator('#t-res')).to_be_visible()
+                assert page.locator('#t-res').inner_text()==result_before
+                print('CONTEXTUAL SHORTCUT PASS: backtest to Builder and back without resetting draft/results',flush=True)
                 print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
                 page.close()
                 additional_viewports(browser,url,pages)
