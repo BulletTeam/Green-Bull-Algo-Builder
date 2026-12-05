@@ -81,6 +81,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
+        if hasattr(auth,'lab_project_history'):
+            post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
+            post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_portfolio_import'):
+            post_ops['/api/workspace/labs/portfolio/import']=('lab_portfolio_import',{'holding_ids'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
         if hasattr(auth,'lab_historical_options'):
@@ -98,6 +103,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
         post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
         post_ops['/api/workspace/labs/evidence']=('lab_evidence',{'kind','members'})
+        if hasattr(auth,'lab_engines'):
+            post_ops['/api/workspace/labs/engines']=('lab_engines',{'kind','members','scope'})
         post_ops['/api/workspace/labs/scenario']=('lab_scenario',{'kind','members','draft','assumptions'})
         post_ops['/api/workspace/labs/equation']=('lab_equation',{'kind','members','assumptions'})
         post_ops['/api/workspace/labs/financial-history']=('lab_financial_history',{'member'})

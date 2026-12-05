@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -7,7 +7,7 @@ HTML = """
 <h3 id="dockHeading">Modular Research Workspace</h3>
 <p>Research-only · saved selections are not orders or actual holdings.</p>
 <div class="dock-controls"><label>New Lab<select id="dockKind"><option value="stock">Stock Lab</option><option value="portfolio">Portfolio Lab</option><option value="options">Options Lab</option></select></label><button id="dockNew" type="button">New blank Lab</button><button id="dockTemplate" type="button">New starter template</button><button id="dockUndo" type="button" disabled>Undo workspace edit</button><button id="dockRedo" type="button" disabled>Redo workspace edit</button><button id="dockSave" type="button">Save workspace</button><button id="dockLoad" type="button">Restore workspace</button><button id="dockRefresh" type="button">Refresh observations</button></div>
-<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><p id="dockProjectStatus" role="status"></p><p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
+<div class="dock-controls"><label>Project name<input id="dockProjectName" maxlength="60"></label><button id="dockSaveAs" type="button">Save as project</button><button id="dockUpdateProject" type="button" disabled>Update project</button><button id="dockListProjects" type="button">List saved projects</button><label>Saved projects<select id="dockProjects"></select></label><button id="dockOpenProject" type="button" disabled>Open project</button></div><p id="dockProjectStatus" role="status"></p><div class="dock-controls"><button id="dockLoadRevisions" type="button" disabled>Project revision history</button><label>Saved revision<select id="dockRevisions" aria-label="Saved project revision"></select></label><button id="dockRestoreRevision" type="button" disabled>Restore revision locally</button><button id="dockExportRevision" type="button" disabled>Export revision JSON</button></div><p id="dockRevisionStatus" role="status"></p><p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
 <div id="dockSelection"></div>
 <div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label><label>Add at slot<select id="dockSlot" aria-label="Add tool at slot"></select></label></div>
 <div class="dock-shell"><aside id="dockTools" aria-label="Research toolbox"></aside><div id="dockCanvas" aria-label="Research docks"></div></div>
@@ -38,6 +38,7 @@ function dockHistoryStep(undo){
 }
 $('dockUndo').onclick=()=>dockHistoryStep(true);$('dockRedo').onclick=()=>dockHistoryStep(false);
 const dockEvidenceCache=new Map();
+let dockRevisionRequest=0,dockRevisionProject=null;
 const dockId=()=>crypto.randomUUID();
 const dockCurrent=()=>dockState.labs.find(l=>l.id===dockState.active);
 const dockButton=(label,fn)=>{const b=node('button',label);b.type='button';b.onclick=fn;return b;};
@@ -50,7 +51,7 @@ function dockNew(kind,template=false){
 }
 function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
- dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
+ dockResetRevisions();dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
@@ -59,8 +60,17 @@ function clearDock(){
 function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();}
 function dockTouch(){dockMutation++;dockRemember();}
 function dockContext(l=dockCurrent()){return {kind:l.kind,members:l.members,strategy:l.strategy};}
-function dockPanelContext(p,l){return p.context?{kind:l.kind,...p.context}:l;}
-function dockPin(p,l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;p.context=structuredClone(value);dockChange();}
+function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
+function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;return structuredClone(value);}
+function dockPin(p,l){delete p.group_id;p.context=dockCapture(l);dockChange();}
+function dockGroups(host,l){
+ const row=node('div','');row.className='dock-controls';
+ const name=node('input','');name.maxLength=60;name.setAttribute('aria-label','Linked group name');
+ row.append(name,dockButton('Capture linked group',()=>{const n=name.value.trim();if(!n||l.groups?.length>=4||l.groups?.some(g=>g.name.toLowerCase()===n.toLowerCase()))return;(l.groups??=[]).push({id:dockId(),name:n,context:dockCapture(l)});dockChange();}));
+ for(const g of l.groups||[]){row.append(node('strong',g.name),dockButton('Update group '+g.name+' from master',()=>{g.context=dockCapture(l);dockChange();}),dockButton('Remove group '+g.name,()=>{for(const p of l.panels)if(p.group_id===g.id){p.context=structuredClone(g.context);delete p.group_id;}l.groups=l.groups.filter(x=>x!==g);dockChange();}));}
+ host.append(row);
+ if(l.kind!=='options'){const scope=l.engine_scope||{timeframe:'daily',window:120};const [fLabel,f]=dockChoice('Research engine timeframe',[['daily','Daily'],['weekly','Completed weeks']],scope.timeframe),[wLabel,w]=dockChoice('Research engine window',[['20','20'],['60','60'],['120','120']],String(scope.window));f.onchange=w.onchange=()=>{l.engine_scope={timeframe:f.value,window:Number(w.value)};dockChange();};host.append(fLabel,wLabel);}
+}
 function dockAdd(tool,index){
  const l=dockCurrent();if(!DOCK_TOOLS[tool]?.[1].includes(l.kind)||l.panels.length>=8)return;
  l.panels.splice(index??l.panels.length,0,{id:dockId(),tool,wide:false,note:''});dockChange();
@@ -85,6 +95,7 @@ function dockSelector(l){
  const rename=node('input','');rename.value=l.name;rename.maxLength=60;rename.setAttribute('aria-label','Lab name');
  rename.onchange=()=>{if(rename.value.trim()){l.name=rename.value.trim();dockChange();}else rename.value=l.name;};
  host.append(rename,dockButton('Close Lab',()=>{if(!confirm('Close this research lab and its local notes?'))return;dockState.labs=dockState.labs.filter(x=>x!==l);if(!dockState.labs.length){dockState=null;dockMutation++;dockRemember();renderDock();return;}dockState.active=dockState.labs[0].id;dockChange();}));
+ dockGroups(host,l);
  if(l.kind==='options'){
   dockOptionMaster(host,l);
   host.append(node('h4','Select saved strategy revision'),node('p','Configuration review only; no automatic conversion into listed contracts.'));
@@ -98,6 +109,7 @@ function dockSelector(l){
   }),results);return;
  }
  host.append(node('h4',l.kind==='portfolio'?'Add to Portfolio':'Add Instrument'),dockButton('Reverse Market Search',()=>deskQuickGo('advancedScreener')));
+ if(l.kind==='portfolio')dockImportHoldings(host,l);
  const row=node('div','');row.className='dock-controls';
  const ex=node('select','');for(const e of ['NSE','BSE'])ex.append(new Option(e,e));ex.setAttribute('aria-label','Lab exchange');
  const prefix=node('input','');prefix.maxLength=40;prefix.placeholder='Search catalog symbol';prefix.setAttribute('aria-label','Catalog symbol prefix');
@@ -113,6 +125,27 @@ function dockSelector(l){
   if(l.kind==='portfolio'){const w=node('input','');w.type='number';w.min='0.01';w.max='100';w.step='0.01';w.value=m.weight;w.setAttribute('aria-label',m.symbol+' relative research weight');w.onchange=()=>{if(w.checkValidity()&&w.value!==''){m.weight=w.value;dockChange();}else w.value=m.weight;};member.append(node('span','Relative weight'),w);}
   member.append(dockButton('Remove '+m.symbol,()=>{l.members=l.members.filter(x=>x!==m);dockChange();}));host.append(member);
  }
+}
+function dockImportHoldings(host,l){
+ const list=node('div',''),status=node('p','Copy selected manual holdings as relative recorded-cost research weights. Holdings are not edited or verified broker positions.');let selected=new Set();
+ const load=dockButton('Load my manual holdings',async()=>{
+  const gen=epoch,req=++dockSelectionRequest;selected=new Set();list.replaceChildren();load.disabled=true;
+  try{const r=await api('/api/workspace/holdings');if(gen!==epoch||req!==dockSelectionRequest||!list.isConnected||dockCurrent()!==l)return;
+   for(const h of r.items){const box=node('input','');box.type='checkbox';box.setAttribute('aria-label','Import holding '+h.exchange+':'+h.symbol);
+    box.onchange=()=>{if(box.checked&&selected.size>=8){box.checked=false;status.textContent='Select at most eight holdings';return;}if(box.checked)selected.add(h.id);else selected.delete(h.id);};
+    const label=node('label',h.exchange+':'+h.symbol+' · '+h.quantity+' units at '+h.average_price);label.prepend(box);list.append(label);
+   }status.textContent=r.items.length?'Select holdings to copy; cost basis, not current market value.':'No manual holdings available.';
+  }catch(e){if(gen===epoch&&req===dockSelectionRequest&&list.isConnected)status.textContent=e.message;}finally{if(list.isConnected)load.disabled=false;}
+ });
+ const apply=dockButton('Copy selected holdings to Lab',async()=>{
+  if(!selected.size){status.textContent='Select holdings first';return;}if(l.members.length&&!confirm('Replace research basket only? Actual holdings will not change.'))return;
+  const gen=epoch,req=++dockSelectionRequest,ids=[...selected];apply.disabled=true;
+  try{const r=await api('/api/workspace/labs/portfolio/import',{holding_ids:ids});if(gen!==epoch||req!==dockSelectionRequest||!list.isConnected||dockCurrent()!==l)return;
+   if(r.execution_eligible!==false||r.source!=='manual_unverified')throw Error('Invalid research import');
+   l.members=r.members;dockChange();$('dockStatus').textContent='Imported research weights from recorded cost basis · '+r.evidence_sha256.slice(0,12);
+  }catch(e){if(gen===epoch&&req===dockSelectionRequest&&list.isConnected)status.textContent=e.message;}finally{if(list.isConnected)apply.disabled=false;}
+ });
+ host.append(load,list,apply,status);
 }
 function dockEditPanelContext(p,l,panel){
  const old=panel.querySelector('.dock-context-editor');if(old){old.remove();return;}
@@ -137,17 +170,20 @@ function dockEditPanelContext(p,l,panel){
  box.append(choices,dockButton('Apply independent selection',()=>{if([...choices.querySelectorAll('input[type=number]')].some(x=>!x.disabled&&!x.checkValidity()))return;box.collect?.();p.context=copy;dockChange();}),dockButton('Cancel tool selection',()=>box.remove()));panel.insertBefore(box,panel.querySelector('.dock-body'));
 }
 function dockPanel(p,index,l){
- const panel=node('article','');panel.className='dock-panel'+(p.wide?' dock-wide':'');panel.dataset.panel=p.id;
+ const panel=node('article','');panel.className='dock-panel'+(p.wide?' dock-wide':'')+(p.height?' dock-size-'+p.height:'');panel.dataset.panel=p.id;
  panel.ondragover=e=>e.preventDefault();panel.ondrop=e=>dockDrop(e,index);
  const header=node('header',''),title=node('strong',DOCK_TOOLS[p.tool][0]);title.draggable=true;title.ondragstart=e=>{e.dataTransfer.setData('application/x-gb-panel',p.id);e.dataTransfer.effectAllowed='move';};
  header.append(title,dockButton('↑',()=>dockMove(p.id,index-1)),dockButton('↓',()=>dockMove(p.id,index+1)),dockButton(p.wide?'Narrow':'Widen',()=>{p.wide=!p.wide;dockChange();}),dockButton('Close',()=>{l.panels=l.panels.filter(x=>x!==p);dockChange();}));
  if(p.tool!=='notes'){
-  header.append(p.context?dockButton('Follow Lab',()=>{delete p.context;dockChange();}):dockButton('Pin selection',()=>dockPin(p,l)));
+  header.append(p.context||p.group_id?dockButton('Follow Lab',()=>{delete p.context;delete p.group_id;dockChange();}):dockButton('Pin selection',()=>dockPin(p,l)));
   if(p.context)header.append(dockButton('Replace pinned selection',()=>dockPin(p,l)),dockButton('Edit independent selection',()=>dockEditPanelContext(p,l,panel)));
+  if(l.groups?.length){const [groupLabel,group]=dockChoice('Linked group for '+DOCK_TOOLS[p.tool][0],[['','No linked group'],...l.groups.map(g=>[g.id,g.name])],p.group_id||'');group.setAttribute('aria-label','Linked group for '+DOCK_TOOLS[p.tool][0]);group.onchange=()=>{if(group.value){p.group_id=group.value;delete p.context;}else delete p.group_id;dockChange();};header.append(groupLabel);}
  }
  header.append(dockButton(p.collapsed?'Expand':'Collapse',()=>{p.collapsed=!p.collapsed;dockChange();}),dockButton(dockFocus===p.id?'Exit focus':'Focus',()=>{dockFocus=dockFocus===p.id?null:p.id;renderDock();}));
+ const [sizeLabel,size]=dockChoice('Panel height '+DOCK_TOOLS[p.tool][0],[['auto','Auto'],['compact','Compact'],['regular','Regular'],['tall','Tall']],p.height||'auto');
+ size.setAttribute('aria-label','Panel height '+DOCK_TOOLS[p.tool][0]);size.onchange=()=>{if(size.value==='auto')delete p.height;else p.height=size.value;dockChange();};header.append(sizeLabel);
  const selected=dockPanelContext(p,l);
- const context=node('p',p.tool==='notes'?'Private authored note · explicit evidence links only':(p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
+ const context=node('p',p.tool==='notes'?'Private authored note · explicit evidence links only':(p.group_id?'Linked group · ':p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
  context.className='dock-context';const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.collapsed){body.hidden=true;return panel;}
  if(p.tool==='notes'){
@@ -161,6 +197,7 @@ function dockFill(data,l,panels=l.panels){
  for(const p of panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
+  if(DOCK_ENGINE_TOOLS.includes(p.tool)){dockEngineView(host,p.tool,data.engines);continue;}
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(p.tool==='parity')dockHistoricalResearch(host,dockPanelContext(p,l),'parity',false);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
@@ -219,8 +256,8 @@ async function dockRead(force=false){
  if(force){dockEvidenceCache.clear();dockModelCache=null;}
  const groups=new Map();
  for(const p of panels){
-  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,key=JSON.stringify([context,draft]);
-  if(!groups.has(key))groups.set(key,{context,draft,panels:[]});groups.get(key).panels.push(p);
+  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,scope=selected.engine_scope||{timeframe:'daily',window:120},key=JSON.stringify([context,draft,scope]);
+  if(!groups.has(key))groups.set(key,{context,draft,scope,panels:[]});groups.get(key).panels.push(p);
  }
  $('dockDataStatus').textContent='Loading selected research context…';
  let errors=0;
@@ -258,6 +295,12 @@ async function dockRead(force=false){
     }
     data={...data,evidence:report};
    }
+   if(group.panels.some(p=>DOCK_ENGINE_TOOLS.includes(p.tool))){
+    const ek='engines:'+JSON.stringify([group.context,group.scope]),cached=dockEvidenceCache.get(ek);
+    let engines=cached&&performance.now()-cached.at<15000?cached.data:null;
+    if(!engines){engines=await api('/api/workspace/labs/engines',{kind:l.kind,members:group.context.members,scope:group.scope},controller.signal);if(!valid())return;if(engines.live!==false||engines.execution_eligible!==false)throw Error('Invalid engine evidence');if(dockEvidenceCache.size>=8)dockEvidenceCache.delete(dockEvidenceCache.keys().next().value);dockEvidenceCache.set(ek,{at:performance.now(),data:engines});}
+    data={...data,engines};
+   }
    if(valid())dockFill(data,l,group.panels);
   }catch(error){
    if(!valid())return;errors++;
@@ -289,11 +332,44 @@ $('dockLoad').onclick=async()=>{
  if(dockState&&!confirm('Restore saved workspace? Unsaved local changes will be replaced.'))return;
  const gen=epoch,req=++dockPersist,mutation=dockMutation;$('dockLoad').disabled=true;
  try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist||mutation!==dockMutation)return;
-  dockVersion=r.revision;dockState=r.layout;dockProject=null;dockFocus=null;dockEvidenceCache.clear();dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();dockResetHistory();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
+  dockVersion=r.revision;dockState=r.layout;dockProject=null;dockResetRevisions();dockFocus=null;dockEvidenceCache.clear();dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();dockResetHistory();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
  }catch(e){if(gen===epoch&&req===dockPersist)$('dockStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockPersist)$('dockLoad').disabled=false;}
 };
+function dockResetRevisions(){
+ dockRevisionRequest++;dockRevisionProject=null;$('dockRevisions').replaceChildren();$('dockRevisionStatus').textContent='';
+ $('dockLoadRevisions').disabled=true;$('dockRestoreRevision').disabled=true;$('dockExportRevision').disabled=true;
+}
+function dockRevisionControls(){
+ $('dockLoadRevisions').disabled=!dockProject||dockProjectBusy;
+ const ready=dockProject&&!dockProjectBusy&&dockRevisionProject===dockProject.project_id&&$('dockRevisions').value;
+ $('dockRestoreRevision').disabled=!ready;$('dockExportRevision').disabled=!ready;
+}
+$('dockRevisions').onchange=dockRevisionControls;
+$('dockLoadRevisions').onclick=async()=>{
+ if(!dockProject||dockProjectBusy)return;
+ const gen=epoch,req=++dockRevisionRequest,id=dockProject.project_id;dockRevisionProject=null;$('dockRevisions').replaceChildren();dockRevisionControls();
+ try{const r=await api('/api/workspace/labs/projects/history',{project_id:id});if(gen!==epoch||req!==dockRevisionRequest||dockProject?.project_id!==id)return;
+  dockRevisionProject=id;for(const x of r.items)$('dockRevisions').append(new Option('Revision '+x.revision+' · '+x.name+(x.current?' · current':''),String(x.revision)));
+  $('dockRevisionStatus').textContent=r.items.length+' saved revisions';
+ }catch(e){if(gen===epoch&&req===dockRevisionRequest)$('dockRevisionStatus').textContent=e.message;}finally{if(gen===epoch&&req===dockRevisionRequest)dockRevisionControls();}
+};
+async function dockUseRevision(restore){
+ if(!dockProject||dockProjectBusy||dockRevisionProject!==dockProject.project_id||!$('dockRevisions').value)return;
+ if(restore&&!confirm('Replace the local workspace with this revision? Update project explicitly to save as a new revision.'))return;
+ const gen=epoch,req=++dockRevisionRequest,project=dockProject,mutation=dockMutation,revision=Number($('dockRevisions').value);
+ dockProjectBusy=true;dockProjectControls();
+ try{const r=await api('/api/workspace/labs/projects/revision',{project_id:project.project_id,revision});
+  if(gen!==epoch||req!==dockRevisionRequest||dockProject!==project||r.project_id!==project.project_id||r.revision!==revision)return;
+  if(restore){if(mutation!==dockMutation)return;dockState=r.layout;$('dockProjectName').value=r.name;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();$('dockRevisionStatus').textContent='Restored locally · original history unchanged · Update project to save';}
+  else dockDownload('greenbull-project-revision.json',JSON.stringify(r,null,2));
+ }catch(e){if(gen===epoch&&req===dockRevisionRequest)$('dockRevisionStatus').textContent=e.message;}
+ finally{if(gen===epoch&&req===dockRevisionRequest){dockProjectBusy=false;dockProjectControls();}}
+}
+$('dockRestoreRevision').onclick=()=>dockUseRevision(true);
+$('dockExportRevision').onclick=()=>dockUseRevision(false);
 function dockProjectControls(){
+ dockRevisionControls();
  $('dockSaveAs').disabled=!dockState||dockProjectBusy;
  $('dockUpdateProject').disabled=!dockState||!dockProject||dockProjectBusy;
  $('dockListProjects').disabled=dockProjectBusy;
@@ -319,7 +395,7 @@ async function dockSaveProject(update){
  try{
   const r=await api('/api/workspace/labs/projects/save',{...project,name,layout:structuredClone(dockState)});
   if(gen!==epoch||req!==dockProjectRequest)return;
-  dockProject={project_id:r.project_id,revision:r.revision};
+  dockProject={project_id:r.project_id,revision:r.revision};dockResetRevisions();
   $('dockProjectStatus').textContent='Saved project '+r.name+' · revision '+r.revision+(mutation!==dockMutation?' · local edits not saved':'');
   const select=$('dockProjects'),old=[...select.options].find(x=>x.value===r.project_id);
   if(old)old.textContent=r.name+' · revision '+r.revision;else select.append(new Option(r.name+' · revision '+r.revision,r.project_id));
@@ -338,12 +414,12 @@ $('dockOpenProject').onclick=async()=>{
  try{
   const r=await api('/api/workspace/labs/projects/read',{project_id});
   if(gen!==epoch||req!==dockProjectRequest||mutation!==dockMutation)return;
-  dockProject={project_id:r.project_id,revision:r.revision};$('dockProjectName').value=r.name;dockState=r.layout;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();
+  dockProject={project_id:r.project_id,revision:r.revision};dockResetRevisions();$('dockProjectName').value=r.name;dockState=r.layout;dockFocus=null;dockEvidenceCache.clear();dockModelCache=null;dockChange();dockResetHistory();
   $('dockProjectStatus').textContent='Opened project '+r.name+' · revision '+r.revision;
  }catch(e){if(gen===epoch&&req===dockProjectRequest)$('dockProjectStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 };
 """
-CSS += lab_tools.CSS
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + JS + '\nclearDock();\n'
+CSS += lab_tools.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + JS + '\nclearDock();\n'
 

@@ -143,6 +143,11 @@ def exercise_market(pools,root):
         v=c.get(get).json()["valuation"]
         assert v["covered"]==1 and v["total"]==2 and v["market_value"] is None and v["unrealized_difference"] is None
         assert {x["state"] for x in v["items"]}=={"stored_close","no_history"}
+        imported=c.post("/api/workspace/labs/portfolio/import",json={"holding_ids":[holding.json()["id"],missing.json()["id"]]})
+        assert imported.status_code==200,imported.text
+        assert imported.json()["members"]==[dict(exchange="NSE",symbol="FIXTUREA",weight="71.43"),dict(exchange="NSE",symbol="FIXTUREB",weight="28.57")]
+        assert imported.json()["source"]=="manual_unverified" and imported.json()["execution_eligible"] is False
+        assert c.post("/api/workspace/labs/portfolio/import",json={"holding_ids":[holding.json()["id"]]*2}).status_code==400
         for response in (holding,missing):
             assert c.post("/api/workspace/holdings/delete",json={"id":response.json()["id"],"revision":response.json()["revision"]}).status_code==200
         assert c.post("/api/auth/logout",json={}).status_code==200
@@ -216,6 +221,11 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        engines=c.post('/api/workspace/labs/engines',json=dict(kind='stock',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+        assert engines.status_code==200,engines.text
+        er=engines.json();assert er['items'][0]['source_evidence_sha256']==lab_data['evidence_sha256']
+        assert er['items'][0]['financial']['groups']['info'] and not er['execution_eligible']
+        assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
         eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
         assert eq.status_code==200,eq.text
         eq=eq.json();assert eq['common_days']==120 and eq['execution_eligible'] is False
@@ -339,6 +349,15 @@ def exercise_market(pools,root):
         second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
+        history=c.post(dock+"/projects/history",json={"project_id":pid})
+        assert history.status_code==200,history.text
+        assert [(x["revision"],x["current"]) for x in history.json()["items"]]==[(2,True),(1,False)]
+        old=c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1})
+        assert old.status_code==200,old.text
+        payload=old.json()
+        assert payload["layout"]==first.json()["layout"] and payload["name"]==named["name"]
+        assert payload["evidence_sha256"]==canonical({k:v for k,v in payload.items() if k not in ("current","evidence_sha256")})[1]
+        assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":99}).status_code==404
         large_layout={"active":lab_id,"labs":[{**state["labs"][0],"panels":[{"id":str(uuid4()),"tool":"notes","wide":False,"note":"x"*1000} for _ in range(8)]}]}
         large=c.post(dock+"/projects/save",json={**named,"project_id":str(uuid4()),"name":"Large private layout","layout":large_layout})
         assert large.status_code==200,large.text
@@ -350,6 +369,8 @@ def exercise_market(pools,root):
         assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
         assert c.get(dock+"/projects").json()=={"items":[]}
         assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/projects/history",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1}).status_code==404
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
