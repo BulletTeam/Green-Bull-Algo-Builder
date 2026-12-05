@@ -251,6 +251,14 @@ def exercise_browser(pools,directory,root):
             page.locator("#researchPeer").fill("FIXTUREB")
             page.locator("#researchCompareForm button").click()
             expect(page.locator("#researchPeerResult")).to_contain_text("matched pairs")
+            for width in (390,1366):
+                page.set_viewport_size({"width":width,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                for selector in ("#instrumentBuy","#instrumentSell"):
+                    target=page.locator(selector)
+                    target.scroll_into_view_if_needed()
+                    assert target.evaluate("(b)=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}"),(width,selector)
+            page.set_viewport_size({"width":390,"height":844})
             expect(page.locator("#instrumentHolding")).to_contain_text("6.000000")
             expect(page.locator("#instrumentHome")).to_contain_text("mapping not verified")
             page.locator("#instrumentBuy").click()

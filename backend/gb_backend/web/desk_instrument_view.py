@@ -46,6 +46,10 @@ INSTRUMENT_CSS = """
 #workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
 """
 INSTRUMENT_CSS += """
+#researchPatterns{position:relative;z-index:0;isolation:isolate;min-width:0;max-width:100%;overflow-wrap:anywhere}
+#researchPatterns .evidence-scroll{max-width:100%;max-height:18rem;overflow:auto}
+#researchPatterns form{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+#researchPatterns form label{min-width:0;flex:1 1 8rem}#researchPatterns form input,#researchPatterns form select{width:100%;box-sizing:border-box}
 .research-top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.research-top .research-header{min-width:0;flex:1}.research-top .research-header p{overflow-wrap:anywhere}.research-bottom{min-width:0}.research-top .research-trade{position:static!important;border:0!important;padding:0!important;min-width:160px}.research-bottom .research-card{min-width:0;overflow-wrap:anywhere}
 @media (min-width:1100px){
  main:has(>#instrumentHome:not([hidden])){max-width:none;padding:8px 16px}
@@ -53,9 +57,10 @@ INSTRUMENT_CSS += """
  #workspace.instrument-open{display:flex;align-items:center;gap:8px;padding:4px 10px;margin:0 0 6px}
  #workspace.instrument-open>#principal{font-size:13px;margin:0 auto 0 0}
  #workspace.instrument-open>button{font-size:12px;padding:5px 8px;margin:0}
- #instrumentHome:not([hidden]){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"head head head" "nav nav nav" "chart ai technical" "chart risk position" "bottom bottom bottom";gap:8px;padding:10px;margin:0;align-items:stretch}
+ #instrumentHome:not([hidden]){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"head head head" "nav nav nav" "chart ai technical" "chart risk position" "patterns patterns patterns" "bottom bottom bottom";gap:8px;padding:10px;margin:0;align-items:stretch}
  #instrumentHome>.research-top{grid-area:head}#instrumentHome>.research-nav{grid-area:nav;padding:0}
  #instrumentHome>.instrument-mini{grid-area:chart;min-width:0}#researchAI{grid-area:ai}#researchTechnical{grid-area:technical}#researchRisk{grid-area:risk}#researchPosition{grid-area:position}
+ #instrumentHome>#researchPatterns{grid-area:patterns}
  #instrumentHome>.research-bottom{grid-area:bottom;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
  #instrumentHome .research-card{margin:0;padding:9px;min-width:0}#instrumentHome .research-card h3{font-size:14px;margin:0 0 5px}#instrumentHome .research-card p{font-size:11px;line-height:1.35;margin:5px 0}
  #instrumentHome .research-grid{gap:4px}#instrumentHome .research-metric{padding:5px}#instrumentHome .research-metric strong{font-size:13px}#instrumentHome .research-metric span{font-size:10px}
@@ -65,7 +70,7 @@ INSTRUMENT_CSS += """
 }
 @media (max-width:1099px){
  #instrumentHome .research-top{display:block}
- #instrumentHome .research-trade{position:fixed!important;bottom:0;left:0;right:0;z-index:10;padding:8px 16px calc(8px + env(safe-area-inset-bottom))!important;border-top:1px solid #394052!important}
+ #instrumentHome .research-trade{position:fixed!important;bottom:0;left:0;right:0;z-index:100;padding:8px 16px calc(8px + env(safe-area-inset-bottom))!important;border-top:1px solid #394052!important}
  #instrumentHome:not([hidden]){padding-bottom:86px}
 }
 """
