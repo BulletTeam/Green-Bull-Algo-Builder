@@ -4,7 +4,7 @@ HTML = """
 <h3 id="dockHeading">Modular Research Workspace</h3>
 <p>Research-only · saved selections are not orders or actual holdings.</p>
 <div class="dock-controls"><label>New Lab<select id="dockKind"><option value="stock">Stock Lab</option><option value="portfolio">Portfolio Lab</option><option value="options">Options Lab</option></select></label><button id="dockNew" type="button">New blank Lab</button><button id="dockSave" type="button">Save workspace</button><button id="dockLoad" type="button">Restore workspace</button><button id="dockRefresh" type="button">Refresh observations</button></div>
-<p id="dockStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
+<p id="dockStatus" role="status"></p><p id="dockDataStatus" role="status"></p><div id="dockTabs" class="dock-controls"></div>
 <div id="dockSelection"></div>
 <div class="dock-controls"><label>Search tools<input id="dockSearch" type="search"></label></div>
 <div class="dock-shell"><aside id="dockTools" aria-label="Research toolbox"></aside><div id="dockCanvas" aria-label="Research docks"></div></div>
@@ -29,7 +29,7 @@ function dockNew(kind){
 function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[];}
 function clearDock(){
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockVersion=0;dockState=null;
- for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus'])$(id).replaceChildren();
+ for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));
 }
@@ -130,6 +130,7 @@ function dockFill(data,l){
 async function dockRead(force=false){
  const l=dockCurrent(),gen=epoch,req=++dockRequest;const context=dockContext(),key=JSON.stringify(context);
  if(!l.panels.some(p=>p.tool!=='notes'))return;
+ $('dockDataStatus').textContent='Loading selected research context…';
  try{
   if(force){dockCache=null;dockDataTask=null;}
   let data=dockCache?.key===key?dockCache.data:null;
@@ -142,11 +143,11 @@ async function dockRead(force=false){
    dockCache={key,data};
   }
   if(gen!==epoch||req!==dockRequest)return;
-  dockFill(data,l);$('dockStatus').textContent='Stored research evidence · separate source snapshots · no live orders';
- }catch(e){if(gen===epoch&&req===dockRequest){$('dockStatus').textContent=e.message;for(const p of l.panels)if(p.tool!=='notes')$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body').textContent='Evidence unavailable';}}
+  dockFill(data,l);$('dockDataStatus').textContent='Stored research evidence · separate source snapshots · no live orders';
+ }catch(e){if(gen===epoch&&req===dockRequest){$('dockDataStatus').textContent=e.message;for(const p of l.panels)if(p.tool!=='notes')$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body').textContent='Evidence unavailable';}}
 }
 function renderDock(force=false){
- dockRequest++;dockDispose();$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
+ dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
  $('dockSave').disabled=!dockState;$('dockRefresh').disabled=!dockState;
  if(!dockState){$('dockTools').replaceChildren();$('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));return;}
  for(const l of dockState.labs){const b=dockButton(l.name,()=>{dockState.active=l.id;dockChange();});b.className=l.id===dockState.active?'dock-active':'';b.setAttribute('aria-pressed',String(l.id===dockState.active));$('dockTabs').append(b);}
