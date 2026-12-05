@@ -12,7 +12,6 @@ const PAGES = [
   ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
   ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
   ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
-  ['tune', 'Strategy Optimizer', 'Strategy', 'tune', null, 0],
   ['ai', 'GB AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
   ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
   ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
@@ -35,7 +34,6 @@ const QUICK_TABS = Object.freeze({
   pfa:['pf','stock','fund','mchart','sai'],
   build:['res','pre','mchart','paper','scan'],
   res:['build','pre','mchart','paper','data'],
-  tune:['build','res','pre','mchart'],
   ai:['build','res','pre','scan','mchart'],
   paper:['build','res','pre','mchart','alerts'],
   pre:['build','res','paper','mchart','scan'],
@@ -64,7 +62,6 @@ function renderQuickTabs(t){
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
-  tune: ['Strategy Optimizer', 'প্যারামিটার সুইপ, স্ক্যাটার ও Walk-Forward — সেরা প্রোফাইল খুঁজুন', 'tune'],
   ai: ['GB AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
   paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
   pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
@@ -76,6 +73,7 @@ function pgHead(t) {
   e.hidden = false; e.innerHTML = ''; e.append(h('span', {class: 'pgic', html: (typeof ic === 'function' ? ic(d[2]) : '')}), h('div', {}, h('h2', {}, d[0]), h('p', {}, d[1])));
 }
 function showTab(t) {
+  if(t==='tune')t='res';
   const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
@@ -86,9 +84,9 @@ function showTab(t) {
   try {
     if(!META && !['profile','settings'].includes(t))throw new Error('Startup metadata unavailable — reload');
     let task;
-    if(t==='build'||t==='tune')renderBuild();
+    if(t==='build')renderBuild();
     else if(t==='pre')renderPresets();
-    else if(t==='res'){drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
+    else if(t==='res'){renderBacktestComparison();drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
     else if(pg[4] && typeof window[pg[4]]==='function')task=window[pg[4]]();
     else throw new Error('Page renderer not available');
     Promise.resolve(task).catch(fail);
