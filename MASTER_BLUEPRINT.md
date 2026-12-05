@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 22/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 26/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -111,7 +111,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
 - [ ] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
 - [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
-- [ ] **GB-04-06** — Option Premium Decomposition.
+- [x] **GB-04-06** — Option Premium Decomposition.
 - [ ] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
 - [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
@@ -123,13 +123,13 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 ## 05 — Derivatives and LTP Intelligence
 
 - [ ] **GB-05-01** — Options chain and futures analytics with exact contract identity, expiry, lot, tick and source time.
-- [ ] **GB-05-02** — LTP Calculator and Reverse LTP Calculator with explicit model assumptions.
+- [x] **GB-05-02** — LTP Calculator and Reverse LTP Calculator with explicit model assumptions.
 - [ ] **GB-05-03** — Options-derived support/resistance and conditional reversal research.
 - [ ] **GB-05-04** — Dynamic OI and OI Timeflow.
-- [ ] **GB-05-05** — Premium decay, Greeks Lab (delta/gamma/theta/vega/rho) and IV Simulator.
+- [x] **GB-05-05** — Premium decay, Greeks Lab (delta/gamma/theta/vega/rho) and IV Simulator.
 - [ ] **GB-05-06** — Strike comparison and expiry intelligence.
 - [ ] **GB-05-07** — Historical LTP Replay and calculation-versus-observed accuracy research.
-- [ ] **GB-05-08** — Multi-leg premium/Greeks calculator.
+- [x] **GB-05-08** — Multi-leg premium/Greeks calculator.
 - [ ] **GB-05-09** — Integrate LTP intelligence into Options Chain, Derivatives Analytics, Instrument Home, existing Advanced Chart, Workspace, Strategy Studio and GB AI.
 
 ## 06 — Advanced Chart Terminal
@@ -365,3 +365,8 @@ Rebases the existing #168/#169 code changes on merged #167 without recreating th
 ## Research dock completion batch — 2026-12-05 candidate
 
 Based on #170 exact head 12c2753903986a7aa9bddcc4ac68cfbc60d958de, whose Integrated 47514078961 passed all offline, PostgreSQL and browser tests; Android 47514079026 was still running when this batch was prepared. Existing calculator acceptance evidence covers GB-04-06 (premium intrinsic/time value and assumptions), GB-05-02 (forward/reverse price), GB-05-05 (five Greeks, IV and decay scenario), GB-05-08 (signed multi-leg calculations). The new batch extends those existing calculators with signed premium totals, mixed CE/PE and quantity tests, same-strike/expiry hypothetical straddle and put-call parity, selected-position exposure and theoretical forward. Ambiguous/missing pairs explicitly unavailable; no observed market parity, exchange OI or executable arbitrage claim. The existing authenticated toolbox adds exposure/parity adapters, selectable touch insertion slot and precise options master-context labels. Existing layout validator accepts only the new allowlisted tools; no schema change. PG and browser regressions added. Fresh exact-head Integrated and Android CI required; no new checklist ticks in this batch until predecessor merge and exact test evidence are confirmed. Full GB-04-05/07/08, GB-03-14/15 and device acceptance remain open.
+
+
+## Verified calculator acceptance from merged #170 — 2026-12-05
+
+#170 merged at 0f514833a50c1ac27c441a380acd52cbee570c52. Exact head 12c2753903986a7aa9bddcc4ac68cfbc60d958de passed [Integrated 47514078961](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47514078961) and [Android 47514079026](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47514079026). GB-04-06 model premium decomposition (intrinsic and residual, model versus assumed entry), GB-05-02 canonical forward and reverse model LTP with explicit assumptions and unreachable-target rejection, GB-05-05 signed five Greeks, IV and elapsed-day scenarios, and GB-05-08 multi-leg quantity-signed premium/Greeks are verified at research-calculator scope. Evidence: test_lab_analytics_sheet.PricingTests call/put roundtrip and signed offset tests; pg_market_ci authenticated model API offsetting legs and mixed-expiry tests; pg_workspace_browser real authenticated premium/Greek/IV/decay panels. No observed market quote or executable pricing claim. Proposed 26/181 after this tracker batch merges; actual main 22/181. New selected exposure and parity tools still require fresh CI and do not certify market-wide or observed derivatives features.
