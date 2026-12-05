@@ -223,7 +223,8 @@ def exercise_market(pools,root):
         assert lab_data["advanced_evidence"]["distribution"]["samples"]==119
         save=lab+"/save";read=lab+"/read";library=lab+"/library";compare=lab+"/compare"
         body={"selection":selection,"evidence_sha256":digest}
-        assert c.post(save,json={**body,"report":payload}).status_code==400
+        assert c.post(save,json={**body,"report":{}}).status_code==400
+        assert c.post(save,json={**body,"report":payload}).status_code==413
         assert c.post(save,json={**body,"evidence_sha256":"0"*64}).status_code==400
         saved=c.post(save,json=body)
         assert saved.status_code==200,saved.text
