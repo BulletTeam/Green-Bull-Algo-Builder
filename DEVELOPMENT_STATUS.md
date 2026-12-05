@@ -1,3 +1,11 @@
+## GB-07-01 Builder single-surface merge + order proposals — 2026-12-05
+
+Builder UI now has ONE GB AI surface: the `sai` page with sub-tabs (assistant / strategy advisor), the Omni drawer and the Home ask box all call `/api/ai/chat`; the separate `ai` tab is removed (`showTab('ai')` aliases to `sai` advisor). Manual has 18 tab entries. Product decision (user): GB AI may place orders when the user asks. Implemented as propose-then-confirm: the engine returns `order_proposal` / `propose_order` UI action only for real (non-demo) data; the user confirms in a modal, which calls the existing paper-order API (`/api/pm/order`, risk guard, demo block, idempotent request id). No live broker dispatch was added or changed in the Builder; backend live gates are untouched.
+
+Verification: `repo_t` scratch suites p4_ai, p6_order, p3_psy pass; headless Chromium at 1280/390 px (alias, sub-tabs, drawer, order modal single-submit, no horizontal scroll, no page errors). Builder pytest (non-sqlalchemy modules): 58 pass, 2 fail (`test_groww_paper_runtime` basket partial-target/roll tests) — fail identically before this change and before the 8db63e4 repair; `p1_eq` demo-universe assertion also fails on HEAD (DB-first empty universe). Not verified here: PostgreSQL CI, real market data/brokers.
+
+**GB-07-01 stays UNCHECKED**: the backend `gb_ai` v5 and the Builder GB AI are still two implementations; no exact-head CI evidence.
+
 # Green Bull — development handover and backlog
 
 ## Integrated research toolbox batch — 2026-12-05 candidate

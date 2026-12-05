@@ -104,24 +104,24 @@ function drawAI2(root, A) {
 
 // The Advisor page has exactly one analysis engine: V4.
 let AIOPT = {case: 0};
-function renderAI() {
-  const root = $('#t-ai'); root.innerHTML = '';
+function renderAI(host) {
+  const root = host || $('#t-sai'); root.innerHTML = '';
   const on = (S.cases || []).map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
   if (on.length) {
     if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
     advV4Card(root);
   } else {
-    root.append(h('div', {class: 'note'}, 'V4 বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন।'));
+    root.append(h('div', {class: 'note'}, 'বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন (Algo Builder)।'));
   }
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
   const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
   const prov = profStrip();
   const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, বা চার্ট দেখতে লিখুন: /chart BN 5 — যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
   const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
-  root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
+  root.append(h('div', {class: 'h2'}, 'GB AI — আইডিয়া থেকে Case (LLM ঐচ্ছিক)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, prov, li,
     h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
-    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে V4 বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
+    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
     lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
 }
 
