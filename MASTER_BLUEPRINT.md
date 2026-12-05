@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 18/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 19/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -80,7 +80,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
 - [ ] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
 - [ ] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
-- [ ] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
+- [x] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
 - [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
 - [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
@@ -338,3 +338,10 @@ User clarification of GB-13-05 and the system-wide pre-processing contract: Gree
 - Acceptance: demonstrate login → dashboard → visible tile → destination → related shortcut and menu navigation across domains, scrolling-triggered warming, fast repeated route switches without losing state, bounded memory under prolonged mixed workload, authorization isolation, logout/revocation cleanup, cold/miss/offline degradation and no accidental side effects. Validate actual device frame timing and resource usage before marking GB-13-05 complete.
 
 This clarifies existing requirements; no new checklist item, runtime implementation, or measured 60 FPS claim.
+
+
+## GB-03-10 audit and GB-04-06 / GB-05-02/05/08 research calculator candidate — 2026-12-05
+
+GB-03-10 is verified on merged PR #164, exact head f31dcae335db44c8602098d07d362eb23d6ca093, Integrated 47505350323 and Android 47505350391: existing authenticated Workspace movement contributions open the arithmetic formula, exact observation dates/prices/source acquisition, total, rounding residual and non-causal caveat; test_research_evidence.py checks conservation and pg_workspace_browser.py clicks Open gap and inspects the dialog. This is observed price decomposition, not causal attribution. Proposed verified tracker 19/181 (main remains unchanged until merge).
+
+The existing Options Lab model now adds signed per-leg and combined rho (central derivative of the canonical Builder price per rate percentage point), displays basket net entry cash and all five Greeks, separates modeled premium/time value and assumed entry minus intrinsic, and inverts an assumed entry premium to model-implied spot or IV using bounded monotone bisection of the canonical price, with explicit unavailable/flat/unreachable results and repricing checks. The same authenticated endpoint, master draft and dock tools are reused. No observed quote, order, margin or future prediction claim. Unit regressions cover call/put forward/inverse roundtrip and offsetting signed quantities; actual PostgreSQL browser regressions exercise premium, rho, IV and elapsed-day panels. Model limitations: European zero-dividend, nominal expiry, rate/IV/entry assumptions, no costs/fills; reverse values are hypothetical and not actual market IV or spot. Fresh exact-head CI required before ticking calculator items.
