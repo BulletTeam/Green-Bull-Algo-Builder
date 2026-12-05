@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 0/154 end-to-end items independently certified against this checklist.** This is NOT a claim that the existing system has zero implementation. Existing work must be reviewed and reused.
+**Current progress: 9/154 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -23,7 +23,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - Existing canonical research modules: [backend/BACKEND_TREE.md](backend/BACKEND_TREE.md), [instrument_research.py](backend/gb_backend/ai/instrument_research.py), [desk_instrument_view.py](backend/gb_backend/web/desk_instrument_view.py). Daily technical and risk research exists; multiple data panels explicitly report unavailable sources.
 - Existing legacy navigation still includes Strategy Optimizer: [75_tabs.js](builder/ui/js/75_tabs.js). Remove exposed standalone optimizer through the normal source/rebuild/test process, not by manually editing generated output.
 - Existing native broker transports and shared ledger are not certified active supervisor routing for all providers; see the last entries in DEVELOPMENT_STATUS. No real order or physical device certification inferred from CI.
-- Initial audit is targeted, not an exhaustive repository source/test review. All feature boxes begin open until each item's evidence is checked.
+- The initial tracker opened all boxes. The subsequent source audit and individual acceptance records appear below.
 
 ## 01 — Central data and database
 
@@ -43,7 +43,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 ## 02 — Market Home, Instrument Home and Screener
 
 - [ ] **GB-02-01** — Market overview: indices, breadth, sectors, watchlists and verified market status.
-- [ ] **GB-02-02** — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
+- [x] **GB-02-02** — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
 - [ ] **GB-02-03** — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
 - [ ] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
 - [ ] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
@@ -109,7 +109,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 ## 07 — GB AI and memory
 
 - [ ] **GB-07-01** — One user-facing GB AI + LLM integration, no duplicate advisor/assistant; reconcile legacy V4/V5 labels without deleting useful verified engines.
-- [ ] **GB-07-02** — Reuse existing quant, structure, regime, risk, validation, walk-forward and journal components.
+- [x] **GB-07-02** — Reuse existing quant, structure, regime, risk, validation, walk-forward and journal components.
 - [ ] **GB-07-03** — GB AI Home and contextual access inside Workspace, Instrument Home, chart and strategy analysis.
 - [ ] **GB-07-04** — Connect research engines and mathematical tools; show methods, sources and limitations.
 - [ ] **GB-07-05** — Chart Vision: accept a clean raw candlestick screenshot without user drawings or indicators.
@@ -128,8 +128,8 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-08-06** — Entry start and end time, timed/conditional exit, per-leg SL/TP and trailing.
 - [ ] **GB-08-07** — Combined basket P&L/SL/TP/trailing, sizing, partial booking, re-entry and dynamic adjustment.
 - [ ] **GB-08-08** — Payoff chart for every strategy, current expiry fetched by default with user override; modeled versus actual marks distinct.
-- [ ] **GB-08-09** — Saved Strategy Vault/Library with immutable revisions, unique numeric sharing codes and independent private imports.
-- [ ] **GB-08-10** — Start Paper/Live only from explicitly saved authorized revision, freeze configuration for run; drafts allowed in backtest.
+- [x] **GB-08-09** — Saved Strategy Vault/Library with immutable revisions, unique numeric sharing codes and independent private imports.
+- [x] **GB-08-10** — Start Paper/Live only from explicitly saved authorized revision, freeze configuration for run; drafts allowed in backtest.
 - [ ] **GB-08-11** — Remove standalone Strategy Optimizer/Quant Optimizer from navigation and default workflow; no automatic profit-seeking optimization; retain scientific validation and explicit user-directed comparisons.
 
 ## 09 — Backtest Analytics
@@ -137,16 +137,16 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-09-01** — Shared strategy semantics and historical multi-leg evaluation with no look-ahead or survivorship claims.
 - [ ] **GB-09-02** — Equity curve, drawdown, risk/return, performance distribution and per-leg/basket P&L.
 - [ ] **GB-09-03** — Slippage, fees, transaction costs and stress scenarios.
-- [ ] **GB-09-04** — Daily Trade Details: entry/exit time and price, quantity/lot, leg, partial exits and source.
-- [ ] **GB-09-05** — Liquidity aggregate counts at top of Daily Trade Details: observed positive, observed zero, unknown; per-entry/exit evidence.
-- [ ] **GB-09-06** — Liquidity reporting only: no trade removal, resizing or P&L change based on evidence.
+- [x] **GB-09-04** — Daily Trade Details: entry/exit time and price, quantity/lot, leg, partial exits and source.
+- [x] **GB-09-05** — Liquidity aggregate counts at top of Daily Trade Details: observed positive, observed zero, unknown; per-entry/exit evidence.
+- [x] **GB-09-06** — Liquidity reporting only: no trade removal, resizing or P&L change based on evidence.
 - [ ] **GB-09-07** — Historical trade replay and existing Advanced Chart markers.
 - [ ] **GB-09-08** — Regime breakdown, MAE/MFE, robust scientific validation and user-directed scenario comparison.
 - [ ] **GB-09-09** — Reproducible report/export, input snapshots and coverage limitations.
 
 ## 10 — Paper and Live Trading
 
-- [ ] **GB-10-01** — One Trading page with Paper/Live mode selector and shared feature layout.
+- [x] **GB-10-01** — One Trading page with Paper/Live mode selector and shared feature layout.
 - [ ] **GB-10-02** — One strategy evaluator, risk and basket lifecycle; only execution adapters differ; parity tests for identical input/event fixtures.
 - [ ] **GB-10-03** — Immutable owner/run/mode/account/route/revision binding and independently chosen data, backup data and execution accounts.
 - [ ] **GB-10-04** — Server-owned concurrent strategy lifecycle, independent of app/logout; durable checkpoint, restart and reconciliation.
@@ -189,7 +189,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-13-03** — Institutional dark/emerald visual system, responsive mobile/desktop, purposeful animation, accessible charts and states.
 - [ ] **GB-13-04** — Loading, empty, stale, unauthorized, partial and error states; source and evidence labels.
 - [ ] **GB-13-05** — Measured performance, bounded data reads/cache, resource use on Termux and durable service recovery.
-- [ ] **GB-13-06** — End-to-end browser tests and full integrated CI on exact source commit.
+- [x] **GB-13-06** — End-to-end browser tests and full integrated CI on exact source commit.
 - [ ] **GB-13-07** — Physical Android/Termux test, authorized data/broker market-hour validation, signed final APK and release provenance.
 - [ ] **GB-13-08** — README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
 
@@ -232,4 +232,12 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 | Feature ID | Merged commit / PR | Exact CI and relevant runtime evidence | Date |
 | --- | --- | --- | --- |
 | — | Tracker initialized; no new runtime feature certified | Baseline CI only | 2026-12-05 |
-
+| GB-02-02 | [#44](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/44) | Authenticated Instrument Home, stored close and ISIN, chart pointer, empty catalog, mobile and desktop Chromium in pg_workspace_browser. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/46972232342) | 2026-12-05 |
+| GB-07-02 | [#53](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/53) | GB AI command dispatch calls the shared quant, structure, regime, risk and validation implementations. PostgreSQL command, walk-forward and saved journal/scorecard probes exercise them. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47035251870) | 2026-12-05 |
+| GB-08-09 | [#133](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/133) | Immutable revisions, numeric codes, public visibility, independent private imports, owner isolation and revocation in pg_workspace_ci and pg_workspace_browser. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47322962999) | 2026-12-05 |
+| GB-08-10 | [#157](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/157) | Authenticated Paper/Live starts resolve active saved revisions and lock before checkpoint creation. Local Paper resolves the saved owner item. Draft backtests use the existing evaluator. Archive and payload rejection exercised by pg_workspace_ci and the Paper owner tests. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47407856677) | 2026-12-05 |
+| GB-09-04 | [#72](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/72) | Single-leg and basket event rows include entry, exit, partial or mark, quantities, lots, time, price and historical evidence. Chromium exercises both renderers. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47087718326) | 2026-12-05 |
+| GB-09-05 | [#73](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/73) | Daily Trade Details totals and individual event evidence. Chromium verifies eight trades across all three categories including mixed baskets. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47088454071) | 2026-12-05 |
+| GB-09-06 | [#73](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/73) | Single-leg and basket evaluators attach historical evidence to calculated results. Chromium verifies input trades including net values survive report generation intact. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47088454071) | 2026-12-05 |
+| GB-10-01 | [#157](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/157) | The signed-in Trading panel selects Paper/Live on the same layout. Browser tests exercise both modes and account-specific controls. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47407856677) | 2026-12-05 |
+| GB-13-06 | [#159](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/159) | Integrated workflow including both Python versions, Chromium, PostgreSQL and legacy recovery at source commit 245baa6. Later main edits through c1a4956 change documentation only. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47424308047) | 2026-12-05 |
