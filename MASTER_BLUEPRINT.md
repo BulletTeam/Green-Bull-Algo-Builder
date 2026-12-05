@@ -210,6 +210,8 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-14-05** — Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
 - [ ] **GB-14-06** — User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
 
+**GB-14 candidate evidence:** `feat/launch-risk-disclaimer` adds versioned fresh-launch risk gate and durable in-app notices from committed run/verified order evidence, with owner isolation, pagination and read state. Exact CI pending. Android background delivery, all event categories, escalation, preferences and admin controls remain open.
+
 ## 15 — Market fall / crash protection and risk alerts
 
 - [ ] **GB-15-01** — Central market crash/stress detector consumes verified benchmark, sector, instrument and authorized derivatives feeds; evaluate fast decline, gaps, abnormal volatility, breadth, liquidity/spread deterioration and exchange halt evidence using configurable windows and thresholds. No invented values or certainty of prediction.
