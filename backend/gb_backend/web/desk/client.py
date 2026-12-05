@@ -650,9 +650,9 @@ async function marketStatus(){
  }catch(e){if(gen===epoch)$('marketStatus').textContent='Data center unavailable: '+e.message;}
 }
 $('marketRefresh').onclick=marketStatus;
-let notificationRevision=0,notificationTimer=null,notificationCursor=null,notificationBusy=false,notificationHistory=false;
+let notificationRevision=0,notificationTimer=null,notificationCursor=null,notificationBusy=false,notificationHistory=false,notificationWriting=false;
 function clearNotifications(){
- notificationRevision++;clearTimeout(notificationTimer);notificationTimer=null;notificationCursor=null;notificationBusy=false;notificationHistory=false;
+ notificationRevision++;clearTimeout(notificationTimer);notificationTimer=null;notificationCursor=null;notificationBusy=false;notificationHistory=false;notificationWriting=false;
  $('notificationItems').replaceChildren();$('notificationStatus').textContent='';$('notificationBadge').textContent='0';$('notificationOlder').hidden=true;$('notificationRefresh').disabled=false;
 }
 function scheduleNotifications(){
@@ -672,12 +672,16 @@ function renderNotification(item,gen){
  const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  row.append(node('strong',item.message),node('p',mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+new Date(item.recorded_at).toLocaleString()));
  const mark=node('button',item.read_at?'Mark unread':'Mark read');mark.type='button';
- mark.onclick=async()=>{if(gen!==epoch||notificationBusy)return;mark.disabled=true;
+ mark.onclick=async()=>{if(gen!==epoch||notificationWriting)return;
+  // Invalidate any list response already in flight before committing a change.
+  notificationRevision++;notificationBusy=false;notificationWriting=true;clearTimeout(notificationTimer);
+  for(const button of $('notificationItems').querySelectorAll('button'))button.disabled=true;
+  mark.disabled=true;
   try{
    await api('/api/workspace/notifications/mark',{event_id:item.event_id,read:!item.read_at});
-   if(gen===epoch)await loadNotifications();
-  }catch(e){if(gen===epoch)$('notificationStatus').textContent=e.message;}
-  finally{mark.disabled=false;}
+   if(gen===epoch){notificationWriting=false;await loadNotifications();}
+  }catch(e){if(gen===epoch){$('notificationStatus').textContent=e.message;notificationWriting=false;notificationBusy=false;$('notificationRefresh').disabled=false;$('notificationOlder').disabled=false;scheduleNotifications();}}
+  finally{if(gen===epoch)for(const button of $('notificationItems').querySelectorAll('button'))button.disabled=false;}
  };row.append(mark);
  if(item.run_id){const link=node('button','View related run');link.type='button';link.onclick=()=>openNotificationRun(item,gen);row.append(link);}
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
@@ -686,7 +690,7 @@ function renderNotification(item,gen){
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){
- if($('workspace').hidden||document.hidden||notificationBusy||(append&&!notificationCursor))return;
+ if($('workspace').hidden||document.hidden||notificationBusy||notificationWriting||(append&&!notificationCursor))return;
  const gen=epoch,rev=++notificationRevision,before=append?notificationCursor:null;
  notificationBusy=true;clearTimeout(notificationTimer);$('notificationRefresh').disabled=true;$('notificationOlder').disabled=true;
  try{
