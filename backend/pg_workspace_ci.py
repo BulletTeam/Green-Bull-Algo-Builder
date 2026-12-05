@@ -89,6 +89,16 @@ def exercise_workspace(pools,directory):
         original=post(a,library+"/save",body)
         assert len(original["code"])==24 and original["code"].isdigit() and not original["is_public"]
         assert a.get(library).json()["items"]==[original] and b.get(library).json()["items"]==[]
+        review_path=library+"/review"
+        review_body={"strategy_id":original["strategy_id"],"snapshot_hash":original["snapshot_hash"]}
+        post(b,review_path,review_body,404)
+        post(a,review_path,{**review_body,"snapshot_hash":"0"*64},404)
+        post(a,review_path,{**review_body,"settings":settings},400)
+        reviewed=post(a,review_path,review_body)
+        assert reviewed["source"]=="shared_builder_normalization" and reviewed["timeframe"]==1
+        assert reviewed["cases"][0]["legs"][0]["lots"]==1 or reviewed["cases"][0]["legs"][0]["lots"]==2
+        assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
+        assert a.get(library).json()["items"]==[original]
         post(b,library+"/import",{"code":original["code"]},404)
         post(a,library+"/save",{**body,"settings":{**settings,"general":{"access_token":"fixture-secret"}}},400)
         post(a,library+"/save",{**body,"owner_id":"fake"},400)
