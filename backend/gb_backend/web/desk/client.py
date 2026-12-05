@@ -598,12 +598,31 @@ $('intentRefresh').onclick=intentJournal;
 let guardianRev=0,guardianTimer=null;
 function clearGuardian(){
  guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
- for(const id of ['guardianStatus','guardianChecks','guardianIncidents'])$(id).replaceChildren();
+ for(const id of ['guardianStatus','guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();
  $('guardianRefresh').disabled=false;
 }
 function scheduleGuardian(){
  clearTimeout(guardianTimer);
  if(!$('admin').hidden&&!document.hidden)guardianTimer=setTimeout(refreshGuardian,30000);
+}
+function renderGuardianHistory(samples,reports){
+ const host=$('guardianHistory');host.replaceChildren();$('guardianReports').replaceChildren();
+ const configs=[['disk','free_pct','Storage free (%)',100],['memory','available_pct','Available RAM (%)',100],['load','load_1m','System load (1 min)',null]];
+ for(const [kind,key,label,maximum] of configs){
+  const rows=samples.filter(r=>r.check_id===kind&&typeof r.evidence[key]==='number'&&Number.isFinite(r.evidence[key]));
+  const panel=node('article','');panel.append(node('strong',label));
+  if(!rows.length){panel.append(node('p','No measured samples'));host.append(panel);continue;}
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 90');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',label+' observed samples');
+  const t0=Date.parse(rows[0].bucket),end=Date.parse(rows.at(-1).bucket),scale=maximum||Math.max(1,...rows.map(r=>r.evidence[key]));
+  let segment=[],last=null;
+  const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');line.setAttribute('fill','none');svg.append(line);segment=[];};
+  for(const r of rows){const t=Date.parse(r.bucket),v=r.evidence[key];if(last!==null&&t-last>300000)flush();
+   const x=8+304*(t-t0)/Math.max(300000,end-t0),y=82-74*Math.min(1,Math.max(0,v/scale));segment.push(x+','+y);
+   const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','2');dot.setAttribute('fill','currentColor');svg.append(dot);last=t;}
+  flush();panel.append(svg,node('p',rows.length+' observed buckets · Latest '+rows.at(-1).evidence[key]+' · gaps not interpolated'));host.append(panel);
+ }
+ for(const r of reports){$('guardianReports').append(node('article',r.report_day+' · '+Object.entries(r.evidence.samples).map(([k,v])=>k+' '+v).join(' · ')+' · '+(r.delivered?'Delivered':'Pending delivery')));}
+ if(!reports.length)$('guardianReports').append(node('p','No previous-day report recorded.'));
 }
 async function refreshGuardian(){
  if($('admin').hidden||document.hidden)return;
@@ -613,6 +632,8 @@ async function refreshGuardian(){
   const r=await api('/api/admin/guardian');
   if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
   $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only';
+  if(r.heartbeat)$('guardianStatus').textContent+=' · Local heartbeat: '+r.heartbeat.state+(r.heartbeat.age_seconds===undefined?'':' ('+r.heartbeat.age_seconds+'s old)');
+  renderGuardianHistory(r.resource_samples||[],r.daily_reports||[]);
   $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
   for(const check of r.checks){
    const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
@@ -634,7 +655,7 @@ async function refreshGuardian(){
    $('guardianIncidents').append(a);
   }
   if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
- }catch(e){if(gen===epoch&&rev===guardianRev){$('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ }catch(e){if(gen===epoch&&rev===guardianRev){for(const id of ['guardianChecks','guardianIncidents','guardianHistory','guardianReports'])$(id).replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
  finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
 }
 $('guardianRefresh').onclick=refreshGuardian;
