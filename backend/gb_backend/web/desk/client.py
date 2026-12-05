@@ -248,7 +248,7 @@ function renderStrategyLibrary(result,templates){
     for(const c of r.cases){
      const section=node('article','');section.append(node('strong','Case '+(c.case_index+1)+' · '+(c.enabled?'Enabled':'Disabled')+' · '+c.trigger),node('p','Entry '+c.entry_start+' to '+c.entry_end+' · '+c.entry_conditions+' entry / '+c.exit_conditions+' exit conditions'));
      labTable(section,['Side','Option','Expiry','Role','Lots','Strike','SL','TP','Partial'],c.legs.map(l=>[l.action,l.option_type,l.expiry,l.role,l.lots,l.strike_mode,l.stop_mode,l.target_mode,l.partial_targets?'Yes':'No']));
-     section.append(node('p','Dynamic adjustment '+(c.dynamic_adjustment?'On':'Off')+' · Re-entry '+c.reentry));detail.append(section);
+     section.append(node('p','Dynamic adjustment '+(c.dynamic_adjustment?'On':'Off')+' · Re-entry '+c.reentry));for(const note of c.normalization_notes||[])section.append(node('p',note));detail.append(section);
     }
     for(const note of r.limitations)detail.append(node('p',note));
    }catch(e){if(gen===epoch&&row.isConnected)detail.textContent=e.message;}
