@@ -34,6 +34,23 @@ def tcp_probe(port):
     except OSError:
         return result("critical",kind="tcp_listener",port=port,reason="unreachable")
 
+def market_http_probe():
+    """Fixed local HTTP liveness, no redirects or arbitrary URL."""
+    from http.client import HTTPConnection,HTTPException
+    conn=HTTPConnection("127.0.0.1",8000,timeout=2)
+    try:
+        start=time.monotonic()
+        conn.request("GET","/health",headers={"Connection":"close"})
+        response=conn.getresponse()
+        body=response.read(1025)
+        if response.status!=200 or len(body)>1024 or json.loads(body)!={"ok":True}:
+            return result("critical",kind="http_liveness",reason="unexpected_health_response")
+        ms=round((time.monotonic()-start)*1000)
+        return result("warning" if ms>=1000 else "healthy",kind="http_liveness",latency_ms=ms)
+    except (OSError,HTTPException,ValueError,UnicodeError):
+        return result("critical",kind="http_liveness",reason="health_request_unavailable")
+    finally:conn.close()
+
 def db_probe(pool):
     if pool is None:return result("unavailable",reason="not_configured")
     try:
@@ -79,7 +96,7 @@ def load_probe():
         return result("unavailable",reason="load_probe_unavailable")
 
 def collect(identity,market,directory,desk_port=8443):
-    return dict(market_port=tcp_probe(8000),builder_port=tcp_probe(8001),desk_port=tcp_probe(desk_port),
+    return dict(market_port=market_http_probe(),builder_port=tcp_probe(8001),desk_port=tcp_probe(desk_port),
                 identity_db=db_probe(identity),market_db=db_probe(market),disk=disk_probe(directory),
                 memory=memory_probe(),load=load_probe())
 
