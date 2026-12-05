@@ -87,6 +87,37 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         if not row:raise Denied("authentication_required")
         return row
 
+    def guardian_status(self,token):
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            health=query(c,"""SELECT check_id,state,evidence,sampled_at,
+                GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
+                FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
+            incidents=query(c,"""SELECT incident_id,check_id,severity,evidence,first_seen,last_seen,
+                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery
+                FROM gb_identity.guardian_incidents
+                ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
+            pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
+                WHERE NOT opened_delivery OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
+        def serialize(row):
+            return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
+                    for k,v in row.items()}
+        checks=[dict(serialize(r),stale=r["age_seconds"]>max(120,3*int(r["evidence"].get("interval_seconds",30)))) for r in health]
+        return dict(checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
+                    supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
+                    recovery_authority=False)
+
+    def guardian_acknowledge(self,token,body):
+        if not isinstance(body["incident_id"],str):raise ValueError("invalid incident")
+        incident=uuid.UUID(body["incident_id"])
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"""UPDATE gb_identity.guardian_incidents
+                SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp())
+                WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar()
+            if row is None:raise Denied("not_found")
+        return dict(incident_id=str(incident),acknowledged_at=row.isoformat())
+
     def notification_list(self,token,body):
         before=body["before"]
         if before is not None and (not isinstance(before,str) or not 1<=len(before)<=160):
