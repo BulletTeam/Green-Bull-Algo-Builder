@@ -105,3 +105,34 @@ def main():
     return 0
 
 if __name__=="__main__":raise SystemExit(main())
+
+
+def research_minutes(pool, instrument, days, today):
+    """Read one exact index key, anchoring the calendar window at the last stored session."""
+    from gb_backend.ai.workspace_research import intraday_cycles
+    if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
+        raise ValueError('Select an index and a supported calendar window')
+    if pool is None:
+        from desk_auth import Denied
+        raise Denied('market_service_unavailable')
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
+            WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
+            dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
+        rows = []
+        if end is not None:
+            rows = c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+                WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
+                ORDER BY minute LIMIT :cap"""), dict(i=instrument,s=SOURCE,
+                first=(end//1440-days+1)*1440,last=end,cap=days*375)).mappings().all()
+    def label(m):
+        return f'{EPOCH+dt.timedelta(days=m//1440)} {m%1440//60:02}:{m%60:02}'
+    session_count = len({r['minute']//1440 for r in rows})
+    return dict(exchange='INDEX',symbol=instrument,source=SOURCE,timeframe='intraday',window=days,
+                status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
+                observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
+                last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
+                buckets=intraday_cycles(rows),bars=[dict(day=label(r['minute']), **{
+                    k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
+                    for r in rows[-120:]])

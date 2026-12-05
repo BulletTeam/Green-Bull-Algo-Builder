@@ -5,7 +5,7 @@ INSTRUMENT_HTML = """
 <section id="instrumentHome" hidden><div class="research-top"><button id="instrumentBack" type="button">← Workspace</button>
 <div class="research-header"><h2 id="instrumentTitle"></h2><p id="instrumentIdentity"></p><strong id="researchPrice">—</strong><p id="researchDate">Stored history only · not live</p></div><div class="trade-actions research-trade"><button id="instrumentSell" class="sell-ticket" type="button">Sell</button><button id="instrumentBuy" class="buy-ticket" type="button">Buy</button></div></div>
 <div class="instrument-mini"><div class="research-row"><strong>Price history</strong><button id="instrumentExpand" type="button">↗ Advanced chart</button></div><p>Instrument-to-feed mapping not verified. Live chart unavailable.</p><div id="researchMini"></div><div id="researchCrosshair" role="status"></div><div class="research-row"><button type="button" class="research-range" data-bars="20">20 obs.</button><button type="button" class="research-range" data-bars="60">60 obs.</button><button type="button" class="research-range" data-bars="120">All</button></div></div>
-<div class="research-nav"><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
+<div class="research-nav"><button id="researchLabOpen" type="button">Research Workspace</button><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
 <article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>GB AI v5 · Research Lab</h3><span class="research-state">Not connected</span></div><button id="gbResearchOpen" type="button">Ask GB AI</button><button id="gbBacktestOpen" type="button">AI Analysis Backtest Lab</button><p>Dedicated AI research workspace · Hey GB</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
 <article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
 <div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
@@ -131,16 +131,15 @@ function clearResearch(){
  for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
-function researchChart(){
- const host=$('researchMini');host.replaceChildren();$('researchCrosshair').textContent='';
- if(!researchData?.bars?.length){host.textContent='No stored price observations';return;}
- const bars=researchData.bars.slice(-researchRange);
+function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily'){
+ host.replaceChildren();cursor.textContent='';
+ if(!bars?.length){host.textContent='No stored price observations';return;}
  const values=bars.map(b=>Number(b.close));
  if(values.some(v=>!Number.isFinite(v)||v<=0))return;
  const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
  const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
  const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored daily close chart, observations equally spaced');
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart, observations equally spaced');
  const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
  for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
  add('polyline',{points:values.map((v,i)=>x(i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none'});
@@ -149,7 +148,7 @@ function researchChart(){
  const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
  const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
  const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
- function select(i){const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);$('researchCrosshair').textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');}
+ function select(i){const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');}
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
  host.append(svg);select(bars.length-1);
 }

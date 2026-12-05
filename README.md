@@ -1,5 +1,13 @@
 # Green Bull Algo Builder
 
+## Research Workspace
+
+Sign in to the Private Desk and open **Research Workspace**, or select a watchlist instrument and use **Research Workspace** from Instrument Home. Choose the exact exchange, catalog symbol, daily or completed-week timeframe, and 20, 60 or 120 observations. Expand a research panel to inspect its calculation, coverage and dates. For intraday seasonality, choose **Index-minute archive** and its exact stored index key. The index chart shows the latest 120 minutes within the selected historical window.
+
+Financial research reads stored PostgreSQL facts. Operators can normalize their existing archives with `python backend/normalize_data.py sync`, then inspect a bounded import with `python backend/pg_market.py plan --kind financial --db /path/to/gb_normalized.db --isin INE002A01018 --from 2026-01-01 --to 2026-12-05`. The development apply command uses the same arguments, the inspected digest and the existing `--confirm-dev` gate. Import the corresponding NSE catalog identity first. The [architecture](builder/ARCHITECTURE.md#workspace-research-evidence) describes the data contract.
+
+The [Blueprint evidence log](MASTER_BLUEPRINT.md#completion-evidence-log) identifies the verified Instrument Home, shared GB AI research components, saved Strategy Library and start gates, daily trade/liquidity reports, Trading mode selector and integrated browser CI.
+
 Blueprint amendment (2026-12-05): sections 14–16 in the canonical master checklist add a versioned launch disclaimer, durable unified notification centre, configurable market crash/stress detection and an independent 24x7 Master System Observation / Admin Reliability Centre. Reuse existing alert/risk/recovery hooks. Automated recovery must be bounded, audited, idempotent and verified; unknown broker mutations must never be retried and code defects require reviewed fixes. Default crash policy is alert-only until authorized and tested. These 25 new acceptance items are planned, not implemented or runtime-certified; checklist total is 154. Continuous observation depends on a running host, watchdog and appropriate external monitoring.
 
 **Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items (expanded to 154); existing features require audit before checking them off. This is a documentation-only change, not runtime certification.

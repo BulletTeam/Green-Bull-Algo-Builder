@@ -1,5 +1,35 @@
 # Green Bull — development handover and backlog
 
+## Workspace research delivery candidate
+
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) builds GB-03-01 through GB-03-07 on the existing authenticated Desk and market reader. Tests verified the new migration on disposable PostgreSQL 16.2, authenticated daily/weekly/index requests, unknown data, and the responsive Desk at 390 and 1366 px. Local backend tests passed (639), Builder discovery ran 82 tests with one optional Mongo test skipped, and dashboard/payoff Chromium probes passed. The main CI service uses PostgreSQL 18.
+
+A separate disposable import used public NSE catalog ISIN `INE002A01018` (RELIANCE), Yahoo daily data including 2026-12-04 and NSE shareholding filings. The daily import receipt `8a446e135e38c90ee0fc28e1540da84f84f4352768755392fdb11ff6568d2266` covers 246 bars. Financial receipt `bba4e7b7e9137934bbf49a26b0bd8263da9f594144896bcdc9db0c1976568e70` covers 177 facts with period dates in 2026. The signed-in API returned 120 daily bars, 52 completed weekly bars and 21 selected financial readings spanning income, balance sheet, cash flow, valuation and ownership. The daily mean-volume ratio was 1.0431 and the per-observation realized volatility was 1.0072%. These are historical observations. The [NSE catalog](https://archives.nseindia.com/content/equities/EQUITY_L.csv), [Yahoo history](https://finance.yahoo.com/quote/RELIANCE.NS/history/) and [NSE filings](https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern) identify their sources.
+
+## Blueprint source audit on 2026-12-05
+
+Pulled main at `c1a4956`. All code and tests match the last tested source tree at `245baa6`. The intervening five files are documentation. The [completion tracker](MASTER_BLUEPRINT.md#completion-evidence-log) records nine existing software features with implementing PRs and their tested merge runs. The review covered the backend domain packages and compatibility entries, migrations, Builder source fragments and UI, Flutter shell, CI probes and browser suites. The following lists the acceptance gaps responsible for open boxes in each section. A CI fixture establishes behavior under the recorded inputs. Broker, market and physical-device certification require separate evidence.
+
+| Section | Existing source and remaining acceptance work |
+| --- | --- |
+| 01 | Equity/Dhan/exchange ingesters, normalization, retry and gap recovery exist. PostgreSQL supports catalog, daily observations and index minutes. Full coverage, corporate-action adjustments, exchange calendars, production reconciliation and complete admin coverage remain open. |
+| 02 | Instrument Home is verified. The local market scanner, watchlist and chart do not yet supply aligned relationship, blind similarity, reverse behavior search or verified cross-section coverage in the desk. |
+| 03 | Desk supplies exact catalog lookup, timestamped daily bars, risk, regime, liquidity proxies, GB AI and a private rule journal. Financial and ownership archives are normalized in SQLite. Independent research selection, joint evidence, access to those facts, intraday cycles, sharing and exports require dedicated Workspace acceptance. |
+| 04 | Builder chart drawings, chart replay, payoff math, alerts and cost scenarios exist. The mathematical tool set still needs identity-bound data, authorized context and acceptance tests at its intended entries. |
+| 05 | F&O quant, pricing, Greeks, option catalog and historical replay exist in Builder. Verified contract-level OI/IV history, comparison and integration across the named pages remain open. |
+| 06 | Private Desk has account-bound charts and run markers. Instrument diagnostics require explicitly verified mapping. Multi-chart tools, all-run provider coverage and shared layouts remain open. |
+| 07 | Current command path reuses quant, risk, structure, regime, walk-forward and journal. GB AI labels, LLM integration, chart vision, contextual memory and evidence-driven annotations still need end-to-end review. |
+| 08 | Strategy Library and saved-only starts are verified. Intraday options have entry windows, hedge, roll and partial booking. Cross-instrument/overnight coverage, verified payoff marks and removal of the exposed tune workflow remain open. |
+| 09 | Daily Trade Details and reporting-only liquidity are verified. Source-bound full replay, data coverage, cost assumptions and reproducible exports still need acceptance. |
+| 10 | One Trading page is verified. The server supervisor, checkpoint, ledger, fill reducers and exact-route gates exist. Cross-provider active authority, all-case parity and actual market certification remain open. |
+| 11 | Existing adapters, routing, TOTP vault and read-only portfolio reports have provider-specific tests. Provider availability, entitlements, native supervisor routing and unified coverage require account evidence. |
+| 12 | Invite/session, PostgreSQL RLS, strategy and run sharing, owner-only admin endpoints already exist. Category-wide sharing, blind research and backup restore require broader acceptance. |
+| 13 | Integrated CI exercises real PostgreSQL and browsers. Legacy navigation, consistent states across pages, physical Android/Termux and signed delivery remain open. |
+| 14 | Builder has price/portfolio alerts and Android has an app shell. A fresh-launch acknowledgement and a durable owner-scoped notification centre with transport receipts remain open. |
+| 15 | Execution safety, emergency latch and book/margin preflight exist. Benchmark/sector stress classification, explicit protection policy and historical crash replay are open. |
+| 16 | Existing restart/recovery and immutable order claims cover specific workers. Whole-system observation, independent watchdog, durable incident correlation, admin delivery and bounded recovery playbooks remain open. |
+
+
 Blueprint amendment (2026-12-05): sections 14–16 in the canonical master checklist add a versioned launch disclaimer, durable unified notification centre, configurable market crash/stress detection and an independent 24x7 Master System Observation / Admin Reliability Centre. Reuse existing alert/risk/recovery hooks. Automated recovery must be bounded, audited, idempotent and verified; unknown broker mutations must never be retried and code defects require reviewed fixes. Default crash policy is alert-only until authorized and tested. These 25 new acceptance items are planned, not implemented or runtime-certified; checklist total is 154. Continuous observation depends on a running host, watchdog and appropriate external monitoring.
 
 **Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items (expanded to 154); existing features require audit before checking them off. This is a documentation-only change, not runtime certification.

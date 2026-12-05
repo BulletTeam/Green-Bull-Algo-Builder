@@ -12,6 +12,7 @@ from pg_market import read_plan,report,apply_plan,coverage
 from gb_ai_journal import snapshot
 from gb_history_batch import prepare as prepare_history, execute as execute_history
 from equity_ingest import SCHEMA
+from normalize_data import connect as normalized, financial_rows, store as store_facts
 
 def exercise_market(pools,root):
     path=root/"market-source.db"
@@ -170,7 +171,39 @@ def exercise_market(pools,root):
         assert v["metrics"]["amihud60_scaled"] is not None and v["metrics"]["ou_beta60"] is not None
         assert v["execution_eligible"] is False and v["live"] is False
         assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
+        lab="/api/workspace/research"
+        selection=dict(symbol="FIXTUREB",exchange="NSE",timeframe="daily",window=120)
+        source=root/"normalized.db"
+        with normalized(source) as archive:
+            raw=json.dumps({"trailingPE":12.5,"debtToEquity":0})
+            version=hashlib.sha256(raw.encode()).hexdigest()
+            assert store_facts(archive,"yahoo","info",version,financial_rows(
+                "INE000B01002","info","2025-10-01T18:00:00+05:30",raw,version))
+        args=(source,"financial",["INE000B01002"],"2025-10-01","2025-10-01")
+        facts=read_plan(*args)
+        receipt=report(facts)
+        assert apply_plan(pool,facts,receipt["sha256"])["state"]=="imported"
+        assert apply_plan(pool,facts,receipt["sha256"])["state"]=="already_imported"
+        with normalized(source) as archive:
+            archive.execute("UPDATE facts SET value=13 WHERE metric='pe'")
+        conflict=read_plan(*args)
+        try:apply_plan(pool,conflict,report(conflict)["sha256"])
+        except ValueError:pass
+        else:raise AssertionError("Conflicting financial revision accepted")
+        lab_data=c.post(lab,json=selection).json()
+        assert lab_data["fusion"]["available"]==5 and lab_data["technical"]["breakout"]=="above prior range"
+        assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
+        assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
+        assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
+        assert c.post(lab,json={**selection,"window":21}).status_code==400
+        weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
+        assert len(weekly["bars"])==20 and weekly["bars"][-1]["source_bars"]>0
+        missing=c.post(lab,json={**selection,"symbol":"MISSING"}).json()
+        assert missing["financial"]==[] and missing["status"]=="catalog_unavailable"
+
         assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post(lab,json=selection).status_code==401
         assert c.post(command,json={"command":"Hey GB walkforward NSE:FIXTUREB","context":None}).status_code==401
         journal="/api/workspace/gb-ai/journal"
         scorecard="/api/workspace/gb-ai/scorecard"
