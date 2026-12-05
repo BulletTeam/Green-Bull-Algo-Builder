@@ -19,7 +19,7 @@ class AutoSweepTests(unittest.TestCase):
         self.assertTrue(all(len(j[1]) <= 5 for j in jobs_for("financial", rows, "2026-12-05")))
 
     def test_resume_and_failure(self):
-        state = dict(jobs=[1,2,3], cursor=0, failures=[], verified_rows=0)
+        state = dict(jobs=[["daily",1],["daily",2],["daily",3]], cursor=0, failures=[], verified_rows=0)
         run = Mock(side_effect=[4, ValueError(), 8])
         save = Mock()
         advance(state, run, lambda:True, save, 1)
