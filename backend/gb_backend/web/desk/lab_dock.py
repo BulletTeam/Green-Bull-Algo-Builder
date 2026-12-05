@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views, portfolio_book_view
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -59,9 +59,9 @@ function clearDock(){
 }
 function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();}
 function dockTouch(){dockMutation++;dockRemember();}
-function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;return value;}
+function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;if(l.kind==='portfolio'&&l.book)value.book=l.book;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
-function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;return structuredClone(value);}
+function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;if(l.book)value.book=l.book;return structuredClone(value);}
 function dockPin(p,l){delete p.group_id;p.context=dockCapture(l);dockChange();}
 function dockGroups(host,l){
  const row=node('div','');row.className='dock-controls';
@@ -123,8 +123,9 @@ function dockSelector(l){
  prefix.oninput=ex.onchange=()=>{dockSelectionRequest++;results.replaceChildren();};row.append(ex,prefix,dockButton('Find instruments',search));host.append(row,results);
  for(const m of l.members){const member=node('div','');member.className='dock-controls';member.append(node('strong',m.exchange+' '+m.symbol));
   if(l.kind==='portfolio'){const w=node('input','');w.type='number';w.min='0.01';w.max='100';w.step='0.01';w.value=m.weight;w.setAttribute('aria-label',m.symbol+' relative research weight');w.onchange=()=>{if(w.checkValidity()&&w.value!==''){m.weight=w.value;dockChange();}else w.value=m.weight;};member.append(node('span','Relative weight'),w);}
-  member.append(dockButton('Remove '+m.symbol,()=>{l.members=l.members.filter(x=>x!==m);dockChange();}));host.append(member);
+  member.append(dockButton('Remove '+m.symbol,()=>{l.members=l.members.filter(x=>x!==m);bookPrune(l.book,l.members);dockChange();}));host.append(member);
  }
+ if(l.kind==='portfolio')dockPositionBook(host,l);
 }
 function dockBenchmark(host,l){
  const row=node('div','');row.className='dock-controls';
@@ -146,7 +147,7 @@ function dockBenchmark(host,l){
  row.append(exchange,symbol,search);host.append(row,results);
 }
 function dockImportHoldings(host,l){
- const list=node('div',''),status=node('p','Copy selected manual holdings as relative recorded-cost research weights. Holdings are not edited or verified broker positions.');let selected=new Set();
+ const list=node('div',''),status=node('p','Copy selected manual holdings as relative recorded-cost research weights and a fixed-quantity research book. Holdings are not edited or verified broker positions.');let selected=new Set();
  const load=dockButton('Load my manual holdings',async()=>{
   const gen=epoch,req=++dockSelectionRequest;selected=new Set();list.replaceChildren();load.disabled=true;
   try{const r=await api('/api/workspace/holdings');if(gen!==epoch||req!==dockSelectionRequest||!list.isConnected||dockCurrent()!==l)return;
@@ -161,7 +162,7 @@ function dockImportHoldings(host,l){
   const gen=epoch,req=++dockSelectionRequest,ids=[...selected];apply.disabled=true;
   try{const r=await api('/api/workspace/labs/portfolio/import',{holding_ids:ids});if(gen!==epoch||req!==dockSelectionRequest||!list.isConnected||dockCurrent()!==l)return;
    if(r.execution_eligible!==false||r.source!=='manual_unverified')throw Error('Invalid research import');
-   l.members=r.members;dockChange();$('dockStatus').textContent='Imported research weights from recorded cost basis · '+r.evidence_sha256.slice(0,12);
+   l.members=r.members;l.book=r.book;dockChange();$('dockStatus').textContent='Imported research quantities and recorded-cost weights · '+r.evidence_sha256.slice(0,12);
   }catch(e){if(gen===epoch&&req===dockSelectionRequest&&list.isConnected)status.textContent=e.message;}finally{if(list.isConnected)apply.disabled=false;}
  });
  host.append(load,list,apply,status);
@@ -186,7 +187,7 @@ function dockEditPanelContext(p,l,panel){
    box.collect=()=>{copy.draft={...base,legs:legs.filter(x=>x.check.checked).map(x=>x.leg)};};}
   if(copy.strategy)choices.append(dockButton('Clear tool strategy reference',()=>{copy.strategy=null;choices.append(node('p','Strategy reference cleared'));}));
  }
- box.append(choices,dockButton('Apply independent selection',()=>{if([...choices.querySelectorAll('input[type=number]')].some(x=>!x.disabled&&!x.checkValidity()))return;box.collect?.();p.context=copy;dockChange();}),dockButton('Cancel tool selection',()=>box.remove()));panel.insertBefore(box,panel.querySelector('.dock-body'));
+ box.append(choices,dockButton('Apply independent selection',()=>{if([...choices.querySelectorAll('input[type=number]')].some(x=>!x.disabled&&!x.checkValidity()))return;box.collect?.();bookPrune(copy.book,copy.members);p.context=copy;dockChange();}),dockButton('Cancel tool selection',()=>box.remove()));panel.insertBefore(box,panel.querySelector('.dock-body'));
 }
 function dockPanel(p,index,l){
  const panel=node('article','');panel.className='dock-panel'+(p.wide?' dock-wide':'')+(p.height?' dock-size-'+p.height:'');panel.dataset.panel=p.id;
@@ -239,6 +240,7 @@ function dockFill(data,l,panels=l.panels){
   }else if(p.tool==='table'){
    labTable(host,['Symbol','Day','Close','Volume','Source acquired'],rows.flatMap(r=>r.bars.slice(-20).map(b=>[r.symbol,b.day,b.close,b.volume,b.fetched_at])));
   }else if(p.tool==='allocation'){
+   if(data.position_book)host.append(node('p','Relative-weight model (independent of quantity book)'));
    labTable(host,['Instrument','Normalized weight (%)'],data.portfolio.allocation.map(x=>[x.symbol,x.weight_pct]));
   }else if(p.tool==='relative_strength'){
    const pairs=data.extras.correlation,keys=rows.map(r=>r.exchange+':'+r.symbol);
@@ -248,6 +250,7 @@ function dockFill(data,l,panels=l.panels){
     const cells=keys.map(a=>[a,...keys.map(b=>{if(a===b)return '—';const pair=pairs.find(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(a)&&[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(b));const v=pair?.relative_strength.find(x=>x.observations===n);if(!v||v.relative_pct===null)return null;return pair.left_exchange+':'+pair.left===a?v.relative_pct:v.reverse_relative_pct;})]);labTable(host,['Instrument',...keys],cells);
    }
   }else if(p.tool==='correlation'){
+   if(data.position_book)host.append(node('p','Pairwise relative-weight research model; quantity risk below.'));
    host.append(node('p','Pearson correlation using exact matched daily observation intervals; no forecast.'));
    const pairs=data.extras.correlation;
    labTable(host,['Left','Right','Matched pairs','Correlation'],pairs.map(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,x.pairs,x.correlation]));
@@ -255,12 +258,15 @@ function dockFill(data,l,panels=l.panels){
    labTable(host,['Left','Right','Observations','From','To','Relative strength (%)'],pairs.flatMap(x=>x.relative_strength.map(y=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right,y.observations,y.start,y.end,y.relative_pct])));
    labTable(host,['Left','Right','Lag','Pairs','Correlation'],pairs.flatMap(x=>x.lags.map(y=>[x.left,x.right,y.lag,y.pairs,y.correlation])));
   }else if(p.tool==='concentration'){
+   if(data.position_book)host.append(node('p','Relative-weight model (independent of quantity book)'));
    labTable(host,['Measure','Value'],Object.entries(data.extras.concentration));host.append(node('p','Initial weight concentration, not sector exposure.'));
   }else if(p.tool==='stress'){
+   if(data.position_book)host.append(node('p','Relative-weight stress model; fixed-quantity shocks below.'));
    labTable(host,['Uniform instantaneous shock (%)','Basket return (%)'],data.extras.scenarios.map(x=>[x.shock_pct,x.basket_return_pct]));host.append(node('p','Hypothetical uniform shock, not a forecast.'));
    labTable(host,['Isolated member','Shock (%)','Basket contribution (%)'],data.extras.isolated_stress.map(x=>[x.exchange+' '+x.symbol,x.shock_pct,x.basket_return_pct]));
    dockCapitalStress(host,data.extras.scenarios.map(x=>({label:'Uniform '+x.shock_pct+'%',pct:Number(x.basket_return_pct)})));
   }else if(p.tool==='performance'){
+   if(data.position_book)host.append(node('p','Relative-weight model (independent of quantity book)'));
    const r=data.portfolio;host.append(node('p','Fixed initial weights; no rebalancing. Common observation dates: '+r.common_days),node('p','Observed return (%) '+(r.return_pct??'Unavailable')+' · Drawdown (%) '+(r.drawdown_pct??'Unavailable')));
    labTable(host,['Common date','Research index (base 100)'],r.series.map(x=>[x.day,x.value]));
    const c=data.comparison;if(c){
@@ -271,6 +277,7 @@ function dockFill(data,l,panels=l.panels){
     host.append(node('p','Evidence SHA-256 '+c.evidence_sha256));
    }
   }
+  dockBookFill(host,p.tool,data);
  }
 }
 async function dockRead(force=false){
@@ -446,6 +453,6 @@ $('dockOpenProject').onclick=async()=>{
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 };
 """
-CSS += lab_tools.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + JS + '\nclearDock();\n'
+CSS += lab_tools.CSS + portfolio_book_view.CSS + '''\n.dock-panel.dock-size-compact .dock-body{max-height:240px;overflow:auto}.dock-panel.dock-size-regular .dock-body{max-height:420px;overflow:auto}.dock-panel.dock-size-tall .dock-body{max-height:640px;overflow:auto}.dock-panel header select{max-width:100%}.dock-panel header label{min-width:0}#dockSelection label{max-width:100%}\n'''
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + portfolio_book_view.JS + JS + '\nclearDock();\n'
 

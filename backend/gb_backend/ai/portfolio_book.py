@@ -1,0 +1,93 @@
+"""Typed portfolio position-book context, independent of recorded holdings.
+
+Research positions are explicit assumptions. Nothing in this module can change
+manual holdings, resolve broker orders or provide live account exposure.
+"""
+from decimal import Decimal, InvalidOperation
+import re
+
+MAX_POSITIONS=8
+MAX_SCENARIOS=6
+MAX_CASH=Decimal("1000000000000")
+MAX_QUANTITY=Decimal("99999999999999.999999")
+MAX_PRICE=MAX_QUANTITY
+MAX_SHOCK=Decimal("200")
+MIN_SHOCK=Decimal("-100")
+SECTOR_RE=re.compile(r"[A-Za-z0-9][A-Za-z0-9 &().,_/-]{0,59}\Z")
+
+
+def decimal_text(value, lo, hi, places=4):
+    """Accept decimal strings only; avoid browser float rounding and exponent abuse."""
+    if not isinstance(value,str) or len(value)>32 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?",value):
+        raise ValueError("invalid decimal input")
+    try:
+        d=Decimal(value)
+    except InvalidOperation:
+        raise ValueError("invalid decimal input") from None
+    if not d.is_finite() or not lo<=d<=hi or d.as_tuple().exponent < -places:
+        raise ValueError("decimal outside research bounds")
+    return format(d,"f")
+
+
+def key(row):
+    return row["exchange"]+":"+row["symbol"]
+
+
+def validate_book(kind,members,value):
+    if value is None:return None
+    if kind!="portfolio" or not isinstance(value,dict) or set(value)!={"cash","positions","scenarios"}:
+        raise ValueError("invalid position book")
+    cash=decimal_text(value["cash"],Decimal(0),MAX_CASH,2)
+    allowed={key(m) for m in members}
+    raw=value["positions"]
+    if not isinstance(raw,list) or len(raw)>MAX_POSITIONS:
+        raise ValueError("invalid positions")
+    positions=[]
+    seen=set()
+    for row in raw:
+        if not isinstance(row,dict) or set(row)!={"instrument","quantity","entry_price","sector"}:
+            raise ValueError("invalid position")
+        identity=row["instrument"]
+        if not isinstance(identity,str) or identity not in allowed or identity in seen:
+            raise ValueError("position must identify a unique selected member")
+        seen.add(identity)
+        sector=row["sector"]
+        if sector is not None:
+            if not isinstance(sector,str) or not SECTOR_RE.fullmatch(sector.strip()):
+                raise ValueError("invalid user sector classification")
+            sector=sector.strip()
+        positions.append(dict(instrument=identity,
+            quantity=decimal_text(row["quantity"],Decimal("0.000001"),MAX_QUANTITY,6),
+            entry_price=None if row["entry_price"] is None else decimal_text(row["entry_price"],Decimal("0.000001"),MAX_PRICE,6),
+            sector=sector))
+    raw_scenarios=value["scenarios"]
+    if not isinstance(raw_scenarios,list) or len(raw_scenarios)>MAX_SCENARIOS:
+        raise ValueError("invalid scenarios")
+    scenarios=[]
+    names=set()
+    for row in raw_scenarios:
+        if not isinstance(row,dict) or set(row)!={"name","shocks","cost"}:
+            raise ValueError("invalid position scenario")
+        name=row["name"]
+        if not isinstance(name,str) or not 1<=len(name.strip())<=60 or any(ord(c)<32 for c in name):
+            raise ValueError("invalid scenario name")
+        name=name.strip()
+        if name.casefold() in names:raise ValueError("duplicate scenario name")
+        names.add(name.casefold())
+        shocks=row["shocks"]
+        if not isinstance(shocks,dict) or not set(shocks)<=seen:
+            raise ValueError("shock references require selected positions")
+        scenarios.append(dict(name=name,shocks={k:decimal_text(v,MIN_SHOCK,MAX_SHOCK,2) for k,v in shocks.items()},
+            cost=decimal_text(row["cost"],Decimal(0),MAX_CASH,2)))
+    # Use selected-member order, independent of client input order.
+    by_key={p["instrument"]:p for p in positions}
+    return dict(cash=cash,positions=[by_key[key(m)] for m in members if key(m) in by_key],
+                scenarios=scenarios)
+
+
+def imported_book(evidence):
+    """Copy exact recorded quantities and cost basis, not account identifiers."""
+    return dict(cash="0",positions=[
+        dict(instrument=key(r),quantity=format(Decimal(r["quantity"]).normalize(),"f"),
+             entry_price=format(Decimal(r["average_price"]).normalize(),"f"),sector=None)
+        for r in evidence],scenarios=[])

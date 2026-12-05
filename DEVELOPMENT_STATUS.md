@@ -1014,3 +1014,9 @@ Follow-up to PR #187: previous Android 47558969766 and both offline test jobs pa
 ### Portfolio Research Lab: benchmark and observed-interval risk
 
 The existing master Portfolio selector now supports an optional catalog-resolved NSE/BSE reference instrument. The reference persists in the existing layout, named project, pinned tool and linked-group contexts; it is not inserted into holdings or research allocation. Performance compares fixed initial research weights and the reference on exact common stored price dates, reports benchmark and excess returns, drawdown, observed-interval sample volatility and tracking error, aligned series, per-instrument coverage and input/result evidence hashes. Missing benchmark evidence produces unavailable aligned metrics, not an assumed zero return. No annualization, adjusted-return, official index membership, session certification, atomic cross-instrument snapshot, or execution claim. Existing holdings import remains read-only. Added bounded math, context persistence, authenticated PostgreSQL and browser regression tests. Exact-head CI pending; GB-03-17 remains open for sector classification and wider portfolio coverage.
+
+### Portfolio research quantity-book batch
+
+Previous benchmark head `7f47b3b11653b0626baca769a149436465470a99`: Integrated 47564361620 and Android 47564361708 passed. This follow-up delivers typed quantity books, Decimal valuation/risk/scenario engine, master editor, dock adapters, linked/pinned context persistence, exact holding copy, JSON and Excel reports, and unit/PostgreSQL/Chromium regressions.
+
+Verification scope: exact common stored price dates only; static assumed holdings and cash; unverified user sector labels; no annualization, corporate-action-adjusted performance, official account valuation or atomic cross-instrument snapshot claim. New exact-head CI pending. No production deployment, live order, or completion tick claimed.

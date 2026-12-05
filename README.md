@@ -1419,3 +1419,14 @@ Follow-up to PR #187: previous Android 47558969766 and both offline test jobs pa
 ### Portfolio Research Lab: benchmark and observed-interval risk
 
 The existing master Portfolio selector now supports an optional catalog-resolved NSE/BSE reference instrument. The reference persists in the existing layout, named project, pinned tool and linked-group contexts; it is not inserted into holdings or research allocation. Performance compares fixed initial research weights and the reference on exact common stored price dates, reports benchmark and excess returns, drawdown, observed-interval sample volatility and tracking error, aligned series, per-instrument coverage and input/result evidence hashes. Missing benchmark evidence produces unavailable aligned metrics, not an assumed zero return. No annualization, adjusted-return, official index membership, session certification, atomic cross-instrument snapshot, or execution claim. Existing holdings import remains read-only. Added bounded math, context persistence, authenticated PostgreSQL and browser regression tests. Exact-head CI pending; GB-03-17 remains open for sector classification and wider portfolio coverage.
+
+### Portfolio Lab — quantity research workflow
+
+1. Open Research Workspace, create a Portfolio Lab, and add up to eight catalog instruments.
+2. Choose **Enable quantity research**, then enter each research position's quantity, optional entry price and optional assumed sector. Alternatively copy selected manual holdings; the original holdings are not modified.
+3. Enter research cash, select an optional benchmark and add Allocation, Performance, Concentration, Correlation and Stress Scenarios from the existing Toolbox.
+4. Save independent price-shock branches with per-member changes and explicit INR costs; edit or remove branches from the master selector.
+5. Save the workspace or named project. Following tools inherit changes, pinned tools and linked groups retain their captured position-book context.
+6. Open Position book evidence and limitations to export the exact receipt as JSON or an inert, thirteen-sheet Excel workbook.
+
+Relative-weight analysis remains separate and clearly labeled. The quantity book is a retrospective fixed-position model, not a historical account statement. Common-date valuations, coverage and unknowns are explicit. Sector labels are user assumptions. No trading or actual account mutation.

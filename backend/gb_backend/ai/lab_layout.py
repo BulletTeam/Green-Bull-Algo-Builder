@@ -144,11 +144,14 @@ def benchmark_selection(kind,value):
 
 def context(kind,value):
     """An explicit selection override, not an observed-data snapshot."""
-    if not isinstance(value,dict) or set(value)-{"draft","engine_scope","benchmark"}!={"members","strategy"}:
+    if not isinstance(value,dict) or set(value)-{"draft","engine_scope","benchmark","book"}!={"members","strategy"}:
         raise ValueError("invalid tool context")
     members,strategy=selection(kind,value["members"],value["strategy"])
     result=dict(members=members,strategy=strategy)
     if "benchmark" in value:result["benchmark"]=benchmark_selection(kind,value["benchmark"])
+    if "book" in value:
+        from .portfolio_book import validate_book
+        result["book"]=validate_book(kind,members,value["book"])
     if "engine_scope" in value:
         from .research_engine_views import engine_scope
         if kind=="options":raise ValueError("equity engine scope only")
@@ -175,7 +178,7 @@ def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
-        if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
+        if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups","benchmark","book"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
         i=ident(lab["id"])
         if i in seen:raise ValueError("duplicate lab")
         seen.add(i)
@@ -216,6 +219,9 @@ def validate(layout):
             pids.add(pid);panels.append(item)
         item=dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels)
         if "benchmark" in lab:item["benchmark"]=benchmark_selection(lab["kind"],lab["benchmark"])
+        if "book" in lab:
+            from .portfolio_book import validate_book
+            item["book"]=validate_book(lab["kind"],members,lab["book"])
         if "groups" in lab:item["groups"]=groups
         if "engine_scope" in lab:
             from .research_engine_views import engine_scope

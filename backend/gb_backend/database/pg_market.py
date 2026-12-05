@@ -441,6 +441,8 @@ class MarketMixin:
         kind=body["kind"]
         members,strategy=selection(kind,body["members"],body["strategy"])
         reference=benchmark_selection(kind,body.get("benchmark"))
+        from gb_backend.ai.portfolio_book import validate_book
+        book=validate_book(kind,members,body.get("book"))
         with self.identity.transaction() as c:self.principal(c,token)
         if kind=="options":
             review=self.review_strategy_revision(token,strategy) if strategy else None
@@ -456,6 +458,9 @@ class MarketMixin:
                 benchmark=next((r for r in results if r["exchange"]==reference["exchange"] and r["symbol"]==reference["symbol"]),None)
                 if benchmark is None:benchmark=self.instrument_research(token,reference)
             report["comparison"]=comparison(members,results,reference,benchmark)
+            if book is not None:
+                from gb_backend.ai.portfolio_positions import analyze
+                report["position_book"]=analyze(members,results,book,reference,benchmark)
         with self.identity.transaction() as c:self.principal(c,token)
         return report
 
@@ -675,7 +680,9 @@ class MarketMixin:
             members,_=selection("portfolio",members,None)
         evidence=[dict(holding_id=str(r["id"]),symbol=r["symbol"],exchange=r["exchange"],quantity=str(r["quantity"]),
                        average_price=str(r["average_price"]),revision=r["revision"],cost_basis=str(v)) for r,v in zip(rows,costs)]
-        result=dict(members=members,holdings=evidence,source="manual_unverified",basis="relative recorded cost basis, rounded to 0.01 percentage point; not current value",
+        from gb_backend.ai.portfolio_book import imported_book,validate_book
+        book=validate_book("portfolio",members,imported_book(evidence))
+        result=dict(members=members,holdings=evidence,book=book,source="manual_unverified",basis="relative recorded cost basis, rounded to 0.01 percentage point; not current value",
                     live=False,execution_eligible=False)
         return dict(result,evidence_sha256=canonical(result)[1])
 
