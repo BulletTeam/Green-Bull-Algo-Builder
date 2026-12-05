@@ -276,6 +276,18 @@ class ChartsMixin:
             return {"mode":"bounded_diagnostic",**result,"live_orders_enabled":False}
 
 
+    def groww_chart_stream_reader(self,token,b):
+        """Authorize a short-lived read-only stream window; no DB handle escapes."""
+        mid=uid(b["id"])
+        with self.workspace(token) as (c,owner):
+            row=self._chart_account(c,owner,mid)
+            if row is None:raise Denied("not_found")
+            key=FeedKey(owner,mid,"groww")
+            rev=self.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))
+            reader=self.chart_sessions.stream_reader(key,rev)
+        return reader
+
+
     def stop_groww_chart(self,token,b):
         mid=uid(b["id"])
         with self.workspace(token) as (c,owner):
