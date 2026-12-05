@@ -20,6 +20,8 @@ TOOLS={
     "premium":("options",),
     "vol_scenario":("options",),
     "time_scenario":("options",),
+    "exposure":("options",),
+    "parity":("options",),
 }
 def ident(value):
     if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError("invalid layout id")
