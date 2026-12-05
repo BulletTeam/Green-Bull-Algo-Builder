@@ -2293,8 +2293,10 @@ def _ncdf(x):
     t = 1.0 / (1.0 + 0.2316419 * np.abs(x))
     poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
     pdf = np.exp(-0.5 * x * x) / np.sqrt(2 * np.pi)
-    c = 1.0 - pdf * poly
-    return np.where(x >= 0, c, 1.0 - c)
+    # Evaluate the lower tail directly; subtracting a rounded CDF from 1
+    # loses precision for deep out-of-the-money options.
+    tail = pdf * poly
+    return np.where(x >= 0, 1.0 - tail, tail)
 
 
 def _npdf(x):
