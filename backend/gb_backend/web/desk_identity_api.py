@@ -340,6 +340,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
+                         or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))

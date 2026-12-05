@@ -106,3 +106,16 @@ class LabTests(TestCase):
         self.assertEqual(validate(state),state)
         a["panels"][0]["height"]="100000px"
         with self.assertRaises(ValueError):validate(state)
+
+    def test_benchmark_context_persists_and_is_scoped(self):
+        a=lab()
+        reference=dict(exchange="NSE",symbol="INDEXETF")
+        a["benchmark"]=reference
+        a["panels"].append(dict(id=str(uuid4()),tool="performance",wide=True,note="",
+            context=dict(members=a["members"],strategy=None,benchmark=reference)))
+        state=dict(active=a["id"],labs=[a])
+        self.assertEqual(validate(state),state)
+        a["benchmark"]=dict(reference,token="secret")
+        with self.assertRaises(ValueError):validate(state)
+        a["benchmark"]=reference;a["kind"]="stock"
+        with self.assertRaises(ValueError):validate(state)

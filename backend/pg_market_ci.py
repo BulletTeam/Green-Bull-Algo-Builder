@@ -147,6 +147,10 @@ def exercise_market(pools,root):
         assert imported.status_code==200,imported.text
         assert imported.json()["members"]==[dict(exchange="NSE",symbol="FIXTUREA",weight="71.43"),dict(exchange="NSE",symbol="FIXTUREB",weight="28.57")]
         assert imported.json()["source"]=="manual_unverified" and imported.json()["execution_eligible"] is False
+        assert imported.json()["book"]==dict(cash="0",positions=[
+            dict(instrument="NSE:FIXTUREA",quantity="2",entry_price="100",sector=None),
+            dict(instrument="NSE:FIXTUREB",quantity="1",entry_price="80",sector=None)],scenarios=[])
+        assert c.get(get).json()["valuation"]==v
         assert c.post("/api/workspace/labs/portfolio/import",json={"holding_ids":[holding.json()["id"]]*2}).status_code==400
         for response in (holding,missing):
             assert c.post("/api/workspace/holdings/delete",json={"id":response.json()["id"],"revision":response.json()["revision"]}).status_code==200
@@ -305,6 +309,38 @@ def exercise_market(pools,root):
         assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
         assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
         assert float(result.json()["extras"]["concentration"]["hhi"])==1
+        benchmark=dict(exchange="NSE",symbol="FIXTUREB")
+        bench_body={"kind":"portfolio","members":members,"strategy":None,"benchmark":benchmark}
+        benchmark_result=c.post(dock+"/data",json=bench_body)
+        assert benchmark_result.status_code==200,benchmark_result.text
+        comparison=benchmark_result.json()["comparison"]
+        assert comparison["reference"]==benchmark and comparison["common_days"]==120
+        assert comparison["excess_return_pp"]=="0.0000" and comparison["tracking_error_per_interval_pct"]=="0.0000"
+        assert c.post(dock+"/data",json={**bench_body,"kind":"stock"}).status_code==400
+        missing=c.post(dock+"/data",json={**bench_body,"benchmark":dict(exchange="NSE",symbol="NOTFOUND")})
+        assert missing.status_code==200 and missing.json()["comparison"]["return_pct"] is None
+        state["labs"][0]["benchmark"]=benchmark
+        position=dict(instrument="NSE:FIXTUREB",quantity="2",entry_price="100",sector="Finance")
+        book=dict(cash="100",positions=[position],scenarios=[
+            dict(name="Stress",shocks={"NSE:FIXTUREB":"-10"},cost="5")])
+        book_body=dict(bench_body,book=book)
+        book_response=c.post(dock+"/data",json=book_body)
+        assert book_response.status_code==200,book_response.text
+        book_report=book_response.json()["position_book"]
+        from gb_backend.ai.scan_receipts import seal_page
+        assert book_report==seal_page(book_report) and not book_report["execution_eligible"]
+        assert book_report["valuation"]["total_value"]=="830.0000"
+        assert book_report["valuation"]["unrealized_pnl"]=="530.0000"
+        assert book_report["scenarios"]["custom"][0]["net_change"]=="-78.0000"
+        assert book_report["common_days"]==120
+        assert book_report["concentration"]["sectors"][0]["classification"]=="user_assumption"
+        assert not book_report["classification_verified"]
+        assert c.post(dock+"/data",json=dict(book_body,kind="stock")).status_code==400
+        invalid_book=dict(book,positions=[dict(position,instrument="NSE:OTHER")])
+        assert c.post(dock+"/data",json=dict(book_body,book=invalid_book)).status_code==400
+        no_position=c.post(dock+"/data",json=dict(book_body,book=dict(book,positions=[],scenarios=[])))
+        assert no_position.status_code==200 and no_position.json()["position_book"]["valuation"] is None
+        state["labs"][0]["book"]=book
         sheet_body={"kind":"portfolio","members":members,"cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)","B2":"=B1*2","C1":"=D1","D1":"=C1"}}
         sheet=c.post(dock+"/sheet",json=sheet_body)
         assert sheet.status_code==200,sheet.text
