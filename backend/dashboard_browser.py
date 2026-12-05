@@ -67,6 +67,8 @@ def additional_viewports(browser,url,pages):
                 assert 4<=page.locator('#gbQuickTabs button').count()<=5
                 # Legacy global nav CSS must not turn shortcuts into fixed bottom/sidebar navigation.
                 assert page.locator('#gbQuickTabs').get_attribute('role')=='navigation'
+                if not mobile:
+                    page.wait_for_function("""() => document.getElementById('side').getBoundingClientRect().top >= document.querySelector('header.top').getBoundingClientRect().bottom""")
                 assert page.evaluate("""() => {
                     const q=document.getElementById('gbQuickTabs'), b=q.querySelector('button');
                     const r=b.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
