@@ -60,6 +60,13 @@ class DeskCandleChart {
   this.update({instrument:[result.exchange,result.symbol],interval_seconds:86400,stored_history:true,
    chart:{generation:result.instrument.id,closed:result.bars.map(b=>({...b,start_ms:day(b)})),current:null}});
  }
+ updateStoredMinutes(result){
+  if(result?.exchange!=='INDEX'||result?.timeframe!=='intraday'||result?.live!==false||
+     result?.execution_eligible!==false||!Array.isArray(result.chart_minutes)){this.clearData();return;}
+  this.stored=true;this.enableMinuteTimeframes(this.displayInterval||60);this.sma=[];
+  this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,
+   chart:{generation:result.symbol+':'+result.source,closed:result.chart_minutes,current:null}});
+ }
  setDrawings(drawings){this.drawings=structuredClone(drawings);this.anchor=null;this.drawMode=null;this.render();}
  beginDrawing(kind){if(!this.stored||!['horizontal','trendline'].includes(kind))return;this.drawMode=kind;this.anchor=null;}
  toggleGPU(){this.gpuWanted=!this.gpuWanted;this.render();}
@@ -124,6 +131,9 @@ class DeskCandleChart {
   const signature=JSON.stringify([id,bars]);
   if(immediate||signature!==this.signature){this.signature=signature;this.scheduleRender(immediate||changed);}
  }
+ dispose(){
+  this.clearData();if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
+ }
  clearData(){
   this.bars=[];this.markers=[];this.projectAnchor=null;this.masterMinutes=null;this.masterIdentity=null;this.signature=null;this.identity='';this.render();
  }
@@ -163,8 +173,8 @@ class DeskCandleChart {
   const last=this.bars.at(-1),end=last.t-this.offset*this.step,start=end-(this.count-1)*this.step;
   const bars=this.bars.filter(b=>b.t>=start&&b.t<=end),slot=(right-left)/this.count;this.slot=slot;
   const price=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:4});
-  const time=t=>this.stored?new Date(t).toISOString().slice(0,10):this.timeFormat.format(new Date(t));
-  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored daily OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · Incomplete':'');
+  const time=t=>this.stored&&this.step===86400000?new Date(t).toISOString().slice(0,10):this.timeFormat.format(new Date(t));
+  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored '+(this.step===86400000?'daily':'minute-derived')+' OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · Incomplete':'');
   info(last);
   const viewBox='0 0 '+w+' '+h;if(svg.getAttribute('viewBox')!==viewBox)svg.setAttribute('viewBox',viewBox);
   const used=new Set();let ordinal=0,previous=null;
