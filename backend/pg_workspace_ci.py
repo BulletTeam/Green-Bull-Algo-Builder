@@ -96,7 +96,8 @@ def exercise_workspace(pools,directory):
         post(a,review_path,{**review_body,"settings":settings},400)
         reviewed=post(a,review_path,review_body)
         assert reviewed["source"]=="shared_builder_normalization" and reviewed["timeframe"]==1
-        assert reviewed["cases"][0]["legs"][0]["lots"]==1 or reviewed["cases"][0]["legs"][0]["lots"]==2
+        assert reviewed["cases"][0]["legs"][0]["lots"]==1
+        assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
         assert a.get(library).json()["items"]==[original]
         post(b,library+"/import",{"code":original["code"]},404)
