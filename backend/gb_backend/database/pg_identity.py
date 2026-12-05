@@ -126,7 +126,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
                     for k,v in row.items()}
         checks=[dict(serialize(r),stale=r["age_seconds"]>max(120,3*int(r["evidence"].get("interval_seconds",30)))) for r in health]
-        return dict(checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
+        return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     recovery_authority=False)

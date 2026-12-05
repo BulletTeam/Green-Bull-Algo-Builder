@@ -417,10 +417,14 @@ class MarketMixin:
         selection(timeframe, window)
         limit = MAX_HISTORY if timeframe == "weekly" else MAX_BARS
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True)
-        report=analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+        from gb_backend.ai.prepared_math import PUBLIC_MATH
         from gb_backend.ai.research_evidence import canonical
-        report["evidence_sha256"]=canonical(report)[1]
-        return report
+        today=dt.datetime.now(IST).date()
+        def prepare():
+            report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==limit)
+            report["evidence_sha256"]=canonical(report)[1]
+            return report
+        return PUBLIC_MATH.get("workspace-daily-weekly-v1",[data,timeframe,window,limit,today.isoformat()],prepare)
 
     def lab_catalog(self,token,body):
         symbol,exchange=body["prefix"],body["exchange"]
@@ -684,8 +688,10 @@ class MarketMixin:
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None}
               for x in reversed(rows)]
-        result.update(bars=bars,status="stored_history" if bars else "no_history",metrics={**summarize(bars[-MAX_BARS:]),**risk_metrics(bars[-MAX_BARS:])})
-        result["chart_sma"]=chart_sma_series(bars[-MAX_BARS:])
+        from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
+        sample=bars[-MAX_BARS:]
+        prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=PUBLIC_MATH.get("chart-sma-v1",sample,lambda:chart_sma_series(sample)))
+        result.update(bars=bars,status="stored_history" if bars else "no_history",**prepared)
         return result
 
     def market_status(self,token):

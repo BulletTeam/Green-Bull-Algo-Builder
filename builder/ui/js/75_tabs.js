@@ -12,7 +12,6 @@ const PAGES = [
   ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
   ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
   ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
-  ['tune', 'Strategy Optimizer', 'Strategy', 'tune', null, 0],
   ['ai', 'GB AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
   ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
   ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
@@ -22,10 +21,47 @@ const PAGES = [
   ['settings', 'Settings', 'System', 'gear', 'renderSettings', 1],
 ];
 let CUR_TAB = 'home';
+// Contextual shortcuts: navigation only, never Run, order, or state mutation.
+const QUICK_TABS = Object.freeze({
+  home:['scan','mchart','stock','pf','build'],
+  scan:['stock','mchart','fund','build','alerts'],
+  stock:['mchart','fund','scan','pf','sai'],
+  mchart:['stock','scan','intel','build','sai'],
+  intel:['scan','mchart','stock','fund','sai'],
+  sai:['stock','mchart','fund','scan','ai'],
+  fund:['stock','mchart','pf','scan','sai'],
+  pf:['pfa','stock','mchart','alerts','scan'],
+  pfa:['pf','stock','fund','mchart','sai'],
+  build:['res','pre','mchart','paper','scan'],
+  res:['build','pre','mchart','paper','data'],
+  ai:['build','res','pre','scan','mchart'],
+  paper:['build','res','pre','mchart','alerts'],
+  pre:['build','res','paper','mchart','scan'],
+  data:['scan','build','res','mchart','settings'],
+  alerts:['scan','mchart','paper','pf','settings'],
+  profile:['settings','pf','alerts','data'],
+  settings:['profile','data','alerts','home']
+});
+function renderQuickTabs(t){
+  const nav=document.getElementById('gbQuickTabs');
+  if(!nav)return;
+  const pg=PAGES.find(p=>p[0]===t);
+  document.getElementById('gbQuickContext').textContent=pg?pg[1]:'Quick navigation';
+  nav.replaceChildren();
+  for(const id of QUICK_TABS[t]||[]){
+    const target=PAGES.find(p=>p[0]===id);
+    if(!target||!document.getElementById('t-'+id))continue;
+    const b=document.createElement('button');b.type='button';
+    b.dataset.quickTab=id;b.textContent=target[1];b.title='Open '+target[1];
+    b.addEventListener('click',()=>showTab(id));nav.append(b);
+  }
+  nav.scrollLeft=0;
+
+}
+
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
-  tune: ['Strategy Optimizer', 'প্যারামিটার সুইপ, স্ক্যাটার ও Walk-Forward — সেরা প্রোফাইল খুঁজুন', 'tune'],
   ai: ['GB AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
   paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
   pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
@@ -37,6 +73,7 @@ function pgHead(t) {
   e.hidden = false; e.innerHTML = ''; e.append(h('span', {class: 'pgic', html: (typeof ic === 'function' ? ic(d[2]) : '')}), h('div', {}, h('h2', {}, d[0]), h('p', {}, d[1])));
 }
 function showTab(t) {
+  if(t==='tune')t='res';
   const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
@@ -47,16 +84,17 @@ function showTab(t) {
   try {
     if(!META && !['profile','settings'].includes(t))throw new Error('Startup metadata unavailable — reload');
     let task;
-    if(t==='build'||t==='tune')renderBuild();
+    if(t==='build')renderBuild();
     else if(t==='pre')renderPresets();
-    else if(t==='res'){drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
+    else if(t==='res'){renderBacktestComparison();drawEq();setTimeout(()=>(SCAT_REDRAW||(()=>0))(),0);}
     else if(pg[4] && typeof window[pg[4]]==='function')task=window[pg[4]]();
     else throw new Error('Page renderer not available');
     Promise.resolve(task).catch(fail);
   } catch(e){fail(e);}
   pgHead(t);
+  renderQuickTabs(t);
   shellClose();
-  window.scrollTo(0, 0);
+  window.scrollTo({top:0,left:0,behavior:'instant'});
   try { location.hash = t; } catch (e) {}
 }
 window.addEventListener('hashchange',()=>{const t=location.hash.slice(1)||'home';if(META&&CUR_TAB!==t)showTab(t);});
@@ -65,3 +103,9 @@ $('#run').addEventListener('click', async () => {
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
+
+// Keep desktop fixed navigation below the real sticky header, including wrap/font changes.
+const gbStickyHeader=document.querySelector('header.top');
+function gbSyncHeaderHeight(){if(gbStickyHeader)document.documentElement.style.setProperty('--gb-header-height',gbStickyHeader.offsetHeight+'px');}
+if(gbStickyHeader&&typeof ResizeObserver==='function')new ResizeObserver(gbSyncHeaderHeight).observe(gbStickyHeader);
+window.addEventListener('resize',gbSyncHeaderHeight);gbSyncHeaderHeight();

@@ -57,10 +57,24 @@ def additional_viewports(browser,url,pages):
             page.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
             page.goto(url,wait_until='domcontentloaded')
             page.wait_for_function("META !== null && S !== null")
+            # The intentional cold-launch overlay is not a navigation obstruction.
+            expect(page.locator("#splash")).to_be_hidden(timeout=10000)
             for tab in pages:
                 page.evaluate("(t)=>showTab(t)",tab)
                 pane=page.locator('#t-'+tab)
                 expect(pane).to_be_visible(timeout=10000)
+                expect(page.locator('#gbQuickBar')).to_be_visible()
+                assert 4<=page.locator('#gbQuickTabs button').count()<=5
+                # Legacy global nav CSS must not turn shortcuts into fixed bottom/sidebar navigation.
+                assert page.locator('#gbQuickTabs').get_attribute('role')=='navigation'
+                if not mobile:
+                    page.wait_for_function("""() => document.getElementById('side').getBoundingClientRect().top >= document.querySelector('header.top').getBoundingClientRect().bottom""")
+                assert page.evaluate("""() => {
+                    const q=document.getElementById('gbQuickTabs'), b=q.querySelector('button');
+                    const r=b.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                    return getComputedStyle(q).position!=='fixed' && r.top>=0 && r.bottom<=innerHeight && !!hit && b.contains(hit);
+                }"""),(profile,tab,'shortcut occluded')
+                assert page.evaluate("()=>Array.from(document.querySelectorAll('#gbQuickTabs button')).every(b=>b.dataset.quickTab!==CUR_TAB && b.dataset.quickTab!=='tune' && document.getElementById('t-'+b.dataset.quickTab))")
                 page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                 page.wait_for_timeout(180)
                 capture_visual(page,profile,tab)
@@ -407,7 +421,7 @@ def main():
                 page.evaluate("document.querySelector('#liq-fixture').remove();document.querySelector('#liq-basket-fixture').remove()")
                 print('TRADE DETAILS PASS: per-event and basket quantity/liquidity evidence',flush=True)
                 pages=page.evaluate("PAGES.map(p=>p[0])")
-                assert len(pages)==19
+                assert len(pages)==18 and 'tune' not in pages
                 for tab in pages:
                     page.evaluate("(t)=>showTab(t)",tab)
                     pane=page.locator('#t-'+tab)
@@ -423,7 +437,7 @@ def main():
                         page.evaluate("""() => {
                             S.cases[0].on=true; AIV4.res=null; renderAI();
                         }""")
-                        expect(pane.get_by_role('button',name='v4 বিশ্লেষণ চালান',exact=True)).to_have_count(1)
+                        expect(pane.get_by_role('button',name='বিশ্লেষণ চালান',exact=True)).to_have_count(1)
                         pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
                         expect(pane.get_by_text('আগে V4 বিশ্লেষণ চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
@@ -476,7 +490,23 @@ def main():
                 page.evaluate("location.hash='scan'")
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
                 assert not errors,errors
-                print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                # The shortcut is real navigation, not a second strategy instance.
+                page.evaluate("showTab('res')")
+                expect(page.locator('#gbQuickTabs button[data-quick-tab="build"]')).to_be_visible()
+                expect(page.locator('#gbComparison')).to_have_count(1)
+                assert page.locator('#t-tune').count()==0
+                page.evaluate("showTab('tune')")
+                expect(page.locator('#t-res')).to_be_visible()
+                draft_before=page.evaluate("JSON.stringify(S)")
+                result_before=page.locator('#t-res').inner_text()
+                page.locator('#gbQuickTabs button[data-quick-tab="build"]').click()
+                expect(page.locator('#t-build')).to_be_visible()
+                assert page.evaluate("JSON.stringify(S)")==draft_before
+                page.locator('#gbQuickTabs button[data-quick-tab="res"]').click()
+                expect(page.locator('#t-res')).to_be_visible()
+                assert page.locator('#t-res').inner_text()==result_before
+                print('CONTEXTUAL SHORTCUT PASS: backtest to Builder and back without resetting draft/results',flush=True)
+                print('ALL 18 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
                 page.close()
                 additional_viewports(browser,url,pages)
                 browser.close()
