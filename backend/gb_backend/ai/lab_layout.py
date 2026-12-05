@@ -184,7 +184,7 @@ def validate(layout):
                 groups.append(dict(id=gid,name=name,context=context(lab["kind"],g["context"])))
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             if "cells" in p:
@@ -198,6 +198,7 @@ def validate(layout):
                     if tool!=allowed:raise ValueError("invalid artifact scope")
                     item[field]=validator(p[field])
             if "collapsed" in p and type(p["collapsed"]) is not bool:raise ValueError("invalid collapsed state")
+            if "height" in p and (not isinstance(p["height"],str) or p["height"] not in ("compact","regular","tall")):raise ValueError("invalid panel height")
             if "group_id" in p:
                 if tool=="notes" or "context" in p or not isinstance(p["group_id"],str) or p["group_id"] not in gids:
                     raise ValueError("invalid linked group reference")

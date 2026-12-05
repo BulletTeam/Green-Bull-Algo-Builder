@@ -601,6 +601,59 @@ class MarketMixin:
         return dict(items=[dict(project_id=str(r["project_id"]),name=r["name"],revision=r["revision"],
                                 updated_at=r["updated_at"].isoformat()) for r in rows])
 
+    def lab_project_history(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        project=uuid.UUID(ident(body["project_id"]))
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current
+                         FROM gb_private.lab_projects WHERE owner_id=:u AND project_id=:p
+                         UNION ALL
+                         SELECT revision,name,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         WHERE owner_id=:u AND project_id=:p ORDER BY revision DESC LIMIT 65""",u=owner,p=project).mappings().all()
+            if not rows:raise Denied("not_found")
+        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat()) for r in rows])
+
+    def read_lab_project_revision(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.research_evidence import canonical
+        project=uuid.UUID(ident(body["project_id"]));rev=body["revision"]
+        if type(rev) is not int or not 1<=rev<2**53-1:raise ValueError("invalid revision")
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT name,revision,layout,updated_at AS saved_at,true AS current FROM gb_private.lab_projects
+                         WHERE owner_id=:u AND project_id=:p AND revision=:r
+                         UNION ALL
+                         SELECT name,revision,layout,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         WHERE owner_id=:u AND project_id=:p AND revision=:r""",u=owner,p=project,r=rev).mappings().first()
+            if row is None:raise Denied("not_found")
+        layout=self._authorized_lab_layout(token,row["layout"])
+        payload=dict(project_id=str(project),name=row["name"],revision=row["revision"],layout=layout,
+                     saved_at=row["saved_at"].isoformat(),live=False,execution_eligible=False)
+        return dict(payload,evidence_sha256=canonical(payload)[1],current=row["current"])
+
+    def lab_portfolio_import(self,token,body):
+        from gb_backend.ai.lab_layout import ident,selection
+        from gb_backend.ai.research_evidence import canonical
+        ids=body["holding_ids"]
+        if not isinstance(ids,list) or not 1<=len(ids)<=8:raise ValueError("select one to eight holdings")
+        ids=[uuid.UUID(ident(i)) for i in ids]
+        if len(set(ids))!=len(ids):raise ValueError("duplicate holding")
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT id,symbol,exchange,quantity,average_price,revision FROM gb_private.manual_holdings
+                         WHERE owner_id=:u AND id=ANY(:ids) ORDER BY exchange,symbol""",u=owner,ids=ids).mappings().all()
+            if len(rows)!=len(ids):raise Denied("not_found")
+        with localcontext() as ctx:
+            ctx.prec=48
+            costs=[r["quantity"]*r["average_price"] for r in rows];total=sum(costs)
+            if total<=0:raise ValueError("invalid holding basis")
+            members=[dict(exchange=r["exchange"],symbol=r["symbol"],weight=format((100*v/total).quantize(Decimal("0.01")),"f")) for r,v in zip(rows,costs)]
+            # A tiny holding must not silently receive an exaggerated weight.
+            members,_=selection("portfolio",members,None)
+        evidence=[dict(holding_id=str(r["id"]),symbol=r["symbol"],exchange=r["exchange"],quantity=str(r["quantity"]),
+                       average_price=str(r["average_price"]),revision=r["revision"],cost_basis=str(v)) for r,v in zip(rows,costs)]
+        result=dict(members=members,holdings=evidence,source="manual_unverified",basis="relative recorded cost basis, rounded to 0.01 percentage point; not current value",
+                    live=False,execution_eligible=False)
+        return dict(result,evidence_sha256=canonical(result)[1])
+
     def read_lab_project(self,token,body):
         from gb_backend.ai.lab_layout import ident
         project=uuid.UUID(ident(body["project_id"]))
@@ -630,6 +683,13 @@ class MarketMixin:
                 duplicate=q(c,"""SELECT 1 FROM gb_private.lab_projects WHERE owner_id=:u
                                    AND name=:n AND project_id<>:p""",u=owner,n=name,p=project).scalar()
                 if duplicate:raise Denied("project_name_exists")
+                if q(c,"SELECT count(*) FROM gb_private.lab_project_revisions WHERE owner_id=:u AND project_id=:p",u=owner,p=project).scalar_one()>=64:
+                    raise Denied("project_history_limit")
+                # The old revision is captured in the same transaction. A stale
+                # write rolls back both the archive and the attempted update.
+                q(c,"""INSERT INTO gb_private.lab_project_revisions(owner_id,project_id,revision,name,layout,saved_at)
+                      SELECT owner_id,project_id,revision,name,layout,updated_at FROM gb_private.lab_projects
+                      WHERE owner_id=:u AND project_id=:p AND revision=:r""",u=owner,p=project,r=rev)
                 new=q(c,"""UPDATE gb_private.lab_projects SET revision=revision+1,name=:n,
                            layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
                            WHERE owner_id=:u AND project_id=:p AND revision=:r RETURNING revision""",

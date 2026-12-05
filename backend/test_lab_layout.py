@@ -98,3 +98,11 @@ class LabTests(TestCase):
         b["groups"]=[dict(id=gid,name="Selected",context=dict(members=[],strategy=strategy))]
         b["panels"].append(dict(id=str(uuid4()),tool="payoff",wide=False,note="",group_id=gid))
         self.assertEqual(list(strategy_references(validate(dict(active=b["id"],labs=[b])))),[strategy])
+
+    def test_panel_height_bounds(self):
+        a=lab("stock")
+        a["panels"][0]["height"]="tall"
+        state=dict(active=a["id"],labs=[a])
+        self.assertEqual(validate(state),state)
+        a["panels"][0]["height"]="100000px"
+        with self.assertRaises(ValueError):validate(state)

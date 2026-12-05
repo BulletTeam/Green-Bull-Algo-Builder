@@ -81,6 +81,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
+        if hasattr(auth,'lab_project_history'):
+            post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
+            post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_portfolio_import'):
+            post_ops['/api/workspace/labs/portfolio/import']=('lab_portfolio_import',{'holding_ids'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
         if hasattr(auth,'lab_historical_options'):
