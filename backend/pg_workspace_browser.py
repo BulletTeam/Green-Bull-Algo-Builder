@@ -244,6 +244,32 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#researchMini svg")).to_have_count(1)
             expect(page.locator("#researchCrosshair")).to_contain_text("2026-01-06")
             expect(page.locator("#researchCrosshair")).to_contain_text("Volume Unavailable")
+            # The advanced chart uses the preloaded exact catalog data and
+            # persisted layout; no second historical query on opening.
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
+            page.evaluate("""()=>{window.storedFetchCount=0;window.storedOriginalFetch=window.fetch;
+              window.fetch=(...args)=>{if(String(args[0]).includes('/instrument/research'))window.storedFetchCount++;return window.storedOriginalFetch(...args);};}""")
+            page.locator("#instrumentExpand").click()
+            expect(page.locator("#storedAdvancedPanel")).to_be_visible()
+            expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
+            assert page.evaluate("window.storedFetchCount")==0
+            page.evaluate("window.fetch=window.storedOriginalFetch")
+            page.locator("#storedClear").click()
+            page.locator("#storedHorizontal").click()
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":100,"y":100})
+            assert page.evaluate("storedRenderer.drawings.length")==1
+            anchor=page.evaluate("storedRenderer.drawings[0].anchors[0]")
+            page.locator("#storedSave").click()
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Drawings saved")
+            page.locator("#storedGPU").click()
+            assert page.evaluate("storedRenderer.gpuWanted ? !!storedRenderer.gpu : storedRenderer.svg.querySelectorAll('[data-candle]').length===2")
+            if page.evaluate("storedRenderer.gpuWanted"):page.locator("#storedGPU").click()
+            page.locator("#advancedBack").click()
+            page.locator("#researchRefresh").click()
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
+            page.locator("#instrumentExpand").click()
+            assert page.evaluate("storedRenderer.drawings[0].anchors[0]")==anchor
+            page.locator("#advancedBack").click()
             expect(page.locator("#researchAIStatus")).to_contain_text("AI not connected")
             expect(page.locator("#researchAI")).to_contain_text("GB AI")
             page.locator("#gbResearchOpen").click()
@@ -335,6 +361,10 @@ def exercise_browser(pools,directory,root):
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("stored minutes")
             expect(page.locator("#labPanels")).to_contain_text("09:15")
+            expect(page.locator("#labChart [data-candle]").first).to_be_visible()
+            page.evaluate("window.indexSvg=labStoredRenderer.svg")
+            page.locator("#labChart select").select_option("300")
+            assert page.evaluate("labStoredRenderer.step===300000&&labStoredRenderer.svg===window.indexSvg")
             page.locator("#labExchange").select_option("NSE")
             page.locator("#labSymbol").fill("UNKNOWN")
             page.locator("#labForm button").click()
