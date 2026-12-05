@@ -216,6 +216,33 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        from gb_backend.ai.research_evidence import canonical
+        digest=lab_data["evidence_sha256"]
+        payload={k:v for k,v in lab_data.items() if k!="evidence_sha256"}
+        assert canonical(payload)[1]==digest
+        assert lab_data["advanced_evidence"]["distribution"]["samples"]==119
+        save=lab+"/save";read=lab+"/read";library=lab+"/library";compare=lab+"/compare"
+        body={"selection":selection,"evidence_sha256":digest}
+        assert c.post(save,json={**body,"report":payload}).status_code==400
+        assert c.post(save,json={**body,"evidence_sha256":"0"*64}).status_code==400
+        saved=c.post(save,json=body)
+        assert saved.status_code==200,saved.text
+        saved=saved.json()
+        assert c.post(save,json=body).json()==saved
+        assert len(c.get(library).json()["items"])==1
+        stored=c.post(read,json={"report_id":saved["report_id"]}).json()
+        assert stored["report"]==payload and stored["canonical_json"]==canonical(payload)[0]
+        comparison=c.post(compare,json={"left":{"symbol":"FIXTUREA","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}})
+        assert comparison.status_code==200,comparison.text
+        assert not comparison.json()["execution_eligible"]
+        assert c.post(compare,json={"left":{"symbol":"FIXTUREB","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}}).status_code==400
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(library).status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(library).json()["items"]==[]
+        assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
