@@ -54,6 +54,30 @@ def selection(kind,rows,strategy):
     elif strategy is not None:raise ValueError("invalid strategy context")
     return members,strategy
 
+def context(kind,value):
+    """An explicit selection override, not an observed-data snapshot."""
+    if not isinstance(value,dict) or set(value)-{"draft"}!={"members","strategy"}:
+        raise ValueError("invalid tool context")
+    members,strategy=selection(kind,value["members"],value["strategy"])
+    result=dict(members=members,strategy=strategy)
+    if "draft" in value:
+        if kind!="options":raise ValueError("invalid option scope")
+        from .lab_analytics import validate_draft
+        result["draft"]=validate_draft(value["draft"])
+    return result
+
+def strategy_references(layout):
+    """Every persisted reference, including pinned tools, must remain authorized."""
+    seen=set()
+    for lab in layout["labs"]:
+        for value in [lab]+[p["context"] for p in lab["panels"] if "context" in p]:
+            strategy=value["strategy"]
+            if strategy:
+                key=(strategy["strategy_id"],strategy["snapshot_hash"])
+                if key not in seen:
+                    seen.add(key)
+                    yield strategy
+
 def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
@@ -66,14 +90,19 @@ def validate(layout):
         if not isinstance(lab["panels"],list) or len(lab["panels"])>8:raise ValueError("too many tools")
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             if "cells" in p:
                 from .research_sheet import validate_cells
                 if tool!="sheet":raise ValueError("invalid sheet scope")
                 validate_cells(p["cells"])
-            pids.add(pid);panels.append(dict(p))
+            item=dict(p)
+            if "collapsed" in p and type(p["collapsed"]) is not bool:raise ValueError("invalid collapsed state")
+            if "context" in p:
+                if tool=="notes":raise ValueError("notes do not inherit market context")
+                item["context"]=context(lab["kind"],p["context"])
+            pids.add(pid);panels.append(item)
         item=dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels)
         if "draft" in lab:
             if lab["kind"]!="options":raise ValueError("invalid option scope")

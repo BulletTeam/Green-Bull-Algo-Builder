@@ -288,10 +288,24 @@ def exercise_market(pools,root):
         assert saved.json()=={"revision":1,"layout":state}
         assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
         assert c.get(dock+"/layout").json()==saved.json()
+        pid=str(uuid4())
+        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":state}
+        first=c.post(dock+"/projects/save",json=named)
+        assert first.status_code==200,first.text
+        assert first.json()["revision"]==1
+        assert c.post(dock+"/projects/save",json=named).status_code==400
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
+        assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
+        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
+        assert second.status_code==200 and second.json()["revision"]==2,second.text
+        assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.get(dock+"/layout").status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert c.get(dock+"/projects").json()=={"items":[]}
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200

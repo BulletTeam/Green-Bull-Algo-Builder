@@ -78,6 +78,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'lab_layout'):
         get_ops['/api/workspace/labs/layout']='lab_layout'
+        get_ops['/api/workspace/labs/projects']='lab_projects'
+        post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
+        post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
