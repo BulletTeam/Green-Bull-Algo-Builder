@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from desk_auth import Denied
-from instrument_research import summarize,MAX_BARS
+from instrument_research import summarize,MAX_BARS,chart_sma_series
 from research_risk import risk_metrics
 from . import financial_facts
 from gb_ai import parse_command, reply
@@ -448,6 +448,7 @@ class MarketMixin:
                "volume":str(x["volume"]) if x["volume"] is not None else None}
               for x in reversed(rows)]
         result.update(bars=bars,status="stored_history" if bars else "no_history",metrics={**summarize(bars[-MAX_BARS:]),**risk_metrics(bars[-MAX_BARS:])})
+        result["chart_sma"]=chart_sma_series(bars[-MAX_BARS:])
         return result
 
     def market_status(self,token):
