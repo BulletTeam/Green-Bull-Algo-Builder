@@ -1,7 +1,10 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
+from . import lab_dock
 HTML = """
 <div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
 <header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
+""" + lab_dock.HTML + """
+<h3>Standalone research and screener</h3>
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
@@ -34,7 +37,7 @@ CSS = """
 JS = """
 let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0;
 function clearLab(reset=false){
- if(reset)clearScan();
+ if(reset){clearScan();clearDock();}
  labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
  $('labEvidence').hidden=true;$('labEvidenceStatus').textContent='';$('labEvidenceViews').replaceChildren();$('labSave').disabled=true;$('labExport').disabled=true;
  if($('labDetail').open)$('labDetail').close();
@@ -387,3 +390,5 @@ $('researchLabOpen').onclick=()=>{
  $('deskResearch').scrollIntoView({block:'start'});$('labSymbol').focus({preventScroll:true});
 };
 """
+CSS += lab_dock.CSS
+JS += lab_dock.JS
