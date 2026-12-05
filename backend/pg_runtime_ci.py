@@ -1612,6 +1612,80 @@ def exercise_observed_orders(pools,u,v):
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 
+def exercise_batch01_schema(pools,u,v,instrument):
+    """Disposable PostgreSQL fixture: role restrictions, exact revision grants and coverage."""
+    from datetime import datetime,timezone,date
+    w=pools["workspace"]
+    stamp=datetime(2026,1,6,10,tzinfo=timezone.utc)
+    digest="a"*64
+    project,artifact,grant=uuid.uuid4(),uuid.uuid4(),uuid.uuid4()
+    with w.workspace(u) as c:
+        c.execute(text("""INSERT INTO gb_private.lab_projects
+          (owner_id,project_id,name,revision,layout) VALUES(:u,:p,'Schema fixture',1,'{}')"""),dict(u=u,p=project))
+        for rev in (1,2):
+            c.execute(text("""INSERT INTO gb_private.research_artifacts
+              (owner_id,project_id,artifact_id,revision,kind,name,project_revision,digest,payload)
+              VALUES(:u,:p,:a,:r,'checkpoint','Fixture',1,:d,'{}')"""),dict(u=u,p=project,a=artifact,r=rev,d=digest))
+        c.execute(text("""INSERT INTO gb_private.research_artifact_grants
+          (grant_id,owner_id,project_id,artifact_id,revision,recipient_id,expires_at)
+          VALUES(:g,:u,:p,:a,1,:v,clock_timestamp()+interval '1 hour')"""),dict(g=grant,u=u,p=project,a=artifact,v=v))
+        c.execute(text("""INSERT INTO gb_private.market_protection_revisions
+          (owner_id,revision,policy,digest) VALUES(:u,1,'{}',:d)"""),dict(u=u,d=digest))
+        assert c.execute(text("SELECT action_mode FROM gb_private.market_protection_revisions")).scalar_one()=="alert_only"
+    with w.workspace(v) as c:
+        assert c.execute(text("SELECT revision FROM gb_private.research_artifacts")).scalars().all()==[1]
+        assert c.execute(text("SELECT count(*) FROM gb_private.market_protection_revisions")).scalar_one()==0
+    with w.workspace(u) as c:
+        c.execute(text("UPDATE gb_private.research_artifact_grants SET revoked_at=clock_timestamp() WHERE grant_id=:g"),dict(g=grant))
+    with w.workspace(v) as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.research_artifacts")).scalar_one()==0
+    with w._engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_private.research_artifacts")).scalar_one()==0
+    def denied(pool_ctx, statement, params=None):
+        try:
+            with pool_ctx as c:
+                c.execute(text(statement),params or {})
+        except DBAPIError:
+            return
+        raise AssertionError("Schema permission/constraint unexpectedly accepted")
+    denied(w.workspace(u),"UPDATE gb_private.research_artifacts SET payload='{}'")
+    denied(w.workspace(u),"""INSERT INTO gb_private.market_protection_revisions
+      (owner_id,revision,policy,digest,action_mode) VALUES(:u,2,'{}',:d,'automatic_exit')""",dict(u=u,d=digest))
+    ingest,reader=pools["ingest"],pools["reader"]
+    terms=dict(i=instrument,t=stamp,d=digest,e=date(2026,1,29))
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.contract_revisions
+          (provider,contract_key,observed_at,underlying_id,exchange,kind,expiry,strike,lot_size,tick_size,evidence_digest)
+          VALUES('fixture','FIX-CE',:t,:i,'NSE','CE',:e,100,50,0.05,:d)"""),terms)
+        c.execute(text("""INSERT INTO gb_market.derivative_observations
+          (provider,contract_key,contract_observed_at,interval_start,interval_seconds,acquired_at,open,high,low,close)
+          VALUES('fixture','FIX-CE',:t,:t,60,:t+interval '1 minute',10,11,9,10)"""),dict(t=stamp))
+        c.execute(text("""INSERT INTO gb_market.coverage_receipts
+          (digest,dataset,provider,scope_key,from_day,through_day,observed_count,observed_at,evidence)
+          VALUES(:d,'derivative','fixture','FIX-CE',:day,:day,1,:t,'{}')"""),dict(d=digest,day=stamp.date(),t=stamp))
+    with reader.transaction() as c:
+        assert c.execute(text("SELECT lot_size FROM gb_market.contract_revisions WHERE contract_key='FIX-CE'")).scalar_one()==50
+        assert tuple(c.execute(text("SELECT open_interest,volume FROM gb_market.derivative_observations")).one())==(None,None)
+        assert tuple(c.execute(text("SELECT expected_count,missing_count FROM gb_market.coverage_receipts")).one())==(None,None)
+    denied(reader.transaction(),"DELETE FROM gb_market.contract_revisions")
+    denied(ingest.transaction(),"UPDATE gb_market.derivative_observations SET open_interest=0")
+    denied(ingest.transaction(),"""INSERT INTO gb_market.contract_revisions
+      (provider,contract_key,observed_at,underlying_id,exchange,kind,expiry,strike,lot_size,tick_size,evidence_digest)
+      VALUES('fixture','BAD',:t,:i,'NSE','CE',:e,NULL,50,0.05,:d)""",terms)
+    denied(ingest.transaction(),"""INSERT INTO gb_market.coverage_receipts
+      (digest,dataset,provider,scope_key,from_day,through_day,observed_count,expected_count,missing_count,observed_at,evidence)
+      VALUES(:d,'derivative','fixture','BAD',:day,:day,1,1,0,:t,'{}')""",
+      dict(d="b"*64,day=stamp.date(),t=stamp))
+    from database_inventory import postgres_inventory
+    inventory=postgres_inventory(reader,limit=1)
+    assert inventory["status"]=="ok",inventory
+    assert inventory["counts_are_estimates"] and not inventory["complete_history_verified"]
+    assert inventory["coverage"][0]["expected_count"] is None
+    assert inventory["coverage"][0]["scope_key"]=="FIX-CE"
+    assert inventory["total_relation_bytes"]>0
+    print("BATCH 01 SCHEMA: artifact grants, append-only contract evidence, unknown coverage and alert-only protection PASS",flush=True)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
@@ -1679,6 +1753,7 @@ def main():
             with pools["reader"].transaction() as c:c.execute(text("DELETE FROM gb_market.instruments"))
             raise AssertionError("Reader write accepted")
         except DBAPIError:pass
+        exercise_batch01_schema(pools,u,v,instrument)
         exercise_observed_orders(pools,u,v)
         from pg_workspace_ci import exercise_workspace
         exercise_workspace(pools,directory)

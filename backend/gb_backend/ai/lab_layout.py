@@ -164,15 +164,15 @@ def context(kind,value):
 
 def strategy_references(layout):
     """Every persisted reference, including pinned tools, must remain authorized."""
+    from .research_context import all_contexts
     seen=set()
-    for lab in layout["labs"]:
-        for value in [lab]+[p["context"] for p in lab["panels"] if "context" in p]+[g["context"] for g in lab.get("groups",[])]:
-            strategy=value["strategy"]
-            if strategy:
-                key=(strategy["strategy_id"],strategy["snapshot_hash"])
-                if key not in seen:
-                    seen.add(key)
-                    yield strategy
+    for value in all_contexts(layout):
+        strategy=value["strategy"]
+        if strategy:
+            key=(strategy["strategy_id"],strategy["snapshot_hash"])
+            if key not in seen:
+                seen.add(key)
+                yield strategy
 
 def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")

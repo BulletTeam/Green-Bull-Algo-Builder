@@ -27,6 +27,41 @@ class Tests(unittest.TestCase):
                 self.assertIn('COMMIT;', sql)
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
+    def test_all_revisions_form_one_linear_chain(self):
+        for name in ('core', 'market'):
+            revisions = list(ScriptDirectory.from_config(config_for(name)).walk_revisions())
+            self.assertEqual(len(revisions), int(HEADS[name].rsplit('_', 1)[1]))
+            for i, rev in enumerate(reversed(revisions), 1):
+                self.assertEqual(rev.revision, f'{name}_{i:03d}')
+                self.assertEqual(rev.down_revision, f'{name}_{i-1:03d}' if i > 1 else None)
+                with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
+                    rev.module.downgrade()
+
+    def test_new_schema_offline_ddl(self):
+        for name, tables in {
+            'core': ('research_artifacts','research_artifact_grants','alert_rule_revisions',
+                     'alert_evidence','notification_preferences','notification_delivery_attempts',
+                     'market_protection_revisions','chart_layout_revisions','backtest_receipts',
+                     'run_evidence_receipts'),
+            'market': ('instrument_reference_revisions','contract_revisions','derivative_observations',
+                       'session_calendar_revisions','market_event_revisions','coverage_receipts',
+                       'ingestion_jobs','ingestion_attempts'),
+        }.items():
+            output = io.StringIO()
+            command.upgrade(config_for(name, output=output), 'head', sql=True)
+            sql = output.getvalue()
+            schema = 'gb_private' if name == 'core' else 'gb_market'
+            for table in tables:
+                qualified = f'{schema}.{table}'
+                self.assertIn('CREATE TABLE ' + qualified, sql)
+                self.assertIn('REVOKE ALL ON ' + qualified + ' FROM PUBLIC', sql)
+                if name == 'core':
+                    self.assertIn('ALTER TABLE ' + qualified + ' FORCE ROW LEVEL SECURITY', sql)
+                else:
+                    self.assertIn('GRANT SELECT ON ' + qualified + ' TO gb_market_reader', sql)
+            if name == 'core':
+                self.assertIn("CHECK(action_mode='alert_only')", sql)
+
     def test_wrong_target(self):
         conn = Mock()
         conn.exec_driver_sql.return_value.scalar_one.return_value = 'postgres'

@@ -5,7 +5,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from database_inventory import build_report, inventory
+from database_inventory import build_report, inventory, file_sizes, postgres_inventory
+from config import load_settings
 
 
 class Tests(unittest.TestCase):
@@ -55,6 +56,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(result['market']['gb.db']['tables']['bars'], 2)
         self.assertEqual(result['core']['identity']['status'], 'missing')
         self.assertEqual(len(result['market']), 9)
+
+    def test_dangling_symlink_and_sizes(self):
+        link = self.home / 'missing-link.db'
+        link.symlink_to(self.home / 'missing.db')
+        self.assertEqual(inventory(link), {'status':'unsafe_path'})
+        self.assertIsNone(file_sizes(link)['total_bytes'])
+        self.create()
+        report = build_report(self.home,self.home/'app.db',self.home/'auth.db')
+        sizes = report['storage']['market']['gb.db']
+        self.assertEqual(sizes['database'],self.path.stat().st_size)
+        self.assertGreaterEqual(sizes['total_bytes'],sizes['database'])
+
+    def test_inventory_bounds_and_reader_scope(self):
+        from types import SimpleNamespace
+        for budget in (0,31,True,float('nan')):
+            with self.assertRaises(ValueError):
+                inventory(self.path,budget_seconds=budget)
+        with self.assertRaises(ValueError):
+            postgres_inventory(SimpleNamespace(service='workspace'))
+        with self.assertRaises(ValueError):
+            postgres_inventory(SimpleNamespace(service='reader'),limit=501)
+
+    def test_settings_are_bounded_non_secret_and_fail_closed(self):
+        env={'GB_HOME':str(self.home/'new-data'),'GB_PG_PORT':'5544',
+             'GB_DB_POOL_SIZE':'4','GB_MARKET_PORT':'8005','GB_LIVE_ORDERS':'true',
+             'GB_PASSWORD':'secret-marker'}
+        settings=load_settings(env)
+        self.assertEqual(settings.pg_port,5544)
+        self.assertEqual(settings.market_url,'http://127.0.0.1:8005')
+        self.assertEqual(settings.database_target('reader')['database'],'gb_market')
+        self.assertEqual(settings.database_target('workspace')['database'],'gb_core')
+        self.assertFalse(settings.live_orders_enabled)
+        self.assertNotIn('secret-marker',repr(settings))
+        self.assertFalse(settings.data_dir.exists())
+        for change in ({'GB_DB_POOL_SIZE':'5'},{'GB_PG_PORT':'0'},
+                       {'GB_MARKET_PORT':'8001'},{'GB_HOME':''}):
+            with self.assertRaises(ValueError):
+                load_settings(dict(env,**change))
+        with self.assertRaises(ValueError):
+            settings.database_target('admin')
 
     def test_wal_visible(self):
         with closing(sqlite3.connect(self.path)) as db:
