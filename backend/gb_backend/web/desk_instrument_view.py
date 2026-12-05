@@ -16,6 +16,7 @@ INSTRUMENT_HTML = """
 </section>
 <section id="instrumentAdvanced" hidden><button id="advancedBack" type="button">← Instrument</button><h2 id="advancedTitle"></h2>
 <p id="advancedDiagnosticNote">Read-only chart diagnostic. Enter an exact broker instrument token independently; no verified link to the selected instrument yet. Do not use this chart to infer order identity.</p>
+<section id="storedAdvancedPanel" class="research-card" hidden><h3>Stored historical chart</h3><p>PostgreSQL daily observations · SMA 20 / 50 from research engine · no verified live mapping</p><p id="storedChartStatus" role="status"></p><div id="storedChart"></div><div class="research-row"><button id="storedHorizontal" type="button" disabled>Horizontal line</button><button id="storedTrend" type="button" disabled>Trendline</button><button id="storedClear" type="button" disabled>Clear drawings</button><button id="storedSave" type="button" disabled>Save drawings</button><button id="storedGPU" type="button" aria-pressed="false">WebGL candles</button></div><p id="storedDrawingStatus" role="status"></p></section>
 <div id="advancedChartMount"></div>
 <div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
@@ -126,8 +127,58 @@ INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runP
 let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
 const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
 let researchRevision=0,researchData=null,researchRange=60;
+let storedRenderer=null,storedLayout=null,storedSaveBusy=false;
+function clearStoredHistory(){
+ storedRenderer?.clearData();storedRenderer=null;storedLayout=null;storedSaveBusy=false;$('storedChart').replaceChildren();
+ $('storedAdvancedPanel').hidden=true;$('storedChartStatus').textContent='';$('storedDrawingStatus').textContent='';
+ $('storedGPU').setAttribute('aria-pressed','false');storedDrawingControls();
+}
+function storedDrawingControls(){
+ for(const id of ['storedHorizontal','storedTrend','storedClear','storedSave'])$(id).disabled=!storedRenderer?.bars.length||!storedLayout||storedSaveBusy;
+}
+function renderStoredHistory(){
+ if($('instrumentAdvanced').hidden||runChartSelection||!instrumentSelection)return;
+ $('storedAdvancedPanel').hidden=false;
+ const r=researchData;
+ if(!r||r.symbol!==instrumentSelection.symbol||r.exchange!==instrumentSelection.exchange||!r.instrument?.id||!r.bars.length){
+  $('storedChartStatus').textContent=r?'No stored price history available':'Preparing stored history…';storedDrawingControls();return;
+ }
+ if(!storedRenderer)storedRenderer=new DeskCandleChart($('storedChart'));
+ storedRenderer.updateStored(r);
+ if(storedLayout?.instrument_id===r.instrument.id&&!storedRenderer.layoutLoaded){
+  storedRenderer.setDrawings(storedLayout.drawings);storedRenderer.layoutLoaded=true;
+ }
+ $('storedChartStatus').textContent=r.bars.length+' cached daily observations · '+r.source.replaceAll('_',' ')+' · Not live';
+ storedDrawingControls();
+}
+async function preloadStoredDrawings(r,gen,rev){
+ if(!r.instrument?.id||!r.bars.length)return;
+ try{
+  const layout=await api('/api/workspace/charts/drawings/read',{instrument_id:r.instrument.id});
+  if(gen!==epoch||rev!==researchRevision||researchData!==r)return;
+  if(layout.instrument_id!==r.instrument.id||!Array.isArray(layout.drawings))throw Error('Invalid chart layout scope');
+  storedLayout=layout;
+  $('storedDrawingStatus').textContent='Saved drawings loaded';renderStoredHistory();
+ }catch(e){if(gen===epoch&&rev===researchRevision){$('storedDrawingStatus').textContent=e.message;storedDrawingControls();}}
+}
+$('storedHorizontal').onclick=()=>{storedRenderer?.beginDrawing('horizontal');$('storedDrawingStatus').textContent='Tap chart to anchor horizontal price; then save.';};
+$('storedTrend').onclick=()=>{storedRenderer?.beginDrawing('trendline');$('storedDrawingStatus').textContent='Tap two distinct chart timestamps; then save.';};
+$('storedClear').onclick=()=>{storedRenderer?.setDrawings([]);$('storedDrawingStatus').textContent='Drawings cleared locally; save to persist.';};
+$('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU();$('storedGPU').setAttribute('aria-pressed',String(storedRenderer.gpuWanted));$('storedChartStatus').textContent=storedRenderer.gpuWanted?'WebGL candle layer requested · stored data only':'SVG candle layer · stored data only';};
+$('storedSave').onclick=async()=>{
+ if(!storedRenderer||!storedLayout||storedSaveBusy)return;
+ const gen=epoch,rev=researchRevision,renderer=storedRenderer,layout=storedLayout;
+ storedSaveBusy=true;storedDrawingControls();
+ try{
+  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings:renderer.drawings});
+  if(gen!==epoch||rev!==researchRevision||renderer!==storedRenderer)return;
+  if(saved.instrument_id!==layout.instrument_id||saved.revision!==layout.revision+1)throw Error('Invalid saved drawing revision');
+  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision;
+ }catch(e){if(gen===epoch&&rev===researchRevision)$('storedDrawingStatus').textContent=e.message+' · Refresh instrument before retrying';}
+ finally{if(gen===epoch&&rev===researchRevision){storedSaveBusy=false;storedDrawingControls();}}
+};
 function clearResearch(){
- researchRevision++;researchData=null;researchRange=60;
+ researchRevision++;researchData=null;researchRange=60;clearStoredHistory();
  for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
@@ -155,7 +206,7 @@ function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('re
 async function loadInstrumentResearch(){
  if(!instrumentSelection||$('instrumentHome').hidden)return;
  const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
- researchData=null;$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+ researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
  $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
  try{
   const r=await api('/api/workspace/instrument/research',selection);
@@ -168,7 +219,7 @@ async function loadInstrumentResearch(){
   const fields=[['last_observation_change_pct','Last observed change %'],['change_5_observations_pct','5-observation return %'],['change_20_observations_pct','20-observation return %'],['sma20','SMA 20'],['sma50','SMA 50'],['rsi14','RSI 14'],['range20_high','20-observation high'],['range20_low','20-observation low']];
   for(const [key,label] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchMetrics').append(box);}
   for(const [key,label] of [['atr14','ATR 14'],['bollinger20_upper','BB 20 upper'],['bollinger20_mid','BB 20 middle'],['bollinger20_lower','BB 20 lower'],['return_volatility20_pct','20-return volatility %'],['sample_max_drawdown_pct','Sample max drawdown %']]){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchRiskMetrics').append(box);}
-  researchChart();
+  researchChart();renderStoredHistory();preloadStoredDrawings(r,gen,rev);
  }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
 }
 $('researchRefresh').onclick=loadInstrumentResearch;
@@ -190,7 +241,7 @@ function showInstrumentPage(id){
  if(id!=='instrumentAdvanced')clearChart();
  ticketRevision++;hideInstrumentPages();$(id).hidden=false;
  $('workspace').classList.add('instrument-open');
- if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced chart diagnostic';$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
+ if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced Chart · '+instrumentSelection.symbol;renderStoredHistory();$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
  else restoreChartMount();
 }
 function openInstrument(item){
@@ -279,7 +330,7 @@ function clearRunChart(){
  runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer=null;runChartRoute=null;
  $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
  $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
- $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;
+ $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;$('storedAdvancedPanel').hidden=true;
  $('advancedTradeActions').hidden=false;$('advancedBack').textContent='← Instrument';
 }
 let runPayoffScenario={run:null,spot:0,iv:0,day:0};
@@ -610,7 +661,7 @@ function openRunChart(item){
  backToWorkspace();runChartSelection=item;
  hideInstrumentPages();$('instrumentAdvanced').hidden=false;$('workspace').classList.add('instrument-open');
  $('advancedTitle').textContent='Advanced Chart · '+item.instrument+' · '+(item.name||item.run_id);
- $('advancedBack').textContent='← Trading';$('advancedDiagnosticNote').hidden=true;$('advancedChartMount').hidden=true;
+ $('advancedBack').textContent='← Trading';$('advancedDiagnosticNote').hidden=true;$('advancedChartMount').hidden=true;$('storedAdvancedPanel').hidden=true;
  $('advancedTradeActions').hidden=true;$('advancedRunPanel').hidden=false;
  $('runStreamPanel').hidden=item.execution_mode==='live';readRunChart();
 }
