@@ -1110,6 +1110,32 @@ class MarketMixin:
         self._admin_market_reader(token)
         return result
 
+    def _derivative_archive_read(self,token,fn,*args):
+        reader=self._admin_market_reader(token)
+        result=fn(reader,*args)
+        self._admin_market_reader(token)
+        return result
+
+    def derivative_archive_status(self,token):
+        from .derivative_reader import overview
+        return self._derivative_archive_read(token,overview)
+
+    def derivative_archive_catalog(self,token,body):
+        from .derivative_reader import catalog
+        return self._derivative_archive_read(token,catalog,body)
+
+    def derivative_archive_inspect(self,token,body):
+        from .derivative_reader import inspect
+        return self._derivative_archive_read(token,inspect,body)
+
+    def derivative_archive_bars(self,token,body):
+        from .derivative_reader import bars
+        return self._derivative_archive_read(token,bars,body)
+
+    def derivative_archive_receipt(self,token,body):
+        from .derivative_reader import receipt
+        return self._derivative_archive_read(token,receipt,body)
+
     def market_action_search(self,token,body):
         from .market_inspector import action_search
         result=action_search(self._admin_market_reader(token),body)

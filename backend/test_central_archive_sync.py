@@ -123,3 +123,53 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(r["state"],"source_empty")
         self.assertEqual(r["observations"],0)
         self.assertIsNone(r["sha256"])
+
+    def test_derivative_opt_in_preserves_existing_checkpoints(self):
+        old=sync.initial_state(self.settings)
+        old["lanes"]["catalog"]=dict(cursor=None,next_at=123,failures=0,last_state="imported")
+        old["next_lane"]=1
+        extended=sync.config(dict(self.settings,datasets=self.settings["datasets"]+list(sync.DERIVATIVE_LANES)),TODAY)
+        migrated=sync.validate_state(old,extended)
+        self.assertEqual(migrated["lanes"],old["lanes"])
+        self.assertEqual(migrated["next_lane"],1)
+        self.assertNotEqual(migrated["settings_digest"],old["settings_digest"])
+        self.assertEqual(sync.validate_state(migrated,extended),migrated)
+        with self.assertRaises(ValueError):sync.validate_state(old,dict(extended,reserve_bytes=2*10**9))
+
+    def test_derivative_recent_and_history_split(self):
+        settings=sync.config(dict(self.settings,datasets=list(sync.DERIVATIVE_LANES)),TODAY)
+        for lane in sync.DERIVATIVE_LANES:
+            cursor=sync.first_cursor(lane,settings,TODAY)
+            if lane.endswith("_recent"):
+                self.assertEqual(cursor["first"],"2026-11-06")
+                self.assertEqual(cursor["end"],"2026-12-05")
+                self.assertEqual(sync.finished_delay(lane),900)
+            else:
+                self.assertEqual(cursor["first"],"2026-01-01")
+                self.assertEqual(cursor["end"],"2026-11-05")
+            self.assertIn(sync.dataset(lane),("dhan_history","upstox_futures","upstox_options"))
+            sync.validate_cursor(lane,cursor,settings,TODAY)
+
+    def test_real_derivative_lane_page_and_terminal_cursor(self):
+        from test_derivative_archive import fixture_options
+        p=self.home/"gb_opt.db"
+        fixture_options(p)
+        settings=sync.config(dict(self.settings,datasets=["upstox_options_recent"]),TODAY)
+        cursor=sync.first_cursor("upstox_options_recent",settings,TODAY)
+        plan,scope,nxt=sync.step_plan(self.home,"upstox_options_recent",cursor,settings,TODAY)
+        self.assertEqual(plan["identity"]["option_type"],"CE")
+        self.assertEqual(len(plan["observations"]),4)
+        self.assertEqual(nxt["after"],dict(key=1,time=None))
+        plan,scope,nxt=sync.step_plan(self.home,"upstox_options_recent",nxt,settings,TODAY)
+        self.assertEqual(plan["identity"]["option_type"],"PE")
+        self.assertEqual(plan["observations"],[])
+        self.assertIsNotNone(nxt)
+        plan,scope,nxt=sync.step_plan(self.home,"upstox_options_recent",nxt,settings,TODAY)
+        self.assertIsNone(plan)
+        self.assertIsNone(nxt)
+
+    def test_missing_derivative_source_not_complete(self):
+        settings=sync.config(dict(self.settings,datasets=["dhan_history_recent"]),TODAY)
+        cursor=sync.first_cursor("dhan_history_recent",settings,TODAY)
+        with self.assertRaises(FileNotFoundError):
+            sync.step_plan(self.home,"dhan_history_recent",cursor,settings,TODAY)

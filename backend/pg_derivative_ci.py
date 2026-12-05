@@ -1,0 +1,149 @@
+"""Disposable PostgreSQL end-to-end acceptance for provider archive evidence."""
+from copy import deepcopy
+import datetime as dt
+import sqlite3
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from starlette.testclient import TestClient
+
+from desk_identity_api import create_app
+from pg_identity import PgIdentity
+from gb_backend.database import derivative_plans as plans,derivative_store as store,derivative_reader as reader
+from gb_backend.database.reference_plans import digest,session_row,report as reference_report
+from gb_backend.database.reference_store import apply_reference
+from test_derivative_archive import FIRST,LAST,URL,fixture_dhan,fixture_options,fixture_futures,pages,epoch
+
+
+def reject(fn):
+    try:fn()
+    except ValueError:return
+    raise AssertionError("invalid derivative evidence accepted")
+
+
+def verify_receipt(r):
+    assert r["evidence_sha256"]==digest({k:v for k,v in r.items() if k!="evidence_sha256"})
+
+
+def catalog_scope(**filters):
+    return dict({"archive":None,"identity_kind":None,"underlying":None,"instrument_kind":None,
+                 "expiry":None,"security_id":None,"after":None},**filters)
+
+
+def exercise_derivatives(pools,root):
+    ingest=pools["ingest"];read=pools["reader"]
+    dhan=root/"dhan-fixture.db";keys=fixture_dhan(dhan)
+    option=root/"option-fixture.db";n=fixture_options(option,large=True)
+    future=root/"future-fixture.db";fixture_futures(future)
+    imported={}
+    for path,archive in ((dhan,"dhan"),(option,"upstox_option"),(future,"upstox_future_proxy")):
+        for p in pages(path,archive,limit=200):
+            r=plans.report(p)
+            reject(lambda:store.apply_plan(read,p,r["sha256"]))
+            reject(lambda:store.apply_plan(ingest,p,"wrong"))
+            assert store.apply_plan(ingest,p,r["sha256"])["state"]=="imported"
+            assert store.apply_plan(ingest,p,r["sha256"])["state"]=="already_imported"
+            imported.setdefault(p["identity"]["series_id"],[]).append(p)
+    assert len(imported)==6
+    by_kind={}
+    for sid,group in imported.items():
+        i=group[0]["identity"]
+        by_kind[(i["archive"],i["source_key"])]=sid
+    df=by_kind[("dhan",keys["future"])]
+    dr=by_kind[("dhan",keys["rolling"])]
+    de=by_kind[("dhan",keys["empty"])]
+    oc=by_kind[("upstox_option","NSE_FO|101|27-11-2026")]
+    op=by_kind[("upstox_option","NSE_FO|102|27-11-2026")]
+    fv=by_kind[("upstox_future_proxy","N50")]
+    with read.transaction() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_market.derivative_observations")).scalar_one()==n+9
+        assert c.execute(text("SELECT count(*) FROM gb_market.derivative_source_jobs")).scalar_one()==3
+    # A genuinely new Dhan acquisition is append-only; identical source
+    # acquisition timestamp with different OHLC is a conflict.
+    original=imported[df][0]
+    first_ts=original["observations"][0]["ts"]
+    changed=deepcopy(original);changed["observations"][0]["close"]="103.00000000"
+    reject(lambda:store.apply_plan(ingest,changed,plans.report(changed)["sha256"]))
+    with sqlite3.connect(dhan) as c:
+        c.execute("UPDATE bars SET c=103,fetched_at=fetched_at+60 WHERE series_id=? AND ts=?",(keys["future"],first_ts))
+    revised=next(p for p in pages(dhan,"dhan") if p["identity"]["source_key"]==keys["future"])
+    assert store.apply_plan(ingest,revised,plans.report(revised)["sha256"])["state"]=="imported"
+    with read.transaction() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_market.derivative_observations")).scalar_one()==n+10
+    # Legacy option archive cannot invent an acquisition revision to overwrite
+    # an earlier imported observation. Even metadata changes fail closed.
+    bad=deepcopy(imported[oc][0]);bad["observations"][0]["close"]="103.00000000"
+    reject(lambda:store.apply_plan(ingest,bad,plans.report(bad)["sha256"]))
+    bad=deepcopy(imported[oc][0]);i=bad["identity"]
+    from gb_backend.database.derivative_identity import upstox_option_identity
+    bad["identity"]=upstox_option_identity(i["source_key"],i["underlying"],i["expiry"],i["strike"],i["option_type"],
+                                           1,130,i["metadata"]["trading_symbol"])
+    reject(lambda:store.apply_plan(ingest,bad,plans.report(bad)["sha256"]))
+    # Explicit reviewed derivative session grid, not equity-calendar substitution.
+    calendar=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",scope=dict(first=FIRST,last=LAST),
+                  observations=[session_row("NSE_FNO",FIRST,"open",URL,[("09:15","09:20",URL)]),
+                                session_row("NSE_FNO",LAST,"closed",URL,[])])
+    apply_reference(ingest,calendar,reference_report(calendar)["sha256"])
+    summary=reader.overview(read)
+    assert sum(x["series"] for x in summary["series"])==6 and not summary["coverage_verified"]
+    catalog=reader.catalog(read,catalog_scope(archive="upstox_option",underlying="N50",expiry=LAST))
+    verify_receipt(catalog)
+    assert {x["identity"]["series_id"] for x in catalog["items"]}=={oc,op}
+    assert any(x["last_ts"] is None for x in catalog["items"])
+    rolling=reader.catalog(read,catalog_scope(archive="dhan",security_id="13"))
+    assert rolling["items"][0]["relative_selector"] and rolling["items"][0]["identity"]["series_id"]==dr
+    scope=dict(series_id=df,first=FIRST,last=LAST,as_of=None)
+    current=reader.bars(read,dict(scope,after=None))
+    assert current["items"][0]["close"]=="103.00000000"
+    cutoff=dt.datetime.fromtimestamp(original["observations"][0]["revision_epoch"],dt.timezone.utc).isoformat()
+    previous=reader.bars(read,dict(scope,as_of=cutoff,after=None))
+    assert previous["items"][0]["close"]=="102.00000000"
+    assert previous["items"][0]["observed_at"]==cutoff
+    for r in (current,previous):verify_receipt(r)
+    d=reader.inspect(read,scope)
+    verify_receipt(d)
+    assert d["quality"]["days"][0]["grid"]["missing_ranges"]==[[557,558]]
+    assert d["quality"]["days"][0]["oi_changes"]["net_change_units"]=="15"
+    assert d["jobs"]["items"][0]["status"]=="received" and not d["jobs"]["coverage_verified"]
+    assert reader.inspect(read,dict(scope,series_id=de))["quality"]["observations"]==0
+    assert reader.inspect(read,dict(scope,series_id=dr))["quality"]["days"][0]["oi_changes"]["net_change_units"] is None
+    proxy=reader.inspect(read,dict(scope,series_id=fv))
+    assert proxy["quality"]["days"][0]["prices"]["close"] is None and proxy["future_proxy"]
+    opt=reader.bars(read,dict(scope,series_id=oc,after=None))
+    assert len(opt["items"])==500 and opt["next"] is not None
+    assert opt["items"][1]["volume"]=="9007199254740993"
+    assert opt["items"][0]["oi_zero_ambiguous"] and opt["items"][0]["observed_at"] is None
+    second=reader.bars(read,dict(scope,series_id=oc,after=opt["next"]))
+    assert len(second["items"])==n-500 and second["next"] is None
+    assert second["items"][0]["ts"]>opt["items"][-1]["ts"]
+    assert reader.inspect(read,dict(scope,series_id=oc))["quality"]["observations"]==n
+    reject(lambda:reader.bars(read,dict(scope,series_id=oc,as_of=cutoff,after=None)))
+    r=reader.receipt(read,dict(digest=opt["items"][0]["batch_digest"]))
+    verify_receipt(r)
+    assert r["series_id"]==oc and r["source_scope"]["source_native_key"]==1
+    for pool,sql in ((read,"DELETE FROM gb_market.derivative_observations"),
+                     (ingest,"UPDATE gb_market.derivative_observations SET oi=0"),
+                     (ingest,"DELETE FROM gb_market.derivative_series"),
+                     (read,"DELETE FROM gb_market.derivative_batches"),
+                     (ingest,"DELETE FROM gb_market.derivative_source_jobs")):
+        try:
+            with pool.transaction() as c:c.execute(text(sql))
+        except DBAPIError:pass
+        else:raise AssertionError("archive write privilege escaped append-only role")
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=read)
+    origin="https://desk.example";base="/api/admin/data-center/derivatives"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        assert c.get(base).status_code==401
+        for name,status in (("alice",403),("owner",200)):
+            assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
+            assert c.get(base).status_code==status
+            assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
+            assert c.post(base+"/inspect",json=scope).status_code==status
+            assert c.post(base+"/bars",json=dict(scope,after=None)).status_code==status
+            assert c.post(base+"/receipt",json=dict(digest=opt["items"][0]["batch_digest"])).status_code==status
+            if name=="owner":
+                assert c.post(base+"/bars",json=dict(scope,after=None,owner_id="foreign")).status_code==400
+                assert c.post(base+"/inspect",json=dict(scope,series_id="f"*64)).status_code==400
+                assert c.post(base+"/inspect",json=dict(scope,series_id=oc,as_of=cutoff)).status_code==400
+                assert c.post(base+"/catalog",json=dict(catalog_scope(),security_id="13")).status_code==400
+            assert c.post("/api/auth/logout",json={}).status_code==200
+    print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)

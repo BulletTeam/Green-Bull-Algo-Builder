@@ -1291,6 +1291,43 @@ def exercise_browser(pools,directory,root):
             page.get_by_role("button",name="Search archived actions",exact=True).click()
             expect(page.locator("#marketActionResult")).to_contain_text("Dividend")
             expect(page.locator("#marketActionResult")).to_contain_text("historical ISIN and adjustment factors are not inferred")
+            page.get_by_role("button",name="Refresh derivative archive coverage",exact=True).click()
+            expect(page.locator("#derivativeOverview")).to_contain_text("continuous_future_proxy")
+            page.locator("#derivativeSource").select_option("upstox_option")
+            page.get_by_role("button",name="Search derivative archive",exact=True).click()
+            page.get_by_role("button",name="Inspect N50 2026-11-27 26000.00000000 CE",exact=True).click()
+            expect(page.locator("#derivativeIdentity")).to_contain_text("Archive identity retained")
+            expect(page.locator("#derivativeAsOf")).to_be_disabled()
+            page.locator("#derivativeFirst").fill("2026-11-26")
+            page.locator("#derivativeLast").fill("2026-11-27")
+            page.get_by_role("button",name="Inspect derivative observations",exact=True).click()
+            expect(page.locator("#derivativeReadStatus")).to_have_text("Loaded 500 stored bar observations")
+            expect(page.locator("#derivativeBars")).to_contain_text("9007199254740993")
+            expect(page.locator("#derivativeBars")).to_contain_text("legacy zero ambiguous")
+            expect(page.locator("#derivativeSummary")).to_contain_text("502 observations")
+            expect(page.locator("#derivativeSummary")).to_contain_text("nominal_grid_difference")
+            with page.expect_download() as derivative_download:
+                page.locator("#derivativeBars").get_by_role("button",name="Export exact JSON evidence",exact=True).click()
+            with open(derivative_download.value.path(),encoding="utf-8") as stream:
+                derivative_page=market_json.load(stream)
+            assert derivative_page["evidence_sha256"]==market_digest({k:v for k,v in derivative_page.items() if k!="evidence_sha256"})
+            page.locator("#derivativeBars").get_by_text("Import batch receipts for these rows",exact=True).click()
+            page.locator("#derivativeBars").get_by_role("button",name="Read receipt "+derivative_page["items"][0]["batch_digest"][:16],exact=True).click()
+            expect(page.locator("#derivativeReceipt")).to_contain_text("row attempts")
+            with page.expect_download() as derivative_xlsx:
+                page.get_by_role("button",name="Export derivative summary Excel",exact=True).click()
+            import zipfile as derivative_zip
+            with derivative_zip.ZipFile(derivative_xlsx.value.path()) as archive:
+                assert archive.testzip() is None
+                assert "xl/worksheets/sheet7.xml" in archive.namelist()
+            page.get_by_role("button",name="Next derivative bar page",exact=True).click()
+            expect(page.locator("#derivativeReadStatus")).to_have_text("Loaded 2 stored bar observations")
+            expect(page.locator("#derivativeBarsNext")).to_be_hidden()
+            page.locator("#derivativeSource").select_option("upstox_future_proxy")
+            expect(page.locator("#derivativeSelected")).to_be_hidden()
+            page.get_by_role("button",name="Search derivative archive",exact=True).click()
+            page.get_by_role("button",name="Inspect N50 nearest-month volume/OI proxy",exact=True).click()
+            expect(page.locator("#derivativeIdentity")).to_contain_text("exact expiry and OHLC are not available")
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()

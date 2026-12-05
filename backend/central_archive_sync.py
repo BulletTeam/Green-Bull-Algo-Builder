@@ -22,9 +22,12 @@ from zoneinfo import ZoneInfo
 
 from gb_backend.database import pg_market,pg_index_minutes,reference_plans,reference_store
 from gb_backend.database.financial_facts import DATASETS
+from gb_backend.database import derivative_plans,derivative_store
 
 IST=ZoneInfo("Asia/Kolkata")
-LANES=("catalog","daily_recent","daily_history","financial","index_minute","calendar","actions","universe")
+BASE_LANES=("catalog","daily_recent","daily_history","financial","index_minute","calendar","actions","universe")
+DERIVATIVE_LANES=tuple(derivative_plans.LANE_ARCHIVE)
+LANES=BASE_LANES+DERIVATIVE_LANES
 MAX_CHECKPOINT=32768
 MIN_FREE=1_000_000_000
 DEFAULT_RESERVE=5_000_000_000
@@ -119,7 +122,15 @@ def validate_state(state,settings):
     if not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"} or state["version"]!=1:
         raise ValueError("invalid checkpoint")
     if state["settings_digest"]!=reference_plans.digest(settings):
-        raise ValueError("configuration changed; explicit checkpoint reset required")
+        # The one supported configuration extension retains all old lane
+        # cursors and is recoverable if the process stops after config rename.
+        old_settings=dict(settings,datasets=[x for x in settings["datasets"] if x in BASE_LANES])
+        if (not all(x in settings["datasets"] for x in DERIVATIVE_LANES)
+                or not old_settings["datasets"]
+                or state["settings_digest"]!=reference_plans.digest(old_settings)
+                or not set(state["lanes"])<=set(old_settings["datasets"])):
+            raise ValueError("configuration changed; explicit checkpoint reset required")
+        state=dict(state,settings_digest=reference_plans.digest(settings))
     bounded_int(state["next_lane"],0,len(settings["datasets"])-1)
     if not isinstance(state["lanes"],dict) or not set(state["lanes"])<=set(settings["datasets"]):
         raise ValueError("invalid checkpoint lanes")
@@ -137,6 +148,9 @@ def source_path(home,lane):
     names={"catalog":"gb_equity.db","daily_recent":"gb_equity.db","daily_history":"gb_equity.db",
            "financial":"gb_normalized.db","index_minute":"gb.db","calendar":"gb_gaps.db",
            "actions":"gb_actions.db","universe":"gb_equity.db"}
+    if lane in DERIVATIVE_LANES:
+        archive=derivative_plans.LANE_ARCHIVE[lane]
+        return home/{"dhan":"gb_dhan.db","upstox_option":"gb_opt.db","upstox_future_proxy":"gb.db"}[archive]
     return home/names[lane]
 
 
@@ -148,8 +162,8 @@ def first_cursor(lane,settings,today):
     first=iso(settings["first"])
     last=today-timedelta(days=1)
     recent=max(first,last-timedelta(days=29))
-    if lane=="daily_recent":first=recent
-    elif lane=="daily_history":last=recent-timedelta(days=1)
+    if lane=="daily_recent" or lane in DERIVATIVE_LANES and lane.endswith("_recent"):first=recent
+    elif lane=="daily_history" or lane in DERIVATIVE_LANES:last=recent-timedelta(days=1)
     elif lane=="financial":last=today
     if lane=="catalog":return {}
     if lane in ("actions","universe"):return dict(after=None)
@@ -173,7 +187,9 @@ def validate_cursor(lane,cursor,settings,today):
     first,end=iso(cursor["first"]),iso(cursor["end"])
     if not iso(settings["first"])<=first<=end<=today or (lane!="financial" and end>=today):
         raise ValueError("checkpoint dates out of bounds")
-    if cursor["after"] is not None:pg_market.isin_valid(cursor["after"])
+    if lane in DERIVATIVE_LANES:
+        derivative_plans.cursor_value(derivative_plans.LANE_ARCHIVE[lane],cursor["after"])
+    elif cursor["after"] is not None:pg_market.isin_valid(cursor["after"])
     if lane=="index_minute":bounded_int(cursor["index"],0,len(pg_index_minutes.INSTRUMENTS)-1)
 
 
@@ -215,9 +231,16 @@ def step_plan(home,lane,cursor,settings,today):
         plan=reference_plans.universe_plan(path,cursor["after"])
         return plan,plan["scope"],dict(after=plan["next"]) if plan["next"] else None
     first,end=iso(cursor["first"]),iso(cursor["end"])
-    width=90 if lane=="financial" else 30 if lane in ("daily_recent","index_minute") else 366
+    width=90 if lane=="financial" else 30 if lane in ("daily_recent","index_minute") or lane.endswith("_recent") else 366
     last=min(end,first+timedelta(days=width-1))
     scope=dict(first=first.isoformat(),last=last.isoformat())
+    if lane in DERIVATIVE_LANES:
+        archive=derivative_plans.LANE_ARCHIVE[lane]
+        plan,next_key=derivative_plans.read_page(path,archive,scope["first"],scope["last"],cursor["after"],today=today)
+        if plan is not None:
+            scope.update(archive=archive,series_id=plan["identity"]["series_id"],after=cursor["after"])
+        nxt=dict(cursor,after=next_key) if next_key is not None else advance_window(cursor,last)
+        return plan,scope,nxt
     if lane=="calendar":
         plan=reference_plans.calendar_plan(path,scope["first"],scope["last"],today=today)
         return plan,scope,advance_window(cursor,last)
@@ -242,11 +265,18 @@ def step_plan(home,lane,cursor,settings,today):
 
 
 def dataset(lane):
+    if lane in DERIVATIVE_LANES:return derivative_plans.ARCHIVE_LANE[derivative_plans.LANE_ARCHIVE[lane]]
     return "daily" if lane.startswith("daily_") else lane
 
 
 def apply(pool,lane,plan):
     if plan is None:return dict(state="source_empty",observations=0,sha256=None)
+    if lane in DERIVATIVE_LANES:
+        info=derivative_plans.report(plan)
+        result=derivative_store.apply_plan(pool,plan,info["sha256"])
+        if result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]:
+            raise ValueError("derivative receipt mismatch")
+        return result
     if lane=="index_minute":adapter=pg_index_minutes
     elif lane in ("calendar","actions","universe"):adapter=reference_plans
     else:adapter=pg_market
@@ -265,6 +295,7 @@ def retry_delay(failures):
 
 
 def finished_delay(lane):
+    if lane in DERIVATIVE_LANES:return 900 if lane.endswith("_recent") else 86400
     return {"catalog":86400,"daily_recent":900,"daily_history":86400,
             "financial":86400,"index_minute":3600,"calendar":86400,
             "actions":3600,"universe":86400}[lane]
@@ -331,11 +362,12 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command",choices=("sync","status","init","reset-checkpoint"))
+    p.add_argument("command",choices=("sync","status","init","reset-checkpoint","enable-derivatives"))
     p.add_argument("--home",type=Path,default=Path(os.environ.get("GB_HOME",str(Path.home()/"greenbull-data"))))
     p.add_argument("--directory",type=Path)
     p.add_argument("--port",type=int,default=5433)
     p.add_argument("--first")
+    p.add_argument("--include-derivatives",action="store_true",help="explicitly enable large derivative archive lanes on init")
     p.add_argument("--confirm-local",action="store_true")
     a=p.parse_args(argv)
     home=a.home.expanduser()
@@ -347,7 +379,7 @@ def main(argv=None):
             if not a.confirm_local or not a.first:raise ValueError("explicit first date and local confirmation required")
             home.mkdir(parents=True,exist_ok=True)
             if config_path.exists() or config_path.is_symlink():raise ValueError("existing configuration preserved")
-            settings=config(dict(version=1,first=a.first,datasets=list(LANES),reserve_bytes=DEFAULT_RESERVE,steps_per_cycle=16),today)
+            settings=config(dict(version=1,first=a.first,datasets=list(LANES if a.include_derivatives else BASE_LANES),reserve_bytes=DEFAULT_RESERVE,steps_per_cycle=16),today)
             atomic_write(config_path,settings)
             print(json.dumps(dict(state="configured",settings=settings),sort_keys=True));return 0
         settings=config(read_private(config_path),today)
@@ -356,6 +388,18 @@ def main(argv=None):
                                   paused=(home/".pg_archive_sync.pause").exists() or (home/".central_sync.pause").exists()),sort_keys=True))
             return 0
         with worker_lock(home/".pg_archive_sync.lock"):
+            if a.command=="enable-derivatives":
+                if not a.confirm_local:raise ValueError("explicit derivative archive opt-in required")
+                # Validate old settings and checkpoint before extending. A crash
+                # between these writes is handled by validate_state above.
+                current=config(read_private(config_path),today)
+                state=validate_state(read_private(path),current)
+                updated=config(dict(current,datasets=list(dict.fromkeys(current["datasets"]+list(DERIVATIVE_LANES)))),today)
+                state["settings_digest"]=reference_plans.digest(updated)
+                atomic_write(config_path,updated)
+                atomic_write(path,state)
+                print(json.dumps(dict(state="derivatives_enabled",settings=updated,live=False),sort_keys=True))
+                return 0
             if a.command=="reset-checkpoint":
                 if not a.confirm_local:raise ValueError("explicit checkpoint reset required")
                 atomic_write(path,initial_state(settings))
