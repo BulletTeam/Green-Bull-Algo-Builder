@@ -22,6 +22,42 @@ def exercise_workspace(pools,directory):
         def post(c,path,data,status=200):
             r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
             return r.json()
+        # Real PostgreSQL incident lifecycle and private, idempotent delivery.
+        # Health samples below are explicit fault-injection fixtures, not host measurements.
+        from gb_backend.reliability.guardian import CHECKS,record_cycle,deliver_notices
+        guardian="/api/admin/guardian"
+        assert a.get(guardian).status_code==403
+        with client() as anonymous:assert anonymous.get(guardian).status_code==401
+        healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
+        record_cycle(pools["identity"],healthy)
+        assert o.get(guardian).json()["supervisor_state"]=="observed"
+        warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
+        record_cycle(pools["identity"],warning)
+        deliver_notices(pools["identity"],pools["workspace"])
+        incident=next(x for x in o.get(guardian).json()["incidents"] if x["check_id"]=="disk" and not x["resolved_at"])
+        incident_id=incident["incident_id"]
+        post(a,guardian+"/acknowledge",{"incident_id":incident_id},403)
+        first=post(o,guardian+"/acknowledge",{"incident_id":incident_id})
+        assert post(o,guardian+"/acknowledge",{"incident_id":incident_id})==first
+        critical={**healthy,"disk":dict(state="critical",evidence={"free_bytes":1000000,"interval_seconds":30})}
+        record_cycle(pools["identity"],critical)
+        record_cycle(pools["identity"],critical)
+        record_cycle(pools["identity"],healthy)
+        deliver_notices(pools["identity"],pools["workspace"])
+        deliver_notices(pools["identity"],pools["workspace"])
+        updated=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
+        assert updated["resolved_at"] and updated["critical_seen"] and updated["critical_delivery"]
+        assert updated["occurrences"]==3 and updated["acknowledged_at"]
+        notices="/api/workspace/notifications/list"
+        owner_events=[x for x in post(o,notices,{"before":None})["items"] if x["category"]=="system" and incident_id in x["event_id"]]
+        assert len(owner_events)==3 and {x["severity"] for x in owner_events}=={"warning","critical","info"}
+        assert not any(x["category"]=="system" for x in post(a,notices,{"before":None})["items"])
+        assert o.get(guardian).json()["pending_delivery"]==0
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_health SET sampled_at=clock_timestamp()-interval '10 minutes'"))
+        assert o.get(guardian).json()["supervisor_state"]=="stale"
+        record_cycle(pools["identity"],healthy)
+        assert o.get(guardian).json()["supervisor_state"]=="observed"
         library="/api/workspace/strategies"
         settings={"general":{"tf":1,"capital":12345},"ind":{"ema":20},"cases":[{"name":"A","legs":[{"action":"BUY","lots":2}]}]}
         body={"name":"Shared fixture","instrument":"N50","settings":settings}
