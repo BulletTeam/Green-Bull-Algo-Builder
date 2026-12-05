@@ -103,3 +103,9 @@ $('#run').addEventListener('click', async () => {
   if (res) { LASTRUN = JSON.stringify(S); renderResults(res); showTab('res'); }
 });
 window.addEventListener('resize', () => { if (!$('#t-res').hidden) { drawEq(); if (SCAT_REDRAW) SCAT_REDRAW(); } });
+
+// Keep desktop fixed navigation below the real sticky header, including wrap/font changes.
+const gbStickyHeader=document.querySelector('header.top');
+function gbSyncHeaderHeight(){if(gbStickyHeader)document.documentElement.style.setProperty('--gb-header-height',gbStickyHeader.offsetHeight+'px');}
+if(gbStickyHeader&&typeof ResizeObserver==='function')new ResizeObserver(gbSyncHeaderHeight).observe(gbStickyHeader);
+window.addEventListener('resize',gbSyncHeaderHeight);gbSyncHeaderHeight();
