@@ -437,18 +437,27 @@ class MarketMixin:
         return dict(items=[dict(r,exchange=exchange) for r in rows])
 
     def lab_data(self,token,body):
-        from gb_backend.ai.lab_layout import selection,portfolio
+        from gb_backend.ai.lab_layout import selection,portfolio,benchmark_selection
         kind=body["kind"]
         members,strategy=selection(kind,body["members"],body["strategy"])
+        reference=benchmark_selection(kind,body.get("benchmark"))
         with self.identity.transaction() as c:self.principal(c,token)
         if kind=="options":
             review=self.review_strategy_revision(token,strategy) if strategy else None
             return dict(kind=kind,review=review,live=False,execution_eligible=False)
         results=[self.instrument_research(token,m) for m in members]
         from gb_backend.ai.lab_analytics import portfolio_extras
-        return dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
-                    extras=portfolio_extras(members,results),
-                    live=False,execution_eligible=False,snapshot_atomic=False)
+        report=dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
+                    extras=portfolio_extras(members,results),live=False,execution_eligible=False,snapshot_atomic=False)
+        if kind=="portfolio":
+            from gb_backend.ai.portfolio_benchmark import comparison
+            benchmark=None
+            if reference:
+                benchmark=next((r for r in results if r["exchange"]==reference["exchange"] and r["symbol"]==reference["symbol"]),None)
+                if benchmark is None:benchmark=self.instrument_research(token,reference)
+            report["comparison"]=comparison(members,results,reference,benchmark)
+        with self.identity.transaction() as c:self.principal(c,token)
+        return report
 
     def lab_evidence(self,token,body):
         from gb_backend.ai.lab_layout import selection

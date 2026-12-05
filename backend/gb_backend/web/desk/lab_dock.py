@@ -59,9 +59,9 @@ function clearDock(){
 }
 function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();}
 function dockTouch(){dockMutation++;dockRemember();}
-function dockContext(l=dockCurrent()){return {kind:l.kind,members:l.members,strategy:l.strategy};}
+function dockContext(l=dockCurrent()){const value={kind:l.kind,members:l.members,strategy:l.strategy};if(l.kind==='portfolio'&&l.benchmark)value.benchmark=l.benchmark;return value;}
 function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
-function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;return structuredClone(value);}
+function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;if(l.benchmark)value.benchmark=l.benchmark;return structuredClone(value);}
 function dockPin(p,l){delete p.group_id;p.context=dockCapture(l);dockChange();}
 function dockGroups(host,l){
  const row=node('div','');row.className='dock-controls';
@@ -109,7 +109,7 @@ function dockSelector(l){
   }),results);return;
  }
  host.append(node('h4',l.kind==='portfolio'?'Add to Portfolio':'Add Instrument'),dockButton('Reverse Market Search',()=>deskQuickGo('advancedScreener')));
- if(l.kind==='portfolio')dockImportHoldings(host,l);
+ if(l.kind==='portfolio'){dockImportHoldings(host,l);dockBenchmark(host,l);}
  const row=node('div','');row.className='dock-controls';
  const ex=node('select','');for(const e of ['NSE','BSE'])ex.append(new Option(e,e));ex.setAttribute('aria-label','Lab exchange');
  const prefix=node('input','');prefix.maxLength=40;prefix.placeholder='Search catalog symbol';prefix.setAttribute('aria-label','Catalog symbol prefix');
@@ -125,6 +125,25 @@ function dockSelector(l){
   if(l.kind==='portfolio'){const w=node('input','');w.type='number';w.min='0.01';w.max='100';w.step='0.01';w.value=m.weight;w.setAttribute('aria-label',m.symbol+' relative research weight');w.onchange=()=>{if(w.checkValidity()&&w.value!==''){m.weight=w.value;dockChange();}else w.value=m.weight;};member.append(node('span','Relative weight'),w);}
   member.append(dockButton('Remove '+m.symbol,()=>{l.members=l.members.filter(x=>x!==m);dockChange();}));host.append(member);
  }
+}
+function dockBenchmark(host,l){
+ const row=node('div','');row.className='dock-controls';
+ const exchange=node('select','');for(const e of ['NSE','BSE'])exchange.append(new Option(e,e));
+ exchange.setAttribute('aria-label','Benchmark exchange');
+ const symbol=node('input','');symbol.maxLength=40;symbol.placeholder='Benchmark symbol prefix';symbol.setAttribute('aria-label','Benchmark symbol prefix');
+ const results=node('div','');results.className='dock-controls';let generation=0;
+ const search=dockButton('Find benchmark',async()=>{
+  const req=++generation,gen=epoch;results.textContent='Searching benchmark catalog…';
+  try{const r=await api('/api/workspace/labs/catalog',{exchange:exchange.value,prefix:symbol.value.trim().toUpperCase()});
+   if(gen!==epoch||req!==generation||!results.isConnected||dockCurrent()!==l)return;
+   results.replaceChildren();for(const m of r.items)results.append(dockButton('Use benchmark '+m.symbol,()=>{l.benchmark={exchange:m.exchange,symbol:m.symbol};dockChange();}));
+   if(!r.items.length)results.textContent='No catalog matches';
+  }catch(e){if(gen===epoch&&req===generation&&results.isConnected)results.textContent=e.message;}
+ });
+ symbol.oninput=exchange.onchange=()=>{generation++;results.replaceChildren();};
+ host.append(node('h4','Portfolio benchmark'),node('p',l.benchmark?'Selected '+l.benchmark.exchange+':'+l.benchmark.symbol:'Optional comparison instrument · stored price-only evidence, not a certified index return.'));
+ if(l.benchmark)host.append(dockButton('Remove benchmark',()=>{delete l.benchmark;dockChange();}));
+ row.append(exchange,symbol,search);host.append(row,results);
 }
 function dockImportHoldings(host,l){
  const list=node('div',''),status=node('p','Copy selected manual holdings as relative recorded-cost research weights. Holdings are not edited or verified broker positions.');let selected=new Set();
@@ -244,6 +263,13 @@ function dockFill(data,l,panels=l.panels){
   }else if(p.tool==='performance'){
    const r=data.portfolio;host.append(node('p','Fixed initial weights; no rebalancing. Common observation dates: '+r.common_days),node('p','Observed return (%) '+(r.return_pct??'Unavailable')+' · Drawdown (%) '+(r.drawdown_pct??'Unavailable')));
    labTable(host,['Common date','Research index (base 100)'],r.series.map(x=>[x.day,x.value]));
+   const c=data.comparison;if(c){
+    host.append(node('h4',c.reference?'Benchmark comparison · '+c.reference.exchange+':'+c.reference.symbol:'Observed interval risk'),node('p',c.method));
+    labTable(host,['Measure','Value'],[['Evidence state',c.state],['Common observations',c.common_days],['Aligned basket return (%)',c.return_pct],['Benchmark return (%)',c.benchmark_return_pct],['Excess return (pp)',c.excess_return_pp],['Aligned drawdown (%)',c.drawdown_pct],['Basket interval volatility (%)',c.observed_interval_volatility_pct],['Benchmark interval volatility (%)',c.benchmark_interval_volatility_pct],['Tracking error per interval (%)',c.tracking_error_per_interval_pct]]);
+    labTable(host,['Instrument','Observations','First','Last','Evidence'],c.coverage.map(x=>[x.exchange+':'+x.symbol+(x.role?' (benchmark)':''),x.observations,x.first_day,x.last_day,x.status]));
+    if(c.reference)labTable(host,['Day','Basket base 100','Benchmark base 100','Difference'],c.series.map(x=>[x.day,x.basket,x.benchmark,x.difference]));
+    host.append(node('p','Evidence SHA-256 '+c.evidence_sha256));
+   }
   }
  }
 }

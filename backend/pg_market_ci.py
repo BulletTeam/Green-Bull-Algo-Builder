@@ -305,6 +305,17 @@ def exercise_market(pools,root):
         assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
         assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
         assert float(result.json()["extras"]["concentration"]["hhi"])==1
+        benchmark=dict(exchange="NSE",symbol="FIXTUREB")
+        bench_body={"kind":"portfolio","members":members,"strategy":None,"benchmark":benchmark}
+        benchmark_result=c.post(dock+"/data",json=bench_body)
+        assert benchmark_result.status_code==200,benchmark_result.text
+        comparison=benchmark_result.json()["comparison"]
+        assert comparison["reference"]==benchmark and comparison["common_days"]==120
+        assert comparison["excess_return_pp"]=="0.0000" and comparison["tracking_error_per_interval_pct"]=="0.0000"
+        assert c.post(dock+"/data",json={**bench_body,"kind":"stock"}).status_code==400
+        missing=c.post(dock+"/data",json={**bench_body,"benchmark":dict(exchange="NSE",symbol="NOTFOUND")})
+        assert missing.status_code==200 and missing.json()["comparison"]["return_pct"] is None
+        state["labs"][0]["benchmark"]=benchmark
         sheet_body={"kind":"portfolio","members":members,"cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)","B2":"=B1*2","C1":"=D1","D1":"=C1"}}
         sheet=c.post(dock+"/sheet",json=sheet_body)
         assert sheet.status_code==200,sheet.text
