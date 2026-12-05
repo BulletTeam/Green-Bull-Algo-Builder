@@ -87,6 +87,14 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         if not row:raise Denied("authentication_required")
         return row
 
+    def market_stress_preview(self,token,body):
+        from gb_backend.reliability.stress import evaluate_snapshot,DEFAULT_WARNING,DEFAULT_CRITICAL
+        warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        snapshot=self.groww_chart_snapshot(token,body)
+        return dict(evaluate_snapshot(snapshot,warning=warning,critical=critical),
+                    instrument=snapshot.get("instrument"),source_scope="existing_chart_diagnostic",
+                    observer_enabled=hasattr(self,"stress_thresholds"),live_orders_enabled=False)
+
     def guardian_status(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
