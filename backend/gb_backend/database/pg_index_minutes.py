@@ -140,3 +140,23 @@ def research_minutes(pool, instrument, days, today):
                 buckets=intraday_cycles(rows),chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
+
+def setup_scan_minutes(pool,instrument,start,end):
+    """Read only the exact stored instrument and closed date window; never fill gaps."""
+    if instrument not in INSTRUMENTS or type(start) is not dt.date or type(end) is not dt.date or not 0<=(end-start).days<7:
+        raise ValueError("invalid setup scan archive scope")
+    if pool is None:
+        from desk_auth import Denied
+        raise Denied("market_service_unavailable")
+    lo,hi=(start-EPOCH).days*1440,((end-EPOCH).days+1)*1440
+    cap=((end-start).days+1)*375
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
+            ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,lo=lo,hi=hi,cap=cap+1)).mappings().all()
+    if len(rows)>cap:raise ValueError("archive exceeds nominal minute bounds")
+    if any(type(r["minute"]) is not int or not lo<=r["minute"]<hi or not 555<=r["minute"]%1440<930 for r in rows):
+        raise ValueError("invalid archived minute identity")
+    return [dict(minute=r["minute"],**{k:str(r[k]) if r[k] is not None else None
+                for k in ("open","high","low","close","volume")}) for r in rows]

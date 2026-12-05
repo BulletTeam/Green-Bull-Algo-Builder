@@ -203,6 +203,7 @@ async function libraryMutation(path,payload,button){
   const result=await api('/api/workspace/strategies/'+path,payload);
   if(gen!==epoch)return;
   $('libraryStatus').textContent=path==='archive'?'Strategy archived. Existing runs and history retained.':(path==='visibility'?'Visibility saved':'Saved private strategy')+' · Code '+result.code;
+  if(path==='archive'||path==='save'||path==='import')resetSetupScan();
   if(path==='import')$('libraryImport').reset();
   if(path==='save'){$('librarySave').reset();builderDraftStaged=false;}
   await refreshTradingRuns();

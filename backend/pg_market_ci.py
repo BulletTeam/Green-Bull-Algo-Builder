@@ -413,6 +413,28 @@ def exercise_market(pools,root):
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         scan="/api/workspace/scans"
+        strategy_scope="/api/workspace/strategies"
+        setup=scan+"/strategy-setup"
+        setup_settings={"general":{"tf":5,"fresh":False},"ind":{},"cases":[{"name":"CI spot","entry":[{"l":"close","op":"above","r":"number","num":100}]}]}
+        setup_saved=c.post(strategy_scope+"/save",json={"name":"CI setup evidence","instrument":"FIN","settings":setup_settings})
+        assert setup_saved.status_code==200,setup_saved.text
+        setup_item=setup_saved.json()
+        setup_body={k:setup_item[k] for k in ("strategy_id","snapshot_hash")}
+        setup_body.update(start="2025-10-01",end="2025-10-01")
+        setup_response=c.post(setup,json=setup_body)
+        assert setup_response.status_code==200,setup_response.text
+        setup_result=setup_response.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert setup_result==seal_page(setup_result) and not setup_result["execution_eligible"]
+        assert setup_result["instrument"]=="FIN" and setup_result["scope"]=="spot_entry_condition_only"
+        assert setup_result["method"]=="builder_session_local_v2"
+        assert setup_result["cases"][0]["entry_conditions"][0]["num"]=="100.0"
+        assert setup_result["cases"][0]["entry_conditions"][0]["mul"]=="1.0"
+        assert c.post(setup,json={**setup_body,"snapshot_hash":"z"*64}).status_code==400
+        assert c.post(setup,json={**setup_body,"end":"2025-10-08"}).status_code==400
+        assert setup_result["days"][0]["cases"][0]["state"]=="missing_or_incomplete_nominal_session"
+        assert c.post(setup,json={**setup_body,"snapshot_hash":"0"*64}).status_code==404
+        assert c.post(setup,json={**setup_body,"instrument":"N50"}).status_code==400
         criteria={"exchange":"NSE","as_of":None,"filters":{"group":"all","children":[
             {"left":{"field":"close","offset":0},"op":"gt","right":{"number":"200"}},
             {"left":{"field":"sma20","offset":0},"op":"lt","right":{"field":"close","offset":0}}]}}
@@ -503,13 +525,17 @@ def exercise_market(pools,root):
         assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.get(scan+"/library").status_code==401
+        assert c.post(setup,json=setup_body).status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(strategy_scope+"/archive",json={"strategy_id":setup_item["strategy_id"],"visibility_revision":setup_item["visibility_revision"]}).status_code==200
+        assert c.post(setup,json=setup_body).status_code==404
         recovered=next(r for r in c.get(scan+"/library").json()["items"] if r["scan_id"]==historical_id)
         assert recovered["criteria"]==saved_historical.json()["criteria"]
         assert recovered["digest"]==saved_historical.json()["digest"]

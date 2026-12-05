@@ -8,9 +8,16 @@ from pathlib import Path
 from .pg_strategy_library import export_owned
 from desk_auth import Denied
 
-def review(c,owner,strategy_id,revision):
+def owned_revision(c,owner,strategy_id,revision):
+    """Resolve an exact active owner-scoped immutable saved revision."""
+    if not isinstance(revision,str) or len(revision)!=64 or any(c not in "0123456789abcdef" for c in revision):
+        raise Denied("invalid_strategy")
     saved=export_owned(c,owner,strategy_id)
     if saved["snapshot_hash"]!=revision:raise Denied("not_found")
+    return saved
+
+def review(c,owner,strategy_id,revision):
+    saved=owned_revision(c,owner,strategy_id,revision)
     settings=saved["settings"]
     if not settings["cases"]:raise Denied("invalid_strategy")
     # Reuse the same locked one-minute normalization as confirmed run review.

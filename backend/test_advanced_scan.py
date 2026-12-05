@@ -137,3 +137,11 @@ class AdvancedScanTests(TestCase):
             history_transitions(newer,[dict(old[0],state="invalid")],"2025-10-05")
         with self.assertRaises(ValueError):
             history_transitions([dict(newer[0],day=None)],old,"2025-10-05")
+
+    def test_integral_band_width_canonicalizes_for_browser_evidence(self):
+        from gb_backend.ai.advanced_scan import indicator_operand
+        from gb_backend.ai.research_evidence import canonical
+        a=indicator_operand(dict(indicator="bb_upper",params={"period":20,"width":2.0},offset=0))
+        b=indicator_operand(dict(indicator="bb_upper",params={"period":20,"width":2},offset=0))
+        self.assertIs(type(a["params"]["width"]),int)
+        self.assertEqual(canonical(a),canonical(b))

@@ -56,4 +56,26 @@ def exercise_minutes(pools,root):
     stress=r["stress_replay"]
     assert stress["samples"]==480 and stress["counts"]["normal"]==480
     assert not stress["live"] and not stress["execution_eligible"] and not stress["events"]
+    from gb_backend.database.pg_index_minutes import setup_scan_minutes
+    from gb_backend.strategy.setup_scan import scan
+    saved={"strategy_id":"archive-fixture","snapshot_hash":"a"*64,"instrument":"N50",
+           "settings":{"general":{"tf":5,"fresh":False,"win_from":"09:20","win_to":"09:30"},"ind":{},
+                       "cases":[{"name":"Observed close","entry":[{"l":"close","op":"above","r":"number","num":23000}]}]}}
+    stored=setup_scan_minutes(pools["reader"],"N50",days[0],days[0])
+    assert len(stored)==375 and stored[0]["close"] is not None
+    result=scan(saved,stored,days[0],days[0],engine=gb)
+    assert result["days"][0]["cases"][0]["matches"]==3 and not result["execution_eligible"]
+    assert result["days"][0]["cases"][0]["samples"][0]["conditions"][0]["state"]=="match"
+    assert result["cases"][0]["entry_conditions"][0]["num"]=="23000.0"
+    assert "volume" in result["supported_sources"] and "rsi" not in result["supported_sources"]
+    volume_saved=dict(saved,settings={"general":{"tf":5,"fresh":False,"win_from":"09:20","win_to":"09:30"},
+         "ind":{},"cases":[{"entry":[{"l":"volume","op":"above","r":"number","num":49}]}]})
+    volume_result=scan(volume_saved,stored,days[0],days[0],engine=gb)
+    assert volume_result["days"][0]["cases"][0]["matches"]==3
+    assert volume_result["days"][0]["cases"][0]["samples"][0]["conditions"][0]["left"]=="50.0"
+    incomplete_rows=setup_scan_minutes(pools["reader"],"BN",days[0],days[0])
+    assert len(incomplete_rows)==374
+    result=scan(dict(saved,instrument="BN"),incomplete_rows,days[0],days[0],engine=gb)
+    assert result["days"][0]["cases"][0]["state"]=="missing_or_incomplete_nominal_session"
+    assert setup_scan_minutes(pools["reader"],"FIN",days[0],days[0])==[]
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
