@@ -112,7 +112,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-06-12** — Timestamp/price anchored drawings and user-scoped layout persistence; exact coordinate remapping across timeframes, pan, zoom, resize, session gaps and replay.
 - [ ] **GB-06-13** — Warm instrument preloading, lazy history, bounded cache and device resources; measure p50/p95/p99 delivery/render latency, smooth 60 FPS where supported, verify warm switch without network wait and Android responsiveness.
 
-**GB-06 implementation evidence (PR #161, partial):** Previous persistent-renderer head passed Integrated 47480958218 and Android 47480958130. New candidate derives six display timeframes from a bounded authorized one-minute observation cache and switches locally; fresh CI pending. PostgreSQL historical aggregation, incremental transport, chart parity and measured Android acceptance remain open. Do not tick these items yet.
+**GB-06 implementation evidence (PR #161, partial):** Renderer-only head passed Integrated 47480958218 and Android 47480958130. Observed-minute cache projects six local timeframes; Integrated 47481865449 failed on the old four-option browser assertion (corrected), Android 47481865455 passed. New candidate adds authorized 100 ms in-memory diagnostic stream sampling and current-only delta frames with bounded reauthorization windows; tests added, fresh CI pending. PostgreSQL historical master, run/all-provider transport, full chart parity and measured Android performance remain open. Do not tick these items yet.
 
 ## 07 — GB AI and memory
 
