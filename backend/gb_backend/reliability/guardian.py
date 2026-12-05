@@ -97,10 +97,11 @@ def record_cycle(identity,samples):
                 c.execute(text("""UPDATE gb_identity.guardian_incidents SET resolved_at=clock_timestamp()
                     WHERE check_id=:check AND resolved_at IS NULL"""),p)
             else:
-                c.execute(text("""INSERT INTO gb_identity.guardian_incidents(incident_id,check_id,severity,evidence)
-                    VALUES(:id,:check,:state,CAST(:evidence AS jsonb))
+                c.execute(text("""INSERT INTO gb_identity.guardian_incidents(incident_id,check_id,severity,evidence,critical_seen)
+                    VALUES(:id,:check,:state,CAST(:evidence AS jsonb),:state='critical')
                     ON CONFLICT(check_id) WHERE resolved_at IS NULL DO UPDATE SET
                     severity=EXCLUDED.severity,evidence=EXCLUDED.evidence,last_seen=clock_timestamp(),
+                    critical_seen=gb_identity.guardian_incidents.critical_seen OR EXCLUDED.critical_seen,
                     occurrences=gb_identity.guardian_incidents.occurrences+1"""),dict(p,id=uuid4()))
 
 def deliver_notices(identity,workspace):
@@ -112,13 +113,13 @@ def deliver_notices(identity,workspace):
     with identity.transaction() as c:
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
         if owner is None:return
-        rows=c.execute(text("""SELECT incident_id,check_id,severity,resolved_at,opened_delivery,resolved_delivery
+        rows=c.execute(text("""SELECT incident_id,check_id,severity,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
             FROM gb_identity.guardian_incidents
-            WHERE NOT opened_delivery OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
+            WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
             ORDER BY first_seen LIMIT 16""")).mappings().all()
     for r in rows:
-        for phase in ("opened","resolved"):
-            if r[phase+"_delivery"] or (phase=="resolved" and r["resolved_at"] is None):continue
+        for phase in ("opened","critical","resolved"):
+            if r[phase+"_delivery"] or (phase=="resolved" and r["resolved_at"] is None) or (phase=="critical" and not r["critical_seen"]):continue
             # Owner authorization is checked again and held during the scoped insert.
             with identity.transaction() as c:
                 active=c.execute(text("""SELECT uid FROM gb_identity.users
@@ -129,10 +130,10 @@ def deliver_notices(identity,workspace):
                         (owner_id,event_id,category,severity,execution_mode,message)
                         VALUES(:u,:id,'system',:severity,'informational',:message) ON CONFLICT DO NOTHING"""),
                         dict(u=owner,id="guardian:"+str(r["incident_id"])+":"+phase,
-                             severity="info" if phase=="resolved" else ("critical" if r["severity"]=="critical" else "warning"),
+                             severity="info" if phase=="resolved" else ("critical" if phase=="critical" else "warning"),
                              message="System observation: "+r["check_id"]+" "+phase))
                 # Fixed identifiers, not external input.
-                column="opened_delivery" if phase=="opened" else "resolved_delivery"
+                column={"opened":"opened_delivery","critical":"critical_delivery","resolved":"resolved_delivery"}[phase]
                 c.execute(text("UPDATE gb_identity.guardian_incidents SET "+column+"=true WHERE incident_id=:id"),
                           dict(id=r["incident_id"]))
 
