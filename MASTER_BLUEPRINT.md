@@ -548,3 +548,9 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 Quantity research is now a separate explicit model inside the existing portfolio selector and dock panels, not a duplicate workspace or an execution engine. Supports copied manual quantities/entry costs, research-only positions, optional cash and benchmark, common-date valuation and return attribution, user-assumed sector concentration, covariance-based risk contribution, per-member shock branches and evidence exports. Master, saved projects, pinned and linked contexts preserve the book. Missing cost, incomplete positions, absent aligned prices and zero variance are explicitly unavailable. Existing relative-weight models remain separate.
 
 Still open: verified sector classifications, larger portfolios, authoritative broker portfolio verification, full end-to-end device/production acceptance. Exact new-head CI is required before any completion claims. No checkboxes changed.
+
+### GB-03-16/21/22 — options expiry-risk and sensitivity research
+
+Options master terms now bind explicit research roles, lot assumptions, per-leg entry/exit costs, named scenario changes and bounded sensitivity grids to the selected exact draft identities. Existing Toolbox panels expose terminal maximum profit/loss, unbounded tail directions, isolated roots and zero intervals, mixed-expiry standalone envelopes, cost-aware canonical theoretical P&L, role attribution and per-leg branch evidence. Master, pinned and linked contexts retain exact terms; JSON/XLSX receipts preserve inputs and limitations.
+
+Provider-certified historical contract identity, actual observed premiums, verified lot/tick data, settlement/margin, complete saved strategy contract mapping and device/runtime acceptance remain unresolved. No new completion checkboxes.

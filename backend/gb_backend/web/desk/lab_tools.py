@@ -59,6 +59,7 @@ function dockOptionMaster(host,l){
    const r=await api('/api/workspace/labs/options/model',{draft});
    if(gen!==epoch||rev!==dockSelectionRequest||!box.isConnected)return;
    if(r.model_only!==true)throw Error('Invalid model response');
+   if(!riskSameLegs(l.draft,draft))delete l.risk_terms;
    l.draft=draft;dockModelCache={key:JSON.stringify(draft),data:r};dockChange();
   }catch(e){if(gen===epoch&&rev===dockSelectionRequest&&box.isConnected)status.textContent=e.message;}
   finally{working=false;}
@@ -78,7 +79,7 @@ function dockOptionMaster(host,l){
   }));contractHost.append(row);
  }
  if(existing){
-  box.append(dockButton('Apply model assumptions',()=>commit(existing.legs)),dockButton('Clear option draft',()=>{if(!confirm('Clear this hypothetical option basket?'))return;delete l.draft;dockModelCache=null;dockChange();}));
+  box.append(dockButton('Apply model assumptions',()=>commit(existing.legs)),dockButton('Clear option draft',()=>{if(!confirm('Clear this hypothetical option basket?'))return;delete l.draft;delete l.risk_terms;dockModelCache=null;dockChange();}));
   for(const [i,c] of existing.legs.entries()){
    const row=node('div','');row.className='dock-controls';
    row.append(node('strong',c.expiry+' '+c.strike+' '+c.option_type+' · '+c.side+' · '+c.quantity+' units'),node('span','Entry '+c.entry+' · IV '+c.iv_pct+'%'),dockButton('Remove leg '+(i+1),()=>commit(existing.legs.filter((_,j)=>i!==j))));box.append(row);

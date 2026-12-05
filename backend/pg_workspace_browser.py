@@ -1,3 +1,4 @@
+import re
 """Actual TLS browser UI against disposable real PG18; synthetic credentials only."""
 import socket
 import subprocess
@@ -674,6 +675,54 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#dockCanvas")).to_contain_text("Moneyness")
             page.locator("#dockTools").get_by_role("button",name="Order Flow & Market Impact",exact=True).click()
             expect(page.locator("#dockCanvas")).to_contain_text("No verified depth read")
+            for title in ("Order Flow & Market Impact","Strike & Expiry Intelligence"):
+                page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text(title,exact=True)).get_by_role("button",name="Close",exact=True).click()
+            page.get_by_role("button",name="Enable option risk terms",exact=True).click()
+            page.get_by_label("Risk leg 1 role",exact=True).select_option("primary")
+            page.get_by_label("Risk leg 1 assumed lot size",exact=True).fill("65")
+            page.get_by_label("Risk leg 1 entry cost INR",exact=True).fill("20")
+            page.get_by_label("Risk leg 1 exit cost INR",exact=True).fill("10")
+            page.get_by_role("button",name="Apply risk leg 1",exact=True).click()
+            page.locator("#dockTools").get_by_role("button",name="Option Expiry Risk & Break-even",exact=True).click()
+            risk_panel=page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Option Expiry Risk & Break-even",exact=True))
+            expect(risk_panel).to_contain_text("6530.000000")
+            expect(risk_panel).to_contain_text("Unbounded")
+            expect(risk_panel).to_contain_text("26100.461538")
+            page.locator("#dockTools").get_by_role("button",name="Option Sensitivity Matrix",exact=True).click()
+            sensitivity=page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Option Sensitivity Matrix",exact=True))
+            expect(sensitivity).to_contain_text("Spot × IV sensitivity")
+            expect(sensitivity.locator(".dock-risk-matrix tbody tr")).to_have_count(5)
+            sensitivity.get_by_role("button",name=re.compile(r"IV 0 pp, spot 0 percent:")).click()
+            expect(sensitivity.locator(".dock-risk-detail")).to_contain_text("change from baseline 0.000000")
+            page.get_by_label("Option scenario name",exact=True).fill("Vol shock")
+            page.get_by_label("Scenario leg 1 IV shift (pp)",exact=True).fill("5")
+            page.get_by_role("button",name="Save option scenario",exact=True).click()
+            expect(sensitivity).to_contain_text("Vol shock")
+            page.get_by_label("Grid elapsed days",exact=True).fill("31")
+            page.get_by_role("button",name="Apply sensitivity grid",exact=True).click()
+            expect(sensitivity.locator(".dock-risk-matrix")).to_contain_text("Unavailable")
+            page.get_by_label("Grid elapsed days",exact=True).fill("0")
+            page.get_by_role("button",name="Apply sensitivity grid",exact=True).click()
+            expect(sensitivity.locator(".dock-risk-matrix tbody tr")).to_have_count(5)
+            risk_panel.get_by_role("button",name="Pin selection",exact=True).click()
+            page.get_by_label("Risk leg 1 entry cost INR",exact=True).fill("40")
+            page.get_by_role("button",name="Apply risk leg 1",exact=True).click()
+            expect(risk_panel).to_contain_text("6530.000000")
+            expect(sensitivity).to_contain_text("50.000000")
+            risk_panel.get_by_text("Risk evidence and limitations",exact=True).click()
+            with page.expect_download() as risk_download:
+                risk_panel.get_by_role("button",name="Export option risk JSON",exact=True).click()
+            with open(risk_download.value.path(),encoding="utf-8") as stream:
+                risk_receipt=json.load(stream)
+            assert risk_receipt==seal_page(risk_receipt)
+            assert risk_receipt["total_assumed_cost"]=="30.000000"
+            with page.expect_download() as risk_excel:
+                risk_panel.get_by_role("button",name="Export option risk Excel",exact=True).click()
+            with zipfile.ZipFile(risk_excel.value.path()) as archive:
+                assert archive.testzip() is None
+                assert len(book_et.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",book_ns))==10
+                assert risk_receipt["evidence_sha256"].encode() in archive.read("xl/worksheets/sheet1.xml")
+                assert all(not book_et.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml")).findall(".//s:f",book_ns) for i in range(1,11))
             page.unroute(catalog_url)
             page.locator("#dockTabs").get_by_role("button",name="Portfolio Lab 1",exact=True).click()
             expect(page.get_by_label("Cell B1",exact=True)).to_have_value("=GB.PRICE(A1)")

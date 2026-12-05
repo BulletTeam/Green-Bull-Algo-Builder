@@ -1430,3 +1430,12 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 6. Open Position book evidence and limitations to export the exact receipt as JSON or an inert, thirteen-sheet Excel workbook.
 
 Relative-weight analysis remains separate and clearly labeled. The quantity book is a retrospective fixed-position model, not a historical account statement. Common-date valuations, coverage and unknowns are explicit. Sector labels are user assumptions. No trading or actual account mutation.
+
+### Options Lab — expiry risk and sensitivity research
+
+1. Add exact listed CE/PE identities to an Options Lab and set explicit spot, premium, IV and rate assumptions.
+2. Enable option risk terms; mark each selected leg as primary, hedge, adjustment or research, optionally enter assumed lot size, and specify entry and exit costs in INR.
+3. Add **Option Expiry Risk & Break-even** and **Option Sensitivity Matrix** from the existing Toolbox. The first calculates exact piecewise-linear terminal payoff boundaries and break-even intervals; the second shows cost-aware theoretical price sensitivity.
+4. Define spot and IV grid bounds and named scenarios with per-leg IV, elapsed-day and rate changes. Inspect unknown cells explicitly.
+5. Pin, link, save and restore the research selection. Editing contract identity, side, quantity or order clears its previous risk terms rather than reusing mismatched assumptions.
+6. Export the exact JSON receipt or the ten-sheet Excel evidence workbook. These are research-only assumptions, not verified margin, quotes, settlement or execution.
