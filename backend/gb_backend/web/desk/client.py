@@ -682,6 +682,7 @@ function renderNotification(item,gen){
  if(item.run_id){const link=node('button','View related run');link.type='button';link.onclick=()=>openNotificationRun(item,gen);row.append(link);}
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
  else if(item.category==='system'){const link=node('a','Reliability Centre');link.href='#guardianPanel';row.append(link);}
+ else if(item.category==='market'){const link=node('a','Market chart diagnostics');link.href='#deskCharts';row.append(link);}
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){
@@ -872,7 +873,7 @@ $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.me
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 let chartGeneration=0,chartTimer=null,chartRenderer=null,chartRequest=null,chartWanted=false;
 function cancelChartRead(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;if(chartRequest)chartRequest.abort();chartRequest=null;}
-function clearChart(){chartWanted=false;cancelChartRead();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
+function clearChart(){$('chartStressStatus').textContent='';chartWanted=false;cancelChartRead();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
 function chartAccounts(accounts){
  const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
  for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
@@ -941,6 +942,19 @@ document.addEventListener('visibilitychange',()=>{
 });
 $('chartAccount').onchange=clearChart;
  $('chartInterval').onchange=()=>{if(chartRenderer)chartRenderer.setTimeframe(Number($('chartInterval').value));};
+$('chartStressCheck').onclick=async()=>{
+ const gen=epoch,rev=chartGeneration,id=$('chartAccount').value,btn=$('chartStressCheck');
+ if(!id||$('workspace').hidden)return;
+ btn.disabled=true;$('chartStressStatus').textContent='Checking current observed price…';
+ try{
+  const r=await api('/api/workspace/charts/stress',{id});
+  if(gen!==epoch||rev!==chartGeneration||id!==$('chartAccount').value)return;
+  $('chartStressStatus').textContent=r.state==='unavailable'?'Stress unavailable · '+(r.reason||'insufficient evidence'):
+    r.state+' · '+r.direction+' · '+r.return_pct+'% / '+r.minutes+' minute bucket(s) · '+(r.instrument||[]).join(' ')+' · Warning '+r.warning_pct+'% / critical '+r.critical_pct+'%';
+  $('chartStressStatus').textContent+=' · '+(r.observer_enabled?'Server observer enabled':'Server observer not enabled')+' · Alert only; incomplete coverage';
+ }catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStressStatus').textContent=e.message;}
+ finally{btn.disabled=false;}
+};
 $('chartRefresh').onclick=()=>{clearChart();readChart();};
 $('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value;if(!id)return;
  try{const r=await api('/api/workspace/charts/groww/stop',{id});if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=r.stopped?'Chart stopped':'Chart stopping; refresh to check';}
