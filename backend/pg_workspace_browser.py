@@ -324,6 +324,11 @@ def exercise_browser(pools,directory,root):
             assert page.evaluate("storedRenderer.drawings.length")==1
             expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("Horizontal price:")
             anchor=page.evaluate("storedRenderer.drawings[0].anchors[0]")
+            page.locator("#storedTrend").click()
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":100,"y":150})
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":160,"y":100})
+            expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("slope price/day")
+            assert page.evaluate("storedRenderer.drawings.length")==2
             page.locator("#storedSave").click()
             expect(page.locator("#storedDrawingStatus")).to_contain_text("Drawings saved")
             page.locator("#storedGPU").click()
@@ -334,6 +339,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
             page.locator("#instrumentExpand").click()
             assert page.evaluate("storedRenderer.drawings[0].anchors[0]")==anchor
+            expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("slope price/day")
             page.locator("#advancedBack").click()
             expect(page.locator("#researchAIStatus")).to_contain_text("AI not connected")
             expect(page.locator("#researchAI")).to_contain_text("GB AI")
@@ -504,7 +510,15 @@ def exercise_browser(pools,directory,root):
             page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Market Microscope",exact=True)).get_by_role("button",name="Close",exact=True).click()
             page.locator("#dockTools").get_by_role("button",name="Historical Observation Replay",exact=True).click()
             page.get_by_role("button",name="Next observation",exact=True).click()
-            expect(page.locator("#dockCanvas")).to_contain_text("Manual historical observation seek")
+            replay=page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Historical Observation Replay",exact=True))
+            expect(replay).to_contain_text("Historical observation replay")
+            expect(replay).to_contain_text("Observation 2 /")
+            replay.get_by_role("button",name="Play observations",exact=True).click()
+            expect(replay.get_by_role("button",name="Pause observations",exact=True)).to_be_visible()
+            expect(replay).not_to_contain_text("Observation 2 /")
+            replay.get_by_role("button",name="Pause observations",exact=True).click()
+            expect(replay.get_by_role("button",name="Play observations",exact=True)).to_be_visible()
+            expect(replay.get_by_role("button",name="Export replay checkpoint",exact=True)).to_be_enabled()
             page.locator("#dockCanvas .dock-panel").filter(has=page.get_by_text("Historical Observation Replay",exact=True)).get_by_role("button",name="Close",exact=True).click()
 
             page.locator("#dockKind").select_option("stock")

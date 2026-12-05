@@ -557,6 +557,22 @@ class MarketMixin:
         from gb_backend.ai.research_artifacts import dataset
         return dataset(self.read_research(token,{"report_id":body["report_id"]}),body["start"],body["end"])
 
+    def lab_sheet_xlsx_import(self,token,body):
+        from gb_backend.ai.research_workbook import import_workbook
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(cells=import_workbook(body["workbook"]),live=False,execution_eligible=False)
+
+    def lab_sheet_xlsx_export(self,token,body):
+        from gb_backend.ai.research_workbook import export_workbook
+        from gb_backend.ai.research_artifacts import report_ids
+        from gb_backend.ai.research_evidence import canonical
+        ids=report_ids(body["report_ids"])
+        args=dict(kind=body["kind"],members=body["members"],cells=body["cells"])
+        result=self.lab_sheet_snapshot(token,dict(args,report_ids=ids)) if ids else self.lab_sheet(token,args)
+        workbook=export_workbook(body["cells"],result)
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(workbook=workbook,evidence_sha256=canonical(result)[1],live=False,execution_eligible=False)
+
     def lab_sheet_import(self,token,body):
         from gb_backend.ai.research_artifacts import literal_csv
         with self.identity.transaction() as c:self.principal(c,token)

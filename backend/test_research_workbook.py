@@ -1,0 +1,38 @@
+import base64
+import io
+import zipfile
+from unittest import TestCase
+from gb_backend.ai.research_sheet import evaluate_sheet
+from gb_backend.ai.research_workbook import export_workbook,import_workbook
+
+class WorkbookTests(TestCase):
+    def test_values_and_provenance_round_trip(self):
+        source=dict(exchange="NSE",symbol="ABC",bars=[dict(day="2025-01-01",fetched_at="2025-01-02T00:00:00Z",close="12",volume="0")],metrics={})
+        cells={"A1":"NSE:ABC","B1":"=GB.PRICE(A1)","C1":"=B1*2","A2":"-3","B2":"=GB.VOLUME(A1)"}
+        result=evaluate_sheet(cells,[source])
+        book=export_workbook(cells,result)
+        self.assertEqual(import_workbook(book),{"A1":"NSE:ABC","B1":"12","C1":"24","A2":"-3","B2":"0"})
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(book))) as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn(b"=GB.PRICE(A1)",z.read("xl/worksheets/sheet2.xml"))
+            self.assertIn(b"2025-01-02T00:00:00Z",z.read("xl/worksheets/sheet3.xml"))
+            self.assertNotIn(b"<f>",z.read("xl/worksheets/sheet2.xml"))
+
+    def test_reject_formula_external_and_oversize_archives(self):
+        book=export_workbook({"A1":"1"},evaluate_sheet({"A1":"1"},[]))
+        def modify(path,transform,extra=None):
+            out=io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(book))) as old,zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
+                for name in old.namelist():
+                    data=old.read(name)
+                    z.writestr(name,transform(data) if name==path else data)
+                if extra:z.writestr(*extra)
+            return base64.b64encode(out.getvalue()).decode()
+        for bad in (
+            modify("xl/worksheets/sheet1.xml",lambda x:x.replace(b"<is>",b"<f>1+2</f><is>",1)),
+            modify("xl/_rels/workbook.xml.rels",lambda x:x.replace(b'Target="worksheets/sheet1.xml"',b'Target="https://example.com/a" TargetMode="External"')),
+            modify("",lambda x:x,("xl/vbaProject.bin",b"macro")),
+            modify("xl/worksheets/sheet1.xml",lambda x:x+b" "*270000),
+            "not base64",
+        ):
+            with self.subTest(bad=bad[:60]),self.assertRaises(ValueError):import_workbook(bad)
