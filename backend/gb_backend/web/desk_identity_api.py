@@ -61,6 +61,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'instrument_research'):
         post_ops['/api/workspace/instrument/research']=('instrument_research',{'symbol','exchange'})
 
+    if operational and hasattr(auth,'market_stress_preview'):
+        post_ops['/api/workspace/charts/stress']=('market_stress_preview',{'id'})
+
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
         post_ops['/api/admin/guardian/acknowledge']=('guardian_acknowledge',{'incident_id'})
