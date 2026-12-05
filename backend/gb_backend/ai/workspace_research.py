@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from . import gb_ai_quant, gb_ai_regime, gb_ai_structure
 from .instrument_research import MAX_BARS, summarize
 from .research_risk import risk_metrics
+from .research_evidence import evidence
 
 WINDOWS = (20, 60, MAX_BARS)
 TIMEFRAMES = ('daily', 'weekly')
@@ -154,7 +155,8 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
                 source=data['source'], status=data['status'], timeframe=timeframe, window=window,
                 bars=bars, as_of=bars[-1]['day'] if bars else None, live=False, execution_eligible=False,
                 quality=regime['quality'], technical=trend, financial=facts, volume=volume, time=cycle,
-                volatility=volatility, fusion=fuse(trend,facts,volume,cycle,volatility))
+                volatility=volatility, fusion=fuse(trend,facts,volume,cycle,volatility),
+                advanced_evidence=evidence(bars,facts))
 
 
 def intraday_cycles(rows):
