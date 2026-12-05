@@ -91,7 +91,7 @@ def validate_draft(draft):
 
 def model(draft,engine=None):
     d=validate_draft(draft)
-    if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True)
+    if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
     if engine is None:
         builder=str(Path(__file__).resolve().parents[3]/"builder")
         if builder not in sys.path:sys.path.insert(0,builder)
@@ -111,7 +111,8 @@ def model(draft,engine=None):
         greeks={k:finite(g[k])*signed for k in totals}
         for k in totals:totals[k]+=greeks[k]
         pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
-        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),greeks={k:round(v,6) for k,v in greeks.items()}))
+        intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)
+        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),model_time_value=round(price-intrinsic,6),greeks={k:round(v,6) for k,v in greeks.items()}))
     same=len({l["expiry"] for l in d["legs"]})==1
     curve=[]
     for i in range(-20,21):
@@ -124,7 +125,21 @@ def model(draft,engine=None):
             intrinsic=max(0,s-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-s)
             expiry_pnl+=signed*(intrinsic-l["entry"])
         curve.append(dict(spot=round(s,4),model_pnl=round(pnl,4),expiry_pnl=round(expiry_pnl,4) if same else None))
-    return dict(legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+    iv_scenarios=[];time_scenarios=[]
+    for shift in (-10,-5,0,5,10):
+        if any(l["iv_pct"]+shift<=0 for l in d["legs"]):
+            iv_scenarios.append(dict(shift_pp=shift,pnl=None,reason="nonpositive IV assumption"));continue
+        pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
+            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days+.25)/365,(l["iv_pct"]+shift)/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+        iv_scenarios.append(dict(shift_pp=shift,pnl=round(pnl,4),reason=None))
+    remaining=min((date.fromisoformat(l["expiry"])-day).days for l in d["legs"])
+    for elapsed in (0,1,3,7,14,30):
+        if elapsed>remaining:
+            time_scenarios.append(dict(elapsed_days=elapsed,pnl=None,reason="past first nominal expiry"));continue
+        pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
+            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+        time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
+    return dict(iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff.")
 
@@ -136,10 +151,13 @@ def portfolio_extras(members,results):
             b=results[j];r=relationships(a["bars"],b["bars"])
             pairs.append(dict(left=a["symbol"],right=b["symbol"],pairs=r["pairs"],correlation=r["correlation"]))
     allocation=base["allocation"]
-    weights=[Decimal(x["weight_pct"])/100 for x in allocation]
+    total=sum(Decimal(m["weight"]) for m in members)
+    weights=[Decimal(m["weight"])/total for m in members] if total else []
     hhi=sum(w*w for w in weights)
     scenarios=[]
     for shock in (-20,-10,-5,5,10,20):
         scenarios.append(dict(shock_pct=shock,basket_return_pct=str(shock),basis="uniform instantaneous shock; no fees or rebalancing"))
-    return dict(correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
+    isolated=[dict(symbol=m["symbol"],exchange=m["exchange"],shock_pct=shock,basket_return_pct=format(w*shock,".4f"))
+              for m,w in zip(members,weights) for shock in (-20,-10,10)]
+    return dict(isolated_stress=isolated,correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
                 scenarios=scenarios if weights else [],method="Normalized initial weight concentration, exact matched observed returns, and user-independent uniform stress illustrations")
