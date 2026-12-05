@@ -254,6 +254,15 @@ def exercise_market(pools,root):
         assert len(c.get(library).json()["items"])==1
         stored=c.post(read,json={"report_id":saved["report_id"]}).json()
         assert stored["report"]==payload and stored["canonical_json"]==canonical(payload)[0]
+        shares=lab+"/shares"
+        share_body={"report_id":saved["report_id"],"recipient":"bob"}
+        assert c.post(shares+"/create",json={**share_body,"recipient":"alice"}).status_code==404
+        grant=c.post(shares+"/create",json=share_body)
+        assert grant.status_code==200,grant.text
+        grant=grant.json()
+        assert c.post(shares+"/create",json=share_body).json()==grant
+        assert c.get(shares).json()["items"][0]["direction"]=="outgoing"
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
         comparison=c.post(compare,json={"left":{"symbol":"FIXTUREA","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}})
         assert comparison.status_code==200,comparison.text
         assert not comparison.json()["execution_eligible"]
@@ -263,6 +272,24 @@ def exercise_market(pools,root):
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(library).json()["items"]==[]
         assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
+        assert c.get(shares).json()["items"][0]["direction"]=="incoming"
+        received=c.post(shares+"/read",json={"share_id":grant["share_id"]})
+        assert received.status_code==200,received.text
+        assert received.json()["report"]==payload and received.json()["evidence_sha256"]==digest
+        assert received.json()["execution_eligible"] is False
+        assert c.post(shares+"/revoke",json={"share_id":grant["share_id"]}).status_code==404
+        assert c.post(shares+"/create",json={**share_body,"recipient":"owner"}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(shares).json()["items"]==[]
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(shares+"/revoke",json={"share_id":grant["share_id"]}).status_code==200
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(shares).json()["items"]==[]
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         from uuid import uuid4
