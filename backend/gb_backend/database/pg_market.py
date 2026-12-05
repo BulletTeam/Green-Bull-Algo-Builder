@@ -468,6 +468,36 @@ class MarketMixin:
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=items,live=False,execution_eligible=False,snapshot_atomic=False)
 
+    def lab_equation(self,token,body):
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.market_workbench import price_equation
+        members,_=selection(body['kind'],body['members'],None)
+        if body['kind']=='options':raise ValueError('equity comparison only')
+        with self.identity.transaction() as c:self.principal(c,token)
+        results=[self.instrument_research(token,m) for m in members]
+        report=price_equation(results,body['assumptions'])
+        with self.identity.transaction() as c:self.principal(c,token)
+        return report
+
+    def lab_financial_history(self,token,body):
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.market_workbench import financial_history,seal
+        members,_=selection('stock',[body['member']],None)
+        data=self.instrument_research(token,members[0])
+        if data['instrument'] is None:raise Denied('not_found')
+        with self.market_reader.transaction() as c:
+            c.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            sample=financial_facts.research_history(c,uuid.UUID(data['instrument']['id']))
+        report=financial_history(data['bars'],sample['facts'])
+        with self.identity.transaction() as c:self.principal(c,token)
+        return seal(dict(exchange=data['exchange'],symbol=data['symbol'],instrument=data['instrument'],report=report,
+                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=False))
+
+    def lab_transaction_cost(self,token,body):
+        from gb_backend.ai.market_workbench import transaction_cost
+        with self.identity.transaction() as c:self.principal(c,token)
+        return transaction_cost(body['assumptions'])
+
     def lab_scenario(self,token,body):
         from gb_backend.ai.lab_analytics import scenario_compare
         with self.identity.transaction() as c:self.principal(c,token)

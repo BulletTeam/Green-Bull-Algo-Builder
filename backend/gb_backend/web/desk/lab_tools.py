@@ -87,16 +87,8 @@ function dockOptionMaster(host,l){
  host.append(box);
 }
 function dockModelCurve(host,curve){
- if(!curve.length)return;
- const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 320 150');svg.setAttribute('role','img');svg.setAttribute('aria-label','Hypothetical option model profit and loss');svg.classList.add('dock-curve');
- const vals=curve.flatMap(x=>[x.model_pnl,x.expiry_pnl].filter(v=>v!==null));const lo=Math.min(0,...vals),hi=Math.max(0,...vals),span=Math.max(hi-lo,1);
- const y=v=>138-126*(v-lo)/span,x=i=>12+296*i/Math.max(1,curve.length-1);
- const zero=document.createElementNS(ns,'line');for(const [k,v] of Object.entries({x1:12,x2:308,y1:y(0),y2:y(0),stroke:'#94a3b8','stroke-dasharray':'3 3'}))zero.setAttribute(k,v);svg.append(zero);
- for(const [key,color] of [['model_pnl','#10b981'],['expiry_pnl','#f59e0b']]){
-  if(curve.some(r=>r[key]===null))continue;
-  const line=document.createElementNS(ns,'polyline');line.setAttribute('points',curve.map((r,i)=>x(i)+','+y(r[key])).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke',color);line.setAttribute('stroke-width','2');svg.append(line);
- }
- host.append(svg,node('p','Green: model date · amber: common expiry (if applicable) · dashed: zero P&L'));
+
+ dockNumericChart(host,curve,[['Model P&L',r=>r.model_pnl],['Common-expiry P&L',r=>r.expiry_pnl]],'Hypothetical option profit and loss');
 }
 function dockCorrelationHeatmap(host,rows,pairs){
  const keys=rows.map(r=>r.exchange+':'+r.symbol),table=node('table',''),head=table.createTHead().insertRow();
@@ -139,6 +131,7 @@ function dockModelFill(host,tool,m){
   labTable(host,['Expiry','Contract','Side','Units','Delta','Gamma','Vega / vol point','Theta / day','Rho / rate point'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta,r.greeks.rho]));
  }else if(tool==='exposure'){
   host.append(node('p','Selected signed positions only; not exchange open interest or market-wide exposure. Forward assumes zero dividends and the entered financing rate.'));
+  const [greekLabel,greek]=dockChoice('Exposure measure',[['delta','Delta'],['gamma','Gamma'],['vega','Vega'],['theta','Theta'],['rho','Rho']],'delta'),plot=node('div','');const render=()=>{plot.replaceChildren();dockNumericChart(plot,m.exposure.map(x=>({...x,day:x.expiry+' '+x.strike})),[['Selected signed '+greek.value,x=>x.greeks[greek.value]]],'Selected exposure by expiry and strike');};greek.onchange=render;host.append(greekLabel,plot);render();
   labTable(host,['Expiry','Strike','Signed CE units','Signed PE units','Signed model value','Delta','Gamma','Vega','Theta','Rho','Model forward','Nominal DTE'],m.exposure.map(r=>[r.expiry,r.strike,r.ce_units,r.pe_units,r.signed_model_value,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta,r.greeks.rho,r.model_forward,r.days_to_nominal_expiry]));
  }else if(tool==='parity'){
   host.append(node('p','Matched same-expiry and same-strike CE/PE only. Unit straddle and parity use assumed premiums, not synchronized market quotes. Different IV assumptions can generate nonzero model residual. Not an arbitrage signal.'));

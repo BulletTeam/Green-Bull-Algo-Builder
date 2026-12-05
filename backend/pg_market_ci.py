@@ -216,6 +216,17 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
+        assert eq.status_code==200,eq.text
+        eq=eq.json();assert eq['common_days']==120 and eq['execution_eligible'] is False
+        assert Decimal(eq['rows'][-1]['value'])==2*Decimal(chart_sample['bars'][-1]['close'])+1
+        financial=c.post('/api/workspace/labs/financial-history',json=dict(member=dict(exchange='NSE',symbol='FIXTUREB',weight='1')))
+        assert financial.status_code==200,financial.text
+        financial=financial.json()['report'];assert Decimal(financial['valuations'][0]['value'])==Decimal('12.5') and financial['bands'][0]['median'] is None
+        assert all(e['kind']=='acquisition' for e in financial['events'])
+        cost=c.post('/api/workspace/labs/cost',json=dict(assumptions=dict(side='BUY',quantity=2,reference_price='10',fill_price='11',brokerage='1',charges_pct='0',extra_cost='0')))
+        assert cost.status_code==200,cost.text
+        assert Decimal(cost.json()['total_cost'])==3 and cost.json()['actual_fill'] is None
         from gb_backend.ai.research_evidence import canonical
         digest=lab_data["evidence_sha256"]
         payload={k:v for k,v in lab_data.items() if k!="evidence_sha256"}

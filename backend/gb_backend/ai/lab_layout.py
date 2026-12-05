@@ -37,6 +37,15 @@ TOOLS={
     "research_export":("stock","portfolio"),
     "scenario":("stock","portfolio","options"),
     "relative_strength":("stock","portfolio"),
+    "price_equation":("stock","portfolio"),
+    "comparative":("stock","portfolio"),
+    "straddle_chart":("options",),
+    "historical_options":("options",),
+    "oi_timeflow":("options",),
+    "option_levels":("options",),
+    "valuation_history":("stock","portfolio"),
+    "event_replay":("stock","portfolio"),
+    "transaction_cost":("stock","portfolio","options"),
 }
 TOOL_METADATA={
     "chart":("Advanced Chart","Chart"),
@@ -72,6 +81,15 @@ TOOL_METADATA={
     "research_export":("Research Evidence Export","Data"),
     "scenario":("What-if Comparison","Scenario"),
     "relative_strength":("Relative Strength Matrix","Market research"),
+    "price_equation":("Market Equation Workbench","Mathematics"),
+    "comparative":("Comparative & Synthetic Chart","Chart"),
+    "straddle_chart":("Options Straddle & Synthetic Chart","Chart"),
+    "historical_options":("Historical LTP Accuracy Replay","Derivatives"),
+    "oi_timeflow":("Dynamic OI & Timeflow","Derivatives"),
+    "option_levels":("Options-derived Levels & Reversal Research","Derivatives"),
+    "valuation_history":("Earnings & Valuation Bands","Financial research"),
+    "event_replay":("Market Event Replay","Financial research"),
+    "transaction_cost":("Transaction Cost & Execution Quality","Execution research"),
 }
 def tool_registry():
     return {key:dict(title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],

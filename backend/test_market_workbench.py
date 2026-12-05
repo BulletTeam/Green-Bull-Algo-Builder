@@ -1,0 +1,64 @@
+"""Deterministic acceptance evidence; fixtures are not broker observations."""
+import unittest
+from datetime import date,datetime,timedelta
+from decimal import Decimal
+from unittest.mock import patch
+from gb_backend.ai.market_workbench import price_equation,financial_history,transaction_cost,execution_quality
+from gb_backend.ai.derivative_research import historical_research,IST
+from gb_backend.brokers.groww import groww_historical_research as hist
+from gb_backend.brokers.groww.groww_paper_candles import normalize
+
+DAY='2025-01-02';EXP='2025-01-09';BASE=(date.fromisoformat(DAY)-date(1970,1,1)).days*1440+555
+CE='NSE-NIFTY-09Jan25-100-CE';PE='NSE-NIFTY-09Jan25-100-PE'
+def bar(day,close):return dict(day=day,close=str(close),fetched_at=day+'T18:00:00+05:30')
+def equity(symbol,rows):return dict(exchange='NSE',symbol=symbol,source='fixture',bars=[bar(*r) for r in rows])
+def sample(rows):return dict(rows=rows,expected_minutes=375,missing_minutes=375-len(rows))
+def bundle():
+    spots=[(BASE+i,100,103,98,100+i,10) for i in range(3)]
+    items=[]
+    for side,name in [('CE',CE),('PE',PE)]:
+        rows=[(BASE,5,6,4,5,10,100),(BASE+1,5,6,4,5,10,120),(BASE+3,5,6,4,5,10,None)]
+        items.append(dict(contract=dict(symbol=name,expiry=EXP,strike='100',option_type=side),sample=sample(rows)))
+    return dict(day=DAY,expiry=EXP,underlying='NIFTY',spot=sample(spots),items=items,source='fixture')
+
+class MarketWorkbenchTests(unittest.TestCase):
+    def test_exact_common_dates_and_signed_inversion(self):
+        rows=[equity('A',[('2025-01-01',10),(DAY,20),('2025-01-03',30)]),equity('B',[(DAY,5),('2025-01-03',10)])]
+        a=dict(mode='linear',coefficients={'NSE:A':'2','NSE:B':'-1'},offset='1',solve_for='NSE:A',target='71')
+        r=price_equation(rows,a);self.assertEqual([x['day'] for x in r['rows']],[DAY,'2025-01-03']);self.assertEqual(Decimal(r['rows'][-1]['value']),51);self.assertEqual(Decimal(r['inversion']['required_price']),40)
+        self.assertFalse(r['execution_eligible']);self.assertEqual(len(r['evidence_sha256']),64)
+        a.update(mode='rebased',coefficients={'NSE:A':'1','NSE:B':'1'},offset='0',solve_for=None,target=None)
+        r=price_equation(rows,a);self.assertEqual(Decimal(r['rows'][-1]['rebased']['NSE:B']),200);self.assertEqual(Decimal(r['rows'][0]['rebased']['NSE:A']),100)
+        a['mode']='ratio';self.assertEqual(Decimal(price_equation(rows,a)['rows'][-1]['value']),3)
+        a['coefficients']['NSE:C']='1'
+        with self.assertRaises(ValueError):price_equation(rows,a)
+    def test_reported_financial_event_and_no_fabricated_release(self):
+        facts=[dict(dataset='info',metric='pe',value=str(v),source='yahoo',observed_at=f'2025-01-0{i+1}T12:00:00+05:30',published_day=None,period='2024-12-31',version='a'*64,unit='ratio') for i,v in enumerate([10,20,30,40])]
+        r=financial_history([bar('2025-01-01',10),bar(DAY,12),bar('2025-01-03',15)],facts)
+        self.assertEqual(Decimal(r['bands'][0]['median']),25);self.assertEqual(Decimal(r['bands'][0]['low']),Decimal('17.5'))
+        self.assertTrue(all(e['kind']=='acquisition' for e in r['events']));event=r['events'][1];self.assertEqual(event['pre_event']['day'],'2025-01-01');self.assertEqual(event['after'][0]['day'],'2025-01-03');self.assertEqual(Decimal(event['after'][0]['relative_pct']),50)
+        self.assertIsNone(r['bands'][1]['median'])
+    def test_explicit_costs_and_verified_fill_scope(self):
+        a=dict(side='SELL',quantity=10,reference_price='100',fill_price='99',brokerage='5',charges_pct='1',extra_cost='2')
+        self.assertEqual(Decimal(transaction_cost(a)['total_cost']),Decimal('26.9'))
+        chart=dict(run_id='r',execution_mode='live',version=1,marker_source='groww_order_trade_observation',markers_truncated=False,markers=[dict(id='b:f',quantity=10,premium='99',contract_label='CE',time_ms=1000,source='broker')],execution_evidence=dict(markers=[dict(binding_id='b',fill_id='f',side='sell')]))
+        r=execution_quality(chart,{'b:f':'100'});self.assertEqual(Decimal(r['signed_slippage']),10);self.assertIsNone(r['actual_fees']);self.assertEqual(r['benchmarked_fills'],1)
+        with self.assertRaises(ValueError):execution_quality(chart,{'other':'100'})
+        chart['marker_source']='unavailable';self.assertEqual(execution_quality(chart,{})['rows'],[])
+    def test_historical_exact_pairs_oi_and_model_accuracy(self):
+        r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
+        s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],2);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals'])
+        b=bundle();b['items'].append(b['items'][0]);self.assertRaises(ValueError,historical_research,b,dict(iv_pct='20',rate_pct='5'))
+    def test_catalog_and_parser_fail_closed(self):
+        start=datetime(2025,1,2,9,15);end=start+timedelta(minutes=2)
+        body={'interval_in_minutes':1,'candles':[[start.isoformat(),5,6,4,5,12,0],[(start+timedelta(minutes=1)).isoformat(),5,6,4,5,12]]}
+        r=normalize(body,start,end,segment='FNO',include_oi=True);self.assertEqual(r['rows'][0][6],0);self.assertIsNone(r['rows'][1][6]);self.assertEqual(len(normalize(body,start,end,segment='FNO')['rows'][0]),6)
+        body['candles'][0][6]=-1
+        with self.assertRaises(ValueError):normalize(body,start,end,segment='FNO',include_oi=True)
+        with patch.object(hist,'payload',return_value={'contracts':[CE,PE]}):self.assertEqual(len(hist.contract_list(None,'test','NIFTY',EXP)),2)
+        with patch.object(hist,'payload',return_value={'contracts':[CE,CE]}):self.assertRaises(ValueError,hist.contract_list,None,'test','NIFTY',EXP)
+        now=datetime(2025,2,1,tzinfo=IST)
+        with patch.object(hist,'expiry_list',return_value=[EXP]),patch.object(hist,'contract_list',return_value=[dict(symbol=CE)]),patch.object(hist,'_fetch_verified') as fetch:
+            self.assertRaises(ValueError,hist.completed_session,None,'test','NIFTY',EXP,[PE],DAY,now);fetch.assert_not_called()
+
+if __name__=='__main__':unittest.main()
