@@ -107,11 +107,22 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
                 ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
                 WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
+            samples=query(c,"""SELECT check_id,bucket,state,evidence FROM gb_identity.guardian_samples
+                WHERE check_id IN ('disk','memory','load') AND bucket>=clock_timestamp()-interval '6 hours'
+                ORDER BY bucket,check_id LIMIT 220""").mappings().all()
+            reports=query(c,"""SELECT report_day,evidence,created_at,delivered FROM gb_identity.guardian_daily_reports
+                ORDER BY report_day DESC LIMIT 7""").mappings().all()
+        heartbeat=None
+        if hasattr(self,"guardian_runtime_dir"):
+            from gb_backend.reliability.heartbeat import inspect_heartbeat
+            heartbeat=inspect_heartbeat(self.guardian_runtime_dir)
+            heartbeat.pop("pid",None)
         def serialize(row):
             return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
                     for k,v in row.items()}
         checks=[dict(serialize(r),stale=r["age_seconds"]>max(120,3*int(r["evidence"].get("interval_seconds",30)))) for r in health]
         return dict(checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
+                    heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
                     supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
                     recovery_authority=False)
 
