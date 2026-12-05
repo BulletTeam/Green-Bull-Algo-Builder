@@ -632,7 +632,7 @@ def exercise_browser(pools,directory,root):
             page.unroute("**/api/workspace/trading/chart",live_chart_fixture)
             page.locator("#tradingMode").select_option("paper")
             expect(page.locator("#chartForm")).to_be_hidden()
-            assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
+            assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","180","300","900","1800","3600"]
             # Synthetic broker renderer evidence: never contact an actual account.
             page.evaluate("""()=>{const sel=$('growwSelect');sel.append(new Option('GROWW-FIXTURE','g-fixture'));sel.value='g-fixture';
              const r={provider:'groww',account_id:'g-fixture',account_ucc_matched:true,observed_at:'fixture',complete:false,
