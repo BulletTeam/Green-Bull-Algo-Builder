@@ -476,17 +476,66 @@ class MarketMixin:
     def lab_layout(self,token):
         with self.workspace(token) as (c,owner):
             row=q(c,"SELECT revision,layout FROM gb_private.lab_layout WHERE owner_id=:u",u=owner).mappings().first()
-        return dict(revision=row["revision"],layout=row["layout"]) if row else dict(revision=0,layout=None)
+        if row:
+            layout=self._authorized_lab_layout(token,row["layout"])
+            return dict(revision=row["revision"],layout=layout)
+        return dict(revision=0,layout=None)
+
+    def _authorized_lab_layout(self,token,layout):
+        from gb_backend.ai.lab_layout import validate,strategy_references
+        layout=validate(layout)
+        for strategy in strategy_references(layout):
+            self.review_strategy_revision(token,strategy)
+        return layout
+
+    def lab_projects(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT project_id,name,revision,updated_at FROM gb_private.lab_projects
+                         WHERE owner_id=:u ORDER BY updated_at DESC,project_id LIMIT 12""",u=owner).mappings().all()
+        return dict(items=[dict(project_id=str(r["project_id"]),name=r["name"],revision=r["revision"],
+                                updated_at=r["updated_at"].isoformat()) for r in rows])
+
+    def read_lab_project(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        project=uuid.UUID(ident(body["project_id"]))
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT name,revision,layout FROM gb_private.lab_projects
+                         WHERE owner_id=:u AND project_id=:p""",u=owner,p=project).mappings().first()
+            if row is None:raise Denied("not_found")
+        layout=self._authorized_lab_layout(token,row["layout"])
+        return dict(project_id=str(project),name=row["name"],revision=row["revision"],layout=layout)
+
+    def save_lab_project(self,token,body):
+        from gb_backend.ai.lab_layout import ident,label
+        project=uuid.UUID(ident(body["project_id"]));name=label(body["name"],60);rev=body["revision"]
+        if type(rev) is not int or not 0<=rev<2**53-1:raise ValueError("invalid revision")
+        layout=self._authorized_lab_layout(token,body["layout"])
+        raw=json.dumps(layout,ensure_ascii=False,allow_nan=False)
+        if len(raw.encode())>30000:raise ValueError("project too large")
+        with self.workspace(token) as (c,owner):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418702))",u=str(owner))
+            if rev==0:
+                if q(c,"SELECT count(*) FROM gb_private.lab_projects WHERE owner_id=:u",u=owner).scalar_one()>=12:
+                    raise Denied("project_limit")
+                new=q(c,"""INSERT INTO gb_private.lab_projects(owner_id,project_id,name,revision,layout)
+                      VALUES(:u,:p,:n,1,CAST(:l AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",
+                      u=owner,p=project,n=name,l=raw).scalar()
+            else:
+                duplicate=q(c,"""SELECT 1 FROM gb_private.lab_projects WHERE owner_id=:u
+                                   AND name=:n AND project_id<>:p""",u=owner,n=name,p=project).scalar()
+                if duplicate:raise Denied("project_name_exists")
+                new=q(c,"""UPDATE gb_private.lab_projects SET revision=revision+1,name=:n,
+                           layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
+                           WHERE owner_id=:u AND project_id=:p AND revision=:r RETURNING revision""",
+                           u=owner,p=project,n=name,l=raw,r=rev).scalar()
+            if new is None:raise Denied("stale_or_missing")
+        return dict(project_id=str(project),name=name,revision=new,layout=layout)
 
     def save_lab_layout(self,token,body):
-        from gb_backend.ai.lab_layout import validate
-        layout=validate(body["layout"]);revision=body["revision"]
+        layout=self._authorized_lab_layout(token,body["layout"]);revision=body["revision"]
         if type(revision) is not int or not 0<=revision<2**53-1:raise ValueError("invalid revision")
         raw=json.dumps(layout,ensure_ascii=False,allow_nan=False)
         if len(raw.encode())>7600:raise ValueError("layout too large")
-        # Validate saved strategy references before writing; no credentials or runtime state.
-        for lab in layout["labs"]:
-            if lab["strategy"]:self.review_strategy_revision(token,lab["strategy"])
         with self.workspace(token) as (c,owner):
             if revision==0:
                 new=q(c,"""INSERT INTO gb_private.lab_layout(owner_id,revision,layout)

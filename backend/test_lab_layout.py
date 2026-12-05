@@ -35,3 +35,24 @@ class LabTests(TestCase):
         a["members"][0]["weight"]="1"
         a["token"]="secret"
         with self.assertRaises(ValueError):validate(layout)
+
+    def test_pinned_context_validation_and_references(self):
+        from gb_backend.ai.lab_layout import strategy_references
+        a=lab()
+        p=dict(id=str(uuid4()),tool="metrics",wide=True,note="",collapsed=True,
+               context={"members":[dict(exchange="BSE",symbol="OTHER",weight="1")],"strategy":None})
+        a["panels"].append(p)
+        state=dict(active=a["id"],labs=[a])
+        self.assertEqual(validate(state),state)
+        p["context"]["members"][0]["weight"]="NaN"
+        with self.assertRaises(ValueError):validate(state)
+        p["context"]["members"][0]["weight"]="1"
+        p["context"]["token"]="not_allowed"
+        with self.assertRaises(ValueError):validate(state)
+        del p["context"]["token"]
+        p["tool"]="notes"
+        with self.assertRaises(ValueError):validate(state)
+        b=lab("options");strategy=dict(strategy_id=str(uuid4()),snapshot_hash="a"*64)
+        b["panels"].append(dict(id=str(uuid4()),tool="strategy",wide=False,note="",context=dict(members=[],strategy=strategy)))
+        state=dict(active=b["id"],labs=[b])
+        self.assertEqual(list(strategy_references(validate(state))),[strategy])

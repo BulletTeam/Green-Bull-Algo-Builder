@@ -78,6 +78,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'lab_layout'):
         get_ops['/api/workspace/labs/layout']='lab_layout'
+        get_ops['/api/workspace/labs/projects']='lab_projects'
+        post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
+        post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
@@ -246,8 +249,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if request.headers.get('content-type','').split(';')[0].strip().lower() != 'application/json':
                 return response({'error':'json_required'},415)
             raw = bytearray()
+            # Only this authorized layout write accepts a larger bounded document.
+            body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>MAX_BODY:
+                if len(raw)+len(chunk)>body_limit:
                     return response({'error':'body_too_large'},413)
                 raw.extend(chunk)
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
