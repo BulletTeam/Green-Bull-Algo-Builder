@@ -8,14 +8,23 @@ from threading import Event
 from pathlib import Path
 from .heartbeat import inspect_heartbeat,private_dir
 
-def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15):
+def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
     stop=stop or Event()
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
         child=subprocess.Popen(command)
         try:
-            while not stop.is_set() and child.poll() is None:stop.wait(1)
+            last=None;polls=0
+            while not stop.is_set() and child.poll() is None:
+                if directory is not None and polls%15==0:
+                    status=inspect_heartbeat(directory,expected_pid=child.pid)
+                    state=status["state"]
+                    if state!=last:
+                        print(json.dumps(dict(event="guardian_heartbeat",state=state)),flush=True)
+                        last=state
+                polls+=1
+                stop.wait(1)
             if stop.is_set():return 0
             code=child.returncode
         finally:
@@ -58,7 +67,7 @@ def main(argv=None):
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         return supervise([sys.executable,"-m","gb_backend.reliability.guardian",
             "--runtime-dir",str(directory),"--pg-port",str(a.pg_port),"--desk-port",str(a.desk_port),
-            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop)
+            "--interval",str(a.interval)],restart_budget=a.restart_budget,stop=stop,directory=directory)
     finally:os.close(fd)
 
 if __name__=="__main__":raise SystemExit(main())
