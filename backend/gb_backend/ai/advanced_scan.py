@@ -10,6 +10,27 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
 VERSION="observed_scan_v3"
 
+HISTORY_WINDOW_DAYS=7
+
+def history_window(start,end):
+    """Bounded inclusive cutoff window; the next window has no gaps or overlap."""
+    from datetime import timedelta
+    if end<start:raise ValueError("invalid historical range")
+    last=min(end,start+timedelta(days=HISTORY_WINDOW_DAYS-1))
+    return last,(last+timedelta(days=1) if last<end else None)
+
+def history_coverage(items,cutoff_day):
+    """Age of the latest known observation, not an exchange-session or trade claim."""
+    result=dict(observed_on_cutoff=0,older_observation=0,unavailable=0,matched_on_cutoff=0,matched_older=0)
+    for row in items:
+        day=row.get("day")
+        if day is None:result["unavailable"]+=1;continue
+        if day>cutoff_day:raise ValueError("historical observation after cutoff")
+        same=day==cutoff_day
+        result["observed_on_cutoff" if same else "older_observation"]+=1
+        if row["state"]=="match":result["matched_on_cutoff" if same else "matched_older"]+=1
+    return result
+
 
 def validate_universe(symbols):
     import re

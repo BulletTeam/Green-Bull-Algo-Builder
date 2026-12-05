@@ -9,7 +9,7 @@ HTML = """
 <h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
 <div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
-<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Up to seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div></section>
+<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div></section>
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
@@ -191,7 +191,11 @@ const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷'
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
 let scanHistory=null,scanHistoryRev=0;
-function clearScanHistory(){scanHistoryRev++;scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';}
+function clearScanHistory(){
+ scanHistoryRev++;
+ if(scanHistory?.days.includes(scanPage)){scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
+ scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
+}
 const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
 const scanDefault=()=>({group:'all',children:[scanCondition()]});
 let scanTree=scanDefault();
@@ -304,25 +308,27 @@ $('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$
 function showScanHistoryDay(){
  const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
  if(!page)return;scanPage=page;$('scanNext').disabled=true;
- $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Latest acquired observations, not trades.';renderScanResults();
+ const c=page.coverage;
+ $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
 }
-async function runScanHistory(after=null){
+async function runScanHistory(after=null,windowStart=null){
  if($('workspace').hidden||scanBusy)return;
- const start=$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
+ const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
  if(!start||!end){$('scanHistoryStatus').textContent='Select both historical cutoff dates.';return;}
  const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanPage=null;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
- $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
+ $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
   const r=await api('/api/workspace/scans/history',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after,start,end});
   if(gen!==epoch||rev!==scanHistoryRev)return;
   if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
   scanHistory=r;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
-  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown]));
-  $('scanHistoryStatus').textContent=r.method;$('scanHistoryNext').disabled=!r.next;showScanHistoryDay();
+  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable]));
+  $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
+  $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryRun').disabled=false;}
 }
-$('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next);};$('scanHistoryDay').onchange=showScanHistoryDay;
+$('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next,scanHistory.window_start);};$('scanHistoryNextDates').onclick=()=>{if(scanHistory?.next_start)runScanHistory(null,scanHistory.next_start);};$('scanHistoryDay').onchange=showScanHistoryDay;
 $('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
 for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
 $('scanSave').onclick=async()=>{

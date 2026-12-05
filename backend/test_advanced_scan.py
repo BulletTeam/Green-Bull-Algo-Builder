@@ -72,3 +72,16 @@ class AdvancedScanTests(TestCase):
         self.assertEqual(validate_universe([]),[])
         for invalid in (["ABC","ABC"],["abc"],["A;B"],["X"]*51,"ABC"):
             with self.assertRaises(ValueError):validate_universe(invalid)
+
+    def test_history_window_contiguous_and_coverage(self):
+        from datetime import date
+        from gb_backend.ai.advanced_scan import history_window,history_coverage
+        start=date(2025,9,29);end=date(2025,10,8)
+        last,next_start=history_window(start,end)
+        self.assertEqual((last,next_start),(date(2025,10,5),date(2025,10,6)))
+        self.assertEqual(history_window(next_start,end),(end,None))
+        self.assertEqual(history_window(end,end),(end,None))
+        with self.assertRaises(ValueError):history_window(end,start)
+        rows=[dict(day="2025-10-01",state="match"),dict(day="2025-09-30",state="match"),dict(day="2025-10-01",state="no_match"),dict(day=None,state="unknown")]
+        self.assertEqual(history_coverage(rows,"2025-10-01"),dict(observed_on_cutoff=2,older_observation=1,unavailable=1,matched_on_cutoff=1,matched_older=1))
+        with self.assertRaises(ValueError):history_coverage([dict(day="2025-10-02",state="match")],"2025-10-01")

@@ -361,7 +361,19 @@ def exercise_market(pools,root):
         days=hist.json()["days"]
         assert len(days)==3 and days[0]["items"][0]["state"]=="unknown" and days[1]["items"][0]["state"]=="unknown"
         assert all(r["fetched_at"] is None or r["fetched_at"][:10]<=d["cutoff_day"] for d in days for r in d["items"])
-        assert c.post(scan+"/history",json={**history_body,"end":"2025-10-20"}).status_code==400
+        assert all(sum(d["coverage"][k] for k in ("observed_on_cutoff","older_observation","unavailable"))==d["scanned"] for d in days)
+        assert all(d["coverage"]["matched_on_cutoff"]+d["coverage"]["matched_older"]==d["counts"]["match"] for d in days)
+        assert hist.json()["next_start"] is None
+        long_body={**history_body,"end":"2025-10-08"}
+        first=c.post(scan+"/history",json=long_body)
+        assert first.status_code==200,first.text
+        window=first.json()
+        assert len(window["days"])==7 and window["window_end"]=="2025-10-05" and window["next_start"]=="2025-10-06"
+        second=c.post(scan+"/history",json={**long_body,"start":window["next_start"]})
+        assert second.status_code==200,second.text
+        assert [d["cutoff_day"] for d in second.json()["days"]]==["2025-10-06","2025-10-07","2025-10-08"]
+        assert second.json()["next_start"] is None
+        assert c.post(scan+"/history",json={**history_body,"start":"2024-01-01"}).status_code==400
         saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]

@@ -657,22 +657,25 @@ class MarketMixin:
     def advanced_scan_history(self,token,body):
         """Bounded historical snapshots of the exact same filter; no fills or look-ahead."""
         from gb_backend.ai.research_evidence import canonical
+        from gb_backend.ai.advanced_scan import history_window,history_coverage
         criteria=self._resolve_scan(token,body)
         start,end=bounds(body["start"],body["end"])
-        if (end-start).days>6:raise ValueError("choose at most seven calendar cutoff days")
+        last,next_start=history_window(start,end)
         pages=[];identity=None
-        for offset in range((end-start).days+1):
+        for offset in range((last-start).days+1):
             day=(start+dt.timedelta(days=offset)).isoformat()
             page=self._scan_page(token,{**criteria,"as_of":day},body["after"])
             key=([r["instrument_id"] for r in page["items"]],page["next"],page["missing_catalog_symbols"])
             if identity is not None and identity!=key:raise Denied("catalog_changed_retry")
             identity=key
-            pages.append(dict(cutoff_day=day,**page))
+            pages.append(dict(cutoff_day=day,coverage=history_coverage(page["items"],day),**page))
         # Recheck saved ownership/availability after the bounded batch.
         if self._resolve_scan(token,body)!=criteria:raise Denied("scan_changed_retry")
         return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],days=pages,
-                    next=pages[-1]["next"],live=False,execution_eligible=False,across_days_snapshot_atomic=False,
-                    method="Historical acquisition-time snapshots; cutoff day is not a guaranteed new setup occurrence; latest known observation may be older.")
+                    next=pages[-1]["next"],window_start=start.isoformat(),window_end=last.isoformat(),
+                    range_end=end.isoformat(),next_start=next_start.isoformat() if next_start else None,
+                    live=False,execution_eligible=False,across_days_snapshot_atomic=False,
+                    method="Historical acquisition-time snapshots; matches on the cutoff observation and older observations are reported separately. Neither proves a new setup occurrence or a trade. Catalog and sessions are unverified.")
 
     def save_advanced_scan(self,token,body):
         from gb_backend.ai.research_evidence import canonical
