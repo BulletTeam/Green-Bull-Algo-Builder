@@ -58,13 +58,7 @@ function renderQuickTabs(t){
     b.addEventListener('click',()=>showTab(id));nav.append(b);
   }
   nav.scrollLeft=0;
-  const bar=document.getElementById('gbQuickBar'),head=document.querySelector('header.top');
-  if(bar&&head&&!bar.dataset.measured){
-    const measure=()=>bar.style.top=Math.ceil(head.getBoundingClientRect().height)+'px';
-    bar.dataset.measured='1';measure();
-    if(typeof ResizeObserver==='function')new ResizeObserver(measure).observe(head);
-    window.addEventListener('resize',measure);
-  }
+
 }
 
 const PGHEAD = {
@@ -102,7 +96,7 @@ function showTab(t) {
   pgHead(t);
   renderQuickTabs(t);
   shellClose();
-  window.scrollTo(0, 0);
+  window.scrollTo({top:0,left:0,behavior:'instant'});
   try { location.hash = t; } catch (e) {}
 }
 window.addEventListener('hashchange',()=>{const t=location.hash.slice(1)||'home';if(META&&CUR_TAB!==t)showTab(t);});
