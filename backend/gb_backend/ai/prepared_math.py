@@ -11,6 +11,7 @@ from threading import Lock
 
 class PreparedMath:
     def __init__(self,max_bytes=8*1024*1024,max_entries=128,max_inflight=4):
+        if min(max_bytes,max_entries,max_inflight)<1:raise ValueError('invalid cache budget')
         self.max_bytes=max_bytes;self.max_entries=max_entries;self.max_inflight=max_inflight
         self.lock=Lock();self.entries=OrderedDict();self.flights={};self.bytes=0
         self.counters=dict(hit=0,miss=0,joined=0,evicted=0,bypassed=0)
@@ -57,3 +58,8 @@ class PreparedMath:
         with self.lock:return dict(self.counters,entries=len(self.entries),bytes=self.bytes,inflight=len(self.flights))
 
 PUBLIC_MATH=PreparedMath()
+
+def prepared_daily_metrics(bars):
+    from .instrument_research import summarize
+    from .research_risk import risk_metrics
+    return PUBLIC_MATH.get("daily-metrics-v1",bars,lambda:{**summarize(bars),**risk_metrics(bars)})
