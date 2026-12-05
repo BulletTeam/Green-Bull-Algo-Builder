@@ -112,7 +112,29 @@ def historical_research(bundle,assumptions,engine=None):
                 result=D(str(outcome[4]));reversals.append(dict(kind=kind,level=str(level),source_minute=minute,touch_minute=minute+1,outcome_minute=minute+2,
                     touch_close=str(close),next_close=str(result),next_return_pct=fmt(100*(result/close-1)),
                     reversed=(result>close if kind=='support' else result<close)))
+        # Selected-contract coverage only. Missing OI and gaps cannot be zero-filled.
+        oi_coverage=[]
+        for s in series:
+            known=[p for p in s["points"] if p["oi"] is not None]
+            changes=[p["oi_delta"] for p in s["points"] if p["oi_delta"] is not None]
+            oi_coverage.append(dict(contract=s["contract"]["symbol"],known=len(known),missing=s["expected_minutes"]-len(known),
+                first_oi=known[0]["oi"] if known else None,last_oi=known[-1]["oi"] if known else None,
+                consecutive_pairs=len(changes),consecutive_net_change=sum(changes) if changes else None))
+        outcome_summary=[]
+        for kind in ("support","resistance"):
+            selected=[r for r in reversals if r["kind"]==kind]
+            count=sum(r["reversed"] for r in selected)
+            outcome_summary.append(dict(kind=kind,samples=len(selected),reversed=count,
+                observed_fraction_pct=fmt(100*D(count)/len(selected)) if selected else None))
+        parity_summary=[]
+        for pair in straddles:
+            residuals=[D(p["parity_residual"]) for p in pair["points"]]
+            parity_summary.append(dict(strike=pair["strike"],matched=len(residuals),
+                mean_residual=fmt(sum(residuals)/len(residuals)) if residuals else None,
+                mean_absolute_residual=fmt(sum(abs(v) for v in residuals)/len(residuals)) if residuals else None,
+                simultaneous_executable_quotes=False))
         return seal(dict(underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
             assumptions={'rate_pct':str(rate),'iv_pct':str(iv)},calendar_verified=False,observed_tick_ltp_available=False,
             spot_observations=len(spot),series=series,straddles=straddles,levels=levels,reversals=reversals,
+            oi_coverage=oi_coverage,outcome_summary=outcome_summary,parity_summary=parity_summary,
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.'))

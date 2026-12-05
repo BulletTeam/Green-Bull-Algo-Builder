@@ -202,18 +202,24 @@ function dockEvidenceFill(host,tool,items,p,l){
   else if(tool==='financial'){labTable(content,['Metric','Frequency','Period','Value','Reason'],r.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.reason??'Matched']));}
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}
-  else if(tool==='replay'){dockReplay(content,r.timeline);}
+  else if(tool==='replay'){dockReplay(content,r.timeline,item.evidence_sha256);}
   else if(tool==='workbench'){dockDataset(content,item);dockTransfer(content,l);}
   for(const caveat of r.limitations)content.append(node('p',caveat));
   if(!r.timeline.length)content.append(node('p','No stored observations available.'));
  };
  pick.onchange=render;render();
 }
-function dockReplay(host,rows){
+function dockReplay(host,rows,digest){
  if(!rows.length)return;
- const [label,slider]=dockField('Observation index','range','0',{min:'0',max:String(rows.length-1),step:'1'}),detail=node('div','');
- const show=()=>{const i=Number(slider.value);detail.replaceChildren();labTable(detail,['Observation','Close','Volume','Acquired'],rows.slice(0,i+1).slice(-20).map(x=>[x.day,x.close,x.volume,x.fetched_at]));};
- slider.oninput=show;host.append(node('p','Manual historical observation seek; latest stored revisions, not point-in-time or live.'),label,dockButton('Previous observation',()=>{slider.value=String(Math.max(0,Number(slider.value)-1));show();}),dockButton('Next observation',()=>{slider.value=String(Math.min(rows.length-1,Number(slider.value)+1));show();}),detail);show();
+ const [label,slider]=dockField('Observation index','range','0',{min:'0',max:String(rows.length-1),step:'1'}),detail=node('div',''),clock=node('p','');
+ slider.setAttribute('aria-label','Observation index');let timer=null;
+ const stop=()=>{if(timer!==null){clearInterval(timer);timer=null;}play.textContent='Play observations';};
+ const show=()=>{const i=Number(slider.value);detail.replaceChildren();clock.textContent='Observation '+(i+1)+' / '+rows.length+' · '+rows[i].day;labTable(detail,['Observation','Close','Volume','Acquired'],rows.slice(0,i+1).slice(-20).map(x=>[x.day,x.close,x.volume,x.fetched_at]));};
+ const step=n=>{slider.value=String(Math.max(0,Math.min(rows.length-1,Number(slider.value)+n)));show();};
+ const play=dockButton('Play observations',()=>{if(timer!==null){stop();return;}if(Number(slider.value)===rows.length-1)slider.value='0';show();play.textContent='Pause observations';timer=setInterval(()=>{if(!host.isConnected||!slider.isConnected||Number(slider.value)>=rows.length-1){stop();return;}step(1);},600);});
+ dockRenderers.push({dispose:stop});
+ slider.oninput=()=>{stop();show();};
+ host.append(node('p','Historical observation replay; latest stored revisions, not point-in-time or live.'),label,play,dockButton('Previous observation',()=>{stop();step(-1);}),dockButton('Next observation',()=>{stop();step(1);}),clock,dockButton('Export replay checkpoint',()=>{stop();dockDownload('greenbull-replay-checkpoint.json',JSON.stringify({source_evidence_sha256:digest,observation_index:Number(slider.value),rows:rows.slice(0,Number(slider.value)+1),live:false,execution_eligible:false},null,2));}),detail);show();
 }
 function dockDataset(host,item){
  const [fromLabel,from]=dockField('From observation','date',item.report.timeline[0]?.day??'');
@@ -289,6 +295,26 @@ function dockSheet(host,p,l){
   const lines=[];for(let i=1;i<=12;i++)lines.push([...('ABCDEF')].map(c=>{const r=last.cells[c+i];return quote(r?.error?'#'+r.error:r?.value);}).join(','));
   const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));try{const a=node('a','');a.href=url;a.download='greenbull-research-sheet.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
  });
- host.append(calc,insert,exportButton);dockSheetArtifacts(host,p,l,invalidate,inputs);
+ const xlsx=node('input','');xlsx.type='file';xlsx.accept='.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';xlsx.setAttribute('aria-label','Literal XLSX workbook');
+ const importXlsx=dockButton('Import literal XLSX',async()=>{
+  const file=xlsx.files?.[0];if(!file||file.size>32768){status.textContent='Select a literal XLSX file of at most 32 KiB';return;}
+  if(Object.keys(p.cells).length&&!confirm('Replace sheet cells with literal workbook values?'))return;
+  const gen=epoch,req=++revision,previous=JSON.stringify(p.cells);importXlsx.disabled=true;
+  try{const bytes=new Uint8Array(await file.arrayBuffer());const workbook=btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''));
+   const r=await api('/api/workspace/labs/sheet/xlsx/import',{workbook});
+   if(gen!==epoch||req!==revision||!host.isConnected||previous!==JSON.stringify(p.cells))return;
+   if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid workbook scope');
+   p.cells=r.cells;delete p.sheet_pins;for(const [key,input] of Object.entries(inputs))input.value=p.cells[key]||'';invalidate();dockTouch();status.textContent='Literal XLSX imported; no formula execution';
+  }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)importXlsx.disabled=false;}
+ });
+ const exportXlsx=dockButton('Export calculated XLSX',async()=>{
+  const gen=epoch,req=++revision;exportXlsx.disabled=true;
+  try{const r=await api('/api/workspace/labs/sheet/xlsx/export',{kind:l.kind,members:l.members,cells:structuredClone(p.cells),report_ids:p.sheet_pins||[]});
+   if(gen!==epoch||req!==revision||!host.isConnected)return;
+   if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid workbook scope');
+   const bytes=Uint8Array.from(atob(r.workbook),ch=>ch.charCodeAt(0));dockDownload('greenbull-research.xlsx',bytes,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');status.textContent='Workbook exported · '+r.evidence_sha256.slice(0,12);
+  }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}finally{if(host.isConnected)exportXlsx.disabled=false;}
+ });
+ host.append(calc,insert,exportButton,xlsx,importXlsx,exportXlsx);dockSheetArtifacts(host,p,l,invalidate,inputs);
 }
 """

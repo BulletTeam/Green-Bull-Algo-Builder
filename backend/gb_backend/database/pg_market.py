@@ -468,6 +468,22 @@ class MarketMixin:
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=items,live=False,execution_eligible=False,snapshot_atomic=False)
 
+    def lab_engines(self,token,body):
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.research_engine_views import engine_scope,project
+        from gb_backend.ai.research_evidence import canonical
+        members,_=selection(body["kind"],body["members"],None)
+        if body["kind"]=="options":raise ValueError("equity research engines only")
+        scope=engine_scope(body["scope"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        items=[]
+        for member in members:
+            report=self.workspace_research(token,dict(exchange=member["exchange"],symbol=member["symbol"],**scope))
+            items.append(project(report))
+        with self.identity.transaction() as c:self.principal(c,token)
+        receipt=dict(kind=body["kind"],scope=scope,items=items,live=False,execution_eligible=False,snapshot_atomic=False)
+        return dict(receipt,evidence_sha256=canonical(receipt)[1])
+
     def lab_equation(self,token,body):
         from gb_backend.ai.lab_layout import selection
         from gb_backend.ai.market_workbench import price_equation
@@ -541,6 +557,22 @@ class MarketMixin:
         from gb_backend.ai.research_artifacts import dataset
         return dataset(self.read_research(token,{"report_id":body["report_id"]}),body["start"],body["end"])
 
+    def lab_sheet_xlsx_import(self,token,body):
+        from gb_backend.ai.research_workbook import import_workbook
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(cells=import_workbook(body["workbook"]),live=False,execution_eligible=False)
+
+    def lab_sheet_xlsx_export(self,token,body):
+        from gb_backend.ai.research_workbook import export_workbook
+        from gb_backend.ai.research_artifacts import report_ids
+        from gb_backend.ai.research_evidence import canonical
+        ids=report_ids(body["report_ids"])
+        args=dict(kind=body["kind"],members=body["members"],cells=body["cells"])
+        result=self.lab_sheet_snapshot(token,dict(args,report_ids=ids)) if ids else self.lab_sheet(token,args)
+        workbook=export_workbook(body["cells"],result)
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(workbook=workbook,evidence_sha256=canonical(result)[1],live=False,execution_eligible=False)
+
     def lab_sheet_import(self,token,body):
         from gb_backend.ai.research_artifacts import literal_csv
         with self.identity.transaction() as c:self.principal(c,token)
@@ -585,6 +617,59 @@ class MarketMixin:
         return dict(items=[dict(project_id=str(r["project_id"]),name=r["name"],revision=r["revision"],
                                 updated_at=r["updated_at"].isoformat()) for r in rows])
 
+    def lab_project_history(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        project=uuid.UUID(ident(body["project_id"]))
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT revision,name,updated_at AS saved_at,true AS current
+                         FROM gb_private.lab_projects WHERE owner_id=:u AND project_id=:p
+                         UNION ALL
+                         SELECT revision,name,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         WHERE owner_id=:u AND project_id=:p ORDER BY revision DESC LIMIT 65""",u=owner,p=project).mappings().all()
+            if not rows:raise Denied("not_found")
+        return dict(project_id=str(project),items=[dict(r,saved_at=r["saved_at"].isoformat()) for r in rows])
+
+    def read_lab_project_revision(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.research_evidence import canonical
+        project=uuid.UUID(ident(body["project_id"]));rev=body["revision"]
+        if type(rev) is not int or not 1<=rev<2**53-1:raise ValueError("invalid revision")
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT name,revision,layout,updated_at AS saved_at,true AS current FROM gb_private.lab_projects
+                         WHERE owner_id=:u AND project_id=:p AND revision=:r
+                         UNION ALL
+                         SELECT name,revision,layout,saved_at,false AS current FROM gb_private.lab_project_revisions
+                         WHERE owner_id=:u AND project_id=:p AND revision=:r""",u=owner,p=project,r=rev).mappings().first()
+            if row is None:raise Denied("not_found")
+        layout=self._authorized_lab_layout(token,row["layout"])
+        payload=dict(project_id=str(project),name=row["name"],revision=row["revision"],layout=layout,
+                     saved_at=row["saved_at"].isoformat(),live=False,execution_eligible=False)
+        return dict(payload,evidence_sha256=canonical(payload)[1],current=row["current"])
+
+    def lab_portfolio_import(self,token,body):
+        from gb_backend.ai.lab_layout import ident,selection
+        from gb_backend.ai.research_evidence import canonical
+        ids=body["holding_ids"]
+        if not isinstance(ids,list) or not 1<=len(ids)<=8:raise ValueError("select one to eight holdings")
+        ids=[uuid.UUID(ident(i)) for i in ids]
+        if len(set(ids))!=len(ids):raise ValueError("duplicate holding")
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT id,symbol,exchange,quantity,average_price,revision FROM gb_private.manual_holdings
+                         WHERE owner_id=:u AND id=ANY(:ids) ORDER BY exchange,symbol""",u=owner,ids=ids).mappings().all()
+            if len(rows)!=len(ids):raise Denied("not_found")
+        with localcontext() as ctx:
+            ctx.prec=48
+            costs=[r["quantity"]*r["average_price"] for r in rows];total=sum(costs)
+            if total<=0:raise ValueError("invalid holding basis")
+            members=[dict(exchange=r["exchange"],symbol=r["symbol"],weight=format((100*v/total).quantize(Decimal("0.01")),"f")) for r,v in zip(rows,costs)]
+            # A tiny holding must not silently receive an exaggerated weight.
+            members,_=selection("portfolio",members,None)
+        evidence=[dict(holding_id=str(r["id"]),symbol=r["symbol"],exchange=r["exchange"],quantity=str(r["quantity"]),
+                       average_price=str(r["average_price"]),revision=r["revision"],cost_basis=str(v)) for r,v in zip(rows,costs)]
+        result=dict(members=members,holdings=evidence,source="manual_unverified",basis="relative recorded cost basis, rounded to 0.01 percentage point; not current value",
+                    live=False,execution_eligible=False)
+        return dict(result,evidence_sha256=canonical(result)[1])
+
     def read_lab_project(self,token,body):
         from gb_backend.ai.lab_layout import ident
         project=uuid.UUID(ident(body["project_id"]))
@@ -614,6 +699,13 @@ class MarketMixin:
                 duplicate=q(c,"""SELECT 1 FROM gb_private.lab_projects WHERE owner_id=:u
                                    AND name=:n AND project_id<>:p""",u=owner,n=name,p=project).scalar()
                 if duplicate:raise Denied("project_name_exists")
+                if q(c,"SELECT count(*) FROM gb_private.lab_project_revisions WHERE owner_id=:u AND project_id=:p",u=owner,p=project).scalar_one()>=64:
+                    raise Denied("project_history_limit")
+                # The old revision is captured in the same transaction. A stale
+                # write rolls back both the archive and the attempted update.
+                q(c,"""INSERT INTO gb_private.lab_project_revisions(owner_id,project_id,revision,name,layout,saved_at)
+                      SELECT owner_id,project_id,revision,name,layout,updated_at FROM gb_private.lab_projects
+                      WHERE owner_id=:u AND project_id=:p AND revision=:r""",u=owner,p=project,r=rev)
                 new=q(c,"""UPDATE gb_private.lab_projects SET revision=revision+1,name=:n,
                            layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
                            WHERE owner_id=:u AND project_id=:p AND revision=:r RETURNING revision""",
@@ -830,6 +922,75 @@ class MarketMixin:
                 report::jsonb->>'as_of' AS as_of FROM gb_private.research_library
                 WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
         return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
+
+    def share_research(self,token,body):
+        from desk_auth import username
+        from gb_backend.ai.lab_layout import ident
+        report=uuid.UUID(ident(body["report_id"]));name=username(body["recipient"])
+        with self.identity.transaction() as identity:
+            actor=self.principal(identity,token)
+            recipient=q(identity,"SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE",n=name).scalar()
+            if recipient is None or recipient==actor["uid"]:raise Denied("not_found")
+            with self.workspaces.workspace(actor["uid"]) as c:
+                owner=actor["uid"]
+                if not q(c,"SELECT 1 FROM gb_private.research_library WHERE owner_id=:u AND report_id=:r",u=owner,r=report).scalar():
+                    raise Denied("not_found")
+                q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:k,0))",k="research-share:"+str(owner))
+                row=q(c,"""SELECT share_id,expires_at FROM gb_private.research_shares
+                    WHERE owner_id=:u AND report_id=:r AND recipient_id=:v AND revoked_at IS NULL
+                    AND expires_at>clock_timestamp()""",u=owner,r=report,v=recipient).mappings().first()
+                if row is None:
+                    if q(c,"SELECT count(*) FROM gb_private.research_shares WHERE owner_id=:u",u=owner).scalar_one()>=256:
+                        raise Denied("research_share_history_limit")
+                    row=q(c,"""INSERT INTO gb_private.research_shares(share_id,owner_id,report_id,recipient_id,expires_at)
+                        VALUES(:s,:u,:r,:v,statement_timestamp()+interval '23 hours 59 minutes')
+                        RETURNING share_id,expires_at""",s=uuid.uuid4(),u=owner,r=report,v=recipient).mappings().one()
+        return dict(share_id=str(row["share_id"]),report_id=str(report),recipient=name,
+                    expires_at=row["expires_at"].isoformat(),permission="read_only")
+
+    def research_shares(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT s.share_id,s.report_id,s.owner_id,s.recipient_id,s.created_at,s.expires_at,s.revoked_at,
+                    l.report::jsonb->>'symbol' AS symbol,l.report::jsonb->>'exchange' AS exchange,l.digest
+                FROM gb_private.research_shares s JOIN gb_private.research_library l
+                  ON l.owner_id=s.owner_id AND l.report_id=s.report_id
+                WHERE (s.owner_id=:u OR s.recipient_id=:u) AND s.revoked_at IS NULL
+                  AND s.expires_at>clock_timestamp() ORDER BY s.created_at DESC LIMIT 256""",u=owner).mappings().all()
+        items=[dict(share_id=str(r["share_id"]),report_id=str(r["report_id"]),symbol=r["symbol"],exchange=r["exchange"],
+                    evidence_sha256=r["digest"],created_at=r["created_at"].isoformat(),expires_at=r["expires_at"].isoformat(),
+                    recipient_id=str(r["recipient_id"]),permission="read_only",direction="outgoing" if r["owner_id"]==owner else "incoming") for r in rows]
+        return dict(items=items)
+
+    def revoke_research_share(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        share=uuid.UUID(ident(body["share_id"]))
+        with self.workspace(token) as (c,owner):
+            changed=q(c,"""UPDATE gb_private.research_shares SET revoked_at=clock_timestamp()
+                WHERE share_id=:s AND owner_id=:u AND revoked_at IS NULL RETURNING share_id""",s=share,u=owner).scalar()
+            if changed is None:raise Denied("not_found")
+        return dict(share_id=str(share),revoked=True)
+
+    def read_shared_research(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.research_evidence import canonical
+        share=uuid.UUID(ident(body["share_id"]))
+        with self.workspace(token) as (c,viewer):
+            row=q(c,"""SELECT l.report,l.digest,l.created_at,s.report_id,s.expires_at
+                FROM gb_private.research_shares s JOIN gb_private.research_library l
+                  ON l.owner_id=s.owner_id AND l.report_id=s.report_id
+                WHERE s.share_id=:s AND s.recipient_id=:u AND s.revoked_at IS NULL
+                  AND s.expires_at>clock_timestamp()""",s=share,u=viewer).mappings().first()
+            if row is None:raise Denied("not_found")
+        report=json.loads(row["report"])
+        if canonical(report)[1]!=row["digest"]:raise Denied("research_integrity_failure")
+        # Recheck current session and revocation after decoding the receipt.
+        with self.workspace(token) as (c,after):
+            if after!=viewer or not q(c,"""SELECT 1 FROM gb_private.research_shares
+                WHERE share_id=:s AND recipient_id=:u AND revoked_at IS NULL AND expires_at>clock_timestamp()""",
+                s=share,u=viewer).scalar():raise Denied("not_found")
+        return dict(share_id=str(share),report_id=str(row["report_id"]),evidence_sha256=row["digest"],
+                    created_at=row["created_at"].isoformat(),expires_at=row["expires_at"].isoformat(),
+                    report=report,permission="read_only",live=False,execution_eligible=False)
 
     def read_research(self,token,body):
         from gb_backend.ai.research_evidence import canonical

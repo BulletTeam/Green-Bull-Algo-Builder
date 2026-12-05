@@ -20,7 +20,8 @@ class DeskCandleChart {
   this.toolbar=document.createElement('div');this.toolbar.className='gb-chart-toolbar';
   this.info=document.createElement('div');this.info.className='gb-chart-info';
   this.plot=document.createElement('div');this.plot.className='gb-chart-plot';this.plot.tabIndex=0;this.plot.setAttribute('aria-label','Candlestick chart. Drag to pan or use zoom buttons.');
-  this.host.append(this.toolbar,this.info,this.plot);
+  this.measurements=document.createElement('div');this.measurements.className='gb-chart-measurements';this.measurements.setAttribute('aria-label','Mathematical drawing measurements');this.measurements.hidden=true;
+  this.host.append(this.toolbar,this.info,this.plot,this.measurements);
   this.svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   this.svg.setAttribute('width','100%');this.svg.setAttribute('height','340');this.svg.setAttribute('role','img');
   this.svg.setAttribute('aria-label','Observed candlestick chart with IST time and INR price axes');
@@ -163,7 +164,18 @@ class DeskCandleChart {
   const signature=JSON.stringify([id,bars,this.markers]);
   if(signature!==this.signature){this.signature=signature;this.scheduleRender(changedIdentity);}
  }
+ drawingMeasurements(){
+  const rows=[];if(this.stored&&this.bars.length)for(const d of this.drawings){
+   const a=d.anchors[0],b=d.anchors[1];if(!a||!Number.isFinite(a.price)||a.price<=0)continue;
+   if(d.kind==='horizontal'){rows.push('Horizontal price: '+a.price.toFixed(4));continue;}
+   if(d.kind!=='trendline'||!b||!Number.isFinite(b.price)||a.time_ms===b.time_ms)continue;
+   const days=(b.time_ms-a.time_ms)/86400000,delta=b.price-a.price;
+   rows.push('Trendline · Δ price '+delta.toFixed(4)+' · Δ % '+(100*delta/a.price).toFixed(4)+' · elapsed days '+days.toFixed(4)+' · slope price/day '+(delta/days).toFixed(4)+' · ratio '+(b.price/a.price).toFixed(6));
+  }
+  const text=rows.join(' | ');if(this.measurements.textContent!==text)this.measurements.textContent=text;this.measurements.hidden=!rows.length;
+ }
  render(){
+  this.drawingMeasurements();
   if(this.paintTimer!==null){clearTimeout(this.paintTimer);this.paintTimer=null;}
   this.lastPaint=performance.now();
   const svg=this.svg;if(this.gpu)this.gpu.canvas.hidden=true;

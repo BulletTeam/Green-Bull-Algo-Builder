@@ -81,6 +81,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
+        if hasattr(auth,'lab_project_history'):
+            post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
+            post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'lab_portfolio_import'):
+            post_ops['/api/workspace/labs/portfolio/import']=('lab_portfolio_import',{'holding_ids'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
         post_ops['/api/workspace/labs/options/model']=('lab_option_model',{'draft'})
         if hasattr(auth,'lab_historical_options'):
@@ -92,12 +97,17 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
         post_ops['/api/workspace/labs/sheet/snapshot']=('lab_sheet_snapshot',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
+        if hasattr(auth,'lab_sheet_xlsx_import'):
+            post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
+            post_ops['/api/workspace/labs/sheet/xlsx/export']=('lab_sheet_xlsx_export',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
         post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
         post_ops['/api/workspace/labs/evidence']=('lab_evidence',{'kind','members'})
+        if hasattr(auth,'lab_engines'):
+            post_ops['/api/workspace/labs/engines']=('lab_engines',{'kind','members','scope'})
         post_ops['/api/workspace/labs/scenario']=('lab_scenario',{'kind','members','draft','assumptions'})
         post_ops['/api/workspace/labs/equation']=('lab_equation',{'kind','members','assumptions'})
         post_ops['/api/workspace/labs/financial-history']=('lab_financial_history',{'member'})
@@ -117,6 +127,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/research/save']=('save_research',{'selection','evidence_sha256'})
         post_ops['/api/workspace/research/read']=('read_research',{'report_id'})
         post_ops['/api/workspace/research/compare']=('compare_research',{'left','right'})
+        if hasattr(auth,'share_research'):
+            get_ops['/api/workspace/research/shares']='research_shares'
+            post_ops['/api/workspace/research/shares/create']=('share_research',{'report_id','recipient'})
+            post_ops['/api/workspace/research/shares/read']=('read_shared_research',{'share_id'})
+            post_ops['/api/workspace/research/shares/revoke']=('revoke_research_share',{'share_id'})
 
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
@@ -269,6 +284,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             raw = bytearray()
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>body_limit:
                     return response({'error':'body_too_large'},413)

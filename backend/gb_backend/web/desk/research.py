@@ -20,7 +20,7 @@ HTML = """
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
 <dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
-<section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div></section>
+<section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
 </div>
 """
 
@@ -35,7 +35,7 @@ CSS = """
 """
 
 JS = """
-let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0;
+let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0,labShareRevision=0;
 function clearLab(reset=false){
  if(reset){clearScan();clearDock();}
  labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
@@ -43,7 +43,7 @@ function clearLab(reset=false){
  if($('labDetail').open)$('labDetail').close();
  $('labXray').hidden=true;
  for(const id of ['labStatus','labChart','labCursor','labXray','labPanels'])$(id).replaceChildren();
- if(reset){$('labForm').reset();labSourceControls();labComparison++;labLibraryRevision++;$('labCompareForm').reset();for(const id of ['labCompareStatus','labCompareResults','labLibraryStatus','labLibrary'])$(id).replaceChildren();$('labCompareForm').querySelector('button').disabled=false;$('labLibraryRefresh').disabled=false;}
+ if(reset){$('labForm').reset();labSourceControls();labComparison++;labLibraryRevision++;labShareRevision++;$('labShares').replaceChildren();$('labSharesStatus').textContent='';$('labSharesRefresh').disabled=false;$('labCompareForm').reset();for(const id of ['labCompareStatus','labCompareResults','labLibraryStatus','labLibrary'])$(id).replaceChildren();$('labCompareForm').querySelector('button').disabled=false;$('labLibraryRefresh').disabled=false;}
 }
 function labPanel(title,note){
  const details=node('details','');details.className='research-card';
@@ -165,12 +165,55 @@ async function refreshResearchLibrary(){
     }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
     finally{view.disabled=false;}
    };
-   row.append(view,btn);$('labLibrary').append(row);
+   const recipient=node('input','');recipient.maxLength=64;recipient.setAttribute('aria-label','Research recipient '+item.symbol);
+   const share=dockButton('Share saved evidence',async()=>{
+    if(gen!==epoch||rev!==labLibraryRevision||!recipient.value.trim())return;
+    const name=recipient.value.trim();
+    if(!confirm('Share this exact saved report with '+name+' for up to 24 hours? Confirm you may redistribute its source data.'))return;
+    share.disabled=true;
+    try{const grant=await api('/api/workspace/research/shares/create',{report_id:item.report_id,recipient:name});if(gen!==epoch||rev!==labLibraryRevision)return;
+     $('labLibraryStatus').textContent='Shared read-only with '+grant.recipient+' · expires '+grant.expires_at;recipient.value='';refreshResearchShares();
+    }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    finally{if(row.isConnected)share.disabled=false;}
+   });
+   const recipientLabel=node('label','Recipient username');recipientLabel.append(recipient);
+   row.append(view,btn,recipientLabel,share);$('labLibrary').append(row);
   }
  }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labLibraryRevision)$('labLibraryRefresh').disabled=false;}
 }
 $('labLibraryRefresh').onclick=refreshResearchLibrary;
+async function refreshResearchShares(){
+ if($('workspace').hidden)return;
+ const gen=epoch,rev=++labShareRevision,host=$('labShares'),status=$('labSharesStatus');host.replaceChildren();$('labSharesRefresh').disabled=true;
+ const valid=()=>gen===epoch&&rev===labShareRevision;
+ try{
+  const r=await api('/api/workspace/research/shares');if(!valid())return;
+  status.textContent=r.items.length+' active read-only research shares';
+  for(const item of r.items){
+   const row=node('article','');row.append(node('strong',item.direction+' · '+item.exchange+':'+item.symbol),node('p','Expires '+item.expires_at+' · '+item.evidence_sha256));
+   if(item.direction==='outgoing'){
+    row.append(node('p','Recipient ID '+item.recipient_id),dockButton('Revoke research share',async()=>{
+     if(!valid()||!confirm('Revoke future access to this saved research?'))return;
+     try{await api('/api/workspace/research/shares/revoke',{share_id:item.share_id});if(valid())refreshResearchShares();}
+     catch(e){if(valid())status.textContent=e.message;}
+    }));
+   }else{
+    row.append(dockButton('Read shared evidence',async()=>{
+     if(!valid())return;
+     try{const receipt=await api('/api/workspace/research/shares/read',{share_id:item.share_id});if(!valid())return;
+      if(receipt.permission!=='read_only'||receipt.execution_eligible!==false||receipt.evidence_sha256!==item.evidence_sha256)throw Error('Invalid research share receipt');
+      $('labDetailTitle').textContent='Shared read-only evidence · '+receipt.report.symbol;
+      $('labDetailBody').replaceChildren(node('p','Immutable saved report · '+receipt.created_at+' · expires '+receipt.expires_at),node('p','SHA-256 '+receipt.evidence_sha256),node('pre',JSON.stringify(receipt.report,null,2)));
+      if(!$('labDetail').open)$('labDetail').showModal();
+     }catch(e){if(valid())status.textContent=e.message;}
+    }));
+   }host.append(row);
+  }
+ }catch(e){if(valid())status.textContent=e.message;}
+ finally{if(valid())$('labSharesRefresh').disabled=false;}
+}
+$('labSharesRefresh').onclick=refreshResearchShares;
 $('labCompareForm').oninput=()=>{labComparison++;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='';$('labCompareForm').querySelector('button').disabled=false;};
 $('labCompareForm').onsubmit=async event=>{
  event.preventDefault();if($('workspace').hidden)return;
