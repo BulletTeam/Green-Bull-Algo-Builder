@@ -39,7 +39,7 @@ def evaluate(rows,tree):
     cache={}
     def values(offset):
         if offset not in cache:
-            subset=rows[:len(rows)-offset] if offset else rows
+            subset=rows[:max(0,len(rows)-offset)] if offset else rows
             if not subset:cache[offset]={}
             else:
                 subset=subset[-120:]
