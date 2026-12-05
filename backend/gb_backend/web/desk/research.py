@@ -1,5 +1,5 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
-from . import lab_dock
+from . import lab_dock, setup_scan_view
 HTML = """
 <div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
 <header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
@@ -10,6 +10,7 @@ HTML = """
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
 <div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
 <div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
+""" + setup_scan_view.HTML + """
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
@@ -37,7 +38,7 @@ CSS = """
 JS = """
 let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0,labShareRevision=0;
 function clearLab(reset=false){
- if(reset){clearScan();clearDock();}
+ if(reset){clearScan();clearDock();resetSetupScan();}
  labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
  $('labEvidence').hidden=true;$('labEvidenceStatus').textContent='';$('labEvidenceViews').replaceChildren();$('labSave').disabled=true;$('labExport').disabled=true;
  if($('labDetail').open)$('labDetail').close();
@@ -587,4 +588,4 @@ $('researchLabOpen').onclick=()=>{
 };
 """
 CSS += lab_dock.CSS
-JS += lab_dock.JS
+JS += lab_dock.JS + setup_scan_view.JS

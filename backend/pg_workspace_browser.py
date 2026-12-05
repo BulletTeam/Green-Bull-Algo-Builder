@@ -717,6 +717,28 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#scanCSV")).to_be_disabled()
             expect(page.locator("#scanXLSX")).to_be_disabled()
             expect(page.locator("#scanHistoryEvidence")).to_be_disabled()
+            setup_item=page.evaluate("""async()=>api('/api/workspace/strategies/save',{
+              name:'Browser setup scan fixture',instrument:'FIN',
+              settings:{general:{tf:5},ind:{},cases:[{name:'Spot case',entry:[{l:'close',op:'above',r:'number',num:100}]}]}})""")
+            page.locator("#setupScanRefresh").click()
+            expect(page.locator("#setupScanStrategy")).to_contain_text("Browser setup scan fixture")
+            page.locator("#setupScanStrategy").select_option(setup_item["strategy_id"])
+            page.locator("#setupScanStart").fill("2025-10-01")
+            page.locator("#setupScanEnd").fill("2025-10-01")
+            page.locator("#setupScanRun").click()
+            expect(page.locator("#setupScanStatus")).to_contain_text("Full strategy setup remains unknown")
+            expect(page.locator("#setupScanResults")).to_contain_text("missing or incomplete nominal session")
+            expect(page.locator("#setupScanResults")).to_contain_text(setup_item["snapshot_hash"])
+            with page.expect_download() as setup_download:
+                page.locator("#setupScanExport").click()
+            with open(setup_download.value.path(),encoding="utf-8") as stream:
+                setup_receipt=json.load(stream)
+            assert setup_receipt==seal_page(setup_receipt) and not setup_receipt["execution_eligible"]
+            page.locator("#setupScanEnd").fill("2025-10-02")
+            expect(page.locator("#setupScanResults")).to_be_empty()
+            expect(page.locator("#setupScanExport")).to_be_disabled()
+            page.evaluate("""async item=>api('/api/workspace/strategies/archive',{
+              strategy_id:item.strategy_id,visibility_revision:item.visibility_revision})""",setup_item)
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")

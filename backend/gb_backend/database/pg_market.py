@@ -755,6 +755,21 @@ class MarketMixin:
             else:criteria=self._scan_criteria(body["criteria"])
         return criteria
 
+    def strategy_setup_scan(self,token,body):
+        """Saved revision spot-condition research, with no order or run authority."""
+        from gb_backend.strategy.revision_review import owned_revision
+        from gb_backend.strategy.setup_scan import date_window,scan
+        from .pg_index_minutes import setup_scan_minutes
+        with self.workspace(token) as (c,owner):
+            saved=owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
+        start,end=date_window(body["start"],body["end"],dt.datetime.now(IST).date())
+        rows=setup_scan_minutes(self.market_reader,saved["instrument"],start,end)
+        result=scan(saved,rows,start,end)
+        # Reauthorize immediately before releasing private evidence.
+        with self.workspace(token) as (c,owner):
+            owned_revision(c,owner,body["strategy_id"],body["snapshot_hash"])
+        return result
+
     def run_advanced_scan(self,token,body):
         return self._scan_page(token,self._resolve_scan(token,body),body["after"])
 
