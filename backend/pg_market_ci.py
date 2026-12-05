@@ -334,6 +334,13 @@ def exercise_market(pools,root):
         assert c.post(dock+"/sheet/snapshot",json={**args,"members":[]}).status_code==400
         assert c.post(dock+"/sheet/import",json={"csv":"=1+2"}).status_code==400
         assert c.post(dock+"/sheet/import",json={"csv":"A,12"}).json()["cells"]=={"A1":"A","B1":"12"}
+        xlsx=c.post(dock+"/sheet/xlsx/export",json=args)
+        assert xlsx.status_code==200,xlsx.text
+        from gb_backend.ai.research_workbook import import_workbook
+        values=import_workbook(xlsx.json()["workbook"])
+        assert Decimal(values["C1"])==Decimal(ds["rows"][0]["close"])
+        imported=c.post(dock+"/sheet/xlsx/import",json={"workbook":xlsx.json()["workbook"]})
+        assert imported.status_code==200 and imported.json()["cells"]==values,imported.text
         branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
         board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
         assert board.status_code==200,board.text
@@ -372,6 +379,7 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/history",json={"project_id":pid}).status_code==404
         assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1}).status_code==404
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
+        assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
         assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400

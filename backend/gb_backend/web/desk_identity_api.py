@@ -97,6 +97,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/sheet']=('lab_sheet',{'kind','members','cells'})
         post_ops['/api/workspace/labs/sheet/snapshot']=('lab_sheet_snapshot',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/sheet/import']=('lab_sheet_import',{'csv'})
+        if hasattr(auth,'lab_sheet_xlsx_import'):
+            post_ops['/api/workspace/labs/sheet/xlsx/import']=('lab_sheet_xlsx_import',{'workbook'})
+            post_ops['/api/workspace/labs/sheet/xlsx/export']=('lab_sheet_xlsx_export',{'kind','members','cells','report_ids'})
         post_ops['/api/workspace/labs/dataset']=('lab_dataset',{'report_id','start','end'})
         post_ops['/api/workspace/labs/scenario/board']=('lab_scenario_board',{'kind','members','draft','branches'})
         post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
@@ -276,6 +279,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             raw = bytearray()
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>body_limit:
                     return response({'error':'body_too_large'},413)

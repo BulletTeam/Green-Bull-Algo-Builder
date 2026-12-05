@@ -324,6 +324,11 @@ def exercise_browser(pools,directory,root):
             assert page.evaluate("storedRenderer.drawings.length")==1
             expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("Horizontal price:")
             anchor=page.evaluate("storedRenderer.drawings[0].anchors[0]")
+            page.locator("#storedTrend").click()
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":100,"y":150})
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":160,"y":100})
+            expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("slope price/day")
+            assert page.evaluate("storedRenderer.drawings.length")==2
             page.locator("#storedSave").click()
             expect(page.locator("#storedDrawingStatus")).to_contain_text("Drawings saved")
             page.locator("#storedGPU").click()
@@ -334,6 +339,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
             page.locator("#instrumentExpand").click()
             assert page.evaluate("storedRenderer.drawings[0].anchors[0]")==anchor
+            expect(page.locator("#storedChart .gb-chart-measurements")).to_contain_text("slope price/day")
             page.locator("#advancedBack").click()
             expect(page.locator("#researchAIStatus")).to_contain_text("AI not connected")
             expect(page.locator("#researchAI")).to_contain_text("GB AI")
