@@ -247,15 +247,18 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                     stream_slots.release()
                     raise
                 async def frames():
-                    try:
-                        if monotonic()>=deadline:
-                            yield '{"kind":"error"}\n'
-                        else:
-                            async for frame in chart_updates(reader,first,deadline):
-                                if monotonic()>=deadline:break
-                                yield frame
-                    finally:stream_slots.release()
-                return StreamingResponse(frames(),media_type='application/x-ndjson',
+                    if monotonic()>=deadline:
+                        yield '{"kind":"error"}\n'
+                    else:
+                        async for frame in chart_updates(reader,first,deadline):
+                            if monotonic()>=deadline:break
+                            yield frame
+
+                class BoundedChartResponse(StreamingResponse):
+                    async def __call__(self,scope,receive,send):
+                        try:await super().__call__(scope,receive,send)
+                        finally:stream_slots.release()
+                return BoundedChartResponse(frames(),media_type='application/x-ndjson',
                     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'})
             if operational and path in post_ops:
                 method,keys=post_ops[path]
