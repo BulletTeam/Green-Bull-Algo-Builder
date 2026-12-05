@@ -421,7 +421,8 @@ def main():
                 page.evaluate("document.querySelector('#liq-fixture').remove();document.querySelector('#liq-basket-fixture').remove()")
                 print('TRADE DETAILS PASS: per-event and basket quantity/liquidity evidence',flush=True)
                 pages=page.evaluate("PAGES.map(p=>p[0])")
-                assert len(pages)==18 and 'tune' not in pages
+                assert set(pages)=={'home','scan','stock','mchart','intel','sai','fund','pf','pfa','build','res','paper','pre','data','alerts','profile','settings'} and len(pages)==17, pages
+                assert page.locator('#t-ai').count()==0 and page.locator('#t-tune').count()==0
                 for tab in pages:
                     page.evaluate("(t)=>showTab(t)",tab)
                     pane=page.locator('#t-'+tab)
@@ -429,17 +430,20 @@ def main():
                     page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                     page.wait_for_timeout(180)
                     assert 'Page failed:' not in pane.inner_text(),(tab,pane.inner_text()[:400])
-                    if tab=='ai':
-                        expect(pane.get_by_text('LLM কো-পাইলট (ঐচ্ছিক)',exact=False)).to_be_visible()
+                    if tab=='sai':
+                        # Exercise the advisor inside the only GB AI page, not the removed legacy tab.
+                        expect(pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True)).to_be_visible()
+                        pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True).click()
+                        expect(pane.get_by_text('GB AI — আইডিয়া থেকে Case (LLM ঐচ্ছিক)',exact=True)).to_be_visible()
                         expect(pane.get_by_text('Advisor v3',exact=False)).to_have_count(0)
                         expect(pane.get_by_text('অ্যাডভাইজারকে বলুন',exact=False)).to_have_count(0)
                         expect(pane.get_by_role('button',name='🧠 বিশ্লেষণ চালান',exact=True)).to_have_count(0)
                         page.evaluate("""() => {
-                            S.cases[0].on=true; AIV4.res=null; renderAI();
+                            S.cases[0].on=true; AIV4.res=null; renderScreenAI();
                         }""")
                         expect(pane.get_by_role('button',name='বিশ্লেষণ চালান',exact=True)).to_have_count(1)
                         pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
-                        expect(pane.get_by_text('আগে V4 বিশ্লেষণ চালান।',exact=True)).to_be_visible()
+                        expect(pane.get_by_text('আগে বিশ্লেষণ চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
                             AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX'},quant:{dsr:{dsr:0.5}}};
                         }""")
@@ -451,7 +455,7 @@ def main():
                         assert payload['payload']['promotion_gate']['status']=='SANDBOX'
                         expect(pane.get_by_text('V4 explanation fixture',exact=True)).to_be_visible()
                         page.unroute('**/api/copilot')
-                        page.evaluate("AIV4.res=null")
+                        page.evaluate("AIV4.res=null; GBAI.sub='chat'; renderScreenAI()")
                     if tab=='paper':
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
                         expect(pane.locator('.tick2 .btn.full')).to_be_disabled()
@@ -506,7 +510,7 @@ def main():
                 expect(page.locator('#t-res')).to_be_visible()
                 assert page.locator('#t-res').inner_text()==result_before
                 print('CONTEXTUAL SHORTCUT PASS: backtest to Builder and back without resetting draft/results',flush=True)
-                print('ALL 18 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                print('ALL 17 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
                 page.close()
                 additional_viewports(browser,url,pages)
                 browser.close()
