@@ -67,3 +67,10 @@ class LabTests(TestCase):
             a["panels"].append(dict(id=str(uuid4()),tool=key,wide=False,note=""))
         state=dict(active=a["id"],labs=[a])
         self.assertEqual(validate(state),state)
+
+    def test_relative_strength_registry_scope(self):
+        from gb_backend.ai.lab_layout import tool_registry
+        self.assertEqual(tool_registry()["relative_strength"]["kinds"],["stock","portfolio"])
+        a=lab("stock")
+        a["panels"].append(dict(id=str(uuid4()),tool="relative_strength",wide=False,note=""))
+        self.assertEqual(validate(dict(active=a["id"],labs=[a]))["labs"][0],a)

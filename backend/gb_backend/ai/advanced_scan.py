@@ -8,7 +8,36 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
         "atr14","bollinger20_mid","bollinger20_upper","bollinger20_lower","return_volatility20_pct")
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
-VERSION="observed_daily_v2"
+VERSION="observed_scan_v3"
+
+HISTORY_WINDOW_DAYS=7
+
+def history_window(start,end):
+    """Bounded inclusive cutoff window; the next window has no gaps or overlap."""
+    from datetime import timedelta
+    if end<start:raise ValueError("invalid historical range")
+    last=min(end,start+timedelta(days=HISTORY_WINDOW_DAYS-1))
+    return last,(last+timedelta(days=1) if last<end else None)
+
+def history_coverage(items,cutoff_day):
+    """Age of the latest known observation, not an exchange-session or trade claim."""
+    result=dict(observed_on_cutoff=0,older_observation=0,unavailable=0,matched_on_cutoff=0,matched_older=0)
+    for row in items:
+        day=row.get("day")
+        if day is None:result["unavailable"]+=1;continue
+        if day>cutoff_day:raise ValueError("historical observation after cutoff")
+        same=day==cutoff_day
+        result["observed_on_cutoff" if same else "older_observation"]+=1
+        if row["state"]=="match":result["matched_on_cutoff" if same else "matched_older"]+=1
+    return result
+
+
+def validate_universe(symbols):
+    import re
+    if not isinstance(symbols,list) or len(symbols)>50:raise ValueError("select at most 50 explicit symbols")
+    if any(not isinstance(s,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",s) for s in symbols):raise ValueError("invalid scan symbol")
+    if len(set(symbols))!=len(symbols):raise ValueError("duplicate scan symbol")
+    return sorted(symbols)
 MATH=("add","subtract","multiply","divide")
 DISPLAY_COLUMNS=("symbol","state","exchange","close","change_pct","volume","day","fetched_at")
 DISPLAY_SORTS=("symbol","close","change_pct","volume")
