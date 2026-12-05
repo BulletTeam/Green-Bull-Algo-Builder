@@ -1,5 +1,10 @@
 # Green Bull — development handover and backlog
 
+### Persistent Advanced Chart rendering — GB-06-10/11 candidate
+
+Branch `feat/chart-persistent-rendering`, stacked on the existing Workspace PR #160 head `a8835f86027cd4cd9c2ee10251c835ac72f45399`. Reuse `DeskCandleChart` in `backend/gb_backend/web/desk_chart_view.py`: one persistent SVG root per instance, keyed candle/wick nodes, attribute-only updates when geometry changes, stale node removal, identical snapshot suppression and latest-snapshot paint coalescing at 100 ms for same-identity observation updates. Identity changes and invalid snapshots render immediately, and user interactions remain immediate. Existing source, account, generation, timestamp, observed-only and marker validation remain in place. The existing browser fixture in `backend/pg_workspace_browser.py` checks node identity, coalesced latest close, immediate invalidation and generation recovery, as well as existing zoom/pan tests. No new chart engine, broker call, DB migration or order mutation. This is a bounded renderer improvement, NOT 100 ms end-to-end feed delivery: direct diagnostic polling is still 1 s after response, run observations still 2 s, checkpoint reads 5 s. Backend processing remains unchanged. Efficient authorized incremental transport, shared timeframe cache/aggregation, timestamp-anchored drawing persistence, unified Canvas/WebGL layers, Android benchmark and full chart acceptance remain open. Fresh exact-head CI required; local full clone unavailable (network DNS). No checkbox is newly ticked for this candidate.
+
+
 ## Workspace research delivery candidate
 
 [PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) builds GB-03-01 through GB-03-07 on the existing authenticated Desk and market reader. Tests verified the new migration on disposable PostgreSQL 16.2, authenticated daily/weekly/index requests, unknown data, and the responsive Desk at 390 and 1366 px. Local backend tests passed (639), Builder discovery ran 82 tests with one optional Mongo test skipped, and dashboard/payoff Chromium probes passed. The main CI service uses PostgreSQL 18.
