@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 47/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 48/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -82,7 +82,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
 - [x] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
-- [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
+- [x] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
 - [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
 
 - [x] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
@@ -513,3 +513,7 @@ PR #184 merged at `8b0b195b04914758f458ce09152de33facb52204`; exact head `2f3424
 ## Selective research library sharing — acceptance candidate
 
 GB-03-12 and GB-03-28 partial: existing private immutable reports remain owner scoped by default. Development migration core_035 adds explicit recipient-bound grants with original report identity, creation/expiry/revocation timestamps, FORCE RLS, only owner creation/revocation, and read-only recipient policy for active grants. An active username must be chosen; no public link, no implicit project/strategy/credential disclosure, no trading endpoint. Owner grants are idempotent while active, bounded to 256 historical records, expire within 24 hours and are immediately revocable for future server reads. The existing canonical digest is rechecked and session/grant revalidated before returning shared evidence. UI provides named recipient confirmation, incoming view and outgoing revoke. Source redistribution must be authorized by the user; revocation cannot erase already viewed copies. PostgreSQL tests include owner/recipient/unrelated-account isolation, direct private read denial, re-share denial, revocation and immutable digest; browser tests cover create/revoke. No production migration or exact-head CI certification yet. Project-level selective artifact collaboration and the remaining Workspace/derivatives acceptance remain open. Checklist remains 47/181 until verified.
+
+## Verified Research Library acceptance
+
+[PR #186](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/186) merged at `cc86b479b0fe6e736e64c28f147acb6293277870`. Exact head `8f9a9232702c90e598b667f95e2856cb0eb8e1df`: [Integrated 47554826906](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47554826906) PASS (Python 3.11/3.13, Mongo recovery, PostgreSQL and authenticated browser); [Android 47554826883](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47554826883) PASS. GB-03-12: server-recomputed immutable saved evidence, hash and timestamps, owner-scoped list/read, explicit recipient-bound grants, expiration, revocation and read-only retrieval verified. PostgreSQL tests exercise owner, recipient and unrelated account, integrity, re-share denial and revocation; browser tests create and revoke grants. No claim of project-level sharing completion, production migration, market-data redistribution license, or physical device testing. Current checklist: 48/181 checked, 133 open; sections 03–05: 28/52 checked, 24 open.
