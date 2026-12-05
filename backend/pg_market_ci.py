@@ -244,6 +244,35 @@ def exercise_market(pools,root):
         assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        scan="/api/workspace/scans"
+        criteria={"exchange":"NSE","as_of":None,"filters":{"group":"all","children":[
+            {"left":{"field":"close","offset":0},"op":"gt","right":{"number":"200"}},
+            {"left":{"field":"sma20","offset":0},"op":"lt","right":{"field":"close","offset":0}}]}}
+        body={"criteria":criteria,"scan_id":None,"after":None}
+        response=c.post(scan+"/run",json=body)
+        assert response.status_code==200,response.text
+        scanned=response.json()
+        assert sum(scanned["counts"].values())==scanned["scanned"] and not scanned["execution_eligible"]
+        assert next(r for r in scanned["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
+        assert saved_scan.status_code==200,saved_scan.text
+        scan_id=saved_scan.json()["scan_id"]
+        assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
+        saved_body={"criteria":None,"scan_id":scan_id,"after":None}
+        assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
+        assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
+        historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
+        assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(scan+"/library").status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
+        assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
