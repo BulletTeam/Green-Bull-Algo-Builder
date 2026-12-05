@@ -87,6 +87,11 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         if not row:raise Denied("authentication_required")
         return row
 
+    def review_strategy_revision(self,token,body):
+        from gb_backend.strategy.revision_review import review
+        with self.workspace(token) as (c,owner):
+            return review(c,owner,body["strategy_id"],body["snapshot_hash"])
+
     def market_stress_preview(self,token,body):
         from gb_backend.reliability.stress import evaluate_snapshot,DEFAULT_WARNING,DEFAULT_CRITICAL
         warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
