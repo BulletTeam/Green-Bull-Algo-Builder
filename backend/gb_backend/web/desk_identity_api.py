@@ -1,12 +1,14 @@
 """HTTPS-only identity API. Intentionally does not mount the legacy trading app."""
+import asyncio
 import json
+from time import monotonic
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from desk_auth import DEFAULT_DB, DeskAuth, Denied, SESSION_TTL
@@ -140,6 +142,39 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/kotak/refresh']=('kotak_session_refresh',{'id'})
         post_ops['/api/workspace/kotak/stop']=('kotak_session_stop',{'id'})
 
+    # Each HTTP window is independently authorized, bounded in duration and
+    # concurrency. Its inner reads access only the existing process-local feed.
+    chart_stream_path='/api/workspace/charts/groww/updates'
+    chart_stream_enabled=operational and hasattr(auth,'groww_chart_stream_reader')
+    stream_slots=asyncio.Semaphore(8)
+
+    async def chart_updates(reader,first,deadline):
+        prior=None
+        result=first
+        while True:
+            chart=result.get('chart')
+            frame=None
+            if result!=prior:
+                # A current-candle change needs no retransmission of history.
+                if (prior is not None and chart and prior.get('chart') and
+                    {k:v for k,v in result.items() if k!='chart'}=={k:v for k,v in prior.items() if k!='chart'} and
+                    chart.get('generation')==prior['chart'].get('generation') and
+                    chart.get('closed')==prior['chart'].get('closed')):
+                    frame={'kind':'current','chart':{k:v for k,v in chart.items() if k!='closed'}}
+                else:frame={'kind':'snapshot','result':result}
+            if frame is not None:
+                yield json.dumps(frame,allow_nan=False,separators=(',',':'))+'\n'
+                prior=result
+            if result.get('state') not in ('connecting','receiving') or monotonic()+.1>=deadline:
+                break
+            await asyncio.sleep(.1)
+            if monotonic()>=deadline:break
+            try:result=await run_in_threadpool(reader)
+            except Exception:
+                yield '{"kind":"error"}\n'
+                return
+        yield '{"kind":"end"}\n'
+
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
@@ -195,6 +230,29 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if chart_stream_enabled and path==chart_stream_path:
+                if set(body)!={'id'}:return response({'error':'invalid_request'},400)
+                # No waiting queue for expensive readers; fail closed.
+                if stream_slots.locked():return response({'error':'rate_limited'},429)
+                await stream_slots.acquire()
+                try:
+                    deadline=monotonic()+1.0
+                    reader=await run_in_threadpool(auth.groww_chart_stream_reader,token,body)
+                    first=await run_in_threadpool(reader)
+                except BaseException:
+                    stream_slots.release()
+                    raise
+                async def frames():
+                    try:
+                        if monotonic()>=deadline:
+                            yield '{"kind":"error"}\n'
+                        else:
+                            async for frame in chart_updates(reader,first,deadline):
+                                if monotonic()>=deadline:break
+                                yield frame
+                    finally:stream_slots.release()
+                return StreamingResponse(frames(),media_type='application/x-ndjson',
+                    headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'})
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
@@ -236,6 +294,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         if operational:
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in post_ops)
+            if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
