@@ -185,7 +185,7 @@ async function connectSaved(items){
 }
 $('connectBrokers').onclick=()=>connectSaved(connectItems);
 function clearGroww(){growwRevision++;$('growwResult').replaceChildren();clearBrokerPortfolio('groww');}
-function clear(){ epoch++;clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
@@ -595,6 +595,50 @@ async function intentJournal(){
  }catch(e){if(gen===epoch)$('intentJournal').textContent='Journal unavailable: '+e.message;}
 }
 $('intentRefresh').onclick=intentJournal;
+let guardianRev=0,guardianTimer=null;
+function clearGuardian(){
+ guardianRev++;clearTimeout(guardianTimer);guardianTimer=null;
+ for(const id of ['guardianStatus','guardianChecks','guardianIncidents'])$(id).replaceChildren();
+ $('guardianRefresh').disabled=false;
+}
+function scheduleGuardian(){
+ clearTimeout(guardianTimer);
+ if(!$('admin').hidden&&!document.hidden)guardianTimer=setTimeout(refreshGuardian,30000);
+}
+async function refreshGuardian(){
+ if($('admin').hidden||document.hidden)return;
+ const gen=epoch,rev=++guardianRev;
+ clearTimeout(guardianTimer);$('guardianRefresh').disabled=true;
+ try{
+  const r=await api('/api/admin/guardian');
+  if(gen!==epoch||rev!==guardianRev||$('admin').hidden)return;
+  $('guardianStatus').textContent='Observer: '+r.supervisor_state.replaceAll('_',' ')+' · '+r.pending_delivery+' pending incident deliveries · alert-only';
+  $('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();
+  for(const check of r.checks){
+   const a=node('article','');a.append(node('strong',check.check_id.replaceAll('_',' ')),
+    node('p',(check.stale?'Stale sample · ':'')+check.state+' · '+check.age_seconds+' seconds old'),
+    node('p',Object.entries(check.evidence).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ')));
+   $('guardianChecks').append(a);
+  }
+  if(!r.checks.length)$('guardianChecks').append(node('p','No observer samples recorded. Start the independent Guardian process.'));
+  for(const item of r.incidents){
+   const a=node('article','');a.append(node('strong',item.check_id.replaceAll('_',' ')+' · '+item.severity),
+    node('p',(item.resolved_at?'Recovered '+item.resolved_at:'Open')+' · '+item.occurrences+' samples · First seen '+item.first_seen+' · Last seen '+item.last_seen),
+    node('p',item.acknowledged_at?'Acknowledged '+item.acknowledged_at:'Awaiting acknowledgement'));
+   if(!item.acknowledged_at){const btn=node('button','Acknowledge incident');btn.type='button';btn.onclick=async()=>{
+    if(gen!==epoch||$('admin').hidden)return;btn.disabled=true;
+    try{await api('/api/admin/guardian/acknowledge',{incident_id:item.incident_id});if(gen===epoch)await refreshGuardian();}
+    catch(e){if(gen===epoch)$('guardianStatus').textContent=e.message;}
+    finally{btn.disabled=false;}
+   };a.append(btn);}
+   $('guardianIncidents').append(a);
+  }
+  if(!r.incidents.length)$('guardianIncidents').append(node('p','No recorded incidents.'));
+ }catch(e){if(gen===epoch&&rev===guardianRev){$('guardianChecks').replaceChildren();$('guardianIncidents').replaceChildren();$('guardianStatus').textContent='Observation unavailable: '+e.message;}}
+ finally{if(gen===epoch&&rev===guardianRev){$('guardianRefresh').disabled=false;scheduleGuardian();}}
+}
+$('guardianRefresh').onclick=refreshGuardian;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(guardianTimer);else if(!$('admin').hidden)refreshGuardian();});
 async function marketStatus(){
  const gen=epoch;$('marketStatus').textContent='Checking stored data…';
  try{const r=await api('/api/admin/data-center');if(gen!==epoch)return;
@@ -625,7 +669,7 @@ async function openNotificationRun(item,gen){
 }
 function renderNotification(item,gen){
  const row=node('article','');row.dataset.notificationId=item.event_id;
- const mode=item.execution_mode==='paper'?'Paper · simulated':'Live · actual evidence / saved run';
+ const mode=item.execution_mode==='paper'?'Paper · simulated':item.execution_mode==='live'?'Live · actual evidence / saved run':'Informational · no order action';
  row.append(node('strong',item.message),node('p',mode+' · '+item.category+' · '+item.severity+' · '+(item.read_at?'Read':'Unread')+' · '+new Date(item.recorded_at).toLocaleString()));
  const mark=node('button',item.read_at?'Mark unread':'Mark read');mark.type='button';
  mark.onclick=async()=>{if(gen!==epoch||notificationBusy)return;mark.disabled=true;
@@ -637,6 +681,7 @@ function renderNotification(item,gen){
  };row.append(mark);
  if(item.run_id){const link=node('button','View related run');link.type='button';link.onclick=()=>openNotificationRun(item,gen);row.append(link);}
  else if(item.category==='order'){const link=node('a','Broker reports');link.href='#deskReports';row.append(link);}
+ else if(item.category==='system'){const link=node('a','Reliability Centre');link.href='#guardianPanel';row.append(link);}
  return row;
 }
 async function loadNotifications(append=false,badgeOnly=false){
@@ -671,7 +716,7 @@ async function refresh(){
  if(gen===epoch)await intentJournal();
  if(gen===epoch)await refreshTradingRuns();
  if(gen!==epoch)return;
- if(me.role==='owner'){$('admin').hidden=false;await centralSharing();if(gen!==epoch)return;try{await users();}catch(e){msg(e.message);}if(gen===epoch)await marketStatus();}
+ if(me.role==='owner'){$('admin').hidden=false;refreshGuardian();await centralSharing();if(gen!==epoch)return;try{await users();}catch(e){msg(e.message);}if(gen===epoch)await marketStatus();}
 }
 function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const gen=epoch;const r=await api(path,Object.fromEntries(new FormData($(id))));if(gen!==epoch)return;$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
 form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
