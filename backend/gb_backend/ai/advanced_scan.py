@@ -2,6 +2,7 @@
 from decimal import Decimal,InvalidOperation
 from .instrument_research import summarize
 from .research_risk import risk_metrics
+from .prepared_math import prepared_daily_metrics
 
 FIELDS=("open","high","low","close","volume","last_observation_change_pct","change_5_observations_pct",
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
@@ -44,7 +45,7 @@ def evaluate(rows,tree):
             else:
                 subset=subset[-120:]
                 cache[offset]={**{k:subset[-1].get(k) for k in ("open","high","low","close","volume")},
-                               **summarize(subset),**risk_metrics(subset)}
+                               **prepared_daily_metrics(subset)}
         return cache[offset]
     def val(operand,shift=0):
         if "number" in operand:return Decimal(operand["number"])
