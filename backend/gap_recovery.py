@@ -42,6 +42,9 @@ def import_calendar(c, rows):
         spans.sort()
         if any(a[1]>b[0] for a,b in zip(spans,spans[1:])): raise ValueError('overlapping sessions')
     with c:
+        reviewed=c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reviewed_days'").fetchone()
+        if reviewed and any(c.execute("SELECT 1 FROM reviewed_days WHERE segment=? AND day=?",key).fetchone() for key in grouped):
+            raise ValueError('legacy calendar cannot replace reviewed evidence')
         for segment,day in grouped: c.execute('DELETE FROM sessions WHERE segment=? AND day=?',(segment,day))
         c.executemany('INSERT INTO sessions VALUES (?,?,?,?,?)',prepared)
     return len(prepared)
@@ -58,14 +61,59 @@ def import_index_map(c, rows):
     return len(prepared)
 
 
-def expected(day, spans, interval):
-    if interval not in (1,5,15,25,60): raise ValueError('unsupported interval')
-    result=set()
+def minute_grid(spans, interval=1):
+    """Canonical IST session grid. Each reviewed split session anchors separately."""
+    if type(interval) is not int or interval not in (1,3,5,15,25,30,60):
+        raise ValueError('unsupported interval')
+    normalized=[]
     for start,end in spans:
-        a=int(dt.datetime.fromisoformat(day+'T'+start).replace(tzinfo=IST).timestamp())
-        b=int(dt.datetime.fromisoformat(day+'T'+end).replace(tzinfo=IST).timestamp())
-        result.update(range(a,b,interval*60))
-    return result
+        def boundary(value):
+            if type(value) is int:return value
+            t=dt.time.fromisoformat(value)
+            if t.second or t.microsecond or t.tzinfo is not None:
+                raise ValueError('invalid session boundary')
+            return t.hour*60+t.minute
+        a,b=boundary(start),boundary(end)
+        if not 0<=a<b<=1440:raise ValueError('invalid session bounds')
+        normalized.append((a,b))
+    normalized.sort()
+    if any(a[1]>b[0] for a,b in zip(normalized,normalized[1:])):
+        raise ValueError('overlapping sessions')
+    return {m for a,b in normalized for m in range(a,b,interval)}
+
+
+def compare_grid(spans,observed,interval=1):
+    expected=minute_grid(spans,interval)
+    observed=set(observed)
+    return dict(expected=expected,covered=expected&observed,
+                missing=expected-observed,extra=observed-expected)
+
+
+def expected(day, spans, interval):
+    base=int(dt.datetime.combine(dt.date.fromisoformat(day),dt.time.min,IST).timestamp())
+    return {base+m*60 for m in minute_grid(spans,interval)}
+
+
+def reviewed_spans(c,segment,lo,hi):
+    """Only reviewed, matching-source calendar rows can queue automatic repairs."""
+    if not c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reviewed_days'").fetchone():
+        return {}
+    rows=c.execute("""SELECT d.day,d.status,d.source,s.start,s.end,s.source
+        FROM reviewed_days d LEFT JOIN sessions s ON s.segment=d.segment AND s.day=d.day
+        WHERE d.segment=? AND d.day>=? AND d.day<? ORDER BY d.day,s.start""",(segment,lo,hi)).fetchall()
+    groups={}
+    from reference_ingest import source_url
+    for day,status,url,start,end,span_url in rows:
+        if status not in ('open','closed'):raise ValueError('invalid reviewed status')
+        source_url(url,segment.split('_')[0])
+        group=groups.setdefault(day,dict(status=status,spans=[]))
+        if start is not None:
+            if status!='open' or span_url!=url:raise ValueError('reviewed calendar mismatch')
+            group['spans'].append((start,end))
+    for day,group in groups.items():
+        if group['status']=='open' and not group['spans']:raise ValueError('reviewed session missing')
+        minute_grid(group['spans'])
+    return groups
 
 
 def record(c, provider, identity, day, missing, total):
@@ -74,17 +122,22 @@ def record(c, provider, identity, day, missing, total):
 
 
 def audit_equity(c, equity, lo, hi):
-    days=[r[0] for r in c.execute("SELECT DISTINCT day FROM sessions WHERE segment='NSE_EQ' AND day>=? AND day<?",(lo,hi))]
+    reviewed=reviewed_spans(c,'NSE_EQ',lo,hi)
+    # Historical membership must be recorded on that date. Current active
+    # membership is not evidence of the historical universe.
+    if not equity.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='universe_history'").fetchone():return
     with c:
-        for isin,listed in equity.execute('SELECT isin,listed_on FROM universe WHERE active=1 AND listed_on IS NOT NULL'):
-            present={r[0] for r in equity.execute("SELECT day FROM daily_bars WHERE isin=? AND source='yahoo' AND day>=? AND day<?",(isin,lo,hi))}
-            for day in days:
-                if day>=listed: record(c,'yahoo',isin,day,int(day not in present),1)
+        c.execute("DELETE FROM gaps WHERE provider='yahoo' AND day>=? AND day<?",(lo,hi))
+        for isin,day in equity.execute("SELECT isin,observed_on FROM universe_history WHERE active=1 AND observed_on>=? AND observed_on<?",(lo,hi)):
+            if reviewed.get(day,{}).get('status')!='open':continue
+            present=equity.execute("SELECT 1 FROM daily_bars WHERE isin=? AND source='yahoo' AND day=?",(isin,day)).fetchone()
+            record(c,'yahoo',isin,day,int(present is None),1)
 
 
 def audit_dhan(c, dhan, lo, hi):
     # Index intraday only: option/future inception and illiquidity need contract calendars.
     with c:
+        c.execute("DELETE FROM gaps WHERE provider='dhan' AND day>=? AND day<?",(lo,hi))
         for identity,raw in dhan.execute("SELECT id,spec FROM series WHERE endpoint='intraday'"):
             spec=json.loads(raw)
             if spec.get('instrument')!='INDEX' or spec.get('exchangeSegment')!='IDX_I': continue
@@ -93,10 +146,10 @@ def audit_dhan(c, dhan, lo, hi):
             if not mapped: continue
             segment=mapped[0]
             interval=int(spec['interval'])
-            sessions=c.execute('SELECT day,start,end FROM sessions WHERE segment=? AND day>=? AND day<? ORDER BY day,start',(segment,lo,hi)).fetchall()
-            grouped={}
-            for day,start,end in sessions: grouped.setdefault(day,[]).append((start,end))
-            for day,spans in grouped.items():
+            grouped=reviewed_spans(c,segment,lo,hi)
+            for day,group in grouped.items():
+                if group['status']!='open':continue
+                spans=group['spans']
                 if not dhan.execute("SELECT 1 FROM jobs WHERE series_id=? AND start<=? AND end>? AND status='received'",(identity,day,day)).fetchone(): continue
                 want=expected(day,spans,interval)
                 if not want: continue
@@ -106,11 +159,27 @@ def audit_dhan(c, dhan, lo, hi):
 
 def queue_dhan(c, dhan, limit=20):
     # Existing successful windows can be retried as one-day jobs; no candle is fabricated.
-    rows=c.execute("SELECT identity,day FROM gaps WHERE provider='dhan' AND status='candidate' ORDER BY checked,day DESC").fetchall()
+    if type(limit) is not int or not 1<=limit<=100:raise ValueError('invalid repair limit')
+    rows=c.execute("SELECT identity,day FROM gaps WHERE provider='dhan' AND status='candidate' ORDER BY checked,day DESC LIMIT ?",(limit*20,)).fetchall()
     count=0
     with dhan:
         for identity,day in rows:
+            # Old candidates are not authority: revalidate current reviewed
+            # mapping and actual source window before creating a retry.
+            raw=dhan.execute("SELECT spec FROM series WHERE id=? AND endpoint='intraday'",(identity,)).fetchone()
+            if raw is None:continue
+            spec=json.loads(raw[0])
+            if spec.get('instrument')!='INDEX' or spec.get('exchangeSegment')!='IDX_I':continue
+            mapping=c.execute("SELECT segment FROM index_map WHERE security_id=?",(str(spec.get('securityId')),)).fetchone()
+            if mapping is None:continue
             end=(dt.date.fromisoformat(day)+dt.timedelta(days=1)).isoformat()
+            evidence=reviewed_spans(c,mapping[0],day,end).get(day)
+            if not evidence or evidence['status']!='open':continue
+            if not dhan.execute("SELECT 1 FROM jobs WHERE series_id=? AND start<=? AND end>? AND status='received'",(identity,day,day)).fetchone():continue
+            want=expected(day,evidence['spans'],int(spec['interval']))
+            if not want:continue
+            got={r[0] for r in dhan.execute("SELECT ts FROM bars WHERE series_id=? AND ts BETWEEN ? AND ?",(identity,min(want),max(want)))}
+            if not want-got:continue
             result=dhan.execute('INSERT OR IGNORE INTO jobs(series_id,start,end) VALUES (?,?,?)',(identity,day,end))
             count+=result.rowcount
             if count>=limit: break

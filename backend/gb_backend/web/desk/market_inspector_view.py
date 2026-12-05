@@ -64,6 +64,13 @@ function marketTable(host,columns,rows){
  table.append(body);wrap.append(table);host.append(wrap);
 }
 function marketOverview(host,r){
+ const h=r.source_health;
+ if(h){
+  host.append(node('h4','Source scheduler health'),node('p',h.note),
+   node('p','Journal '+h.journal_state+' · scheduler '+(h.paused?'Paused':'Not paused')+' · archive '+(h.archive_paused?'Paused':'Not paused')+
+    ' · source free bytes '+(h.source_free_bytes??'Unavailable')+' · PostgreSQL free bytes '+(h.postgres_free_bytes??'Unavailable')));
+  marketTable(host,['Source job','Configured','State','Last outcome','Last attempt'],h.jobs.map(j=>[j.job,j.configured,j.state,j.outcome,j.last_attempt_at]));
+ }
  host.append(node('h4','Reviewed reference archives'));
  marketTable(host,['Archive','Batches','Imported row attempts','Latest import'],r.reference_batches.map(x=>[x.kind,x.batches,x.attempted_rows,x.last_import]));
  marketTable(host,['Segment','Status','Reviewed days','First','Last'],r.calendars.map(x=>[x.segment,x.status,x.days,x.first,x.last]));

@@ -270,3 +270,123 @@ def receipt(pool,body):
     if not isinstance(body,dict) or set(body)!={"digest"}:
         raise ValueError("invalid derivative receipt scope")
     return seal(batch_receipt(pool,body["digest"]))
+
+# The existing Workspace replay consumes this exact archive adapter. It is
+# deliberately not a second pricing, OI or support/resistance engine.
+LAB_UNDERLYINGS={"NIFTY":"N50","BANKNIFTY":"BN","SENSEX":"SEN","FINNIFTY":"FIN"}
+
+
+def _lab_underlying(value):
+    if value not in LAB_UNDERLYINGS:raise ValueError("unsupported archived underlying")
+    return LAB_UNDERLYINGS[value]
+
+
+def lab_expiries(pool,underlying,year,month):
+    require_reader(pool)
+    code=_lab_underlying(underlying)
+    integer(year,1990,datetime.now(IST).year);integer(month,1,12)
+    start=date(year,month,1);end=date(year+int(month==12),1 if month==12 else month+1,1)
+    with pool.transaction() as c:
+        rows=q(c,"""SELECT DISTINCT expiry FROM gb_market.derivative_series
+            WHERE archive='upstox_option' AND identity_kind='expired_option' AND underlying=:u
+              AND expiry>=:a AND expiry<:b ORDER BY expiry LIMIT 32""",u=code,a=start,b=end).scalars().all()
+    return dict(underlying=underlying,expiries=[r.isoformat() for r in rows],
+                source="central_upstox_option_archive",coverage_verified=False)
+
+
+def lab_contracts(pool,underlying,expiry,prefix,after):
+    require_reader(pool)
+    code=_lab_underlying(underlying);ex=day(expiry)
+    if not isinstance(prefix,str) or not re.fullmatch(r"[0-9.]{0,20}",prefix):
+        raise ValueError("invalid archive strike prefix")
+    integer(after,0,10000)
+    with pool.transaction() as c:
+        rows=q(c,"""SELECT * FROM gb_market.derivative_series
+          WHERE archive='upstox_option' AND identity_kind='expired_option'
+            AND underlying=:u AND expiry=:ex AND strike::text LIKE :prefix
+          ORDER BY strike,option_type,series_id OFFSET :offset LIMIT 101""",
+          u=code,ex=ex,prefix=prefix+"%",offset=after).mappings().all()
+    items=[]
+    for raw in rows[:100]:
+        r=series_row(raw)
+        items.append(dict(symbol=r["series_id"],label=r["metadata"]["trading_symbol"] or r["source_key"],
+            expiry=r["expiry"],strike=r["strike"],option_type=r["option_type"],exchange=r["segment"].split("_")[0],
+            lot_size=r["lot_size"],tick_size=None,provider_key=r["source_key"],series_id=r["series_id"],
+            metadata_digest=r["metadata_digest"],identity_certified=False))
+    return dict(underlying=underlying,expiry=expiry,contracts=items,
+                next=after+100 if len(rows)>100 and after<10000 else None,
+                source="central_upstox_option_archive",lot_tick_verified=False)
+
+
+def _lab_sample(rows,calendar,segment,session_day):
+    from gap_recovery import minute_grid
+    from .market_inspector import empty_calendar
+    cal=calendar.get((segment,session_day),empty_calendar(segment,session_day))
+    expected=None if cal["status"]=="unknown" else minute_grid(cal["spans"])
+    base=(day(session_day)-date(1970,1,1)).days*1440
+    kept=[];extra=[]
+    for r in rows:
+        minute=r[0]-base
+        if expected is not None and minute not in expected:extra.append(r[0])
+        else:kept.append(r)
+    return dict(rows=kept,expected_minutes=len(expected) if expected is not None else None,
+                missing_minutes=len(expected-{r[0]-base for r in kept}) if expected is not None else None,
+                excluded_outside_reviewed_grid=extra,calendar=cal)
+
+
+def lab_session(pool,underlying,expiry,selected,session_day):
+    """One exact stored session, no broker requests, no implicit source fallback."""
+    require_reader(pool)
+    code=_lab_underlying(underlying);ex=day(expiry);d=day(session_day)
+    if not date(1990,1,1)<=d<datetime.now(IST).date() or d>ex:
+        raise ValueError("choose completed session before or on archived expiry")
+    if not isinstance(selected,list) or not 1<=len(selected)<=4:
+        raise ValueError("select one to four archived contract IDs")
+    selected=[hash_text(x) for x in selected]
+    if len(set(selected))!=len(selected):raise ValueError("duplicate archived contract")
+    from .pg_index_minutes import EPOCH,SOURCE
+    from .market_inspector import INDEX_SEGMENTS
+    from .derivative_quality import actual_count
+    from .derivative_identity import INDICES
+    base=(d-EPOCH).days*1440
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        calendar=calendar_rows(c,session_day,session_day)
+        expiry_cal=calendar_rows(c,expiry,expiry).get((INDICES[code],expiry))
+        if expiry_cal and expiry_cal["status"]=="closed":
+            raise ValueError("archived expiry conflicts with reviewed closed session")
+        expiry_end=expiry_cal["spans"][-1][1] if expiry_cal and expiry_cal["status"]=="open" else 930
+        raw_spot=q(c,"""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            WHERE instrument=:u AND source=:source AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT 1441""",
+            u=code,source=SOURCE,lo=base,hi=base+1440).mappings().all()
+        if len(raw_spot)>1440:raise ValueError("archive spot session exceeds minute bound")
+        spot_rows=[(r["minute"],*(str(r[k]) for k in ("open","high","low","close")),r["volume"]) for r in raw_spot]
+        spot=_lab_sample(spot_rows,calendar,INDEX_SEGMENTS[code],session_day)
+        items=[];receipts=set()
+        for sid in selected:
+            i=_load_series(c,sid)
+            if i["archive"]!="upstox_option" or i["identity_kind"]!="expired_option" or i["underlying"]!=code or i["expiry"]!=expiry:
+                raise ValueError("archive contract scope mismatch")
+            scope=dict(series_id=sid,first=session_day,last=session_day,as_of=None)
+            bars=_rows(c,i,scope,1441)
+            if len(bars)>1440:raise ValueError("archive contract session exceeds minute bound")
+            sample=[]
+            for r in bars:
+                local=datetime.fromtimestamp(r["ts"],IST)
+                if local.second or local.microsecond:raise ValueError("archive timestamp not minute aligned")
+                m=base+local.hour*60+local.minute
+                sample.append((m,*(r[k] for k in ("open","high","low","close")),
+                               actual_count(r,"volume"),actual_count(r,"oi")))
+                receipts.add(r["batch_digest"])
+            contract=dict(symbol=sid,label=i["metadata"]["trading_symbol"] or i["source_key"],
+                          expiry=expiry,strike=i["strike"],option_type=i["option_type"],exchange=i["segment"].split("_")[0],
+                          lot_size=i["lot_size"],tick_size=None,provider_key=i["source_key"],series_id=sid,
+                          metadata_digest=i["metadata_digest"],identity_certified=False)
+            items.append(dict(contract=contract,sample=_lab_sample(sample,calendar,i["segment"],session_day)))
+        acquired=q(c,"SELECT now()").scalar_one().isoformat()
+    return dict(underlying=underlying,day=session_day,expiry=expiry,spot=spot,items=items,
+                source="central_upstox_option_archive",calendar_verified=False,
+                archive_session=True,expiry_end_minute=expiry_end,expiry_calendar=expiry_cal,
+                spot_source=SOURCE,contract_source="upstox_option",
+                source_acquisition_available=False,read_at=acquired,batch_digests=sorted(receipts),
+                source_note="Stored legacy spot and exact archived option identities; independent spot provider certification unavailable. Unknown acquisition times and legacy substituted zero counts remain unavailable.")

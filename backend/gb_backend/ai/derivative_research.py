@@ -19,6 +19,18 @@ def _engine():
     return algo_builder
 
 
+def consecutive_oi_delta(previous_time,current_time,previous_oi,current_oi,interval,*,comparable=True):
+    """One shared OI rule: exact source identity, contiguous time, known counts."""
+    if not comparable or previous_oi is None or current_oi is None:
+        return None
+    if any(type(x) is not int for x in (previous_time,current_time,previous_oi,current_oi,interval)):
+        raise ValueError('invalid OI observation')
+    if previous_oi<0 or current_oi<0 or interval<=0:
+        raise ValueError('invalid OI count or interval')
+    if current_time-previous_time!=interval:return None
+    return current_oi-previous_oi
+
+
 def historical_research(bundle,assumptions,engine=None):
     if not isinstance(assumptions,dict) or set(assumptions)!={'rate_pct','iv_pct'}:
         raise ValueError('explicit replay assumptions required')
@@ -28,14 +40,24 @@ def historical_research(bundle,assumptions,engine=None):
     day=date.fromisoformat(bundle['day']);expiry=date.fromisoformat(bundle['expiry'])
     if expiry<day:raise ValueError('historical expiry precedes session')
     base=(day-EPOCH).days*1440
+    archived=bundle.get('archive_session') is True
+    end_minute=bundle.get('expiry_end_minute',930) if archived else 930
+    if type(end_minute) is not int or not 1<=end_minute<=1440:raise ValueError('invalid expiry session boundary')
+    expiry_cutoff=datetime.combine(expiry,time.min,tzinfo=IST)+timedelta(minutes=end_minute)
     def timestamp(minute):
         return datetime.combine(day,time.min,tzinfo=IST)+timedelta(minutes=minute-base+1)
     def validate_rows(rows,option):
-        if len(rows)>375:raise ValueError('historical minute bound')
+        lower,upper=(base,base+1439) if archived else (base+555,base+929)
+        if len(rows)>upper-lower+1:raise ValueError('historical minute bound')
         prev=None;out={}
         for r in rows:
-            if len(r)!=(7 if option else 6) or type(r[0]) is not int or not base+555<=r[0]<=base+929 or prev is not None and r[0]<=prev:
+            if len(r)!=(7 if option else 6) or type(r[0]) is not int or not lower<=r[0]<=upper or prev is not None and r[0]<=prev:
                 raise ValueError('invalid historical minute identity')
+            values=[D(str(v)) for v in r[1:5]]
+            if any(not x.is_finite() or x<0 or not option and x==0 for x in values) or not values[2]<=min(values[0],values[3])<=max(values[0],values[3])<=values[1]:
+                raise ValueError('invalid historical OHLC')
+            if any(v is not None and (type(v) is not int or v<0) for v in r[5:]):
+                raise ValueError('invalid historical volume or OI')
             prev=r[0];out[r[0]]=r
         return out
     spot=validate_rows(bundle['spot']['rows'],False)
@@ -51,12 +73,13 @@ def historical_research(bundle,assumptions,engine=None):
             previous=None;points=[];errors=[]
             for minute,r in rows.items():
                 close=D(str(r[4]));oi=r[6];s=spot.get(minute);mark=None;error=None;delta=None;change=None
-                if oi is not None and previous is not None and previous[0]+1==minute and previous[6] is not None:
-                    delta=oi-previous[6];change=fmt(100*D(delta)/previous[6]) if previous[6] else None
+                if previous is not None:
+                    delta=consecutive_oi_delta(previous[0],minute,previous[6],oi,1)
+                    if delta is not None and previous[6]:change=fmt(100*D(delta)/previous[6])
                 if s:
                     # Completed minute close and nominal expiry cutoff. Fixed
                     # user assumptions, never calibrated from the target candle.
-                    remaining=(datetime.combine(expiry,time(15,30),tzinfo=IST)-timestamp(minute)).total_seconds()
+                    remaining=(expiry_cutoff-timestamp(minute)).total_seconds()
                     price=D(str(s[4]));years=max(remaining,0)/(365*86400)
                     value=max(D(0),price-strike if side=='CE' else strike-price) if not years else D(str(engine.bs_price(float(price),float(strike),years,float(iv/100),side,r=float(rate/100))))
                     if not value.is_finite() or value<0:raise ValueError('nonfinite canonical pricing result')
@@ -67,8 +90,12 @@ def historical_research(bundle,assumptions,engine=None):
             stats=dict(paired=len(errors),mean_error=fmt(sum(errors)/len(errors)) if errors else None,
                        mae=fmt(sum(abs(x) for x in errors)/len(errors)) if errors else None,
                        rmse=fmt((sum(x*x for x in errors)/len(errors)).sqrt()) if errors else None)
+            sample=item['sample']
             result=dict(contract=contract,points=points,observations=len(points),oi_observations=sum(p['oi'] is not None for p in points),
-                expected_minutes=item['sample']['expected_minutes'],missing_minutes=item['sample']['missing_minutes'],accuracy=stats)
+                expected_minutes=sample['expected_minutes'],missing_minutes=sample['missing_minutes'],accuracy=stats)
+            if archived:
+                result.update(calendar=sample['calendar'],
+                              excluded_outside_reviewed_grid=sample['excluded_outside_reviewed_grid'])
             series.append(result);series_by_strike[(strike,side)]={p['minute']:p for p in points}
         straddles=[]
         for strike in sorted({k for k,_ in series_by_strike}):
@@ -77,7 +104,7 @@ def historical_research(bundle,assumptions,engine=None):
             points=[]
             for minute in sorted(ce.keys()&pe.keys()&spot.keys()):
                 c,p=ce[minute],pe[minute];s=D(str(spot[minute][4]));call=D(c['observed_close']);put=D(p['observed_close'])
-                remaining=(datetime.combine(expiry,time(15,30),tzinfo=IST)-timestamp(minute)).total_seconds()
+                remaining=(expiry_cutoff-timestamp(minute)).total_seconds()
                 years=D(str(max(remaining,0)/(365*86400)));theory=s-strike*(-rate/100*years).exp()
                 points.append(dict(minute=minute,close_time=c['close_time'],spot_close=str(s),observed_straddle=fmt(call+put),
                     observed_difference=fmt(call-put),model_straddle=fmt(D(c['model_close'])+D(p['model_close'])) if c['model_close'] is not None and p['model_close'] is not None else None,
@@ -117,7 +144,8 @@ def historical_research(bundle,assumptions,engine=None):
         for s in series:
             known=[p for p in s["points"] if p["oi"] is not None]
             changes=[p["oi_delta"] for p in s["points"] if p["oi_delta"] is not None]
-            oi_coverage.append(dict(contract=s["contract"]["symbol"],known=len(known),missing=s["expected_minutes"]-len(known),
+            oi_coverage.append(dict(contract=s["contract"].get("label",s["contract"]["symbol"]),known=len(known),
+                missing=s["expected_minutes"]-len(known) if s["expected_minutes"] is not None else None,
                 first_oi=known[0]["oi"] if known else None,last_oi=known[-1]["oi"] if known else None,
                 consecutive_pairs=len(changes),consecutive_net_change=sum(changes) if changes else None))
         outcome_summary=[]
@@ -133,8 +161,25 @@ def historical_research(bundle,assumptions,engine=None):
                 mean_residual=fmt(sum(residuals)/len(residuals)) if residuals else None,
                 mean_absolute_residual=fmt(sum(abs(v) for v in residuals)/len(residuals)) if residuals else None,
                 simultaneous_executable_quotes=False))
-        return seal(dict(underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
+        result=dict(underlying=bundle['underlying'],day=bundle['day'],expiry=bundle['expiry'],source=bundle['source'],
             assumptions={'rate_pct':str(rate),'iv_pct':str(iv)},calendar_verified=False,observed_tick_ltp_available=False,
             spot_observations=len(spot),series=series,straddles=straddles,levels=levels,reversals=reversals,
             oi_coverage=oi_coverage,outcome_summary=outcome_summary,parity_summary=parity_summary,
-            method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.'))
+            method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
+        if archived:
+            result.update(archive_session=True,spot_source=bundle['spot_source'],
+                contract_source=bundle['contract_source'],source_acquisition_available=False,
+                expiry_end_minute=end_minute,expiry_calendar=bundle['expiry_calendar'],
+                spot_calendar=bundle['spot']['calendar'],
+                spot_excluded_outside_reviewed_grid=bundle['spot']['excluded_outside_reviewed_grid'],
+                batch_digests=bundle['batch_digests'],read_at=bundle['read_at'],
+                source_note=bundle['source_note'])
+            result['method']=result['method'].replace('Exact provider-listed contracts','Exact archived source keys').replace('nominal expiry time','explicit reviewed-or-nominal expiry cutoff')+' '+bundle['source_note']+' Reviewed session evidence is used when present; expiry cutoff is '+('reviewed' if bundle['expiry_calendar'] else 'nominal assumption')+'.'
+        # JavaScript's Number cannot preserve arbitrary int64 counters.
+        # Keep existing small numeric values; transport large quantities as text.
+        def exact(value):
+            if type(value) is int and abs(value)>9007199254740991:return str(value)
+            if isinstance(value,list):return [exact(v) for v in value]
+            if isinstance(value,dict):return {k:exact(v) for k,v in value.items()}
+            return value
+        return seal(exact(result))

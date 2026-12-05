@@ -56,6 +56,18 @@ class MarketWorkbenchTests(unittest.TestCase):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
         s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],2);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
         b=bundle();b['items'].append(b['items'][0]);self.assertRaises(ValueError,historical_research,b,dict(iv_pct='20',rate_pct='5'))
+    def test_deep_otm_canonical_pricing_tail(self):
+        from gb_backend.ai.derivative_research import _engine
+        import numpy as np
+        eng=_engine()
+        strikes=np.array([22000.,24000.,26000.,40000.])
+        t=1/365
+        ce=eng.bs_price(24000.,strikes,t,.2,'CE',r=.05)
+        pe=eng.bs_price(24000.,strikes,t,.2,'PE',r=.05)
+        self.assertTrue(np.all(np.isfinite(ce)) and np.all(np.isfinite(pe)))
+        self.assertTrue(np.all(ce>=0) and np.all(pe>=0))
+        np.testing.assert_allclose(ce-pe,24000.-strikes*np.exp(-.05*t),atol=1e-8)
+        self.assertGreater(float(ce[2]),0.)
     def test_catalog_and_parser_fail_closed(self):
         start=datetime(2025,1,2,9,15);end=start+timedelta(minutes=2)
         body={'interval_in_minutes':1,'candles':[[start.isoformat(),5,6,4,5,12,0],[(start+timedelta(minutes=1)).isoformat(),5,6,4,5,12]]}

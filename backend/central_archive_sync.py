@@ -86,11 +86,11 @@ def atomic_write(path,record):
 
 
 @contextmanager
-def worker_lock(path):
+def worker_lock(path,*,legacy_readable=False):
     fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
         st=os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077 or st.st_nlink!=1:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&(0o022 if legacy_readable else 0o077) or st.st_nlink!=1:
             raise PermissionError("unsafe worker lock")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
@@ -366,6 +366,7 @@ def main(argv=None):
     p.add_argument("--home",type=Path,default=Path(os.environ.get("GB_HOME",str(Path.home()/"greenbull-data"))))
     p.add_argument("--directory",type=Path)
     p.add_argument("--port",type=int,default=5433)
+    p.add_argument("--pg-data-dir",type=Path,default=Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))))
     p.add_argument("--first")
     p.add_argument("--include-derivatives",action="store_true",help="explicitly enable large derivative archive lanes on init")
     p.add_argument("--confirm-local",action="store_true")
@@ -410,7 +411,13 @@ def main(argv=None):
             from pg_runtime import RuntimePool
             pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
             pool=RuntimePool("ingest",pw["ingest"],port=a.port,pool_size=1)
-            receipts=cycle(home,pool,settings,state,path)
+            # The prior supervisor branch correctly guarded both source and
+            # database volumes. Integrate that protection here instead of
+            # creating a second scheduler. Existing bulk-import lock is shared.
+            def free():
+                return min(shutil.disk_usage(home).free,shutil.disk_usage(a.pg_data_dir.expanduser()).free)
+            with worker_lock(home/".pg_bulk_import.lock",legacy_readable=True):
+                receipts=cycle(home,pool,settings,state,path,free=free)
             counts=Counter(r["state"] for r in receipts)
             print(json.dumps(dict(state="bounded_cycle",steps=len(receipts),counts=dict(counts),
                                   coverage_verified=False,live=False),sort_keys=True))

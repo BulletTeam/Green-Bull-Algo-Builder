@@ -5,6 +5,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .market_inspector import minute_ranges,empty_calendar
+from gap_recovery import compare_grid
+from gb_backend.ai.derivative_research import consecutive_oi_delta
 
 IST=ZoneInfo("Asia/Kolkata")
 
@@ -50,12 +52,12 @@ def oi_changes(identity,rows):
                     change_coverage_verified=False,events=[])
     changes=[];missing=0
     for left,right in zip(rows,rows[1:]):
-        if left["trade_day"]!=right["trade_day"] or right["ts"]-left["ts"]!=interval*60:
-            missing+=1;continue
         a,b=actual_count(left,"oi"),actual_count(right,"oi")
-        if a is None or b is None:
+        delta=consecutive_oi_delta(left["ts"],right["ts"],a,b,interval*60,
+                                  comparable=left["trade_day"]==right["trade_day"])
+        if delta is None:
             missing+=1;continue
-        changes.append(dict(from_ts=left["ts"],to_ts=right["ts"],before=str(a),after=str(b),delta=str(b-a)))
+        changes.append(dict(from_ts=left["ts"],to_ts=right["ts"],before=str(a),after=str(b),delta=str(delta)))
     deltas=[int(r["delta"]) for r in changes]
     return dict(state="observed_contiguous_pairs" if changes else "insufficient_comparable_observations",
                 pairs=len(changes),missing_pairs=missing,increases=sum(v>0 for v in deltas),
@@ -80,8 +82,8 @@ def _grid(identity,day,rows,calendar):
     for r in rows:
         local=datetime.fromtimestamp(r["ts"],IST)
         observed.add(local.hour*60+local.minute)
-    expected={m for a,b in cal["spans"] for m in range(a,b)}
-    missing=expected-observed;extra=observed-expected
+    grid=compare_grid(cal["spans"],observed)
+    expected=grid["expected"];missing=grid["missing"];extra=grid["extra"]
     state=("closed_with_observations" if extra else "closed") if cal["status"]=="closed" else (
         "nominal_grid_difference" if missing or extra else "nominal_grid_observed")
     return dict(state=state,calendar=cal,expected_minutes=len(expected),observed_grid_minutes=len(expected&observed),
