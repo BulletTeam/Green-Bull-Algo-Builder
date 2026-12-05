@@ -476,7 +476,7 @@ class MarketMixin:
         report=json.loads(row["report"])
         if canonical(report)[1]!=row["digest"]:raise Denied("research_integrity_failure")
         return dict(report_id=str(ident),evidence_sha256=row["digest"],created_at=row["created_at"].isoformat(),
-                    report=report,private=True)
+                    report=report,canonical_json=row["report"],private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
