@@ -1430,3 +1430,7 @@ The existing master Portfolio selector now supports an optional catalog-resolved
 6. Open Position book evidence and limitations to export the exact receipt as JSON or an inert, thirteen-sheet Excel workbook.
 
 Relative-weight analysis remains separate and clearly labeled. The quantity book is a retrospective fixed-position model, not a historical account statement. Common-date valuations, coverage and unknowns are explicit. Sector labels are user assumptions. No trading or actual account mutation.
+
+## File-first batch 01 — additive database schema candidate
+
+Five planned additive revisions (`core_036–038`, `market_005–006`) preserve all earlier migration files. They introduce owner-scoped immutable artifact revisions and exact recipient grants, alert definition/evidence and notification delivery records, alert-only protection policy, chart/backtest/run/release receipts, derivative contract revisions and historical observation identity, versioned session/calendar and market events, explicit unknown-versus-counted coverage, and ingestion attempt receipts. These are storage contracts, not completed ingestion/scheduler/delivery/replay or trading services. No provider/exchange evidence is manufactured; no real order or production migration is authorized. Updated migration heads and tests for the complete linear chain, offline SQL, and disposable PostgreSQL roles/constraints. Exact-head CI and application wiring are pending. No feature ticks or claim of all 50 files finalized.
