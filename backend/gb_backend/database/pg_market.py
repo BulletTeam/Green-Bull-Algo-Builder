@@ -912,6 +912,75 @@ class MarketMixin:
                 WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
         return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
 
+    def share_research(self,token,body):
+        from desk_auth import username
+        from gb_backend.ai.lab_layout import ident
+        report=uuid.UUID(ident(body["report_id"]));name=username(body["recipient"])
+        with self.identity.transaction() as identity:
+            actor=self.principal(identity,token)
+            recipient=q(identity,"SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE",n=name).scalar()
+            if recipient is None or recipient==actor["uid"]:raise Denied("not_found")
+            with self.workspaces.workspace(actor["uid"]) as c:
+                owner=actor["uid"]
+                if not q(c,"SELECT 1 FROM gb_private.research_library WHERE owner_id=:u AND report_id=:r",u=owner,r=report).scalar():
+                    raise Denied("not_found")
+                q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:k,0))",k="research-share:"+str(owner))
+                row=q(c,"""SELECT share_id,expires_at FROM gb_private.research_shares
+                    WHERE owner_id=:u AND report_id=:r AND recipient_id=:v AND revoked_at IS NULL
+                    AND expires_at>clock_timestamp()""",u=owner,r=report,v=recipient).mappings().first()
+                if row is None:
+                    if q(c,"SELECT count(*) FROM gb_private.research_shares WHERE owner_id=:u",u=owner).scalar_one()>=256:
+                        raise Denied("research_share_history_limit")
+                    row=q(c,"""INSERT INTO gb_private.research_shares(share_id,owner_id,report_id,recipient_id,expires_at)
+                        VALUES(:s,:u,:r,:v,statement_timestamp()+interval '23 hours 59 minutes')
+                        RETURNING share_id,expires_at""",s=uuid.uuid4(),u=owner,r=report,v=recipient).mappings().one()
+        return dict(share_id=str(row["share_id"]),report_id=str(report),recipient=name,
+                    expires_at=row["expires_at"].isoformat(),permission="read_only")
+
+    def research_shares(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT s.share_id,s.report_id,s.owner_id,s.recipient_id,s.created_at,s.expires_at,s.revoked_at,
+                    l.report::jsonb->>'symbol' AS symbol,l.report::jsonb->>'exchange' AS exchange,l.digest
+                FROM gb_private.research_shares s JOIN gb_private.research_library l
+                  ON l.owner_id=s.owner_id AND l.report_id=s.report_id
+                WHERE (s.owner_id=:u OR s.recipient_id=:u) AND s.revoked_at IS NULL
+                  AND s.expires_at>clock_timestamp() ORDER BY s.created_at DESC LIMIT 256""",u=owner).mappings().all()
+        items=[dict(share_id=str(r["share_id"]),report_id=str(r["report_id"]),symbol=r["symbol"],exchange=r["exchange"],
+                    evidence_sha256=r["digest"],created_at=r["created_at"].isoformat(),expires_at=r["expires_at"].isoformat(),
+                    recipient_id=str(r["recipient_id"]),permission="read_only",direction="outgoing" if r["owner_id"]==owner else "incoming") for r in rows]
+        return dict(items=items)
+
+    def revoke_research_share(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        share=uuid.UUID(ident(body["share_id"]))
+        with self.workspace(token) as (c,owner):
+            changed=q(c,"""UPDATE gb_private.research_shares SET revoked_at=clock_timestamp()
+                WHERE share_id=:s AND owner_id=:u AND revoked_at IS NULL RETURNING share_id""",s=share,u=owner).scalar()
+            if changed is None:raise Denied("not_found")
+        return dict(share_id=str(share),revoked=True)
+
+    def read_shared_research(self,token,body):
+        from gb_backend.ai.lab_layout import ident
+        from gb_backend.ai.research_evidence import canonical
+        share=uuid.UUID(ident(body["share_id"]))
+        with self.workspace(token) as (c,viewer):
+            row=q(c,"""SELECT l.report,l.digest,l.created_at,s.report_id,s.expires_at
+                FROM gb_private.research_shares s JOIN gb_private.research_library l
+                  ON l.owner_id=s.owner_id AND l.report_id=s.report_id
+                WHERE s.share_id=:s AND s.recipient_id=:u AND s.revoked_at IS NULL
+                  AND s.expires_at>clock_timestamp()""",s=share,u=viewer).mappings().first()
+            if row is None:raise Denied("not_found")
+        report=json.loads(row["report"])
+        if canonical(report)[1]!=row["digest"]:raise Denied("research_integrity_failure")
+        # Recheck current session and revocation after decoding the receipt.
+        with self.workspace(token) as (c,after):
+            if after!=viewer or not q(c,"""SELECT 1 FROM gb_private.research_shares
+                WHERE share_id=:s AND recipient_id=:u AND revoked_at IS NULL AND expires_at>clock_timestamp()""",
+                s=share,u=viewer).scalar():raise Denied("not_found")
+        return dict(share_id=str(share),report_id=str(row["report_id"]),evidence_sha256=row["digest"],
+                    created_at=row["created_at"].isoformat(),expires_at=row["expires_at"].isoformat(),
+                    report=report,permission="read_only",live=False,execution_eligible=False)
+
     def read_research(self,token,body):
         from gb_backend.ai.research_evidence import canonical
         if not isinstance(body["report_id"],str):raise ValueError("invalid report id")

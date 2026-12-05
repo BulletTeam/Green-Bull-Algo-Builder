@@ -127,6 +127,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/research/save']=('save_research',{'selection','evidence_sha256'})
         post_ops['/api/workspace/research/read']=('read_research',{'report_id'})
         post_ops['/api/workspace/research/compare']=('compare_research',{'left','right'})
+        if hasattr(auth,'share_research'):
+            get_ops['/api/workspace/research/shares']='research_shares'
+            post_ops['/api/workspace/research/shares/create']=('share_research',{'report_id','recipient'})
+            post_ops['/api/workspace/research/shares/read']=('read_shared_research',{'share_id'})
+            post_ops['/api/workspace/research/shares/revoke']=('revoke_research_share',{'share_id'})
 
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
