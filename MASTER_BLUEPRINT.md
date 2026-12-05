@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 48/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 49/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -50,7 +50,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-01-09** — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
 - [ ] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
 - [ ] **GB-01-11** — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
-- [ ] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
+- [x] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
 
 ## 02 — Market Home, Instrument Home and Screener
 
@@ -569,3 +569,10 @@ PR #193 (exact head e97d125fdee38da0574be9832fad78e7873187e3; Integrated 4757237
 This integration extends existing files: a common reviewed session grid and consecutive OI calculation replace overlapping logic; legacy gap repair requires matching reviewed evidence; market_007 preserves optional source adjustment fields without inventing adjusted OHLC and retains actual source minute timestamps. Existing admin coverage adds source scheduler health, receipts, missing/unknown and storage state. Existing historical LTP/OI/straddle/parity/support-resistance research accepts an explicitly selected central archive with exact option identity and reviewed-or-unknown session evidence, using the same calculation path as authorized Groww history. Existing DeskCandleChart caches derived timeframes with split-session boundaries, unknown-aware exact volume, local stored replay, undo/redo, expanded view, PNG snapshot and bounded render samples. PostgreSQL, unit and browser regressions cover these paths; fresh exact-head CI is required before merge. No additional runtime engine or UI shell.
 
 Remaining acceptance dependencies: actual provider history coverage/entitlements and authorized live contract/quote evidence, physical Android performance, full chart interoperability with legacy Builder, complete cross-timeframe layout persistence and live historical warmup. These are not certified by fixture tests. No production data changes or orders. Checklist remains 48/181 until evidence-backed acceptance.
+
+
+### Attempt 1 — verified market/admin integration milestone
+
+[PR #194](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/194) merged at `64e7e7a959bac1e957fa6c14ebeaf2abd99a64ab`. Implementing head `14366708fa6e3384cd0ada7ca91c0516fb9a200f`: [Integrated 47578860691](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860691) PASS (Python 3.11/3.13, Mongo recovery, real PostgreSQL 18 and authenticated Chromium, mobile navigation and market workbench); [Android 47578860751](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860751) PASS. The earlier failed head exposed a missing workspace-composition registry entry and deep-OTM cancellation in the canonical Builder CDF; both corrected, with a vectorized call/put nonnegative and parity regression. The same canonical source fragment and generated Builder were updated.
+
+GB-01-12 accepted: existing owner-only Data Centre displays stored coverage, reviewed source/calendar/membership evidence, known missing ranges versus unknown sessions, immutable receipts, derivative archive provenance and scheduler/availability/storage health. Existing PostgreSQL owner-only read tests, source journal unit tests and authenticated browser inspection/export exercise these actual application paths on disposable stored evidence. No real market completeness claim. Current tracker: 49/181 checked (132 open). All other Attempt 1 items remain open until their individual acceptance criteria are met, including real provider history and metadata coverage, actual broker feeds, chart interoperability and physical device performance. No deployment or live orders.
