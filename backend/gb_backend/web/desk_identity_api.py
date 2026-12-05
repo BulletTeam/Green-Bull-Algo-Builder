@@ -76,6 +76,12 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
         post_ops['/api/workspace/charts/drawings/save']=('save_chart_drawings',{'instrument_id','revision','drawings'})
 
+    if operational and hasattr(auth,'run_advanced_scan'):
+        get_ops['/api/workspace/scans/library']='advanced_scan_library'
+        post_ops['/api/workspace/scans/run']=('run_advanced_scan',{'criteria','scan_id','after'})
+        post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
+        post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
+
     if operational and hasattr(auth,'research_library'):
         get_ops['/api/workspace/research/library']='research_library'
         post_ops['/api/workspace/research/save']=('save_research',{'selection','evidence_sha256'})
