@@ -16,7 +16,7 @@ CSS = """
 @media(max-width:700px){.dock-shell{grid-template-columns:1fr}.dock-shell aside{flex-direction:row;flex-wrap:wrap}#dockCanvas{grid-template-columns:1fr}}
 """
 JS = r"""
-const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']]};
+const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']],vol_scenario:['IV Sensitivity',['options']],time_scenario:['Time Decay Scenarios',['options']]};
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
 const dockId=()=>crypto.randomUUID();
 const dockCurrent=()=>dockState.labs.find(l=>l.id===dockState.active);
@@ -132,6 +132,7 @@ function dockFill(data,l){
    labTable(host,['Measure','Value'],Object.entries(data.extras.concentration));host.append(node('p','Initial weight concentration, not sector exposure.'));
   }else if(p.tool==='stress'){
    labTable(host,['Uniform instantaneous shock (%)','Basket return (%)'],data.extras.scenarios.map(x=>[x.shock_pct,x.basket_return_pct]));host.append(node('p','Hypothetical uniform shock, not a forecast.'));
+   labTable(host,['Isolated member','Shock (%)','Basket contribution (%)'],data.extras.isolated_stress.map(x=>[x.exchange+' '+x.symbol,x.shock_pct,x.basket_return_pct]));
   }else if(p.tool==='performance'){
    const r=data.portfolio;host.append(node('p','Fixed initial weights; no rebalancing. Common observation dates: '+r.common_days),node('p','Observed return (%) '+(r.return_pct??'Unavailable')+' · Drawdown (%) '+(r.drawdown_pct??'Unavailable')));
    labTable(host,['Common date','Research index (base 100)'],r.series.map(x=>[x.day,x.value]));
