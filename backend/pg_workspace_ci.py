@@ -582,6 +582,13 @@ def exercise_workspace(pools,directory):
             assert snapshot["chart"]["current"]["close"]=="101"
             assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            stress_path="/api/workspace/charts/stress"
+            post(a,stress_path,{"id":ga},404)
+            post(o,stress_path,{"id":ga,"owner_id":"forged"},400)
+            stress=post(o,stress_path,{"id":ga})
+            assert stress["policy"]=="alert_only" and not stress["execution_eligible"]
+            assert not stress["live_orders_enabled"] and stress["source_scope"]=="existing_chart_diagnostic"
+            with client() as anonymous:post(anonymous,stress_path,{"id":ga},401)
             import json
             post(a,chart_updates,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_updates,{"id":ga},401)
