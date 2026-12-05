@@ -673,8 +673,23 @@ def exercise_browser(pools,directory,root):
             page.evaluate("""()=>{const host=document.createElement('div');host.id='chartFixture';document.body.append(host);
               const c=new DeskCandleChart(host);const t=1796200020000;
               const bars=Array.from({length:100},(_,i)=>({start_ms:t+i*60000,open:String(100+i),high:String(105+i),low:String(98+i),close:String(102+i)}));
+              host.fixtureChart=c;host.fixtureBars=bars;
               c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:bars.at(-1)}});}""")
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(60)
+            page.evaluate("""()=>{const host=$('chartFixture'),c=host.fixtureChart,bars=host.fixtureBars;
+              host.fixtureSvg=c.svg;host.fixtureCandle=c.svg.querySelector('[data-candle="'+bars.at(-1).start_ms+'"]');
+              const result=close=>({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:{...bars.at(-1),close:String(close)}}});
+              c.lastPaint=performance.now();c.update(result(200));const pending=c.paintTimer;
+              c.update(result(203));if(pending===null||c.paintTimer!==pending)throw Error('observation paint not coalesced');
+              if(!c.info.textContent.includes('C 201.00'))throw Error('paint occurred before throttle window');}""")
+            expect(page.locator("#chartFixture .gb-chart-info")).to_contain_text("C 203.00")
+            page.evaluate("""()=>{const host=$('chartFixture'),c=host.fixtureChart,bars=host.fixtureBars;
+              if(c.svg!==host.fixtureSvg||c.svg.querySelector('[data-candle="'+bars.at(-1).start_ms+'"]')!==host.fixtureCandle)throw Error('chart or candle recreated');
+              c.lastPaint=performance.now();c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:bars.at(-1)}});
+              c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:null});
+              if(c.paintTimer!==null||c.svg.querySelector('[data-candle]')||!c.info.textContent.includes('No recent observation'))throw Error('stale chart after invalid snapshot');
+              c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:2,closed:bars.slice(0,-1),current:bars.at(-1)}});
+              if(c.svg!==host.fixtureSvg||c.svg.querySelectorAll('[data-candle]').length!==60)throw Error('generation recovery did not paint immediately');}""")
             page.locator("#chartFixture").get_by_role("button",name="+",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
