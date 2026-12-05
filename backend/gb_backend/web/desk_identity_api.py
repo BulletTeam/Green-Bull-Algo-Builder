@@ -61,6 +61,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'instrument_research'):
         post_ops['/api/workspace/instrument/research']=('instrument_research',{'symbol','exchange'})
 
+    if operational and hasattr(auth,'chart_drawings'):
+        post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
+        post_ops['/api/workspace/charts/drawings/save']=('save_chart_drawings',{'instrument_id','revision','drawings'})
+
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
 
