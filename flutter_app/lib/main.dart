@@ -14,8 +14,82 @@ class GreenBullApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     theme: ThemeData(colorSchemeSeed: Colors.green),
-    home: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk),
+    home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk)),
   );
+}
+
+// Per fresh Flutter application instance. Acknowledgement is UI-only and
+// deliberately does not call a broker, strategy, market or server endpoint.
+const launchDisclaimerVersion = '2026-12-05.1';
+
+class LaunchRiskGate extends StatefulWidget {
+  const LaunchRiskGate({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<LaunchRiskGate> createState() => _LaunchRiskGateState();
+}
+
+class _LaunchRiskGateState extends State<LaunchRiskGate> {
+  bool acknowledged = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showRiskDisclaimer();
+    });
+  }
+
+  Future<void> showRiskDisclaimer() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          scrollable: true,
+          title: const Text('Market Risk Disclaimer'),
+          content: const Text(
+            'Version $launchDisclaimerVersion\n\n'
+            'Market trading involves risk, including loss of capital. '
+            'Leveraged derivatives can produce substantial losses. '
+            'Green Bull analysis and AI output are informational; data may be delayed, incomplete or wrong. '
+            'Historical performance and backtests do not guarantee future results. '
+            'Paper orders are simulated; live orders may execute with real money, '
+            'slippage, fees, rejection or partial fills. No returns are guaranteed. '
+            'Verify instruments, account, risk settings and orders independently. '
+            'Accepting this notice does not start, stop or change any server-owned strategy.',
+          ),
+          actions: [
+            FilledButton(
+              key: const Key('acknowledgeRisk'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('I understand and acknowledge'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (accepted == true) {
+      setState(() => acknowledged = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (acknowledged) return widget.child;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Green Bull')),
+      body: Center(
+        child: OutlinedButton(
+          onPressed: showRiskDisclaimer,
+          child: const Text('Read risk disclaimer'),
+        ),
+      ),
+    );
+  }
 }
 
 class MarketStatus extends StatefulWidget {

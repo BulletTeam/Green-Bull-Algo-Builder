@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 9/159 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 14/159 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -53,13 +53,13 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 
 ## 03 — Workspace: independent research laboratory
 
-- [ ] **GB-03-01** — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
-- [ ] **GB-03-02** — Technical & Trend Genesis Engine: trend/structure, support/resistance, momentum, breakout and indicator mathematics.
+- [x] **GB-03-01** — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
+- [x] **GB-03-02** — Technical & Trend Genesis Engine: trend/structure, support/resistance, momentum, breakout and indicator mathematics.
 - [ ] **GB-03-03** — Fundamental & Financial Engine: statements, valuation, earnings, cash flow, debt, profitability and ownership.
 - [ ] **GB-03-04** — Volume & Liquidity Engine: relative volume, volume profile, available order flow/depth, coverage and unknowns.
-- [ ] **GB-03-05** — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
-- [ ] **GB-03-06** — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
-- [ ] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
+- [x] **GB-03-05** — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
+- [x] **GB-03-06** — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
+- [x] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
 - [ ] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
 - [ ] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
 - [ ] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
@@ -112,7 +112,7 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-06-12** — Timestamp/price anchored drawings and user-scoped layout persistence; exact coordinate remapping across timeframes, pan, zoom, resize, session gaps and replay.
 - [ ] **GB-06-13** — Warm instrument preloading, lazy history, bounded cache and device resources; measure p50/p95/p99 delivery/render latency, smooth 60 FPS where supported, verify warm switch without network wait and Android responsiveness.
 
-**GB-06 implementation evidence (PR #161, partial):** Existing persistent renderer head passed Integrated 47480958218 and Android 47480958130. Later CI failures on old timeframe options and canonical workspace method-list assertions corrected. New combined candidate adds 100 ms bounded diagnostic streaming, stored daily/index-minute chart projection, preloaded daily history, PostgreSQL owner-scoped anchored drawings, shared SMA20/50 and optional WebGL with SVG fallback. Exact-head CI, full shared history/live/indicator/drawing coverage and measured Android performance remain open. No checkbox newly ticked.
+**GB-06 implementation evidence (PR #161, merged, partial scope):** Merge `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact head `0af2dffe48f875f8b63324519834eed8e9dd1dd8` passed Integrated 47493008253 and Android 47493008321. Existing shared renderer now supports 100 ms bounded diagnostic streaming, stored daily/index-minute projection, preloaded daily history, PostgreSQL owner-scoped timestamp/price drawings, SMA20/50 and optional WebGL with SVG fallback. Full shared history/live/indicator/drawing coverage and measured Android performance remain open.
 
 ## 07 — GB AI and memory
 
@@ -210,6 +210,8 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-14-05** — Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
 - [ ] **GB-14-06** — User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
 
+**GB-14 candidate evidence:** `feat/launch-risk-disclaimer` adds versioned fresh-launch risk gate and durable in-app notices from committed run/verified order evidence, with owner isolation, pagination and read state. Exact CI pending. Android background delivery, all event categories, escalation, preferences and admin controls remain open.
+
 ## 15 — Market fall / crash protection and risk alerts
 
 - [ ] **GB-15-01** — Central market crash/stress detector consumes verified benchmark, sector, instrument and authorized derivatives feeds; evaluate fast decline, gaps, abnormal volatility, breadth, liquidity/spread deterioration and exchange halt evidence using configurable windows and thresholds. No invented values or certainty of prediction.
@@ -235,9 +237,9 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-16-12** — Retain observation and incident state across process restarts; use resource-bounded sampling, retention and independent watchdog; test Termux/Android background, Doze, reboot, power/network loss, and external monitor if needed for genuine continuous observation.
 - [ ] **GB-16-13** — Fault-injection and integration acceptance: crashed worker, blocked scheduler, database outage, stale feed, disk pressure, token expiry, broker timeout/unknown order, duplicate event, supervisor death and failed recovery; verify safe actions, bounded retries, no order duplication, permissions and admin delivery.
 
-## Workspace acceptance in review
+## Workspace acceptance — reviewed and merged
 
-[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. The new source requires a reviewed merge and exact CI before certification.
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
 
 ## Completion evidence log
 
@@ -253,3 +255,8 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 | GB-09-06 | [#73](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/73) | Single-leg and basket evaluators attach historical evidence to calculated results. Chromium verifies input trades including net values survive report generation intact. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47088454071) | 2026-12-05 |
 | GB-10-01 | [#157](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/157) | The signed-in Trading panel selects Paper/Live on the same layout. Browser tests exercise both modes and account-specific controls. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47407856677) | 2026-12-05 |
 | GB-13-06 | [#159](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/159) | Integrated workflow including both Python versions, Chromium, PostgreSQL and legacy recovery at source commit 245baa6. Later main edits through c1a4956 change documentation only. [Merged-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47424308047) | 2026-12-05 |
+| GB-03-01 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Authenticated daily/weekly/index Workspace, six expandable evidence panels, shared stored chart, 390/1366 px Chromium and context/unknown-data checks. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
+| GB-03-02 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Technical trend, prior support/resistance and breakout, momentum, shared SMA/RSI and log-slope calculations; source-level unit and real PostgreSQL API tests. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
+| GB-03-05 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | IST intraday half-hour return buckets, daily/weekly seasonality and paired-return autocorrelation with observed sample counts, gap and multiple-comparison caveats; boundaries and flat/missing data tested. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
+| GB-03-06 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Realized volatility, range ratios, historical distribution and regime calculation; implied volatility explicitly unavailable rather than fabricated. Sample and regime tests. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
+| GB-03-07 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Five independent observed-data readings fused without strategy input; available/unknown separation and price-volume/regime conclusions; five-reading and sparse-sample tests, disposable RELIANCE evidence recorded in DEVELOPMENT_STATUS. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
