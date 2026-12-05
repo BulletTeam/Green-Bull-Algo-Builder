@@ -33,6 +33,7 @@ TOOLS={
     "financial":("stock","portfolio"),
     "research_export":("stock","portfolio"),
     "scenario":("stock","portfolio","options"),
+    "relative_strength":("stock","portfolio"),
 }
 TOOL_METADATA={
     "chart":("Advanced Chart","Chart"),
@@ -64,6 +65,7 @@ TOOL_METADATA={
     "financial":("Financial Ratios","Market research"),
     "research_export":("Research Evidence Export","Data"),
     "scenario":("What-if Comparison","Scenario"),
+    "relative_strength":("Relative Strength Matrix","Market research"),
 }
 def tool_registry():
     return {key:dict(title=TOOL_METADATA[key][0],category=TOOL_METADATA[key][1],

@@ -65,3 +65,10 @@ class AdvancedScanTests(TestCase):
         self.assertEqual(validate_view(v),v)
         for invalid in (dict(v,tags=["A","a"]),dict(v,columns=["symbol"]),dict(v,sort="other"),dict(v,columns=["symbol","state","state"])):
             with self.assertRaises(ValueError):validate_view(invalid)
+
+    def test_explicit_universe(self):
+        from gb_backend.ai.advanced_scan import validate_universe
+        self.assertEqual(validate_universe(["XYZ","ABC"]),["ABC","XYZ"])
+        self.assertEqual(validate_universe([]),[])
+        for invalid in (["ABC","ABC"],["abc"],["A;B"],["X"]*51,"ABC"):
+            with self.assertRaises(ValueError):validate_universe(invalid)

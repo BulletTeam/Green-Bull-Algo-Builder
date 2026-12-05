@@ -1231,3 +1231,13 @@ Based on merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6), exact PR head a
 ### Screener accessibility and evidence regression — 2026-12-05
 
 PR #175 head 9a137f9f2ac7461494331eaaa616402466ff3f4b passed Android 47518443913 and offline Python 3.11/3.13, but Integrated 47518443993 failed in the browser at the exact Left operand selector. Explicit accessible names on generated scan controls, responsive result-column controls, and a condition dialog showing both configured expressions and evaluated values repair the UI/test boundary. Browser assertions retain actual select, save/restore and evidence interaction. New exact-head CI required; no completion tick or deployment claim.
+
+
+## Verified merged research tools and modular docking — 2026-12-05
+
+GB-03-08 and GB-03-14: reviewed merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6) and #175 (996c4e8a0fe0f5af7c1c0d153aed421acc83bfc1). Exact #174 Integrated 47517249831 / Android 47517249833, exact #175 Integrated 47520964275 / Android 47520964290 passed. Existing research_evidence.py, test_research_evidence.py, lab_dock.py, lab_tools.py, pg_market_ci.py and pg_workspace_browser.py cover Microscope OHLC anatomy, Telescope observed horizons, Instrument DNA, relationship heatmap and acquisition timeline; the authenticated blank Lab Toolbox supports equity/options/portfolio tools, actual desktop drag/drop, mobile viewport tap/slot insertion, move, two-width resize and close. This scope is browser-responsive, not physical Android/device-performance certification. Tracker acceptance proposed 31/181 after this evidence commit merges; current main 29/181.
+
+
+## Historical scan and workspace interaction suite — 2026-12-05 candidate
+
+GB-02-05/08/10/12/13, GB-03-15/19/20/21/28/30: extend the existing authenticated scanner with explicit catalog-symbol scope (max 50), completed-week aggregation from canonical weekly_bars, immutable saved scope, seven-day bounded acquisition-cutoff history, date drilldown and page counts; missing catalog symbols explicit. No historical catalog guarantee, new-occurrence claim, strategy setup substitution, alert or live trade. Workspace adds read-only pairwise relative-strength matrix, explicit panel-local editable selection, bounded undo/redo and opt-in starter templates; no parallel chart or strategy evaluator. Existing PostgreSQL RLS, saved layout validator, owner-scoped strategy references and source caches retained. No new schema, live mutation or device performance claim. Added unit/PG/browser tests; exact new-head CI required. Full strategy setup search, sector coverage, observed option quotes, named context groups, rich notebook/sheet and physical device acceptance remain open.

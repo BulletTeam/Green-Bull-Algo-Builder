@@ -342,6 +342,26 @@ def exercise_market(pools,root):
         assert extra_saved.json()["criteria"]["view"]==view
         assert c.post(scan+"/run",json={"criteria":None,"scan_id":extra_saved.json()["scan_id"],"after":None}).json()["items"]==extra.json()["items"]
         assert c.post(scan+"/archive",json={"scan_id":extra_saved.json()["scan_id"]}).status_code==200
+        scope={**criteria,"timeframe":"weekly","symbols":["FIXTUREB","UNKNOWN"]}
+        weekly_scan=c.post(scan+"/run",json={**body,"criteria":scope})
+        assert weekly_scan.status_code==200,weekly_scan.text
+        assert weekly_scan.json()["timeframe"]=="weekly"
+        assert [r["symbol"] for r in weekly_scan.json()["items"]]==["FIXTUREB"]
+        assert weekly_scan.json()["missing_catalog_symbols"]==["UNKNOWN"]
+        assert weekly_scan.json()["items"][0]["observations"]<120
+        assert c.post(scan+"/run",json={**body,"criteria":{**scope,"symbols":["FIXTUREB","FIXTUREB"]}}).status_code==400
+        scope_saved=c.post(scan+"/save",json={"name":"CI weekly scope","criteria":scope})
+        assert scope_saved.status_code==200,scope_saved.text
+        scope_id=scope_saved.json()["scan_id"]
+        assert c.post(scan+"/run",json={"criteria":None,"scan_id":scope_id,"after":None}).json()["items"]==weekly_scan.json()["items"]
+        assert c.post(scan+"/archive",json={"scan_id":scope_id}).status_code==200
+        history_body={**body,"criteria":{**criteria,"symbols":["FIXTUREB"]},"start":"2025-09-29","end":"2025-10-01"}
+        hist=c.post(scan+"/history",json=history_body)
+        assert hist.status_code==200,hist.text
+        days=hist.json()["days"]
+        assert len(days)==3 and days[0]["items"][0]["state"]=="unknown" and days[1]["items"][0]["state"]=="unknown"
+        assert all(r["fetched_at"] is None or r["fetched_at"][:10]<=d["cutoff_day"] for d in days for r in d["items"])
+        assert c.post(scan+"/history",json={**history_body,"end":"2025-10-20"}).status_code==400
         saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]
@@ -356,6 +376,7 @@ def exercise_market(pools,root):
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(scan+"/library").json()["items"]==[]
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200

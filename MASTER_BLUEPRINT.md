@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 29/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 31/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -78,14 +78,14 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-03-05** — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
 - [x] **GB-03-06** — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
 - [x] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
-- [ ] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
+- [x] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
 - [ ] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
 - [x] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
 - [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
 - [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
 
-- [ ] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
+- [x] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
 - [ ] **GB-03-15** — Docked research tools inherit the current typed Lab master selection by default, including newly added tools; each has a context header, evidence and loading/error/unknown states. Explicitly pinned or independently overridden tools retain their own context and display that override. No silent propagation across Labs. Multiple tool instances can coexist; reuse canonical chart and data/math engines.
 - [ ] **GB-03-16** — Options Strategy Research Lab: top master contract selector for underlying, expiry, verified CE/PE strike/contracts and observed premium, with explicit Buy/Sell, lots, hedge roles and research entry premium as needed; import authorized saved strategy revisions or research-only drafts. All compatible added tools inherit exact selected contracts/legs; per-leg views and signed basket payoff/Greeks, premium, scenario/stress, historical setup and outcomes where verified derivatives data permits. Unresolved mappings and missing inputs are explicit. Reuse existing engines; no Paper/Live start or orders.
 - [ ] **GB-03-17** — Stock Portfolio Research Lab: top Add to Portfolio selector for authorized saved portfolio, read-only holdings or research-only stock basket, with selected instrument list, quantities/weights, remove and optional benchmark. All compatible tools inherit the same selected basket automatically; per-instrument tools select only members and aggregate tools consume whole basket. Analyze allocation, sector concentration, historical performance, correlation, volatility, drawdown, diversification and scenario/stress with explicit assumptions and coverage. Actual holdings remain read-only; no automatic rebalance or orders.
@@ -405,3 +405,13 @@ Based on merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6), exact PR head a
 ### Screener accessibility and evidence regression — 2026-12-05
 
 PR #175 head 9a137f9f2ac7461494331eaaa616402466ff3f4b passed Android 47518443913 and offline Python 3.11/3.13, but Integrated 47518443993 failed in the browser at the exact Left operand selector. Explicit accessible names on generated scan controls, responsive result-column controls, and a condition dialog showing both configured expressions and evaluated values repair the UI/test boundary. Browser assertions retain actual select, save/restore and evidence interaction. New exact-head CI required; no completion tick or deployment claim.
+
+
+## Verified merged research tools and modular docking — 2026-12-05
+
+GB-03-08 and GB-03-14: reviewed merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6) and #175 (996c4e8a0fe0f5af7c1c0d153aed421acc83bfc1). Exact #174 Integrated 47517249831 / Android 47517249833, exact #175 Integrated 47520964275 / Android 47520964290 passed. Existing research_evidence.py, test_research_evidence.py, lab_dock.py, lab_tools.py, pg_market_ci.py and pg_workspace_browser.py cover Microscope OHLC anatomy, Telescope observed horizons, Instrument DNA, relationship heatmap and acquisition timeline; the authenticated blank Lab Toolbox supports equity/options/portfolio tools, actual desktop drag/drop, mobile viewport tap/slot insertion, move, two-width resize and close. This scope is browser-responsive, not physical Android/device-performance certification. Tracker acceptance proposed 31/181 after this evidence commit merges; current main 29/181.
+
+
+## Historical scan and workspace interaction suite — 2026-12-05 candidate
+
+GB-02-05/08/10/12/13, GB-03-15/19/20/21/28/30: extend the existing authenticated scanner with explicit catalog-symbol scope (max 50), completed-week aggregation from canonical weekly_bars, immutable saved scope, seven-day bounded acquisition-cutoff history, date drilldown and page counts; missing catalog symbols explicit. No historical catalog guarantee, new-occurrence claim, strategy setup substitution, alert or live trade. Workspace adds read-only pairwise relative-strength matrix, explicit panel-local editable selection, bounded undo/redo and opt-in starter templates; no parallel chart or strategy evaluator. Existing PostgreSQL RLS, saved layout validator, owner-scoped strategy references and source caches retained. No new schema, live mutation or device performance claim. Added unit/PG/browser tests; exact new-head CI required. Full strategy setup search, sector coverage, observed option quotes, named context groups, rich notebook/sheet and physical device acceptance remain open.

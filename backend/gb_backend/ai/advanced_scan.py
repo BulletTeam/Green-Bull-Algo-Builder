@@ -8,7 +8,15 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
         "atr14","bollinger20_mid","bollinger20_upper","bollinger20_lower","return_volatility20_pct")
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
-VERSION="observed_daily_v2"
+VERSION="observed_scan_v3"
+
+
+def validate_universe(symbols):
+    import re
+    if not isinstance(symbols,list) or len(symbols)>50:raise ValueError("select at most 50 explicit symbols")
+    if any(not isinstance(s,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",s) for s in symbols):raise ValueError("invalid scan symbol")
+    if len(set(symbols))!=len(symbols):raise ValueError("duplicate scan symbol")
+    return sorted(symbols)
 MATH=("add","subtract","multiply","divide")
 DISPLAY_COLUMNS=("symbol","state","exchange","close","change_pct","volume","day","fetched_at")
 DISPLAY_SORTS=("symbol","close","change_pct","volume")

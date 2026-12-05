@@ -7,9 +7,9 @@ HTML = """
 <h3>Standalone research and screener</h3>
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
-<div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
+<div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
 <div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
-<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div>
+<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Up to seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div></section>
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
@@ -190,6 +190,8 @@ let scanColumns=[...SCAN_DEFAULT_COLUMNS];
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
+let scanHistory=null,scanHistoryRev=0;
+function clearScanHistory(){scanHistoryRev++;scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';}
 const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
 const scanDefault=()=>({group:'all',children:[scanCondition()]});
 let scanTree=scanDefault();
@@ -198,7 +200,7 @@ function scanSelect(options,value,change){
 }
 function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
-function invalidateScan(){scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function invalidateScan(){clearScanHistory();scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
@@ -250,9 +252,10 @@ function renderScanColumns(){
 function setScanView(view){
  scanColumns=[...(view?.columns??SCAN_DEFAULT_COLUMNS)];$('scanTags').value=(view?.tags??[]).join(', ');$('scanSort').value=view?.sort??'symbol';$('scanState').value=view?.state??'match';renderScanColumns();
 }
-function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView()};}
+function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView(),timeframe:$('scanTimeframe').value,symbols:$('scanSymbols').value.toUpperCase().split(',').map(x=>x.trim()).filter(Boolean)};}
+function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
 function clearScan(){
- invalidateScan();scanLibraryRev++;scanTree=scanDefault();$('scanExchange').value='NSE';$('scanDay').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+ invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
 }
 function visibleScanRows(){
  if(!scanPage)return [];
@@ -283,20 +286,44 @@ function renderScanResults(){
 }
 async function runScan(after=null){
  if(scanBusy||$('workspace').hidden)return;
+ clearScanHistory();
  const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
  $('scanStatus').textContent='Scanning bounded catalog page…';
  try{
   const r=await api('/api/workspace/scans/run',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after});
   if(gen!==epoch||rev!==scanRevision)return;
   if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
-  scanPage=r;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive. Separate page snapshot; catalog history unverified.';
+  scanPage=r;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
   $('scanNext').disabled=!r.next;renderScanResults();
  }catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;}}
 }
 $('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
 $('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
-$('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;
+$('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
+function showScanHistoryDay(){
+ const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
+ if(!page)return;scanPage=page;$('scanNext').disabled=true;
+ $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Latest acquired observations, not trades.';renderScanResults();
+}
+async function runScanHistory(after=null){
+ if($('workspace').hidden||scanBusy)return;
+ const start=$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
+ if(!start||!end){$('scanHistoryStatus').textContent='Select both historical cutoff dates.';return;}
+ const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanPage=null;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
+ try{
+  const r=await api('/api/workspace/scans/history',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after,start,end});
+  if(gen!==epoch||rev!==scanHistoryRev)return;
+  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
+  scanHistory=r;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
+  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown]));
+  $('scanHistoryStatus').textContent=r.method;$('scanHistoryNext').disabled=!r.next;showScanHistoryDay();
+ }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryRun').disabled=false;}
+}
+$('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next);};$('scanHistoryDay').onchange=showScanHistoryDay;
+$('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
 for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
 $('scanSave').onclick=async()=>{
  const gen=epoch,rev=scanRevision;$('scanSave').disabled=true;
@@ -313,10 +340,10 @@ async function refreshScanLibrary(){
   const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
-   const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
+   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
    if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
-   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
+   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }
   if(!r.items.length)host.append(node('p','No saved scan revisions.'));

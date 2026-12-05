@@ -93,6 +93,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'run_advanced_scan'):
         get_ops['/api/workspace/scans/library']='advanced_scan_library'
         post_ops['/api/workspace/scans/run']=('run_advanced_scan',{'criteria','scan_id','after'})
+        post_ops['/api/workspace/scans/history']=('advanced_scan_history',{'criteria','scan_id','after','start','end'})
         post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
         post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
 

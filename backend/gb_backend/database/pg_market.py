@@ -447,7 +447,7 @@ class MarketMixin:
         results=[self.instrument_research(token,m) for m in members]
         from gb_backend.ai.lab_analytics import portfolio_extras
         return dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
-                    extras=portfolio_extras(members,results) if kind=="portfolio" else None,
+                    extras=portfolio_extras(members,results),
                     live=False,execution_eligible=False,snapshot_atomic=False)
 
     def lab_evidence(self,token,body):
@@ -570,19 +570,21 @@ class MarketMixin:
         return dict(revision=new,layout=layout)
 
     def _scan_criteria(self,body):
-        from gb_backend.ai.advanced_scan import validate,validate_view
-        if not isinstance(body,dict) or set(body) not in ({"exchange","as_of","filters"},{"exchange","as_of","filters","view"}) or body["exchange"] not in ("NSE","BSE"):
+        from gb_backend.ai.advanced_scan import validate,validate_view,validate_universe
+        if not isinstance(body,dict) or set(body)-{"view","timeframe","symbols"}!={"exchange","as_of","filters"} or body["exchange"] not in ("NSE","BSE"):
             raise ValueError("invalid scan scope")
         day=body["as_of"]
         if day is not None:
             if not isinstance(day,str) or iso_day(day)>=dt.datetime.now(IST).date():raise ValueError("historical closed day required")
         criteria=dict(exchange=body["exchange"],as_of=day,filters=validate(body["filters"]))
         if "view" in body:criteria["view"]=validate_view(body["view"])
+        if "timeframe" in body:
+            if body["timeframe"] not in ("daily","weekly"):raise ValueError("invalid scan timeframe")
+            criteria["timeframe"]=body["timeframe"]
+        if "symbols" in body:criteria["symbols"]=validate_universe(body["symbols"])
         return criteria
 
-    def run_advanced_scan(self,token,body):
-        from gb_backend.ai.advanced_scan import evaluate,VERSION
-        from gb_backend.ai.research_evidence import canonical
+    def _resolve_scan(self,token,body):
         with self.workspace(token) as (c,owner):
             if body["scan_id"] is not None:
                 if body["criteria"] is not None:raise ValueError("choose saved or custom scan")
@@ -592,7 +594,19 @@ class MarketMixin:
                 if row is None:raise Denied("not_found")
                 criteria=self._scan_criteria(row)
             else:criteria=self._scan_criteria(body["criteria"])
-        after=body["after"]
+        return criteria
+
+    def run_advanced_scan(self,token,body):
+        return self._scan_page(token,self._resolve_scan(token,body),body["after"])
+
+    def _scan_page(self,token,criteria,after):
+        from gb_backend.ai.advanced_scan import evaluate,VERSION
+        from gb_backend.ai.research_evidence import canonical
+        from gb_backend.ai.workspace_research import weekly_bars
+        timeframe=criteria.get("timeframe","daily")
+        symbols=criteria.get("symbols",[])
+        history_limit=700 if timeframe=="weekly" else 131
+        with self.identity.transaction() as c:self.principal(c,token)
         if after is not None and not isinstance(after,str):raise ValueError("invalid cursor")
         cursor=uuid.UUID(after) if after is not None else None
         if self.market_reader is None:raise Denied("market_service_unavailable")
@@ -605,7 +619,8 @@ class MarketMixin:
             c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             ids=q(c,"""SELECT instrument_id,symbol,isin FROM gb_market.instruments
                 WHERE exchange=:e AND (CAST(:after AS uuid) IS NULL OR instrument_id>:after)
-                ORDER BY instrument_id LIMIT 51""",e=criteria["exchange"],after=cursor).mappings().all()
+                  AND (NOT :restricted OR symbol=ANY(CAST(:symbols AS text[])))
+                ORDER BY instrument_id LIMIT 51""",e=criteria["exchange"],after=cursor,restricted=bool(symbols),symbols=symbols).mappings().all()
             selected=ids[:50]
             grouped={str(r["instrument_id"]):[] for r in selected}
             if selected:
@@ -615,25 +630,49 @@ class MarketMixin:
                       FROM gb_market.daily_observations WHERE instrument_id=i.instrument_id
                         AND provider='yahoo' AND trade_day<:lim AND observed_at<=now()
                         AND (CAST(:cutoff AS timestamptz) IS NULL OR observed_at<:cutoff)
-                      ORDER BY trade_day DESC,observed_at DESC LIMIT 131
+                      ORDER BY trade_day DESC,observed_at DESC LIMIT :history_limit
                     ) b WHERE i.instrument_id=ANY(:ids) ORDER BY i.instrument_id,b.trade_day""",
-                    lim=limit,cutoff=cutoff,ids=[r["instrument_id"] for r in selected]).mappings().all()
+                    lim=limit,cutoff=cutoff,history_limit=history_limit,ids=[r["instrument_id"] for r in selected]).mappings().all()
                 for r in history:
                     grouped[str(r["instrument_id"])].append(dict(day=r["trade_day"].isoformat(),fetched_at=r["observed_at"].isoformat(),
                         **{k:str(r[k]) if r[k] is not None else None for k in ("open","high","low","close","volume")}))
         items=[];counts=dict(match=0,no_match=0,unknown=0)
         for r in selected:
             ident=str(r["instrument_id"]);rows=grouped[ident]
+            if timeframe=="weekly":rows=weekly_bars(rows,limit,len(rows)==history_limit)[-131:]
             result=evaluate(rows if r["isin"] else [],criteria["filters"])
             # The requested day is a cutoff, not proof of a fresh session.
             items.append(dict(result,instrument_id=ident,symbol=r["symbol"],exchange=criteria["exchange"]))
             counts[result["state"]]+=1
+        # Explicit symbols absent from the catalog are not silently treated as no match.
+        missing=sorted(set(symbols)-{r["symbol"] for r in items}) if symbols and cursor is None else []
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method=VERSION,items=items,counts=counts,
+                    timeframe=timeframe,missing_catalog_symbols=missing,
                     next=str(selected[-1]["instrument_id"]) if len(ids)>50 else None,scanned=len(items),
                     source="stored_yahoo_daily",live=False,execution_eligible=False,calendar_verified=False,
                     historical_catalog_verified=False,whole_universe_complete=False,
                     page_snapshot_atomic=True,across_pages_snapshot_atomic=False,as_of_cutoff_exclusive=limit.isoformat())
+
+    def advanced_scan_history(self,token,body):
+        """Bounded historical snapshots of the exact same filter; no fills or look-ahead."""
+        from gb_backend.ai.research_evidence import canonical
+        criteria=self._resolve_scan(token,body)
+        start,end=bounds(body["start"],body["end"])
+        if (end-start).days>6:raise ValueError("choose at most seven calendar cutoff days")
+        pages=[];identity=None
+        for offset in range((end-start).days+1):
+            day=(start+dt.timedelta(days=offset)).isoformat()
+            page=self._scan_page(token,{**criteria,"as_of":day},body["after"])
+            key=([r["instrument_id"] for r in page["items"]],page["next"],page["missing_catalog_symbols"])
+            if identity is not None and identity!=key:raise Denied("catalog_changed_retry")
+            identity=key
+            pages.append(dict(cutoff_day=day,**page))
+        # Recheck saved ownership/availability after the bounded batch.
+        if self._resolve_scan(token,body)!=criteria:raise Denied("scan_changed_retry")
+        return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],days=pages,
+                    next=pages[-1]["next"],live=False,execution_eligible=False,across_days_snapshot_atomic=False,
+                    method="Historical acquisition-time snapshots; cutoff day is not a guaranteed new setup occurrence; latest known observation may be older.")
 
     def save_advanced_scan(self,token,body):
         from gb_backend.ai.research_evidence import canonical
