@@ -63,6 +63,24 @@ def exercise_market(pools,root):
             assert data["live"] is False and data["ai_status"]=="not_connected"
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None
+            assert data["chart_sma"]==[dict(day=b["day"],sma20=None,sma50=None) for b in data["bars"]]
+            draw_read="/api/workspace/charts/drawings/read"
+            draw_save="/api/workspace/charts/drawings/save"
+            scope={"instrument_id":data["instrument"]["id"]}
+            layout=c.post(draw_read,json=scope).json()
+            assert layout["revision"]==0 and layout["drawings"]==[]
+            drawing={"kind":"trendline","anchors":[{"time_ms":1767225600000,"price":100.5},{"time_ms":1767312000000,"price":105}]}
+            if name=="alice":
+                body={**scope,"revision":0,"drawings":[drawing]}
+                saved=c.post(draw_save,json=body)
+                assert saved.status_code==200,saved.text
+                assert saved.json()["revision"]==1 and saved.json()["drawings"]==[drawing]
+                assert c.post(draw_save,json=body).status_code==400
+                assert c.post(draw_read,json=scope).json()==saved.json()
+                assert c.post(draw_save,json={**body,"revision":1,"drawings":[{"kind":"trendline","anchors":[drawing["anchors"][0]]*2}]}).status_code==400
+                assert c.post(draw_read,json={**scope,"owner_id":"other"}).status_code==400
+            else:
+                assert c.post(draw_save,json={**scope,"revision":1,"drawings":[]}).status_code==400
             gb=c.post(command,json={"command":"Hey GB risk","context":{"symbol":"FIXTUREA","exchange":"NSE"}})
             assert gb.status_code==200,gb.text
             assert gb.json()["brand"]=="GB AI" and gb.json()["as_of"]=="2026-01-06"
@@ -170,7 +188,10 @@ def exercise_market(pools,root):
         assert v["observations"]==120 and v["metrics"]["volume_ratio5_50"]=="1.0000"
         assert v["metrics"]["amihud60_scaled"] is not None and v["metrics"]["ou_beta60"] is not None
         assert v["execution_eligible"] is False and v["live"] is False
-        assert len(c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()["bars"])==120
+        chart_sample=c.post(research,json={"symbol":"FIXTUREB","exchange":"NSE"}).json()
+        assert len(chart_sample["bars"])==len(chart_sample["chart_sma"])==120
+        assert chart_sample["chart_sma"][-1]["sma20"]==chart_sample["metrics"]["sma20"]
+        assert chart_sample["chart_sma"][-1]["sma50"]==chart_sample["metrics"]["sma50"]
         lab="/api/workspace/research"
         selection=dict(symbol="FIXTUREB",exchange="NSE",timeframe="daily",window=120)
         source=root/"normalized.db"

@@ -8,7 +8,7 @@ class ChartSessions:
     def __init__(self, engine=None):
         if engine is None:
             from market_data_engine import MarketDataEngine
-            engine=MarketDataEngine()
+            engine=MarketDataEngine(history_limit=480)  # Bounded master-minute window; no extra feed.
         self.engine=engine
         self.lock=Lock()
         self.sessions={}
@@ -36,10 +36,21 @@ class ChartSessions:
             self.sessions[key]=(revision,instrument,interval,mode)
             return True
 
-    def snapshot(self,key,revision):
+    def stream_reader(self,key,revision):
+        # Pin the actual session object, not just the reusable account/revision.
+        with self.lock:
+            lease=self.sessions.get(key)
+            if lease is None or lease[0]!=revision or lease[3]=='strategy_run_observation':
+                lease=None
+        def read():
+            if lease is None:return {'state':'inactive','chart':None,'execution_eligible':False}
+            return self.snapshot(key,revision,expected=lease)
+        return read
+
+    def snapshot(self,key,revision,*,expected=None):
         with self.lock:
             current=self.sessions.get(key)
-            if current is None or current[0]!=revision:return {'state':'inactive','chart':None,'execution_eligible':False}
+            if current is None or current[0]!=revision or (expected is not None and current is not expected):return {'state':'inactive','chart':None,'execution_eligible':False}
             _,instrument,interval,mode=current
             ex,seg,token=instrument
             segment=ex.lower()+('_cm' if seg=='CASH' else '_fo')

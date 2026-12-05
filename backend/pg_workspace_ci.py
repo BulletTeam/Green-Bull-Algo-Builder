@@ -485,6 +485,7 @@ def exercise_workspace(pools,directory):
         market_start="/api/workspace/charts/groww/market-start"
         chart_read="/api/workspace/charts/groww/snapshot"
         chart_stop="/api/workspace/charts/groww/stop"
+        chart_updates="/api/workspace/charts/groww/updates"
         chart_body=dict(id=ga,exchange="NSE",segment="CASH",exchange_token="2885",interval_seconds=60)
         class ChartFeed:
             def subscribe_ltp(self,instruments,on_data_received):
@@ -522,7 +523,31 @@ def exercise_workspace(pools,directory):
             assert snapshot["chart"]["current"]["close"]=="101"
             assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            import json
+            post(a,chart_updates,{"id":ga},404)
+            with client() as anonymous:post(anonymous,chart_updates,{"id":ga},401)
+            post(o,chart_updates,{"id":ga,"owner_id":"bad"},400)
+            # Real DB authorization and session pinning, controlled in-memory
+            # observation revisions to test the delta wire protocol.
+            original_reader=auth.groww_chart_stream_reader
+            def fixture_reader(token,body):
+                read=original_reader(token,body)
+                first=read()
+                assert first["chart"] is not None
+                second={**first,"chart":{**first["chart"],"current":{**first["chart"]["current"],"close":"102"}}}
+                sequence=iter((first,second))
+                return lambda:next(sequence,second)
+            with patch.object(auth,"groww_chart_stream_reader",side_effect=fixture_reader) as authorized:
+                streamed=o.post(chart_updates,json={"id":ga})
+                assert streamed.status_code==200,streamed.text
+                assert streamed.headers["content-type"].startswith("application/x-ndjson")
+                frames=[json.loads(line) for line in streamed.text.splitlines()]
+                assert [frame["kind"] for frame in frames]==["snapshot","current","end"],frames
+                assert frames[1]["chart"]["current"]["close"]=="102" and "closed" not in frames[1]["chart"]
+                assert "synthetic-issued-token" not in streamed.text
+                authorized.assert_called_once()
             post(o,"/api/auth/logout",{})
+            post(o,chart_updates,{"id":ga},401)
             post(o,chart_read,{"id":ga},401)
             post(o,"/api/auth/login",{"username":"owner","password":"ci-fixture-password-123"})
             assert post(o,chart_read,{"id":ga})["state"]=="receiving"

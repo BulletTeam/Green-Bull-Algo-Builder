@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 9/154 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 9/159 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -105,6 +105,14 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-06-06** — Show Trades on Chart for every Paper/Live run; exact run, mode, data account, actual/simulated per-leg markers, times, prices and quantities.
 - [ ] **GB-06-07** — Market X-Ray and GB AI analysis overlays.
 - [ ] **GB-06-08** — Screenshot, fullscreen, undo/redo and saved layouts; responsive input and viewport testing.
+
+- [ ] **GB-06-09** — Use existing normalized PostgreSQL minute history and authorized live tick stream as a shared market-data foundation; session-aware deterministic timeframe aggregation, explicit gaps, incremental updates, bounded cache and provenance; no broker/database roundtrip on warm timeframe switch.
+- [ ] **GB-06-10** — Persistent per-pane chart instance and separate data/geometry, indicator, drawing, trade-marker and interaction layers; share indicator math and renderer across chart consumers; GPU-accelerated Canvas/WebGL where practical, with measured fallback.
+- [ ] **GB-06-11** — Live chart paint target 100 ms (up to ten market-driven paints/sec when new observations arrive); coalesce latest validated snapshot without delaying backend tick, strategy or risk processing; use bounded authorized delta transport, no fabricated prices, report actual source/update latency.
+- [ ] **GB-06-12** — Timestamp/price anchored drawings and user-scoped layout persistence; exact coordinate remapping across timeframes, pan, zoom, resize, session gaps and replay.
+- [ ] **GB-06-13** — Warm instrument preloading, lazy history, bounded cache and device resources; measure p50/p95/p99 delivery/render latency, smooth 60 FPS where supported, verify warm switch without network wait and Android responsiveness.
+
+**GB-06 implementation evidence (PR #161, partial):** Existing persistent renderer head passed Integrated 47480958218 and Android 47480958130. Later CI failures on old timeframe options and canonical workspace method-list assertions corrected. New combined candidate adds 100 ms bounded diagnostic streaming, stored daily/index-minute chart projection, preloaded daily history, PostgreSQL owner-scoped anchored drawings, shared SMA20/50 and optional WebGL with SVG fallback. Exact-head CI, full shared history/live/indicator/drawing coverage and measured Android performance remain open. No checkbox newly ticked.
 
 ## 07 — GB AI and memory
 

@@ -769,8 +769,9 @@ $('safetyForm').onsubmit=async e=>{
 form('assignBroker','/api/admin/brokers/assign',async()=>{msg('Account assigned; not verified');await operational();});
 $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.message);}};
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
-let chartGeneration=0,chartTimer=null,chartRenderer=null;
-function clearChart(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
+let chartGeneration=0,chartTimer=null,chartRenderer=null,chartRequest=null,chartWanted=false;
+function cancelChartRead(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;if(chartRequest)chartRequest.abort();chartRequest=null;}
+function clearChart(){chartWanted=false;cancelChartRead();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
 function chartAccounts(accounts){
  const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
  for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}
@@ -782,17 +783,63 @@ function drawChart(result){
  const data=result.chart;
  $('chartStatus').textContent='Chart: '+result.state+' · '+(result.mode==='market_window_observation'?'Market window · ':'Diagnostic · ')+(data?'Observed OHLC only; incomplete':'No recent observation');
  if(data&&data.gaps&&data.gaps.count)$('chartStatus').textContent+=' · '+data.gaps.count+' observation gap/reconnect marker(s); not verified missing trades';
- if(!chartRenderer)chartRenderer=new DeskCandleChart($('chartView'));
+ if(!chartRenderer){chartRenderer=new DeskCandleChart($('chartView'));chartRenderer.enableMinuteTimeframes(Number($('chartInterval').value));}
  chartRenderer.update(result);
+ if(data&&result.interval_seconds!==60)$('chartStatus').textContent+=' · Existing '+result.interval_seconds/60+'m session; restart for local timeframe switching';
 }
 async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
- if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden)return;
- clearTimeout(chartTimer);
- try{const r=await api('/api/workspace/charts/groww/snapshot',{id});if(gen!==epoch||rev!==chartGeneration)return;drawChart(r);
- if(['connecting','receiving'].includes(r.state)&&!document.hidden)chartTimer=setTimeout(()=>readChart(gen,rev,id),1000);
- }catch(e){if(gen===epoch&&rev===chartGeneration){chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=e.message;}}
+ if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden||document.hidden||chartRequest)return;
+ chartWanted=true;clearTimeout(chartTimer);
+ const controller=new AbortController();chartRequest=controller;
+ const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden;
+ const timeout=setTimeout(()=>controller.abort(),2500);
+ let result=null,ended=false;
+ try{
+  const response=await fetch('/api/workspace/charts/groww/updates',{method:'POST',cache:'no-store',
+   credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id}),signal:controller.signal});
+  if(!response.ok){const j=await response.json();throw Error(j.error||'Chart stream unavailable');}
+  if(!response.body||!response.headers.get('content-type')?.includes('application/x-ndjson'))throw Error('Invalid chart stream');
+  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
+  let pending='';
+  try{
+   while(current()){
+    const {value,done}=await reader.read();
+    if(!current())return;
+    if(done){pending+=decoder.decode();break;}
+    pending+=decoder.decode(value,{stream:true});
+    let split;
+    while((split=pending.indexOf('\\n'))!==-1){
+     const line=pending.slice(0,split);pending=pending.slice(split+1);
+     if(line.length>1000000||ended)throw Error('Invalid chart frame');
+     const frame=JSON.parse(line);
+     if(frame.kind==='snapshot'&&frame.result&&frame.result.execution_eligible===false){
+      result=frame.result;drawChart(result);
+     }else if(frame.kind==='current'&&result?.chart&&frame.chart&&
+       frame.chart.generation===result.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
+      result={...result,chart:{...frame.chart,closed:result.chart.closed}};drawChart(result);
+     }else if(frame.kind==='end'&&result){ended=true;}
+     else throw Error('Chart stream interrupted');
+    }
+    if(pending.length>1000000)throw Error('Chart frame too large');
+   }
+  }finally{try{await reader.cancel();}catch(_){}}
+  if(!current())return;
+  if(!ended||pending)throw Error('Incomplete chart stream');
+  if(['connecting','receiving'].includes(result.state))chartTimer=setTimeout(()=>readChart(gen,rev,id),50);
+  else chartWanted=false;
+ }catch(e){
+  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
+ }finally{
+  clearTimeout(timeout);if(chartRequest===controller)chartRequest=null;
+ }
 }
+document.addEventListener('visibilitychange',()=>{
+ if(!chartWanted)return;
+ if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStatus').textContent='Chart paused while hidden';}
+ else readChart();
+});
 $('chartAccount').onchange=clearChart;
+ $('chartInterval').onchange=()=>{if(chartRenderer)chartRenderer.setTimeframe(Number($('chartInterval').value));};
 $('chartRefresh').onclick=()=>{clearChart();readChart();};
 $('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value;if(!id)return;
  try{const r=await api('/api/workspace/charts/groww/stop',{id});if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=r.stopped?'Chart stopped':'Chart stopping; refresh to check';}
@@ -801,7 +848,7 @@ $('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneratio
 $('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value,btn=$('chartForm').querySelector('button');
  const market=$('chartDuration').value==='market';
  btn.disabled=true;$('chartStatus').textContent=market?'Starting market-window observation…':'Starting diagnostic…';
- try{await api(market?'/api/workspace/charts/groww/market-start':'/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:Number($('chartInterval').value)});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
+ try{await api(market?'/api/workspace/charts/groww/market-start':'/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:60});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
  catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };

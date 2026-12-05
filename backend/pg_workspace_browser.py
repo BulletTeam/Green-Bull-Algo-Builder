@@ -244,6 +244,32 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#researchMini svg")).to_have_count(1)
             expect(page.locator("#researchCrosshair")).to_contain_text("2026-01-06")
             expect(page.locator("#researchCrosshair")).to_contain_text("Volume Unavailable")
+            # The advanced chart uses the preloaded exact catalog data and
+            # persisted layout; no second historical query on opening.
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
+            page.evaluate("""()=>{window.storedFetchCount=0;window.storedOriginalFetch=window.fetch;
+              window.fetch=(...args)=>{if(String(args[0]).includes('/instrument/research'))window.storedFetchCount++;return window.storedOriginalFetch(...args);};}""")
+            page.locator("#instrumentExpand").click()
+            expect(page.locator("#storedAdvancedPanel")).to_be_visible()
+            expect(page.locator("#storedChart [data-candle]")).to_have_count(2)
+            assert page.evaluate("window.storedFetchCount")==0
+            page.evaluate("window.fetch=window.storedOriginalFetch")
+            page.locator("#storedClear").click()
+            page.locator("#storedHorizontal").click()
+            page.locator("#storedChart .gb-chart-plot").click(position={"x":100,"y":100})
+            assert page.evaluate("storedRenderer.drawings.length")==1
+            anchor=page.evaluate("storedRenderer.drawings[0].anchors[0]")
+            page.locator("#storedSave").click()
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Drawings saved")
+            page.locator("#storedGPU").click()
+            assert page.evaluate("storedRenderer.gpuWanted ? !!storedRenderer.gpu : storedRenderer.svg.querySelectorAll('[data-candle]').length===2")
+            if page.evaluate("storedRenderer.gpuWanted"):page.locator("#storedGPU").click()
+            page.locator("#advancedBack").click()
+            page.locator("#researchRefresh").click()
+            expect(page.locator("#storedDrawingStatus")).to_contain_text("Saved drawings loaded")
+            page.locator("#instrumentExpand").click()
+            assert page.evaluate("storedRenderer.drawings[0].anchors[0]")==anchor
+            page.locator("#advancedBack").click()
             expect(page.locator("#researchAIStatus")).to_contain_text("AI not connected")
             expect(page.locator("#researchAI")).to_contain_text("GB AI")
             page.locator("#gbResearchOpen").click()
@@ -335,6 +361,10 @@ def exercise_browser(pools,directory,root):
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("stored minutes")
             expect(page.locator("#labPanels")).to_contain_text("09:15")
+            expect(page.locator("#labChart [data-candle]").first).to_be_visible()
+            page.evaluate("window.indexSvg=labStoredRenderer.svg")
+            page.locator("#labChart select").select_option("300")
+            assert page.evaluate("labStoredRenderer.step===300000&&labStoredRenderer.svg===window.indexSvg")
             page.locator("#labExchange").select_option("NSE")
             page.locator("#labSymbol").fill("UNKNOWN")
             page.locator("#labForm button").click()
@@ -632,7 +662,7 @@ def exercise_browser(pools,directory,root):
             page.unroute("**/api/workspace/trading/chart",live_chart_fixture)
             page.locator("#tradingMode").select_option("paper")
             expect(page.locator("#chartForm")).to_be_hidden()
-            assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","300","900","3600"]
+            assert page.locator("#chartInterval option").evaluate_all("(opts)=>opts.map(o=>o.value)")==["60","180","300","900","1800","3600"]
             # Synthetic broker renderer evidence: never contact an actual account.
             page.evaluate("""()=>{const sel=$('growwSelect');sel.append(new Option('GROWW-FIXTURE','g-fixture'));sel.value='g-fixture';
              const r={provider:'groww',account_id:'g-fixture',account_ucc_matched:true,observed_at:'fixture',complete:false,
@@ -673,13 +703,53 @@ def exercise_browser(pools,directory,root):
             page.evaluate("""()=>{const host=document.createElement('div');host.id='chartFixture';document.body.append(host);
               const c=new DeskCandleChart(host);const t=1796200020000;
               const bars=Array.from({length:100},(_,i)=>({start_ms:t+i*60000,open:String(100+i),high:String(105+i),low:String(98+i),close:String(102+i)}));
+              host.fixtureChart=c;host.fixtureBars=bars;
               c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:bars.at(-1)}});}""")
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(60)
+            page.evaluate("""()=>{const host=$('chartFixture'),c=host.fixtureChart,bars=host.fixtureBars;
+              host.fixtureSvg=c.svg;host.fixtureCandle=c.svg.querySelector('[data-candle="'+bars.at(-1).start_ms+'"]');
+              const result=close=>({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:{...bars.at(-1),close:String(close)}}});
+              c.lastPaint=performance.now();c.update(result(200));const pending=c.paintTimer;
+              c.update(result(203));if(pending===null||c.paintTimer!==pending)throw Error('observation paint not coalesced');
+              if(!c.info.textContent.includes('C 201.00'))throw Error('paint occurred before throttle window');}""")
+            expect(page.locator("#chartFixture .gb-chart-info")).to_contain_text("C 203.00")
+            page.evaluate("""()=>{const host=$('chartFixture'),c=host.fixtureChart,bars=host.fixtureBars;
+              if(c.svg!==host.fixtureSvg||c.svg.querySelector('[data-candle="'+bars.at(-1).start_ms+'"]')!==host.fixtureCandle)throw Error('chart or candle recreated');
+              c.lastPaint=performance.now();c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:1,closed:bars.slice(0,-1),current:bars.at(-1)}});
+              c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:null});
+              if(c.paintTimer!==null||c.svg.querySelector('[data-candle]')||!c.info.textContent.includes('No recent observation'))throw Error('stale chart after invalid snapshot');
+              c.update({instrument:['NSE','CASH','2885'],interval_seconds:60,chart:{generation:2,closed:bars.slice(0,-1),current:bars.at(-1)}});
+              if(c.svg!==host.fixtureSvg||c.svg.querySelectorAll('[data-candle]').length!==60)throw Error('generation recovery did not paint immediately');}""")
             page.locator("#chartFixture").get_by_role("button",name="+",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.evaluate("document.getElementById('chartFixture').remove()")
+            # Exercise the actual local timeframe selector and shared renderer.
+            page.evaluate("""()=>{const t=Date.UTC(2026,11,4,3,45),row=(minute,o,h,l,c)=>({start_ms:t+minute*60000,open:String(o),high:String(h),low:String(l),close:String(c)});
+              const closed=[row(0,100,109,99,105),row(1,105,111,103,108),row(4,108,110,97,101)],current=row(10,101,104,100,103);
+              const result={instrument:['NSE','CASH','2885'],interval_seconds:60,state:'receiving',chart:{generation:4,closed,current}};
+              const before=window.fetch;let requests=0;window.fetch=(...args)=>{requests++;return before(...args);};
+              try{
+                $('chartInterval').value='60';drawChart(result);
+                const c=chartRenderer,svg=c.svg;
+                const change=value=>{$('chartInterval').value=String(value);$('chartInterval').dispatchEvent(new Event('change'));};
+                change(300);
+                if(c.bars.length!==2||c.bars[0].t!==t||c.bars[0].o!==100||c.bars[0].h!==111||c.bars[0].l!==97||c.bars[0].c!==101||c.bars[1].t!==t+600000)throw Error('incorrect OHLC or fabricated gap');
+                change(3600);
+                if(c.bars.length!==1||c.bars[0].t!==t||c.bars[0].c!==103)throw Error('nominal session alignment');
+                change(180);if(c.bars.length!==3)throw Error('3 minute aggregation');
+                change(1800);if(c.bars.length!==1)throw Error('30 minute aggregation');
+                change(900);if(c.bars.length!==1)throw Error('15 minute aggregation');
+                change(60);if(c.bars.length!==4||c.svg!==svg||requests!==0)throw Error('warm switch rebuilt chart or requested data');
+                change(300);drawChart({...result,chart:{...result.chart,current:{...current,close:'104'}}});
+                if(c.bars.at(-1).c!==104)throw Error('current minute revision was not aggregated');
+                drawChart({...result,chart:null});if(c.masterMinutes!==null||c.setTimeframe(60)||c.bars.length)throw Error('stale cache retained');
+                drawChart({...result,chart:{generation:5,closed:[],current}});if(c.masterMinutes.length!==1||c.bars.length!==1)throw Error('generation mix');
+                drawChart({...result,interval_seconds:300,chart:{generation:6,closed:[],current}});
+                if(c.masterMinutes!==null||c.setTimeframe(60))throw Error('legacy session invented minute data');
+              }finally{window.fetch=before;clearChart();$('chartInterval').value='60';}
+            }""")
             expect(page.locator("#chartStatus")).to_have_text("No configured Groww account",timeout=15000)
             expect(page.locator("#centralSharingForm")).to_be_visible(timeout=15000)
             expect(page.locator("#centralSharingStatus")).to_contain_text("Inactive",timeout=15000)

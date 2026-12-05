@@ -17,14 +17,14 @@ CSS = """
 #labPanels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:8px;align-items:start}
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
-#labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}
+#labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
 #labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}
 """
 
 JS = """
-let labRequest=0;
+let labRequest=0,labStoredRenderer=null;
 function clearLab(reset=false){
- labRequest++;
+ labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;
  for(const id of ['labStatus','labChart','labCursor','labPanels'])$(id).replaceChildren();
  if(reset){$('labForm').reset();labSourceControls();}
 }
@@ -56,8 +56,14 @@ function renderLab(r){
  if(r.timeframe==='intraday'){
   $('labStatus').textContent=[r.symbol,r.source,r.observations+' stored minutes',r.sessions+' observed sessions',
     r.first&&r.first+' to '+r.last+' IST'].filter(Boolean).join(' · ');
-  researchChart(r.bars,$('labChart'),$('labCursor'),'one-minute');
-  const time=labPanel('Time & Cycle','Observed one-minute open-to-close returns grouped into half-hour IST buckets. Each observed minute counts once. The chart shows up to the latest 120 minutes. Calendar completeness and original provider identity are unverified. Multiple comparisons and uneven samples limit inference.');
+  const host=$('labChart');host.replaceChildren();
+  const selector=document.createElement('select');selector.setAttribute('aria-label','Stored chart timeframe');
+  for(const tf of DESK_CHART_TIMEFRAMES)selector.append(new Option(tf===3600?'1H':tf/60+'m',String(tf)));
+  const plot=node('div','');host.append(selector,plot);
+  labStoredRenderer=new DeskCandleChart(plot);labStoredRenderer.updateStoredMinutes(r);
+  selector.onchange=()=>labStoredRenderer?.setTimeframe(Number(selector.value));
+  $('labCursor').textContent='Latest '+(r.chart_minutes?.length||0)+' stored minute observations · source '+r.source+' · no live mapping';
+  const time=labPanel('Time & Cycle','Observed one-minute open-to-close returns grouped into half-hour IST buckets. Each observed minute counts once. The candle chart uses up to 480 stored minutes, with local timeframe switching. Calendar completeness and original provider identity are unverified. Multiple comparisons and uneven samples limit inference.');
   time.open=true;
   labTable(time,['Bucket (IST)','Sample','Mean (%)','Minimum (%)','Maximum (%)'],r.buckets.map(b=>[b.start,b.count,b.mean_pct,b.min_pct,b.max_pct]));
   return;
