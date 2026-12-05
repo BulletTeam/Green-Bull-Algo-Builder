@@ -22,6 +22,45 @@ const PAGES = [
   ['settings', 'Settings', 'System', 'gear', 'renderSettings', 1],
 ];
 let CUR_TAB = 'home';
+// Contextual shortcuts: navigation only, never Run, order, or state mutation.
+const QUICK_TABS = Object.freeze({
+  home:['scan','mchart','stock','pf','build'],
+  scan:['stock','mchart','fund','build','alerts'],
+  stock:['mchart','fund','scan','pf','sai'],
+  mchart:['stock','scan','intel','build','sai'],
+  intel:['scan','mchart','stock','fund','sai'],
+  sai:['stock','mchart','fund','scan','ai'],
+  fund:['stock','mchart','pf','scan','sai'],
+  pf:['pfa','stock','mchart','alerts','scan'],
+  pfa:['pf','stock','fund','mchart','sai'],
+  build:['res','pre','mchart','paper','scan'],
+  res:['build','pre','mchart','paper','data'],
+  tune:['build','res','pre','mchart'],
+  ai:['build','res','pre','scan','mchart'],
+  paper:['build','res','pre','mchart','alerts'],
+  pre:['build','res','paper','mchart','scan'],
+  data:['scan','build','res','mchart','settings'],
+  alerts:['scan','mchart','paper','pf','settings'],
+  profile:['settings','pf','alerts','data'],
+  settings:['profile','data','alerts','home']
+});
+function renderQuickTabs(t){
+  const nav=document.getElementById('gbQuickTabs');
+  if(!nav)return;
+  const pg=PAGES.find(p=>p[0]===t);
+  document.getElementById('gbQuickContext').textContent=pg?pg[1]:'Quick navigation';
+  nav.replaceChildren();
+  for(const id of QUICK_TABS[t]||[]){
+    const target=PAGES.find(p=>p[0]===id);
+    if(!target||!document.getElementById('t-'+id))continue;
+    const b=document.createElement('button');b.type='button';
+    b.dataset.quickTab=id;b.textContent=target[1];b.title='Open '+target[1];
+    b.addEventListener('click',()=>showTab(id));nav.append(b);
+  }
+  nav.scrollLeft=0;
+
+}
+
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
@@ -55,8 +94,9 @@ function showTab(t) {
     Promise.resolve(task).catch(fail);
   } catch(e){fail(e);}
   pgHead(t);
+  renderQuickTabs(t);
   shellClose();
-  window.scrollTo(0, 0);
+  window.scrollTo({top:0,left:0,behavior:'instant'});
   try { location.hash = t; } catch (e) {}
 }
 window.addEventListener('hashchange',()=>{const t=location.hash.slice(1)||'home';if(META&&CUR_TAB!==t)showTab(t);});
