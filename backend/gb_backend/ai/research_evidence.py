@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 from statistics import mean
 
-METHOD_VERSION="workspace_evidence_v3"
+METHOD_VERSION="workspace_evidence_v4"
 LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
              "Corporate actions, provider and exchange calendar completeness are unverified.",
              "Observed returns and matching patterns are descriptive, not calibrated predictions.",
@@ -54,6 +54,23 @@ def microscope(rows):
                 close_location_pct=fmt(100*(c-l)/(h-l)) if h!=l else None,
                 volume=b.get("volume"),fetched_at=b.get("fetched_at"))
 
+def distribution_validation(values,edges):
+    """Expanding prior-only categorical reliability. No target in training."""
+    bins=len(edges)+1;counts=[0]*bins;scores=[]
+    groups=[dict(n=0,p=D(0),hits=0) for _ in range(10)]
+    for i,v in enumerate(values):
+        actual=sum(v>=edge for edge in edges)
+        if i>=30:
+            probs=[D(n+1)/D(i+bins) for n in counts]
+            scores.append(sum((p-D(j==actual))**2 for j,p in enumerate(probs)))
+            for j,p in enumerate(probs):
+                g=groups[min(9,int(p*10))];g["n"]+=1;g["p"]+=p;g["hits"]+=int(j==actual)
+        counts[actual]+=1
+    return dict(samples=len(scores),brier=fmt(mean(scores)) if scores else None,
+                uniform_brier=fmt(D(1)-D(1)/bins) if scores else None,
+                reliability=[dict(lower_pct=i*10,upper_pct=(i+1)*10,count=g["n"],mean_probability_pct=fmt(100*g["p"]/g["n"]) if g["n"] else None,observed_frequency_pct=fmt(100*D(g["hits"])/g["n"]) if g["n"] else None) for i,g in enumerate(groups)],
+                method="Expanding prior-only counts, Laplace +1 smoothing, minimum 30 training returns; multiclass Brier (lower is better). Reliability pooled by probability bucket.")
+
 def distribution(rows):
     values=_returns(rows)
     edges=[D("-5"),D("-2"),D("-1"),D("0"),D("1"),D("2"),D("5")]
@@ -61,7 +78,14 @@ def distribution(rows):
     for v in values:counts[sum(v>=e for e in edges)]+=1
     bins=[dict(lower=str(edges[i-1]) if i else None,upper=str(edges[i]) if i<len(edges) else None,count=n,
                frequency_pct=fmt(100*D(n)/len(values)) if values else None) for i,n in enumerate(counts)]
+    for item in bins:
+        n=len(values);k=item["count"]
+        if not n:item.update(wilson_low_pct=None,wilson_high_pct=None);continue
+        p=D(k)/n;z=D("1.96");den=1+z*z/n;mid=(p+z*z/(2*n))/den
+        half=z*(p*(1-p)/n+z*z/(4*n*n)).sqrt()/den
+        item.update(wilson_low_pct=fmt(100*max(D(0),mid-half)),wilson_high_pct=fmt(100*min(D(1),mid+half)))
     return dict(samples=len(values),bins=bins,mean_pct=fmt(mean(values)) if values else None,
+                calibration=distribution_validation(values,edges),uncertainty="Marginal approximate 95% Wilson intervals assume independent observations; market dependence and multiple bins can invalidate nominal coverage.",
                 positive=sum(v>0 for v in values),zero=sum(v==0 for v in values),negative=sum(v<0 for v in values),
                 calibrated=False,method="Historical empirical frequencies; lower-inclusive and upper-exclusive bins")
 
@@ -149,7 +173,7 @@ def relationships(left,right):
                 lv*=1+a[k]/100;rv*=1+b[k]/100
             relative.append(dict(observations=n,start=selected[0][0] if selected else None,end=selected[-1][1] if selected else None,
                 left_pct=fmt(100*(lv-1)) if selected else None,right_pct=fmt(100*(rv-1)) if selected else None,
-                relative_pct=fmt(100*(lv/rv-1)) if selected else None))
+                relative_pct=fmt(100*(lv/rv-1)) if selected else None,reverse_relative_pct=fmt(100*(rv/lv-1)) if selected else None))
         return dict(pairs=len(keys),left_returns=len(a),right_returns=len(b),correlation=fmt(corr),lags=lags,relative_strength=relative,
                     observations=[dict(start=k[0],end=k[1],left_pct=fmt(a[k]),right_pct=fmt(b[k])) for k in keys],
                     method="Pearson correlation of exact matched observed return intervals; minimum 10 nonconstant pairs. Positive lag means left earlier; shifts require contiguous matched endpoints. Descriptive multiple comparisons, not causal or predictive.",

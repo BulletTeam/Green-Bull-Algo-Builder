@@ -115,3 +115,41 @@ class PricingTests(TestCase):
         self.assertEqual(out["after_return_pct"],-10)
         self.assertFalse(out["execution_eligible"])
         with self.assertRaises(ValueError):scenario_compare("stock",members,None,dict(assumptions,iv_shift_pp=1))
+
+
+class DepthAndSurfaceTests(TestCase):
+    def test_top_book_depth_cost_coverage_and_staleness(self):
+        from gb_backend.ai.lab_analytics import depth_impact
+        from kotak_readonly import NeoError
+        from decimal import Decimal
+        from datetime import timedelta
+        now=datetime(2026,12,1,4,tzinfo=timezone.utc);ms=int(now.timestamp()*1000)
+        contract=dict(exchange="NSE",segment="FNO",exchange_token="2",tick_size="0.05")
+        depth=dict(source="groww_sdk_market_depth",exchange="NSE",segment="FNO",exchange_token="2",broker_time_ms=ms-100,received_time_ms=ms,bid="100.00",ask="100.20",bid_quantity=100,ask_quantity=50)
+        out=depth_impact(depth,contract,"BUY",50,now)
+        self.assertEqual(Decimal(out["estimated_cost_to_mid"]),Decimal("5"))
+        self.assertIsNone(out["executed_order_flow"]);self.assertFalse(out["execution_eligible"])
+        self.assertIsNone(depth_impact(depth,contract,"BUY",51,now)["estimated_top_price"])
+        self.assertEqual(Decimal(depth_impact(depth,contract,"SELL",100,now)["estimated_cost_to_mid"]),Decimal("10"))
+        for changed in (dict(depth,exchange_token="3"),dict(depth,bid="101"),dict(depth,broker_time_ms=ms-3000)):
+            with self.assertRaises(NeoError):depth_impact(changed,contract,"BUY",1,now)
+        with self.assertRaises(NeoError):depth_impact(depth,contract,"BUY",1,now+timedelta(seconds=3))
+        with self.assertRaises(ValueError):depth_impact(depth,contract,"BUY",True,now)
+
+    def test_surface_and_strikes_keep_assumptions_and_observed_separate(self):
+        from gb_backend.ai.lab_analytics import model,expiry_intelligence
+        from datetime import date
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        d=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg,dict(leg,expiry="2027-01-07",iv_pct=24,exchange_token="3"),dict(leg,strike=26100,iv_pct=22,exchange_token="4")])
+        r=model(d);surface=r["surface"];self.assertEqual(len(surface["forward_curve"]),2)
+        self.assertEqual(surface["term"][0]["assumed_iv_difference_pp"],4)
+        self.assertEqual(surface["skew"][0]["assumed_iv_difference_pp"],2)
+        self.assertTrue(all(x["observed_iv_pct"] is None for x in surface["points"]))
+        self.assertEqual(r["strike_comparison"]["rows"][0]["moneyness"],"ATM")
+        self.assertEqual(r["strike_comparison"]["rows"][1]["moneyness"],"OTM")
+        self.assertTrue(all(x["observed_premium"] is None for x in r["strike_comparison"]["rows"]))
+        conflict=model(dict(d,legs=[leg,dict(leg,iv_pct=25)]))
+        self.assertIsNone(conflict["surface"]["points"][0]["assumed_iv_pct"])
+        summary=expiry_intelligence({"2026-12-31":[dict(strike="100",option_type="CE"),dict(strike="100",option_type="PE"),dict(strike="105",option_type="CE")]},date(2026,12,1))[0]
+        self.assertEqual((summary["nominal_dte"],summary["strikes"],summary["paired_strikes"]),(30,2,1))
+        self.assertEqual(summary["strike_gaps"],["5"])

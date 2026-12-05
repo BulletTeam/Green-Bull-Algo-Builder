@@ -424,7 +424,7 @@ class MarketMixin:
             report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==limit)
             report["evidence_sha256"]=canonical(report)[1]
             return report
-        return PUBLIC_MATH.get("workspace-daily-weekly-v3",[data,timeframe,window,limit,today.isoformat()],prepare)
+        return PUBLIC_MATH.get("workspace-daily-weekly-v4",[data,timeframe,window,limit,today.isoformat()],prepare)
 
     def lab_catalog(self,token,body):
         symbol,exchange=body["prefix"],body["exchange"]
@@ -463,7 +463,7 @@ class MarketMixin:
             def prepare():
                 r=evidence(data["bars"],data.get("facts",[]))
                 return dict(report=r,evidence_sha256=canonical(r)[1])
-            prepared=PUBLIC_MATH.get("lab-evidence-v3",[data["bars"],data.get("facts",[])],prepare)
+            prepared=PUBLIC_MATH.get("lab-evidence-v4",[data["bars"],data.get("facts",[])],prepare)
             items.append(dict(exchange=data["exchange"],symbol=data["symbol"],status=data["status"],source=data["source"],**prepared))
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=items,live=False,execution_eligible=False,snapshot_atomic=False)

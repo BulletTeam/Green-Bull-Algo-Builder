@@ -276,6 +276,11 @@ def exercise_market(pools,root):
         assert all(v==0 for v in model["greeks"].values())
         assert model["signed_model_value"]==0 and model["exposure"][0]["ce_units"]==0
         assert model["comparisons"][0]["state"]=="unavailable"
+        assert model["surface"]["points"][0]["observed_iv_pct"] is None
+        assert model["strike_comparison"]["rows"][0]["moneyness"]=="ATM"
+        depth_request=dict(account_id=str(uuid4()),underlying="NIFTY",expiry=leg["expiry"],option_type="CE",strike="26000",exchange_token="2",side="BUY",quantity=65)
+        assert c.post(dock+"/options/depth",json=depth_request).status_code==404
+        assert c.post(dock+"/options/depth",json=dict(depth_request,quantity=True)).status_code==400
         assert all(x["model_pnl"]==0 and x["expiry_pnl"]==0 for x in model["curve"])
         assert all(x["pnl"]==0 for x in model["iv_scenarios"])
         mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
@@ -368,6 +373,12 @@ def exercise_market(pools,root):
         assert [r["symbol"] for r in weekly_scan.json()["items"]]==["FIXTUREB"]
         assert weekly_scan.json()["missing_catalog_symbols"]==["UNKNOWN"]
         assert weekly_scan.json()["items"][0]["observations"]<120
+        configured=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["FIXTUREB"],filters=dict(left=dict(indicator="rsi",params={"period":7},offset=0),op="gt",right={"number":"50"}))
+        custom=c.post(scan+"/run",json={**body,"criteria":configured})
+        assert custom.status_code==200,custom.text
+        assert custom.json()["items"][0]["state"]=="match"
+        assert custom.json()["items"][0]["conditions"][0]["left_operand"]["params"]=={"period":7}
+        assert c.post(scan+"/run",json={**body,"criteria":{**configured,"filters":dict(configured["filters"],left=dict(indicator="rsi",params={"period":0},offset=0))}}).status_code==400
         assert c.post(scan+"/run",json={**body,"criteria":{**scope,"symbols":["FIXTUREB","FIXTUREB"]}}).status_code==400
         scope_saved=c.post(scan+"/save",json={"name":"CI weekly scope","criteria":scope})
         assert scope_saved.status_code==200,scope_saved.text
