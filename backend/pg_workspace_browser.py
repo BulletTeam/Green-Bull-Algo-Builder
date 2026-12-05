@@ -653,12 +653,35 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#scanStatus")).to_contain_text("scanned")
             page.locator("#scanResults").get_by_role("button",name="Conditions",exact=True).first.click()
             expect(page.locator("#labDetail")).to_be_visible()
+            expect(page.locator("#labDetailBody")).to_contain_text("Observation input SHA-256")
             expect(page.locator("#labDetailBody")).to_contain_text("Left expression")
             expect(page.locator("#labDetailBody")).to_contain_text("(close [0] + 0)")
             expect(page.locator("#labDetailBody")).to_contain_text("Disabled")
             page.locator("#labDetailClose").click()
             page.locator("#scanState").select_option("all")
             expect(page.locator("#scanCSV")).to_be_enabled()
+            expect(page.locator("#scanXLSX")).to_be_enabled()
+            import zipfile
+            import xml.etree.ElementTree as ET
+            with page.expect_download() as workbook:
+                page.locator("#scanXLSX").click()
+            with zipfile.ZipFile(workbook.value.path()) as archive:
+                assert archive.testzip() is None
+                ns={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                assert [x.attrib["name"] for x in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//s:sheet",ns)]==["Results","Conditions","Provenance"]
+                for i in range(1,4):
+                    root=ET.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml"))
+                    assert root.findall(".//s:c",ns) and not root.findall(".//s:f",ns)
+                assert b"Page evidence SHA256" in archive.read("xl/worksheets/sheet3.xml")
+                assert b"Observation SHA256" in archive.read("xl/worksheets/sheet1.xml")
+            with page.expect_download() as evidence:
+                page.locator("#scanEvidence").click()
+            import json
+            with open(evidence.value.path(),encoding="utf-8") as stream:
+                receipt=json.load(stream)
+            from gb_backend.ai.scan_receipts import seal_page
+            assert receipt==seal_page(receipt)
+            assert all(len(row["observation_sha256"])==64 for row in receipt["items"])
             page.locator("#scanSymbols").fill("FIXTUREB")
             page.locator("#scanTimeframe").select_option("weekly")
             page.locator("#scanRun").click()
@@ -680,6 +703,10 @@ def exercise_browser(pools,directory,root):
             page.locator("#scanHistoryDay").select_option("2025-09-30")
             expect(page.locator("#scanStatus")).to_contain_text("Historical cutoff 2025-09-30")
             expect(page.locator("#scanHistorySummary")).to_contain_text("Matched older observation")
+            expect(page.locator("#scanHistorySummary")).to_contain_text("New observation match")
+            page.locator("#scanHistorySummary").get_by_role("button",name="2025-10-01",exact=False).click()
+            expect(page.locator("#scanHistoryDay")).to_have_value("2025-10-01")
+            expect(page.locator("#scanHistoryEvidence")).to_be_enabled()
             page.locator("#scanHistoryNextDates").click()
             expect(page.locator("#scanHistorySummary")).to_contain_text("2025-10-08")
             expect(page.locator("#scanHistoryDay")).to_have_value("2025-10-06")
@@ -688,6 +715,8 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#scanHistorySummary")).to_be_empty()
             expect(page.locator("#scanResults")).to_be_empty()
             expect(page.locator("#scanCSV")).to_be_disabled()
+            expect(page.locator("#scanXLSX")).to_be_disabled()
+            expect(page.locator("#scanHistoryEvidence")).to_be_disabled()
             page.locator("#labSymbol").fill("FIXTUREB")
             page.locator("#labForm button").click()
             expect(page.locator("#labStatus")).to_contain_text("120 observations")

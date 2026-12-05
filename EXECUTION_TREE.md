@@ -31,9 +31,9 @@ Baseline: main 819da5ee9677fdf6e3c83ce08fadc3e0773f91bb (26/181 verified); activ
 
 ### GB-02
 
-- Canonical source: backend/gb_backend/ai/{instrument_research,advanced_scan,research_evidence,prepared_math}.py; database/pg_market.py; builder/src_py/84b_scanner.py
+- Canonical source: backend/gb_backend/ai/{instrument_research,advanced_scan,scan_receipts,research_evidence,prepared_math}.py; database/pg_market.py; builder/src_py/84b_scanner.py
 - UI/API/persistence integration: backend/gb_backend/web/{desk_instrument_view.py,desk/research.py}; builder/ui/js/{54_scanner,85_home,93_stock}.js; core_031 saved scans
-- Existing test anchors: backend/test_advanced_scan.py; test_research_evidence.py; pg_market_ci.py; pg_workspace_browser.py
+- Existing test anchors: backend/test_advanced_scan.py; test_scan_receipts.py; test_research_evidence.py; pg_market_ci.py; pg_workspace_browser.py
 - Remaining acceptance boundary: Advanced scanner expression/strategy/as-of contract, real availability, cross-surface evidence; #172 comparative research pending.
 
 ### GB-03
@@ -426,3 +426,7 @@ Accepted research-tool scope:
 The following remain OPEN: GB-04-05 and GB-04-08 (complete end-to-end synthetic/straddle chart and parity-monitor acceptance, including observed quote limitations); GB-05-03/04/07 (real authorized historical contract/OI evidence; completed candle closes are not tick LTP); GB-06-03 (comparative/synthetic/straddle integration into the canonical Advanced Chart Terminal, not only Workspace numeric plots). GB-04-11 was already owner-approved for Paper scope; do not count it twice. No live trade or broker credential changes. Next dependency: complete the remaining chart and derivative acceptance within the existing architecture, and verify authorized provider inputs where necessary.
 
 Current checklist: 44/181 checked, 137 open (41 prior checks including the owner-approved Paper cost item plus three verified research tools). Exact implementation CI is cited above; subsequent main push CI is separate.
+
+## Screener observation identity and receipt hardening — 2026-12-06 candidate
+
+GB-02-12/13: historical transitions now compare the latest observed bar date with the preceding acquisition cutoff rather than requiring the bar date to equal the cutoff. Completed weekly bars and late-acquired daily observations can advance; same-bar revisions cannot be labeled new observations. Unknown prior states remain distinct. `scan_receipts.py` uses canonical JSON SHA-256 for exact bounded input observations and sealed current/historical page and window receipts. The existing authenticated Screener preserves the original scan request across catalog pages/date windows, rejects a mismatched criteria digest, and adds input/page hashes to condition drilldown, CSV and XLSX exports. Hashes identify the evaluated input snapshot, not provider completeness or independent source verification. Added unit, real disposable PostgreSQL and Chromium regression assertions. Prior exact head f294abab2a09b4ccc007c79a59a188524fc15c64 Integrated 47557011027 passed; fresh exact-head CI required for this follow-up. Strategy Library setup mapping, sector coverage, and scoped scan alerts remain open. No new completion ticks, real orders, or deployment; verified main 48/181.

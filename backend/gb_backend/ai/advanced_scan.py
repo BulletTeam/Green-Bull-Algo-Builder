@@ -8,7 +8,7 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
         "atr14","bollinger20_mid","bollinger20_upper","bollinger20_lower","return_volatility20_pct")
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
-VERSION="observed_scan_v4"
+VERSION="observed_scan_v6"
 INDICATORS={"rsi":{"period":(14,2,60)},"adx":{"period":(14,2,60),"smooth":(14,2,60)},
             **{k:{"period":(20,2,60),"width":(2,0.1,5)} for k in ("bb_upper","bb_mid","bb_lower")},
             **{k:{"fast":(12,2,40),"slow":(26,3,80),"signal":(9,2,30)} for k in ("macd","macd_signal","macd_hist")}}
@@ -74,6 +74,42 @@ def history_coverage(items,cutoff_day):
         result["observed_on_cutoff" if same else "older_observation"]+=1
         if row["state"]=="match":result["matched_on_cutoff" if same else "matched_older"]+=1
     return result
+
+
+TRANSITIONS=("new_observation_match","continuing_match","prior_unknown_match","older_match","no_match","unknown")
+
+def history_transitions(items,previous,cutoff_day):
+    """Adjacent acquisition cutoffs, not verified sessions or trade signals."""
+    old={row["instrument_id"]:row for row in previous}
+    if len(old)!=len(previous) or len({r["instrument_id"] for r in items})!=len(items):
+        raise ValueError("ambiguous instrument identity")
+    counts=dict.fromkeys(TRANSITIONS,0)
+    result=[]
+    for row in items:
+        prior=old.get(row["instrument_id"])
+        prior_state=prior["state"] if prior else "unknown"
+        prior_day=prior.get("day") if prior else None
+        day=row.get("day")
+        valid_states=("match","no_match","unknown")
+        if (row["state"] not in valid_states or prior_state not in valid_states or
+                (day and day>cutoff_day) or (prior_day and prior_day>=cutoff_day) or
+                (row["state"]!="unknown" and not day) or (prior_state!="unknown" and not prior_day)):
+            raise ValueError("invalid cutoff evidence")
+        # A completed weekly bar or a late-acquired daily bar may first become
+        # available after its observation day. Compare the observed bar identity,
+        # not the calendar cutoff. Revisions of the same bar are not new bars.
+        advanced=bool(day and (not prior_day or day>prior_day))
+        if row["state"]!="match":status=row["state"]
+        elif not advanced:status="older_match"
+        elif prior_state=="no_match":status="new_observation_match"
+        elif prior_state=="match":status="continuing_match"
+        else:status="prior_unknown_match"
+        counts[status]+=1
+        result.append(dict(row,transition=dict(state=status,observation_advanced=advanced,
+            on_cutoff_observation=day==cutoff_day,prior_state=prior_state,prior_observation_day=prior_day,
+            prior_fetched_at=prior.get("fetched_at") if prior else None,
+            prior_conditions=prior.get("conditions",[]) if prior else [])))
+    return result,counts
 
 
 def validate_universe(symbols):

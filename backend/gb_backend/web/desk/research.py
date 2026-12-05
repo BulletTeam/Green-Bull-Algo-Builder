@@ -9,7 +9,7 @@ HTML = """
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
 <div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
-<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div></section>
+<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
@@ -236,10 +236,10 @@ const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SC
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
-let scanHistory=null,scanHistoryRev=0;
+let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null;
 function clearScanHistory(){
- scanHistoryRev++;
- if(scanHistory?.days.includes(scanPage)){scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
+ scanHistoryRev++;scanHistoryRequest=null;$('scanHistoryEvidence').disabled=true;
+ if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
  scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
 }
 const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
@@ -250,7 +250,7 @@ function scanSelect(options,value,change){
 }
 function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
-function invalidateScan(){clearScanHistory();scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
@@ -318,19 +318,21 @@ function visibleScanRows(){
 }
 function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
 function renderScanResults(){
- const host=$('scanResults');host.replaceChildren();if(!scanPage)return;
- const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;
+ const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;if(!scanPage)return;
+ const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
  const table=node('table',''),head=table.createTHead().insertRow();
- for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
+ for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
  const body=table.createTBody();for(const r of rows){
   const tr=body.insertRow();
   for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';
+  if(scanPage.cutoff_day)tr.insertCell().textContent=(r.transition?.state||'unknown').replaceAll('_',' ');
   const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
-   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations));
+   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
    labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
    if(!$('labDetail').open)$('labDetail').showModal();
-  }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}),scanButton('Add match to active Lab',()=>{
+  }),scanButton('Instrument',()=>openInstrument(r)),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}),scanButton('Add match to active Lab',()=>{
    if(r.state!=='match'){ $('scanStatus').textContent='Only a matched instrument can be added from this action.';return;}
    if(!dockState||!['stock','portfolio'].includes(dockCurrent().kind)){ $('scanStatus').textContent='Open a Stock or Portfolio Lab first.';return;}
    const l=dockCurrent();if(l.members.some(m=>m.exchange===r.exchange&&m.symbol===r.symbol)){ $('scanStatus').textContent='Instrument already selected.';return;}
@@ -343,14 +345,17 @@ function renderScanResults(){
 }
 async function runScan(after=null){
  if(scanBusy||$('workspace').hidden)return;
- clearScanHistory();
+ const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const previousHash=after?scanPage?.criteria_sha256:null;
+ clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
  const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
  $('scanStatus').textContent='Scanning bounded catalog page…';
  try{
-  const r=await api('/api/workspace/scans/run',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after});
+  const r=await api('/api/workspace/scans/run',{...request,after});
   if(gen!==epoch||rev!==scanRevision)return;
   if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
-  scanPage=r;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
+  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
+  scanPage=r;scanPageRequest=request;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
   $('scanNext').disabled=!r.next;renderScanResults();
  }catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;}}
@@ -373,14 +378,19 @@ async function runScanHistory(after=null,windowStart=null){
  if($('workspace').hidden||scanBusy)return;
  const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
  if(!start||!end){$('scanHistoryStatus').textContent='Select both historical cutoff dates.';return;}
- const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanPage=null;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const previousHash=continuing?scanHistory?.criteria_sha256:null;
+ const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
-  const r=await api('/api/workspace/scans/history',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after,start,end});
+  const r=await api('/api/workspace/scans/history',{...request,after,start,end});
   if(gen!==epoch||rev!==scanHistoryRev)return;
   if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
-  scanHistory=r;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
-  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable]));
+  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
+  scanHistory=r;scanHistoryRequest=request;$('scanHistoryEvidence').disabled=false;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
+  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
+  const bars=node('div','');bars.setAttribute('aria-label','Select cutoff by match count');bars.className='scan-controls';
+  for(const d of r.days){const b=scanButton(d.cutoff_day+' · '+d.counts.match+' matches',()=>{$('scanHistoryDay').value=d.cutoff_day;showScanHistoryDay();});const bar=node('progress','');bar.max=Math.max(1,d.scanned);bar.value=d.counts.match;bar.setAttribute('aria-label',d.cutoff_day+' matched instruments');b.append(bar);bars.append(b);} $('scanHistorySummary').prepend(bars);
   $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
   $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
@@ -419,11 +429,47 @@ $('scanCSV').onclick=()=>{
  if(!scanPage)return;
  const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
  const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])];
- const lines=[fields.concat(['criteria_sha256','cutoff_exclusive']).map(quote).join(',')];
- for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive)]).join(','));
+ const lines=[fields.concat(['criteria_sha256','cutoff_exclusive','evidence_sha256','observation_sha256','cutoff_transition']).map(quote).join(',')];
+ for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive),quote(scanPage.evidence_sha256),quote(r.observation_sha256),quote(r.transition?.state)]).join(','));
  const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
  try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
+// Macro-free XLSX; all cell values are literal strings, never executable formulas.
+function scanWorkbook(sheets){
+ const enc=new TextEncoder(),xml=v=>Array.from(String(v??'')).filter(c=>c.charCodeAt(0)>=32||[9,10,13].includes(c.charCodeAt(0))).join('').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');
+ const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+ const col=i=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s;};
+ const files={
+  '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+sheets.map((_,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'</Types>',
+  '_rels/.rels':'<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+  'xl/workbook.xml':'<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets>'+sheets.map((s,i)=>'<sheet name="'+xml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>',
+  'xl/_rels/workbook.xml.rels':'<Relationships xmlns="'+pkg+'">'+sheets.map((_,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('')+'</Relationships>'
+ };
+ sheets.forEach((s,i)=>{files['xl/worksheets/sheet'+(i+1)+'.xml']='<worksheet xmlns="'+ns+'"><sheetData>'+s.rows.map((row,j)=>'<row r="'+(j+1)+'">'+row.map((v,k)=>'<c r="'+col(k)+(j+1)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData></worksheet>';});
+ const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
+ const header=n=>{const a=new Uint8Array(n),v=new DataView(a.buffer);return {a,u16:(o,x)=>v.setUint16(o,x,true),u32:(o,x)=>v.setUint32(o,x,true)};};
+ const local=[],central=[];let offset=0,centralSize=0;
+ for(const [name,body] of Object.entries(files)){const n=enc.encode(name),b=enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body),c=crc(b),l=header(30),d=header(46);
+  l.u32(0,0x04034b50);l.u16(4,20);l.u16(6,0x800);l.u16(12,33);l.u32(14,c);l.u32(18,b.length);l.u32(22,b.length);l.u16(26,n.length);
+  d.u32(0,0x02014b50);d.u16(4,20);d.u16(6,20);d.u16(8,0x800);d.u16(14,33);d.u32(16,c);d.u32(20,b.length);d.u32(24,b.length);d.u16(28,n.length);d.u32(42,offset);
+  local.push(l.a,n,b);central.push(d.a,n);offset+=30+n.length+b.length;centralSize+=46+n.length;
+ }
+ const e=header(22),count=Object.keys(files).length;e.u32(0,0x06054b50);e.u16(8,count);e.u16(10,count);e.u32(12,centralSize);e.u32(16,offset);
+ return new Blob([...local,...central,e.a],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function scanDownloadBlob(name,blob){
+ const url=URL.createObjectURL(blob);try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+$('scanXLSX').onclick=()=>{
+ if(!scanPage)return;
+ const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])],rows=visibleScanRows(),conditionRows=[['Symbol','Condition path','Left expression','Left','Operator','Right expression','Right','Prior left','Prior right','State']];
+ for(const r of rows)for(const c of r.conditions)conditionRows.push([r.symbol,c.path.join('.'),scanOperandText(c.left_operand),c.left,c.op,scanOperandText(c.right_operand),c.right,c.previous_left,c.previous_right,c.disabled?'disabled':c.matched===null?'unknown':c.matched?'match':'no_match']);
+ const data=[fields.concat(['Cutoff transition','Observation SHA256']),...rows.map(r=>fields.map(k=>r[k]).concat([r.transition?.state||'',r.observation_sha256||'']))];
+ const meta=[['Field','Value'],['Criteria SHA256',scanPage.criteria_sha256],['Page evidence SHA256',scanPage.evidence_sha256],['Cutoff exclusive',scanPage.as_of_cutoff_exclusive],['Source',scanPage.source],['Method',scanPage.method],['Scanned',scanPage.scanned],['Matched',scanPage.counts.match],['No match',scanPage.counts.no_match],['Unknown',scanPage.counts.unknown],['Displayed',rows.length],['Coverage','Bounded catalog page; no trade, historical catalog or session guarantee']];
+ scanDownloadBlob('greenbull-scan-page.xlsx',scanWorkbook([{name:'Results',rows:data},{name:'Conditions',rows:conditionRows},{name:'Provenance',rows:meta}]));
+};
+$('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
+$('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
 renderScanFilters();renderScanColumns();
 function labSourceControls(){
  const index=$('labExchange').value==='INDEX';

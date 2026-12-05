@@ -420,6 +420,9 @@ def exercise_market(pools,root):
         response=c.post(scan+"/run",json=body)
         assert response.status_code==200,response.text
         scanned=response.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert scanned==seal_page(scanned)
+        assert all(len(r["observation_sha256"])==64 for r in scanned["items"])
         assert sum(scanned["counts"].values())==scanned["scanned"] and not scanned["execution_eligible"]
         assert next(r for r in scanned["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
         view=dict(tags=["Momentum"],columns=["symbol","state","volume"],sort="volume",state="all")
@@ -466,6 +469,19 @@ def exercise_market(pools,root):
         assert all(sum(d["coverage"][k] for k in ("observed_on_cutoff","older_observation","unavailable"))==d["scanned"] for d in days)
         assert all(d["coverage"]["matched_on_cutoff"]+d["coverage"]["matched_older"]==d["counts"]["match"] for d in days)
         assert hist.json()["next_start"] is None
+        from gb_backend.ai.research_evidence import canonical
+        receipt=hist.json();assert receipt["evidence_sha256"]==canonical({k:v for k,v in receipt.items() if k!="evidence_sha256"})[1]
+        for d in days:
+            assert sum(d["transition_counts"].values())==d["scanned"]
+            assert d["evidence_sha256"]==canonical({k:v for k,v in d.items() if k!="evidence_sha256"})[1]
+            assert all(r["transition"]["prior_observation_day"] is None or r["transition"]["prior_observation_day"]<d["cutoff_day"] for r in d["items"])
+            for r in d["items"]:
+                transition=r["transition"]
+                prior=transition["prior_observation_day"]
+                assert transition["observation_advanced"]==bool(r["day"] and (not prior or r["day"]>prior))
+                assert transition["on_cutoff_observation"]==(r["day"]==d["cutoff_day"])
+                if transition["state"]=="new_observation_match":
+                    assert transition["observation_advanced"] and transition["prior_state"]=="no_match"
         long_body={**history_body,"end":"2025-10-08"}
         first=c.post(scan+"/history",json=long_body)
         assert first.status_code==200,first.text
