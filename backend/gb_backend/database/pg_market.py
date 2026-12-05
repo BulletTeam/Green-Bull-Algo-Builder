@@ -1,5 +1,5 @@
 """Bounded offline SQLite -> PostgreSQL market importer and read-only data center.
-Only stored NSE catalog and Yahoo daily OHLCV are supported. No network calls,
+Supports stored NSE catalog, Yahoo daily OHLCV and normalized financial facts. No network calls,
 adjusted prices, corporate actions, intraday data or live quotes.
 """
 import argparse
@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS
 from research_risk import risk_metrics
+from . import financial_facts
 from gb_ai import parse_command, reply
 from gb_ai_walkforward import MAX_HISTORY
 from gb_ai_regime import MAX_REGIME_BARS
@@ -68,14 +69,22 @@ def read_plan(path,kind,isins=(),start=None,end=None):
     path=Path(path).expanduser()
     if path.is_symlink() or not path.is_file():raise ValueError("Missing or unsafe source")
     isins=sorted(set(isin_valid(s) for s in isins))
-    if kind not in ("catalog","daily"):raise ValueError("Unknown import kind")
-    if kind=="daily":
+    if kind not in ("catalog","daily","financial"):raise ValueError("Unknown import kind")
+    if kind in ("daily","financial"):
         if not 1<=len(isins)<=MAX_ISINS:raise ValueError("Select 1 to 25 ISINs")
-        bounds(start,end)
+        if kind=="financial":
+            first,last=iso_day(start),iso_day(end)
+            if not 0<=(last-first).days<MAX_DAYS or last>dt.datetime.now(IST).date():
+                raise ValueError("Select at most 366 financial period days through today IST")
+        else:
+            bounds(start,end)
     elif isins or start or end:raise ValueError("Catalog takes no date or ISIN filter")
     result={"version":1,"kind":kind,"instruments":[],"observations":[]}
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as c:
         c.execute("PRAGMA query_only=ON");c.execute("BEGIN")
+        if kind=="financial":
+            facts=financial_facts.read_facts(c,isins,start,end)
+            return dict(result,start=start,end=end,instruments=isins,observations=facts)
         if kind=="catalog":
             rows=c.execute("SELECT isin,symbol FROM universe WHERE active=1 ORDER BY isin LIMIT ?",(MAX_CATALOG+1,)).fetchall()
             if not 1<=len(rows)<=MAX_CATALOG:raise ValueError("Empty or oversized catalog")
@@ -103,9 +112,10 @@ def read_plan(path,kind,isins=(),start=None,end=None):
     return result
 def report(plan):
     raw=json.dumps(plan,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+    financial=plan["kind"]=="financial"
     return {"sha256":hashlib.sha256(raw).hexdigest(),"kind":plan["kind"],"instruments":len(plan["instruments"]),
-        "observations":len(plan["observations"]),"instruments_with_history":len({r["instrument_id"] for r in plan["observations"]}),
-        "start":plan.get("start"),"end":plan.get("end"),"source":"stored SQLite NSE catalog / Yahoo OHLCV","live":False}
+        "observations":len(plan["observations"]),"instruments_with_history":len({r["isin" if financial else "instrument_id"] for r in plan["observations"]}),
+        "start":plan.get("start"),"end":plan.get("end"),"source":"normalized Yahoo/NSE financial archives" if financial else "stored SQLite NSE catalog / Yahoo OHLCV","live":False}
 
 def apply_plan(pool,plan,expected):
     r=report(plan)
@@ -116,33 +126,40 @@ def apply_plan(pool,plan,expected):
         q(c,"SELECT pg_advisory_xact_lock(573418684)")
         if q(c,"SELECT 1 FROM gb_market.import_batches WHERE digest=:d",d=expected).scalar():
             return dict(r,state="already_imported")
-        # Set-based batches, not a query per candle. Existing IDs and observed
-        # versions must match exactly; conflicting source data aborts the whole batch.
-        instruments=[{**x,"instrument_id":uuid.UUID(x["instrument_id"])} for x in plan["instruments"]]
-        c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
-          VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin) ON CONFLICT DO NOTHING"""),instruments)
-        actual=q(c,"SELECT instrument_id,exchange,canonical_key,symbol,isin FROM gb_market.instruments WHERE instrument_id=ANY(:ids)",ids=[x["instrument_id"] for x in instruments]).mappings().all()
-        if {tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in actual}!={tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in instruments}:
-            raise ValueError("Instrument identity changed; manual reconciliation required")
-        keys=("instrument_id","trade_day","provider","observed_at","open","high","low","close","volume")
-        for i in range(0,len(plan["observations"]),500):
-            batch=[]
-            for row in plan["observations"][i:i+500]:
-                x=dict(row);x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
-                for k in ("open","high","low","close"):x[k]=Decimal(x[k])
-                batch.append(x)
-            c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
-              VALUES(:instrument_id,:trade_day,:provider,:observed_at,:open,:high,:low,:close,:volume) ON CONFLICT DO NOTHING"""),batch)
-            # Re-read exact keys in a single bounded join. Numeric and timestamps
-            # are compared as typed values, not string formatting.
-            payload=json.dumps([{k:str(x[k]) if k not in ("volume",) else x[k] for k in keys} for x in batch])
-            count=q(c,"""SELECT count(*) FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
-                instrument_id uuid,trade_day date,provider text,observed_at timestamptz,open numeric,high numeric,low numeric,close numeric,volume bigint)
-              JOIN gb_market.daily_observations d USING(instrument_id,trade_day,provider,observed_at)
-              WHERE (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close) AND d.volume IS NOT DISTINCT FROM b.volume""",p=payload).scalar_one()
-            if count!=len(batch):raise ValueError("Observation conflict; batch rolled back")
+        if plan["kind"]=="financial":
+            financial_facts.insert_facts(c,plan["observations"])
+        else:
+            _insert_market_observations(c,plan)
         q(c,"INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count) VALUES(:d,:k,:i,:n)",d=expected,k=plan["kind"],i=r["instruments"],n=r["observations"])
     return dict(r,state="imported")
+
+def _insert_market_observations(c,plan):
+    # Set-based batches, not a query per candle. Existing IDs and observed
+    # versions must match exactly; conflicting source data aborts the whole batch.
+    instruments=[{**x,"instrument_id":uuid.UUID(x["instrument_id"])} for x in plan["instruments"]]
+    c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+      VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin) ON CONFLICT DO NOTHING"""),instruments)
+    actual=q(c,"SELECT instrument_id,exchange,canonical_key,symbol,isin FROM gb_market.instruments WHERE instrument_id=ANY(:ids)",ids=[x["instrument_id"] for x in instruments]).mappings().all()
+    if {tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in actual}!={tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in instruments}:
+        raise ValueError("Instrument identity changed; manual reconciliation required")
+    keys=("instrument_id","trade_day","provider","observed_at","open","high","low","close","volume")
+    for i in range(0,len(plan["observations"]),500):
+        batch=[]
+        for row in plan["observations"][i:i+500]:
+            x=dict(row);x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
+            for k in ("open","high","low","close"):x[k]=Decimal(x[k])
+            batch.append(x)
+        c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+          VALUES(:instrument_id,:trade_day,:provider,:observed_at,:open,:high,:low,:close,:volume) ON CONFLICT DO NOTHING"""),batch)
+        # Re-read exact keys in a single bounded join. Numeric and timestamps
+        # are compared as typed values, not string formatting.
+        payload=json.dumps([{k:str(x[k]) if k not in ("volume",) else x[k] for k in keys} for x in batch])
+        count=q(c,"""SELECT count(*) FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
+            instrument_id uuid,trade_day date,provider text,observed_at timestamptz,open numeric,high numeric,low numeric,close numeric,volume bigint)
+          JOIN gb_market.daily_observations d USING(instrument_id,trade_day,provider,observed_at)
+          WHERE (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close) AND d.volume IS NOT DISTINCT FROM b.volume""",p=payload).scalar_one()
+        if count!=len(batch):raise ValueError("Observation conflict; batch rolled back")
+
 
 def coverage(pool):
     with pool.transaction() as c:
@@ -336,7 +353,20 @@ class MarketMixin:
             result["through_day"]=through.isoformat()
         return result
 
-    def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None):
+    def workspace_research(self,token,body):
+        from gb_backend.ai.workspace_research import analyze, selection
+        timeframe, window = body["timeframe"], body["window"]
+        if body["exchange"]=="INDEX" and timeframe=="intraday":
+            from .pg_index_minutes import research_minutes
+            with self.identity.transaction() as c:
+                self.principal(c,token)
+            return research_minutes(self.market_reader,body["symbol"],window,dt.datetime.now(IST).date())
+        selection(timeframe, window)
+        limit = MAX_HISTORY if timeframe == "weekly" else MAX_BARS
+        data = self.instrument_research(token, body, history_limit=limit, include_facts=True)
+        return analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+
+    def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
@@ -358,6 +388,8 @@ class MarketMixin:
                 return result
             match=matches[0]
             result["instrument"]={"id":str(match["instrument_id"]),"isin":match["isin"]}
+            if include_facts:
+                result["facts"]=financial_facts.latest_facts(c,match["instrument_id"])
             # A historical query uses both the trading day and the recorded
             # observation timestamp, so a later correction cannot enter the sample.
             day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
@@ -384,7 +416,7 @@ class MarketMixin:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=["plan","apply"])
-    p.add_argument("--kind",required=True,choices=["catalog","daily"])
+    p.add_argument("--kind",required=True,choices=["catalog","daily","financial"])
     p.add_argument("--db",type=Path,required=True);p.add_argument("--isin",action="append",default=[])
     p.add_argument("--from",dest="start");p.add_argument("--to",dest="end")
     p.add_argument("--expected-sha256");p.add_argument("--confirm-dev",action="store_true");p.add_argument("--directory",type=Path);p.add_argument("--port",type=int,default=5433)

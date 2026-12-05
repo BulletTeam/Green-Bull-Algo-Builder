@@ -1,5 +1,11 @@
 # Green Bull — development handover and backlog
 
+## Workspace research delivery candidate
+
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) builds GB-03-01 through GB-03-07 on the existing authenticated Desk and market reader. Tests verified the new migration on disposable PostgreSQL 16.2, authenticated daily/weekly/index requests, unknown data, and the responsive Desk at 390 and 1366 px. Local backend tests passed (639), Builder discovery ran 82 tests with one optional Mongo test skipped, and dashboard/payoff Chromium probes passed. The main CI service uses PostgreSQL 18.
+
+A separate disposable import used public NSE catalog ISIN `INE002A01018` (RELIANCE), Yahoo daily data including 2026-12-04 and NSE shareholding filings. The daily import receipt `8a446e135e38c90ee0fc28e1540da84f84f4352768755392fdb11ff6568d2266` covers 246 bars. Financial receipt `bba4e7b7e9137934bbf49a26b0bd8263da9f594144896bcdc9db0c1976568e70` covers 177 facts with period dates in 2026. The signed-in API returned 120 daily bars, 52 completed weekly bars and 21 selected financial readings spanning income, balance sheet, cash flow, valuation and ownership. The daily mean-volume ratio was 1.0431 and the per-observation realized volatility was 1.0072%. These are historical observations. The [NSE catalog](https://archives.nseindia.com/content/equities/EQUITY_L.csv), [Yahoo history](https://finance.yahoo.com/quote/RELIANCE.NS/history/) and [NSE filings](https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern) identify their sources.
+
 ## Blueprint source audit on 2026-12-05
 
 Pulled main at `c1a4956`. All code and tests match the last tested source tree at `245baa6`. The intervening five files are documentation. The [completion tracker](MASTER_BLUEPRINT.md#completion-evidence-log) records nine existing software features with implementing PRs and their tested merge runs. The review covered the backend domain packages and compatibility entries, migrations, Builder source fragments and UI, Flutter shell, CI probes and browser suites. The following lists the acceptance gaps responsible for open boxes in each section. A CI fixture establishes behavior under the recorded inputs. Broker, market and physical-device certification require separate evidence.

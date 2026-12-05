@@ -59,6 +59,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'instrument_research'):
         post_ops['/api/workspace/instrument/research']=('instrument_research',{'symbol','exchange'})
 
+    if operational and hasattr(auth,'workspace_research'):
+        post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
+
     if operational and hasattr(auth,'order_intents'):
         get_ops['/api/workspace/orders/intents']='order_intents'
         post_ops['/api/workspace/orders/intents']=('record_order_intent',{'request_id','account_id','symbol','exchange','side','quantity','limit_price'})

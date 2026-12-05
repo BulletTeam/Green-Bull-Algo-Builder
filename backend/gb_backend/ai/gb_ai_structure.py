@@ -5,10 +5,10 @@ from gb_ai_regime import analyze
 MAX_BARS = 120
 
 
-def structure(rows, today=None):
+def structure(rows, today=None, *, regime=None):
     if len(rows)>MAX_BARS:
         raise ValueError('too many observations')
-    quality=analyze(rows,today)['quality']
+    quality=(analyze(rows,today) if regime is None else regime)['quality']
     result=dict(version='v5_structure_v1',execution_eligible=False,live=False,
                 observations=len(rows),quality=quality,metrics=dict(
                     amihud60_scaled=None,mean_turnover_proxy60=None,volume_ratio5_50=None,

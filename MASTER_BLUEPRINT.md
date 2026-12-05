@@ -227,6 +227,10 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-16-12** — Retain observation and incident state across process restarts; use resource-bounded sampling, retention and independent watchdog; test Termux/Android background, Doze, reboot, power/network loss, and external monitor if needed for genuine continuous observation.
 - [ ] **GB-16-13** — Fault-injection and integration acceptance: crashed worker, blocked scheduler, database outage, stale feed, disk pressure, token expiry, broker timeout/unknown order, duplicate event, supervisor death and failed recovery; verify safe actions, bounded retries, no order duplication, permissions and admin delivery.
 
+## Workspace acceptance in review
+
+[PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. The new source requires a reviewed merge and exact CI before certification.
+
 ## Completion evidence log
 
 | Feature ID | Merged commit / PR | Exact CI and relevant runtime evidence | Date |
