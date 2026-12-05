@@ -221,6 +221,40 @@ def model(draft,engine=None):
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 
+def scenario_compare(kind, members, draft, assumptions, engine=None):
+    """Explicit bounded what-if; independent of the master selection."""
+    if kind not in ("stock","portfolio","options") or not isinstance(assumptions,dict) or set(assumptions)!={"spot_shift_pct","iv_shift_pp","elapsed_days","rate_shift_pp","cost"}:
+        raise ValueError("invalid scenario fields")
+    shift=number(assumptions["spot_shift_pct"],-90,200)
+    iv=number(assumptions["iv_shift_pp"],-100,100)
+    rate=number(assumptions["rate_shift_pp"],-20,20)
+    cost=number(assumptions["cost"],0,1000000000)
+    elapsed=assumptions["elapsed_days"]
+    if type(elapsed) is not int or not 0<=elapsed<=365:raise ValueError("invalid elapsed days")
+    if kind=="options":
+        from copy import deepcopy
+        base=validate_draft(draft)
+        if members or not base["legs"]:raise ValueError("select option legs")
+        changed=deepcopy(base);changed["spot"]*=1+shift/100;changed["rate_pct"]+=rate
+        changed["valuation_day"]=(date.fromisoformat(base["valuation_day"])+timedelta(days=elapsed)).isoformat()
+        for leg in changed["legs"]:leg["iv_pct"]+=iv
+        changed=validate_draft(changed)
+        old,new=model(base,engine),model(changed,engine)
+        before,after=old["model_pnl"],new["model_pnl"]-cost
+        return dict(kind=kind,baseline=base,scenario=changed,assumptions=assumptions,
+                    before_pnl=before,after_pnl=round(after,4),delta_pnl=round(after-before,4),
+                    before_greeks=old["greeks"],after_greeks=new["greeks"],
+                    method="Existing European model; scenario costs only; no quotes, fills or trade.",
+                    live=False,execution_eligible=False)
+    from .lab_layout import selection
+    selected,_=selection(kind,members,None)
+    if draft is not None or not selected or iv or elapsed or rate or cost:
+        raise ValueError("equity scenario supports only explicit uniform price shock; use capital stress for INR")
+    return dict(kind=kind,baseline=selected,scenario=selected,assumptions=assumptions,
+                before_return_pct=0,after_return_pct=shift,delta_return_pct=shift,
+                method="Fixed initial research weights; uniform instantaneous price shock; no trades or actual holdings.",
+                live=False,execution_eligible=False)
+
 def portfolio_extras(members,results):
     base=portfolio(members,results)
     pairs=[]

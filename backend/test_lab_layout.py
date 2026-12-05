@@ -56,3 +56,14 @@ class LabTests(TestCase):
         b["panels"].append(dict(id=str(uuid4()),tool="strategy",wide=False,note="",context=dict(members=[],strategy=strategy)))
         state=dict(active=b["id"],labs=[b])
         self.assertEqual(list(strategy_references(validate(state))),[strategy])
+
+    def test_canonical_registry_and_research_tools(self):
+        from gb_backend.ai.lab_layout import TOOLS,tool_registry
+        registry=tool_registry()
+        self.assertEqual(set(registry),set(TOOLS))
+        self.assertTrue(all(x["execution_eligible"] is False for x in registry.values()))
+        a=lab("stock")
+        for key in ("microscope","timeline","replay","workbench","financial","scenario"):
+            a["panels"].append(dict(id=str(uuid4()),tool=key,wide=False,note=""))
+        state=dict(active=a["id"],labs=[a])
+        self.assertEqual(validate(state),state)

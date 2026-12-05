@@ -99,3 +99,19 @@ class PricingTests(TestCase):
         self.assertEqual(ambiguous["comparisons"][0]["state"],"unavailable")
         cross=model(dict(draft,legs=[leg,dict(put,expiry="2027-01-07")]),engine)
         self.assertTrue(all(x["state"]=="unavailable" for x in cross["comparisons"]))
+
+    def test_sheet_lineage_and_statistics(self):
+        r=dict(symbol="ABC",exchange="NSE",bars=[dict(day="2025-01-01",fetched_at="2025-01-02T00:00:00Z",close="10",volume="4")],metrics={})
+        out=evaluate_sheet({"A1":"NSE:ABC","B1":"=GB.PRICE(A1)","B2":"=B1*2","C1":"=MEDIAN(B1:B2)","C2":"=COUNT(B1:B2)"},[r])
+        self.assertEqual(out["cells"]["C1"]["value"],"15")
+        self.assertEqual(out["cells"]["C2"]["value"],"2")
+        self.assertEqual(out["lineage"]["C1"][0]["symbol"],"ABC")
+        self.assertEqual(out["dependencies"]["C1"],["B1","B2"])
+    def test_equity_what_if(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        assumptions=dict(spot_shift_pct=-10,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        members=[dict(exchange="NSE",symbol="ABC",weight="1")]
+        out=scenario_compare("stock",members,None,assumptions)
+        self.assertEqual(out["after_return_pct"],-10)
+        self.assertFalse(out["execution_eligible"])
+        with self.assertRaises(ValueError):scenario_compare("stock",members,None,dict(assumptions,iv_shift_pp=1))

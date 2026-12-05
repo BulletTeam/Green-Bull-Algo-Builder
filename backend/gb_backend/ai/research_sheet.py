@@ -22,7 +22,7 @@ def validate_cells(cells):
 class CellError(ValueError):pass
 
 def evaluate_sheet(cells,results):
-    cells=validate_cells(cells);cache={};active=set();evidence={}
+    cells=validate_cells(cells);cache={};active=set();evidence={};dependencies={}
     by={}
     for r in results:
         for key in (r["symbol"],r["exchange"]+":"+r["symbol"]):
@@ -55,7 +55,7 @@ def evaluate_sheet(cells,results):
                     a,b=m.group(2),m.group(3)
                     x1,x2=sorted((ord(a[0]),ord(b[0])));y1,y2=sorted((int(a[1]),int(b[1])))
                     return m.group(1)+"("+",".join(chr(x)+str(y) for y in range(y1,y2+1) for x in range(x1,x2+1))+")"
-                formula=re.sub(r"\b(SUM|AVG|MIN|MAX)\(([A-D][1-8]):([A-D][1-8])\)",expand,formula)
+                formula=re.sub(r"\b(SUM|AVG|MIN|MAX|COUNT|STDEV|MEDIAN)\(([A-D][1-8]):([A-D][1-8])\)",expand,formula)
                 try:tree=ast.parse(formula,mode="eval")
                 except (SyntaxError,ValueError):raise CellError("FORMULA") from None
                 if sum(1 for _ in ast.walk(tree))>128:raise CellError("LIMIT")
@@ -63,7 +63,9 @@ def evaluate_sheet(cells,results):
                     if isinstance(n,ast.Constant) and type(n.value) in (int,float):
                         raw_num=ast.get_source_segment(formula,n)
                         return num(raw_num or n.value)
-                    if isinstance(n,ast.Name) and CELL.fullmatch(n.id):return read(n.id)
+                    if isinstance(n,ast.Name) and CELL.fullmatch(n.id):
+                        dependencies.setdefault(key,set()).add(n.id)
+                        return read(n.id)
                     if isinstance(n,ast.UnaryOp) and type(n.op) in (ast.UAdd,ast.USub):
                         v=num(visit(n.operand));return v if isinstance(n.op,ast.UAdd) else -v
                     if isinstance(n,ast.BinOp) and type(n.op) in (ast.Add,ast.Sub,ast.Mult,ast.Div):
@@ -74,9 +76,17 @@ def evaluate_sheet(cells,results):
                         if not b:raise CellError("DIV0")
                         return bounded(a/b)
                     if isinstance(n,ast.Call) and not n.keywords:
-                        if isinstance(n.func,ast.Name) and n.func.id in ("SUM","AVG","MIN","MAX") and 1<=len(n.args)<=32:
-                            values=[num(visit(x)) for x in n.args]
-                            return bounded(sum(values) if n.func.id=="SUM" else sum(values)/len(values) if n.func.id=="AVG" else min(values) if n.func.id=="MIN" else max(values))
+                        if isinstance(n.func,ast.Name) and n.func.id in ("SUM","AVG","MIN","MAX","COUNT","STDEV","MEDIAN") and 1<=len(n.args)<=32:
+                            values=[num(visit(x)) for x in n.args];fn=n.func.id
+                            if fn=="COUNT":return Decimal(len(values))
+                            if fn=="MEDIAN":
+                                ordered=sorted(values);mid=len(ordered)//2
+                                return bounded(ordered[mid] if len(ordered)%2 else (ordered[mid-1]+ordered[mid])/2)
+                            if fn=="STDEV":
+                                if len(values)<2:raise CellError("VALUE")
+                                avg=sum(values)/len(values)
+                                return bounded((sum((v-avg)**2 for v in values)/(len(values)-1)).sqrt())
+                            return bounded(sum(values) if fn=="SUM" else sum(values)/len(values) if fn=="AVG" else min(values) if fn=="MIN" else max(values))
                         if (isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=="GB"
                             and n.func.attr in ("PRICE","RSI","SMA20","VOLUME") and len(n.args)==1):
                             symbol=visit(n.args[0])
@@ -105,4 +115,12 @@ def evaluate_sheet(cells,results):
                 v=read(key)
                 out[key]=dict(value=format(v,"f") if isinstance(v,Decimal) else v,error=None)
             except CellError as e:out[key]=dict(value=None,error=str(e))
-    return dict(cells=out,evidence=evidence,live=False,execution_eligible=False,method="bounded_decimal_sheet_v1")
+    def inherited(key,seen):
+        if key in seen:return []
+        seen.add(key);found=list(evidence.get(key,[]))
+        for dep in sorted(dependencies.get(key,set())):found.extend(inherited(dep,seen))
+        return found
+    lineage={key:inherited(key,set()) for key in cells}
+    return dict(cells=out,evidence=evidence,lineage={k:v for k,v in lineage.items() if v},
+                dependencies={k:sorted(v) for k,v in dependencies.items()},
+                live=False,execution_eligible=False,method="bounded_decimal_sheet_v2")
