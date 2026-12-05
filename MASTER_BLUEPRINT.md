@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 46/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 47/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -107,7 +107,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 ## 04 — Mathematical and market research tools
 
 - [x] **GB-04-01** — Universal Price Mapping and Market Equation Workbench.
-- [ ] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
+- [x] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
 - [x] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
 - [x] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
 - [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
@@ -505,3 +505,7 @@ PR #184 original head `ee7faddd7932bfa1401019e2f0405e598973c831`: Integrated 475
 ### Workspace artifact interchange and replay acceptance candidate — 2026-12-05
 
 PR #184 merged at `8b0b195b04914758f458ce09152de33facb52204`; exact head `2f342445ab8bac80d2289a589396a257a3ba1a32` Integrated 47551923033 and Android 47551923023 both PASS. Its new project history and linked contexts are implemented, but broader blueprint requirements remain open. GB-03-24/25/26 and GB-04-02 follow-up: authenticated workbook exchange reuses canonical decimal sheet evaluation, explicit authorized pinned reports, and three-sheet XLSX (calculated results, literal source inputs, provenance). Bounded literal import accepts only selected first-sheet data, never formulas, external relationships or macros; archive, XML, and grid limits apply. UI uses explicit file selection and stale-response fences, never edits authoritative portfolio or orders. Historical replay adds play/pause/step/seek and source-hash checkpoint export over latest stored observations; it is not a common linked historical clock or verified point-in-time data. Browser regression now explicitly exercises the existing mathematical trendline tool and measurement persistence. Unit and real PostgreSQL tests cover XLSX round trip, rejection, and unauthorized pinned snapshot export. New exact-head CI pending; no new completion ticks or live/deployment claims. Full 28-item acceptance remains blocked on additional implementation and real provider/device evidence.
+
+## Verified mathematical drawing acceptance — 2026-12-05
+
+[PR #185](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/185) merged at `e2a3f3682b09d86ba3e126b609e954fb563ea6d4`; exact tested head `b3987978a1798256239c9492b196e3f188b6acc7`: [Integrated 47554016444](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47554016444) and [Android 47554016492](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47554016492) both PASS. GB-04-02 is accepted for interactive price/time anchored horizontal lines and two-point trendlines on the existing stored chart, with anchor-derived price delta, percentage, time interval, price/day slope and ratio. Existing PostgreSQL owner-scoped drawing save/read rejects invalid anchors, stale revisions and cross-owner reads; authenticated mobile-viewport Chromium explicitly places both drawings and verifies slope measurements survive reload. No screen-angle or physical-device performance claim. The same PR also adds bounded literal workbook exchange and local observation replay controls; full GB-03-24/25/26 remain open. Current checklist: 47/181 checked, 134 open; sections 03–05: 27/52 checked, 25 open.
