@@ -1,5 +1,19 @@
 """Self-hosted observed candle chart; no external assets or data requests."""
 CHART_JS = r"""
+// Display-only aggregation of validated observed minute OHLC; no missing bars,
+ // volume or continuity are inferred. The nominal 09:15 IST anchor is 03:45 UTC.
+const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
+function aggregateDeskMinutes(minutes,interval){
+ if(!DESK_CHART_TIMEFRAMES.includes(interval))throw Error('Unsupported chart timeframe');
+ if(interval===60)return minutes;
+ const step=interval*1000,phase=(225*60000)%step,out=[];
+ for(const b of minutes){
+  const t=Math.floor((b.t-phase)/step)*step+phase,last=out.at(-1);
+  if(last&&last.t===t){last.h=Math.max(last.h,b.h);last.l=Math.min(last.l,b.l);last.c=b.c;}
+  else out.push({...b,t});
+ }
+ return out;
+}
 class DeskCandleChart {
  constructor(host){
   this.host=host;this.bars=[];this.count=60;this.offset=0;this.hover=null;this.drag=null;this.identity='';this.totalSlots=0;this.slot=1;this.markers=[];
@@ -12,6 +26,7 @@ class DeskCandleChart {
   this.svg.setAttribute('aria-label','Observed candlestick chart with IST time and INR price axes');
   this.svg.style.display='none';this.plot.append(this.svg);
   this.nodes=new Map();this.paintTimer=null;this.lastPaint=-Infinity;this.signature=null;
+  this.masterMinutes=null;this.masterIdentity=null;this.displayInterval=null;this.minuteMode=false;
   this.timeFormat=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short',hourCycle:'h23'});
   for(const [label,action] of [['−',()=>this.zoom(1.3)],['+',()=>this.zoom(.77)],['←',()=>this.pan(10)],['→',()=>this.pan(-10)],['Latest',()=>{this.offset=0;this.render();}]]){
    const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;this.toolbar.append(b);
@@ -36,8 +51,34 @@ class DeskCandleChart {
    if(this.host.isConnected)this.render();
   },Math.max(0,100-(performance.now()-this.lastPaint)));
  }
+ // Only the dedicated read-only diagnostic enables local timeframe switching.
+ // Run/ledger marker charts retain their existing exact source interval.
+ enableMinuteTimeframes(interval=60){
+  if(!DESK_CHART_TIMEFRAMES.includes(interval))throw Error('Unsupported chart timeframe');
+  this.minuteMode=true;this.displayInterval=interval;
+ }
+ setTimeframe(interval){
+  if(!this.minuteMode||!DESK_CHART_TIMEFRAMES.includes(interval))return false;
+  this.displayInterval=interval;
+  if(!this.masterMinutes)return false;
+  this.projectMinutes(true);return true;
+ }
+ projectMinutes(immediate=false){
+  const step=this.displayInterval*1000,bars=aggregateDeskMinutes(this.masterMinutes,this.displayInterval);
+  const id=JSON.stringify([this.masterIdentity,this.displayInterval]);
+  const previousEnd=this.bars.at(-1)?.t-this.offset*(this.step||step);
+  if(id!==this.identity){
+   const sameSource=this.identity&&this.identity.startsWith('['+JSON.stringify(this.masterIdentity)+',');
+   this.offset=sameSource&&this.offset>0&&Number.isFinite(previousEnd)?Math.max(0,Math.round((bars.at(-1).t-previousEnd)/step)):0;
+   this.hover=null;
+  }else if(this.offset>0&&this.bars.length)this.offset+=Math.max(0,Math.round((bars.at(-1).t-this.bars.at(-1).t)/step));
+  const changed=id!==this.identity;this.identity=id;this.step=step;this.bars=bars;
+  this.totalSlots=Math.round((bars.at(-1).t-bars[0].t)/step)+1;this.clamp();
+  const signature=JSON.stringify([id,bars]);
+  if(immediate||signature!==this.signature){this.signature=signature;this.scheduleRender(immediate||changed);}
+ }
  clearData(){
-  this.bars=[];this.markers=[];this.signature=null;this.identity='';this.render();
+  this.bars=[];this.markers=[];this.masterMinutes=null;this.masterIdentity=null;this.signature=null;this.identity='';this.render();
  }
  update(result){
   const data=result.chart,step=Number(result.interval_seconds)*1000;
@@ -47,6 +88,13 @@ class DeskCandleChart {
   const oldLast=this.bars.at(-1)?.t;
   const bars=[...data.closed,...(data.current?[data.current]:[])].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)}));
   if(!bars.length||bars.length>1001||bars.some((b,i)=>!Object.values(b).every(Number.isFinite)||b.t%step!==0||b.l<=0||b.l>Math.min(b.o,b.c)||b.h<Math.max(b.o,b.c)||(i&&b.t<=bars[i-1].t))){this.clearData();return;}
+  if(this.minuteMode&&step===60000&&result.run_checkpoint!==true){
+   this.masterMinutes=bars;this.masterIdentity=id;this.instrument=result.instrument;
+   this.projectMinutes();return;
+  }
+  // An older non-minute diagnostic cannot supply finer candles. Render the
+  // actual interval and discard any previously cached master observations.
+  this.masterMinutes=null;this.masterIdentity=null;
   const changedIdentity=id!==this.identity;
   if(changedIdentity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
@@ -69,7 +117,7 @@ class DeskCandleChart {
   const bars=this.bars.filter(b=>b.t>=start&&b.t<=end),slot=(right-left)/this.count;this.slot=slot;
   const price=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:4});
   const time=t=>this.timeFormat.format(new Date(t));
-  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+' · Observed OHLC';
+  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+' · Observed OHLC'+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · Incomplete':'');
   info(last);
   const viewBox='0 0 '+w+' '+h;if(svg.getAttribute('viewBox')!==viewBox)svg.setAttribute('viewBox',viewBox);
   const used=new Set();let ordinal=0,previous=null;
