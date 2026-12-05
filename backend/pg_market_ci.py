@@ -244,6 +244,30 @@ def exercise_market(pools,root):
         assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        from uuid import uuid4
+        dock="/api/workspace/labs"
+        assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert any(x["symbol"]=="FIXTUREB" for x in c.post(dock+"/catalog",json={"exchange":"NSE","prefix":"FIXTURE"}).json()["items"])
+        members=[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]
+        lab_id=str(uuid4())
+        state={"active":lab_id,"labs":[{"id":lab_id,"name":"Portfolio","kind":"portfolio","members":members,"strategy":None,
+            "panels":[{"id":str(uuid4()),"tool":"notes","wide":False,"note":"private lab note"}]}]}
+        result=c.post(dock+"/data",json={"kind":"portfolio","members":members,"strategy":None})
+        assert result.status_code==200,result.text
+        assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
+        assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
+        saved=c.post(dock+"/save",json={"revision":0,"layout":state})
+        assert saved.status_code==200,saved.text
+        assert saved.json()=={"revision":1,"layout":state}
+        assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
+        assert c.get(dock+"/layout").json()==saved.json()
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(dock+"/layout").status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         scan="/api/workspace/scans"
         criteria={"exchange":"NSE","as_of":None,"filters":{"group":"all","children":[
             {"left":{"field":"close","offset":0},"op":"gt","right":{"number":"200"}},
