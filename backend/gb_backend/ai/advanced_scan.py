@@ -1,5 +1,5 @@
 """Bounded, read-only daily scanner using the existing research mathematics."""
-from decimal import Decimal,InvalidOperation
+from decimal import Decimal,DecimalException,InvalidOperation,localcontext
 from .instrument_research import summarize
 from .research_risk import risk_metrics
 from .prepared_math import prepared_daily_metrics
@@ -8,13 +8,34 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
         "atr14","bollinger20_mid","bollinger20_upper","bollinger20_lower","return_volatility20_pct")
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
-VERSION="observed_daily_v1"
+VERSION="observed_daily_v2"
+MATH=("add","subtract","multiply","divide")
+DISPLAY_COLUMNS=("symbol","state","exchange","close","change_pct","volume","day","fetched_at")
+DISPLAY_SORTS=("symbol","close","change_pct","volume")
+DISPLAY_STATES=("all","match","no_match","unknown")
+
+def validate_view(view):
+    if not isinstance(view,dict) or set(view)!={"tags","columns","sort","state"}:raise ValueError("invalid scan view")
+    tags,columns=view["tags"],view["columns"]
+    if not isinstance(tags,list) or len(tags)>8:raise ValueError("invalid scan tags")
+    if any(not isinstance(t,str) or not 1<=len(t.strip())<=24 or any(ord(c)<32 for c in t) for t in tags):raise ValueError("invalid scan tag")
+    tags=[t.strip() for t in tags]
+    if len(set(t.casefold() for t in tags))!=len(tags):raise ValueError("duplicate scan tag")
+    if not isinstance(columns,list) or not 2<=len(columns)<=len(DISPLAY_COLUMNS) or any(c not in DISPLAY_COLUMNS for c in columns) or len(set(columns))!=len(columns) or not {"symbol","state"}.issubset(columns):raise ValueError("invalid scan columns")
+    if view["sort"] not in DISPLAY_SORTS or view["state"] not in DISPLAY_STATES:raise ValueError("invalid scan display settings")
+    return dict(tags=tags,columns=list(columns),sort=view["sort"],state=view["state"])
 
 def validate(tree):
     """No expression evaluation or silently dropped conditions."""
     count=0
-    def operand(obj):
-        if not isinstance(obj,dict):raise ValueError("invalid operand")
+    operand_count=0
+    def operand(obj,depth=0):
+        nonlocal operand_count
+        operand_count+=1
+        if operand_count>96 or depth>2 or not isinstance(obj,dict):raise ValueError("operand budget exceeded")
+        if set(obj)=={"math","left","right"}:
+            if obj["math"] not in MATH:raise ValueError("invalid arithmetic operator")
+            return dict(math=obj["math"],left=operand(obj["left"],depth+1),right=operand(obj["right"],depth+1))
         if set(obj)=={"number"}:
             if type(obj["number"]) not in (int,float,str):raise ValueError("invalid number")
             try:d=Decimal(str(obj["number"]))
@@ -31,10 +52,16 @@ def validate(tree):
         if set(obj)=={"group","children"}:
             if obj["group"] not in ("all","any") or not isinstance(obj["children"],list) or not 1<=len(obj["children"])<=12:
                 raise ValueError("invalid group")
-            return dict(group=obj["group"],children=[visit(x,depth+1) for x in obj["children"]])
-        if set(obj)!={"left","op","right"} or obj["op"] not in OPS:raise ValueError("invalid condition")
-        return dict(left=operand(obj["left"]),op=obj["op"],right=operand(obj["right"]))
-    return visit(tree,0)
+            children=[visit(x,depth+1) for x in obj["children"]]
+            if all(x.get("enabled") is False for x in children):raise ValueError("group requires an enabled condition")
+            return dict(group=obj["group"],children=children)
+        if set(obj) not in ({"left","op","right"},{"left","op","right","enabled"}) or obj["op"] not in OPS or type(obj.get("enabled",True)) is not bool:raise ValueError("invalid condition")
+        condition=dict(left=operand(obj["left"]),op=obj["op"],right=operand(obj["right"]))
+        if obj.get("enabled") is False:condition["enabled"]=False
+        return condition
+    normalized=visit(tree,0)
+    if normalized.get("enabled") is False:raise ValueError("scan requires an enabled condition")
+    return normalized
 
 def evaluate(rows,tree):
     cache={}
@@ -49,12 +76,34 @@ def evaluate(rows,tree):
         return cache[offset]
     def val(operand,shift=0):
         if "number" in operand:return Decimal(operand["number"])
+        if "math" in operand:
+            a,b=val(operand["left"],shift),val(operand["right"],shift)
+            if a is None or b is None:return None
+            try:
+                with localcontext() as ctx:
+                    ctx.prec=40
+                    op=operand["math"]
+                    if op=="add":v=a+b
+                    elif op=="subtract":v=a-b
+                    elif op=="multiply":v=a*b
+                    elif b==0:return None
+                    else:v=a/b
+                    return v if v.is_finite() and abs(v)<=Decimal("1e15") else None
+            except DecimalException:return None
         raw=values(operand["offset"]+shift).get(operand["field"])
-        return None if raw is None else Decimal(str(raw))
+        try:
+            v=Decimal(str(raw)) if raw is not None else None
+            return v if v is not None and v.is_finite() else None
+        except DecimalException:return None
     evidence=[]
     def visit(node,path):
         if "group" in node:
-            children=[visit(x,path+[i]) for i,x in enumerate(node["children"])]
+            children=[]
+            for i,x in enumerate(node["children"]):
+                if x.get("enabled") is False:
+                    evidence.append(dict(path=path+[i],left=None,right=None,previous_left=None,previous_right=None,
+                                         op=x["op"],matched=None,disabled=True,left_operand=x["left"],right_operand=x["right"]))
+                else:children.append(visit(x,path+[i]))
             if node["group"]=="all":
                 return False if False in children else None if None in children else True
             return True if True in children else None if None in children else False
@@ -72,7 +121,7 @@ def evaluate(rows,tree):
                     ok=(a>b and previous_a<=previous_b) if op=="cross_above" else (a<b and previous_a>=previous_b)
         evidence.append(dict(path=path,left=str(a) if a is not None else None,right=str(b) if b is not None else None,
             previous_left=str(previous_a) if previous_a is not None else None,previous_right=str(previous_b) if previous_b is not None else None,
-            op=op,matched=ok))
+            op=op,matched=ok,left_operand=node["left"],right_operand=node["right"]))
         return ok
     result=visit(tree,[]) if rows else None
     return dict(state="unknown" if result is None else "match" if result else "no_match",conditions=evidence,

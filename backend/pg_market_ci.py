@@ -331,6 +331,17 @@ def exercise_market(pools,root):
         scanned=response.json()
         assert sum(scanned["counts"].values())==scanned["scanned"] and not scanned["execution_eligible"]
         assert next(r for r in scanned["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        view=dict(tags=["Momentum"],columns=["symbol","state","volume"],sort="volume",state="all")
+        arithmetic={"left":{"math":"multiply","left":{"field":"close","offset":0},"right":{"number":"2"}},"op":"gt","right":{"number":"400"}}
+        extra_criteria={**criteria,"view":view,"filters":{"group":"all","children":[arithmetic,dict(criteria["filters"]["children"][0],enabled=False)]}}
+        extra=c.post(scan+"/run",json={**body,"criteria":extra_criteria})
+        assert extra.status_code==200,extra.text
+        assert next(r for r in extra.json()["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        extra_saved=c.post(scan+"/save",json={"name":"CI arithmetic scan","criteria":extra_criteria})
+        assert extra_saved.status_code==200,extra_saved.text
+        assert extra_saved.json()["criteria"]["view"]==view
+        assert c.post(scan+"/run",json={"criteria":None,"scan_id":extra_saved.json()["scan_id"],"after":None}).json()["items"]==extra.json()["items"]
+        assert c.post(scan+"/archive",json={"scan_id":extra_saved.json()["scan_id"]}).status_code==200
         saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]

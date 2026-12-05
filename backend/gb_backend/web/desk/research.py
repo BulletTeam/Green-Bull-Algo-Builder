@@ -8,7 +8,7 @@ HTML = """
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
-<div id="scanFilters"></div><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
+<div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
 <div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div>
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
@@ -31,7 +31,7 @@ CSS = """
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
-#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
+#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
 JS = """
@@ -184,6 +184,10 @@ $('labCompareForm').onsubmit=async event=>{
  finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
 };
 const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change_pct','change_5_observations_pct','change_20_observations_pct','sma20','sma50','rsi14','range20_high','range20_low','atr14','bollinger20_mid','bollinger20_upper','bollinger20_lower','return_volatility20_pct'];
+const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired']];
+const SCAN_DEFAULT_COLUMNS=['symbol','state','close','change_pct','volume','day'];
+let scanColumns=[...SCAN_DEFAULT_COLUMNS];
+const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
 const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
@@ -192,16 +196,21 @@ let scanTree=scanDefault();
 function scanSelect(options,value,change){
  const e=node('select','');for(const [v,l] of options)e.append(new Option(l,v));e.value=value;e.onchange=()=>change(e.value);return e;
 }
-function scanLabel(label,control){const e=node('label',label);e.append(control);return e;}
+function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
 function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
 function invalidateScan(){scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
 function editScan(){invalidateScan();renderScanFilters();}
-function scanOperand(parent,key,label){
+function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
- host.append(scanLabel(label,scanSelect([['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')])],value.field||'number',v=>{
-  parent[key]=v==='number'?{number:'0'}:{field:v,offset:0};editScan();
+ const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')])];
+ if(depth<2)choices.push(['expression','Arithmetic expression']);
+ host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.field||'number',v=>{
+  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:{field:v,offset:0};editScan();
  })));
- if('number' in value){
+ if('math' in value){
+  const box=node('div','');box.className='scan-controls';
+  box.append(scanOperand(value,'left','Left arithmetic operand',depth+1),scanLabel('Arithmetic operator',scanSelect(SCAN_MATH,value.math,v=>{value.math=v;invalidateScan();})),scanOperand(value,'right','Right arithmetic operand',depth+1));host.append(box);
+ }else if('number' in value){
   const input=node('input','');input.type='number';input.step='any';input.value=value.number;input.oninput=()=>{value.number=input.value;invalidateScan();};
   host.append(scanLabel('Value',input));
  }else{
@@ -222,6 +231,7 @@ function renderScanFilters(){
    }
   }else{
    e.append(scanOperand(tree,'left','Left operand'),scanLabel('Operator',scanSelect(SCAN_OPS,tree.op,v=>{tree.op=v;invalidateScan();})),scanOperand(tree,'right','Right operand'));
+   if(parent){e.append(scanButton(tree.enabled===false?'Enable condition':'Disable condition',()=>{if(tree.enabled===false)delete tree.enabled;else tree.enabled=false;editScan();}));if(tree.enabled===false)e.append(node('strong','Disabled · excluded from matching'));}
   }
   if(parent){
    if(!group&&parent.children.length<12)e.append(scanButton('Clone',()=>{parent.children.splice(index+1,0,structuredClone(tree));editScan();}));
@@ -230,9 +240,19 @@ function renderScanFilters(){
  }
  host.append(render(scanTree,null,0,0));
 }
-function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree)};}
+function scanView(){return {tags:$('scanTags').value.split(',').map(t=>t.trim()).filter(Boolean),columns:[...scanColumns],sort:$('scanSort').value,state:$('scanState').value};}
+function renderScanColumns(){
+ const host=$('scanColumns');host.replaceChildren(node('legend','Result columns'));
+ for(const [key,label] of SCAN_DISPLAY){const input=node('input','');input.type='checkbox';input.checked=scanColumns.includes(key);input.disabled=key==='symbol'||key==='state';
+  input.onchange=()=>{scanColumns=SCAN_DISPLAY.map(x=>x[0]).filter(x=>x===key?input.checked:scanColumns.includes(x));renderScanResults();};
+  const wrap=scanLabel(label,input);wrap.style.marginInlineEnd='0.7rem';host.append(wrap);}
+}
+function setScanView(view){
+ scanColumns=[...(view?.columns??SCAN_DEFAULT_COLUMNS)];$('scanTags').value=(view?.tags??[]).join(', ');$('scanSort').value=view?.sort??'symbol';$('scanState').value=view?.state??'match';renderScanColumns();
+}
+function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView()};}
 function clearScan(){
- invalidateScan();scanLibraryRev++;scanTree=scanDefault();$('scanExchange').value='NSE';$('scanDay').value='';$('scanName').value='';$('scanSearch').value='';$('scanState').value='match';$('scanSort').value='symbol';$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+ invalidateScan();scanLibraryRev++;scanTree=scanDefault();$('scanExchange').value='NSE';$('scanDay').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
 }
 function visibleScanRows(){
  if(!scanPage)return [];
@@ -242,18 +262,19 @@ function visibleScanRows(){
   return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
  });
 }
+function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;
  const table=node('table',''),head=table.createTHead().insertRow();
- for(const h of ['Symbol','State','Close','Change (%)','Volume','Last observed day','Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
+ for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
  const body=table.createTBody();for(const r of rows){
   const tr=body.insertRow();
-  for(const v of [r.symbol,r.state,r.close,r.change_pct,r.volume,r.day])tr.insertCell().textContent=v??'Unavailable';
+  for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';
   const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
    $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations));
-   labTable(d,['Condition path','Left','Operator','Right','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),x.left,x.op,x.right,x.previous_left,x.previous_right,x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
    if(!$('labDetail').open)$('labDetail').showModal();
   }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}));
  }
@@ -293,7 +314,9 @@ async function refreshScanLibrary(){
   const host=$('scanLibrary');host.replaceChildren();
   for(const item of r.items){
    const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=item.name;scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
+   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
    row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
   }
   if(!r.items.length)host.append(node('p','No saved scan revisions.'));
@@ -304,13 +327,13 @@ $('scanLibraryRefresh').onclick=refreshScanLibrary;
 $('scanCSV').onclick=()=>{
  if(!scanPage)return;
  const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
- const fields=['exchange','symbol','state','close','change_pct','volume','day','fetched_at'];
+ const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])];
  const lines=[fields.concat(['criteria_sha256','cutoff_exclusive']).map(quote).join(',')];
  for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive)]).join(','));
  const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
  try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
-renderScanFilters();
+renderScanFilters();renderScanColumns();
 function labSourceControls(){
  const index=$('labExchange').value==='INDEX';
  $('labIndexHint').hidden=!index;

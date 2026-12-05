@@ -43,3 +43,25 @@ class AdvancedScanTests(TestCase):
                         cond("close","gt","NaN"),cond("close","gt","1",11),
                         dict(group="all",children=[]),dict(group="any",children=[cond("close","gt","0")]*13)):
             with self.assertRaises(ValueError):validate(invalid)
+
+    def test_arithmetic_crossover_and_disabled_evidence(self):
+        r=rows([95,100,105])
+        expr=dict(math="multiply",left=dict(field="close",offset=0),right=dict(number="2"))
+        rule=dict(left=expr,op="cross_above",right=dict(number="200"))
+        disabled=dict(cond("close","lt","1"),enabled=False)
+        tree=validate(dict(group="all",children=[rule,disabled]))
+        out=evaluate(r,tree)
+        self.assertEqual(out["state"],"match")
+        self.assertEqual(out["conditions"][0]["left"],"210")
+        self.assertEqual(out["conditions"][0]["previous_left"],"200")
+        self.assertTrue(out["conditions"][1]["disabled"])
+        zero=dict(math="divide",left=expr,right=dict(number="0"))
+        self.assertEqual(evaluate(r,validate(dict(left=zero,op="gt",right=dict(number="0"))))["state"],"unknown")
+        with self.assertRaises(ValueError):validate(dict(group="all",children=[disabled]))
+        with self.assertRaises(ValueError):validate(dict(left=dict(math="pow",left=expr,right=expr),op="gt",right=dict(number="0")))
+    def test_view_validation(self):
+        from gb_backend.ai.advanced_scan import validate_view
+        v=dict(tags=["Momentum"],columns=["symbol","state","volume"],sort="volume",state="all")
+        self.assertEqual(validate_view(v),v)
+        for invalid in (dict(v,tags=["A","a"]),dict(v,columns=["symbol"]),dict(v,sort="other"),dict(v,columns=["symbol","state","state"])):
+            with self.assertRaises(ValueError):validate_view(invalid)

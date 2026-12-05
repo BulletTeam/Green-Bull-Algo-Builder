@@ -570,13 +570,15 @@ class MarketMixin:
         return dict(revision=new,layout=layout)
 
     def _scan_criteria(self,body):
-        from gb_backend.ai.advanced_scan import validate
-        if not isinstance(body,dict) or set(body)!={"exchange","as_of","filters"} or body["exchange"] not in ("NSE","BSE"):
+        from gb_backend.ai.advanced_scan import validate,validate_view
+        if not isinstance(body,dict) or set(body) not in ({"exchange","as_of","filters"},{"exchange","as_of","filters","view"}) or body["exchange"] not in ("NSE","BSE"):
             raise ValueError("invalid scan scope")
         day=body["as_of"]
         if day is not None:
             if not isinstance(day,str) or iso_day(day)>=dt.datetime.now(IST).date():raise ValueError("historical closed day required")
-        return dict(exchange=body["exchange"],as_of=day,filters=validate(body["filters"]))
+        criteria=dict(exchange=body["exchange"],as_of=day,filters=validate(body["filters"]))
+        if "view" in body:criteria["view"]=validate_view(body["view"])
+        return criteria
 
     def run_advanced_scan(self,token,body):
         from gb_backend.ai.advanced_scan import evaluate,VERSION
