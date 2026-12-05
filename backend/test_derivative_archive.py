@@ -1,0 +1,305 @@
+"""Actual SQLite schema fixtures and provider identity/normalization tests."""
+import datetime as dt
+from copy import deepcopy
+from decimal import Decimal
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from gb_backend.brokers.dhan import dhan_ingest
+from store import SCHEMA,OPT_SCHEMA
+from gb_backend.database import derivative_identity as ident,derivative_plans as plans
+from gb_backend.database import derivative_quality as quality,derivative_reader as reader
+from gb_backend.database.reference_plans import session_row
+from gb_backend.database.market_inspector import empty_calendar
+
+FIRST="2026-11-26"
+LAST="2026-11-27"
+TODAY=dt.date(2026,12,6)
+NOW=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc)
+URL="https://www.nseindia.com/market-data/holiday-calendar"
+
+
+def wall(day,m):
+    return (dt.date.fromisoformat(day)-plans.EPOCH).days*1440+m
+
+
+def epoch(day,m):
+    return plans.wall_timestamp(wall(day,m))[0]
+
+
+def dhan_spec(endpoint,**fields):
+    spec=dict(fields)
+    if endpoint=="rollingoption":spec["requiredData"]=list(ident.DHAN_FIELDS)
+    raw=json.dumps(spec,sort_keys=True,separators=(",",":"))
+    return sha256((endpoint+raw).encode()).hexdigest(),endpoint,raw
+
+
+def fixture_dhan(path):
+    future=dhan_spec("intraday",securityId="101",exchangeSegment="NSE_FNO",instrument="FUTIDX",interval="1",oi=True)
+    rolling=dhan_spec("rollingoption",securityId=13,exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                      interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM",drvOptionType="CALL")
+    empty=dhan_spec("intraday",securityId="102",exchangeSegment="BSE_FNO",instrument="FUTIDX",interval="1",oi=True)
+    with dhan_ingest.connect(path) as c:
+        c.executemany("INSERT INTO series VALUES(?,?,?)",[future,rolling,empty])
+        data=[]
+        for m,v,oi in ((555,0,0),(556,10,15),(558,None,None),(559,20,25)):
+            t=epoch(FIRST,m)
+            data.append((future[0],t,100,105,95,102,v,None,oi,None,None,t+3600))
+        for m,strike,oi in ((555,100,500),(556,105,550)):
+            t=epoch(FIRST,m)
+            data.append((rolling[0],t,4,6,3,5,100,20,oi,strike,102,t+3600))
+        c.executemany("INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",data)
+        for key,status,n in ((future[0],"received",4),(rolling[0],"received",2),(empty[0],"empty",0)):
+            c.execute("INSERT INTO jobs(series_id,start,end,status,attempts,rows) VALUES(?,?,?,?,?,?)",
+                      (key,FIRST,"2026-11-28",status,1,n))
+    return dict(future=future[0],rolling=rolling[0],empty=empty[0])
+
+
+def fixture_options(path,large=False):
+    with sqlite3.connect(path) as c:
+        for ddl in OPT_SCHEMA:c.execute(ddl)
+        c.executemany("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",[
+            (1,"NSE_FO|101|27-11-2026","N50",LAST,26000,"CE",1,65,"NIFTY 26000 CE"),
+            (2,"NSE_FO|102|27-11-2026","N50",LAST,25900,"PE",1,65,"NIFTY 25900 PE")])
+        rows=[(1,wall(FIRST,555),10000,10500,9500,10250,0,0),
+              (1,wall(FIRST,556),10250,10600,10000,10400,9007199254740993,100),
+              (1,wall(FIRST,557),10400,10800,10300,10700,5,120),
+              (1,wall(FIRST,559),10700,10900,10500,10800,None,150)]
+        if large:
+            rows += [(1,wall(FIRST,m),10800,10900,10500,10800,2,150) for m in range(560,930)]
+            rows += [(1,wall(LAST,m),10800,10900,10500,10800,2,150) for m in range(555,683)]
+        c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",rows)
+        c.execute("INSERT INTO ostate VALUES(1,1,?,?)",(len(rows),"2026-11-28T10:00:00"))
+        c.execute("INSERT INTO ostate VALUES(2,0,0,'2026-11-28T10:00:00')")
+    return len(rows)
+
+
+def fixture_futures(path):
+    with sqlite3.connect(path) as c:
+        for ddl in SCHEMA:c.execute(ddl)
+        c.executemany("INSERT INTO fvol VALUES(?,?,?,?)",[
+            ("N50",wall(FIRST,555),0,0),("N50",wall(FIRST,556),100,1000),
+            ("N50",wall(FIRST,557),None,None)])
+        c.execute("INSERT INTO fstate VALUES('N50',?,1,3,'2026-11-28T10:00:00')",(LAST,))
+
+
+def pages(path,archive,limit=2000):
+    out=[];cursor=None
+    for _ in range(100):
+        p,cursor=plans.read_page(path,archive,FIRST,LAST,cursor,limit,today=TODAY,now=NOW)
+        if p is None:
+            if cursor is not None:raise AssertionError("invalid terminal page")
+            return out
+        out.append(p)
+    raise AssertionError("archive keyset did not terminate")
+
+
+class IdentityTests(unittest.TestCase):
+    def test_dhan_digest_and_role(self):
+        raw=dhan_spec("rollingoption",securityId=13,exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                      interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM-3",drvOptionType="PUT")
+        i=ident.dhan_identity(*raw)
+        self.assertEqual(i["identity_kind"],"rolling_relative")
+        self.assertEqual(i["option_type"],"PE")
+        self.assertIsNone(i["expiry"]);self.assertIsNone(i["strike"]);self.assertIsNone(i["underlying"])
+        self.assertEqual(i,ident.verify_identity(i))
+        for altered in (dict(i,expiry=LAST),dict(i,underlying="N50"),dict(i,source_key="a"*64)):
+            with self.assertRaises(ValueError):ident.verify_identity(altered)
+        with self.assertRaises(ValueError):ident.dhan_identity(raw[0],"intraday",raw[2])
+
+    def test_strict_provider_spec(self):
+        base=dict(securityId="101",exchangeSegment="NSE_FNO",instrument="FUTIDX",interval="1",oi=True)
+        for changes in (dict(access_token="secret"),dict(securityId="0"),dict(interval="2"),
+                        dict(exchangeSegment="NSE_EQ"),dict(oi=1),dict(securityId=True),
+                        dict(fromDate=FIRST)):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):ident.dhan_identity(*dhan_spec("intraday",**dict(base,**changes)))
+        daily=ident.dhan_identity(*dhan_spec("historical",securityId="13",exchangeSegment="IDX_I",instrument="INDEX",oi=False))
+        self.assertEqual(daily["interval_minutes"],0)
+        self.assertEqual(daily["identity_kind"],"provider_security")
+
+    def test_option_metadata_and_proxy_separation(self):
+        args=["NSE_FO|101|27-11-2026","N50",LAST,26000,"CE",1,65,"NIFTY 26000 CE"]
+        option=ident.upstox_option_identity(*args)
+        self.assertEqual(option["strike"],"26000.00000000")
+        self.assertEqual(option["lot_size"],65)
+        self.assertEqual(option,ident.verify_identity(option))
+        for offset,v in ((0,"private_token"),(0,"BSE_FO|101"),(1,"FAKE"),(2,"2026-1-2"),
+                         (3,0),(4,"CALL"),(5,2),(6,0),(7,"<script>")):
+            changed=args[:];changed[offset]=v
+            with self.assertRaises(ValueError):ident.upstox_option_identity(*changed)
+        proxy=ident.upstox_future_identity("N50")
+        self.assertNotEqual(proxy["series_id"],option["series_id"])
+        self.assertIsNone(proxy["expiry"])
+        self.assertFalse(proxy["metadata"]["prices_retained"])
+
+    def test_exact_decimal_and_bigint(self):
+        self.assertEqual(ident.count("9007199254740993"),9007199254740993)
+        self.assertEqual(ident.decimal_number("0"),"0.00000000")
+        self.assertEqual(ident.decimal_number("-0"),"0.00000000")
+        for val in (True,-1,"NaN","Infinity","1.5",2**63):
+            with self.assertRaises(ValueError):ident.count(val)
+        for val in (True,"NaN","Infinity",-1,"999999999999.999999999"):
+            with self.assertRaises(ValueError):ident.decimal_number(val)
+
+
+class ArchivePlanTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
+    def tearDown(self):self.temp.cleanup()
+
+    def test_dhan_read_only_keyset_and_job_evidence(self):
+        path=self.root/"dhan.db";keys=fixture_dhan(path)
+        original=path.read_bytes()
+        out=pages(path,"dhan",limit=2)
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual(sum(len(p["observations"]) for p in out),6)
+        self.assertEqual({p["identity"]["source_key"] for p in out},set(keys.values()))
+        for p in out:self.assertEqual(plans.verify_plan(p,now=NOW),plans.report(p))
+        future=[p for p in out if p["identity"]["source_key"]==keys["future"]]
+        self.assertEqual(len(future),2)
+        self.assertEqual(future[0]["observations"][0]["oi"],0)
+        self.assertFalse(future[0]["observations"][0]["oi_zero_ambiguous"])
+        self.assertIsNone(future[1]["observations"][0]["volume"])
+        self.assertEqual(future[0]["jobs"][0]["status"],"received")
+        empty=[p for p in out if p["identity"]["source_key"]==keys["empty"]][0]
+        self.assertEqual(empty["observations"],[])
+        self.assertEqual(empty["jobs"][0]["status"],"empty")
+
+    def test_option_paise_ist_and_legacy_zero(self):
+        path=self.root/"option.db";fixture_options(path)
+        out=pages(path,"upstox_option",limit=2)
+        self.assertEqual(len(out),3)
+        selected=[p for p in out if p["identity"]["option_type"]=="CE"]
+        r=selected[0]["observations"][0]
+        self.assertEqual(r["ts"],int(dt.datetime(2026,11,26,3,45,tzinfo=dt.timezone.utc).timestamp()))
+        self.assertEqual(r["close"],"102.50000000")
+        self.assertEqual(r["revision_epoch"],0)
+        self.assertTrue(r["volume_zero_ambiguous"]);self.assertTrue(r["oi_zero_ambiguous"])
+        self.assertEqual(selected[0]["observations"][1]["volume"],9007199254740993)
+        self.assertEqual(selected[0]["scope"]["legacy_downloader_state"]["downloader_done"],True)
+        for p in out:self.assertEqual(plans.verify_plan(p,now=NOW),plans.report(p))
+        self.assertEqual([p["identity"]["option_type"] for p in out],["CE","CE","PE"])
+
+    def test_proxy_keeps_no_prices_or_contract(self):
+        path=self.root/"future.db";fixture_futures(path)
+        p=pages(path,"upstox_future_proxy")[0]
+        self.assertIsNone(p["identity"]["expiry"])
+        self.assertEqual(p["identity"]["identity_kind"],"continuous_future_proxy")
+        for row in p["observations"]:
+            self.assertTrue(all(row[k] is None for k in ("open","high","low","close")))
+        self.assertTrue(p["observations"][0]["oi_zero_ambiguous"])
+        self.assertEqual(p["scope"]["legacy_downloader_state"]["recent_expiry_status"][0]["expiry"],LAST)
+        self.assertFalse(p["scope"]["legacy_downloader_state"]["contract_mapping_available"])
+        self.assertEqual(plans.verify_plan(p,now=NOW),plans.report(p))
+
+    def test_reject_invalid_acquisition_payload_and_duplicate_rows(self):
+        path=self.root/"dhan.db";keys=fixture_dhan(path)
+        p=next(p for p in pages(path,"dhan") if p["identity"]["source_key"]==keys["future"])
+        for change in (dict(revision_epoch=0),dict(trade_day=LAST),dict(volume_zero_ambiguous=True),
+                       dict(high="1.00000000"),dict(ts=p["observations"][0]["ts"]+1)):
+            bad=deepcopy(p);bad["observations"][0].update(change)
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):plans.verify_plan(bad,now=NOW)
+        bad=deepcopy(p);bad["observations"].insert(1,bad["observations"][0])
+        with self.assertRaises(ValueError):plans.verify_plan(bad,now=NOW)
+        bad=deepcopy(p);bad["jobs"][0]["reported_rows"]+=1
+        with self.assertRaises(ValueError):plans.verify_plan(bad,now=NOW)
+
+    def test_reject_wrong_legacy_price_encoding_and_expired_bar(self):
+        path=self.root/"option.db";fixture_options(path)
+        with sqlite3.connect(path) as c:
+            c.execute("UPDATE obars SET t=? WHERE cid=1 AND t=?",(wall(LAST,555),wall(FIRST,555)))
+            c.execute("UPDATE contracts SET expiry=? WHERE cid=1",(FIRST,))
+        with self.assertRaises(ValueError):pages(path,"upstox_option")
+        with sqlite3.connect(path) as c:
+            c.execute("ALTER TABLE obars RENAME TO oldbars")
+            c.execute("CREATE TABLE obars(cid INTEGER,t INTEGER,o REAL,h REAL,l REAL,c REAL,v INTEGER,oi INTEGER)")
+            c.execute("INSERT INTO obars SELECT * FROM oldbars")
+        with self.assertRaises(ValueError):pages(path,"upstox_option")
+
+    def test_cursor_and_scope_bounds(self):
+        path=self.root/"option.db";fixture_options(path)
+        for cursor in (dict(key=1,time=-1),dict(key="1",time=None),dict(key=1,time=0),
+                       dict(key=1,time=None,token="secret")):
+            with self.assertRaises(ValueError):plans.read_page(path,"upstox_option",FIRST,LAST,cursor,today=TODAY,now=NOW)
+        with self.assertRaises(ValueError):plans.read_page(path,"upstox_option",FIRST,TODAY.isoformat(),today=TODAY,now=NOW)
+        with self.assertRaises(ValueError):plans.read_page(path,"upstox_option",FIRST,LAST,limit=2001,today=TODAY,now=NOW)
+        link=self.root/"alias.db";link.symlink_to(path)
+        with self.assertRaises(FileNotFoundError):plans.read_page(link,"upstox_option",FIRST,LAST,today=TODAY,now=NOW)
+
+    def test_reject_legacy_state_injection(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        p["scope"]["legacy_downloader_state"]["access_token"]="secret"
+        with self.assertRaises(ValueError):plans.verify_plan(p,now=NOW)
+
+
+class QualityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
+        self.calendar={("NSE_FNO",FIRST):session_row("NSE_FNO",FIRST,"open",URL,[("09:15","09:20",URL)]),
+                       ("NSE_FNO",LAST):session_row("NSE_FNO",LAST,"closed",URL,[])}
+    def tearDown(self):self.temp.cleanup()
+
+    def test_option_nominal_grid_and_oi_pairs(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        r=quality.summarize(p["identity"],[FIRST,LAST],p["observations"],self.calendar)
+        d=r["days"][0]
+        self.assertEqual(d["grid"]["missing_ranges"],[[558,559]])
+        self.assertEqual(d["grid"]["state"],"nominal_grid_difference")
+        self.assertEqual(d["volume"]["ambiguous_zero_observations"],1)
+        self.assertEqual(d["volume"]["observed_known_sum"],"9007199254740998")
+        self.assertIsNone(d["volume"]["all_observed_sum"])
+        self.assertEqual(d["oi_changes"]["pairs"],1)
+        self.assertEqual(d["oi_changes"]["missing_pairs"],2)
+        self.assertEqual(d["oi_changes"]["net_change_units"],"20")
+        self.assertEqual(d["prices"]["close"],"108.00000000")
+        self.assertEqual(r["days"][1]["grid"]["state"],"closed")
+        self.assertFalse(r["coverage_verified"])
+
+    def test_rolling_and_proxy_oi_delta_never_inferred(self):
+        path=self.root/"dhan.db";keys=fixture_dhan(path)
+        p=next(x for x in pages(path,"dhan") if x["identity"]["source_key"]==keys["rolling"])
+        r=quality.summarize_day(p["identity"],FIRST,p["observations"],self.calendar)
+        self.assertEqual(r["observed_strikes"],["100.00000000","105.00000000"])
+        self.assertEqual(r["iv_raw_min"],"20.00000000")
+        self.assertEqual(r["oi_changes"]["state"],"identity_or_interval_unavailable")
+        self.assertIsNone(r["oi_changes"]["net_change_units"])
+        path=self.root/"future.db";fixture_futures(path)
+        p=pages(path,"upstox_future_proxy")[0]
+        r=quality.summarize_day(p["identity"],FIRST,p["observations"],self.calendar)
+        self.assertIsNone(r["prices"]["open"])
+        self.assertEqual(r["oi_changes"]["pairs"],0)
+        self.assertEqual(r["oi"]["unknown_observations"],2)
+
+    def test_dhan_known_zero_and_missing_grid(self):
+        path=self.root/"dhan.db";keys=fixture_dhan(path)
+        p=next(x for x in pages(path,"dhan") if x["identity"]["source_key"]==keys["future"])
+        r=quality.summarize_day(p["identity"],FIRST,p["observations"],self.calendar)
+        self.assertEqual(r["oi"]["known_zero_observations"],1)
+        self.assertEqual(r["oi"]["ambiguous_zero_observations"],0)
+        self.assertEqual(r["oi_changes"]["net_change_units"],"15")
+        self.assertEqual(r["grid"]["missing_ranges"],[[557,558]])
+        unknown=quality.summarize_day(p["identity"],FIRST,p["observations"],{})
+        self.assertIsNone(unknown["grid"]["expected_minutes"])
+        self.assertIsNone(unknown["grid"]["missing_ranges"])
+
+    def test_reader_scope_validation_and_legacy_cutoff(self):
+        scope=dict(series_id="a"*64,first=FIRST,last=LAST,as_of="2026-11-26T18:00:00+05:30")
+        normalized=reader.read_scope(scope,today=TODAY,now=NOW)
+        self.assertEqual(normalized["as_of"],"2026-11-26T12:30:00+00:00")
+        self.assertEqual(reader.cutoff_epoch(dict(archive="dhan"),normalized),
+                         int(dt.datetime(2026,11,26,12,30,tzinfo=dt.timezone.utc).timestamp()))
+        with self.assertRaises(ValueError):reader.cutoff_epoch(dict(archive="upstox_option"),normalized)
+        for changes in (dict(last="2026-12-04"),dict(as_of="2026-11-26"),dict(as_of="2027-01-01T00:00:00+00:00"),
+                        dict(series_id="bad"),dict(owner_id="foreign")):
+            with self.assertRaises(ValueError):reader.read_scope(dict(scope,**changes),today=TODAY,now=NOW)
+        catalog=dict(archive="dhan",identity_kind=None,underlying=None,instrument_kind=None,expiry=None,security_id="13",after=None)
+        self.assertEqual(reader.archive_catalog_scope(catalog),catalog)
+        with self.assertRaises(ValueError):reader.archive_catalog_scope(dict(catalog,archive="upstox_option"))

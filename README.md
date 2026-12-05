@@ -1446,3 +1446,17 @@ python central_archive_sync.py sync
 The normal central_sync scheduler recognizes the private configuration marker and runs bounded cycles. Configure the earliest date for the actual stored archive rather than assuming provider coverage. It rotates recent and historical OHLCV, normalized financial facts, index minute bars, reviewed calendars, corporate actions and recorded universe history. Failed pages keep their cursor; retry and idempotence preserve already imported evidence. Stop with the existing .central_sync.pause marker or the archive-specific .pg_archive_sync.pause marker. Reset a changed checkpoint only through the explicit reset-checkpoint command; no market rows are deleted. No new credentials are generated.
 
 Admin → Central Market Data Center shows stored counts, reviewed reference coverage, recent sync receipts, exact-ISIN and index-date gap inspections, and archived corporate-action search. Unknown membership/calendar, inactive snapshots, null volume, missing candidate minutes and unexpected observations remain distinguishable. The JSON exports include evidence digests. The source archive and the PostgreSQL destination still require disk space; do not enable on an insufficient device or treat a completed sweep as complete provider coverage.
+
+### Historical derivatives archive (market_006)
+
+After reviewing and applying the existing PostgreSQL development migration, explicitly enable the derivative lanes in the existing local archive worker:
+
+```sh
+python central_archive_sync.py enable-derivatives --confirm-local
+python central_archive_sync.py status
+python central_archive_sync.py sync
+```
+
+For a new configuration, `init --first YYYY-MM-DD --include-derivatives --confirm-local` enables the same lanes. Existing checkpoint cursors are preserved on extension. Derivative history and the latest 30 completed days use separate rotating lanes, with the existing pause, lock, retry, storage guard and immutable receipt rules. Source files are the existing gb_dhan.db, gb_opt.db and gb.db. The worker does not call brokers or delete archives. Large historical option archives can consume substantial PostgreSQL storage; enabling is deliberately opt-in.
+
+Admin → Central Market Data Center → Historical derivatives & provider observations: filter archived identity, select exact series, inspect up to seven completed dates, read 500-bar keyset pages, inspect original import receipts, and export JSON/Excel evidence. Dhan acquisition-time filtering uses only retained bar fetch epochs. Legacy Upstox option prices are decoded from integer paise; legacy futures volume/OI rows have no exact contract expiry or price. Legacy zero values may represent missing fields. Dhan rolling selectors retain observed strike/spot/IV without claiming an exact expired contract. No provider coverage, exchange identity, margin or actual executable quote is certified.

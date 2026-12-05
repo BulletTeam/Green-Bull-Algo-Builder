@@ -54,6 +54,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})
         post_ops['/api/admin/data-center/actions']=('market_action_search',{'symbol','first','last','after'})
 
+    if operational and hasattr(auth,'derivative_archive_status'):
+        get_ops['/api/admin/data-center/derivatives']='derivative_archive_status'
+        post_ops['/api/admin/data-center/derivatives/catalog']=('derivative_archive_catalog',{'archive','identity_kind','underlying','instrument_kind','expiry','security_id','after'})
+        post_ops['/api/admin/data-center/derivatives/inspect']=('derivative_archive_inspect',{'series_id','first','last','as_of'})
+        post_ops['/api/admin/data-center/derivatives/bars']=('derivative_archive_bars',{'series_id','first','last','as_of','after'})
+        post_ops['/api/admin/data-center/derivatives/receipt']=('derivative_archive_receipt',{'digest'})
+
     if operational and hasattr(auth,'gb_ai_command'):
         post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
 
