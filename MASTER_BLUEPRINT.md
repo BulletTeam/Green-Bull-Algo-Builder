@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 33/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 40/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -58,12 +58,12 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-02-02** — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
 - [ ] **GB-02-03** — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
 - [x] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
-- [ ] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
+- [x] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
 - [x] **GB-02-06** — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
 - [x] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
 - [ ] **GB-02-08** — Relative Strength Matrix and comparative instrument/sector analysis.
 
-- [ ] **GB-02-09** — Chartink-style Advanced Search in Screener: visual editable condition rows and nested AND/OR groups, field/indicator/function or number operands, arithmetic expressions, comparison and crossover operators, configurable lookback offsets, timeframes and indicator parameters (including Close, Bollinger Bands, RSI, ADX and MACD); add/clone/disable/remove conditions; optional GB AI prompt-to-filter drafts must be reviewable before execution. Reuse shared strategy/indicator mathematics and validate input; explicitly distinguish unavailable data.
+- [x] **GB-02-09** — Chartink-style Advanced Search in Screener: visual editable condition rows and nested AND/OR groups, field/indicator/function or number operands, arithmetic expressions, comparison and crossover operators, configurable lookback offsets, timeframes and indicator parameters (including Close, Bollinger Bands, RSI, ADX and MACD); add/clone/disable/remove conditions; optional GB AI prompt-to-filter drafts must be reviewable before execution. Reuse shared strategy/indicator mathematics and validate input; explicitly distinguish unavailable data.
 - [x] **GB-02-10** — Owner-scoped Saved Scans: named reusable searches, editable filters, immutable saved revisions, tags, duplicate/re-run/delete or archive, selected instrument universe and timeframe, columns/sort settings and historical/current mode; restore exact saved criteria across sessions using PostgreSQL. Scan saving is distinct from saving a runnable trading strategy.
 - [ ] **GB-02-11** — Strategy Library Setup Search: select an authorized saved strategy revision and scan the eligible instrument universe for instruments where its actual configured entry setup occurs; use the existing normalized strategy condition engine with exact case, leg, timeframe, session window, instrument/contract mapping and required inputs. Do not substitute a different setup or silently ignore conditions. Show matched case/rules, occurrence time, instrument identity and evidence; distinguish match, no match and unavailable/unsupported mapping. Multi-leg or option setups require contract/expiry/strike data where the rules depend on them. Scan-only: no strategy run, broker order or optimizer.
 - [ ] **GB-02-12** — Historical scan / Backtest History: run the same saved scan or strategy setup against available historical observations with an explicit range, as-of semantics and coverage; selectable history bars or dates open matching instruments and exact filter evidence. Distinguish historical setup occurrences from hypothetical or actual trade results; no look-ahead, survivorship or fill guarantee.
@@ -86,7 +86,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
 
 - [x] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
-- [ ] **GB-03-15** — Docked research tools inherit the current typed Lab master selection by default, including newly added tools; each has a context header, evidence and loading/error/unknown states. Explicitly pinned or independently overridden tools retain their own context and display that override. No silent propagation across Labs. Multiple tool instances can coexist; reuse canonical chart and data/math engines.
+- [x] **GB-03-15** — Docked research tools inherit the current typed Lab master selection by default, including newly added tools; each has a context header, evidence and loading/error/unknown states. Explicitly pinned or independently overridden tools retain their own context and display that override. No silent propagation across Labs. Multiple tool instances can coexist; reuse canonical chart and data/math engines.
 - [ ] **GB-03-16** — Options Strategy Research Lab: top master contract selector for underlying, expiry, verified CE/PE strike/contracts and observed premium, with explicit Buy/Sell, lots, hedge roles and research entry premium as needed; import authorized saved strategy revisions or research-only drafts. All compatible added tools inherit exact selected contracts/legs; per-leg views and signed basket payoff/Greeks, premium, scenario/stress, historical setup and outcomes where verified derivatives data permits. Unresolved mappings and missing inputs are explicit. Reuse existing engines; no Paper/Live start or orders.
 - [ ] **GB-03-17** — Stock Portfolio Research Lab: top Add to Portfolio selector for authorized saved portfolio, read-only holdings or research-only stock basket, with selected instrument list, quantities/weights, remove and optional benchmark. All compatible tools inherit the same selected basket automatically; per-instrument tools select only members and aggregate tools consume whole basket. Analyze allocation, sector concentration, historical performance, correlation, volatility, drawdown, diversification and scenario/stress with explicit assumptions and coverage. Actual holdings remain read-only; no automatic rebalance or orders.
 - [ ] **GB-03-18** — User-owned Workspace layouts: persist dock/slot positions, panel sizes, tool instances and approved research selections in PostgreSQL; save/restore named layouts and reopen on another authenticated session/device. Keep panel data private by default, validate tool IDs/permissions on restore, and never store credentials or trigger trading; test multi-tool desktop, Android touch/tap placement and responsive restore.
@@ -108,11 +108,11 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 - [ ] **GB-04-01** — Universal Price Mapping and Market Equation Workbench.
 - [ ] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
-- [ ] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
-- [ ] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
+- [x] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
+- [x] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
 - [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
 - [x] **GB-04-06** — Option Premium Decomposition.
-- [ ] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
+- [x] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
 - [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
 - [ ] **GB-04-10** — Market Event Replay.
@@ -127,7 +127,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-05-03** — Options-derived support/resistance and conditional reversal research.
 - [ ] **GB-05-04** — Dynamic OI and OI Timeflow.
 - [x] **GB-05-05** — Premium decay, Greeks Lab (delta/gamma/theta/vega/rho) and IV Simulator.
-- [ ] **GB-05-06** — Strike comparison and expiry intelligence.
+- [x] **GB-05-06** — Strike comparison and expiry intelligence.
 - [ ] **GB-05-07** — Historical LTP Replay and calculation-versus-observed accuracy research.
 - [x] **GB-05-08** — Multi-leg premium/Greeks calculator.
 - [ ] **GB-05-09** — Integrate LTP intelligence into Options Chain, Derivatives Analytics, Instrument Home, existing Advanced Chart, Workspace, Strategy Studio and GB AI.
@@ -442,3 +442,18 @@ GB-02-10 and GB-03-09 complete against their stated acceptance criteria on merge
 ## Research acceptance batch (2026-12-05)
 
 Seven candidate items: GB-02-05, GB-02-09, GB-03-15, GB-04-03, GB-04-04, GB-04-07, GB-05-06. Reused Builder indicator implementations for bounded parameterized RSI/ADX/MACD/Bollinger comparisons with explicit warm-up and source evidence; observed-behavior templates and scanner-to-active-Lab selection; independent dock instances with typed inherited/overridden context and isolation; prior-only expanding-window categorical probability reliability, Brier benchmark and marginal Wilson intervals (IID caveat, no predictive guarantee); modeled zero-dividend forward term, selected-point IV term/skew and strike/expiry comparisons with unavailable observed quotes/OI; owner-scoped existing Groww session depth reader, exact contract identity, fresh verified top-of-book checks and conditional quantity-limited spread cost, not executed flow or deeper impact. No order submission, credential changes or provider substitution. Targeted local tests: 17 lab, 18 research, 9 scanner, 4 workspace research (48 total PASS); compileall, JavaScript syntax, diff check and artifact browser fixture PASS. Real PostgreSQL/browser regression and Android exact-head CI pending. No actual broker market-hour proof, calibrated future forecast, or observed full IV surface claimed. Canonical completion count remains 33/181 until acceptance and merge verified.
+
+
+## Verified research tool acceptance — 2026-12-05
+
+Merged implementation [#180](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/180), main `efc9ec3b93eca4647d2236259f9adeb997f3b5e7`, exact PR head `27011529d6e583f33f290a569120ec5ddbe90478`: [Integrated 47538645097](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538645097) PASS (Python 3.11/3.13, Mongo recovery, real disposable PostgreSQL, authenticated desk browser); [Android 47538645167](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538645167) and [push Android 47538641235](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538641235) PASS. 48 targeted local tests, compile and JS syntax passed; initial full unit failure was the composition allowlist for the added Groww research method, fixed with an explicit owning-module assertion, rerun exact head passed.
+
+- GB-02-05: observed-behavior templates and editable filters use one existing scanner, return match/unknown evidence and acquisition cutoffs; Workspace links to the scanner and explicitly adds matches to the active equity/portfolio Lab. Historical coverage and full strategy occurrence search remain separate items.
+- GB-02-09: existing nested editable groups, clone/disable/remove, arithmetic/offset/crossover and daily/weekly controls extended with validated RSI, ADX, MACD and Bollinger parameters using Builder formulas. Unit parity and PostgreSQL/browser checks verify warm-up/unknown handling and editable parameters. Optional AI draft is not represented as implemented.
+- GB-03-15: inherited typed selection, per-panel pinned/independent context, evidence headers, load/error/unknown states, stale-generation fences and separate Labs use existing registry, chart and math. Browser duplicate-instance regression verifies one pinned and one following portfolio panel through master removal. Broader project/device acceptance remains GB-03-30.
+- GB-04-03: owner-selected Groww saved-session research depth, exact contract matching and fresh verified top-book checks, spread/displayed imbalance and conditional cost to midpoint for quantities covered by quoted top. PostgreSQL RLS and mocked provider tests cover wrong owner/token, stale book and insufficient depth. Executed flow/deeper impact explicitly unavailable; not a real market-hours/provider certification or order permit.
+- GB-04-04: empirical probability bins with marginal Wilson uncertainty and chronological expanding prior-only reliability/Brier vs uniform; tests verify no lookahead. Not a calibrated live probability forecast.
+- GB-04-07: selected-contract modeled forward curve, same-strike same-side IV term and same-expiry skew comparisons, explicit assumed and inverse-assumed premium inputs, no interpolation or fabricated observed quotes; unit/PG/browser verify the modeled research calculator. Observed synchronized forward/IV data and full options-chain coverage remain unavailable and not certified under GB-05-01.
+- GB-05-06: full listed expiry-group counts/paired strikes/gaps and selected-leg strike/moneyness/DTE/price decomposition, assumed IV and signed P&L comparisons; exact catalog and calculator tests, PG/browser checks. Observed premium/OI and live contract data coverage remain separate, not inferred from model values.
+
+Verified research-tool implementation count: 40/181, not a claim of real provider, production deployment, full live data, or physical Android-device certification. Keep all other acceptance items unchanged. Next: audit the existing saved-strategy setup search and exact historical setup-occurrence evidence (GB-02-11/12), then unresolved research workspace acceptance by dependency.
