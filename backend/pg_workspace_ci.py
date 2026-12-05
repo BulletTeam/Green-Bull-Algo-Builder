@@ -22,6 +22,67 @@ def exercise_workspace(pools,directory):
         def post(c,path,data,status=200):
             r=c.post(path,json=data);assert r.status_code==status,(path,r.status_code,r.text)
             return r.json()
+        # Real PostgreSQL incident lifecycle and private, idempotent delivery.
+        # Health samples below are explicit fault-injection fixtures, not host measurements.
+        from gb_backend.reliability.guardian import CHECKS,record_cycle,deliver_notices
+        guardian="/api/admin/guardian"
+        assert a.get(guardian).status_code==403
+        with client() as anonymous:assert anonymous.get(guardian).status_code==401
+        healthy={k:dict(state="healthy",evidence={"interval_seconds":30}) for k in CHECKS}
+        record_cycle(pools["identity"],healthy)
+        assert o.get(guardian).json()["supervisor_state"]=="observed"
+        warning={**healthy,"disk":dict(state="warning",evidence={"free_bytes":512000000,"interval_seconds":30})}
+        record_cycle(pools["identity"],warning)
+        deliver_notices(pools["identity"],pools["workspace"])
+        incident=next(x for x in o.get(guardian).json()["incidents"] if x["check_id"]=="disk" and not x["resolved_at"])
+        incident_id=incident["incident_id"]
+        post(a,guardian+"/acknowledge",{"incident_id":incident_id},403)
+        first=post(o,guardian+"/acknowledge",{"incident_id":incident_id})
+        assert post(o,guardian+"/acknowledge",{"incident_id":incident_id})==first
+        critical={**healthy,"disk":dict(state="critical",evidence={"free_bytes":1000000,"interval_seconds":30})}
+        record_cycle(pools["identity"],critical)
+        record_cycle(pools["identity"],critical)
+        record_cycle(pools["identity"],healthy)
+        deliver_notices(pools["identity"],pools["workspace"])
+        deliver_notices(pools["identity"],pools["workspace"])
+        updated=next(x for x in o.get(guardian).json()["incidents"] if x["incident_id"]==incident_id)
+        assert updated["resolved_at"] and updated["critical_seen"] and updated["critical_delivery"]
+        assert updated["occurrences"]==3 and updated["acknowledged_at"]
+        notices="/api/workspace/notifications/list"
+        owner_events=[x for x in post(o,notices,{"before":None})["items"] if x["category"]=="system" and incident_id in x["event_id"]]
+        assert len(owner_events)==3 and {x["severity"] for x in owner_events}=={"warning","critical","info"}
+        assert not any(x["category"]=="system" for x in post(a,notices,{"before":None})["items"])
+        assert o.get(guardian).json()["pending_delivery"]==0
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_health SET sampled_at=clock_timestamp()-interval '10 minutes'"))
+        assert o.get(guardian).json()["supervisor_state"]=="stale"
+        record_cycle(pools["identity"],healthy)
+        assert o.get(guardian).json()["supervisor_state"]=="observed"
+        from gb_backend.reliability.guardian import record_daily_report,deliver_periodic
+        # Historical synthetic telemetry only, no changes to actual trading data.
+        with pools["identity"].transaction() as c:
+            c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
+                VALUES('disk',((clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date-1)::timestamp AT TIME ZONE 'Asia/Kolkata',
+                'warning',jsonb_build_object('free_pct',4)) ON CONFLICT DO NOTHING"""))
+            c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
+                VALUES('memory',clock_timestamp()-interval '8 days','healthy','{}'::jsonb)"""))
+        record_daily_report(pools["identity"]);record_daily_report(pools["identity"])
+        deliver_periodic(pools["identity"],pools["workspace"]);deliver_periodic(pools["identity"],pools["workspace"])
+        status=o.get(guardian).json()
+        assert len(status["daily_reports"])==1 and status["daily_reports"][0]["delivered"]
+        assert status["daily_reports"][0]["evidence"]["samples"]=={"warning":1}
+        with pools["identity"].transaction() as c:
+            assert c.execute(text("SELECT count(*) FROM gb_identity.guardian_samples WHERE bucket<clock_timestamp()-interval '7 days'")).scalar_one()==0
+        memory_fault={**healthy,"memory":dict(state="critical",evidence={"available_pct":2,"interval_seconds":30})}
+        record_cycle(pools["identity"],memory_fault)
+        with pools["identity"].transaction() as c:
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET first_seen=clock_timestamp()-interval '20 minutes' WHERE check_id='memory' AND resolved_at IS NULL"))
+        deliver_periodic(pools["identity"],pools["workspace"]);deliver_periodic(pools["identity"],pools["workspace"])
+        items=post(o,notices,{"before":None})["items"]
+        assert sum(x["event_id"].startswith("guardian:daily:") for x in items)==1
+        assert sum("Unacknowledged critical incident: memory"==x["message"] for x in items)==1
+        record_cycle(pools["identity"],healthy)
+        deliver_notices(pools["identity"],pools["workspace"])
         library="/api/workspace/strategies"
         settings={"general":{"tf":1,"capital":12345},"ind":{"ema":20},"cases":[{"name":"A","legs":[{"action":"BUY","lots":2}]}]}
         body={"name":"Shared fixture","instrument":"N50","settings":settings}
@@ -546,6 +607,13 @@ def exercise_workspace(pools,directory):
             assert snapshot["chart"]["current"]["close"]=="101"
             assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            stress_path="/api/workspace/charts/stress"
+            post(a,stress_path,{"id":ga},404)
+            post(o,stress_path,{"id":ga,"owner_id":"forged"},400)
+            stress=post(o,stress_path,{"id":ga})
+            assert stress["policy"]=="alert_only" and not stress["execution_eligible"]
+            assert not stress["live_orders_enabled"] and stress["source_scope"]=="existing_chart_diagnostic"
+            with client() as anonymous:post(anonymous,stress_path,{"id":ga},401)
             import json
             post(a,chart_updates,{"id":ga},404)
             with client() as anonymous:post(anonymous,chart_updates,{"id":ga},401)

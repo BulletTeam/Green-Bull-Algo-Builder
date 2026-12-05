@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 14/159 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 16/159 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -203,14 +203,14 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 
 ## 14 — App disclaimer and unified notification centre
 
-- [ ] **GB-14-01** — Display a versioned risk disclaimer modal on each fresh app launch, before interactive trading access; clear acknowledgement, market risk, model/backtest limitations, real versus simulated trading and no return guarantee. Acknowledgement must not start, stop or otherwise mutate server-owned runs; retain versioned acknowledgement evidence if required.
-- [ ] **GB-14-02** — One notification centre with unread badge, timestamp, category, severity, read/unread state, history and deep links to authorized relevant context; responsive Android and desktop UI.
+- [x] **GB-14-01** — Display a versioned risk disclaimer modal on each fresh app launch, before interactive trading access; clear acknowledgement, market risk, model/backtest limitations, real versus simulated trading and no return guarantee. Acknowledgement must not start, stop or otherwise mutate server-owned runs; retain versioned acknowledgement evidence if required.
+- [x] **GB-14-02** — One notification centre with unread badge, timestamp, category, severity, read/unread state, history and deep links to authorized relevant context; responsive Android and desktop UI.
 - [ ] **GB-14-03** — Deliver owner-scoped order/fill/rejection, strategy start/stop, SL/TP, risk, broker/session, data freshness, market, system and admin notices from verified events; distinguish Paper, Live and informational events.
 - [ ] **GB-14-04** — Support in-app alerts and Android notification delivery when app is closed where permissions and transport permit; optional approved external channels, without sensitive credentials or private trading data on lock screen.
 - [ ] **GB-14-05** — Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
 - [ ] **GB-14-06** — User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
 
-**GB-14 candidate evidence:** `feat/launch-risk-disclaimer` adds versioned fresh-launch risk gate and durable in-app notices from committed run/verified order evidence, with owner isolation, pagination and read state. Exact CI pending. Android background delivery, all event categories, escalation, preferences and admin controls remain open.
+**GB-14 evidence:** PR #162 merged at `04509ba57f50fb3c8152b8247e2aa6afa92c94b0`; exact-head Integrated 47495581598 and Android 47495581610 passed. Fresh Flutter launch risk gate and authenticated in-app notification centre are verified at their specified software scope. Full event-category coverage, Android background delivery, preferences and critical delivery policy remain open. The new Guardian/stress branch adds informational system and market events; combined CI pending.
 
 ## 15 — Market fall / crash protection and risk alerts
 
@@ -241,6 +241,8 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 
 [PR #160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) connects the five research views, PostgreSQL financial facts and shared chart. [Local integration and observed public-market evidence](DEVELOPMENT_STATUS.md#workspace-research-delivery-candidate) include RELIANCE, a sparse instrument, a missing identity and an index-minute fixture. Merged at `34f0429fc5bff9a1ab658576f5167e9977344803`; exact PR-head Integrated 47479776006 and Android 47479776013 passed. Chart integration merged at `2c7b2f20d419cf0355284de3bce2fd583ac737ed`; exact PR-head Integrated 47493008253 and Android 47493008321 passed. The five audited software items below are complete at their stated scope. GB-03-03 remains open for full financial/profitability evidence and GB-03-04 for actual volume-at-price and available verified depth/order-flow integration. No claim of full market data coverage.
 
+**GB-15/16 candidate evidence (PR #163):** Independent host observation, scoped downside/upside stress and historical replay extended with private lock-backed local heartbeat, independent check CLI and opt-in Guardian-only bounded process-exit recovery, fixed market HTTP liveness, five-minute resource history with seven-day telemetry-only retention, daily observed-sample reports and unacknowledged critical reminders, owner-only resource plots/report history, and notification write/poll serialization. Prior head Integrated 47496607924 failed the browser notification read-state assertion; Android 47496607941 passed. Regression corrected; fresh combined CI pending. No additional checkbox ticked. Full external uptime monitor, domain readiness hooks, cross-provider stress verification, hung-worker recovery and trading-safe recovery playbooks remain open. No new real-order authority.
+
 ## Completion evidence log
 
 | Feature ID | Merged commit / PR | Exact CI and relevant runtime evidence | Date |
@@ -260,3 +262,5 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 | GB-03-05 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | IST intraday half-hour return buckets, daily/weekly seasonality and paired-return autocorrelation with observed sample counts, gap and multiple-comparison caveats; boundaries and flat/missing data tested. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
 | GB-03-06 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Realized volatility, range ratios, historical distribution and regime calculation; implied volatility explicitly unavailable rather than fabricated. Sample and regime tests. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
 | GB-03-07 | [#160](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/160) / [#161](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/161) | Five independent observed-data readings fused without strategy input; available/unknown separation and price-volume/regime conclusions; five-reading and sparse-sample tests, disposable RELIANCE evidence recorded in DEVELOPMENT_STATUS. [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47493008253), [merged-head Integrated](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47494794160) | 2026-12-05 |
+| GB-14-01 | [#162](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/162) | Versioned Flutter fresh-launch modal gates both launch paths, no server effects; widget cold-launch/back/barrier and launch tests; [Android exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47495581610) | 2026-12-05 |
+| GB-14-02 | [#162](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/162) | Responsive authenticated notice list, unread badge, severity/category/time/mode, persistent read/unread, cursor history and authorized run link; PostgreSQL owner isolation and browser tests [Integrated exact-head CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47495581598) | 2026-12-05 |

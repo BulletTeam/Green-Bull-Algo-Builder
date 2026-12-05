@@ -87,6 +87,56 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         if not row:raise Denied("authentication_required")
         return row
 
+    def market_stress_preview(self,token,body):
+        from gb_backend.reliability.stress import evaluate_snapshot,DEFAULT_WARNING,DEFAULT_CRITICAL
+        warning,critical=getattr(self,"stress_thresholds",(DEFAULT_WARNING,DEFAULT_CRITICAL))
+        snapshot=self.groww_chart_snapshot(token,body)
+        return dict(evaluate_snapshot(snapshot,warning=warning,critical=critical),
+                    instrument=snapshot.get("instrument"),source_scope="existing_chart_diagnostic",
+                    observer_enabled=hasattr(self,"stress_thresholds"),live_orders_enabled=False)
+
+    def guardian_status(self,token):
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            health=query(c,"""SELECT check_id,state,evidence,sampled_at,
+                GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
+                FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
+            incidents=query(c,"""SELECT incident_id,check_id,severity,evidence,first_seen,last_seen,
+                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
+                FROM gb_identity.guardian_incidents
+                ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
+            pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
+                WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
+            samples=query(c,"""SELECT check_id,bucket,state,evidence FROM gb_identity.guardian_samples
+                WHERE check_id IN ('disk','memory','load') AND bucket>=clock_timestamp()-interval '6 hours'
+                ORDER BY bucket,check_id LIMIT 220""").mappings().all()
+            reports=query(c,"""SELECT report_day,evidence,created_at,delivered FROM gb_identity.guardian_daily_reports
+                ORDER BY report_day DESC LIMIT 7""").mappings().all()
+        heartbeat=None
+        if hasattr(self,"guardian_runtime_dir"):
+            from gb_backend.reliability.heartbeat import inspect_heartbeat
+            heartbeat=inspect_heartbeat(self.guardian_runtime_dir,require_lock=True)
+            heartbeat.pop("pid",None)
+        def serialize(row):
+            return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
+                    for k,v in row.items()}
+        checks=[dict(serialize(r),stale=r["age_seconds"]>max(120,3*int(r["evidence"].get("interval_seconds",30)))) for r in health]
+        return dict(checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
+                    heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
+                    supervisor_state="not_observed" if not checks else "stale" if any(r["stale"] for r in checks) else "observed",
+                    recovery_authority=False)
+
+    def guardian_acknowledge(self,token,body):
+        if not isinstance(body["incident_id"],str):raise ValueError("invalid incident")
+        incident=uuid.UUID(body["incident_id"])
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            row=query(c,"""UPDATE gb_identity.guardian_incidents
+                SET acknowledged_at=COALESCE(acknowledged_at,clock_timestamp())
+                WHERE incident_id=:i RETURNING acknowledged_at""",i=incident).scalar()
+            if row is None:raise Denied("not_found")
+        return dict(incident_id=str(incident),acknowledged_at=row.isoformat())
+
     def notification_list(self,token,body):
         before=body["before"]
         if before is not None and (not isinstance(before,str) or not 1<=len(before)<=160):

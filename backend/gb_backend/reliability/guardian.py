@@ -1,0 +1,272 @@
+"""Independent local observer. No order, strategy, code or recovery authority.
+
+The existing launcher owns process restart. This service only measures fixed
+loopback listener reachability, DB reads and bounded host resources. A TCP
+listener is not application readiness. Do not log raw exception messages.
+"""
+import argparse
+import json
+import logging
+import os
+import shutil
+import signal
+import socket
+import time
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+from .heartbeat import private_dir,write_heartbeat
+
+from sqlalchemy import text
+
+LOG=logging.getLogger(__name__)
+CHECKS=("market_port","builder_port","desk_port","identity_db","market_db","disk","memory","load")
+STATES=("healthy","warning","critical","unavailable")
+LOCK=573418694
+
+def result(state,**evidence):
+    return dict(state=state,evidence=evidence)
+
+def tcp_probe(port):
+    try:
+        with socket.create_connection(("127.0.0.1",port),timeout=1):
+            return result("healthy",kind="tcp_listener",port=port)
+    except OSError:
+        return result("critical",kind="tcp_listener",port=port,reason="unreachable")
+
+def market_http_probe():
+    """Fixed local HTTP liveness, no redirects or arbitrary URL."""
+    from http.client import HTTPConnection,HTTPException
+    conn=HTTPConnection("127.0.0.1",8000,timeout=2)
+    try:
+        start=time.monotonic()
+        conn.request("GET","/health",headers={"Connection":"close"})
+        response=conn.getresponse()
+        body=response.read(1025)
+        if response.status!=200 or len(body)>1024 or json.loads(body)!={"ok":True}:
+            return result("critical",kind="http_liveness",reason="unexpected_health_response")
+        ms=round((time.monotonic()-start)*1000)
+        return result("warning" if ms>=1000 else "healthy",kind="http_liveness",latency_ms=ms)
+    except (OSError,HTTPException,ValueError,UnicodeError):
+        return result("critical",kind="http_liveness",reason="health_request_unavailable")
+    finally:conn.close()
+
+def db_probe(pool):
+    if pool is None:return result("unavailable",reason="not_configured")
+    try:
+        start=time.monotonic()
+        with pool.transaction() as c:
+            if c.execute(text("SELECT 1")).scalar_one()!=1:raise RuntimeError()
+        ms=round((time.monotonic()-start)*1000)
+        return result("warning" if ms>=1000 else "healthy",kind="select_1",latency_ms=ms)
+    except Exception:
+        return result("critical",kind="select_1",reason="query_unavailable")
+
+def disk_probe(directory):
+    try:
+        total,_,free=shutil.disk_usage(directory)
+        if total<=0:raise ValueError()
+        pct=round(100*free/total,2)
+        state="critical" if free<256*1024**2 or pct<2 else "warning" if free<1024**3 or pct<5 else "healthy"
+        return result(state,free_bytes=free,total_bytes=total,free_pct=pct)
+    except (OSError,ValueError):
+        return result("unavailable",reason="disk_probe_unavailable")
+
+def memory_probe(path=Path("/proc/meminfo")):
+    try:
+        values={}
+        with path.open() as f:
+            for line in f:
+                name,sep,value=line.partition(":")
+                if sep and name in ("MemTotal","MemAvailable"):
+                    values[name]=int(value.split()[0])*1024
+        total,free=values["MemTotal"],values["MemAvailable"]
+        if not 0<=free<=total or total<=0:raise ValueError()
+        pct=round(100*free/total,2)
+        return result("critical" if pct<3 else "warning" if pct<10 else "healthy",
+                      available_bytes=free,total_bytes=total,available_pct=pct,kind="host_memory")
+    except (OSError,ValueError,KeyError,IndexError):
+        return result("unavailable",reason="memory_probe_unavailable")
+
+def load_probe():
+    try:
+        load=round(os.getloadavg()[0],2);cpus=os.cpu_count() or 1
+        return result("warning" if load>cpus*2 else "healthy",load_1m=load,logical_cpus=cpus,kind="host_load")
+    except (OSError,AttributeError):
+        return result("unavailable",reason="load_probe_unavailable")
+
+def collect(identity,market,directory,desk_port=8443):
+    return dict(market_port=market_http_probe(),builder_port=tcp_probe(8001),desk_port=tcp_probe(desk_port),
+                identity_db=db_probe(identity),market_db=db_probe(market),disk=disk_probe(directory),
+                memory=memory_probe(),load=load_probe())
+
+def record_cycle(identity,samples):
+    if set(samples)!=set(CHECKS):raise ValueError("invalid health checks")
+    with identity.transaction() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(:key)"),dict(key=LOCK))
+        for name in CHECKS:
+            sample=samples[name];state=sample["state"]
+            if state not in STATES:raise ValueError("invalid health state")
+            p=dict(check=name,state=state,evidence=json.dumps(sample["evidence"],allow_nan=False))
+            c.execute(text("""INSERT INTO gb_identity.guardian_health(check_id,state,evidence)
+                VALUES(:check,:state,CAST(:evidence AS jsonb)) ON CONFLICT(check_id)
+                DO UPDATE SET state=EXCLUDED.state,evidence=EXCLUDED.evidence,sampled_at=clock_timestamp()"""),p)
+            c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
+                VALUES(:check,date_bin(interval '5 minutes',clock_timestamp(),TIMESTAMPTZ '2000-01-01 00:00:00+00'),:state,CAST(:evidence AS jsonb))
+                ON CONFLICT(check_id,bucket) DO UPDATE SET state=EXCLUDED.state,evidence=EXCLUDED.evidence"""),p)
+            if state=="healthy":
+                c.execute(text("""UPDATE gb_identity.guardian_incidents SET resolved_at=clock_timestamp()
+                    WHERE check_id=:check AND resolved_at IS NULL"""),p)
+            else:
+                c.execute(text("""INSERT INTO gb_identity.guardian_incidents(incident_id,check_id,severity,evidence,critical_seen)
+                    VALUES(:id,:check,:state,CAST(:evidence AS jsonb),:state='critical')
+                    ON CONFLICT(check_id) WHERE resolved_at IS NULL DO UPDATE SET
+                    severity=EXCLUDED.severity,evidence=EXCLUDED.evidence,last_seen=clock_timestamp(),
+                    critical_seen=gb_identity.guardian_incidents.critical_seen OR EXCLUDED.critical_seen,
+                    occurrences=gb_identity.guardian_incidents.occurrences+1"""),dict(p,id=uuid4()))
+
+def record_daily_report(identity):
+    """Summarize the previous IST day from observed samples only, never uptime."""
+    with identity.transaction() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(:key)"),dict(key=LOCK))
+        day=c.execute(text("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date-1")).scalar_one()
+        rows=c.execute(text("""SELECT state,count(*) AS n FROM gb_identity.guardian_samples
+            WHERE (bucket AT TIME ZONE 'Asia/Kolkata')::date=:day GROUP BY state"""),dict(day=day)).mappings().all()
+        if rows:
+            evidence=dict(samples={r["state"]:r["n"] for r in rows},scope="observed_5_minute_buckets_not_uptime")
+            c.execute(text("""INSERT INTO gb_identity.guardian_daily_reports(report_day,evidence)
+                VALUES(:day,CAST(:evidence AS jsonb)) ON CONFLICT DO NOTHING"""),
+                dict(day=day,evidence=json.dumps(evidence)))
+        # Only this purpose-built telemetry table is subject to retention;
+        # incidents, reports, notifications and all trading records are untouched.
+        c.execute(text("""DELETE FROM gb_identity.guardian_samples
+            WHERE bucket IN (SELECT bucket FROM gb_identity.guardian_samples
+                WHERE bucket<clock_timestamp()-interval '7 days' ORDER BY bucket LIMIT 256)"""))
+
+def deliver_periodic(identity,workspace):
+    """Deliver pending reports and one reminder per unacknowledged critical incident per IST day."""
+    with identity.transaction() as c:
+        day=c.execute(text("SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date")).scalar_one()
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
+        if owner is None:return
+        reports=c.execute(text("""SELECT report_day,evidence FROM gb_identity.guardian_daily_reports
+            WHERE NOT delivered ORDER BY report_day LIMIT 4""")).mappings().all()
+        incidents=c.execute(text("""SELECT incident_id,check_id FROM gb_identity.guardian_incidents
+            WHERE critical_seen AND acknowledged_at IS NULL AND resolved_at IS NULL
+              AND first_seen<clock_timestamp()-interval '15 minutes'
+              AND (last_reminder_day IS NULL OR last_reminder_day<:day)
+            ORDER BY first_seen LIMIT 8"""),dict(day=day)).mappings().all()
+    for r in reports:
+        counts=r["evidence"]["samples"]
+        message="Daily reliability "+str(r["report_day"])+": "+", ".join(k+" "+str(v) for k,v in sorted(counts.items()))+" observed buckets; not uptime."
+        with identity.transaction() as c:
+            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return
+            with workspace.workspace(owner) as w:
+                w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:id,'system','info','informational',:m) ON CONFLICT DO NOTHING"""),
+                    dict(u=owner,id="guardian:daily:"+str(r["report_day"]),m=message))
+            c.execute(text("UPDATE gb_identity.guardian_daily_reports SET delivered=true WHERE report_day=:d"),dict(d=r["report_day"]))
+    for r in incidents:
+        with identity.transaction() as c:
+            if not c.execute(text("SELECT uid FROM gb_identity.users WHERE uid=:u AND role='owner' AND active FOR SHARE"),dict(u=owner)).scalar():return
+            current=c.execute(text("""SELECT check_id FROM gb_identity.guardian_incidents WHERE incident_id=:id
+                AND critical_seen AND acknowledged_at IS NULL AND resolved_at IS NULL
+                AND (last_reminder_day IS NULL OR last_reminder_day<:day) FOR UPDATE"""),
+                dict(id=r["incident_id"],day=day)).scalar()
+            if current is None:continue
+            with workspace.workspace(owner) as w:
+                w.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:id,'system','critical','informational',:m) ON CONFLICT DO NOTHING"""),
+                    dict(u=owner,id="guardian:"+str(r["incident_id"])+":reminder:"+str(day),
+                         m="Unacknowledged critical incident: "+current))
+            c.execute(text("UPDATE gb_identity.guardian_incidents SET last_reminder_day=:day WHERE incident_id=:id"),
+                      dict(day=day,id=r["incident_id"]))
+
+def deliver_notices(identity,workspace):
+    """At-least-once bounded batch; stable IDs make retries idempotent.
+
+    No owner details in logs. Only the active system owner gets aggregate host
+    notices; never scan trader positions, accounts, or private run payloads.
+    """
+    with identity.transaction() as c:
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
+        if owner is None:return
+        rows=c.execute(text("""SELECT incident_id,check_id,severity,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
+            FROM gb_identity.guardian_incidents
+            WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
+            ORDER BY first_seen LIMIT 16""")).mappings().all()
+    for r in rows:
+        for phase in ("opened","critical","resolved"):
+            if r[phase+"_delivery"] or (phase=="resolved" and r["resolved_at"] is None) or (phase=="critical" and not r["critical_seen"]):continue
+            # Owner authorization is checked again and held during the scoped insert.
+            with identity.transaction() as c:
+                active=c.execute(text("""SELECT uid FROM gb_identity.users
+                    WHERE uid=:u AND role='owner' AND active FOR SHARE"""),dict(u=owner)).scalar()
+                if active is None:return
+                with workspace.workspace(owner) as w:
+                    w.execute(text("""INSERT INTO gb_private.notifications
+                        (owner_id,event_id,category,severity,execution_mode,message)
+                        VALUES(:u,:id,'system',:severity,'informational',:message) ON CONFLICT DO NOTHING"""),
+                        dict(u=owner,id="guardian:"+str(r["incident_id"])+":"+phase,
+                             severity="info" if phase=="resolved" else ("critical" if phase=="critical" else "warning"),
+                             message="System observation: "+r["check_id"]+" "+phase))
+                # Fixed identifiers, not external input.
+                column={"opened":"opened_delivery","critical":"critical_delivery","resolved":"resolved_delivery"}[phase]
+                c.execute(text("UPDATE gb_identity.guardian_incidents SET "+column+"=true WHERE incident_id=:id"),
+                          dict(id=r["incident_id"]))
+
+def main(argv=None):
+    from pg_provision import DEFAULT_DIR,credentials
+    from credential_vault import LocalVault
+    from pg_runtime import RuntimePool
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--runtime-dir",type=Path,default=DEFAULT_DIR)
+    p.add_argument("--pg-port",type=int,default=5433)
+    p.add_argument("--desk-port",type=int,default=8443)
+    p.add_argument("--interval",type=int,default=30)
+    args=p.parse_args(argv)
+    if not 15<=args.interval<=300 or not 1<=args.desk_port<=65535 or not 1<=args.pg_port<=65535:
+        p.error("invalid guardian bounds")
+    logging.basicConfig(level=logging.INFO)
+    stop=Event()
+    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
+    pools={};lock_fd=None;owns_lock=False
+    try:
+        import fcntl
+        directory=private_dir(args.runtime_dir)
+        lock_fd=os.open(directory/"guardian-observer.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 2
+        owns_lock=True
+        pw=credentials(LocalVault(args.runtime_dir),args.pg_port)
+        for service in ("identity","reader","workspace"):
+            pools[service]=RuntimePool(service,pw[service],port=args.pg_port,pool_size=1)
+        failures=0
+        while not stop.is_set():
+            write_heartbeat(directory,interval=args.interval,phase="sampling")
+            samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
+            for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
+            try:
+                record_cycle(pools["identity"],samples)
+                deliver_notices(pools["identity"],pools["workspace"])
+                record_daily_report(pools["identity"])
+                deliver_periodic(pools["identity"],pools["workspace"])
+                write_heartbeat(directory,interval=args.interval,phase="journal_ok")
+                failures=0
+            except Exception:
+                write_heartbeat(directory,interval=args.interval,phase="journal_unavailable")
+                failures=min(failures+1,5)
+                LOG.warning("Guardian journal or delivery unavailable; retrying with bounded backoff")
+            stop.wait(min(300,args.interval*2**failures))
+        return 0
+    except Exception:
+        LOG.error("Guardian configuration or runtime unavailable")
+        return 1
+    finally:
+        for pool in pools.values():pool.dispose()
+        try:
+            if owns_lock:write_heartbeat(directory,interval=args.interval,phase="stopped")
+        finally:
+            if lock_fd is not None:os.close(lock_fd)
+
+if __name__=="__main__":raise SystemExit(main())
