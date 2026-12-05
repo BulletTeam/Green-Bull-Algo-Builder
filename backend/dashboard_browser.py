@@ -57,6 +57,8 @@ def additional_viewports(browser,url,pages):
             page.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
             page.goto(url,wait_until='domcontentloaded')
             page.wait_for_function("META !== null && S !== null")
+            # The intentional cold-launch overlay is not a navigation obstruction.
+            expect(page.locator("#splash")).to_be_hidden(timeout=10000)
             for tab in pages:
                 page.evaluate("(t)=>showTab(t)",tab)
                 pane=page.locator('#t-'+tab)
