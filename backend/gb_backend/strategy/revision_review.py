@@ -28,7 +28,13 @@ def review(c,owner,strategy_id,revision):
             legs=[dict(action=leg["action"],option_type=leg["opt"],role=leg["role"],expiry=leg["exp"],
                        lots=leg["lots"],strike_mode=leg["strike"]["mode"],partial_targets=leg["tg"]["on"],
                        stop_mode=leg["sl"]["mode"],target_mode=leg["tp"]["mode"]) for leg in case["legs"]]
-            cases.append(dict(case_index=i,enabled=bool(case["on"]),trigger=case["trigger"],
+            original_legs=settings["cases"][i].get("legs") or []
+            notes=[]
+            if len(original_legs)==len(legs):
+                for raw,normalized in zip(original_legs,legs):
+                    if "lots" in raw and raw["lots"]!=normalized["lots"]:
+                        notes.append("Saved leg lots differ from normalized leg lots; inspect sizing before use.")
+            cases.append(dict(normalization_notes=notes,case_index=i,enabled=bool(case["on"]),trigger=case["trigger"],
                               entry_start=engine.hm_str(start),entry_end=engine.hm_str(end),legs=legs,
                               entry_conditions=sum(bool(x["on"]) for x in case["entry"]),
                               exit_conditions=sum(bool(x["on"]) for x in case["exit"]),
