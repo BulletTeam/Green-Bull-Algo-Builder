@@ -190,7 +190,7 @@ function clearResearch(){
  for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
-function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily'){
+function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily',onSelect=null){
  host.replaceChildren();cursor.textContent='';
  if(!bars?.length){host.textContent='No stored price observations';return;}
  const values=bars.map(b=>Number(b.close));
@@ -207,9 +207,15 @@ function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('re
  const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
  const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
  const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
- function select(i){const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');}
+ let selected=bars.length-1;
+ function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
- host.append(svg);select(bars.length-1);
+ if(onSelect){
+  svg.tabIndex=0;svg.setAttribute('aria-label','Stored close chart; click a point or use Left and Right to inspect evidence');
+  svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))),true);});
+  svg.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();select(e.key==='Home'?0:e.key==='End'?bars.length-1:Math.max(0,Math.min(bars.length-1,selected+(e.key==='ArrowLeft'?-1:1))),true);});
+ }
+ host.append(svg);select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
 }
 // Short-lived, one-shot intent warming of public stored historical research.
  // Never prefetch drawings, account data, orders, live data or credentials.

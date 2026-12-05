@@ -16,7 +16,7 @@ HTML = """
 <label>Timeframe<select id="labTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label>
 <label>Observations<select id="labWindow"><option>20</option><option>60</option><option selected>120</option></select></label>
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
-<div id="labChart"></div><output id="labCursor"></output><div id="labPanels"></div>
+<div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
 <dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
@@ -41,7 +41,8 @@ function clearLab(reset=false){
  labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
  $('labEvidence').hidden=true;$('labEvidenceStatus').textContent='';$('labEvidenceViews').replaceChildren();$('labSave').disabled=true;$('labExport').disabled=true;
  if($('labDetail').open)$('labDetail').close();
- for(const id of ['labStatus','labChart','labCursor','labPanels'])$(id).replaceChildren();
+ $('labXray').hidden=true;
+ for(const id of ['labStatus','labChart','labCursor','labXray','labPanels'])$(id).replaceChildren();
  if(reset){$('labForm').reset();labSourceControls();labComparison++;labLibraryRevision++;$('labCompareForm').reset();for(const id of ['labCompareStatus','labCompareResults','labLibraryStatus','labLibrary'])$(id).replaceChildren();$('labCompareForm').querySelector('button').disabled=false;$('labLibraryRefresh').disabled=false;}
 }
 function labPanel(title,note){
@@ -376,6 +377,25 @@ function labSourceControls(){
  $('labWindow').value=index?'5':'120';
 }
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
+function renderChartXray(r){
+ const host=$('labXray'),rows=r.advanced_evidence?.xray||[];
+ host.replaceChildren();host.hidden=!rows.length;
+ if(!rows.length){researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe);return;}
+ const pick=node('select',''),label=node('label','Inspect observation');pick.setAttribute('aria-label','X-Ray observation');
+ for(const [i,row] of rows.entries())pick.append(new Option(row.day,String(i)));
+ label.append(pick);const detail=node('div','');detail.setAttribute('aria-live','polite');
+ host.append(node('h4','Market X-Ray'),node('p','Select a chart point or date. Latest stored revisions, not a point-in-time claim.'),label,detail);
+ const inspect=(bar,i)=>{
+  const x=rows[i];detail.replaceChildren();if(!x||x.day!==bar.day){detail.textContent='Exact observation evidence unavailable';return;}
+  pick.value=String(i);detail.append(node('p',r.exchange+':'+r.symbol+' · '+r.timeframe+' · '+x.day+' · '+r.source),node('p','Source acquired '+(x.anatomy.fetched_at??'Unavailable')+' · Evidence SHA-256 '+r.evidence_sha256));
+  labTable(detail,['OHLC anatomy','Value'],Object.entries(x.anatomy));
+  labTable(detail,['Volume evidence','Value'],[['Relative to prior 20 observed bars',x.relative_volume20],['Prior observation count',x.prior_volume_samples],['Prior volume mean',x.prior_volume_mean]]);
+  labTable(detail,['Horizon observations','Start','End','Return (%)'],x.horizons.map(h=>[h.observations,h.start,h.end,h.return_pct]));
+  if(x.movement)for(const component of x.movement.components)detail.append(scanButton(component.name+': '+component.contribution_pp+' pp',()=>movementDetail(x.movement,component)));
+  else detail.append(node('p','No prior observation available for movement decomposition.'));
+ };
+ const select=researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe,inspect);pick.onchange=()=>select?.(Number(pick.value));
+}
 function renderLab(r){
  if(r.timeframe==='intraday'){
   $('labStatus').textContent=[r.symbol,r.source,r.observations+' stored minutes',r.sessions+' observed sessions',
@@ -404,7 +424,7 @@ function renderLab(r){
    quality.first_day&&quality.first_day+' to '+quality.last_day,
    quality.calendar_age_days!==null&&quality.calendar_age_days+' days since last observation'].filter(x=>x!==null&&x!==false).join(' · ');
  if(!id)return;
- researchChart(r.bars,$('labChart'),$('labCursor'),r.timeframe);
+ renderChartXray(r);
  const t=r.technical;
  const trend=labPanel('Technical & Trend Genesis','Support and resistance use the previous 20 observed lows and highs. The closing price tests that range. SMA uses closing prices and Wilder RSI uses 14 changes. The 90-observation trend fits log closes by least squares.');
  labTable(trend,['Measure','Value'],[

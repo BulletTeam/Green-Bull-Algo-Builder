@@ -26,6 +26,19 @@ class ResearchEvidenceTests(TestCase):
         self.assertEqual(sum(x["count"] for x in r["distribution"]["bins"]),19)
         self.assertFalse(r["distribution"]["calibrated"])
         self.assertEqual(len(r["timeline"]),20)
+    def test_chart_xray_exact_prefix_and_unknown_volume(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        source=rows(25);source[3]["volume"]=None
+        x=chart_xray(source)
+        self.assertEqual(len(x),25)
+        self.assertIsNone(x[0]["movement"])
+        self.assertIsNone(x[20]["relative_volume20"])
+        self.assertIsNotNone(x[24]["relative_volume20"])
+        for i,entry in enumerate(x):
+            self.assertEqual(entry,chart_xray(source[:i+1])[-1])
+            self.assertEqual(entry["anatomy"]["day"],source[i]["day"])
+            self.assertEqual(entry["anatomy"]["fetched_at"],source[i]["fetched_at"])
+        self.assertEqual(chart_xray([]),[])
     def test_dna_nonoverlap_and_canonical(self):
         source=rows(120)
         r=evidence(source,[])
