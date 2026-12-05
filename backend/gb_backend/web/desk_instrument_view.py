@@ -129,7 +129,7 @@ const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
 let researchRevision=0,researchData=null,researchRange=60;
 let storedRenderer=null,storedLayout=null,storedSaveBusy=false;
 function clearStoredHistory(){
- storedRenderer?.clearData();storedRenderer=null;storedLayout=null;storedSaveBusy=false;$('storedChart').replaceChildren();
+ storedRenderer?.dispose();storedRenderer=null;storedLayout=null;storedSaveBusy=false;$('storedChart').replaceChildren();
  $('storedAdvancedPanel').hidden=true;$('storedChartStatus').textContent='';$('storedDrawingStatus').textContent='';
  $('storedGPU').setAttribute('aria-pressed','false');storedDrawingControls();
 }
@@ -168,7 +168,7 @@ $('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU()
 $('storedSave').onclick=async()=>{
  if(!storedRenderer||!storedLayout||storedSaveBusy)return;
  const gen=epoch,rev=researchRevision,renderer=storedRenderer,layout=storedLayout;
- storedSaveBusy=true;storedDrawingControls();
+ storedSaveBusy=true;renderer.drawMode=null;renderer.anchor=null;storedDrawingControls();
  try{
   const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings:renderer.drawings});
   if(gen!==epoch||rev!==researchRevision||renderer!==storedRenderer)return;
