@@ -133,6 +133,8 @@ def research_minutes(pool, instrument, days, today):
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
                 last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
-                buckets=intraday_cycles(rows),bars=[dict(day=label(r['minute']), **{
+                buckets=intraday_cycles(rows),chart_minutes=[dict(start_ms=r['minute']*60000-19800000, **{
+                    k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
+                    for r in rows[-480:]],bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
