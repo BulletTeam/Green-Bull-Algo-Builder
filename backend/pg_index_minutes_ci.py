@@ -51,4 +51,9 @@ def exercise_minutes(pools,root):
     apply_plan(pools["ingest"],incomplete,report(incomplete)["sha256"])
     try:loader("BN");raise AssertionError("Incomplete session accepted")
     except Denied:pass
+    from pg_index_minutes import research_minutes
+    r=research_minutes(pools["reader"],"N50",5,today)
+    stress=r["stress_replay"]
+    assert stress["samples"]==480 and stress["counts"]["normal"]==480
+    assert not stress["live"] and not stress["execution_eligible"] and not stress["events"]
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
