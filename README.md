@@ -1344,3 +1344,16 @@ Candidates: GB-04-01/05/08/09/10/11, GB-05-03/04/07 and GB-06-03. Added exact co
 ### Current-main integration
 
 Original #182 exact head 06f793ea9cbe8fc342b236ef25a0c26f11d0d6bc passed Integrated 47544322038 and Android 47544322077/47544315464. Preserve independent main changes, including canonical schedule-based transaction cost and Paper wiring. Workspace hypothetical cost and selected-run adverse slippage reuse the canonical execution cost math; missing statutory components and actual fees remain unknown. Fresh merged-tree CI and acceptance required; no checklist promotion or production trade.
+
+## Verified market research integration — 2026-12-05
+
+Merged [PR #182](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/182) at `222b14449192de15e43baf3dd71cfe94747c496c`; exact tested head `dce1652591b4acf9432e8df36875069047990c0b`, identical Git tree `d5f2720342689d8ec660785914e5590290887791`. [Integrated CI 47547542632](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47547542632) PASS (Python 3.11 and 3.13, mobile Chromium, Mongo recovery, real disposable PostgreSQL integration); [Android CI 47547542649](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47547542649) PASS. Fixed obsolete 18-page mobile assertion to check the exact 17 canonical destinations and exercise the V4 advisor in the single GB AI page. No production deployment or real provider certification.
+
+Accepted research-tool scope:
+- GB-04-01: signed market equations, ratios, normalized comparisons and explicit algebraic inversion with exact common-date observations; authenticated Workspace registry, validated assumptions, PostgreSQL API and mobile browser equation recalculation and evidence chart.
+- GB-04-09: reported P/E/P/B ratio observations and positive-sample quartile bands, earnings facts and source/acquisition provenance; unit, PostgreSQL and browser evidence. Unknown publication dates and insufficient ratio samples stay unavailable; not predicted valuation targets.
+- GB-04-10: retrospective financial-event replay with separate reported publication/acquisition dates, prior close, same-day timing uncertainty and strictly after-event observation series; unit, PostgreSQL and browser evidence. Broader corporate/macro event-source coverage stays in GB-01-08.
+
+The following remain OPEN: GB-04-05 and GB-04-08 (complete end-to-end synthetic/straddle chart and parity-monitor acceptance, including observed quote limitations); GB-05-03/04/07 (real authorized historical contract/OI evidence; completed candle closes are not tick LTP); GB-06-03 (comparative/synthetic/straddle integration into the canonical Advanced Chart Terminal, not only Workspace numeric plots). GB-04-11 was already owner-approved for Paper scope; do not count it twice. No live trade or broker credential changes. Next dependency: complete the remaining chart and derivative acceptance within the existing architecture, and verify authorized provider inputs where necessary.
+
+Current checklist: 44/181 checked, 137 open (41 prior checks including the owner-approved Paper cost item plus three verified research tools). Exact implementation CI is cited above; subsequent main push CI is separate.
