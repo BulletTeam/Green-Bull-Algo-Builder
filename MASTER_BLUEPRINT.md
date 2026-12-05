@@ -116,7 +116,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
 - [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
 - [ ] **GB-04-10** — Market Event Replay.
-- [ ] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics.
+- [x] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics. (Owner-approved on locally tested code, commit 17db874: Paper-ledger scope; exact-head GitHub CI not yet run; Live/backtest cost views not included.)
 - [x] **GB-04-12** — Capital Stress Test.
 - [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
 
@@ -462,3 +462,8 @@ Verified research-tool implementation count: 40/181, not a claim of real provide
 ## Market analytics research batch (2026-12-05)
 
 Candidates: GB-04-01/05/08/09/10/11, GB-05-03/04/07 and GB-06-03. Added exact common-date signed price equations, ratios, base-100 comparisons and algebraic inversion; selected-leg same-strike/expiry modeled straddle and signed exposure plots using the existing pricing implementation; bounded reported financial ratios, earnings and strict before/after filing/acquisition replay; explicit cost assumptions and owner-selected fill evidence without invented actual fees; authenticated Groww historical expiry/contract selection and completed-minute candles using the existing verified-account session transport. Historical model-vs-close residuals, OI changes across consecutive minutes, matched CE/PE straddle/parity, selected-strike OI candidate levels and prior-level touch/next-close reversal outcomes are labeled retrospective, not forecasts. The shared numeric plot renderer distinguishes derived/model series from actual candles; no new candle engine, live order or production migration. Missing contracts, OI, observed tick LTP, fees, session/calendar verification and lot/tick evidence remain unavailable. Historical provider contract and OI schema reference: https://groww.in/trade-api/docs/curl/backtesting. Real provider access/entitlement and actual device testing have not been independently exercised. Local targeted tests: 48 pass (17 Lab, 5 workbench, 8 Groww candle, 18 research); two Chromium suites pass with explicitly synthetic fixtures; Python compileall and diff check pass. New real PG financial/equation/cost API checks and fixture browser regression included in Integrated workflow. Exact-head CI and acceptance review required; canonical tracker stays 40/181 until verified.
+
+
+### Current-main integration
+
+Original #182 exact head 06f793ea9cbe8fc342b236ef25a0c26f11d0d6bc passed Integrated 47544322038 and Android 47544322077/47544315464. Preserve independent main changes, including canonical schedule-based transaction cost and Paper wiring. Workspace hypothetical cost and selected-run adverse slippage reuse the canonical execution cost math; missing statutory components and actual fees remain unknown. Fresh merged-tree CI and acceptance required; no checklist promotion or production trade.

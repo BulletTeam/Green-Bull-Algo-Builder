@@ -12,7 +12,6 @@ const PAGES = [
   ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
   ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
   ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
-  ['ai', 'GB AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
   ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
   ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
   ['data', 'Data Manager', 'System', 'data', 'renderData', 1],
@@ -28,7 +27,7 @@ const QUICK_TABS = Object.freeze({
   stock:['mchart','fund','scan','pf','sai'],
   mchart:['stock','scan','intel','build','sai'],
   intel:['scan','mchart','stock','fund','sai'],
-  sai:['stock','mchart','fund','scan','ai'],
+  sai:['stock','mchart','fund','scan','build'],
   fund:['stock','mchart','pf','scan','sai'],
   pf:['pfa','stock','mchart','alerts','scan'],
   pfa:['pf','stock','fund','mchart','sai'],
@@ -62,7 +61,7 @@ function renderQuickTabs(t){
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
-  ai: ['GB AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
+  sai: ['GB AI', 'প্রশ্নোত্তর, স্ট্র্যাটেজি যাচাই ও অর্ডার-প্রস্তাব — একটিই সহকারী', 'ai'],
   paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
   pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
   data: ['Data Manager', 'ডেটাসেট, কভারেজ ও গুণমান', 'data'],
@@ -74,6 +73,7 @@ function pgHead(t) {
 }
 function showTab(t) {
   if(t==='tune')t='res';
+  if (t === 'ai') { GBAI.sub = 'advisor'; t = 'sai'; }          // পুরনো লিংক: অ্যাডভাইজার এখন GB AI-র উপ-ট্যাব
   const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });

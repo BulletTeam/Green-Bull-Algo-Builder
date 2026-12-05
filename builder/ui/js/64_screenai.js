@@ -1,4 +1,5 @@
 /* ---------- Omni-AI: সবপাতার জন্য একক সহকারী (ড্রয়ার) + পূর্ণ-পর্দার Screen AI ---------- */
+const GBAI = {sub: 'chat'};
 const OMNI = {log: [], busy: false, open: false, prefill: ''};
 const OMNI_VERDICT = {BUY_NOW: ['এন্ট্রি-যোগ্য', 'up'], SELL_NOW: ['বিক্রয়-কাঠামো', 'up'], BUY_ON_PULLBACK: ['পুলব্যাকে এন্ট্রি', 'warn'], HOLD: ['হোল্ড', 'neu'], TRAIL: ['ট্রেইল-SL', 'info'], BOOK_PARTIAL: ['আংশিক বুক', 'info'],
   EXIT: ['প্রস্থান', 'dn'], AVOID: ['এড়িয়ে চলুন', 'dn'], NO_TRADE: ['ট্রেড নয়', 'neu'], GUIDE: ['নির্দেশিকা', 'neu'], AUDIT: ['নিরীক্ষা', 'info']};
@@ -10,11 +11,11 @@ const OMNI_CHIPS = {
   paper: ['আমার ট্রেডিং-আচরণ যাচাই', 'টিল্ট বলতে কী বোঝায়'], pre: ['লাইব্রেরি থেকে স্ট্র্যাটেজি কীভাবে লোড করব'], data: ['ডেমো থেকে লাইভ ডেটায় কীভাবে যাব'], alerts: ['অ্যালার্ট কীভাবে সেট করব'],
   profile: ['LLM Key কোথায় দেব'], settings: ['সেটিংসে কী কী বদলানো যায়'], sai: ['আমার ট্রেডিং-আচরণ যাচাই', 'পোর্টফোলিওর ঝুঁকি যাচাই']};
 function collectAIContext() {
-  const c = {active_tab: CUR_TAB, lang: (typeof LP !== 'undefined' && LP.lang) || 'bn'};
+  const c = {active_tab: (CUR_TAB === 'sai' && GBAI.sub === 'advisor') ? 'ai' : CUR_TAB, lang: (typeof LP !== 'undefined' && LP.lang) || 'bn'};
   try { if (CUR_TAB === 'stock') c.symbol = SK.sym; else if (CUR_TAB === 'mchart') c.symbol = MC.sym; else if (CUR_TAB === 'fund' && typeof FD !== 'undefined' && FD.sym) c.symbol = FD.sym; } catch (e) {}
   try { c.instrument_type = (META && META.info && META.info.name) ? 'FNO' : ''; c.instrument = INAME(); } catch (e) {}
   try { c.settings_snapshot = {cases: (S.cases || []).map(x => ({name: x.name, action: x.action, opt: x.opt, legs: (x.legs || []).length}))}; } catch (e) {}
-  if (OMNI.advisor && CUR_TAB === 'ai') c.advisor = OMNI.advisor;
+  if (OMNI.advisor && CUR_TAB === 'sai' && GBAI.sub === 'advisor') c.advisor = OMNI.advisor;
   try { if (LAST && LAST.stats && LAST.stats.all) { const a = LAST.stats.all; c.last_backtest = {n: a.n, net: a.net, dd: a.dd, dd_pct: a.dd_pct, pf: a.pf, win: a.win}; } } catch (e) {}
   return c;
 }
@@ -23,18 +24,44 @@ function omniHighlight(sel) {
 }
 function omniDo(a) {
   try {
-    if (a.type === 'navigate') { closeOmniAI(); showTab(a.tab); omniHighlight(a.highlight); }
+    if (a.type === 'navigate') { closeOmniAI(); if (a.sub) GBAI.sub = a.sub; showTab(a.tab); omniHighlight(a.highlight); }
     else if (a.type === 'open_stock') { closeOmniAI(); SK.sym = a.sym; showTab('stock'); }
+    else if (a.type === 'propose_order') { orderConfirm(a.order); }
     else if (a.type === 'apply_settings') { (a.patches || []).forEach(p => setp(p.path, p.value)); persist(); renderBuild(); toastMsg('সেটিং প্রয়োগ হয়েছে (' + a.patches.length + ' পরিবর্তন)'); }
     else if (a.type === 'load_case') { S.cases.push(a.case); persist(); renderBuild(); closeOmniAI(); showTab('build'); toastMsg('Case লোড হয়েছে: ' + (a.case.name || '')); }
     else if (a.type === 'run_job') {
       closeOmniAI();
       if (a.kind === 'run') { showTab('build'); $('#run').click(); }
-      else if (a.kind === 'advise_v4') { showTab('ai'); if (typeof runAdviseV4 === 'function') runAdviseV4(); }
+      else if (a.kind === 'advise_v4') { GBAI.sub = 'advisor'; showTab('sai'); if (typeof runAdviseV4 === 'function') runAdviseV4(); }
       else if (a.kind === 'stress') showTab('res');
       else if (a.kind === 'portfolio') showTab('pf');
     }
   } catch (e) { toastMsg('অ্যাকশন সম্পন্ন করা যায়নি: ' + e); }
+}
+/* অর্ডার-প্রস্তাব: AI শুধু প্রস্তাব দেয়। ব্যবহারকারী এখানে নিশ্চিত করলে বিদ্যমান পেপার-অর্ডার API চলে (রিস্ক-গার্ড, ডেমো-ব্লক ও idempotency সহ)। */
+function orderConfirm(o) {
+  const old = $('#omord'); if (old) old.remove();
+  const rid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'ai' + Date.now() + Math.random().toString(16).slice(2);
+  let busy = false;
+  const row = (k, v) => h('tr', {}, h('td', {}, k), h('td', {}, v == null || v === '' ? '—' : v));
+  const close = () => { const e = $('#omord'); if (e) e.remove(); };
+  const go = h('button', {class: 'btn p ' + o.side.toLowerCase(), on: {click: async () => {
+    if (busy) return; busy = true; go.disabled = true; go.textContent = 'পাঠানো হচ্ছে…';
+    try {
+      const body = {sym: o.sym, side: o.side, qty: o.qty, otype: o.otype, product: o.product, price: o.price, trigger: o.trigger, sl: o.sl, target: o.target, note: 'GB AI প্রস্তাব, ব্যবহারকারী-নিশ্চিত', request_id: rid};
+      const r = await pmApi('order', body);
+      if (!r.ok || !r.order) throw new Error(r.error || 'অর্ডার গৃহীত হয়নি');
+      toastMsg(o.side + ' ' + o.sym + ' · ' + r.order.status + ' (সিমুলেটেড)'); close();
+      if (CUR_TAB === 'paper' && typeof renderPaperPage === 'function') renderPaperPage();
+    } catch (e) { toastMsg(String(e.message || e)); busy = false; go.disabled = false; go.textContent = 'নিশ্চিত করুন — পেপার অর্ডার'; }
+  }}}, 'নিশ্চিত করুন — পেপার অর্ডার');
+  const m = h('div', {id: 'omord', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'অর্ডার নিশ্চিতকরণ'}, h('div', {class: 'obg', on: {click: close}}),
+    h('div', {class: 'opn2'}, h('b', {}, 'অর্ডার নিশ্চিতকরণ — পেপার (সিমুলেটেড)'),
+      h('table', {class: 'xray'}, h('tbody', {}, row('সিম্বল', o.sym), row('দিক', o.side), row('পরিমাণ', o.qty), row('ধরন', o.otype + (o.price ? ' @ ₹' + fmtN(o.price) : '')), row('প্রোডাক্ট', o.product), row('স্টপ-লস', o.sl ? '₹' + fmtN(o.sl) : null), row('টার্গেট', o.target ? '₹' + fmtN(o.target) : null), row('রেফারেন্স দাম', o.reference_ltp ? '₹' + fmtN(o.reference_ltp) + ' (সংরক্ষিত ক্লোজ)' : null))),
+      (o.warnings || []).map(w => h('div', {class: 'obanner warn'}, w)),
+      h('div', {class: 'note'}, 'এটি সিমুলেটেড পেপার-অর্ডার; আসল ব্রোকারে কিছু যায় না। রিস্ক-গার্ড বা ডেমো-ডেটা বাধা দিলে অর্ডার প্রত্যাখ্যাত হবে।'),
+      h('div', {class: 'oacts'}, go, h('button', {class: 'btn', on: {click: close}}, 'বাতিল'))));
+  document.body.append(m);
 }
 function fmtN(v) { return v == null ? '—' : (typeof v === 'number' ? v.toLocaleString('en-IN', {maximumFractionDigits: 2}) : String(v)); }
 function planGrid(ep) {
@@ -129,6 +156,9 @@ function closeOmniAI() { const d = $('#omni'); if (d) d.hidden = true; OMNI.open
 /* পূর্ণ-পর্দা পেজ (sai) — একই কথোপকথন-অবস্থা */
 function renderScreenAI() {
   const root = $('#t-sai'); root.innerHTML = '';
-  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI · Quant Analysis'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
+  const bar = tabs([['chat', 'সহকারী'], ['advisor', 'স্ট্র্যাটেজি অ্যাডভাইজার']], GBAI.sub, k => { GBAI.sub = k; renderScreenAI(); });
+  root.append(bar);
+  if (GBAI.sub === 'advisor') { const host = h('div', {}); root.append(host); renderAI(host); return; }
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি যাচাই, অ্যাপ-নির্দেশিকা এবং (আপনার নির্দেশে) পেপার-অর্ডার প্রস্তাব — একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
   omniPaint();
 }

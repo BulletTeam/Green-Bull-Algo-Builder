@@ -1,3 +1,19 @@
+## GB-04-11 wired into the Paper ledger — 2026-12-05
+
+Builder `84e1_txn_cost.py` (same math as the backend module; parity test) feeds `_charges` in `84e_paper_manual.py`: when a user saves a charge schedule (`/api/pm/costsched`, table `mp_cost_schedule`, source + effective date required, no built-in statutory rates), every open/close fill is charged per component with side-aware STT/stamp and GST; without a schedule the legacy flat+% charge is unchanged. Market orders record slippage vs the observed stored-quote reference in `mp_exec_quality` (`/api/pm/execq`); limit/stop fills have no observed reference and are excluded. Paper page has a new "Cost & Execution" tab (schedule form, KPIs, per-order table). Verified locally: `python3 -m unittest test_transaction_cost test_paper_integrity test_paper_cost_wiring` (33 pass; ledger reconciles to the paisa with a schedule), headless Chromium 1280/390 px (tab renders, saved payload correct, no page errors). Not done: Live-mode actual-fill costs, backtest cost view, Daily Trade Details cost summary, PostgreSQL/CI evidence. GB-04-11 ticked on 2026-12-05 at the owner's explicit instruction on locally tested code (no exact-head CI yet; Live/backtest cost views remain follow-ups).
+
+## GB-04-11 pure cost/execution-quality math (partial) — 2026-12-05
+
+Added `backend/gb_backend/execution/transaction_cost.py` + `backend/test_transaction_cost.py` (5 tests pass locally): Decimal fill cost from a caller-supplied schedule (source + effective date, no hardcoded statutory rates; missing components reported unknown, never zero), signed slippage bps, VWAP, implementation shortfall, cost drag. **Not wired** into Paper/Live ledgers, API or UI; no PostgreSQL/CI evidence. **GB-04-11 stays UNCHECKED.** Next: wire into the paper ledger/fills and add the Daily Trade Details cost view.
+
+## GB-07-01 Builder single-surface merge + order proposals — 2026-12-05
+
+Builder UI now has ONE GB AI surface: the `sai` page with sub-tabs (assistant / strategy advisor), the Omni drawer and the Home ask box all call `/api/ai/chat`; the separate `ai` tab is removed (`showTab('ai')` aliases to `sai` advisor). Manual has 18 tab entries. Product decision (user): GB AI may place orders when the user asks. Implemented as propose-then-confirm: the engine returns `order_proposal` / `propose_order` UI action only for real (non-demo) data; the user confirms in a modal, which calls the existing paper-order API (`/api/pm/order`, risk guard, demo block, idempotent request id). No live broker dispatch was added or changed in the Builder; backend live gates are untouched.
+
+Verification: `repo_t` scratch suites p4_ai, p6_order, p3_psy pass; headless Chromium at 1280/390 px (alias, sub-tabs, drawer, order modal single-submit, no horizontal scroll, no page errors). Builder pytest (non-sqlalchemy modules): 58 pass, 2 fail (`test_groww_paper_runtime` basket partial-target/roll tests) — fail identically before this change and before the 8db63e4 repair; `p1_eq` demo-universe assertion also fails on HEAD (DB-first empty universe). Not verified here: PostgreSQL CI, real market data/brokers.
+
+**GB-07-01 stays UNCHECKED**: the backend `gb_ai` v5 and the Builder GB AI are still two implementations; no exact-head CI evidence.
+
 # Green Bull — development handover and backlog
 
 ## Integrated research toolbox batch — 2026-12-05 candidate
@@ -918,3 +934,8 @@ Verified research-tool implementation count: 40/181, not a claim of real provide
 ## Market analytics research batch (2026-12-05)
 
 Candidates: GB-04-01/05/08/09/10/11, GB-05-03/04/07 and GB-06-03. Added exact common-date signed price equations, ratios, base-100 comparisons and algebraic inversion; selected-leg same-strike/expiry modeled straddle and signed exposure plots using the existing pricing implementation; bounded reported financial ratios, earnings and strict before/after filing/acquisition replay; explicit cost assumptions and owner-selected fill evidence without invented actual fees; authenticated Groww historical expiry/contract selection and completed-minute candles using the existing verified-account session transport. Historical model-vs-close residuals, OI changes across consecutive minutes, matched CE/PE straddle/parity, selected-strike OI candidate levels and prior-level touch/next-close reversal outcomes are labeled retrospective, not forecasts. The shared numeric plot renderer distinguishes derived/model series from actual candles; no new candle engine, live order or production migration. Missing contracts, OI, observed tick LTP, fees, session/calendar verification and lot/tick evidence remain unavailable. Historical provider contract and OI schema reference: https://groww.in/trade-api/docs/curl/backtesting. Real provider access/entitlement and actual device testing have not been independently exercised. Local targeted tests: 48 pass (17 Lab, 5 workbench, 8 Groww candle, 18 research); two Chromium suites pass with explicitly synthetic fixtures; Python compileall and diff check pass. New real PG financial/equation/cost API checks and fixture browser regression included in Integrated workflow. Exact-head CI and acceptance review required; canonical tracker stays 40/181 until verified.
+
+
+### Current-main integration
+
+Original #182 exact head 06f793ea9cbe8fc342b236ef25a0c26f11d0d6bc passed Integrated 47544322038 and Android 47544322077/47544315464. Preserve independent main changes, including canonical schedule-based transaction cost and Paper wiring. Workspace hypothetical cost and selected-run adverse slippage reuse the canonical execution cost math; missing statutory components and actual fees remain unknown. Fresh merged-tree CI and acceptance required; no checklist promotion or production trade.

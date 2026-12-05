@@ -159,11 +159,19 @@ def transaction_cost(assumptions):
     if type(qty) is not int or not 1<=qty<=1000000:raise ValueError('invalid quantity')
     ref=decimal(assumptions['reference_price'],'.0001',10000000);fill=decimal(assumptions['fill_price'],'.0001',10000000)
     fee=decimal(assumptions['brokerage'],0,1000000000);pct=decimal(assumptions['charges_pct'],0,100);extra=decimal(assumptions['extra_cost'],0,1000000000)
+    from gb_backend.execution.transaction_cost import fill_cost, slippage_bps
+    schedule={'source':'User-authored hypothetical scenario; not a tariff',
+              'effective_from':'not_applicable_hypothetical',
+              'rules':{'brokerage':{'flat':fee},'other':{'pct':pct,'sides':['SELL']}}}
+    costs=fill_cost(schedule,assumptions['side'],qty,fill)
+    bps=slippage_bps(assumptions['side'],ref,fill)
     sign=D(1) if assumptions['side']=='BUY' else D(-1)
-    slippage=sign*(fill-ref)*qty;turnover=fill*qty;charges=turnover*pct/100 if sign<0 else D(0)
-    return seal(dict(assumptions=assumptions,turnover=fmt(turnover),signed_slippage=fmt(slippage),slippage_bps=fmt(sign*(fill-ref)/ref*10000),
-        brokerage=fmt(fee),assumed_charges=fmt(charges),extra_cost=fmt(extra),total_cost=fmt(slippage+fee+charges+extra),
-        actual_fees=None,actual_fill=None,method='User-supplied single fill assumptions; signed adverse slippage plus explicit per-fill brokerage, sell-turnover charges (existing Builder convention) and additional cost. Not a verified fill, current statutory tariff, or broker invoice.'))
+    slippage=sign*(fill-ref)*qty
+    return seal(dict(assumptions=assumptions,turnover=fmt(costs['turnover']),signed_slippage=fmt(slippage),slippage_bps=fmt(bps),
+        brokerage=fmt(costs['components']['brokerage']),assumed_charges=fmt(costs['components']['other']),extra_cost=fmt(extra),
+        total_cost=fmt(slippage+costs['total']+extra),unknown_components=costs['unknown']+['gst'],
+        schedule_source=costs['source'],actual_fees=None,actual_fill=None,
+        method='User-supplied hypothetical fill. Canonical schedule math computes brokerage and generic sell charge; other statutory charges are unknown, not zero. Total includes signed adverse slippage and explicit additional cost only. Not a verified fill, current statutory tariff, or broker invoice.'))
 
 
 def execution_quality(chart, reference_prices):
@@ -194,7 +202,8 @@ def execution_quality(chart, reference_prices):
         ref=benchmarks.get(marker['id']);slippage=bps=None
         if ref is not None and side in ('buy','sell'):
             sign=D(1) if side=='buy' else D(-1)
-            slippage=sign*(premium-ref)*quantity;bps=sign*(premium-ref)/ref*10000
+            from gb_backend.execution.transaction_cost import slippage_bps
+            slippage=sign*(premium-ref)*quantity;bps=slippage_bps(side.upper(),ref,premium)
             covered_notional+=ref*quantity;cost+=slippage
         rows.append(dict(id=marker['id'],contract=marker['contract_label'],time_ms=marker['time_ms'],source=marker['source'],
             quantity=quantity,premium=fmt(premium),notional=fmt(notional),side=side,reference_price=fmt(ref),

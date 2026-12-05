@@ -40,7 +40,14 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertIsNone(r['bands'][1]['median'])
     def test_explicit_costs_and_verified_fill_scope(self):
         a=dict(side='SELL',quantity=10,reference_price='100',fill_price='99',brokerage='5',charges_pct='1',extra_cost='2')
-        self.assertEqual(Decimal(transaction_cost(a)['total_cost']),Decimal('26.9'))
+        from gb_backend.execution.transaction_cost import fill_cost
+        r=transaction_cost(a)
+        self.assertEqual(Decimal(r['total_cost']),Decimal('26.9'))
+        self.assertEqual(Decimal(r['slippage_bps']),100)
+        self.assertEqual(set(r['unknown_components']),{'stt','exchange','sebi','stamp','gst'})
+        self.assertIsNone(r['actual_fees'])
+        with patch('gb_backend.execution.transaction_cost.fill_cost', wraps=fill_cost) as canonical_cost:
+            transaction_cost(dict(a,side='BUY'));canonical_cost.assert_called_once()
         chart=dict(run_id='r',execution_mode='live',version=1,marker_source='groww_order_trade_observation',markers_truncated=False,markers=[dict(id='b:f',quantity=10,premium='99',contract_label='CE',time_ms=1000,source='broker')],execution_evidence=dict(markers=[dict(binding_id='b',fill_id='f',side='sell')]))
         r=execution_quality(chart,{'b:f':'100'});self.assertEqual(Decimal(r['signed_slippage']),10);self.assertIsNone(r['actual_fees']);self.assertEqual(r['benchmarked_fills'],1)
         with self.assertRaises(ValueError):execution_quality(chart,{'other':'100'})

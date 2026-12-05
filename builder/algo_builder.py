@@ -4532,6 +4532,123 @@ def _q_pm(q):
     with PM["lock"]:
         return [dict(r) for r in PM["db"].execute(q)]
 # ============================================================
+# Transaction cost + execution quality (GB-04-11). Same math as
+# backend/gb_backend/execution/transaction_cost.py; parity is enforced by
+# backend/test_transaction_cost.py. No statutory rate is hardcoded.
+# ============================================================
+from decimal import Decimal as _TcD, InvalidOperation as _TcInv
+
+tc_SIDES = ('BUY', 'SELL')
+tc_COMPONENTS = ('brokerage', 'stt', 'exchange', 'sebi', 'stamp', 'other')
+tc_BPS = _TcD(10000)
+
+
+def tc_d(v, name, lo=_TcD(0)):
+    if isinstance(v, bool) or v is None:
+        raise ValueError('invalid ' + name)
+    try:
+        x = _TcD(str(v))
+    except _TcInv:
+        raise ValueError('invalid ' + name) from None
+    if not x.is_finite() or x < lo:
+        raise ValueError('invalid ' + name)
+    return x
+
+
+def tc_rule(name, r):
+    if not isinstance(r, dict) or set(r) - {'pct', 'flat', 'cap', 'sides', 'gst'}:
+        raise ValueError('invalid rule ' + name)
+    if 'pct' not in r and 'flat' not in r:
+        raise ValueError('invalid rule ' + name)
+    sides = tuple(r.get('sides', tc_SIDES))
+    if not sides or any(s not in tc_SIDES for s in sides):
+        raise ValueError('invalid sides ' + name)
+    return (tc_d(r.get('pct', 0), name + ' pct'), tc_d(r.get('flat', 0), name + ' flat'),
+            None if r.get('cap') is None else tc_d(r['cap'], name + ' cap'), sides, bool(r.get('gst')))
+
+
+def tc_validate_schedule(s):
+    if not isinstance(s, dict) or not s.get('source') or not s.get('effective_from'):
+        raise ValueError('schedule needs source and effective_from')
+    rules = s.get('rules')
+    if not isinstance(rules, dict) or set(rules) - set(tc_COMPONENTS):
+        raise ValueError('invalid rules')
+    parsed = {k: tc_rule(k, v) for k, v in rules.items()}
+    gst = None if s.get('gst_pct') is None else tc_d(s['gst_pct'], 'gst_pct')
+    if gst is None and any(p[4] for p in parsed.values()):
+        raise ValueError('gst_pct required')
+    return parsed, gst
+
+
+def tc_fill_cost(schedule, side, qty, price):
+    """Cost of one fill. Returns components, total (known only) and unknowns."""
+    parsed, gst = tc_validate_schedule(schedule)
+    if side not in tc_SIDES:
+        raise ValueError('invalid side')
+    q, p = tc_d(qty, 'qty'), tc_d(price, 'price')
+    if q == 0 or p == 0:
+        raise ValueError('invalid fill')
+    turnover = q * p
+    comp, taxable = {}, _TcD(0)
+    for name in tc_COMPONENTS:
+        rule = parsed.get(name)
+        if rule is None:
+            continue
+        pct, flat, cap, sides, gst_on = rule
+        v = _TcD(0) if side not in sides else turnover * pct / 100 + flat
+        if cap is not None and v > cap:
+            v = cap
+        comp[name] = v
+        if gst_on:
+            taxable += v
+    if gst is not None:
+        comp['gst'] = taxable * gst / 100
+    unknown = [n for n in tc_COMPONENTS if n not in parsed]
+    total = sum(comp.values(), _TcD(0))
+    return {'turnover': turnover, 'components': comp, 'total': total, 'unknown': unknown,
+            'cost_bps': total / turnover * tc_BPS, 'source': schedule['source'],
+            'effective_from': schedule['effective_from']}
+
+
+def tc_slippage_bps(side, reference, fill):
+    """Signed adverse slippage in bps: positive means worse than reference."""
+    if side not in tc_SIDES:
+        raise ValueError('invalid side')
+    r, f = tc_d(reference, 'reference', _TcD('0.0000000001')), tc_d(fill, 'fill')
+    diff = f - r if side == 'BUY' else r - f
+    return diff / r * tc_BPS
+
+
+def tc_execution_quality(schedule, side, qty, reference, fills):
+    """fills: [(qty, price)]. Slippage vs reference, VWAP, shortfall and cost."""
+    q = tc_d(qty, 'qty', _TcD('0.0000000001'))
+    if not fills:
+        return {'status': 'no_fills', 'filled_qty': _TcD(0), 'unfilled_qty': q}
+    n, val, cost = _TcD(0), _TcD(0), _TcD(0)
+    unknown = None
+    for fq, fp in fills:
+        c = tc_fill_cost(schedule, side, fq, fp)
+        n += tc_d(fq, 'qty')
+        val += c['turnover']
+        cost += c['total']
+        unknown = c['unknown']
+    if n > q:
+        raise ValueError('overfilled')
+    vwap = val / n
+    ref = tc_d(reference, 'reference', _TcD('0.0000000001'))
+    sign = 1 if side == 'BUY' else -1
+    shortfall = sign * (vwap - ref) * n
+    return {'status': 'complete' if n == q else 'partial', 'filled_qty': n, 'unfilled_qty': q - n,
+            'vwap': vwap, 'tc_slippage_bps': tc_slippage_bps(side, ref, vwap),
+            'slippage_amount': shortfall, 'explicit_cost': cost,
+            'implementation_shortfall': shortfall + cost, 'unknown_components': unknown}
+
+
+def tc_round_trip_drag(gross_pnl, total_cost):
+    """Cost as share of gross P&L; None when gross P&L is not positive."""
+    g, c = tc_d(gross_pnl, 'gross_pnl', _TcD('-1e30')), tc_d(total_cost, 'total_cost')
+    return {'net_pnl': g - c, 'cost_drag_pct': (c / g * 100) if g > 0 else None}
+# ============================================================
 # Paper Trading (ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট) — সম্পূর্ণ সিমুলেটেড, কোনো ব্রোকার-কল নেই
 # * MARKET / LIMIT / SL / SL-M, ইকুইটি (CNC) ও ইন্ট্রাডে (MIS, ২০% মার্জিন, শর্টসহ)
 # * দাম: দৈনিক বন্ধ-দাম (Yahoo বিলম্বিত); পরের দিনের বার এলে তার হাই/লো দিয়ে পেন্ডিং অর্ডার/SL/টার্গেট ট্রিগার
@@ -4553,6 +4670,8 @@ def init_manual_paper(app_dir):
     CREATE TABLE IF NOT EXISTS mp_trades(id TEXT PRIMARY KEY, user_id TEXT, sym TEXT, side TEXT, qty INTEGER, entry REAL, exit_p REAL, entry_ts TEXT, exit_ts TEXT, pnl REAL, charges REAL, reason TEXT,
         product TEXT, note TEXT, tags TEXT, rating INTEGER, demo INTEGER);
     """)
+    db.execute("CREATE TABLE IF NOT EXISTS mp_cost_schedule(user_id TEXT PRIMARY KEY, schedule_json TEXT NOT NULL, updated TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS mp_exec_quality(order_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, ts TEXT NOT NULL, sym TEXT NOT NULL, side TEXT NOT NULL, qty INTEGER NOT NULL, ref_price REAL NOT NULL, fill_price REAL NOT NULL, slippage_bps REAL NOT NULL, slippage_amount REAL NOT NULL, explicit_cost REAL, cost_json TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS mp_requests(user_id TEXT, request_id TEXT, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(user_id,request_id))")
     db.execute("CREATE TABLE IF NOT EXISTS mp_risk(user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)), daily_loss_limit REAL CHECK(daily_loss_limit>0))")
     db.execute("CREATE INDEX IF NOT EXISTS mp_trades_risk_day ON mp_trades(user_id,exit_ts)")
@@ -4614,7 +4733,25 @@ def pm_last(sym):
     return {"ltp": prices[0], "hi": prices[1], "lo": prices[2], "day": dt.datetime.fromtimestamp(b[0], dt.timezone.utc).date().isoformat(), "demo": demo,"source":"demo" if demo else "stored_daily","live":False}
 
 
-def _charges(uid, turnover):
+def _cost_schedule(uid):
+    r = _q("SELECT schedule_json FROM mp_cost_schedule WHERE user_id=?", (uid,))
+    if not r:
+        return None
+    sch = json.loads(r[0]["schedule_json"])
+    return sch if sch.get("rules") else None
+
+
+def _cost_detail(uid, side, qty, px):
+    """Schedule-based breakdown for one fill, or None when the user has no schedule."""
+    sch = _cost_schedule(uid)
+    return tc_fill_cost(sch, side, qty, px) if sch else None
+
+
+def _charges(uid, turnover, side=None, qty=None, px=None):
+    if side and qty and px:
+        d = _cost_detail(uid, side, qty, px)
+        if d is not None:
+            return float(d["total"])
     p = STORE.get_profile_secret(uid)["prefs"]
     fee=float(p.get("default_brokerage") or 0)
     rate=float(p.get("default_charges_pct") or 0)
@@ -4638,7 +4775,7 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
     """পজিশনের qty অংশ px-এ বন্ধ → ট্রেড রেকর্ড + ক্যাশ"""
     long = pos["qty"] > 0
     pnl = (px - pos["avg"]) * qty if long else (pos["avg"] - px) * qty
-    ch = _charges(uid, qty * px)
+    ch = _charges(uid, qty * px, "SELL" if long else "BUY", qty, px)
     basis=pos.get("entry_fee")
     allocated=basis*qty/abs(pos["qty"]) if basis is not None else None
     # Entry fee was already debited at open; attribute it to closed P&L,
@@ -4650,9 +4787,25 @@ def _close_part(uid, pos, qty, px, reason, order_note="", demo=False):
         _x("DELETE FROM mp_positions WHERE user_id=? AND sym=? AND product=?", (uid, pos["sym"], pos["product"]))
     else:
         _x("UPDATE mp_positions SET qty=?,entry_fee=? WHERE user_id=? AND sym=? AND product=?", (nq, None if basis is None else max(0,basis-allocated), uid, pos["sym"], pos["product"]))
+    return ch
 
 
-def _fill(uid, o, px, demo):
+def _record_execq(uid, o, px, ref, cost):
+    """Execution-quality row for one filled market order; reference price must be observed."""
+    if ref is None or not math.isfinite(ref) or ref<=0:
+        return
+    side=o["side"]; qty=int(o["qty"])
+    bps=float(tc_slippage_bps(side,ref,px))
+    amt=float((1 if side=="BUY" else -1)*(tc_d(px,"px")-tc_d(ref,"ref"))*qty)
+    sch=_cost_schedule(uid)
+    detail=None
+    if sch:
+        d=tc_fill_cost(sch,side,qty,px)
+        detail=json.dumps({"components":{k:str(v) for k,v in d["components"].items()},"unknown":d["unknown"],"source":d["source"],"effective_from":d["effective_from"],"basis":"single fill of full order qty"})
+    _x("INSERT OR REPLACE INTO mp_exec_quality VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(o["id"],uid,_now(),o["sym"],side,qty,float(ref),float(px),bps,amt,float(cost),detail))
+
+
+def _fill(uid, o, px, demo, ref=None):
     """অর্ডার px-এ ফিল; নেটিং + মার্জিন-চেক। ব্যর্থ হলে REJECTED"""
     sym, prod, qty = o["sym"], o["product"], int(o["qty"])
     sgn = 1 if o["side"] == "BUY" else -1
@@ -4674,21 +4827,23 @@ def _fill(uid, o, px, demo):
     projected_cash=acct["cash"]
     projected_margin=_margin_used(uid)
     if close_qty:
-        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px)
+        projected_cash+=(px-pos["avg"])*close_qty*(1 if pos["qty"]>0 else -1)-_charges(uid,close_qty*px,"SELL" if pos["qty"]>0 else "BUY",close_qty,px)
         projected_margin-=close_qty*pos["avg"]*PM_MARGIN[prod]
     if opening and sgn<0 and prod=="CNC":
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("CNC short sale not allowed",o["id"]))
         return
-    ch=_charges(uid,opening*px) if opening else 0
+    ch=_charges(uid,opening*px,o["side"],opening,px) if opening else 0
     need=opening*px*PM_MARGIN[prod]+ch
     avail=projected_cash-projected_margin
     if opening and need>avail+1e-6:
         _x("UPDATE mp_orders SET status='REJECTED',note=? WHERE id=?",("Insufficient simulated margin including charges",o["id"]))
         return
+    paid=0.0
     if close_qty:
-        _close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
+        paid+=_close_part(uid,pos,close_qty,px,"ORDER",demo=demo)
         if not opening:
             _x("UPDATE mp_orders SET status='FILLED',fill_price=?,fill_ts=?,demo=? WHERE id=?",(px,_now(),int(bool(demo)),o["id"]))
+            _record_execq(uid,o,px,ref,paid)
             return
         pos=None
     qty=opening
@@ -4703,6 +4858,7 @@ def _fill(uid, o, px, demo):
     if o["sl"] or o["target"]:
         _x("UPDATE mp_positions SET sl=COALESCE(?,sl), target=COALESCE(?,target) WHERE user_id=? AND sym=? AND product=?", (o["sl"], o["target"], uid, sym, prod))
     _x("UPDATE mp_orders SET status='FILLED', fill_price=?, fill_ts=?,demo=? WHERE id=?", (px, _now(),int(bool(demo)), o["id"]))
+    _record_execq(uid,o,px,ref,paid+ch)
 
 
 def pm_tick(uid):
@@ -4940,7 +5096,7 @@ def _pm_api(path, b, uid):
         o = _q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if ot == "MARKET":
             sp = _slip(uid) / 100.0
-            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"])
+            _fill(uid, o, L["ltp"] * (1 + sp if side == "BUY" else 1 - sp), L["demo"], ref=L["ltp"])
         order=_q("SELECT * FROM mp_orders WHERE id=?", (oid,))[0]
         if order["status"]=="REJECTED":
             return {"ok":False,"error":order["note"] or "Order rejected","order":order}
@@ -4977,6 +5133,23 @@ def _pm_api(path, b, uid):
     if path == "journal":
         _x("UPDATE mp_trades SET note=?, tags=?, rating=? WHERE id=? AND user_id=?", (str(b.get("note", ""))[:1000], str(b.get("tags", ""))[:200], int(b.get("rating") or 0), b.get("id"), uid))
         return {"ok": True}
+    if path == "costsched":
+        if "schedule" in b:
+            sch=b["schedule"]
+            if sch in (None,{}):
+                _x("DELETE FROM mp_cost_schedule WHERE user_id=?",(uid,))
+            else:
+                tc_validate_schedule(sch)
+                _x("INSERT OR REPLACE INTO mp_cost_schedule VALUES(?,?,?)",(uid,json.dumps(sch,sort_keys=True),_now()))
+        return {"ok":True,"schedule":_cost_schedule(uid),"basis":"user-supplied schedule; no statutory rate is built in"}
+    if path == "execq":
+        rows=_q("SELECT * FROM mp_exec_quality WHERE user_id=? ORDER BY ts DESC LIMIT 200",(uid,))
+        n=len(rows); tq=sum(r["qty"] for r in rows)
+        wavg=(sum(r["slippage_bps"]*r["qty"] for r in rows)/tq) if tq else None
+        return {"ok":True,"orders":n,"qty_weighted_slippage_bps":wavg,"total_slippage_amount":sum(r["slippage_amount"] for r in rows) if n else None,
+                "total_explicit_cost":sum(r["explicit_cost"] or 0 for r in rows) if n else None,
+                "schedule":bool(_cost_schedule(uid)),"rows":rows,
+                "scope":"market orders with an observed stored-quote reference only; limit/stop fills have no reference and are not included"}
     if path == "settings":
         _x("UPDATE mp_account SET allow_demo=? WHERE user_id=?", (1 if b.get("allow_demo") else 0, uid))
         return {"ok": True}
@@ -9617,11 +9790,13 @@ def auto_postmortem_to_memory(uid, session_or_bt, regime_tag=""):
 # =====================================================================
 #  GB-QAI v4 · অ্যাপ-ম্যানুয়াল ও UI-অ্যাকশন
 #  ১৯টি ট্যাবের কাঠামোবদ্ধ গাইড, বাংলা/English/Banglish সার্চ, এবং AI যে UI-অ্যাকশন পাঠাতে পারে তার যাচাই।
-#  ব্রোকার-অর্ডার সংক্রান্ত কোনো অ্যাকশন-ধরন এখানে নেই: AI কখনও অর্ডার পাঠায় না।
+#  অর্ডার: AI নিজে কখনও অর্ডার পাঠায় না। শুধু ব্যবহারকারীর স্পষ্ট অনুরোধে "propose_order" প্রস্তাব তৈরি হয়;
+#  UI-তে ব্যবহারকারী নিশ্চিত করলে বিদ্যমান পেপার-অর্ডার API (/api/pm/order, রিস্ক-গার্ড ও ডেমো-ব্লকসহ) চলে।
 # =====================================================================
 
-AI_TABS = ("home", "scan", "stock", "mchart", "intel", "sai", "fund", "pf", "pfa", "build", "res", "tune", "ai", "paper", "pre", "data", "alerts", "profile", "settings")
-AI_ACTION_TYPES = ("navigate", "open_stock", "apply_settings", "run_job", "load_case")
+AI_TABS = ("home", "scan", "stock", "mchart", "intel", "sai", "fund", "pf", "pfa", "build", "res", "tune", "paper", "pre", "data", "alerts", "profile", "settings")
+AI_ACTION_TYPES = ("navigate", "open_stock", "apply_settings", "run_job", "load_case", "propose_order")
+AI_ORDER_TYPES = ("MARKET", "LIMIT", "SL", "SL-M")
 AI_JOB_KINDS = ("run", "advise_v4", "stress", "portfolio")
 AI_PATCH_ROOTS = ("general.", "cases.", "ind.")
 
@@ -9657,11 +9832,11 @@ AI_MANUAL = [
        ["১. Market Intelligence খুলুন।", "২. Global Markets-এ সূচকের পরিবর্তন দেখুন।", "৩. News ট্যাবে প্রাসঙ্গিক শিরোনাম খুঁজুন।"],
        ["নিউজ খালি: নিউজ-সোর্স অনুপলব্ধ বা DEMO মোড।"],
        "intel ইন্টেলিজেন্স news নিউজ global গ্লোবাল fii dii economy অর্থনীতি sector সেক্টর", [{"type": "navigate", "tab": "intel", "label": "Market Intelligence খুলুন"}]),
-    _m("sai", "GB AI", "GB AI", "Market", "পূর্ণ-পর্দার AI কথোপকথন; যেকোনো পাতা থেকে খোলা GB AI এখানে বড় করা যায়।",
-       ["প্রশ্ন-বক্স", "কনটেক্সট-চিপ", "ব্যাখ্যা/প্ল্যান কার্ড"],
-       ["১. GB AI বুল-বোতামে চাপুন।", "২. প্রশ্ন লিখুন, প্রয়োজনে কনটেক্সট-চিপ বাছুন।", "৩. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।"],
-       ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।"],
-       "screen ai স্ক্রিন এআই chat চ্যাট প্রশ্ন question omni সহকারী", [{"type": "navigate", "tab": "sai", "label": "GB AI খুলুন"}]),
+    _m("sai", "GB AI", "GB AI", "Market", "একটিই AI: প্রশ্নোত্তর (ইকুইটি/F&O প্ল্যান, পোর্টফোলিও, আচরণ, অ্যাপ-নির্দেশিকা) এবং স্ট্র্যাটেজি অ্যাডভাইজার (TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo, Promotion Gate)। প্রতিটি পাতা থেকে বুল-বোতামে ড্রয়ার হিসেবেও খোলে।",
+       ["সহকারী ট্যাব: প্রশ্ন-বক্স ও কনটেক্সট-চিপ", "অ্যাডভাইজার ট্যাব: Case, শর্ত-বক্স, বিশ্লেষণ চালান", "Promotion Gate (VERIFIED / SANDBOX / REJECTED)", "অর্ডার-প্রস্তাব নিশ্চিতকরণ (পেপার)", "সুপারিশ প্রয়োগ"],
+       ["১. বুল-বোতাম বা GB AI পাতা খুলুন; প্রশ্ন লিখুন বা চিপ বাছুন।", "২. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।", "৩. স্ট্র্যাটেজি যাচাইয়ে আগে Algo Builder-এ একটি Case ঠিক করুন, তারপর অ্যাডভাইজার ট্যাবে শর্ত লিখে (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত) বিশ্লেষণ চালান।", "৪. VERIFIED/SANDBOX হলে সুপারিশ প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।", "৫. অর্ডার চাইলে সিম্বল ও পরিমাণসহ লিখুন (যেমন: RELIANCE ১০ শেয়ার কিনে দাও); প্রস্তাব নিশ্চিত করলেই কেবল পেপার-অর্ডার যায়।"],
+       ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।", "ডেমো ডেটায় কোনো রায় বা অর্ডার-প্রস্তাব আসে না: Data Manager-এ লাইভ উৎস চালু করুন।", "স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
+       "gb ai জিবি এআই screen ai স্ক্রিন chat চ্যাট প্রশ্ন question সহকারী advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ analysis বিশ্লেষণ order অর্ডার", [{"type": "navigate", "tab": "sai", "label": "GB AI খুলুন"}]),
     _m("fund", "ফান্ডামেন্টাল রিসার্চ", "Fundamental Research", "Market", "আর্থিক অনুপাত, সেক্টর-তুলনা ও মূল্যায়ন।",
        ["স্টক-নির্বাচন", "অনুপাত-কার্ড (ROE, D/E, P/E, রাজস্ব-বৃদ্ধি, মার্জিন)", "সেক্টর-তুলনা"],
        ["১. Fundamental Research খুলুন।", "২. স্টক বাছুন।", "৩. সেক্টর-তুলনায় নিজের স্টকের অবস্থান দেখুন।"],
@@ -9692,11 +9867,6 @@ AI_MANUAL = [
        ["১. Strategy Optimizer-এ প্যারামিটার ও পরিসর বাছুন।", "২. টিউনিং চালান চাপুন।", "৩. স্থিতিশীল (চারপাশের মানও ভালো) অঞ্চল বাছুন; একক সর্বোচ্চ বিন্দু নয়।"],
        ["ফল অস্থির: নমুনা কম বা অতি-সূক্ষ্ম গ্রিড; পরিসর সরল করুন।"],
        "tune optimizer অপটিমাইজার sweep সুইপ parameter প্যারামিটার walk forward optimize টিউন", [{"type": "navigate", "tab": "tune", "label": "Optimizer খুলুন"}]),
-    _m("ai", "GB AI অ্যাডভাইজার", "GB AI Advisor", "Strategy", "TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo ও প্রমোশন-গেট।",
-       ["AI বিশ্লেষণ চালান", "শর্ত-বক্স (ড্রডাউন সীমা, স্থির/বন্ধ নিয়ম)", "Promotion Gate", "প্রোফাইল (Safe / Balanced / Aggressive)", "সুপারিশ প্রয়োগ"],
-       ["১. আগে Algo Builder-এ একটি Case ঠিক করুন।", "২. GB AI Advisor-এ শর্ত লিখুন (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত)।", "৩. বিশ্লেষণ চালান এবং Promotion Gate দেখুন।", "৪. VERIFIED/SANDBOX হলে প্রোফাইল প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।"],
-       ["স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
-       "ai advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ", [{"type": "navigate", "tab": "ai", "label": "GB AI Advisor খুলুন"}]),
     _m("paper", "পেপার ট্রেডিং", "Paper Trading", "Strategy", "ভার্চুয়াল ট্রেডিং (ম্যানুয়াল ও অ্যালগো)। আসল ব্রোকার-অর্ডার কখনও যায় না।",
        ["অর্ডার-টিকেট", "পজিশন ও P&L", "জার্নাল", "রিস্ক-সেটিং", "সাইকোলজি/টিল্ট স্ট্রিপ"],
        ["১. Paper Trading খুলে মূলধন নির্ধারণ করুন।", "২. অর্ডার-টিকেটে সিম্বল, পরিমাণ, SL ও টার্গেট দিন।", "৩. জার্নালে প্রতিটি ট্রেডের কারণ লিখুন।", "৪. টিল্ট স্ট্রিপের কুলডাউন-সতর্কতা মানুন।"],
@@ -9803,6 +9973,34 @@ def _ai_patch_ok(p):
     return isinstance(v, (int, float, str, bool)) or v is None
 
 
+def _ai_order_ok(p):
+    """অর্ডার-প্রস্তাব যাচাই (কার্যকর নয়): সিম্বল, দিক, পূর্ণসংখ্যা পরিমাণ, ধরন, সসীম ধনাত্মক দাম। অবৈধ হলে None"""
+    if not isinstance(p, dict):
+        return None
+    sym = str(p.get("sym") or "").upper().strip()
+    if not re.fullmatch(r"[A-Z0-9&^.\-]{1,20}", sym) or p.get("side") not in ("BUY", "SELL"):
+        return None
+    q = p.get("qty")
+    if isinstance(q, bool) or not isinstance(q, (int, float)) or q != int(q) or not 1 <= q <= 10000000:
+        return None
+    ot, prod = p.get("otype", "MARKET"), p.get("product", "MIS")
+    if ot not in AI_ORDER_TYPES or prod not in ("MIS", "CNC"):
+        return None
+    o = {"sym": sym, "side": p["side"], "qty": int(q), "otype": ot, "product": prod, "mode": "paper"}
+    for k in ("price", "trigger", "sl", "target"):
+        v = p.get(k)
+        if v in (None, "", 0):
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            return None
+        o[k] = float(v)
+    if ot in ("LIMIT", "SL") and "price" not in o or ot in ("SL", "SL-M") and "trigger" not in o:
+        return None
+    o["warnings"] = [str(w)[:200] for w in (p.get("warnings") or [])][:6]
+    o["reference_ltp"] = float(p["reference_ltp"]) if isinstance(p.get("reference_ltp"), (int, float)) and not isinstance(p.get("reference_ltp"), bool) and math.isfinite(p["reference_ltp"]) else None
+    return o
+
+
 def build_ui_actions(intent, active_tab, payload=None):
     """AI-র অনুরোধ → যাচাই-করা UI-অ্যাকশন তালিকা। শুধু navigate/open_stock/apply_settings/run_job/load_case। অর্ডার-সম্পর্কিত কিছু নেই।
     intent: 'navigate:<tab>' | 'open_stock' | 'apply_settings' | 'run_job' | 'load_case' | 'guide' (active_tab-এর default_actions)"""
@@ -9811,10 +10009,15 @@ def build_ui_actions(intent, active_tab, payload=None):
     kind, _, arg = intent.partition(":")
     out = []
     if kind in ("navigate", "guide"):
-        tab = arg or payload.get("tab") or active_tab
+        tab, _, sub = (arg or payload.get("tab") or active_tab or "").partition(":")
+        if tab == "ai":                                     # পুরনো নাম: অ্যাডভাইজার এখন GB AI-র উপ-ট্যাব
+            tab, sub = "sai", "advisor"
         if tab in AI_TABS:
             e = next(x for x in AI_MANUAL if x["id"] == tab)
-            out.append({"type": "navigate", "tab": tab, "highlight": payload.get("highlight") or "", "label": payload.get("label") or "%s খুলুন" % e["title_en"]})
+            act = {"type": "navigate", "tab": tab, "highlight": payload.get("highlight") or "", "label": payload.get("label") or "%s খুলুন" % e["title_en"]}
+            if tab == "sai" and sub in ("advisor", "chat"):
+                act["sub"] = sub
+            out.append(act)
     elif kind == "open_stock":
         sym = str(arg or payload.get("sym") or "").upper().strip()
         if re.fullmatch(r"[A-Z0-9&^.\-]{1,20}", sym):
@@ -9827,6 +10030,10 @@ def build_ui_actions(intent, active_tab, payload=None):
         k = arg or payload.get("kind")
         if k in AI_JOB_KINDS:
             out.append({"type": "run_job", "kind": k, "label": payload.get("label") or {"run": "ব্যাকটেস্ট চালান", "advise_v4": "AI Advisor চালান", "stress": "স্ট্রেস-টেস্ট চালান", "portfolio": "পোর্টফোলিও চালান"}[k]})
+    elif kind == "propose_order":
+        o = _ai_order_ok(payload)
+        if o:
+            out.append({"type": "propose_order", "order": o, "label": "%s %s × %d — অর্ডার পর্যালোচনা" % (o["side"], o["sym"], o["qty"])})
     elif kind == "load_case":
         c = payload.get("case")
         if isinstance(c, dict):
@@ -9844,7 +10051,7 @@ def build_ui_actions(intent, active_tab, payload=None):
 #  GB-QAI v4 · UnifiedGreenBullAI — একীভূত ইন্টেন্ট-রাউটার ও দ্বি-স্তর আউটপুট
 #  Layer 1: রায় + বাংলা সারাংশ + এক্সিকিউশন-প্ল্যান | Layer 2: Quant X-Ray (কাঁচা সংখ্যা)
 #  নিয়ম: সব সংখ্যা ইঞ্জিন থেকে; LLM (থাকলে) শুধু সারাংশের ভাষা বদলায় এবং নতুন সংখ্যা আনলে বাতিল।
-#  ডেমো ডেটায় সব রায় বন্ধ (demo_blocked)। AI কখনও ব্রোকার-অর্ডার পাঠায় না।
+#  ডেমো ডেটায় সব রায় বন্ধ (demo_blocked)। AI নিজে অর্ডার পাঠায় না: ব্যবহারকারী চাইলে শুধু অর্ডার-প্রস্তাব (propose_order) তৈরি হয়; নিশ্চিতকরণের পর বিদ্যমান পেপার-অর্ডার API চলে।
 # =====================================================================
 AI_LENSES = ("APP_GUIDE", "EQUITY_QUANT", "FNO_QUANT", "STRATEGY_ARCHITECT", "PORTFOLIO_MANAGER", "PSYCHOLOGY_COACH")
 AI_VERDICTS = ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK", "HOLD", "TRAIL", "BOOK_PARTIAL", "EXIT", "AVOID", "NO_TRADE", "GUIDE", "AUDIT")
@@ -9916,6 +10123,28 @@ def route_intent(message, ui_context=None):
     horizon = "longterm" if (("long" in toks and "term" in toks) or "longterm" in toks or "লং" in toks or "দীর্ঘমেয়াদ" in low or "long-term" in low) else ("swing" if ("swing" in toks or "সুইং" in toks) else "both")
     style = "buy" if (toks & {"buy", "কিনব", "কিনবো"} and "FNO_QUANT" in lenses) else ("sell" if (toks & {"sell", "straddle", "strangle", "condor", "কন্ডর"} and "FNO_QUANT" in lenses) else "auto")
     return {"lenses": lenses[:3], "primary": lenses[0], "symbol": sym, "horizon": horizon, "style": style, "scores": {k: v for k, v in score.items() if v}}
+
+
+_AI_ORDER_BUY = ("কিনে", "কিনো", "কিনুন", "কিনব", "কিনবো", "buy", "long")
+_AI_ORDER_SELL = ("বিক্রি", "বেচে", "sell", "short")
+_AI_ORDER_ACT = ("দাও", "দিন", "করো", "কর", "place", "order", "অর্ডার", "execute", "লাগাও", "নাও")
+
+
+def parse_order_intent(message, symbol):
+    """"RELIANCE ১০ শেয়ার কিনে দাও / buy 10 TCS limit 3500" → {side, qty?, otype, price?}; অর্ডার-ক্রিয়া ও সিম্বল না থাকলে None।
+    শুধু স্পষ্ট নির্দেশ ধরা হয়: "কিনব নাকি?" ধরনের প্রশ্নে অর্ডার-প্রস্তাব হয় না।"""
+    if not symbol:
+        return None
+    low = str(message or "").lower().translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    if "?" in low or "নাকি" in low:
+        return None
+    side = "BUY" if any(w in low for w in _AI_ORDER_BUY) else ("SELL" if any(w in low for w in _AI_ORDER_SELL) else None)
+    if side is None or not any(w in low for w in _AI_ORDER_ACT):
+        return None
+    m = re.search(r"(\d{1,8})\s*(?:টা|টি|শেয়ার|share|shares|qty|quantity)", low) or re.search(r"(?:buy|sell|কিনে|বিক্রি)\D{0,25}?(\d{1,8})", low)
+    qty = int(m.group(1)) if m else None
+    px = re.search(r"(?:limit|লিমিট|@)\s*(?:price|দাম)?\s*[:=]?\s*(\d+(?:\.\d+)?)", low)
+    return {"side": side, "qty": qty, "otype": "LIMIT" if px else "MARKET", "price": float(px.group(1)) if px else None}
 
 
 def _ai_demo_flag():
@@ -10074,7 +10303,7 @@ class UnifiedGreenBullAI:
         R = route_intent(message, ctx)
         lenses = R["lenses"]
         out = _ai_blank(R["primary"], lenses)
-        tab = ctx.get("active_tab") if ctx.get("active_tab") in AI_TABS else None
+        tab = ctx.get("active_tab") if (ctx.get("active_tab") in AI_TABS or ctx.get("active_tab") == "ai") else None
         capital = self._capital(ctx)
         facts = {}
         summary = []
@@ -10125,8 +10354,28 @@ class UnifiedGreenBullAI:
                     summary.append(_ai_summary_equity(sym, A, best))
                     facts["equity"] = {"verdict": A.get("verdict"), "plan": out["execution_plan"], "scorecard": (A.get("scorecard") or {})}
                     actions += build_ui_actions("open_stock:" + sym, tab)
-                    if A.get("verdict") not in ("AVOID", None):
-                        pass
+                    oi = parse_order_intent(message, sym)
+                    if oi:
+                        ep_ = out.get("execution_plan") or {}
+                        qty_ = oi["qty"] or ep_.get("qty")
+                        warns = []
+                        if (_AI_VERDICT_MAP.get(p.get("verdict") or A.get("verdict")) or "AVOID") in ("AVOID", "NO_TRADE"):
+                            warns.append("মডেল-রায় এই মুহূর্তে অনুকূল নয়; প্রস্তাবটি শুধু আপনার স্পষ্ট নির্দেশে তৈরি।")
+                        if oi["side"] == "BUY" and not ep_.get("sl"):
+                            warns.append("স্টপ-লস নির্ধারিত নেই।")
+                        if not qty_:
+                            summary.append("অর্ডার-প্রস্তাবের জন্য পরিমাণ জানান (যেমন: %s ১০ শেয়ার কিনে দাও)।" % sym)
+                        else:
+                            prop = {"sym": sym, "side": oi["side"], "qty": qty_, "otype": oi["otype"], "product": "MIS", "price": oi["price"],
+                                    "sl": ep_.get("sl") if oi["side"] == "BUY" else None, "target": (ep_.get("t2") or ep_.get("tg") or ep_.get("t1")) if oi["side"] == "BUY" else None,
+                                    "warnings": warns, "reference_ltp": A.get("ltp") or ep_.get("entry")}
+                            pa = build_ui_actions("propose_order", tab, prop)
+                            if pa:
+                                actions = pa + actions
+                                out["order_proposal"] = pa[0]["order"]
+                                summary.append("অর্ডার-প্রস্তাব প্রস্তুত: %s %s × %d (%s, পেপার)। নিশ্চিত না করা পর্যন্ত কোনো অর্ডার যায় না।" % (oi["side"], sym, qty_, oi["otype"]))
+                            else:
+                                summary.append("অর্ডার-প্রস্তাব তৈরি হয়নি: প্যারামিটার অবৈধ।")
                 elif lens == "FNO_QUANT":
                     D = DATA.get("D")
                     if _ai_demo_flag():
@@ -10172,7 +10421,7 @@ class UnifiedGreenBullAI:
                         summary.append("Advisor রায়: %s। %s %s" % (adv["status"], ("ব্যর্থ গেট: " + "; ".join(fl) + "।") if fl else "সব গেট পাস।", ("পরবর্তী ধাপ: " + "; ".join(str(x) for x in (adv.get("steps") or [])[:3]) + "।") if adv.get("steps") else ""))
                         xr["advisor"] = {"status": adv["status"], "dsr": adv.get("dsr"), "failed": adv.get("failed")}
                     actions += build_ui_actions("run_job:advise_v4", tab)
-                    actions += build_ui_actions("navigate:ai", tab)
+                    actions += build_ui_actions("navigate:sai:advisor", tab)
                     lr = ctx.get("last_backtest")
                     if isinstance(lr, dict) and lr:
                         xr["last_backtest"] = {k: lr.get(k) for k in ("n", "net", "dd", "dd_pct", "pf", "win") if lr.get(k) is not None}
@@ -10221,6 +10470,8 @@ class UnifiedGreenBullAI:
         note, psy = _ai_behavior(self.uid, trading) if trading else (None, None)
         pri = [v for v in verdicts if v not in ("GUIDE", "AUDIT")]
         verdict = pri[0] if pri else (verdicts[0] if verdicts else "GUIDE")
+        if note and out.get("order_proposal") is not None and psy and psy.get("cooldown_active"):
+            out["order_proposal"]["warnings"].append("কুলডাউন সক্রিয়: আচরণগত শিল্ড নতুন এন্ট্রির আগে বিরতি নিতে বলছে।")
         if note and verdict in ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK") and psy and psy.get("cooldown_active"):
             verdict = "NO_TRADE"
             note += " এন্ট্রি-রায় কুলডাউনের কারণে স্থগিত।"
@@ -16396,6 +16647,11 @@ details.xr{margin:8px 0;border:1px solid var(--ln);border-radius:9px;padding:4px
 table.xray{width:100%;font-size:11.5px;border-collapse:collapse;margin-top:6px}table.xray td{padding:3px 4px;border-top:1px solid var(--ln);vertical-align:top;word-break:break-word}table.xray td:first-child{color:var(--mut);width:46%}
 .oacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.omet{font-size:10.5px;color:var(--mut);margin-top:6px}
 .aihl{outline:2px solid var(--neon);outline-offset:3px;border-radius:8px;transition:outline-color .3s}
+
+#omord{position:fixed;inset:0;z-index:950;display:flex;align-items:center;justify-content:center}
+#omord .obg{position:absolute;inset:0;background:#02060490}
+#omord .opn2{position:relative;width:min(420px,calc(100% - 24px));background:var(--s1);border:1px solid var(--ln2);border-radius:var(--rad);padding:14px;max-height:90vh;overflow:auto}
+#omord .btn.buy{background:var(--up);color:#04140b}#omord .btn.sell{background:var(--dn);color:#fff}
 /* ===== ব্র্যান্ড-আর্ট (ব্যবহারকারীর দেওয়া ছবি; assets/*.webp → --img-*) ===== */
 :root{--art-hero:var(--img-hero_bull);--art-logo:var(--img-bull_head);--art-robot:var(--img-ai_head)}
 .logo{background-color:#000;background-size:contain;background-position:center;width:50px;height:46px;border-radius:12px;box-shadow:0 0 0 1px #2cff7d55,0 0 18px -2px #19e56f88}
@@ -16594,7 +16850,6 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
-  <section id="t-ai" hidden></section>
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>
@@ -18789,24 +19044,24 @@ function drawAI2(root, A) {
 
 // The Advisor page has exactly one analysis engine: V4.
 let AIOPT = {case: 0};
-function renderAI() {
-  const root = $('#t-ai'); root.innerHTML = '';
+function renderAI(host) {
+  const root = host || $('#t-sai'); root.innerHTML = '';
   const on = (S.cases || []).map((c, i) => [i, c.name, c.on]).filter(x => x[2]);
   if (on.length) {
     if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
     advV4Card(root);
   } else {
-    root.append(h('div', {class: 'note'}, 'V4 বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন।'));
+    root.append(h('div', {class: 'note'}, 'বিশ্লেষণের জন্য অন্তত একটি Case চালু করুন (Algo Builder)।'));
   }
   /* ---- LLM কো-পাইলট (ঐচ্ছিক) ---- */
   const lk = {value: ''}, lm = {value: ''};   /* Key/মডেল এখন প্রোফাইল হাব থেকে */
   const prov = profStrip();
   const li = h('textarea', {rows: 2, placeholder: 'আইডিয়া লিখুন, বা চার্ট দেখতে লিখুন: /chart BN 5 — যেমন: "১৫ মিনিটের ORB ব্রেকআউটে ADX ২০-র ওপরে হলে CE কিনব"', style: 'width:100%;flex:1 1 100%;background:#0b130f;color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit'});
   const lo = h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'});
-  root.append(h('div', {class: 'h2'}, '🤖 LLM কো-পাইলট (ঐচ্ছিক)'));
+  root.append(h('div', {class: 'h2'}, 'GB AI — আইডিয়া থেকে Case (LLM ঐচ্ছিক)'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, prov, li,
     h('button', {class: 'btn p', on: {click: async () => { lo.textContent = 'ভাবছে…'; const cc = chartCmd(li.value); if (cc) { lo.textContent = ''; lo.after(cc); return; } const r = await api('/api/copilot', {mode: 'idea', text: li.value, key: lk.value.trim(), model: lm.value.trim()}); if (r.error) { lo.textContent = '⚠ ' + r.error; return; } S.cases.push(r.case); persist(); renderBuild(); lo.textContent = '✓ নতুন Case যোগ হয়েছে: ' + r.case.name + ' — Strategy ট্যাবে দেখে নিন, তারপর Run দিন।'; }}}, '💡 আইডিয়া → Case'),
-    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে V4 বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
+    h('button', {class: 'btn s', on: {click: async () => { if (!AIV4.res) { lo.textContent = 'আগে বিশ্লেষণ চালান।'; return; } lo.textContent = 'ব্যাখ্যা তৈরি হচ্ছে…'; const A = AIV4.res; const pl = {engine: A.engine, promotion_gate: A.promotion_gate, quant: A.quant, recommended_plan: A.recommended_plan, perturb: A.perturb, slip2x_net: A.slip2x_net}; const r = await api('/api/copilot', {mode: 'explain', payload: pl, key: lk.value.trim(), model: lm.value.trim()}); lo.textContent = r.error ? '⚠ ' + r.error : r.text; lo.style.whiteSpace = 'pre-wrap'; }}}, '🗣 ফলাফল ব্যাখ্যা'),
     lo, h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'LLM কোনো গণিত করে না — শুধু আইডিয়াকে Case-এ রূপ দেয় (আমাদের ইঞ্জিন যাচাই করে) ও ফলাফল বোঝায়। Key ইন্টারনেটের মাধ্যমে Anthropic-এ যায়; না দিলে পুরো সিস্টেম আগের মতোই অফলাইনে চলে।'))));
 }
 
@@ -18844,7 +19099,7 @@ async function runAdviseV4() {
   let cons = null;
   try { const p = await api('/api/copilot', {mode: 'constraints', text: AIV4.req}); cons = p.constraints || null; } catch (e) {}
   const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'GB AI Advisor');
-  if (r) { AIV4.res = r; if (CUR_TAB === 'ai') renderAI(); }
+  if (r) { AIV4.res = r; if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI(); }
 }
 function mcFan(mc) {
   if (!mc || !mc.paths) return h('div', {class: 'note'}, 'Monte-Carlo ফ্যান: ট্রেডিং-দিন অপর্যাপ্ত।');
@@ -18922,6 +19177,7 @@ async function renderPortfolioAnalytics() {
     panel('P&L অবদান (অ্যাট্রিবিউশন)', r.holdings.slice().sort((a, b_) => b_.pnl - a.pnl).map(x => h('div', {class: 'bar2'}, h('span', {}, x.sym), h('div', {class: 'bt'}, h('i', {class: x.pnl < 0 ? 'neg' : '', style: 'width:' + Math.abs(x.pnl) / mxp * 100 + '%'})), h('b', {class: pctCls(x.pnl)}, inr(x.pnl))))))); 
 }
 /* ---------- Omni-AI: সবপাতার জন্য একক সহকারী (ড্রয়ার) + পূর্ণ-পর্দার Screen AI ---------- */
+const GBAI = {sub: 'chat'};
 const OMNI = {log: [], busy: false, open: false, prefill: ''};
 const OMNI_VERDICT = {BUY_NOW: ['এন্ট্রি-যোগ্য', 'up'], SELL_NOW: ['বিক্রয়-কাঠামো', 'up'], BUY_ON_PULLBACK: ['পুলব্যাকে এন্ট্রি', 'warn'], HOLD: ['হোল্ড', 'neu'], TRAIL: ['ট্রেইল-SL', 'info'], BOOK_PARTIAL: ['আংশিক বুক', 'info'],
   EXIT: ['প্রস্থান', 'dn'], AVOID: ['এড়িয়ে চলুন', 'dn'], NO_TRADE: ['ট্রেড নয়', 'neu'], GUIDE: ['নির্দেশিকা', 'neu'], AUDIT: ['নিরীক্ষা', 'info']};
@@ -18933,11 +19189,11 @@ const OMNI_CHIPS = {
   paper: ['আমার ট্রেডিং-আচরণ যাচাই', 'টিল্ট বলতে কী বোঝায়'], pre: ['লাইব্রেরি থেকে স্ট্র্যাটেজি কীভাবে লোড করব'], data: ['ডেমো থেকে লাইভ ডেটায় কীভাবে যাব'], alerts: ['অ্যালার্ট কীভাবে সেট করব'],
   profile: ['LLM Key কোথায় দেব'], settings: ['সেটিংসে কী কী বদলানো যায়'], sai: ['আমার ট্রেডিং-আচরণ যাচাই', 'পোর্টফোলিওর ঝুঁকি যাচাই']};
 function collectAIContext() {
-  const c = {active_tab: CUR_TAB, lang: (typeof LP !== 'undefined' && LP.lang) || 'bn'};
+  const c = {active_tab: (CUR_TAB === 'sai' && GBAI.sub === 'advisor') ? 'ai' : CUR_TAB, lang: (typeof LP !== 'undefined' && LP.lang) || 'bn'};
   try { if (CUR_TAB === 'stock') c.symbol = SK.sym; else if (CUR_TAB === 'mchart') c.symbol = MC.sym; else if (CUR_TAB === 'fund' && typeof FD !== 'undefined' && FD.sym) c.symbol = FD.sym; } catch (e) {}
   try { c.instrument_type = (META && META.info && META.info.name) ? 'FNO' : ''; c.instrument = INAME(); } catch (e) {}
   try { c.settings_snapshot = {cases: (S.cases || []).map(x => ({name: x.name, action: x.action, opt: x.opt, legs: (x.legs || []).length}))}; } catch (e) {}
-  if (OMNI.advisor && CUR_TAB === 'ai') c.advisor = OMNI.advisor;
+  if (OMNI.advisor && CUR_TAB === 'sai' && GBAI.sub === 'advisor') c.advisor = OMNI.advisor;
   try { if (LAST && LAST.stats && LAST.stats.all) { const a = LAST.stats.all; c.last_backtest = {n: a.n, net: a.net, dd: a.dd, dd_pct: a.dd_pct, pf: a.pf, win: a.win}; } } catch (e) {}
   return c;
 }
@@ -18946,18 +19202,44 @@ function omniHighlight(sel) {
 }
 function omniDo(a) {
   try {
-    if (a.type === 'navigate') { closeOmniAI(); showTab(a.tab); omniHighlight(a.highlight); }
+    if (a.type === 'navigate') { closeOmniAI(); if (a.sub) GBAI.sub = a.sub; showTab(a.tab); omniHighlight(a.highlight); }
     else if (a.type === 'open_stock') { closeOmniAI(); SK.sym = a.sym; showTab('stock'); }
+    else if (a.type === 'propose_order') { orderConfirm(a.order); }
     else if (a.type === 'apply_settings') { (a.patches || []).forEach(p => setp(p.path, p.value)); persist(); renderBuild(); toastMsg('সেটিং প্রয়োগ হয়েছে (' + a.patches.length + ' পরিবর্তন)'); }
     else if (a.type === 'load_case') { S.cases.push(a.case); persist(); renderBuild(); closeOmniAI(); showTab('build'); toastMsg('Case লোড হয়েছে: ' + (a.case.name || '')); }
     else if (a.type === 'run_job') {
       closeOmniAI();
       if (a.kind === 'run') { showTab('build'); $('#run').click(); }
-      else if (a.kind === 'advise_v4') { showTab('ai'); if (typeof runAdviseV4 === 'function') runAdviseV4(); }
+      else if (a.kind === 'advise_v4') { GBAI.sub = 'advisor'; showTab('sai'); if (typeof runAdviseV4 === 'function') runAdviseV4(); }
       else if (a.kind === 'stress') showTab('res');
       else if (a.kind === 'portfolio') showTab('pf');
     }
   } catch (e) { toastMsg('অ্যাকশন সম্পন্ন করা যায়নি: ' + e); }
+}
+/* অর্ডার-প্রস্তাব: AI শুধু প্রস্তাব দেয়। ব্যবহারকারী এখানে নিশ্চিত করলে বিদ্যমান পেপার-অর্ডার API চলে (রিস্ক-গার্ড, ডেমো-ব্লক ও idempotency সহ)। */
+function orderConfirm(o) {
+  const old = $('#omord'); if (old) old.remove();
+  const rid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'ai' + Date.now() + Math.random().toString(16).slice(2);
+  let busy = false;
+  const row = (k, v) => h('tr', {}, h('td', {}, k), h('td', {}, v == null || v === '' ? '—' : v));
+  const close = () => { const e = $('#omord'); if (e) e.remove(); };
+  const go = h('button', {class: 'btn p ' + o.side.toLowerCase(), on: {click: async () => {
+    if (busy) return; busy = true; go.disabled = true; go.textContent = 'পাঠানো হচ্ছে…';
+    try {
+      const body = {sym: o.sym, side: o.side, qty: o.qty, otype: o.otype, product: o.product, price: o.price, trigger: o.trigger, sl: o.sl, target: o.target, note: 'GB AI প্রস্তাব, ব্যবহারকারী-নিশ্চিত', request_id: rid};
+      const r = await pmApi('order', body);
+      if (!r.ok || !r.order) throw new Error(r.error || 'অর্ডার গৃহীত হয়নি');
+      toastMsg(o.side + ' ' + o.sym + ' · ' + r.order.status + ' (সিমুলেটেড)'); close();
+      if (CUR_TAB === 'paper' && typeof renderPaperPage === 'function') renderPaperPage();
+    } catch (e) { toastMsg(String(e.message || e)); busy = false; go.disabled = false; go.textContent = 'নিশ্চিত করুন — পেপার অর্ডার'; }
+  }}}, 'নিশ্চিত করুন — পেপার অর্ডার');
+  const m = h('div', {id: 'omord', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'অর্ডার নিশ্চিতকরণ'}, h('div', {class: 'obg', on: {click: close}}),
+    h('div', {class: 'opn2'}, h('b', {}, 'অর্ডার নিশ্চিতকরণ — পেপার (সিমুলেটেড)'),
+      h('table', {class: 'xray'}, h('tbody', {}, row('সিম্বল', o.sym), row('দিক', o.side), row('পরিমাণ', o.qty), row('ধরন', o.otype + (o.price ? ' @ ₹' + fmtN(o.price) : '')), row('প্রোডাক্ট', o.product), row('স্টপ-লস', o.sl ? '₹' + fmtN(o.sl) : null), row('টার্গেট', o.target ? '₹' + fmtN(o.target) : null), row('রেফারেন্স দাম', o.reference_ltp ? '₹' + fmtN(o.reference_ltp) + ' (সংরক্ষিত ক্লোজ)' : null))),
+      (o.warnings || []).map(w => h('div', {class: 'obanner warn'}, w)),
+      h('div', {class: 'note'}, 'এটি সিমুলেটেড পেপার-অর্ডার; আসল ব্রোকারে কিছু যায় না। রিস্ক-গার্ড বা ডেমো-ডেটা বাধা দিলে অর্ডার প্রত্যাখ্যাত হবে।'),
+      h('div', {class: 'oacts'}, go, h('button', {class: 'btn', on: {click: close}}, 'বাতিল'))));
+  document.body.append(m);
 }
 function fmtN(v) { return v == null ? '—' : (typeof v === 'number' ? v.toLocaleString('en-IN', {maximumFractionDigits: 2}) : String(v)); }
 function planGrid(ep) {
@@ -19052,7 +19334,10 @@ function closeOmniAI() { const d = $('#omni'); if (d) d.hidden = true; OMNI.open
 /* পূর্ণ-পর্দা পেজ (sai) — একই কথোপকথন-অবস্থা */
 function renderScreenAI() {
   const root = $('#t-sai'); root.innerHTML = '';
-  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI · Quant Analysis'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি গঠন এবং অ্যাপ-নির্দেশিকা একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
+  const bar = tabs([['chat', 'সহকারী'], ['advisor', 'স্ট্র্যাটেজি অ্যাডভাইজার']], GBAI.sub, k => { GBAI.sub = k; renderScreenAI(); });
+  root.append(bar);
+  if (GBAI.sub === 'advisor') { const host = h('div', {}); root.append(host); renderAI(host); return; }
+  root.append(h('div', {class: 'aihero'}, h('div', {class: 'aiart'}), h('div', {}, h('h3', {}, 'GB AI'), h('p', {}, 'ইকুইটি ও F&O প্ল্যান, পোর্টফোলিও, স্ট্র্যাটেজি যাচাই, অ্যাপ-নির্দেশিকা এবং (আপনার নির্দেশে) পেপার-অর্ডার প্রস্তাব — একই জায়গায়'))), h('div', {class: 'card', style: 'padding:10px'}, omniBody()));
   omniPaint();
 }
 /* ---------- Omni-AI ইনলাইন উইজেট: স্ক্যানার স্কোর, এক্সিকিউশন-প্ল্যান, পোর্টফোলিও শিল্ড, আচরণ-স্ট্রিপ ---------- */
@@ -19319,7 +19604,7 @@ async function loadPaperList() {
 
 /* ---------- Paper Trading ওয়ার্কস্টেশন: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট + স্ট্র্যাটেজি রিপ্লে/লাইভ ---------- */
 const PM = {tab: 'term', st: null, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
-const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['strat', 'Strategy Replay / Live', 'flask']];
+const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['cost', 'Cost & Execution', 'data'], ['strat', 'Strategy Replay / Live', 'flask']];
 const pmApi = (p, b) => homeRequest('/api/pm/' + p,b||{},20000);
 async function renderPaperPage() {
   const root = $('#t-paper'); root.innerHTML = '';
@@ -19332,7 +19617,7 @@ async function renderPaperPage() {
   body.append(aiPsychStrip());
   body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…'));
   try { PM.st = await pmApi('status'); } catch (e) { body.innerHTML = ''; body.append(emptyState('Paper স্টোর পাওয়া যায়নি', String(e))); return; }
-  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf})[PM.tab](body, PM.st);
+  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf, cost: pmCost})[PM.tab](body, PM.st);
 }
 function emptyState(t, s) { return h('div', {class: 'empty'}, h('b', {}, t), h('span', {}, s || '')); }
 const pmInr = v => Number.isFinite(v)?(v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0}):'—';
@@ -19435,6 +19720,49 @@ function pmPerf(body, st) {
     h('div', {class: 'pmgrid'}, h('div', {class: 'card', style: 'padding:10px'}, h('b', {}, 'Realized P&L কার্ভ'), cv),
       h('div', {class: 'card', style: 'padding:12px;display:flex;gap:12px;align-items:center'}, dn ? [dn.cv, h('div', {}, st.exposure.map((x, i) => h('div', {class: 'rowl'}, h('span', {style: 'color:' + dn.cols[i % 8]}, '● ' + x.name), h('span', {}, x.pct.toFixed(0) + '%'))))] : emptyState('Exposure নেই'))));
 }
+
+// Cost & Execution (GB-04-11): user-supplied charge schedule + slippage on observed-reference market orders.
+async function pmCost(body) {
+  let q, c;
+  try { [q, c] = await Promise.all([pmApi('execq'), pmApi('costsched')]); } catch (e) { return body.append(emptyState('Cost data unavailable', String(e.message || e))); }
+  const sc = c.schedule || {rules: {}}, R = sc.rules || {}, v = (k, f) => (R[k] && R[k][f] != null) ? R[k][f] : '';
+  const F = {source: sc.source || '', eff: sc.effective_from || '', gst: sc.gst_pct == null ? '' : sc.gst_pct};
+  const inp = (key, label, ph) => h('label', {class: 'f'}, label, h('input', {value: F[key] == null ? '' : F[key], placeholder: ph || '', inputmode: 'decimal', on: {input: e => { F[key] = e.target.value; }}}));
+  [['brokerage', 'flat'], ['brokerage', 'pct'], ['brokerage', 'cap'], ['stt', 'pct'], ['exchange', 'pct'], ['sebi', 'pct'], ['stamp', 'pct']].forEach(([k, f]) => { F[k + '_' + f] = v(k, f); });
+  const num = (k, f, label) => inp(k + '_' + f, label);
+  const save = async () => {
+    const rules = {};
+    const add = (k, o, sides, gst) => { const r = {}; if (o.pct !== '' && o.pct != null) r.pct = o.pct; if (o.flat !== '' && o.flat != null) r.flat = o.flat; if (o.cap !== '' && o.cap != null) r.cap = o.cap; if (!Object.keys(r).length) return; if (sides) r.sides = sides; if (gst) r.gst = true; rules[k] = r; };
+    add('brokerage', {pct: F.brokerage_pct, flat: F.brokerage_flat, cap: F.brokerage_cap}, null, F.gst !== '');
+    add('stt', {pct: F.stt_pct}, ['SELL'], false);
+    add('exchange', {pct: F.exchange_pct}, null, F.gst !== '');
+    add('sebi', {pct: F.sebi_pct}, null, F.gst !== '');
+    add('stamp', {pct: F.stamp_pct}, ['BUY'], false);
+    try {
+      if (!Object.keys(rules).length) { await pmApi('costsched', {schedule: {}}); toastMsg('Schedule cleared'); }
+      else {
+        if (!F.source.trim() || !F.eff.trim()) { toastMsg('Source and effective date are required'); return; }
+        const sch = {source: F.source.trim(), effective_from: F.eff.trim(), rules}; if (F.gst !== '') sch.gst_pct = F.gst;
+        await pmApi('costsched', {schedule: sch}); toastMsg('Schedule saved');
+      }
+      renderPaperPage();
+    } catch (e) { toastMsg(String(e.message || e)); }
+  };
+  const bps = x => x == null ? '—' : x.toFixed(2) + ' bps';
+  body.append(h('div', {class: 'kpirow'},
+    h('div', {class: 'kpi'}, h('small', {}, 'Orders measured'), h('b', {}, q.orders)),
+    h('div', {class: 'kpi'}, h('small', {}, 'Avg slippage (qty-wtd)'), h('b', {}, bps(q.qty_weighted_slippage_bps))),
+    h('div', {class: 'kpi'}, h('small', {}, 'Slippage amount'), h('b', {}, pmInr(q.total_slippage_amount))),
+    h('div', {class: 'kpi'}, h('small', {}, 'Explicit costs'), h('b', {}, pmInr(q.total_explicit_cost)))));
+  body.append(h('div', {class: 'note'}, q.schedule ? 'Charges follow your schedule below.' : 'No schedule set: charges use the flat brokerage and percentage from Settings. Components not in a schedule are shown as unknown, never as zero.'));
+  body.append(h('div', {class: 'card', style: 'padding:12px'}, h('b', {}, 'Charge schedule (percent of turnover unless flat)'),
+    h('div', {class: 'grid2'}, inp('source', 'Source (document / circular)'), inp('eff', 'Effective from (YYYY-MM-DD)'), num('brokerage', 'flat', 'Brokerage flat per fill'), num('brokerage', 'pct', 'Brokerage %'), num('brokerage', 'cap', 'Brokerage cap per fill'), num('stt', 'pct', 'STT % (sell side)'), num('exchange', 'pct', 'Exchange transaction %'), num('sebi', 'pct', 'SEBI %'), num('stamp', 'pct', 'Stamp duty % (buy side)'), inp('gst', 'GST % on brokerage, exchange and SEBI')),
+    h('div', {style: 'margin-top:8px'}, h('button', {class: 'btn p', on: {click: save}}, 'Save schedule'))));
+  if (!q.rows.length) return body.append(emptyState('No measured orders yet', 'Market orders with a stored-quote reference appear here. ' + q.scope));
+  body.append(h('div', {class: 'card tbl'}, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Symbol', 'Side', 'Qty', 'Reference', 'Fill', 'Slippage', 'Cost'].map(x => h('th', {}, x)))),
+    h('tbody', {}, q.rows.map(r => h('tr', {}, h('td', {}, String(r.ts).slice(0, 16).replace('T', ' ')), h('td', {}, r.sym), h('td', {}, r.side), h('td', {}, r.qty), h('td', {}, fmtP(r.ref_price)), h('td', {}, fmtP(r.fill_price)), h('td', {}, bps(r.slippage_bps)), h('td', {}, pmInr(r.explicit_cost))))))));
+  body.append(h('div', {class: 'note'}, q.scope));
+}
 /* ---------- পেজ রেজিস্ট্রি + ট্যাব বদল ---------- */
 const PAGES = [
   // id, নাম, গ্রুপ, আইকন, রেন্ডার-ফাংশন, Run-বার লুকাবে?
@@ -19449,7 +19777,6 @@ const PAGES = [
   ['pfa', 'Portfolio Analytics', 'Portfolio', 'analytics', 'renderPortfolioAnalytics', 1],
   ['build', 'Algo Builder', 'Strategy', 'build', null, 0],
   ['res', 'Backtest Results', 'Strategy', 'flask', null, 0],
-  ['ai', 'GB AI Advisor', 'Strategy', 'bulb', 'renderAI', 1],
   ['paper', 'Paper Trading', 'Strategy', 'paper', 'renderPaperPage', 1],
   ['pre', 'Strategy Library', 'Strategy', 'library', null, 1],
   ['data', 'Data Manager', 'System', 'data', 'renderData', 1],
@@ -19465,7 +19792,7 @@ const QUICK_TABS = Object.freeze({
   stock:['mchart','fund','scan','pf','sai'],
   mchart:['stock','scan','intel','build','sai'],
   intel:['scan','mchart','stock','fund','sai'],
-  sai:['stock','mchart','fund','scan','ai'],
+  sai:['stock','mchart','fund','scan','build'],
   fund:['stock','mchart','pf','scan','sai'],
   pf:['pfa','stock','mchart','alerts','scan'],
   pfa:['pf','stock','fund','mchart','sai'],
@@ -19499,7 +19826,7 @@ function renderQuickTabs(t){
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
-  ai: ['GB AI Advisor', 'ট্রেন-ডেটায় নির্বাচন, টেস্ট-ডেটায় যাচাই — লিকেজ ছাড়া', 'bulb'],
+  sai: ['GB AI', 'প্রশ্নোত্তর, স্ট্র্যাটেজি যাচাই ও অর্ডার-প্রস্তাব — একটিই সহকারী', 'ai'],
   paper: ['Paper Trading', 'ভার্চুয়াল ট্রেডিং — আসল ব্রোকার-অর্ডার কখনও যায় না', 'paper'],
   pre: ['Strategy Library', 'আপনার সংরক্ষিত ও বিল্ট-ইন স্ট্র্যাটেজি', 'library'],
   data: ['Data Manager', 'ডেটাসেট, কভারেজ ও গুণমান', 'data'],
@@ -19511,6 +19838,7 @@ function pgHead(t) {
 }
 function showTab(t) {
   if(t==='tune')t='res';
+  if (t === 'ai') { GBAI.sub = 'advisor'; t = 'sai'; }          // পুরনো লিংক: অ্যাডভাইজার এখন GB AI-র উপ-ট্যাব
   const pg = PAGES.find(p => p[0] === t) || PAGES[0]; t = pg[0]; CUR_TAB = t;
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   PAGES.forEach(p => { const el = $('#t-' + p[0]); if (el) el.hidden = p[0] !== t; });
@@ -19857,7 +20185,7 @@ function renderHome() {
     const sg_ = r.rows.filter(x => x.signal === 'BUY' || x.signal === 'SELL').sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)).slice(0, 6);
     body(sig, rows(sg_, x => h('div', {class: 'rowl', on: {click: () => openMChart(x.sym)}}, h('span', {}, x.sym), h('span', {}, sigPill(x.signal)))));
     aitx.append(h('ul', {}, r.insight.map(t => h('li', {}, t))), h('div', {class: 'frow', style: 'margin-top:10px'}, h('button', {class: 'btn p', on: {click: () => { SAI.mode = 'ask'; showTab('sai'); }}}, h('span', {html: ic('ai')}), ' Screen AI-তে জিজ্ঞেস করুন')), h('div', {class: 'note', style: 'margin:6px 0 0'}, 'গণনা-করা সূচক থেকে নিয়ম-ভিত্তিক সারাংশ; বিনিয়োগ পরামর্শ নয়।'));
-    { const q = h('input', {placeholder: 'Ask anything about markets, strategies or analysis…'}), go = () => { if (q.value.trim()) { SAI.mode = 'ask'; SAI.log = SAI.log || []; showTab('sai'); setTimeout(() => { const i2 = $('#t-sai input[placeholder]'); if (i2) { i2.value = q.value; i2.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); } }, 700); } };
+    { const q = h('input', {placeholder: 'Ask anything about markets, strategies or analysis…'}), go = () => { if (q.value.trim()) { const t = q.value.trim(); q.value = ''; GBAI.sub = 'chat'; showTab('sai'); omniAsk(t); } };
       q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); aitx.append(h('div', {class: 'aibar'}, q, h('button', {on: {click: go}, 'aria-label': 'Send'}, h('span', {html: ic('send') || '➤'})))); }
     ai.querySelector('.skel') && ai.querySelector('.skel').remove();
     homeRequest('/api/watchlist/list', {}).then(w => { const q = {}; r.rows.forEach(x => q[x.sym] = x); const syms = [...new Set((w.items || []).flatMap(l => l.symbols.map(s => (s.symbol || s).toUpperCase())))].slice(0, 8);

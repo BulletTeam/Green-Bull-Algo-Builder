@@ -2,7 +2,7 @@
 #  GB-QAI v4 · UnifiedGreenBullAI — একীভূত ইন্টেন্ট-রাউটার ও দ্বি-স্তর আউটপুট
 #  Layer 1: রায় + বাংলা সারাংশ + এক্সিকিউশন-প্ল্যান | Layer 2: Quant X-Ray (কাঁচা সংখ্যা)
 #  নিয়ম: সব সংখ্যা ইঞ্জিন থেকে; LLM (থাকলে) শুধু সারাংশের ভাষা বদলায় এবং নতুন সংখ্যা আনলে বাতিল।
-#  ডেমো ডেটায় সব রায় বন্ধ (demo_blocked)। AI কখনও ব্রোকার-অর্ডার পাঠায় না।
+#  ডেমো ডেটায় সব রায় বন্ধ (demo_blocked)। AI নিজে অর্ডার পাঠায় না: ব্যবহারকারী চাইলে শুধু অর্ডার-প্রস্তাব (propose_order) তৈরি হয়; নিশ্চিতকরণের পর বিদ্যমান পেপার-অর্ডার API চলে।
 # =====================================================================
 AI_LENSES = ("APP_GUIDE", "EQUITY_QUANT", "FNO_QUANT", "STRATEGY_ARCHITECT", "PORTFOLIO_MANAGER", "PSYCHOLOGY_COACH")
 AI_VERDICTS = ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK", "HOLD", "TRAIL", "BOOK_PARTIAL", "EXIT", "AVOID", "NO_TRADE", "GUIDE", "AUDIT")
@@ -74,6 +74,28 @@ def route_intent(message, ui_context=None):
     horizon = "longterm" if (("long" in toks and "term" in toks) or "longterm" in toks or "লং" in toks or "দীর্ঘমেয়াদ" in low or "long-term" in low) else ("swing" if ("swing" in toks or "সুইং" in toks) else "both")
     style = "buy" if (toks & {"buy", "কিনব", "কিনবো"} and "FNO_QUANT" in lenses) else ("sell" if (toks & {"sell", "straddle", "strangle", "condor", "কন্ডর"} and "FNO_QUANT" in lenses) else "auto")
     return {"lenses": lenses[:3], "primary": lenses[0], "symbol": sym, "horizon": horizon, "style": style, "scores": {k: v for k, v in score.items() if v}}
+
+
+_AI_ORDER_BUY = ("কিনে", "কিনো", "কিনুন", "কিনব", "কিনবো", "buy", "long")
+_AI_ORDER_SELL = ("বিক্রি", "বেচে", "sell", "short")
+_AI_ORDER_ACT = ("দাও", "দিন", "করো", "কর", "place", "order", "অর্ডার", "execute", "লাগাও", "নাও")
+
+
+def parse_order_intent(message, symbol):
+    """"RELIANCE ১০ শেয়ার কিনে দাও / buy 10 TCS limit 3500" → {side, qty?, otype, price?}; অর্ডার-ক্রিয়া ও সিম্বল না থাকলে None।
+    শুধু স্পষ্ট নির্দেশ ধরা হয়: "কিনব নাকি?" ধরনের প্রশ্নে অর্ডার-প্রস্তাব হয় না।"""
+    if not symbol:
+        return None
+    low = str(message or "").lower().translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    if "?" in low or "নাকি" in low:
+        return None
+    side = "BUY" if any(w in low for w in _AI_ORDER_BUY) else ("SELL" if any(w in low for w in _AI_ORDER_SELL) else None)
+    if side is None or not any(w in low for w in _AI_ORDER_ACT):
+        return None
+    m = re.search(r"(\d{1,8})\s*(?:টা|টি|শেয়ার|share|shares|qty|quantity)", low) or re.search(r"(?:buy|sell|কিনে|বিক্রি)\D{0,25}?(\d{1,8})", low)
+    qty = int(m.group(1)) if m else None
+    px = re.search(r"(?:limit|লিমিট|@)\s*(?:price|দাম)?\s*[:=]?\s*(\d+(?:\.\d+)?)", low)
+    return {"side": side, "qty": qty, "otype": "LIMIT" if px else "MARKET", "price": float(px.group(1)) if px else None}
 
 
 def _ai_demo_flag():
@@ -232,7 +254,7 @@ class UnifiedGreenBullAI:
         R = route_intent(message, ctx)
         lenses = R["lenses"]
         out = _ai_blank(R["primary"], lenses)
-        tab = ctx.get("active_tab") if ctx.get("active_tab") in AI_TABS else None
+        tab = ctx.get("active_tab") if (ctx.get("active_tab") in AI_TABS or ctx.get("active_tab") == "ai") else None
         capital = self._capital(ctx)
         facts = {}
         summary = []
@@ -283,8 +305,28 @@ class UnifiedGreenBullAI:
                     summary.append(_ai_summary_equity(sym, A, best))
                     facts["equity"] = {"verdict": A.get("verdict"), "plan": out["execution_plan"], "scorecard": (A.get("scorecard") or {})}
                     actions += build_ui_actions("open_stock:" + sym, tab)
-                    if A.get("verdict") not in ("AVOID", None):
-                        pass
+                    oi = parse_order_intent(message, sym)
+                    if oi:
+                        ep_ = out.get("execution_plan") or {}
+                        qty_ = oi["qty"] or ep_.get("qty")
+                        warns = []
+                        if (_AI_VERDICT_MAP.get(p.get("verdict") or A.get("verdict")) or "AVOID") in ("AVOID", "NO_TRADE"):
+                            warns.append("মডেল-রায় এই মুহূর্তে অনুকূল নয়; প্রস্তাবটি শুধু আপনার স্পষ্ট নির্দেশে তৈরি।")
+                        if oi["side"] == "BUY" and not ep_.get("sl"):
+                            warns.append("স্টপ-লস নির্ধারিত নেই।")
+                        if not qty_:
+                            summary.append("অর্ডার-প্রস্তাবের জন্য পরিমাণ জানান (যেমন: %s ১০ শেয়ার কিনে দাও)।" % sym)
+                        else:
+                            prop = {"sym": sym, "side": oi["side"], "qty": qty_, "otype": oi["otype"], "product": "MIS", "price": oi["price"],
+                                    "sl": ep_.get("sl") if oi["side"] == "BUY" else None, "target": (ep_.get("t2") or ep_.get("tg") or ep_.get("t1")) if oi["side"] == "BUY" else None,
+                                    "warnings": warns, "reference_ltp": A.get("ltp") or ep_.get("entry")}
+                            pa = build_ui_actions("propose_order", tab, prop)
+                            if pa:
+                                actions = pa + actions
+                                out["order_proposal"] = pa[0]["order"]
+                                summary.append("অর্ডার-প্রস্তাব প্রস্তুত: %s %s × %d (%s, পেপার)। নিশ্চিত না করা পর্যন্ত কোনো অর্ডার যায় না।" % (oi["side"], sym, qty_, oi["otype"]))
+                            else:
+                                summary.append("অর্ডার-প্রস্তাব তৈরি হয়নি: প্যারামিটার অবৈধ।")
                 elif lens == "FNO_QUANT":
                     D = DATA.get("D")
                     if _ai_demo_flag():
@@ -330,7 +372,7 @@ class UnifiedGreenBullAI:
                         summary.append("Advisor রায়: %s। %s %s" % (adv["status"], ("ব্যর্থ গেট: " + "; ".join(fl) + "।") if fl else "সব গেট পাস।", ("পরবর্তী ধাপ: " + "; ".join(str(x) for x in (adv.get("steps") or [])[:3]) + "।") if adv.get("steps") else ""))
                         xr["advisor"] = {"status": adv["status"], "dsr": adv.get("dsr"), "failed": adv.get("failed")}
                     actions += build_ui_actions("run_job:advise_v4", tab)
-                    actions += build_ui_actions("navigate:ai", tab)
+                    actions += build_ui_actions("navigate:sai:advisor", tab)
                     lr = ctx.get("last_backtest")
                     if isinstance(lr, dict) and lr:
                         xr["last_backtest"] = {k: lr.get(k) for k in ("n", "net", "dd", "dd_pct", "pf", "win") if lr.get(k) is not None}
@@ -379,6 +421,8 @@ class UnifiedGreenBullAI:
         note, psy = _ai_behavior(self.uid, trading) if trading else (None, None)
         pri = [v for v in verdicts if v not in ("GUIDE", "AUDIT")]
         verdict = pri[0] if pri else (verdicts[0] if verdicts else "GUIDE")
+        if note and out.get("order_proposal") is not None and psy and psy.get("cooldown_active"):
+            out["order_proposal"]["warnings"].append("কুলডাউন সক্রিয়: আচরণগত শিল্ড নতুন এন্ট্রির আগে বিরতি নিতে বলছে।")
         if note and verdict in ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK") and psy and psy.get("cooldown_active"):
             verdict = "NO_TRADE"
             note += " এন্ট্রি-রায় কুলডাউনের কারণে স্থগিত।"

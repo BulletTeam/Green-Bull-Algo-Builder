@@ -8,7 +8,7 @@ async function runAdviseV4() {
   let cons = null;
   try { const p = await api('/api/copilot', {mode: 'constraints', text: AIV4.req}); cons = p.constraints || null; } catch (e) {}
   const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'GB AI Advisor');
-  if (r) { AIV4.res = r; if (CUR_TAB === 'ai') renderAI(); }
+  if (r) { AIV4.res = r; if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI(); }
 }
 function mcFan(mc) {
   if (!mc || !mc.paths) return h('div', {class: 'note'}, 'Monte-Carlo ফ্যান: ট্রেডিং-দিন অপর্যাপ্ত।');

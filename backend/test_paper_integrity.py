@@ -11,7 +11,9 @@ import uuid
 from pathlib import Path
 import numpy as np
 
-SOURCE=Path(__file__).resolve().parent.parent/'builder/src_py/84e_paper_manual.py'
+SRC=Path(__file__).resolve().parent.parent/'builder/src_py'
+SOURCE=SRC/'84e_paper_manual.py'
+COST=SRC/'84e1_txn_cost.py'
 
 class Store:
     def get_profile_secret(self,uid):
@@ -26,6 +28,7 @@ class Tests(unittest.TestCase):
         self.ns=dict(_sq3=sqlite3,os=os,threading=threading,math=math,json=json,dt=dt,uuid=uuid,np=np,
                      STORE=Store(),_now=lambda:'2026-12-02T09:00:00',SECTOR_OF={'ABC':'Test'},
                      mdata_status=lambda:{'pref':'yahoo'},md_daily=self.quote)
+        exec(compile(COST.read_text(),str(COST),'exec'),self.ns)
         exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
         self.ns['init_manual_paper'](self.tmp.name)
     def tearDown(self):
