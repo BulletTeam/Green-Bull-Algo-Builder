@@ -724,25 +724,36 @@ class MarketMixin:
     def advanced_scan_history(self,token,body):
         """Bounded historical snapshots of the exact same filter; no fills or look-ahead."""
         from gb_backend.ai.research_evidence import canonical
-        from gb_backend.ai.advanced_scan import history_window,history_coverage
+        from gb_backend.ai.advanced_scan import history_window,history_coverage,history_transitions
         criteria=self._resolve_scan(token,body)
         start,end=bounds(body["start"],body["end"])
         last,next_start=history_window(start,end)
-        pages=[];identity=None
+        pages=[];identity=None;prior=[]
+        # One extra bounded read establishes the preceding acquisition cutoff,
+        # including the first day of each subsequent date window.
+        if start>dt.date.min:
+            baseline=self._scan_page(token,{**criteria,"as_of":(start-dt.timedelta(days=1)).isoformat()},body["after"])
+            identity=([r["instrument_id"] for r in baseline["items"]],baseline["next"],baseline["missing_catalog_symbols"])
+            prior=baseline["items"]
         for offset in range((last-start).days+1):
             day=(start+dt.timedelta(days=offset)).isoformat()
             page=self._scan_page(token,{**criteria,"as_of":day},body["after"])
             key=([r["instrument_id"] for r in page["items"]],page["next"],page["missing_catalog_symbols"])
             if identity is not None and identity!=key:raise Denied("catalog_changed_retry")
             identity=key
-            pages.append(dict(cutoff_day=day,coverage=history_coverage(page["items"],day),**page))
+            items,transitions=history_transitions(page["items"],prior,day)
+            prior=page["items"]
+            record=dict(cutoff_day=day,coverage=history_coverage(items,day),**{**page,"items":items},
+                        transition_counts=transitions)
+            pages.append(dict(record,evidence_sha256=canonical(record)[1]))
         # Recheck saved ownership/availability after the bounded batch.
         if self._resolve_scan(token,body)!=criteria:raise Denied("scan_changed_retry")
-        return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],days=pages,
+        receipt=dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],days=pages,
                     next=pages[-1]["next"],window_start=start.isoformat(),window_end=last.isoformat(),
                     range_end=end.isoformat(),next_start=next_start.isoformat() if next_start else None,
                     live=False,execution_eligible=False,across_days_snapshot_atomic=False,
-                    method="Historical acquisition-time snapshots; matches on the cutoff observation and older observations are reported separately. Neither proves a new setup occurrence or a trade. Catalog and sessions are unverified.")
+                    method="Historical acquisition-time snapshots; compare adjacent cutoff states. New observation matches require a current-cutoff observation and a known prior no-match. Older observations and unknown prior conditions remain distinct. Not trades or verified exchange sessions.")
+        return dict(receipt,evidence_sha256=canonical(receipt)[1])
 
     def save_advanced_scan(self,token,body):
         from gb_backend.ai.research_evidence import canonical

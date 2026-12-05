@@ -106,3 +106,17 @@ class AdvancedScanTests(TestCase):
             self.assertEqual(result["conditions"][0]["left"],indicator_value(r[:-1],operand))
         for bad in (dict(indicator="rsi",params={"period":True},offset=0),dict(indicator="macd",params={"fast":20,"slow":10,"signal":9},offset=0),dict(indicator="bb_upper",params={"period":20,"width":float("nan")},offset=0)):
             with self.assertRaises(ValueError):indicator_operand(bad)
+
+
+    def test_adjacent_cutoff_transitions_distinguish_unknown_and_old_revisions(self):
+        from gb_backend.ai.advanced_scan import history_transitions
+        def row(i,day,state):
+            return dict(instrument_id=str(i),day=day,state=state,conditions=[{"matched":state=="match"}])
+        before=[row(1,"2025-10-01","no_match"),row(2,"2025-10-01","match"),row(3,None,"unknown"),row(4,"2025-10-01","no_match")]
+        after=[row(1,"2025-10-02","match"),row(2,"2025-10-02","match"),row(3,"2025-10-02","match"),row(4,"2025-10-01","match"),row(5,None,"unknown"),row(6,"2025-10-02","no_match")]
+        items,counts=history_transitions(after,before,"2025-10-02")
+        self.assertEqual(counts,dict.fromkeys(("new_observation_match","continuing_match","prior_unknown_match","older_match","no_match","unknown"),1))
+        self.assertEqual(items[0]["transition"]["prior_conditions"],before[0]["conditions"])
+        self.assertNotIn("transition",after[0])
+        with self.assertRaises(ValueError):history_transitions(after+[after[0]],before,"2025-10-02")
+        with self.assertRaises(ValueError):history_transitions(after,before,"2025-10-01")
