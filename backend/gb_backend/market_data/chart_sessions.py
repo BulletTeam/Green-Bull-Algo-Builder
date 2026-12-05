@@ -8,7 +8,7 @@ class ChartSessions:
     def __init__(self, engine=None):
         if engine is None:
             from market_data_engine import MarketDataEngine
-            engine=MarketDataEngine()
+            engine=MarketDataEngine(history_limit=480)  # Bounded master-minute window; no extra feed.
         self.engine=engine
         self.lock=Lock()
         self.sessions={}
