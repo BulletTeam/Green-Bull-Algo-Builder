@@ -102,11 +102,11 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
                 GREATEST(0,extract(epoch FROM clock_timestamp()-sampled_at))::bigint AS age_seconds
                 FROM gb_identity.guardian_health ORDER BY check_id""").mappings().all()
             incidents=query(c,"""SELECT incident_id,check_id,severity,evidence,first_seen,last_seen,
-                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery
+                occurrences,acknowledged_at,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
                 FROM gb_identity.guardian_incidents
                 ORDER BY (resolved_at IS NULL) DESC,last_seen DESC,incident_id LIMIT 100""").mappings().all()
             pending=query(c,"""SELECT count(*) FROM gb_identity.guardian_incidents
-                WHERE NOT opened_delivery OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
+                WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)""").scalar_one()
         def serialize(row):
             return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
                     for k,v in row.items()}
