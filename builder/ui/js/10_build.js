@@ -108,7 +108,7 @@ function renderBuild() {
   S.cases.forEach((c, ci) => root.append(caseCard(ci)));
   root.append(h('button', {class: 'btn', style: 'width:100%', on: {click: () => {
     S.cases.push(merge(META.case, {name: 'Case ' + (S.cases.length + 1)})); persist(); renderBuild(); }}}, '＋ নতুন Case যোগ করুন'));
-  renderTune();
+
 }
 
 function srcSel(path, noNumber) {
