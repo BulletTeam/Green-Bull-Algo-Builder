@@ -468,6 +468,22 @@ class MarketMixin:
         with self.identity.transaction() as c:self.principal(c,token)
         return dict(items=items,live=False,execution_eligible=False,snapshot_atomic=False)
 
+    def lab_engines(self,token,body):
+        from gb_backend.ai.lab_layout import selection
+        from gb_backend.ai.research_engine_views import engine_scope,project
+        from gb_backend.ai.research_evidence import canonical
+        members,_=selection(body["kind"],body["members"],None)
+        if body["kind"]=="options":raise ValueError("equity research engines only")
+        scope=engine_scope(body["scope"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        items=[]
+        for member in members:
+            report=self.workspace_research(token,dict(exchange=member["exchange"],symbol=member["symbol"],**scope))
+            items.append(project(report))
+        with self.identity.transaction() as c:self.principal(c,token)
+        receipt=dict(kind=body["kind"],scope=scope,items=items,live=False,execution_eligible=False,snapshot_atomic=False)
+        return dict(receipt,evidence_sha256=canonical(receipt)[1])
+
     def lab_equation(self,token,body):
         from gb_backend.ai.lab_layout import selection
         from gb_backend.ai.market_workbench import price_equation

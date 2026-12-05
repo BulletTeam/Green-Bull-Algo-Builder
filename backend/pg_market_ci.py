@@ -216,6 +216,11 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        engines=c.post('/api/workspace/labs/engines',json=dict(kind='stock',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+        assert engines.status_code==200,engines.text
+        er=engines.json();assert er['items'][0]['source_evidence_sha256']==lab_data['evidence_sha256']
+        assert er['items'][0]['financial']['groups']['info'] and not er['execution_eligible']
+        assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
         eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
         assert eq.status_code==200,eq.text
         eq=eq.json();assert eq['common_days']==120 and eq['execution_eligible'] is False

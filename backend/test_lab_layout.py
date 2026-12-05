@@ -74,3 +74,27 @@ class LabTests(TestCase):
         a=lab("stock")
         a["panels"].append(dict(id=str(uuid4()),tool="relative_strength",wide=False,note=""))
         self.assertEqual(validate(dict(active=a["id"],labs=[a]))["labs"][0],a)
+
+
+    def test_named_context_groups_scope_and_strategy_references(self):
+        from gb_backend.ai.lab_layout import strategy_references
+        a=lab("stock");gid=str(uuid4())
+        scope=dict(timeframe="weekly",window=60)
+        a["engine_scope"]=scope
+        a["groups"]=[dict(id=gid,name="Compare",context=dict(members=a["members"],strategy=None,engine_scope=scope))]
+        a["panels"].append(dict(id=str(uuid4()),tool="fundamental_engine",wide=False,note="",group_id=gid))
+        state=dict(active=a["id"],labs=[a])
+        self.assertEqual(validate(state),state)
+        a["panels"][-1]["group_id"]=str(uuid4())
+        with self.assertRaises(ValueError):validate(state)
+        a["panels"][-1]["group_id"]=gid
+        a["panels"][-1]["context"]=a["groups"][0]["context"]
+        with self.assertRaises(ValueError):validate(state)
+        del a["panels"][-1]["context"]
+        a["panels"][0]["group_id"]=gid
+        with self.assertRaises(ValueError):validate(state)
+        b=lab("options")
+        strategy=dict(strategy_id=str(uuid4()),snapshot_hash="b"*64)
+        b["groups"]=[dict(id=gid,name="Selected",context=dict(members=[],strategy=strategy))]
+        b["panels"].append(dict(id=str(uuid4()),tool="payoff",wide=False,note="",group_id=gid))
+        self.assertEqual(list(strategy_references(validate(dict(active=b["id"],labs=[b])))),[strategy])

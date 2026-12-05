@@ -69,3 +69,23 @@ class WorkspaceResearchTests(unittest.TestCase):
                                  for m,p in [(555,11),(584,9),(585,12)]])
         self.assertEqual([(b['start'],b['count'],b['mean_pct']) for b in buckets],
                          [('09:15',2,'0.0000'),('09:45',1,'20.0000')])
+
+
+    def test_engine_projection_keeps_source_and_unknown_evidence(self):
+        from gb_backend.ai.research_engine_views import project,engine_scope
+        from gb_backend.ai.research_evidence import canonical
+        source=history(60)
+        source["bars"][-1]["volume"]=None
+        source["facts"]=[dict(dataset="info",metric="pe",value="12",unit=None,period="2025-03-01",published_day=None,observed_at="2025-03-01T18:00:00+05:30",source="yahoo")]
+        r=analyze(source,"daily",60,today=TODAY)
+        r["evidence_sha256"]=canonical(r)[1]
+        view=project(r)
+        self.assertEqual(view["source_evidence_sha256"],r["evidence_sha256"])
+        self.assertEqual(view["financial"]["groups"]["info"],source["facts"])
+        self.assertEqual(view["volume"]["known_observations"],59)
+        self.assertIsNone(view["volume"]["latest_relative_volume20"])
+        self.assertIsNone(view["volume"]["order_flow"])
+        self.assertFalse(view["execution_eligible"])
+        self.assertEqual(view["evidence_sha256"],canonical({k:v for k,v in view.items() if k!="evidence_sha256"})[1])
+        self.assertEqual(engine_scope(dict(timeframe="weekly",window=20)),dict(timeframe="weekly",window=20))
+        with self.assertRaises(ValueError):engine_scope(dict(timeframe="daily",window=999))

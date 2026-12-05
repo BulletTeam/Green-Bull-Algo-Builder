@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 
 TOOLS={
     "chart":("stock","portfolio"),
+    **{key:("stock","portfolio") for key in ("trend_engine","fundamental_engine","participation_engine","cycle_engine","regime_engine","research_fusion")},
     "metrics":("stock","portfolio"),
     "allocation":("portfolio",),
     "performance":("portfolio",),
@@ -49,6 +50,12 @@ TOOLS={
 }
 TOOL_METADATA={
     "chart":("Advanced Chart","Chart"),
+    "trend_engine":("Trend Genesis Engine","Research engines"),
+    "fundamental_engine":("Fundamental & Financial Engine","Research engines"),
+    "participation_engine":("Volume & Liquidity Engine","Research engines"),
+    "cycle_engine":("Time & Cycle Engine","Research engines"),
+    "regime_engine":("Volatility & Regime Engine","Research engines"),
+    "research_fusion":("Research Fusion","Research engines"),
     "metrics":("Research Metrics","Market research"),
     "allocation":("Portfolio Allocation","Portfolio"),
     "performance":("Portfolio Performance","Portfolio"),
@@ -130,10 +137,14 @@ def selection(kind,rows,strategy):
 
 def context(kind,value):
     """An explicit selection override, not an observed-data snapshot."""
-    if not isinstance(value,dict) or set(value)-{"draft"}!={"members","strategy"}:
+    if not isinstance(value,dict) or set(value)-{"draft","engine_scope"}!={"members","strategy"}:
         raise ValueError("invalid tool context")
     members,strategy=selection(kind,value["members"],value["strategy"])
     result=dict(members=members,strategy=strategy)
+    if "engine_scope" in value:
+        from .research_engine_views import engine_scope
+        if kind=="options":raise ValueError("equity engine scope only")
+        result["engine_scope"]=engine_scope(value["engine_scope"])
     if "draft" in value:
         if kind!="options":raise ValueError("invalid option scope")
         from .lab_analytics import validate_draft
@@ -144,7 +155,7 @@ def strategy_references(layout):
     """Every persisted reference, including pinned tools, must remain authorized."""
     seen=set()
     for lab in layout["labs"]:
-        for value in [lab]+[p["context"] for p in lab["panels"] if "context" in p]:
+        for value in [lab]+[p["context"] for p in lab["panels"] if "context" in p]+[g["context"] for g in lab.get("groups",[])]:
             strategy=value["strategy"]
             if strategy:
                 key=(strategy["strategy_id"],strategy["snapshot_hash"])
@@ -156,15 +167,24 @@ def validate(layout):
     if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
     result=[];seen=set()
     for lab in layout["labs"]:
-        if not isinstance(lab,dict) or set(lab)-{"draft"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
+        if not isinstance(lab,dict) or set(lab)-{"draft","engine_scope","groups"}!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
         i=ident(lab["id"])
         if i in seen:raise ValueError("duplicate lab")
         seen.add(i)
         members,strategy=selection(lab["kind"],lab["members"],lab["strategy"])
         if not isinstance(lab["panels"],list) or len(lab["panels"])>8:raise ValueError("too many tools")
+        groups=[];gids=set();gnames=set()
+        if "groups" in lab:
+            if not isinstance(lab["groups"],list) or len(lab["groups"])>4:raise ValueError("too many linked groups")
+            for g in lab["groups"]:
+                if not isinstance(g,dict) or set(g)!={"id","name","context"}:raise ValueError("invalid linked group")
+                gid=ident(g["id"]);name=label(g["name"],60)
+                if gid in gids or name.casefold() in gnames:raise ValueError("duplicate linked group")
+                gids.add(gid);gnames.add(name.casefold())
+                groups.append(dict(id=gid,name=name,context=context(lab["kind"],g["context"])))
         panels=[];pids=set()
         for p in lab["panels"]:
-            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
             if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             if "cells" in p:
@@ -178,11 +198,19 @@ def validate(layout):
                     if tool!=allowed:raise ValueError("invalid artifact scope")
                     item[field]=validator(p[field])
             if "collapsed" in p and type(p["collapsed"]) is not bool:raise ValueError("invalid collapsed state")
+            if "group_id" in p:
+                if tool=="notes" or "context" in p or not isinstance(p["group_id"],str) or p["group_id"] not in gids:
+                    raise ValueError("invalid linked group reference")
             if "context" in p:
                 if tool=="notes":raise ValueError("notes do not inherit market context")
                 item["context"]=context(lab["kind"],p["context"])
             pids.add(pid);panels.append(item)
         item=dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels)
+        if "groups" in lab:item["groups"]=groups
+        if "engine_scope" in lab:
+            from .research_engine_views import engine_scope
+            if lab["kind"]=="options":raise ValueError("equity engine scope only")
+            item["engine_scope"]=engine_scope(lab["engine_scope"])
         if "draft" in lab:
             if lab["kind"]!="options":raise ValueError("invalid option scope")
             from .lab_analytics import validate_draft

@@ -1,5 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
-from . import lab_tools, lab_artifacts, lab_market_workbench
+from . import lab_tools, lab_artifacts, lab_market_workbench, lab_engine_views
 from gb_backend.ai.lab_layout import tool_registry
 import json
 HTML = """
@@ -59,8 +59,17 @@ function clearDock(){
 function dockChange(){dockMutation++;dockSelectionRequest++;dockRemember();renderDock();}
 function dockTouch(){dockMutation++;dockRemember();}
 function dockContext(l=dockCurrent()){return {kind:l.kind,members:l.members,strategy:l.strategy};}
-function dockPanelContext(p,l){return p.context?{kind:l.kind,...p.context}:l;}
-function dockPin(p,l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;p.context=structuredClone(value);dockChange();}
+function dockPanelContext(p,l){const group=l.groups?.find(g=>g.id===p.group_id);return group?{kind:l.kind,...group.context}:p.context?{kind:l.kind,...p.context}:l;}
+function dockCapture(l){const value={members:l.members,strategy:l.strategy};if(l.draft)value.draft=l.draft;if(l.engine_scope)value.engine_scope=l.engine_scope;return structuredClone(value);}
+function dockPin(p,l){delete p.group_id;p.context=dockCapture(l);dockChange();}
+function dockGroups(host,l){
+ const row=node('div','');row.className='dock-controls';
+ const name=node('input','');name.maxLength=60;name.setAttribute('aria-label','Linked group name');
+ row.append(name,dockButton('Capture linked group',()=>{const n=name.value.trim();if(!n||l.groups?.length>=4||l.groups?.some(g=>g.name.toLowerCase()===n.toLowerCase()))return;(l.groups??=[]).push({id:dockId(),name:n,context:dockCapture(l)});dockChange();}));
+ for(const g of l.groups||[]){row.append(node('strong',g.name),dockButton('Update group '+g.name+' from master',()=>{g.context=dockCapture(l);dockChange();}),dockButton('Remove group '+g.name,()=>{for(const p of l.panels)if(p.group_id===g.id){p.context=structuredClone(g.context);delete p.group_id;}l.groups=l.groups.filter(x=>x!==g);dockChange();}));}
+ host.append(row);
+ if(l.kind!=='options'){const scope=l.engine_scope||{timeframe:'daily',window:120};const [fLabel,f]=dockChoice('Research engine timeframe',[['daily','Daily'],['weekly','Completed weeks']],scope.timeframe),[wLabel,w]=dockChoice('Research engine window',[['20','20'],['60','60'],['120','120']],String(scope.window));f.onchange=w.onchange=()=>{l.engine_scope={timeframe:f.value,window:Number(w.value)};dockChange();};host.append(fLabel,wLabel);}
+}
 function dockAdd(tool,index){
  const l=dockCurrent();if(!DOCK_TOOLS[tool]?.[1].includes(l.kind)||l.panels.length>=8)return;
  l.panels.splice(index??l.panels.length,0,{id:dockId(),tool,wide:false,note:''});dockChange();
@@ -85,6 +94,7 @@ function dockSelector(l){
  const rename=node('input','');rename.value=l.name;rename.maxLength=60;rename.setAttribute('aria-label','Lab name');
  rename.onchange=()=>{if(rename.value.trim()){l.name=rename.value.trim();dockChange();}else rename.value=l.name;};
  host.append(rename,dockButton('Close Lab',()=>{if(!confirm('Close this research lab and its local notes?'))return;dockState.labs=dockState.labs.filter(x=>x!==l);if(!dockState.labs.length){dockState=null;dockMutation++;dockRemember();renderDock();return;}dockState.active=dockState.labs[0].id;dockChange();}));
+ dockGroups(host,l);
  if(l.kind==='options'){
   dockOptionMaster(host,l);
   host.append(node('h4','Select saved strategy revision'),node('p','Configuration review only; no automatic conversion into listed contracts.'));
@@ -142,12 +152,13 @@ function dockPanel(p,index,l){
  const header=node('header',''),title=node('strong',DOCK_TOOLS[p.tool][0]);title.draggable=true;title.ondragstart=e=>{e.dataTransfer.setData('application/x-gb-panel',p.id);e.dataTransfer.effectAllowed='move';};
  header.append(title,dockButton('↑',()=>dockMove(p.id,index-1)),dockButton('↓',()=>dockMove(p.id,index+1)),dockButton(p.wide?'Narrow':'Widen',()=>{p.wide=!p.wide;dockChange();}),dockButton('Close',()=>{l.panels=l.panels.filter(x=>x!==p);dockChange();}));
  if(p.tool!=='notes'){
-  header.append(p.context?dockButton('Follow Lab',()=>{delete p.context;dockChange();}):dockButton('Pin selection',()=>dockPin(p,l)));
+  header.append(p.context||p.group_id?dockButton('Follow Lab',()=>{delete p.context;delete p.group_id;dockChange();}):dockButton('Pin selection',()=>dockPin(p,l)));
   if(p.context)header.append(dockButton('Replace pinned selection',()=>dockPin(p,l)),dockButton('Edit independent selection',()=>dockEditPanelContext(p,l,panel)));
+  if(l.groups?.length){const [groupLabel,group]=dockChoice('Linked group for '+DOCK_TOOLS[p.tool][0],[['','No linked group'],...l.groups.map(g=>[g.id,g.name])],p.group_id||'');group.onchange=()=>{if(group.value){p.group_id=group.value;delete p.context;}else delete p.group_id;dockChange();};header.append(groupLabel);}
  }
  header.append(dockButton(p.collapsed?'Expand':'Collapse',()=>{p.collapsed=!p.collapsed;dockChange();}),dockButton(dockFocus===p.id?'Exit focus':'Focus',()=>{dockFocus=dockFocus===p.id?null:p.id;renderDock();}));
  const selected=dockPanelContext(p,l);
- const context=node('p',p.tool==='notes'?'Private authored note · explicit evidence links only':(p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
+ const context=node('p',p.tool==='notes'?'Private authored note · explicit evidence links only':(p.group_id?'Linked group · ':p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
  context.className='dock-context';const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.collapsed){body.hidden=true;return panel;}
  if(p.tool==='notes'){
@@ -161,6 +172,7 @@ function dockFill(data,l,panels=l.panels){
  for(const p of panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
+  if(DOCK_ENGINE_TOOLS.includes(p.tool)){dockEngineView(host,p.tool,data.engines);continue;}
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(p.tool==='parity')dockHistoricalResearch(host,dockPanelContext(p,l),'parity',false);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
@@ -219,8 +231,8 @@ async function dockRead(force=false){
  if(force){dockEvidenceCache.clear();dockModelCache=null;}
  const groups=new Map();
  for(const p of panels){
-  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,key=JSON.stringify([context,draft]);
-  if(!groups.has(key))groups.set(key,{context,draft,panels:[]});groups.get(key).panels.push(p);
+  const selected=dockPanelContext(p,l),context=dockContext(selected),draft=selected.draft??null,scope=selected.engine_scope||{timeframe:'daily',window:120},key=JSON.stringify([context,draft,scope]);
+  if(!groups.has(key))groups.set(key,{context,draft,scope,panels:[]});groups.get(key).panels.push(p);
  }
  $('dockDataStatus').textContent='Loading selected research context…';
  let errors=0;
@@ -257,6 +269,12 @@ async function dockRead(force=false){
      dockEvidenceCache.set(evidenceKey,{at:performance.now(),data:report});
     }
     data={...data,evidence:report};
+   }
+   if(group.panels.some(p=>DOCK_ENGINE_TOOLS.includes(p.tool))){
+    const ek='engines:'+JSON.stringify([group.context,group.scope]),cached=dockEvidenceCache.get(ek);
+    let engines=cached&&performance.now()-cached.at<15000?cached.data:null;
+    if(!engines){engines=await api('/api/workspace/labs/engines',{kind:l.kind,members:group.context.members,scope:group.scope},controller.signal);if(!valid())return;if(engines.live!==false||engines.execution_eligible!==false)throw Error('Invalid engine evidence');if(dockEvidenceCache.size>=8)dockEvidenceCache.delete(dockEvidenceCache.keys().next().value);dockEvidenceCache.set(ek,{at:performance.now(),data:engines});}
+    data={...data,engines};
    }
    if(valid())dockFill(data,l,group.panels);
   }catch(error){
@@ -345,5 +363,5 @@ $('dockOpenProject').onclick=async()=>{
 };
 """
 CSS += lab_tools.CSS
-JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + JS + '\nclearDock();\n'
+JS = 'const DOCK_REGISTRY='+json.dumps(tool_registry(),ensure_ascii=True)+';\n'+lab_tools.JS + lab_artifacts.JS + lab_market_workbench.JS + lab_engine_views.JS + JS + '\nclearDock();\n'
 

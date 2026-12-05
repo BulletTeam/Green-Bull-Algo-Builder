@@ -98,6 +98,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
         post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
         post_ops['/api/workspace/labs/evidence']=('lab_evidence',{'kind','members'})
+        if hasattr(auth,'lab_engines'):
+            post_ops['/api/workspace/labs/engines']=('lab_engines',{'kind','members','scope'})
         post_ops['/api/workspace/labs/scenario']=('lab_scenario',{'kind','members','draft','assumptions'})
         post_ops['/api/workspace/labs/equation']=('lab_equation',{'kind','members','assumptions'})
         post_ops['/api/workspace/labs/financial-history']=('lab_financial_history',{'member'})
