@@ -5,6 +5,24 @@ from datetime import date
 MAX_BARS = 120
 
 
+def _mean(values):
+    return sum(values)/len(values)
+
+
+def chart_sma_series(rows):
+    """Same SMA arithmetic as descriptive research; sample-aligned overlay."""
+    if len(rows)>MAX_BARS:raise ValueError('too many bars')
+    closes=[Decimal(str(row['close'])) for row in rows]
+    result=[]
+    with localcontext() as ctx:
+        ctx.prec=40
+        for i,row in enumerate(rows):
+            result.append(dict(day=row['day'],**{
+                'sma'+str(k):format(_mean(closes[i+1-k:i+1]).quantize(Decimal('0.0001')),'f')
+                if i+1>=k else None for k in (20,50)}))
+    return result
+
+
 def summarize(rows):
     if len(rows) > MAX_BARS:
         raise ValueError('too many bars')
@@ -32,7 +50,7 @@ def summarize(rows):
         def change(k):
             return fmt((closes[-1]/closes[-1-k]-1)*100) if n>k else None
         def sma(k):
-            return fmt(sum(closes[-k:])/k) if n>=k else None
+            return fmt(_mean(closes[-k:])) if n>=k else None
         rsi=None
         if n>=15:
             changes=[b-a for a,b in zip(closes,closes[1:])]
