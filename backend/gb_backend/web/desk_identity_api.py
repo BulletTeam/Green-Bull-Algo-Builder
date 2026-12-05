@@ -49,6 +49,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and hasattr(auth,'market_reference_status'):
+        get_ops['/api/admin/data-center/reference']='market_reference_status'
+        post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})
+        post_ops['/api/admin/data-center/actions']=('market_action_search',{'symbol','first','last','after'})
+
     if operational and hasattr(auth,'gb_ai_command'):
         post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
 

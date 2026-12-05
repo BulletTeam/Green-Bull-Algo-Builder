@@ -1267,6 +1267,30 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#users")).to_contain_text("alice")
             expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 268",timeout=15000)
             expect(page.locator("#marketStatus")).to_contain_text("Not live")
+            expect(page.locator("#marketReferenceStatus")).to_contain_text("Reviewed reference archives")
+            expect(page.locator("#marketReferenceStatus")).to_contain_text("Recent archive synchronization receipts")
+            page.locator("#marketInspectFirst").fill("2026-11-26")
+            page.locator("#marketInspectLast").fill("2026-11-28")
+            page.locator("#marketInspectForm").get_by_label("NIFTY 50",exact=True).check()
+            page.locator("#marketInspectForm").get_by_label("BANK NIFTY",exact=True).check()
+            page.get_by_role("button",name="Inspect selected data",exact=True).click()
+            expect(page.locator("#marketInspectResult")).to_contain_text("grid_observed")
+            expect(page.locator("#marketInspectResult")).to_contain_text("09:15–09:16")
+            expect(page.locator("#marketInspectResult")).to_contain_text("calendar_unknown")
+            expect(page.locator("#marketInspectResult")).to_contain_text("unexpected_observation")
+            with page.expect_download() as market_export:
+                page.locator("#marketInspectResult").get_by_role("button",name="Export exact JSON evidence",exact=True).click()
+            import json as market_json
+            from gb_backend.database.reference_plans import digest as market_digest
+            with open(market_export.value.path(),encoding="utf-8") as stream:
+                receipt=market_json.load(stream)
+            assert receipt["evidence_sha256"]==market_digest({k:v for k,v in receipt.items() if k!="evidence_sha256"})
+            page.locator("#marketActionSymbol").fill("FIXTUREA")
+            page.locator("#marketActionFirst").fill("2026-01-01")
+            page.locator("#marketActionLast").fill("2026-01-10")
+            page.get_by_role("button",name="Search archived actions",exact=True).click()
+            expect(page.locator("#marketActionResult")).to_contain_text("Dividend")
+            expect(page.locator("#marketActionResult")).to_contain_text("historical ISIN and adjustment factors are not inferred")
             assert "BROWSER" not in page.locator("#holdings").inner_text()
             assert not errors,errors
             logout()

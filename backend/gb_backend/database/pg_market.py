@@ -1086,11 +1086,35 @@ class MarketMixin:
         result.update(bars=bars,status="stored_history" if bars else "no_history",**prepared)
         return result
 
-    def market_status(self,token):
+    def _admin_market_reader(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
-            if self.market_reader is None:raise Denied("market_service_unavailable")
-            return coverage(self.market_reader)
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        return self.market_reader
+
+    def market_status(self,token):
+        reader=self._admin_market_reader(token)
+        result=coverage(reader)
+        self._admin_market_reader(token)
+        return result
+
+    def market_reference_status(self,token):
+        from .market_inspector import overview
+        result=overview(self._admin_market_reader(token))
+        self._admin_market_reader(token)
+        return result
+
+    def market_inspection(self,token,body):
+        from .market_inspector import inspect
+        result=inspect(self._admin_market_reader(token),body)
+        self._admin_market_reader(token)
+        return result
+
+    def market_action_search(self,token,body):
+        from .market_inspector import action_search
+        result=action_search(self._admin_market_reader(token),body)
+        self._admin_market_reader(token)
+        return result
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

@@ -1,0 +1,125 @@
+"""Durable bounded sync orchestration; no production network or mutation."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import Mock
+import central_archive_sync as sync
+import central_sync
+from equity_ingest import SCHEMA
+
+TODAY=dt.date(2026,12,6)
+NOW=dt.datetime(2026,12,6,12,tzinfo=dt.timezone.utc)
+ISIN="INE000A01001"
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.home=Path(self.temp.name)
+        self.path=self.home/"checkpoint.json"
+        self.settings=sync.config(dict(version=1,first="2026-01-01",
+             datasets=["catalog","daily_recent","daily_history","actions"],reserve_bytes=10**9,steps_per_cycle=4),TODAY)
+        self.state=sync.initial_state(self.settings)
+        self.pool=Mock()
+        self.receipts=[]
+        self.apply=Mock(return_value=dict(state="imported",observations=1,sha256="a"*64))
+    def tearDown(self):self.temp.cleanup()
+
+    def cycle(self,plan,**kwargs):
+        return sync.cycle(self.home,self.pool,self.settings,self.state,self.path,
+            clock=lambda:NOW,free=lambda:10**12,paused=lambda:False,
+            plan_fn=plan,apply_fn=self.apply,receipt_fn=lambda p,r:self.receipts.append(r),**kwargs)
+
+    def test_config_and_state_validation(self):
+        self.assertEqual(sync.validate_state(None,self.settings),self.state)
+        for patch in (dict(first=TODAY.isoformat()),dict(steps_per_cycle=65),dict(reserve_bytes=1),
+                      dict(datasets=["daily_recent"]),dict(datasets=["catalog","catalog"])):
+            with self.assertRaises(ValueError):sync.config(dict(self.settings,**patch),TODAY)
+        with self.assertRaises(ValueError):sync.validate_state(dict(self.state,settings_digest="bad"),self.settings)
+
+    def test_private_checkpoint_atomic_and_symlink_rejection(self):
+        sync.atomic_write(self.path,self.state)
+        self.assertEqual(sync.read_private(self.path),self.state)
+        self.assertEqual(self.path.stat().st_mode&0o777,0o600)
+        self.path.chmod(0o644)
+        with self.assertRaises(PermissionError):sync.read_private(self.path)
+        self.path.chmod(0o600)
+        link=self.home/"link";link.symlink_to(self.path)
+        with self.assertRaises(OSError):sync.read_private(link)
+        with sync.worker_lock(self.home/"lock"):
+            with self.assertRaises(BlockingIOError):
+                with sync.worker_lock(self.home/"lock"):pass
+
+    def test_opt_in_existing_scheduler(self):
+        self.assertNotIn("pg_archive",[j[0] for j in central_sync.plan(self.home,{},TODAY)])
+        sync.atomic_write(self.home/".pg_archive_sync.enabled",self.settings)
+        self.assertIn("pg_archive",[j[0] for j in central_sync.plan(self.home,{},TODAY)])
+
+    def test_rotation_and_cursor_advances_after_durable_receipt(self):
+        def plan(home,lane,cursor,settings,today):
+            return dict(test=lane),dict(first="fixture"),dict(after=ISIN) if lane=="actions" else None
+        out=self.cycle(plan)
+        self.assertEqual([r["scope"]["lane"] for r in out],self.settings["datasets"])
+        self.assertEqual(self.state["lanes"]["actions"]["cursor"],dict(after=ISIN))
+        self.assertEqual(sync.read_private(self.path),self.state)
+        self.assertEqual(len(self.receipts),4)
+        self.assertEqual(len({r["run_id"] for r in self.receipts}),1)
+        self.assertEqual([r["sequence"] for r in self.receipts],list(range(4)))
+
+    def test_failed_lane_retains_cursor_and_other_lanes_continue(self):
+        def plan(home,lane,cursor,settings,today):
+            if lane=="daily_recent":raise ValueError("bad source")
+            if lane=="actions":raise FileNotFoundError()
+            return dict(test=lane),{},None
+        out=self.cycle(plan)
+        self.assertEqual([r["state"] for r in out],["imported","failed","imported","source_unavailable"])
+        self.assertEqual(self.state["lanes"]["daily_recent"]["cursor"],sync.first_cursor("daily_recent",self.settings,TODAY))
+        self.assertGreater(self.state["lanes"]["daily_recent"]["next_at"],int(NOW.timestamp()))
+        self.assertEqual(out[1]["error_code"],"ValueError")
+        self.assertEqual(out[-1]["error_code"],"source_missing")
+        self.assertEqual(sync.retry_delay(100),sync.MAX_RETRY)
+
+    def test_receipt_failure_does_not_advance_checkpoint(self):
+        def fail(*args):raise RuntimeError("receipt unavailable")
+        with self.assertRaises(RuntimeError):
+            sync.cycle(self.home,self.pool,self.settings,self.state,self.path,clock=lambda:NOW,
+                free=lambda:10**12,paused=lambda:False,plan_fn=lambda *a:({}, {},None),
+                apply_fn=self.apply,receipt_fn=fail)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.state,sync.initial_state(self.settings))
+
+    def test_pause_and_low_storage_before_and_after_plan(self):
+        plan=Mock(return_value=({}, {},None))
+        for paused,free in ((True,10**12),(False,0)):
+            out=sync.cycle(self.home,self.pool,self.settings,self.state,self.path,clock=lambda:NOW,
+                 free=lambda:free,paused=lambda:paused,plan_fn=plan,apply_fn=self.apply,receipt_fn=Mock())
+            self.assertEqual(out,[])
+        plan.assert_not_called()
+        checks=iter([10**12,0])
+        out=sync.cycle(self.home,self.pool,self.settings,self.state,self.path,clock=lambda:NOW,
+            free=lambda:next(checks),paused=lambda:False,plan_fn=plan,apply_fn=self.apply,receipt_fn=Mock())
+        self.assertEqual(out[0]["state"],"low_storage")
+        self.apply.assert_not_called()
+        self.assertEqual(self.state["lanes"]["catalog"]["cursor"],{})
+
+    def test_existing_daily_source_includes_inactive_history(self):
+        p=self.home/"gb_equity.db"
+        with sqlite3.connect(p) as c:
+            c.executescript(SCHEMA)
+            c.execute("INSERT INTO universe VALUES(?, 'FIXTUREA',NULL,'EQ',NULL,0,'2026-01-01','{}')",(ISIN,))
+            c.execute("INSERT INTO daily_bars VALUES(?,'2026-01-05','yahoo',100,105,95,101,100,NULL,NULL,NULL,'2026-01-06T18:00:00+05:30')",(ISIN,))
+        cursor=sync.first_cursor("daily_history",self.settings,TODAY)
+        plan,scope,nxt=sync.step_plan(self.home,"daily_history",cursor,self.settings,TODAY)
+        self.assertEqual(scope["isins"],[ISIN])
+        self.assertEqual(plan["observations"][0]["trade_day"],"2026-01-05")
+        self.assertIsNone(nxt)
+        self.assertEqual(sync.first_cursor("daily_recent",self.settings,TODAY)["first"],"2026-11-06")
+
+    def test_empty_window_is_not_coverage_success(self):
+        r=sync.apply(self.pool,"daily_history",None)
+        self.assertEqual(r["state"],"source_empty")
+        self.assertEqual(r["observations"],0)
+        self.assertIsNone(r["sha256"])
