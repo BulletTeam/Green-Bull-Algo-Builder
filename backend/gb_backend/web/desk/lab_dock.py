@@ -1,4 +1,5 @@
 """User-added research docks. Existing data and chart adapters, no execution."""
+from . import lab_tools
 HTML = """
 <section id="labDock" class="research-card" aria-labelledby="dockHeading">
 <h3 id="dockHeading">Modular Research Workspace</h3>
@@ -15,7 +16,7 @@ CSS = """
 @media(max-width:700px){.dock-shell{grid-template-columns:1fr}.dock-shell aside{flex-direction:row;flex-wrap:wrap}#dockCanvas{grid-template-columns:1fr}}
 """
 JS = r"""
-const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']]};
+const DOCK_TOOLS={chart:['Advanced Chart',['stock','portfolio']],metrics:['Research Metrics',['stock','portfolio']],allocation:['Portfolio Allocation',['portfolio']],performance:['Portfolio Performance',['portfolio']],strategy:['Saved Strategy Configuration',['options']],notes:['Research Notepad',['stock','portfolio','options']],table:['Observation Data Table',['stock','portfolio']],sheet:['Research Spreadsheet',['stock','portfolio','options']],correlation:['Portfolio Correlation',['portfolio']],concentration:['Portfolio Concentration',['portfolio']],stress:['Portfolio Stress Scenarios',['portfolio']],payoff:['Option Payoff & Scenario',['options']],greeks:['Combined & Leg Greeks',['options']],premium:['Option Model Premium',['options']]};
 let dockState=null,dockVersion=0,dockMutation=0,dockRequest=0,dockSelectionRequest=0,dockPersist=0,dockRenderers=[],dockCache=null,dockDataTask=null;
 const dockId=()=>crypto.randomUUID();
 const dockCurrent=()=>dockState.labs.find(l=>l.id===dockState.active);
@@ -28,7 +29,7 @@ function dockNew(kind){
 }
 function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[];}
 function clearDock(){
- dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockVersion=0;dockState=null;
+ dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
  $('dockCanvas').append(node('p','Create a blank Lab or restore your saved workspace.'));
@@ -60,7 +61,8 @@ function dockSelector(l){
  rename.onchange=()=>{if(rename.value.trim()){l.name=rename.value.trim();dockChange();}else rename.value=l.name;};
  host.append(rename,dockButton('Close Lab',()=>{if(!confirm('Close this research lab and its local notes?'))return;dockState.labs=dockState.labs.filter(x=>x!==l);if(!dockState.labs.length){dockState=null;dockMutation++;renderDock();return;}dockState.active=dockState.labs[0].id;dockChange();}));
  if(l.kind==='options'){
-  host.append(node('h4','Select saved strategy revision'),node('p','Exact option-chain contracts and live premium mapping are not connected. Configuration review only.'));
+  dockOptionMaster(host,l);
+  host.append(node('h4','Select saved strategy revision'),node('p','Configuration review only; no automatic conversion into listed contracts.'));
   if(l.strategy)host.append(node('p','Selected revision '+l.strategy.snapshot_hash.slice(0,12)),dockButton('Remove strategy',()=>{l.strategy=null;dockChange();}));
   const results=node('div','');host.append(dockButton('Load Strategy Library',async()=>{
    const gen=epoch,req=++dockSelectionRequest;results.textContent='Loading strategies…';
@@ -96,13 +98,15 @@ function dockPanel(p,index,l){
  const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.tool==='notes'){
   const area=node('textarea','');area.maxLength=1000;area.value=p.note;area.setAttribute('aria-label','Research note');area.oninput=()=>{p.note=area.value;dockTouch();};body.append(area,node('p','Private note · save workspace to persist.'));
- }else body.textContent='Waiting for master context…';
+ }else if(p.tool==='sheet')dockSheet(body,p,l);
+ else body.textContent='Waiting for master context…';
  return panel;
 }
 function dockFill(data,l){
  for(const p of l.panels){
-  if(p.tool==='notes')continue;
+  if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
+  if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);continue;}
   if(p.tool==='strategy'){
    if(!data.review){host.textContent='Select a saved strategy revision.';continue;}
    const r=data.review;host.append(node('p','Normalized configuration only · not a backtest'));
@@ -121,6 +125,13 @@ function dockFill(data,l){
    labTable(host,['Symbol','Day','Close','Volume','Source acquired'],rows.flatMap(r=>r.bars.slice(-20).map(b=>[r.symbol,b.day,b.close,b.volume,b.fetched_at])));
   }else if(p.tool==='allocation'){
    labTable(host,['Instrument','Normalized weight (%)'],data.portfolio.allocation.map(x=>[x.symbol,x.weight_pct]));
+  }else if(p.tool==='correlation'){
+   host.append(node('p','Pearson correlation using exact matched daily observation intervals; no forecast.'));
+   labTable(host,['Left','Right','Matched pairs','Correlation'],data.extras.correlation.map(x=>[x.left,x.right,x.pairs,x.correlation]));
+  }else if(p.tool==='concentration'){
+   labTable(host,['Measure','Value'],Object.entries(data.extras.concentration));host.append(node('p','Initial weight concentration, not sector exposure.'));
+  }else if(p.tool==='stress'){
+   labTable(host,['Uniform instantaneous shock (%)','Basket return (%)'],data.extras.scenarios.map(x=>[x.shock_pct,x.basket_return_pct]));host.append(node('p','Hypothetical uniform shock, not a forecast.'));
   }else if(p.tool==='performance'){
    const r=data.portfolio;host.append(node('p','Fixed initial weights; no rebalancing. Common observation dates: '+r.common_days),node('p','Observed return (%) '+(r.return_pct??'Unavailable')+' · Drawdown (%) '+(r.drawdown_pct??'Unavailable')));
    labTable(host,['Common date','Research index (base 100)'],r.series.map(x=>[x.day,x.value]));
@@ -129,7 +140,7 @@ function dockFill(data,l){
 }
 async function dockRead(force=false){
  const l=dockCurrent(),gen=epoch,req=++dockRequest;const context=dockContext(),key=JSON.stringify(context);
- if(!l.panels.some(p=>p.tool!=='notes'))return;
+ if(!l.panels.some(p=>!['notes','sheet'].includes(p.tool)))return;
  $('dockDataStatus').textContent='Loading selected research context…';
  try{
   if(force){dockCache=null;dockDataTask=null;}
@@ -143,8 +154,14 @@ async function dockRead(force=false){
    dockCache={key,data};
   }
   if(gen!==epoch||req!==dockRequest)return;
+  if(l.kind==='options'&&l.draft&&l.panels.some(p=>DOCK_MODEL_TOOLS.includes(p.tool))){
+   const mk=JSON.stringify(l.draft);let modeled=!force&&dockModelCache?.key===mk?dockModelCache.data:null;
+   if(!modeled)modeled=await api('/api/workspace/labs/options/model',{draft:l.draft});
+   if(gen!==epoch||req!==dockRequest)return;
+   if(modeled.model_only!==true)throw Error('Invalid model result');dockModelCache={key:mk,data:modeled};data={...data,model:modeled};
+  }
   dockFill(data,l);$('dockDataStatus').textContent='Stored research evidence · separate source snapshots · no live orders';
- }catch(e){if(gen===epoch&&req===dockRequest){$('dockDataStatus').textContent=e.message;for(const p of l.panels)if(p.tool!=='notes')$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body').textContent='Evidence unavailable';}}
+ }catch(e){if(gen===epoch&&req===dockRequest){$('dockDataStatus').textContent=e.message;for(const p of l.panels)if(!['notes','sheet'].includes(p.tool))$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body').textContent='Evidence unavailable';}}
 }
 function renderDock(force=false){
  dockRequest++;dockDispose();$('dockDataStatus').textContent='';$('dockTabs').replaceChildren();$('dockSelection').replaceChildren();$('dockCanvas').replaceChildren();
@@ -168,9 +185,11 @@ $('dockLoad').onclick=async()=>{
  if(dockState&&!confirm('Restore saved workspace? Unsaved local changes will be replaced.'))return;
  const gen=epoch,req=++dockPersist,mutation=dockMutation;$('dockLoad').disabled=true;
  try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist||mutation!==dockMutation)return;
-  dockVersion=r.revision;dockState=r.layout;dockCache=null;dockDataTask=null;dockChange();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
+  dockVersion=r.revision;dockState=r.layout;dockCache=null;dockDataTask=null;dockModelCache=null;dockChange();$('dockStatus').textContent=r.layout?'Restored revision '+r.revision:'No saved workspace';
  }catch(e){if(gen===epoch&&req===dockPersist)$('dockStatus').textContent=e.message;}
  finally{if(gen===epoch&&req===dockPersist)$('dockLoad').disabled=false;}
 };
-clearDock();
 """
+CSS += lab_tools.CSS
+JS = lab_tools.JS + JS + '\nclearDock();\n'
+
