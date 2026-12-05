@@ -116,7 +116,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
 - [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
 - [ ] **GB-04-10** — Market Event Replay.
-- [ ] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics.
+- [x] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics. (Owner-approved on locally tested code, commit 17db874: Paper-ledger scope; exact-head GitHub CI not yet run; Live/backtest cost views not included.)
 - [x] **GB-04-12** — Capital Stress Test.
 - [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
 
