@@ -782,8 +782,9 @@ function drawChart(result){
  const data=result.chart;
  $('chartStatus').textContent='Chart: '+result.state+' · '+(result.mode==='market_window_observation'?'Market window · ':'Diagnostic · ')+(data?'Observed OHLC only; incomplete':'No recent observation');
  if(data&&data.gaps&&data.gaps.count)$('chartStatus').textContent+=' · '+data.gaps.count+' observation gap/reconnect marker(s); not verified missing trades';
- if(!chartRenderer)chartRenderer=new DeskCandleChart($('chartView'));
+ if(!chartRenderer){chartRenderer=new DeskCandleChart($('chartView'));chartRenderer.enableMinuteTimeframes(Number($('chartInterval').value));}
  chartRenderer.update(result);
+ if(data&&result.interval_seconds!==60)$('chartStatus').textContent+=' · Existing '+result.interval_seconds/60+'m session; restart for local timeframe switching';
 }
 async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
  if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden)return;
@@ -793,6 +794,7 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
  }catch(e){if(gen===epoch&&rev===chartGeneration){chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=e.message;}}
 }
 $('chartAccount').onchange=clearChart;
+ $('chartInterval').onchange=()=>{if(chartRenderer)chartRenderer.setTimeframe(Number($('chartInterval').value));};
 $('chartRefresh').onclick=()=>{clearChart();readChart();};
 $('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value;if(!id)return;
  try{const r=await api('/api/workspace/charts/groww/stop',{id});if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=r.stopped?'Chart stopped':'Chart stopping; refresh to check';}
@@ -801,7 +803,7 @@ $('chartStop').onclick=async()=>{clearChart();const gen=epoch,rev=chartGeneratio
 $('chartForm').onsubmit=async e=>{e.preventDefault();clearChart();const gen=epoch,rev=chartGeneration,id=$('chartAccount').value,btn=$('chartForm').querySelector('button');
  const market=$('chartDuration').value==='market';
  btn.disabled=true;$('chartStatus').textContent=market?'Starting market-window observation…':'Starting diagnostic…';
- try{await api(market?'/api/workspace/charts/groww/market-start':'/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:Number($('chartInterval').value)});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
+ try{await api(market?'/api/workspace/charts/groww/market-start':'/api/workspace/charts/groww/start',{id,exchange:$('chartExchange').value,segment:$('chartSegment').value,exchange_token:$('chartToken').value,interval_seconds:60});if(gen===epoch&&rev===chartGeneration)await readChart(gen,rev,id);}
  catch(e){if(gen===epoch&&rev===chartGeneration)$('chartStatus').textContent=e.message;}
  finally{btn.disabled=false;}
 };
