@@ -16536,6 +16536,12 @@ main section[id^="t-"]:not([hidden]){animation:gbIn .24s var(--pro-ease) both}
   .pcell{min-width:0;overflow-wrap:anywhere}
   .pcell b{line-height:1.45}
 }
+.gb-quick-bar{position:sticky;top:0;z-index:4;min-width:0;display:flex;align-items:center;gap:9px;margin:0 0 12px;padding:7px 9px;border:1px solid var(--ln,#34513d);border-radius:9px;background:#101b16;color:#d9efe2;box-shadow:0 6px 16px #0004}
+#gbQuickContext{font-size:11px;font-weight:700;color:#efc06a;white-space:nowrap}
+#gbQuickTabs{display:flex;flex:1;min-width:0;gap:6px;overflow-x:auto;scrollbar-width:thin}
+#gbQuickTabs button{flex:none;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #385647;border-radius:6px;background:#17291f;color:#ddf2e4;padding:8px 10px;cursor:pointer}
+#gbQuickTabs button:hover,#gbQuickTabs button:focus-visible{color:#fff;border-color:#efc06a;outline:1px solid #efc06a}
+@media(max-width:700px){.gb-quick-bar{display:block;padding:5px 6px}#gbQuickContext{display:block;margin-bottom:4px}#gbQuickTabs button{min-height:40px}}
 </style>
 </head>
 <body>
@@ -16556,6 +16562,7 @@ main section[id^="t-"]:not([hidden]){animation:gbIn .24s var(--pro-ease) both}
 <div id="drawer" hidden><div class="dbg"></div><div class="dpn"></div></div>
 <div id="bellpn" hidden></div>
 <main>
+  <div id="gbQuickBar" class="gb-quick-bar"><span id="gbQuickContext"></span><nav id="gbQuickTabs" aria-label="Related page shortcuts"></nav></div>
   <div id="pghead" class="pghead" hidden></div>
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
@@ -19491,6 +19498,51 @@ const PAGES = [
   ['settings', 'Settings', 'System', 'gear', 'renderSettings', 1],
 ];
 let CUR_TAB = 'home';
+// Contextual shortcuts: navigation only, never Run, order, or state mutation.
+const QUICK_TABS = Object.freeze({
+  home:['scan','mchart','stock','pf','build'],
+  scan:['stock','mchart','fund','build','alerts'],
+  stock:['mchart','fund','scan','pf','sai'],
+  mchart:['stock','scan','intel','build','sai'],
+  intel:['scan','mchart','stock','fund','sai'],
+  sai:['stock','mchart','fund','scan','ai'],
+  fund:['stock','mchart','pf','scan','sai'],
+  pf:['pfa','stock','mchart','alerts','scan'],
+  pfa:['pf','stock','fund','mchart','sai'],
+  build:['res','pre','mchart','paper','scan'],
+  res:['build','pre','mchart','paper','data'],
+  tune:['build','res','pre','mchart'],
+  ai:['build','res','pre','scan','mchart'],
+  paper:['build','res','pre','mchart','alerts'],
+  pre:['build','res','paper','mchart','scan'],
+  data:['scan','build','res','mchart','settings'],
+  alerts:['scan','mchart','paper','pf','settings'],
+  profile:['settings','pf','alerts','data'],
+  settings:['profile','data','alerts','home']
+});
+function renderQuickTabs(t){
+  const nav=document.getElementById('gbQuickTabs');
+  if(!nav)return;
+  const pg=PAGES.find(p=>p[0]===t);
+  document.getElementById('gbQuickContext').textContent=pg?pg[1]:'Quick navigation';
+  nav.replaceChildren();
+  for(const id of QUICK_TABS[t]||[]){
+    const target=PAGES.find(p=>p[0]===id);
+    if(!target||!document.getElementById('t-'+id))continue;
+    const b=document.createElement('button');b.type='button';
+    b.dataset.quickTab=id;b.textContent=target[1];b.title='Open '+target[1];
+    b.addEventListener('click',()=>showTab(id));nav.append(b);
+  }
+  nav.scrollLeft=0;
+  const bar=document.getElementById('gbQuickBar'),head=document.querySelector('header.top');
+  if(bar&&head&&!bar.dataset.measured){
+    const measure=()=>bar.style.top=Math.ceil(head.getBoundingClientRect().height)+'px';
+    bar.dataset.measured='1';measure();
+    if(typeof ResizeObserver==='function')new ResizeObserver(measure).observe(head);
+    window.addEventListener('resize',measure);
+  }
+}
+
 const PGHEAD = {
   build: ['Algo Builder', 'স্ট্র্যাটেজির লজিক, এন্ট্রি/এক্সিট শর্ত, অপশন লেগ ও রিস্ক নিয়ম এক জায়গায় সাজান', 'build'],
   res: ['Backtest Results', 'ইকুইটি কার্ভ, ড্রডাউন, ট্রেড-বিশ্লেষণ ও স্ট্র্যাটেজি স্বাস্থ্য-পরীক্ষা', 'flask'],
@@ -19524,6 +19576,7 @@ function showTab(t) {
     Promise.resolve(task).catch(fail);
   } catch(e){fail(e);}
   pgHead(t);
+  renderQuickTabs(t);
   shellClose();
   window.scrollTo(0, 0);
   try { location.hash = t; } catch (e) {}
