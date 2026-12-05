@@ -87,6 +87,40 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
         if not row:raise Denied("authentication_required")
         return row
 
+    def notification_list(self,token,body):
+        before=body["before"]
+        if before is not None and (not isinstance(before,str) or not 1<=len(before)<=160):
+            raise ValueError("invalid notification cursor")
+        with self.workspace(token) as (c,owner):
+            params=dict(u=owner)
+            clause=""
+            if before is not None:
+                cursor=query(c,"""SELECT recorded_at,event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND event_id=:id""",u=owner,id=before).mappings().first()
+                if cursor is None:raise Denied("not_found")
+                params.update(at=cursor["recorded_at"],id=cursor["event_id"])
+                clause=" AND (recorded_at,event_id)<(:at,:id)"
+            rows=query(c,"""SELECT event_id,category,severity,execution_mode,run_id,message,recorded_at,read_at
+                FROM gb_private.notifications WHERE owner_id=:u"""+clause+
+                " ORDER BY recorded_at DESC,event_id DESC LIMIT 51",**params).mappings().all()
+            unread=query(c,"SELECT count(*) FROM gb_private.notifications WHERE owner_id=:u AND read_at IS NULL",u=owner).scalar_one()
+        items=[dict(event_id=r["event_id"],category=r["category"],severity=r["severity"],
+                    execution_mode=r["execution_mode"],run_id=str(r["run_id"]) if r["run_id"] else None,
+                    message=r["message"],recorded_at=r["recorded_at"].isoformat(),
+                    read_at=r["read_at"].isoformat() if r["read_at"] else None) for r in rows[:50]]
+        return dict(items=items,unread=unread,next=items[-1]["event_id"] if len(rows)>50 else None)
+
+    def notification_mark(self,token,body):
+        event_id,read=body["event_id"],body["read"]
+        if not isinstance(event_id,str) or not 1<=len(event_id)<=160 or type(read) is not bool:
+            raise ValueError("invalid notification acknowledgement")
+        with self.workspace(token) as (c,owner):
+            row=query(c,"""UPDATE gb_private.notifications
+                SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END
+                WHERE owner_id=:u AND event_id=:id RETURNING read_at""",u=owner,id=event_id,read=read).mappings().first()
+            if row is None:raise Denied("not_found")
+        return dict(event_id=event_id,read_at=row["read_at"].isoformat() if row["read_at"] else None)
+
     def me(self,token):
         with self.identity.transaction() as c:return public(self.principal(c,token))
 
