@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import subprocess
+import stat
 import sys
 import time
 from pathlib import Path
@@ -41,6 +42,72 @@ def plan(home, env, day):
     if (home / '.pg_archive_sync.enabled').is_file():
         jobs.append(('pg_archive', ['central_archive_sync.py','sync'], 900, 1800, None))
     return jobs
+
+
+def source_health(home=None,*,now=None,env=None):
+    """Read the existing scheduler journal without fetching data or credentials."""
+    home=Path(home or HOME)
+    now=now or dt.datetime.now(IST)
+    stamp=int(now.timestamp())
+    env=os.environ if env is None else env
+    # Do not open the Dhan token. Presence only determines the schedule.
+    token=home/'dhan_access_token.txt'
+    dhan=bool(env.get('DHAN_ACCESS_TOKEN'))
+    if not dhan:
+        try:
+            info=token.lstat()
+            dhan=stat.S_ISREG(info.st_mode) and not info.st_mode&0o077
+        except OSError:pass
+    jobs=plan(home,{'DHAN_ACCESS_TOKEN':'configured'} if dhan else {},now.astimezone(IST).date())
+    allowed={'universe','manifest','dhan','upstox_spot','upstox_futures','upstox_options',
+             'equity_prices','equity_fundamentals','shareholding','normalize','exchange_reports','audit','queue','pg_archive'}
+    journal=home/'central_sync_state.json'
+    state={};journal_state='unavailable'
+    try:
+        fd=os.open(journal,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o022 or st.st_size>65536:
+                raise ValueError('unsafe scheduler state')
+            with os.fdopen(fd,'rb') as stream:
+                fd=-1;raw=stream.read(65537)
+            if len(raw)>65536:raise ValueError('oversized scheduler state')
+            parsed=json.loads(raw)
+            if not isinstance(parsed,dict):raise ValueError('invalid scheduler state')
+            for name,item in parsed.items():
+                if name not in allowed:continue
+                if not isinstance(item,dict) or set(item)!={'at','status'} or type(item['at']) is not int or not 0<=item['at']<=stamp:
+                    raise ValueError('invalid scheduler entry')
+                if item['status'] not in ('exited_zero','failed','low_storage','timeout'):
+                    raise ValueError('invalid scheduler outcome')
+                state[name]=item
+            journal_state='stored'
+        finally:
+            if fd>=0:os.close(fd)
+    except (OSError,ValueError,TypeError):state={}
+    configured={j[0]:j for j in jobs}
+    rows=[]
+    for name in sorted(allowed):
+        j=configured.get(name);old=state.get(name)
+        outcome=old['status'] if old else None
+        age=stamp-old['at'] if old else None
+        if j is None:condition='not_configured'
+        elif journal_state!='stored':condition='journal_unavailable'
+        elif old is None:condition='not_run'
+        elif eligible(j,state,stamp):condition='due_or_retry'
+        elif j[4] and state.get(j[4],{}).get('status')!='exited_zero':condition='dependency_unavailable'
+        else:condition='recent_attempt'
+        rows.append(dict(job=name,configured=j is not None,outcome=outcome,state=condition,
+                         last_attempt_at=dt.datetime.fromtimestamp(old['at'],IST).isoformat() if old else None,age_seconds=age))
+    def space(path):
+        try:return shutil.disk_usage(path).free
+        except OSError:return None
+    pg=Path(env.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data')))
+    return dict(journal_state=journal_state,jobs=rows,paused=(home/'.central_sync.pause').exists(),
+                archive_paused=(home/'.pg_archive_sync.pause').exists(),
+                source_free_bytes=space(home),postgres_free_bytes=space(pg),
+                coverage_verified=False,live=False,
+                note='Latest local scheduler attempts only. Successful process exit is not provider coverage or live health certification.')
 
 
 def eligible(job, state, stamp):

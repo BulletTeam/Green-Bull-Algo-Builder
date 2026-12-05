@@ -1,16 +1,74 @@
 """Self-hosted observed candle chart; no external assets or data requests."""
 CHART_JS = r"""
-// Display-only aggregation of validated observed minute OHLC; no missing bars,
- // volume or continuity are inferred. The nominal 09:15 IST anchor is 03:45 UTC.
+// One validated minute layer for all existing desk chart consumers. Reviewed
+// split-session anchors take precedence. Unknown sessions remain nominal;
+// no absent candles, volume, or completeness are inferred.
 const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
+const DESK_DAY_MS=86400000,DESK_IST_MS=19800000;
+function deskSession(b){
+ const day=Math.floor((b.t+DESK_IST_MS)/DESK_DAY_MS)*DESK_DAY_MS-DESK_IST_MS;
+ if(Number.isSafeInteger(b.sessionStart)&&Number.isSafeInteger(b.sessionEnd)&&
+    day<=b.sessionStart&&b.sessionStart<=b.t&&b.t<b.sessionEnd&&b.sessionEnd<=day+DESK_DAY_MS)
+  return {start:b.sessionStart,end:b.sessionEnd,kind:'reviewed'};
+ if(b.calendarKnown===true)return {start:b.t,end:b.t+60000,kind:'outside_reviewed_grid'};
+ const nominal=day+555*60000;
+ return {start:b.t<nominal?day:nominal,end:b.t<nominal?nominal:day+DESK_DAY_MS,kind:'nominal_unknown'};
+}
+function deskVolume(value){
+ if(value===null||value===undefined||value==='')return null;
+ if(typeof value==='number'&&!Number.isSafeInteger(value))return null;
+ const s=String(value);if(!/^[0-9]{1,19}$/.test(s))return null;
+ return BigInt(s).toString();
+}
 function aggregateDeskMinutes(minutes,interval){
  if(!DESK_CHART_TIMEFRAMES.includes(interval))throw Error('Unsupported chart timeframe');
- if(interval===60)return minutes;
- const step=interval*1000,phase=(225*60000)%step,out=[];
+ const step=interval*1000,out=[];
  for(const b of minutes){
-  const t=Math.floor((b.t-phase)/step)*step+phase,last=out.at(-1);
-  if(last&&last.t===t){last.h=Math.max(last.h,b.h);last.l=Math.min(last.l,b.l);last.c=b.c;}
-  else out.push({...b,t});
+  const session=deskSession(b),t=session.start+Math.floor((b.t-session.start)/step)*step,
+   end=Math.min(t+step,session.end),last=out.at(-1),key=session.start+':'+session.end+':'+session.kind;
+  const value=b.v===undefined?null:b.v;
+  if(last&&last.t===t&&last.sessionKey===key){
+   last.h=Math.max(last.h,b.h);last.l=Math.min(last.l,b.l);last.c=b.c;last.observed++;
+   last.v=last.v===null||value===null?null:(BigInt(last.v)+BigInt(value)).toString();
+   last.lastMinute=b.t;
+  }else out.push({...b,t,v:value,observed:1,expected:(end-t)/60000,lastMinute:b.t,sessionKey:key,
+    calendarState:session.kind,coverageComplete:false});
+ }
+ for(const b of out)b.coverageComplete=b.calendarState==='reviewed'&&b.observed===b.expected;
+ return out;
+}
+function prepareDeskTimeframes(previous,cache,minutes,sameIdentity){
+ const next=new Map();
+ let prefix=0;
+ if(sameIdentity&&previous?.length&&minutes[0].t===previous[0].t){
+  while(prefix<previous.length&&prefix<minutes.length&&JSON.stringify(previous[prefix])===JSON.stringify(minutes[prefix]))prefix++;
+ }
+ for(const tf of DESK_CHART_TIMEFRAMES){
+  const prior=cache.get(tf);
+  if(prefix===minutes.length&&prefix===previous?.length&&prior){next.set(tf,prior);continue;}
+  if(prefix>0&&prior){
+   // Recalculate only from the earliest affected bucket (including its
+   // unchanged prefix members), retaining older immutable display buckets.
+   const affected=minutes[Math.min(prefix,minutes.length-1)],session=deskSession(affected),step=tf*1000;
+   const bucket=session.start+Math.floor((affected.t-session.start)/step)*step;
+   const split=minutes.findIndex(b=>b.t>=bucket);
+   if(split>=0){next.set(tf,[...prior.filter(b=>b.t<bucket),...aggregateDeskMinutes(minutes.slice(split),tf)]);continue;}
+  }
+  next.set(tf,aggregateDeskMinutes(minutes,tf));
+ }
+ return next;
+}
+function deskDecodeBars(rows,step){
+ if(!Array.isArray(rows)||rows.length>1001)return null;
+ let previous=-1;
+ const out=[];
+ for(const b of rows){
+  const t=Number(b.start_ms),o=Number(b.open),h=Number(b.high),l=Number(b.low),c=Number(b.close);
+  if(![t,o,h,l,c].every(Number.isFinite)||!Number.isSafeInteger(t)||t%step!==0||
+    l<=0||l>Math.min(o,c)||h<Math.max(o,c)||t<=previous)return null;
+  previous=t;
+  out.push({t,o,h,l,c,v:deskVolume(b.volume),sessionStart:b.session_start_ms??null,
+            sessionEnd:b.session_end_ms??null,calendarKnown:b.calendar_known===true});
  }
  return out;
 }
@@ -28,26 +86,48 @@ class DeskCandleChart {
   this.svg.style.display='none';this.plot.append(this.svg);
   this.nodes=new Map();this.paintTimer=null;this.lastPaint=-Infinity;this.signature=null;
   this.masterMinutes=null;this.masterIdentity=null;this.displayInterval=null;this.minuteMode=false;
+  this.timeframeCache=new Map();this.masterSignature=null;this.fullBars=null;
+  this.replayAt=null;this.replayTimer=null;this.replaySource=null;this.disposed=false;
+  this.undoStack=[];this.redoStack=[];this.viewFrame=null;this.resizeObserver=null;
+  this.renderSamples=[];this.lastSourceRevision=null;
   this.stored=false;this.sma=[];this.drawings=[];this.drawMode=null;this.anchor=null;this.projectAnchor=null;
   this.gpu=null;this.gpuWanted=false;
   this.timeFormat=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'short',hourCycle:'h23'});
   for(const [label,action] of [['−',()=>this.zoom(1.3)],['+',()=>this.zoom(.77)],['←',()=>this.pan(10)],['→',()=>this.pan(-10)],['Latest',()=>{this.offset=0;this.render();}]]){
    const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;this.toolbar.append(b);
   }
+  const actionButton=(label,action)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;this.toolbar.append(b);return b;};
+  this.undoButton=actionButton('Undo drawing',()=>this.undoDrawing());
+  this.redoButton=actionButton('Redo drawing',()=>this.redoDrawing());
+  this.replayButton=actionButton('Replay stored history',()=>this.replaySource?this.endReplay():this.startReplay());
+  this.replayPrev=actionButton('Previous observation',()=>this.moveReplay(-1));
+  this.replayNext=actionButton('Next observation',()=>this.moveReplay(1));
+  this.replayPlay=actionButton('Play replay',()=>this.toggleReplay());
+  this.replaySeek=document.createElement('input');this.replaySeek.type='range';this.replaySeek.min='0';
+  this.replaySeek.setAttribute('aria-label','Replay observation');this.replaySeek.oninput=()=>this.seekReplay(Number(this.replaySeek.value));this.toolbar.append(this.replaySeek);
+  this.replayLabel=document.createElement('output');this.toolbar.append(this.replayLabel);
+  this.expandButton=actionButton('Expand chart',()=>this.expand());
+  this.screenshotButton=actionButton('Save chart PNG',()=>this.saveScreenshot());
   this.plot.addEventListener('wheel',e=>{e.preventDefault();this.zoom(e.deltaY>0?1.2:.83);},{passive:false});
+  this.plot.addEventListener('keydown',e=>{if(e.key==='Escape'&&this.host.classList.contains('gb-chart-expanded'))this.expand();});
+  if(typeof ResizeObserver==='function'){
+   this.resizeObserver=new ResizeObserver(()=>{if(!this.disposed&&this.host.isConnected&&this.bars.length&&this.plot.clientWidth!==this.layoutWidth)this.requestViewRender();});
+   this.resizeObserver.observe(this.plot);
+  }
+  this.updateControls();
   this.plot.addEventListener('pointerdown',e=>{
    if(this.drawMode&&this.projectAnchor){
     const rect=this.plot.getBoundingClientRect(),a=this.projectAnchor(e.clientX-rect.left,e.clientY-rect.top);
     if(!a||this.drawings.length>=32)return;
-    if(this.drawMode==='horizontal'){this.drawings.push({kind:'horizontal',anchors:[a]});this.drawMode=null;}
+    if(this.drawMode==='horizontal'){this.rememberDrawing();this.drawings.push({kind:'horizontal',anchors:[a]});this.drawMode=null;}
     else if(!this.anchor)this.anchor=a;
-    else if(a.time_ms!==this.anchor.time_ms){this.drawings.push({kind:'trendline',anchors:[this.anchor,a]});this.anchor=null;this.drawMode=null;}
+    else if(a.time_ms!==this.anchor.time_ms){this.rememberDrawing();this.drawings.push({kind:'trendline',anchors:[this.anchor,a]});this.anchor=null;this.drawMode=null;}
     this.render();return;
    }
    this.drag={x:e.clientX,offset:this.offset};this.plot.setPointerCapture(e.pointerId);});
   this.plot.addEventListener('pointermove',e=>{
    const rect=this.plot.getBoundingClientRect();this.hover={x:e.clientX-rect.left,y:e.clientY-rect.top};
-   if(this.drag){this.offset=this.drag.offset+Math.round((e.clientX-this.drag.x)/Math.max(1,this.slot||1));this.clamp();}this.render();
+   if(this.drag){this.offset=this.drag.offset+Math.round((e.clientX-this.drag.x)/Math.max(1,this.slot||1));this.clamp();}this.requestViewRender();
   });
   for(const event of ['pointerup','pointercancel','lostpointercapture'])this.plot.addEventListener(event,()=>{this.drag=null;});
   this.plot.addEventListener('pointerleave',()=>{if(!this.drag){this.hover=null;this.render();}});
@@ -68,7 +148,92 @@ class DeskCandleChart {
   this.update({instrument:['INDEX',result.symbol,result.source],interval_seconds:60,stored_history:true,
    chart:{generation:result.symbol+':'+result.source,closed:result.chart_minutes,current:null}});
  }
- setDrawings(drawings){this.drawings=structuredClone(drawings);this.anchor=null;this.drawMode=null;this.render();}
+ setDrawings(drawings,{record=false}={}){
+  if(record)this.rememberDrawing();else{this.undoStack=[];this.redoStack=[];}
+  this.drawings=structuredClone(drawings);this.anchor=null;this.drawMode=null;this.render();
+ }
+ rememberDrawing(){
+  this.undoStack.push(structuredClone(this.drawings));if(this.undoStack.length>64)this.undoStack.shift();this.redoStack=[];
+ }
+ undoDrawing(){
+  if(!this.undoStack.length)return;this.redoStack.push(structuredClone(this.drawings));
+  this.drawings=this.undoStack.pop();this.drawMode=null;this.anchor=null;this.render();
+ }
+ redoDrawing(){
+  if(!this.redoStack.length)return;this.undoStack.push(structuredClone(this.drawings));
+  this.drawings=this.redoStack.pop();this.drawMode=null;this.anchor=null;this.render();
+ }
+ updateControls(){
+  if(!this.undoButton)return;
+  this.undoButton.hidden=this.redoButton.hidden=!this.stored;
+  this.undoButton.disabled=!this.undoStack.length;this.redoButton.disabled=!this.redoStack.length;
+  this.replayButton.hidden=!this.stored;this.replayButton.disabled=!this.fullBars?.length&&!this.masterMinutes?.length&&!this.replaySource;
+  this.replayButton.textContent=this.replaySource?'Exit replay':'Replay stored history';
+  for(const b of [this.replayPrev,this.replayNext,this.replayPlay,this.replaySeek,this.replayLabel])b.hidden=!this.replaySource;
+  if(this.replaySource){
+   const max=this.replaySource.length-1,i=this.replayAt;
+   this.replayPrev.disabled=i===0;this.replayNext.disabled=i===max;
+   this.replaySeek.max=String(max);this.replaySeek.value=String(i);
+   this.replayPlay.textContent=this.replayTimer===null?'Play replay':'Pause replay';
+   this.replayLabel.textContent=(i+1)+' / '+(max+1)+' observed timestamps';
+  }
+  this.screenshotButton.disabled=!this.bars.length;
+ }
+ requestViewRender(){
+  if(this.disposed||this.viewFrame!==null)return;
+  this.viewFrame=requestAnimationFrame(()=>{this.viewFrame=null;if(!this.disposed&&this.host.isConnected)this.render();});
+ }
+ expand(){
+  const active=this.host.classList.toggle('gb-chart-expanded');
+  this.expandButton.textContent=active?'Restore chart':'Expand chart';this.plot.focus();this.requestViewRender();
+ }
+ saveScreenshot(){
+  if(!this.bars.length)return;
+  // Snapshot the exact visible SVG geometry, even when the interactive
+  // candle layer is currently GPU-rendered. No external assets or reads.
+  const gpu=this.gpuWanted;this.gpuWanted=false;this.render();
+  const svg=this.svg.cloneNode(true),box=this.svg.getBoundingClientRect(),width=Math.max(240,Math.round(box.width)),height=340;
+  svg.setAttribute('xmlns','http://www.w3.org/2000/svg');svg.setAttribute('width',String(width));svg.setAttribute('height',String(height));
+  const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml;charset=utf-8'}));
+  this.gpuWanted=gpu;this.render();
+  const img=new Image(),release=()=>URL.revokeObjectURL(url);
+  img.onerror=release;img.onload=()=>{try{
+   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+   const ctx=canvas.getContext('2d');if(!ctx)return;
+   ctx.drawImage(img,0,0,width,height);
+   canvas.toBlob(blob=>{if(!blob||this.disposed)return;const a=document.createElement('a'),href=URL.createObjectURL(blob);
+    a.href=href;a.download='greenbull-chart.png';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),1000);},'image/png');
+  }finally{release();}};img.src=url;
+ }
+ startReplay(){
+  if(!this.stored||this.replaySource)return;
+  const rows=this.masterMinutes||this.fullBars;if(!rows?.length)return;
+  this.replaySource=rows;this.replayAt=0;this.seekReplay(0);
+ }
+ seekReplay(index){
+  if(!this.replaySource||!Number.isInteger(index)||index<0||index>=this.replaySource.length)return;
+  this.replayAt=index;const rows=this.replaySource.slice(0,index+1);
+  this.bars=this.minuteMode?aggregateDeskMinutes(rows,this.displayInterval):rows;
+  this.offset=0;this.totalSlots=Math.round((this.bars.at(-1).t-this.bars[0].t)/this.step)+1;
+  this.render();
+ }
+ moveReplay(n){if(this.replaySource)this.seekReplay(Math.max(0,Math.min(this.replaySource.length-1,this.replayAt+n)));}
+ toggleReplay(){
+  if(!this.replaySource)return;
+  if(this.replayTimer!==null){clearInterval(this.replayTimer);this.replayTimer=null;this.updateControls();return;}
+  this.replayTimer=setInterval(()=>{
+   if(this.disposed||!this.host.isConnected||!this.replaySource||this.replayAt===this.replaySource.length-1){
+    clearInterval(this.replayTimer);this.replayTimer=null;this.updateControls();return;
+   }this.moveReplay(1);
+  },500);this.updateControls();
+ }
+ endReplay({restore=true}={}){
+  if(this.replayTimer!==null){clearInterval(this.replayTimer);this.replayTimer=null;}
+  const was=this.replaySource;this.replayAt=null;this.replaySource=null;
+  if(was&&restore){if(this.masterMinutes&&this.minuteMode)this.projectMinutes(true);
+   else if(this.fullBars){this.bars=this.fullBars;this.offset=0;this.totalSlots=Math.round((this.bars.at(-1).t-this.bars[0].t)/this.step)+1;this.render();}}
+  this.updateControls();
+ }
  beginDrawing(kind){if(!this.stored||!['horizontal','trendline'].includes(kind))return;this.drawMode=kind;this.anchor=null;}
  toggleGPU(){this.gpuWanted=!this.gpuWanted;this.render();}
  gpuCandles(bars,x,y,w,h,slot){
@@ -116,10 +281,11 @@ class DeskCandleChart {
   if(!this.minuteMode||!DESK_CHART_TIMEFRAMES.includes(interval))return false;
   this.displayInterval=interval;
   if(!this.masterMinutes)return false;
+  if(this.replaySource){this.step=interval*1000;this.seekReplay(this.replayAt);return true;}
   this.projectMinutes(true);return true;
  }
  projectMinutes(immediate=false){
-  const step=this.displayInterval*1000,bars=aggregateDeskMinutes(this.masterMinutes,this.displayInterval);
+  const step=this.displayInterval*1000,bars=this.timeframeCache.get(this.displayInterval)||aggregateDeskMinutes(this.masterMinutes,this.displayInterval);
   const id=JSON.stringify([this.masterIdentity,this.displayInterval]);
   const previousEnd=this.bars.at(-1)?.t-this.offset*(this.step||step);
   if(id!==this.identity){
@@ -133,10 +299,15 @@ class DeskCandleChart {
   if(immediate||signature!==this.signature){this.signature=signature;this.scheduleRender(immediate||changed);}
  }
  dispose(){
-  this.clearData();if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
+  this.clearData();this.disposed=true;this.resizeObserver?.disconnect();this.resizeObserver=null;
+  this.host.classList.remove('gb-chart-expanded');
+  if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
+  if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
  }
  clearData(){
-  this.bars=[];this.markers=[];this.projectAnchor=null;this.masterMinutes=null;this.masterIdentity=null;this.signature=null;this.identity='';this.render();
+  this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;
+  this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=null;
+  this.signature=null;this.identity='';this.render();
  }
  update(result){
   const data=result.chart,step=Number(result.interval_seconds)*1000;
@@ -144,15 +315,22 @@ class DeskCandleChart {
   if(!data||!Array.isArray(data.closed)||(!data.current&&result.run_checkpoint!==true&&result.stored_history!==true)||!([60000,300000,900000,3600000].includes(step)||(result.stored_history===true&&step===86400000))){this.clearData();return;}
   const id=JSON.stringify([result.instrument,result.interval_seconds,data.generation]);
   const oldLast=this.bars.at(-1)?.t;
-  const bars=[...data.closed,...(data.current?[data.current]:[])].map(b=>({t:Number(b.start_ms),o:Number(b.open),h:Number(b.high),l:Number(b.low),c:Number(b.close)}));
-  if(!bars.length||bars.length>1001||bars.some((b,i)=>!Object.values(b).every(Number.isFinite)||b.t%step!==0||b.l<=0||b.l>Math.min(b.o,b.c)||b.h<Math.max(b.o,b.c)||(i&&b.t<=bars[i-1].t))){this.clearData();return;}
+  const bars=deskDecodeBars([...data.closed,...(data.current?[data.current]:[])],step);
+  if(!bars?.length){this.clearData();return;}
+  this.endReplay({restore:false});
   if(this.minuteMode&&step===60000&&result.run_checkpoint!==true){
-   this.masterMinutes=bars;this.masterIdentity=id;this.instrument=result.instrument;
-   this.projectMinutes();return;
+   const signature=JSON.stringify([id,bars]);
+   if(signature!==this.masterSignature){
+    // Reuse unchanged earlier buckets across current-minute revisions and
+    // append-only updates. Rebuild bounded caches after an identity/rollover.
+    this.timeframeCache=prepareDeskTimeframes(this.masterMinutes,this.timeframeCache,bars,this.masterIdentity===id);
+    this.masterMinutes=bars;this.masterIdentity=id;this.masterSignature=signature;
+   }
+   this.fullBars=bars;this.instrument=result.instrument;this.projectMinutes();return;
   }
   // An older non-minute diagnostic cannot supply finer candles. Render the
   // actual interval and discard any previously cached master observations.
-  this.masterMinutes=null;this.masterIdentity=null;
+  this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=bars;
   const changedIdentity=id!==this.identity;
   if(changedIdentity){this.identity=id;this.offset=0;this.hover=null;}
   else if(this.offset>0&&oldLast!==undefined)this.offset+=Math.max(0,Math.round((bars.at(-1).t-oldLast)/step));
@@ -175,18 +353,22 @@ class DeskCandleChart {
   const text=rows.join(' | ');if(this.measurements.textContent!==text)this.measurements.textContent=text;this.measurements.hidden=!rows.length;
  }
  render(){
-  this.drawingMeasurements();
+  if(this.disposed)return;
+  const renderStart=performance.now();
+  this.updateControls();this.drawingMeasurements();
+  if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.paintTimer!==null){clearTimeout(this.paintTimer);this.paintTimer=null;}
   this.lastPaint=performance.now();
   const svg=this.svg;if(this.gpu)this.gpu.canvas.hidden=true;
   if(!this.bars.length){this.nodes.clear();svg.replaceChildren();svg.style.display='none';this.info.textContent='No recent observation';return;}
   svg.style.display='';
-  const w=Math.max(240,Math.floor(this.plot.clientWidth||320)),h=340,left=8,right=w-74,top=12,bottom=h-28;
+  this.layoutWidth=this.plot.clientWidth;
+  const w=Math.max(240,Math.floor(this.layoutWidth||320)),h=340,left=8,right=w-74,top=12,bottom=h-28;
   const last=this.bars.at(-1),end=last.t-this.offset*this.step,start=end-(this.count-1)*this.step;
   const bars=this.bars.filter(b=>b.t>=start&&b.t<=end),slot=(right-left)/this.count;this.slot=slot;
   const price=v=>v.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:4});
   const time=t=>this.stored&&this.step===86400000?new Date(t).toISOString().slice(0,10):this.timeFormat.format(new Date(t));
-  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored '+(this.step===86400000?'daily':'minute-derived')+' OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · Incomplete':'');
+  const info=b=>this.info.textContent=(this.instrument||[]).join(' · ')+' | O '+price(b.o)+'  H '+price(b.h)+'  L '+price(b.l)+'  C '+price(b.c)+(this.stored?' · Stored '+(this.step===86400000?'daily':'minute-derived')+' OHLC · Not live':' · Observed OHLC')+(this.minuteMode&&this.masterMinutes?' · '+(this.step/60000)+'m · '+(b.coverageComplete?'Reviewed grid observed':'Incomplete / unverified'):'')+(b.v!==null&&b.v!==undefined?' · V '+b.v:'')+(this.replaySource?' · Replay':'');
   info(last);
   const viewBox='0 0 '+w+' '+h;if(svg.getAttribute('viewBox')!==viewBox)svg.setAttribute('viewBox',viewBox);
   const used=new Set();let ordinal=0,previous=null;
@@ -251,7 +433,8 @@ class DeskCandleChart {
    label(Math.min(Math.max(left,xx-38),right-78),bottom+25,time(t),'#fff');if(b)info(b);else this.info.textContent='No observation · '+time(t);
   }
   finish();
+  this.renderSamples.push(performance.now()-renderStart);if(this.renderSamples.length>256)this.renderSamples.shift();
  }
 }
 """
-CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}"""
+CHART_CSS = """#chartView{background:#131722;border:1px solid #343b49;border-radius:8px;color:#d1d4dc;overflow:hidden}.gb-chart-toolbar{display:flex;gap:4px;padding:6px;flex-wrap:wrap}.gb-chart-toolbar button{background:#242936;border:1px solid #394052;color:#d1d4dc;padding:5px 12px;margin:0}.gb-chart-info{font:12px system-ui,sans-serif;min-height:30px;padding:4px 8px;overflow-wrap:anywhere}.gb-chart-plot{touch-action:none;cursor:crosshair;outline-offset:-2px}.gb-chart-plot{position:relative}.gb-chart-plot svg{display:block;position:relative}.gb-chart-gpu{position:absolute;inset:0;width:100%;height:340px;pointer-events:none}.gb-chart-gpu[hidden]{display:none}.gb-chart-toolbar input[type=range]{max-width:150px;min-width:60px}.gb-chart-toolbar output{font-size:11px;align-self:center}.gb-chart-expanded{position:fixed!important;inset:8px!important;z-index:1000;background:#131722;overflow:auto;padding:8px;box-shadow:0 0 0 100vmax #0009}.gb-chart-expanded .gb-chart-plot{min-width:0}.gb-chart-toolbar [hidden]{display:none!important}"""

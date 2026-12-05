@@ -930,7 +930,7 @@ $('next').onclick=async()=>{try{if(cursor)await users(cursor);}catch(e){msg(e.me
 for(const [id,path] of [['logout','logout'],['logoutAll','logout-all']])$(id).onclick=async()=>{try{epoch++;resetInstrumentFlow();clearChart();$('workspace').hidden=true;$('admin').hidden=true;await api('/api/auth/'+path,{});clear();msg('Signed out');}catch(e){clear();msg('Sign out failed: '+e.message);}};
 let chartGeneration=0,chartTimer=null,chartRenderer=null,chartRequest=null,chartWanted=false;
 function cancelChartRead(){chartGeneration++;clearTimeout(chartTimer);chartTimer=null;if(chartRequest)chartRequest.abort();chartRequest=null;}
-function clearChart(){$('chartStressStatus').textContent='';chartWanted=false;cancelChartRead();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
+function clearChart(){$('chartStressStatus').textContent='';chartWanted=false;cancelChartRead();chartRenderer?.dispose();chartRenderer=null;$('chartView').replaceChildren();$('chartStatus').textContent=$('chartAccount').options.length?'':'No configured Groww account';}
 function chartAccounts(accounts){
  const prior=$('chartAccount').value;clearChart();$('chartAccount').replaceChildren();
  for(const a of accounts.filter(x=>x.provider==='groww'&&x.configured)){const o=node('option',a.account);o.value=a.id;$('chartAccount').append(o);}

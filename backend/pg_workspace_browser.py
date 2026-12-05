@@ -1235,7 +1235,23 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
             page.locator("#chartFixture").get_by_role("button",name="←",exact=True).click()
             expect(page.locator("#chartFixture [data-candle]")).to_have_count(46)
-            page.evaluate("document.getElementById('chartFixture').remove()")
+            page.evaluate("""()=>{const c=$('chartFixture').fixtureChart,t=Date.UTC(2026,11,4,3,45);
+              c.updateStoredMinutes({exchange:'INDEX',symbol:'N50',source:'fixture',timeframe:'intraday',live:false,execution_eligible:false,chart_minutes:[
+                {start_ms:t,open:'100',high:'102',low:'99',close:'101',volume:'9007199254740993',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
+                {start_ms:t+60000,open:'101',high:'105',low:'100',close:'104',volume:'2',session_start_ms:t,session_end_ms:t+120000,calendar_known:true},
+                {start_ms:t+600000,open:'110',high:'112',low:'109',close:'111',volume:null,session_start_ms:t+600000,session_end_ms:t+720000,calendar_known:true}]});
+              c.setTimeframe(300);if(c.bars.length!==2||c.bars[0].v!=='9007199254740995'||!c.bars[0].coverageComplete||c.bars[1].coverageComplete||c.bars[1].v!==null)throw Error('split-session volume or coverage');
+              c.startReplay();if(c.bars.length!==1||c.bars[0].c!==101)throw Error('replay leaked future candle');
+              c.moveReplay(1);if(c.bars[0].c!==104)throw Error('replay prefix missing');
+              c.endReplay();if(c.bars.length!==2)throw Error('replay restore');
+              c.setDrawings([{kind:'horizontal',anchors:[{time_ms:t,price:100}]}],{record:true});
+              c.undoDrawing();if(c.drawings.length!==0)throw Error('undo failed');c.redoDrawing();if(c.drawings.length!==1)throw Error('redo failed');
+            }""")
+            with page.expect_download() as chart_png:
+                page.locator("#chartFixture").get_by_role("button",name="Save chart PNG",exact=True).click()
+            with open(chart_png.value.path(),"rb") as stream:
+                assert stream.read(8)==bytes([137,80,78,71,13,10,26,10])
+            page.evaluate("()=>{const h=$('chartFixture');h.fixtureChart.dispose();h.remove();}")
             # Exercise the actual local timeframe selector and shared renderer.
             page.evaluate("""()=>{const t=Date.UTC(2026,11,4,3,45),row=(minute,o,h,l,c)=>({start_ms:t+minute*60000,open:String(o),high:String(h),low:String(l),close:String(c)});
               const closed=[row(0,100,109,99,105),row(1,105,111,103,108),row(4,108,110,97,101)],current=row(10,101,104,100,103);
@@ -1268,6 +1284,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#marketStatus")).to_contain_text("Stored observations: 268",timeout=15000)
             expect(page.locator("#marketStatus")).to_contain_text("Not live")
             expect(page.locator("#marketReferenceStatus")).to_contain_text("Reviewed reference archives")
+            expect(page.locator("#marketReferenceStatus")).to_contain_text("Source scheduler health")
             expect(page.locator("#marketReferenceStatus")).to_contain_text("Recent archive synchronization receipts")
             page.locator("#marketInspectFirst").fill("2026-11-26")
             page.locator("#marketInspectLast").fill("2026-11-28")

@@ -15,7 +15,7 @@ def panel_routes(origin):
         if request.url.scheme!="https" or request.headers.get("host")!=host:
             return Response("HTTPS origin required",403)
         headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
-                 "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
+                 "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"}
         if request.url.path=="/desk.js":return Response(CHART_JS+'\n'+JS,media_type="application/javascript",headers=headers)
         if request.url.path=="/desk.css":return Response(CSS+CHART_CSS+INSTRUMENT_CSS+AI_CSS,media_type="text/css",headers=headers)
         return HTMLResponse(HTML,headers=headers)

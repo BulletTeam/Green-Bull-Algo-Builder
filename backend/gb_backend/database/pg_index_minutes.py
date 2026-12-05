@@ -18,7 +18,7 @@ from groww_paper_candles import IST
 SOURCE="legacy_gb_spot"
 INSTRUMENTS=("N50","BN","SEN","FIN")
 EPOCH=dt.date(1970,1,1)
-MAX_ROWS=30*375
+MAX_ROWS=30*1440
 
 def read_plan(path,instrument,first,last,*,today=None):
     today=today or dt.datetime.now(IST).date()
@@ -35,7 +35,7 @@ def read_plan(path,instrument,first,last,*,today=None):
     if not 1<=len(rows)<=MAX_ROWS:raise ValueError("Empty or oversized minute batch")
     result=[];prev=-1
     for t,o,h,l,c,v in rows:
-        if type(t) is not int or not lo<=t<hi or not 555<=t%1440<=929 or t<=prev:
+        if type(t) is not int or not lo<=t<hi or t<=prev:
             raise ValueError("Invalid minute identity")
         o,h,l,c=map(price,(o,h,l,c))
         if not l<=min(o,c)<=max(o,c)<=h:raise ValueError("Invalid OHLC")
@@ -53,6 +53,17 @@ def apply_plan(pool,plan,expected):
     if pool.service!="ingest" or info["sha256"]!=expected:raise ValueError("Invalid ingest scope or confirmation")
     if plan["source"]!=SOURCE or plan["instrument"] not in INSTRUMENTS or not 1<=len(plan["rows"])<=MAX_ROWS:
         raise ValueError("Invalid plan")
+    a,b=dt.date.fromisoformat(plan["first"]),dt.date.fromisoformat(plan["last"])
+    if not 0<=(b-a).days<30 or b>=dt.datetime.now(IST).date():raise ValueError("Invalid minute scope")
+    lo,hi=(a-EPOCH).days*1440,((b-EPOCH).days+1)*1440
+    previous=-1
+    for row in plan["rows"]:
+        t=row["minute"]
+        if type(t) is not int or not lo<=t<hi or t<=previous:raise ValueError("Invalid minute identity")
+        previous=t
+        o,h,l,c=map(price,(row["open"],row["high"],row["low"],row["close"]))
+        if not l<=min(o,c)<=max(o,c)<=h or volume(row["volume"])!=row["volume"]:
+            raise ValueError("Invalid minute values")
     with pool.transaction() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(573418684)"))
         if c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":expected}).scalar():
@@ -111,6 +122,7 @@ def research_minutes(pool, instrument, days, today):
     """Read one exact index key, anchoring the calendar window at the last stored session."""
     from gb_backend.ai.workspace_research import intraday_cycles
     from gb_backend.reliability.stress import replay
+    from gb_backend.database.market_inspector import calendar_rows,INDEX_SEGMENTS
     if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
         raise ValueError('Select an index and a supported calendar window')
     if pool is None:
@@ -121,18 +133,29 @@ def research_minutes(pool, instrument, days, today):
         end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
             WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
             dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
-        rows = []
+        rows = [];calendar={}
         if end is not None:
             rows = c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
                 ORDER BY minute LIMIT :cap"""), dict(i=instrument,s=SOURCE,
-                first=(end//1440-days+1)*1440,last=end,cap=days*375)).mappings().all()
+                first=(end//1440-days+1)*1440,last=end,cap=days*1440)).mappings().all()
+            first_day=EPOCH+dt.timedelta(days=end//1440-days+1)
+            last_day=EPOCH+dt.timedelta(days=end//1440)
+            calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
     def label(m):
         return f'{EPOCH+dt.timedelta(days=m//1440)} {m%1440//60:02}:{m%60:02}'
     session_count = len({r['minute']//1440 for r in rows})
-    chart_minutes=[dict(start_ms=r['minute']*60000-19800000, **{
-                    k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
-                    for r in rows[-480:]]
+    chart_minutes=[]
+    for r in rows[-480:]:
+        minute=r['minute'];day=(EPOCH+dt.timedelta(days=minute//1440)).isoformat()
+        evidence=calendar.get((INDEX_SEGMENTS[instrument],day))
+        span=next(((a,b) for a,b in evidence['spans'] if a<=minute%1440<b),None) if evidence else None
+        midnight=(minute//1440)*1440*60000-19800000
+        chart_minutes.append(dict(start_ms=minute*60000-19800000,**{
+            k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')},
+            calendar_known=evidence is not None,calendar_digest=evidence['evidence_digest'] if evidence else None,
+            session_start_ms=midnight+span[0]*60000 if span else None,
+            session_end_ms=midnight+span[1]*60000 if span else None))
     return dict(exchange='INDEX',symbol=instrument,source=SOURCE,timeframe='intraday',window=days,
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,

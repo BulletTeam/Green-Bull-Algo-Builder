@@ -1,6 +1,6 @@
 """Bounded offline SQLite -> PostgreSQL market importer and read-only data center.
 Supports stored NSE catalog, Yahoo daily OHLCV and normalized financial facts. No network calls,
-adjusted prices, corporate actions, intraday data or live quotes.
+network access or live quotes. Daily optional source fields retain adjusted-close provenance.
 """
 import argparse
 import datetime as dt
@@ -56,6 +56,16 @@ def volume(v):
     d=Decimal(str(v))
     if not d.is_finite() or d<0 or d>9223372036854775807 or d!=d.to_integral_value():raise ValueError("Invalid volume")
     return int(d)
+def source_fields(adjusted,dividends,splits):
+    def nonnegative(value):
+        if value is None:return None
+        d=Decimal(str(value))
+        if not d.is_finite() or not 0<=d<Decimal("1000000000000"):
+            raise ValueError("Invalid source action value")
+        return format(d.quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN),"f")
+    return dict(adjusted_close=str(price(adjusted)) if adjusted is not None else None,
+                dividends=nonnegative(dividends),stock_splits=nonnegative(splits))
+
 def stamp(v,day):
     t=dt.datetime.fromisoformat(v)
     if t.utcoffset() is None or t.astimezone(IST).date()<iso_day(day) or t>dt.datetime.now(dt.timezone.utc):
@@ -96,19 +106,22 @@ def read_plan(path,kind,isins=(),start=None,end=None):
         if kind=="daily":
             result.update(start=start,end=end)
             for ins in result["instruments"]:
-                rows=c.execute("""SELECT day,open,high,low,close,volume,fetched_at FROM daily_bars
+                rows=c.execute("""SELECT day,open,high,low,close,volume,fetched_at,adjusted_close,dividend,split FROM daily_bars
                   WHERE isin=? AND source='yahoo' AND day>=? AND day<=? ORDER BY day LIMIT ?""",
                   (ins["isin"],start,end,MAX_DAYS+1)).fetchall()
                 if len(rows)>MAX_DAYS:raise ValueError("Too many bars")
                 seen=set()
-                for day,o,h,l,cl,v,t in rows:
+                for day,o,h,l,cl,v,t,adjusted,dividends,splits in rows:
                     d=iso_day(day)
                     if day in seen or not iso_day(start)<=d<=iso_day(end):raise ValueError("Invalid or duplicate day")
                     seen.add(day)
                     raw=[Decimal(str(x)) for x in (o,h,l,cl)]
                     if any(not x.is_finite() or x<=0 for x in raw) or not raw[2]<=min(raw[0],raw[3]) or not raw[1]>=max(raw[0],raw[3]):raise ValueError("Invalid OHLC")
                     o,h,l,cl=map(price,(o,h,l,cl))
-                    result["observations"].append({"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)})
+                    item={"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)}
+                    fields=source_fields(adjusted,dividends,splits)
+                    if any(v is not None for v in fields.values()):item["source_fields"]=fields
+                    result["observations"].append(item)
     return result
 def report(plan):
     raw=json.dumps(plan,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
@@ -140,13 +153,15 @@ def _insert_market_observations(c,plan):
     c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
       VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin) ON CONFLICT DO NOTHING"""),instruments)
     actual=q(c,"SELECT instrument_id,exchange,canonical_key,symbol,isin FROM gb_market.instruments WHERE instrument_id=ANY(:ids)",ids=[x["instrument_id"] for x in instruments]).mappings().all()
-    if {tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in actual}!={tuple(x[k] for k in ("instrument_id","exchange","canonical_key","symbol","isin")) for x in instruments}:
+    # Symbol is an observed label, not part of stable exchange+ISIN identity.
+    # The separately imported universe snapshots retain actual symbol changes.
+    if {tuple(x[k] for k in ("instrument_id","exchange","canonical_key","isin")) for x in actual}!={tuple(x[k] for k in ("instrument_id","exchange","canonical_key","isin")) for x in instruments}:
         raise ValueError("Instrument identity changed; manual reconciliation required")
     keys=("instrument_id","trade_day","provider","observed_at","open","high","low","close","volume")
     for i in range(0,len(plan["observations"]),500):
         batch=[]
         for row in plan["observations"][i:i+500]:
-            x=dict(row);x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
+            x={k:v for k,v in row.items() if k!="source_fields"};x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
             for k in ("open","high","low","close"):x[k]=Decimal(x[k])
             batch.append(x)
         c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
@@ -159,6 +174,30 @@ def _insert_market_observations(c,plan):
           JOIN gb_market.daily_observations d USING(instrument_id,trade_day,provider,observed_at)
           WHERE (d.open,d.high,d.low,d.close)=(b.open,b.high,b.low,b.close) AND d.volume IS NOT DISTINCT FROM b.volume""",p=payload).scalar_one()
         if count!=len(batch):raise ValueError("Observation conflict; batch rolled back")
+        # Supplement legacy exact rows only where source actually supplied
+        # additional fields. Never overwrite an already retained revision.
+        extras=[]
+        for original,x in zip(plan["observations"][i:i+500],batch):
+            if "source_fields" not in original:continue
+            fields=original["source_fields"]
+            if not isinstance(fields,dict) or set(fields)!={"adjusted_close","dividends","stock_splits"}:
+                raise ValueError("Invalid daily source fields")
+            normal=source_fields(fields["adjusted_close"],fields["dividends"],fields["stock_splits"])
+            if normal!=fields or not any(v is not None for v in fields.values()):
+                raise ValueError("Invalid daily source evidence")
+            extras.append({**{k:str(x[k]) for k in ("instrument_id","trade_day","provider","observed_at")},**fields})
+        if extras:
+            records="""FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(
+              instrument_id uuid,trade_day date,provider text,observed_at timestamptz,
+              adjusted_close numeric,dividends numeric,stock_splits numeric)"""
+            params={"p":json.dumps(extras)}
+            c.execute(text("""INSERT INTO gb_market.daily_source_fields(instrument_id,trade_day,provider,observed_at,
+              adjusted_close,dividends,stock_splits) SELECT b.* """+records+" ON CONFLICT DO NOTHING"),params)
+            matched=c.execute(text("SELECT count(*) "+records+"""
+              JOIN gb_market.daily_source_fields d USING(instrument_id,trade_day,provider,observed_at)
+              WHERE (d.adjusted_close,d.dividends,d.stock_splits)
+                IS NOT DISTINCT FROM (b.adjusted_close,b.dividends,b.stock_splits)"""),params).scalar_one()
+            if matched!=len(extras):raise ValueError("Daily source field conflict; batch rolled back")
 
 
 def coverage(pool):
@@ -1057,8 +1096,15 @@ class MarketMixin:
                 "derivatives_status":"unavailable","bars":[],"instrument":None}
         with self.market_reader.transaction() as c:
             c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            matches=q(c,"""SELECT instrument_id,isin FROM gb_market.instruments
-                WHERE exchange=:e AND symbol=:s LIMIT 2""",e=exchange,s=symbol).mappings().all()
+            # Resolve current observed catalog symbol, not a stale immutable
+            # creation label. Historical as-of reads use only snapshots known
+            # by that date; when absent, retain the legacy exact-label scope.
+            matches=q(c,"""SELECT i.instrument_id,i.isin FROM gb_market.instruments i
+                LEFT JOIN LATERAL (SELECT symbol,active FROM gb_market.universe_observations
+                    WHERE instrument_id=i.instrument_id AND observed_day<=:catalog_day
+                    ORDER BY observed_day DESC LIMIT 1) u ON true
+                WHERE i.exchange=:e AND coalesce(u.symbol,i.symbol)=:s LIMIT 2""",
+                e=exchange,s=symbol,catalog_day=through_day or dt.datetime.now(IST).date()).mappings().all()
             if len(matches)!=1 or matches[0]["isin"] is None:
                 result["status"]="ambiguous_catalog" if len(matches)>1 else "catalog_unavailable"
                 return result
@@ -1070,20 +1116,27 @@ class MarketMixin:
             # observation timestamp, so a later correction cannot enter the sample.
             day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
             cutoff=dt.datetime.combine(day_limit,dt.time.min,tzinfo=IST)
-            rows=q(c,"""SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close,volume
-                FROM gb_market.daily_observations WHERE instrument_id=:i AND provider='yahoo'
-                  AND trade_day<:day_limit AND observed_at<=now()
-                  AND (CAST(:cutoff AS timestamptz) IS NULL OR observed_at<:cutoff)
-                ORDER BY trade_day DESC,observed_at DESC LIMIT :n""",
+            rows=q(c,"""SELECT DISTINCT ON (d.trade_day) d.trade_day,d.observed_at,d.open,d.high,d.low,d.close,d.volume,
+                  f.adjusted_close,f.dividends,f.stock_splits
+                FROM gb_market.daily_observations d LEFT JOIN gb_market.daily_source_fields f
+                USING(instrument_id,trade_day,provider,observed_at)
+                WHERE d.instrument_id=:i AND d.provider='yahoo'
+                  AND d.trade_day<:day_limit AND d.observed_at<=now()
+                  AND (CAST(:cutoff AS timestamptz) IS NULL OR d.observed_at<:cutoff)
+                ORDER BY d.trade_day DESC,d.observed_at DESC LIMIT :n""",
                 i=match["instrument_id"],day_limit=day_limit,cutoff=cutoff if through_day else None,n=history_limit).mappings().all()
         bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
                **{k:str(x[k]) for k in ("open","high","low","close")},
-               "volume":str(x["volume"]) if x["volume"] is not None else None}
+               "volume":str(x["volume"]) if x["volume"] is not None else None,
+               **{k:str(x[k]) if x[k] is not None else None for k in ("adjusted_close","dividends","stock_splits")}}
               for x in reversed(rows)]
         from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
         sample=bars[-MAX_BARS:]
         prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=PUBLIC_MATH.get("chart-sma-v1",sample,lambda:chart_sma_series(sample)))
-        result.update(bars=bars,status="stored_history" if bars else "no_history",**prepared)
+        result.update(bars=bars,status="stored_history" if bars else "no_history",
+                      price_basis="provider_unadjusted_ohlc",
+                      adjusted_close_observations=sum(b["adjusted_close"] is not None for b in bars),
+                      adjusted_prices_reconstructed=False,**prepared)
         return result
 
     def _admin_market_reader(self,token):

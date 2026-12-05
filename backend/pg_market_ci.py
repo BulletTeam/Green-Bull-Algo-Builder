@@ -19,7 +19,7 @@ def exercise_market(pools,root):
     with sqlite3.connect(path) as c:
         c.executescript(SCHEMA)
         c.executemany("INSERT INTO universe VALUES(?,?,NULL,'EQ',NULL,1,'2026-01-01','{}')",[("INE000A01001","FIXTUREA"),("INE000B01002","FIXTUREB")])
-        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,NULL,NULL,NULL,'2026-01-06T18:00:00+05:30')",
+        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,104,0,0,'2026-01-06T18:00:00+05:30')",
                       [("INE000A01001","2026-01-05",1000),("INE000A01001","2026-01-06",None)])
     original=hashlib.sha256(path.read_bytes()).digest()
     pool=pools["ingest"];reader=pools["reader"]
@@ -28,6 +28,7 @@ def exercise_market(pools,root):
     daily=read_plan(path,"daily",["INE000A01001","INE000B01002"],"2026-01-01","2026-01-06")
     r=report(daily)
     assert r["observations"]==2 and r["instruments_with_history"]==1
+    assert daily["observations"][0]["source_fields"]==dict(adjusted_close="104.00000000",dividends="0.00000000",stock_splits="0.00000000")
     try:apply_plan(pool,daily,"wrong");raise AssertionError("Wrong plan accepted")
     except ValueError:pass
     assert apply_plan(pool,daily,r["sha256"])["state"]=="imported"
@@ -43,6 +44,7 @@ def exercise_market(pools,root):
     assert coverage(reader)["observations"]==2 and len(coverage(reader)["batches"])==2
     with reader.transaction() as c:
         assert c.execute(text("SELECT volume FROM gb_market.daily_observations WHERE trade_day='2026-01-06'")).scalar_one() is None
+        assert c.execute(text("SELECT count(*) FROM gb_market.daily_source_fields")).scalar_one()==2
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
@@ -60,6 +62,8 @@ def exercise_market(pools,root):
             assert data["status"]=="stored_history" and len(data["bars"])==2
             assert data["instrument"]["isin"]=="INE000A01001"
             assert data["bars"][1]["volume"] is None and data["metrics"]["bar_count"]==2
+            assert data["bars"][0]["adjusted_close"]=="104.00000000" and data["bars"][0]["close"]=="105.00000000"
+            assert data["price_basis"]=="provider_unadjusted_ohlc" and not data["adjusted_prices_reconstructed"]
             assert data["live"] is False and data["ai_status"]=="not_connected"
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None

@@ -81,7 +81,7 @@ def exercise_derivatives(pools,root):
     # Explicit reviewed derivative session grid, not equity-calendar substitution.
     calendar=dict(version=1,kind="calendar",source="reviewed_sqlite_sessions",scope=dict(first=FIRST,last=LAST),
                   observations=[session_row("NSE_FNO",FIRST,"open",URL,[("09:15","09:20",URL)]),
-                                session_row("NSE_FNO",LAST,"closed",URL,[])])
+                                session_row("NSE_FNO",LAST,"open",URL,[("09:15","09:20",URL)])])
     apply_reference(ingest,calendar,reference_report(calendar)["sha256"])
     summary=reader.overview(read)
     assert sum(x["series"] for x in summary["series"])==6 and not summary["coverage_verified"]
@@ -117,6 +117,23 @@ def exercise_derivatives(pools,root):
     assert second["items"][0]["ts"]>opt["items"][-1]["ts"]
     assert reader.inspect(read,dict(scope,series_id=oc))["quality"]["observations"]==n
     reject(lambda:reader.bars(read,dict(scope,series_id=oc,as_of=cutoff,after=None)))
+    # Existing historical pricing/OI/levels engine now reads the central
+    # archive via the same API, not a parallel model implementation.
+    from gb_backend.ai.derivative_research import historical_research
+    listed=reader.lab_expiries(read,"NIFTY",2026,11)
+    assert listed["expiries"]==[LAST]
+    contracts=reader.lab_contracts(read,"NIFTY",LAST,"26000",0)
+    assert [x["symbol"] for x in contracts["contracts"]]==[oc]
+    bundle=reader.lab_session(read,"NIFTY",LAST,[oc],FIRST)
+    report=historical_research(bundle,dict(iv_pct="20",rate_pct="5"))
+    assert report["archive_session"] and report["spot_observations"]==375
+    sample=report["series"][0]
+    assert sample["observations"]==4 and sample["expected_minutes"]==5 and sample["missing_minutes"]==1
+    assert sample["points"][0]["oi"] is None and sample["points"][1]["volume"]=="9007199254740993"
+    assert sample["points"][2]["oi_delta"]==20 and sample["accuracy"]["paired"]==4
+    assert report["source_acquisition_available"] is False and report["batch_digests"]
+    reject(lambda:reader.lab_session(read,"BANKNIFTY",LAST,[oc],FIRST))
+    reject(lambda:reader.lab_session(read,"NIFTY",LAST,[dr],FIRST))
     r=reader.receipt(read,dict(digest=opt["items"][0]["batch_digest"]))
     verify_receipt(r)
     assert r["series_id"]==oc and r["source_scope"]["source_native_key"]==1
@@ -136,6 +153,16 @@ def exercise_derivatives(pools,root):
         for name,status in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
             assert c.get(base).status_code==status
+            history="/api/workspace/labs/options/history"
+            assert c.post(history+"/expiries",json=dict(account_id=None,underlying="NIFTY",year=2026,month=11)).json()["expiries"]==[LAST]
+            assert c.post(history+"/contracts",json=dict(account_id=None,underlying="NIFTY",expiry=LAST,prefix="26000",after=0)).json()["contracts"][0]["symbol"]==oc
+            request=dict(account_id=None,underlying="NIFTY",expiry=LAST,contracts=[oc],day=FIRST,assumptions=dict(iv_pct="20",rate_pct="5"))
+            replay=c.post(history+"/read",json=request)
+            assert replay.status_code==200,replay.text
+            evidence=replay.json()
+            assert evidence["archive_source"] and evidence["acquired_at"] is None and evidence["account_id"] is None
+            assert evidence["report"]["series"][0]["observations"]==4
+            assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
             assert c.post(base+"/inspect",json=scope).status_code==status
             assert c.post(base+"/bars",json=dict(scope,after=None)).status_code==status

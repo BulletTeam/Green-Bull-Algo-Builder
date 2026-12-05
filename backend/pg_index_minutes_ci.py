@@ -78,4 +78,15 @@ def exercise_minutes(pools,root):
     result=scan(dict(saved,instrument="BN"),incomplete_rows,days[0],days[0],engine=gb)
     assert result["days"][0]["cases"][0]["state"]=="missing_or_incomplete_nominal_session"
     assert setup_scan_minutes(pools["reader"],"FIN",days[0],days[0])==[]
+    # Store an exceptional/extended source minute without pretending the
+    # nominal strategy evaluator has verified a compatible trading calendar.
+    special=root/"special-minute.db"
+    with sqlite3.connect(special) as c:
+        c.execute("CREATE TABLE bars(instr text,t integer,o real,h real,l real,c real,v integer)")
+        c.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?)",("FIN",(days[0]-EPOCH).days*1440+939,100,101,99,100,0))
+    p=read_plan(special,"FIN",days[0].isoformat(),days[0].isoformat(),today=today)
+    assert apply_plan(pools["ingest"],p,report(p)["sha256"])["state"]=="imported"
+    try:setup_scan_minutes(pools["reader"],"FIN",days[0],days[0]);raise AssertionError("Unverified extended strategy session accepted")
+    except ValueError:pass
+    assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)

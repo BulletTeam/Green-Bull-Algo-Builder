@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import uuid
 import re
 from sqlalchemy import text
+from gap_recovery import compare_grid
 from .reference_plans import SEGMENTS,digest
 from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE
 from .pg_market import iso_day,isin_valid
@@ -169,11 +170,11 @@ def index_day(instrument,day,calendar,observations):
     state=cal["status"]
     missing=None;unexpected=None;expected=None;covered=None
     if state!="unknown":
-        want={m for a,b in cal["spans"] for m in range(a,b)}
-        expected=len(want)
-        missing=minute_ranges(want-set(got))
-        unexpected=minute_ranges(set(got)-want)
-        covered=len(want&set(got))
+        grid=compare_grid(cal["spans"],got)
+        expected=len(grid["expected"])
+        missing=minute_ranges(grid["missing"])
+        unexpected=minute_ranges(grid["extra"])
+        covered=len(grid["covered"])
         if state=="closed":state="unexpected_observation" if got else "closed"
         elif missing or unexpected:state="gap_or_extra_candidate"
         else:state="grid_observed"
@@ -243,7 +244,9 @@ def overview(pool):
             FROM gb_market.action_report_observations""").mappings().one()
         receipts=q(c,"""SELECT run_id,sequence,dataset,scope,state,observations,source_digest,error_code,
             started_at,finished_at FROM gb_market.sync_run_receipts ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
-    return dict(reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],
+    from central_sync import source_health
+    return dict(source_health=source_health(),
+                reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],
                 calendars=[dict(r,first=stamp(r["first"]),last=stamp(r["last"])) for r in calendars],
                 latest_catalog_snapshots=[dict(r) for r in latest],
                 actions=dict(actions,latest_fetch=stamp(actions["latest_fetch"])),
