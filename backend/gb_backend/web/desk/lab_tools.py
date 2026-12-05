@@ -3,7 +3,7 @@ CSS = """
 .dock-sheet-wrap{overflow:auto;max-height:28rem}.dock-sheet{border-collapse:collapse;width:100%;min-width:22rem}.dock-sheet th,.dock-sheet td{border:1px solid #64748b;padding:3px;vertical-align:top}.dock-sheet input{box-sizing:border-box;min-width:4rem;width:100%}.dock-sheet output{display:block;font-size:.82em;min-height:1.2em;overflow-wrap:anywhere}.dock-option-grid{display:flex;flex-wrap:wrap;gap:6px;align-items:end}.dock-option-grid label{flex:1 1 7rem;min-width:0}.dock-option-grid input,.dock-option-grid select{width:100%;box-sizing:border-box}.dock-curve{display:block;width:100%;max-height:14rem}.dock-model-note{font-size:.88em}
 """
 JS = r"""
-const DOCK_MODEL_TOOLS=['payoff','greeks','premium'];
+const DOCK_MODEL_TOOLS=['payoff','greeks','premium','vol_scenario','time_scenario'];
 let dockModelCache=null;
 function dockField(label,type,value,options={}){
  const control=node('input','');control.type=type;control.value=value??'';
@@ -107,8 +107,12 @@ function dockModelFill(host,tool,m){
  }else if(tool==='greeks'){
   labTable(host,['Basket Greek','Signed quantity total'],Object.entries(m.greeks));
   labTable(host,['Expiry','Contract','Side','Delta','Gamma','Vega / vol point','Theta / day'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta]));
+ }else if(tool==='vol_scenario'){
+  labTable(host,['IV shift (percentage points)','Model P&L','Unavailable reason'],m.iv_scenarios.map(r=>[r.shift_pp,r.pnl,r.reason]));
+ }else if(tool==='time_scenario'){
+  labTable(host,['Elapsed calendar days','Model P&L','Unavailable reason'],m.time_scenarios.map(r=>[r.elapsed_days,r.pnl,r.reason]));
  }else{
-  labTable(host,['Expiry','Contract','Side','Units','Assumed entry','Model price','Model P&L'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.entry,r.model_price,r.model_pnl]));
+  labTable(host,['Expiry','Contract','Side','Units','Assumed entry','Model price','Intrinsic','Model time value','Model P&L'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.entry,r.model_price,r.intrinsic,r.model_time_value,r.model_pnl]));
  }
 }
 function dockSheet(host,p,l){
