@@ -226,8 +226,25 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#portfolioValuationNote")).to_contain_text("Not broker verified or live P&L")
             expect(page.locator("#portfolioValuation")).to_contain_text("Unavailable")
             # Real authenticated preview endpoint, no real instrument/order or broker call.
-            page.locator("#watchlist").get_by_role("button",name="NSE BROWSER",exact=True).click()
+            # Real read-only authenticated intent warmup, one-shot reuse, refresh bypass.
+            warm_link=page.locator("#watchlist").get_by_role("button",name="NSE BROWSER",exact=True)
+            warm_requests=[]
+            def track_warm(request):
+                if request.url.endswith("/api/workspace/instrument/research"):
+                    warm_requests.append(request.post_data_json)
+            page.on("request",track_warm)
+            with page.expect_response(lambda response:response.url.endswith("/api/workspace/instrument/research") and response.ok):
+                warm_link.dispatch_event("focus")
+            assert warm_requests==[{"symbol":"BROWSER","exchange":"NSE"}],warm_requests
+            warm_link.click()
             expect(page.locator("#instrumentHome")).to_be_visible()
+            expect(page.locator("#researchStatus")).to_contain_text("stored daily observations")
+            assert len(warm_requests)==1,warm_requests
+            with page.expect_response(lambda response:response.url.endswith("/api/workspace/instrument/research") and response.ok):
+                page.locator("#researchRefresh").click()
+            expect(page.locator("#researchStatus")).to_contain_text("stored daily observations")
+            assert len(warm_requests)==2,warm_requests
+            page.remove_listener("request",track_warm)
             expect(page.locator("#instrumentTitle")).to_have_text("BROWSER")
             expect(page.locator("#instrumentHolding")).to_contain_text("6.000000")
             expect(page.locator("#instrumentHome")).to_contain_text("mapping not verified")
@@ -442,6 +459,14 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#dockCanvas .dock-curve")).to_be_visible()
             page.locator("#dockTools").get_by_role("button",name="Combined & Leg Greeks",exact=True).click()
             expect(page.locator("#dockCanvas")).to_contain_text("Signed quantity total")
+            expect(page.locator("#dockCanvas")).to_contain_text("Rho / rate point")
+            page.locator("#dockTools").get_by_role("button",name="Option Model Premium",exact=True).click()
+            expect(page.locator("#dockCanvas")).to_contain_text("Inverse model spot")
+            expect(page.locator("#dockCanvas")).to_contain_text("Assumed entry minus intrinsic")
+            page.locator("#dockTools").get_by_role("button",name="IV Sensitivity",exact=True).click()
+            expect(page.locator("#dockCanvas")).to_contain_text("IV shift (percentage points)")
+            page.locator("#dockTools").get_by_role("button",name="Time Decay Scenarios",exact=True).click()
+            expect(page.locator("#dockCanvas")).to_contain_text("Elapsed calendar days")
             page.unroute(catalog_url)
             page.locator("#dockTabs").get_by_role("button",name="Portfolio Lab 1",exact=True).click()
             expect(page.get_by_label("Cell B1",exact=True)).to_have_value("=GB.PRICE(A1)")

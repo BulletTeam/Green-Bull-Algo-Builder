@@ -105,14 +105,17 @@ function dockModelFill(host,tool,m){
   if(!m.same_expiry)host.append(node('p','Mixed expiries: common-expiry payoff unavailable.'));
   dockModelCurve(host,m.curve);labTable(host,['Underlying scenario','Model P&L','Common-expiry P&L'],m.curve.map(r=>[r.spot,r.model_pnl,r.expiry_pnl]));
  }else if(tool==='greeks'){
+  host.append(node('p','Assumed net entry cash '+m.net_entry_cash+' · modeled basket P&L '+m.model_pnl));
   labTable(host,['Basket Greek','Signed quantity total'],Object.entries(m.greeks));
-  labTable(host,['Expiry','Contract','Side','Delta','Gamma','Vega / vol point','Theta / day'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta]));
+  labTable(host,['Expiry','Contract','Side','Units','Delta','Gamma','Vega / vol point','Theta / day','Rho / rate point'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.greeks.delta,r.greeks.gamma,r.greeks.vega,r.greeks.theta,r.greeks.rho]));
  }else if(tool==='vol_scenario'){
   labTable(host,['IV shift (percentage points)','Model P&L','Unavailable reason'],m.iv_scenarios.map(r=>[r.shift_pp,r.pnl,r.reason]));
  }else if(tool==='time_scenario'){
   labTable(host,['Elapsed calendar days','Model P&L','Unavailable reason'],m.time_scenarios.map(r=>[r.elapsed_days,r.pnl,r.reason]));
  }else{
-  labTable(host,['Expiry','Contract','Side','Units','Assumed entry','Model price','Intrinsic','Model time value','Model P&L'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.entry,r.model_price,r.intrinsic,r.model_time_value,r.model_pnl]));
+  host.append(node('p','Forward LTP model and reverse calculator. Assumed entry premium is the inverse target, not an observed quote. Negative residual may reflect the assumptions or discounted exercise value; not executable arbitrage.'));
+  labTable(host,['Expiry','Contract','Side','Units','Assumed entry','Model price','Intrinsic','Model time value','Assumed entry minus intrinsic','Model P&L'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.entry,r.model_price,r.intrinsic,r.model_time_value,r.assumed_entry_minus_intrinsic,r.model_pnl]));
+  labTable(host,['Contract','Inverse model spot','Inverse model IV (%)','Spot inverse status','IV inverse status'],m.legs.map(r=>[r.expiry+' '+r.strike+' '+r.option_type,r.inverse_spot.value,r.inverse_iv_pct.value,r.inverse_spot.reason??'Repriced target '+r.inverse_spot.repriced_premium,r.inverse_iv_pct.reason??'Repriced target '+r.inverse_iv_pct.repriced_premium]));
  }
 }
 function dockSheet(host,p,l){

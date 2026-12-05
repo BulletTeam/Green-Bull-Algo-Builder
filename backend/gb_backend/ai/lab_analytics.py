@@ -89,6 +89,42 @@ def validate_draft(draft):
                          quantity=qty,side=r["side"],entry=number(r["entry"],0,10000000),iv_pct=number(r["iv_pct"],.01,500),exchange_token=token))
     return dict(underlying=underlying,spot=spot,valuation_day=day.isoformat(),rate_pct=rate,legs=legs)
 
+def inverse_model_value(engine, *, target, spot, strike, years, iv, kind, rate, variable):
+    """Invert the canonical European price, not a broker quote or future price.
+    Refuse unreachable/flat roots and values outside documented search bounds.
+    """
+    if variable == "spot":
+        lo, hi = .01, 10000000.0
+        price = lambda v: float(engine.bs_price(v,strike,years,iv,kind,r=rate))
+        increasing = kind == "CE"
+    elif variable == "iv":
+        lo, hi = .0001, 5.0
+        price = lambda v: float(engine.bs_price(spot,strike,years,v,kind,r=rate))
+        increasing = True
+    else:
+        raise ValueError("unsupported inverse variable")
+    p0,p1=price(lo),price(hi)
+    tolerance=max(1e-7,abs(target)*1e-9)
+    if not all(map(math.isfinite,(p0,p1,target))) or target<=0 or not min(p0,p1)+tolerance<target<max(p0,p1)-tolerance:
+        return dict(value=None,reason="target outside identifiable model range")
+    for _ in range(70):
+        mid=(lo+hi)/2
+        p=price(mid)
+        if not math.isfinite(p):
+            return dict(value=None,reason="nonfinite model price")
+        if (p<target)==increasing:lo=mid
+        else:hi=mid
+    root=(lo+hi)/2
+    achieved=price(root)
+    # Near-flat sensitivities can produce numerically indistinguishable roots.
+    step=max(root*1e-5,1e-7)
+    low=price(max(.01 if variable=="spot" else .0001,root-step))
+    high=price(min(10000000.0 if variable=="spot" else 5.0,root+step))
+    if abs(achieved-target)>tolerance or abs(high-low)<=tolerance:
+        return dict(value=None,reason="inverse not numerically identifiable")
+    return dict(value=round(root*(100 if variable=="iv" else 1),8),reason=None,
+                repriced_premium=round(achieved,8))
+
 def model(draft,engine=None):
     d=validate_draft(draft)
     if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
@@ -97,7 +133,7 @@ def model(draft,engine=None):
         if builder not in sys.path:sys.path.insert(0,builder)
         import algo_builder as engine
     S=d["spot"];day=date.fromisoformat(d["valuation_day"]);rate=d["rate_pct"]/100
-    out=[];totals={k:0.0 for k in ("delta","gamma","vega","theta")};cash=0;mtm=0
+    out=[];totals={k:0.0 for k in ("delta","gamma","vega","theta","rho")};cash=0;mtm=0
     def finite(v):
         x=float(v)
         if not math.isfinite(x):raise ValueError("nonfinite model result")
@@ -108,11 +144,21 @@ def model(draft,engine=None):
         signed=sign*l["quantity"]
         g=engine.bs_greeks(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate)
         price=finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
-        greeks={k:finite(g[k])*signed for k in totals}
+        # Rho: central derivative of the existing pricing function per +1 rate percentage point.
+        bump=.0001
+        rho=(finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate+bump))-
+             finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate-bump)))/(2*bump*100)
+        greeks={k:finite(g[k])*signed for k in totals if k!="rho"}
+        greeks["rho"]=rho*signed
         for k in totals:totals[k]+=greeks[k]
         pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
         intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)
-        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),model_time_value=round(price-intrinsic,6),greeks={k:round(v,6) for k,v in greeks.items()}))
+        args=dict(target=l["entry"],spot=S,strike=l["strike"],years=T,iv=l["iv_pct"]/100,kind=l["option_type"],rate=rate)
+        out.append(dict(l,model_price=round(price,6),model_pnl=round(pnl,4),intrinsic=round(intrinsic,6),
+                        model_time_value=round(price-intrinsic,6),assumed_entry_minus_intrinsic=round(l["entry"]-intrinsic,6),
+                        inverse_spot=inverse_model_value(engine,**args,variable="spot"),
+                        inverse_iv_pct=inverse_model_value(engine,**args,variable="iv"),
+                        greeks={k:round(v,6) for k,v in greeks.items()}))
     same=len({l["expiry"] for l in d["legs"]})==1
     curve=[]
     for i in range(-20,21):
@@ -141,7 +187,7 @@ def model(draft,engine=None):
         time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
     return dict(iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
-                assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff.")
+                assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 
 def portfolio_extras(members,results):
     base=portfolio(members,results)

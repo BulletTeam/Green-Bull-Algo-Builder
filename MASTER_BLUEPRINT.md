@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 18/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 22/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -80,7 +80,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-03-07** — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
 - [ ] **GB-03-08** — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
 - [ ] **GB-03-09** — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
-- [ ] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
+- [x] **GB-03-10** — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
 - [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
 - [x] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
@@ -175,7 +175,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-08-08** — Payoff chart for every strategy, current expiry fetched by default with user override; modeled versus actual marks distinct.
 - [x] **GB-08-09** — Saved Strategy Vault/Library with immutable revisions, unique numeric sharing codes and independent private imports.
 - [x] **GB-08-10** — Start Paper/Live only from explicitly saved authorized revision, freeze configuration for run; drafts allowed in backtest.
-- [ ] **GB-08-11** — Remove standalone Strategy Optimizer/Quant Optimizer from navigation and default workflow; no automatic profit-seeking optimization; retain scientific validation and explicit user-directed comparisons.
+- [x] **GB-08-11** — Remove standalone Strategy Optimizer/Quant Optimizer from navigation and default workflow; no automatic profit-seeking optimization; retain scientific validation and explicit user-directed comparisons.
 
 ## 09 — Backtest Analytics
 
@@ -218,9 +218,9 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 
 ## 12 — Identity, sharing and administration
 
-- [ ] **GB-12-01** — Invite/login/signup, owner/trader/admin permissions and default-private owner isolation.
+- [x] **GB-12-01** — Invite/login/signup, owner/trader/admin permissions and default-private owner isolation.
 - [ ] **GB-12-02** — Profile sharing toggle, searchable recipient and category selection with revoke controls.
-- [ ] **GB-12-03** — Private user research, strategies, runs and AI data isolated; sharing permission tests.
+- [x] **GB-12-03** — Private user research, strategies, runs and AI data isolated; sharing permission tests.
 - [ ] **GB-12-04** — Admin Control Centre for community, user permissions, data and broker administration.
 - [ ] **GB-12-05** — Central Data Centre only in admin; ordinary Profile for authorized accounts and user settings.
 - [ ] **GB-12-06** — Full Blind Market Research admin controls and research evidence audit.
@@ -351,3 +351,12 @@ Integration base `26de51e015599cad0491c5a80cc4d8a141ad9750` preserves Claude's d
 ## GB-13 contextual shortcut hit-testing correction — 2026-12-05 candidate
 
 PR #167 head `a92c76a013b7d59d3a8e235fcac8273aec78f68b` Integrated run 47510930074 failed Mobile Chromium at the real Backtest → Builder shortcut click: `#bnav` intercepted the pointer. PostgreSQL integration and Python 3.13 offline jobs passed. Root cause identified in existing unscoped `nav` mobile/desktop layout rules: the nested shortcut `<nav>` inherited fixed global-navigation positioning. Keep the semantic navigation landmark using a scoped `div[role=navigation]` with the existing ID, layout and click handlers; no changes to strategy draft/results or execution. Source template changed; generated HTML and Python reconstructed with existing embedded CSS/JS blocks and Python template, after verifying exact equality of the preceding generated artifacts. Added real first-button hit-testing and fixed-position regression assertions for tested routes at 360px touch and 1280px desktop; existing real roundtrip click remains. Local git clone blocked by DNS; canonical full rebuild and exact-head CI still required. No device FPS claim, no new checklist tick, no production change.
+
+
+## Consolidated research completion batch — 2026-12-05
+
+PR #167 merged at 0792a1dfb54ffd30e764281b9c9cbd2ae7e398dc; exact head 56f600a6953b28feeb3f3dead24221de84fdb25a passed Integrated 47513149963 and Android 47513150087. Desktop shortcut occlusion corrected by measuring header height and moving the fixed sidebar below it; all existing Builder routes and shortcut hit-testing passed. GB-08-11 verified at navigation/default workflow scope: standalone tune route removed, old route redirects to Backtest Results, explicit selected-index unchanged-strategy comparison retained; existing scientific validation remains. No production optimizer enabled.
+
+GB-03-10 verified on merged #164 head f31dcae335db44c8602098d07d362eb23d6ca093, Integrated 47505350323 and Android 47505350391: arithmetic movement decomposition, clickable components, original source/observations, residual, caveats and real browser dialog. GB-12-01 verified by current exact-head #167 integrated job: pg_identity_ci.py exercises owner-only administration, trader/researcher invite, signup/login, single-use/expiry/races, secure cookies, deactivation, logout, and default-private notes; pg_runtime_ci.py verifies default-deny isolation. Administrator is the owner role, not a new separately privileged role. GB-12-03 verified at existing private storage and authorized sharing scope: pg_runtime_ci.py AI chat isolation, pg_market_ci.py private report/layout/scan/journal cross-owner denial, pg_workspace_ci.py strategy revision and run-share recipient authorization/revocation, and authenticated browser owner switching. These checks certify the existing isolation, not a claim that all future sharing features or a single AI interface are complete. Proposed tracker 22/181; main remains 18/181 until this batch merges.
+
+Rebases the existing #168/#169 code changes on merged #167 without recreating their engines. Existing instrument links warm one read-only daily historical research request on hover, focus or touch intent; two slots, four-second TTL, exact symbol/exchange/session, foreground retry, logout cancellation including consumed in-flight warm requests, no private credential/feed/order speculation. Existing Options Lab adds signed rho, assumed entry residual, forward/reverse price and IV calculation with bounded canonical pricing, unavailable reasons and explicit assumptions. Browser tests cover warm reuse, fresh refresh, premium inversion display, all five Greeks, IV and decay scenario panels. #169 prior Integrated 47513480282 failed the old Builder label assertion (PostgreSQL passed); base #167 contains the verified label and shortcut fixes. New exact-head Integrated and Android CI required. GB-04-06 and GB-05-02/05/08 remain open until audited on this batch. No physical-device benchmark, production change, live order or full predictive loading certification.

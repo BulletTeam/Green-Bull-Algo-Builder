@@ -1,7 +1,7 @@
 from datetime import datetime,timezone
 from unittest import TestCase
 from gb_backend.ai.research_sheet import evaluate_sheet,validate_cells
-from gb_backend.ai.lab_analytics import catalog_groups,validate_draft,portfolio_extras
+from gb_backend.ai.lab_analytics import catalog_groups,validate_draft,portfolio_extras,model,inverse_model_value
 
 class ResearchSheetTests(TestCase):
     def test_arithmetic_references_ranges_and_market_data(self):
@@ -49,3 +49,30 @@ class CatalogTests(TestCase):
         self.assertEqual(validate_draft(draft)["legs"][0]["quantity"],65)
         draft["legs"][0]["iv_pct"]="NaN"
         with self.assertRaises(ValueError):validate_draft(draft)
+
+class PricingTests(TestCase):
+    def test_forward_reverse_and_signed_five_greeks(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+        import algo_builder as engine
+        t=(30+.25)/365
+        spot,strike,iv,rate=26000,26000,.2,.07
+        for kind in ("CE","PE"):
+            target=float(engine.bs_price(spot,strike,t,iv,kind,r=rate))
+            args=dict(target=target,spot=spot,strike=strike,years=t,iv=iv,kind=kind,rate=rate)
+            self.assertAlmostEqual(inverse_model_value(engine,**args,variable="spot")["value"],spot,places=5)
+            self.assertAlmostEqual(inverse_model_value(engine,**args,variable="iv")["value"],20,places=5)
+            self.assertIsNone(inverse_model_value(engine,**dict(args,target=0),variable="spot")["value"])
+            leg=dict(expiry="2026-12-31",option_type=kind,strike=strike,quantity=65,side="BUY",entry=target,iv_pct=20,exchange_token="2")
+            draft=dict(underlying="NIFTY",spot=spot,valuation_day="2026-12-01",rate_pct=7,legs=[leg,dict(leg,side="SELL")])
+            result=model(draft,engine)
+            self.assertTrue(result["model_only"])
+            self.assertFalse(result["execution_eligible"])
+            self.assertEqual(set(result["greeks"]),{"delta","gamma","vega","theta","rho"})
+            self.assertTrue(all(v==0 for v in result["greeks"].values()))
+            self.assertAlmostEqual(result["net_entry_cash"],0)
+            self.assertAlmostEqual(result["legs"][0]["model_price"],target,places=5)
+            self.assertAlmostEqual(result["legs"][0]["model_time_value"]+result["legs"][0]["intrinsic"],target,places=5)
+            self.assertGreater(result["legs"][0]["greeks"]["rho"]*(1 if kind=="CE" else -1),0)
+            self.assertEqual(result["legs"][0]["greeks"]["rho"],-result["legs"][1]["greeks"]["rho"])
