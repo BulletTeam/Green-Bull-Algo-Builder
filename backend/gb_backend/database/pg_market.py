@@ -353,9 +353,19 @@ class MarketMixin:
             result["through_day"]=through.isoformat()
         return result
 
+    def _drawing_instrument(self,body):
+        raw=body["instrument_id"]
+        if not isinstance(raw,str):raise ValueError("invalid instrument")
+        instrument=uuid.UUID(raw)
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        with self.market_reader.transaction() as c:
+            if q(c,"SELECT 1 FROM gb_market.instruments WHERE instrument_id=:i",i=instrument).scalar() is None:
+                raise Denied("not_found")
+        return instrument
+
     def chart_drawings(self,token,body):
-        instrument=uuid.UUID(body["instrument_id"])
         with self.workspace(token) as (c,owner):
+            instrument=self._drawing_instrument(body)
             row=q(c,"""SELECT revision,drawings FROM gb_private.chart_drawings
                 WHERE owner_id=:u AND instrument_id=:i""",u=owner,i=instrument).mappings().first()
         return dict(instrument_id=str(instrument),revision=row["revision"] if row else 0,
@@ -363,7 +373,6 @@ class MarketMixin:
 
     def save_chart_drawings(self,token,body):
         import math
-        instrument=uuid.UUID(body["instrument_id"])
         version,drawings=body["revision"],body["drawings"]
         if type(version) is not int or not 0<=version<2**53-1 or not isinstance(drawings,list) or len(drawings)>32:
             raise ValueError("invalid chart layout")
@@ -384,6 +393,7 @@ class MarketMixin:
             if len(anchors)==2 and anchors[0]["time_ms"]==anchors[1]["time_ms"]:
                 raise ValueError("identical trend timestamps")
         with self.workspace(token) as (c,owner):
+            instrument=self._drawing_instrument(body)
             if version==0:
                 new=q(c,"""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,drawings)
                     VALUES(:u,:i,CAST(:d AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",
