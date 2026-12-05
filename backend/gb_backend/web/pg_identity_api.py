@@ -9,6 +9,7 @@ from pg_provision import DEFAULT_DIR
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
+    auth.guardian_runtime_dir=Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR))
     # Operator assertion only after independent provider/exchange entitlement verification.
     auth.diagnostic_feed_sharing_authorized=os.environ.get("GB_RUN_DIAGNOSTIC_FEED_SHARE")=="authorized"
     auth.live_execution_preflight=os.environ.get("GB_LIVE_EXECUTION_PREFLIGHT")=="readonly"
