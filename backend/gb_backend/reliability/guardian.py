@@ -159,6 +159,7 @@ def main(argv=None):
         failures=0
         while not stop.is_set():
             samples=collect(pools["identity"],pools["reader"],args.runtime_dir,args.desk_port)
+            for sample in samples.values():sample['evidence']['interval_seconds']=args.interval
             try:
                 record_cycle(pools["identity"],samples)
                 deliver_notices(pools["identity"],pools["workspace"])
