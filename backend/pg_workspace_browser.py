@@ -50,11 +50,27 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#admin")).to_be_hidden()
             # Real authenticated page: existing functional panels are grouped,
             # navigation targets stay unique, and mobile does not overflow.
-            expect(page.locator("#deskNavigation a")).to_have_count(10)
-            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(10)
+            expect(page.locator("#deskNavigation a")).to_have_count(11)
+            expect(page.locator("#deskPanels > .desk-panel")).to_have_count(11)
             assert page.evaluate("Array.from(document.querySelectorAll('#deskNavigation a')).every(a=>document.querySelectorAll(a.getAttribute('href')).length===1)")
             assert page.evaluate("document.getElementById('brokerProfile').closest('.desk-panel').id")=="deskBrokers"
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            # The earlier real PostgreSQL workspace probe committed Alice's
+            # observation-only Live checkpoint, so the inbox must contain it.
+            notice=page.locator("#notificationItems article").filter(has_text="Strategy checkpoint: interrupted").first
+            expect(notice).to_be_visible(timeout=15000)
+            expect(notice).to_contain_text("Live")
+            expect(notice).not_to_contain_text("PRIVATE DIAGNOSTIC NAME")
+            notice.get_by_role("button",name="Mark read",exact=True).click()
+            expect(notice.get_by_role("button",name="Mark unread",exact=True)).to_be_visible()
+            page.locator("#notificationRefresh").click()
+            expect(notice.get_by_role("button",name="Mark unread",exact=True)).to_be_visible()
+            notice.get_by_role("button",name="Mark unread",exact=True).click()
+            expect(notice.get_by_role("button",name="Mark read",exact=True)).to_be_visible()
+            notice.get_by_role("button",name="View related run").click()
+            expect(page.locator("#tradingMode")).to_have_value("live")
+            expect(page.locator("#tradingRuns")).to_contain_text("PRIVATE DIAGNOSTIC NAME")
+            page.locator("#tradingMode").select_option("paper")
             page.get_by_role("link",name="Strategy Library",exact=True).click()
             expect(page.locator("#libraryItems")).to_contain_text("Shared fixture")
             # Two actual browser origins; the local sender has no access to
