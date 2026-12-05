@@ -98,6 +98,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/routing']='routing_preferences'
         post_ops['/api/workspace/routing']=('save_routing_preferences',FIELDS)
 
+    if operational and hasattr(auth,'review_strategy_revision'):
+        post_ops['/api/workspace/strategies/review']=('review_strategy_revision',{'strategy_id','snapshot_hash'})
+
     if operational and hasattr(auth,'strategy_library'):
         get_ops['/api/workspace/strategies']='strategy_library'
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
