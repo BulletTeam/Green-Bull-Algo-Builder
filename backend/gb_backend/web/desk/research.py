@@ -1,13 +1,26 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
+from . import lab_dock
 HTML = """
 <div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
 <header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
+""" + lab_dock.HTML + """
+<h3>Standalone research and screener</h3>
+<section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
+<h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
+<div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
+<div id="scanFilters"></div><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
+<div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div>
+</section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
 <label>Timeframe<select id="labTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label>
 <label>Observations<select id="labWindow"><option>20</option><option>60</option><option selected>120</option></select></label>
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
 <div id="labChart"></div><output id="labCursor"></output><div id="labPanels"></div>
+<section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
+<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>
+<section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
+<section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div></section>
 </div>
 """
 
@@ -18,15 +31,18 @@ CSS = """
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
-#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}
+#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
 JS = """
-let labRequest=0,labStoredRenderer=null;
+let labRequest=0,labStoredRenderer=null,labReport=null,labSaved=null,labComparison=0,labLibraryRevision=0;
 function clearLab(reset=false){
- labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;
+ if(reset){clearScan();clearDock();}
+ labRequest++;labStoredRenderer?.dispose();labStoredRenderer=null;labReport=null;labSaved=null;
+ $('labEvidence').hidden=true;$('labEvidenceStatus').textContent='';$('labEvidenceViews').replaceChildren();$('labSave').disabled=true;$('labExport').disabled=true;
+ if($('labDetail').open)$('labDetail').close();
  for(const id of ['labStatus','labChart','labCursor','labPanels'])$(id).replaceChildren();
- if(reset){$('labForm').reset();labSourceControls();}
+ if(reset){$('labForm').reset();labSourceControls();labComparison++;labLibraryRevision++;$('labCompareForm').reset();for(const id of ['labCompareStatus','labCompareResults','labLibraryStatus','labLibrary'])$(id).replaceChildren();$('labCompareForm').querySelector('button').disabled=false;$('labLibraryRefresh').disabled=false;}
 }
 function labPanel(title,note){
  const details=node('details','');details.className='research-card';
@@ -43,6 +59,247 @@ function labTable(panel,headers,rows){
  }
  const scroll=node('div','');scroll.className='evidence-scroll';scroll.append(table);panel.append(scroll);
 }
+function evidenceSection(host,title,note){
+ const part=node('section','');part.append(node('h4',title),node('p',note));host.append(part);return part;
+}
+function movementDetail(m,component){
+ $('labDetailTitle').textContent=component.name+' · '+component.contribution_pp+' percentage points';
+ $('labDetailBody').replaceChildren(node('p',component.formula),
+ node('p','Previous close '+m.previous_close+' · Open '+m.open+' · Close '+m.close),
+ node('p','Previous observation '+m.previous_day+' · Current observation '+m.day),
+ node('p','Total return '+m.total_pct+'% · Rounding residual '+m.rounding_residual_pp+' pp'),
+ node('p','Source acquisition: '+(m.fetched_at||'Unavailable')),node('p',m.method));
+ if(!$('labDetail').open)$('labDetail').showModal();
+}
+$('labDetailClose').onclick=()=>$('labDetail').close();
+function renderEvidence(r){
+ const e=r.advanced_evidence;if(!e||!r.instrument||!r.bars.length)return;
+ labReport=r;labSaved=null;$('labEvidence').hidden=false;$('labSave').disabled=false;$('labExport').disabled=true;
+ $('labEvidenceStatus').textContent='Evidence SHA-256 '+r.evidence_sha256+' · '+e.version;
+ const host=$('labEvidenceViews');host.replaceChildren();
+ const m=e.movement;
+ if(m){
+  const part=evidenceSection(host,'Market movement decomposition','Arithmetic attribution in percentage points, not causal market attribution. Select a contribution to inspect the calculation.');
+  part.append(node('p','Observed total '+m.total_pct+'% · Rounding residual '+m.rounding_residual_pp+' pp'));
+  for(const c of m.components){const btn=node('button',c.name+': '+c.contribution_pp+' pp');btn.type='button';btn.onclick=()=>movementDetail(m,c);part.append(btn);}
+ }
+ const micro=e.microscope;
+ if(micro){
+  const part=evidenceSection(host,'Market Microscope · latest observed bar','OHLC anatomy; close location is unavailable for a zero range.');
+  labTable(part,['Measure','Value'],Object.entries(micro));
+ }
+ const telescope=evidenceSection(host,'Market Telescope','Close-to-close observed horizon returns; not annualized.');
+ labTable(telescope,['Observations','Start','End','Return (%)'],e.telescope.map(x=>[x.observations,x.start,x.end,x.return_pct]));
+ const dna=evidenceSection(host,'Historical Instrument DNA','Five-return vector matches against disjoint older windows; no future outcome forecast. Candidates: '+e.dna.candidates);
+ labTable(dna,['Start','End','RMS distance (pp)','Observed returns (%)'],e.dna.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));
+ const dist=evidenceSection(host,'Historical return distribution','Empirical frequencies, not calibrated future probabilities. Samples: '+e.distribution.samples);
+ labTable(dist,['Lower (%) inclusive','Upper (%) exclusive','Count','Frequency (%)'],e.distribution.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct]));
+ const fin=evidenceSection(host,'Matched financial ratios','Only same-period, same-source, matching known units; no division by nonpositive denominator.');
+ labTable(fin,['Measure','Frequency','Period','Value','Unit','Evidence status'],e.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.unit,x.reason??'Matched']));
+ const timeline=evidenceSection(host,'Historical evidence timeline','Exact source acquisition timestamps, no fabricated observations.');
+ labTable(timeline,['Observation','Close','Volume','Acquired'],e.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));
+ for(const note of e.limitations)host.append(node('p',note));
+}
+function exportResearch(saved){
+ const data={format:'green-bull-research-v1',report_id:saved.report_id,created_at:saved.created_at,evidence_sha256:saved.evidence_sha256,canonical_json:saved.canonical_json};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ try{const a=node('a','');a.href=url;a.download='greenbull-research-'+saved.report_id+'.json';document.body.append(a);a.click();a.remove();}
+ finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+$('labSave').onclick=async()=>{
+ if(!labReport||$('workspace').hidden)return;
+ const report=labReport,gen=epoch,rev=labRequest;$('labSave').disabled=true;
+ try{
+  const selection={symbol:report.symbol,exchange:report.exchange,timeframe:report.timeframe,window:report.window};
+  const saved=await api('/api/workspace/research/save',{selection,evidence_sha256:report.evidence_sha256});
+  if(gen!==epoch||rev!==labRequest)return;
+  labSaved=saved;$('labExport').disabled=false;$('labEvidenceStatus').textContent='Immutable snapshot saved · '+saved.evidence_sha256;
+  refreshResearchLibrary();
+ }catch(e){if(gen===epoch&&rev===labRequest)$('labEvidenceStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===labRequest)$('labSave').disabled=false;}
+};
+$('labExport').onclick=async()=>{
+ if(!labSaved||$('workspace').hidden)return;
+ const gen=epoch,rev=labRequest,saved=labSaved;
+ try{const r=await api('/api/workspace/research/read',{report_id:saved.report_id});if(gen===epoch&&rev===labRequest)exportResearch(r);}
+ catch(e){if(gen===epoch&&rev===labRequest)$('labEvidenceStatus').textContent=e.message;}
+};
+async function refreshResearchLibrary(){
+ if($('workspace').hidden)return;
+ const gen=epoch,rev=++labLibraryRevision;$('labLibraryRefresh').disabled=true;
+ try{
+  const r=await api('/api/workspace/research/library');if(gen!==epoch||rev!==labLibraryRevision)return;
+  $('labLibrary').replaceChildren();$('labLibraryStatus').textContent=r.items.length+' private reports';
+  for(const item of r.items){
+   const row=node('article','');row.append(node('strong',item.exchange+' '+item.symbol+' · '+item.timeframe+' · '+item.as_of),node('p',item.created_at+' · '+item.digest));
+   const btn=node('button','Export immutable report');btn.type='button';btn.onclick=async()=>{
+    if(gen!==epoch||rev!==labLibraryRevision)return;btn.disabled=true;
+    try{const report=await api('/api/workspace/research/read',{report_id:item.report_id});if(gen===epoch&&rev===labLibraryRevision)exportResearch(report);}
+    catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    finally{btn.disabled=false;}
+   };
+   const view=node('button','View saved evidence');view.type='button';view.onclick=async()=>{
+    if(gen!==epoch||rev!==labLibraryRevision)return;view.disabled=true;
+    try{
+     const saved=await api('/api/workspace/research/read',{report_id:item.report_id});
+     if(gen!==epoch||rev!==labLibraryRevision)return;
+     const report=saved.report;
+     $('labDetailTitle').textContent='Saved evidence · '+report.exchange+' '+report.symbol;
+     $('labDetailBody').replaceChildren(node('p','Immutable snapshot · '+saved.created_at),node('p','SHA-256 '+saved.evidence_sha256),
+        node('p',report.bars.length+' observed bars · '+report.timeframe+' · '+report.as_of),node('p','Original report; not recalculated or live.'));
+     const pre=node('pre',JSON.stringify(report,null,2));$('labDetailBody').append(pre);
+     if(!$('labDetail').open)$('labDetail').showModal();
+    }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+    finally{view.disabled=false;}
+   };
+   row.append(view,btn);$('labLibrary').append(row);
+  }
+ }catch(e){if(gen===epoch&&rev===labLibraryRevision)$('labLibraryStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===labLibraryRevision)$('labLibraryRefresh').disabled=false;}
+}
+$('labLibraryRefresh').onclick=refreshResearchLibrary;
+$('labCompareForm').oninput=()=>{labComparison++;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='';$('labCompareForm').querySelector('button').disabled=false;};
+$('labCompareForm').onsubmit=async event=>{
+ event.preventDefault();if($('workspace').hidden)return;
+ const gen=epoch,rev=++labComparison,button=$('labCompareForm').querySelector('button');
+ const selection={left:{symbol:$('labLeft').value.trim().toUpperCase(),exchange:$('labLeftExchange').value},right:{symbol:$('labRight').value.trim().toUpperCase(),exchange:$('labRightExchange').value}};
+ button.disabled=true;$('labCompareResults').replaceChildren();$('labCompareStatus').textContent='Matching observed return intervals…';
+ try{
+  const r=await api('/api/workspace/research/compare',selection);if(gen!==epoch||rev!==labComparison)return;
+  $('labCompareStatus').textContent=r.left.symbol+' vs '+r.right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable');
+  const host=$('labCompareResults');host.append(node('p',r.method),node('p','Separate stored snapshots; corporate actions and calendar not verified.'));
+  labTable(host,['Start','End','Left return (%)','Right return (%)'],r.observations.map(x=>[x.start,x.end,x.left_pct,x.right_pct]));
+ }catch(e){if(gen===epoch&&rev===labComparison)$('labCompareStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
+};
+const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change_pct','change_5_observations_pct','change_20_observations_pct','sma20','sma50','rsi14','range20_high','range20_low','atr14','bollinger20_mid','bollinger20_upper','bollinger20_lower','return_volatility20_pct'];
+const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
+let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
+const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
+const scanDefault=()=>({group:'all',children:[scanCondition()]});
+let scanTree=scanDefault();
+function scanSelect(options,value,change){
+ const e=node('select','');for(const [v,l] of options)e.append(new Option(l,v));e.value=value;e.onchange=()=>change(e.value);return e;
+}
+function scanLabel(label,control){const e=node('label',label);e.append(control);return e;}
+function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
+function invalidateScan(){scanRevision++;scanPage=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function editScan(){invalidateScan();renderScanFilters();}
+function scanOperand(parent,key,label){
+ const value=parent[key],host=node('div','');host.className='scan-controls';
+ host.append(scanLabel(label,scanSelect([['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')])],value.field||'number',v=>{
+  parent[key]=v==='number'?{number:'0'}:{field:v,offset:0};editScan();
+ })));
+ if('number' in value){
+  const input=node('input','');input.type='number';input.step='any';input.value=value.number;input.oninput=()=>{value.number=input.value;invalidateScan();};
+  host.append(scanLabel('Value',input));
+ }else{
+  const input=node('input','');input.type='number';input.min='0';input.max='10';input.step='1';input.value=String(value.offset);input.oninput=()=>{value.offset=input.value===''?-1:Number(input.value);invalidateScan();};
+  host.append(scanLabel('Observation offset',input));
+ }return host;
+}
+function renderScanFilters(){
+ const host=$('scanFilters');host.replaceChildren();
+ function render(tree,parent,index,depth){
+  const group='group' in tree,e=node('div','');e.className=group?'scan-group':'scan-condition';
+  if(group){
+   e.append(scanLabel('Match',scanSelect([['all','ALL (AND)'],['any','ANY (OR)']],tree.group,v=>{tree.group=v;invalidateScan();})));
+   tree.children.forEach((x,i)=>e.append(render(x,tree,i,depth+1)));
+   if(tree.children.length<12&&depth<3){
+    e.append(scanButton('Add condition',()=>{tree.children.push(scanCondition());editScan();}));
+    if(depth<2)e.append(scanButton('Add group',()=>{tree.children.push(scanDefault());editScan();}));
+   }
+  }else{
+   e.append(scanOperand(tree,'left','Left operand'),scanLabel('Operator',scanSelect(SCAN_OPS,tree.op,v=>{tree.op=v;invalidateScan();})),scanOperand(tree,'right','Right operand'));
+  }
+  if(parent){
+   if(!group&&parent.children.length<12)e.append(scanButton('Clone',()=>{parent.children.splice(index+1,0,structuredClone(tree));editScan();}));
+   if(parent.children.length>1)e.append(scanButton('Remove',()=>{parent.children.splice(index,1);editScan();}));
+  }return e;
+ }
+ host.append(render(scanTree,null,0,0));
+}
+function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree)};}
+function clearScan(){
+ invalidateScan();scanLibraryRev++;scanTree=scanDefault();$('scanExchange').value='NSE';$('scanDay').value='';$('scanName').value='';$('scanSearch').value='';$('scanState').value='match';$('scanSort').value='symbol';$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+}
+function visibleScanRows(){
+ if(!scanPage)return [];
+ const query=$('scanSearch').value.trim().toUpperCase(),state=$('scanState').value,sort=$('scanSort').value;
+ return scanPage.items.filter(r=>(state==='all'||r.state===state)&&r.symbol.includes(query)).sort((a,b)=>{
+  if(sort==='symbol')return a.symbol.localeCompare(b.symbol);
+  return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
+ });
+}
+function renderScanResults(){
+ const host=$('scanResults');host.replaceChildren();if(!scanPage)return;
+ const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;
+ const table=node('table',''),head=table.createTHead().insertRow();
+ for(const h of ['Symbol','State','Close','Change (%)','Volume','Last observed day','Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
+ const body=table.createTBody();for(const r of rows){
+  const tr=body.insertRow();
+  for(const v of [r.symbol,r.state,r.close,r.change_pct,r.volume,r.day])tr.insertCell().textContent=v??'Unavailable';
+  const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
+   $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
+   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations));
+   labTable(d,['Condition path','Left','Operator','Right','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),x.left,x.op,x.right,x.previous_left,x.previous_right,x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   if(!$('labDetail').open)$('labDetail').showModal();
+  }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}));
+ }
+ if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
+ const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
+}
+async function runScan(after=null){
+ if(scanBusy||$('workspace').hidden)return;
+ const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
+ $('scanStatus').textContent='Scanning bounded catalog page…';
+ try{
+  const r=await api('/api/workspace/scans/run',{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved,after});
+  if(gen!==epoch||rev!==scanRevision)return;
+  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
+  scanPage=r;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive. Separate page snapshot; catalog history unverified.';
+  $('scanNext').disabled=!r.next;renderScanResults();
+ }catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;}}
+}
+$('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
+$('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
+$('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;
+for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
+$('scanSave').onclick=async()=>{
+ const gen=epoch,rev=scanRevision;$('scanSave').disabled=true;
+ try{const r=await api('/api/workspace/scans/save',{name:$('scanName').value.trim(),criteria:scanCriteria()});
+ if(gen!==epoch||rev!==scanRevision)return;
+ $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;refreshScanLibrary();}
+ catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanRevision)$('scanSave').disabled=false;}
+};
+async function refreshScanLibrary(){
+ if($('workspace').hidden)return;
+ const gen=epoch,rev=++scanLibraryRev;$('scanLibraryRefresh').disabled=true;
+ try{
+  const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
+  const host=$('scanLibrary');host.replaceChildren();
+  for(const item of r.items){
+   const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
+   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);$('scanExchange').value=item.criteria.exchange;$('scanDay').value=item.criteria.as_of||'';$('scanName').value=item.name;scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
+  }
+  if(!r.items.length)host.append(node('p','No saved scan revisions.'));
+ }catch(e){if(gen===epoch&&rev===scanLibraryRev)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanLibraryRev)$('scanLibraryRefresh').disabled=false;}
+}
+$('scanLibraryRefresh').onclick=refreshScanLibrary;
+$('scanCSV').onclick=()=>{
+ if(!scanPage)return;
+ const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
+ const fields=['exchange','symbol','state','close','change_pct','volume','day','fetched_at'];
+ const lines=[fields.concat(['criteria_sha256','cutoff_exclusive']).map(quote).join(',')];
+ for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive)]).join(','));
+ const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
+ try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+};
+renderScanFilters();
 function labSourceControls(){
  const index=$('labExchange').value==='INDEX';
  $('labIndexHint').hidden=!index;
@@ -111,6 +368,7 @@ function renderLab(r){
  fusion.append(node('p',r.fusion.available+' of 5 readings available · '+r.fusion.seasonal_samples+' seasonality observations.'));
  if(r.fusion.regime)fusion.append(node('p','Historical regime: '+r.fusion.regime));
  if(r.fusion.financial_datasets.length)fusion.append(node('p','Financial coverage: '+r.fusion.financial_datasets.join(', ')));
+ renderEvidence(r);
 }
 $('labForm').oninput=()=>clearLab();
 $('labForm').onsubmit=async event=>{
@@ -132,3 +390,5 @@ $('researchLabOpen').onclick=()=>{
  $('deskResearch').scrollIntoView({block:'start'});$('labSymbol').focus({preventScroll:true});
 };
 """
+CSS += lab_dock.CSS
+JS += lab_dock.JS

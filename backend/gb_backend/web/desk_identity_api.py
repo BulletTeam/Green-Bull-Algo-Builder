@@ -76,6 +76,24 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
         post_ops['/api/workspace/charts/drawings/save']=('save_chart_drawings',{'instrument_id','revision','drawings'})
 
+    if operational and hasattr(auth,'lab_layout'):
+        get_ops['/api/workspace/labs/layout']='lab_layout'
+        post_ops['/api/workspace/labs/save']=('save_lab_layout',{'revision','layout'})
+        post_ops['/api/workspace/labs/catalog']=('lab_catalog',{'prefix','exchange'})
+        post_ops['/api/workspace/labs/data']=('lab_data',{'kind','members','strategy'})
+
+    if operational and hasattr(auth,'run_advanced_scan'):
+        get_ops['/api/workspace/scans/library']='advanced_scan_library'
+        post_ops['/api/workspace/scans/run']=('run_advanced_scan',{'criteria','scan_id','after'})
+        post_ops['/api/workspace/scans/save']=('save_advanced_scan',{'name','criteria'})
+        post_ops['/api/workspace/scans/archive']=('archive_advanced_scan',{'scan_id'})
+
+    if operational and hasattr(auth,'research_library'):
+        get_ops['/api/workspace/research/library']='research_library'
+        post_ops['/api/workspace/research/save']=('save_research',{'selection','evidence_sha256'})
+        post_ops['/api/workspace/research/read']=('read_research',{'report_id'})
+        post_ops['/api/workspace/research/compare']=('compare_research',{'left','right'})
+
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
 
@@ -91,6 +109,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         from routing_preferences import FIELDS
         get_ops['/api/workspace/routing']='routing_preferences'
         post_ops['/api/workspace/routing']=('save_routing_preferences',FIELDS)
+
+    if operational and hasattr(auth,'review_strategy_revision'):
+        post_ops['/api/workspace/strategies/review']=('review_strategy_revision',{'strategy_id','snapshot_hash'})
 
     if operational and hasattr(auth,'strategy_library'):
         get_ops['/api/workspace/strategies']='strategy_library'

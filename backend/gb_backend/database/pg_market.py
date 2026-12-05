@@ -417,7 +417,209 @@ class MarketMixin:
         selection(timeframe, window)
         limit = MAX_HISTORY if timeframe == "weekly" else MAX_BARS
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True)
-        return analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+        report=analyze(data, timeframe, window, history_capped=len(data["bars"]) == limit)
+        from gb_backend.ai.research_evidence import canonical
+        report["evidence_sha256"]=canonical(report)[1]
+        return report
+
+    def lab_catalog(self,token,body):
+        symbol,exchange=body["prefix"],body["exchange"]
+        if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9&.-]{1,40}",symbol) or exchange not in ("NSE","BSE"):raise ValueError("invalid catalog search")
+        with self.identity.transaction() as c:self.principal(c,token)
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        with self.market_reader.transaction() as c:
+            rows=q(c,"""SELECT symbol,isin FROM gb_market.instruments WHERE exchange=:e AND symbol LIKE :p
+                AND isin IS NOT NULL ORDER BY symbol LIMIT 30""",e=exchange,p=symbol+"%").mappings().all()
+        return dict(items=[dict(r,exchange=exchange) for r in rows])
+
+    def lab_data(self,token,body):
+        from gb_backend.ai.lab_layout import selection,portfolio
+        kind=body["kind"]
+        members,strategy=selection(kind,body["members"],body["strategy"])
+        with self.identity.transaction() as c:self.principal(c,token)
+        if kind=="options":
+            review=self.review_strategy_revision(token,strategy) if strategy else None
+            return dict(kind=kind,review=review,live=False,execution_eligible=False)
+        results=[self.instrument_research(token,m) for m in members]
+        return dict(kind=kind,results=results,portfolio=portfolio(members,results) if kind=="portfolio" else None,
+                    live=False,execution_eligible=False,snapshot_atomic=False)
+
+    def lab_layout(self,token):
+        with self.workspace(token) as (c,owner):
+            row=q(c,"SELECT revision,layout FROM gb_private.lab_layout WHERE owner_id=:u",u=owner).mappings().first()
+        return dict(revision=row["revision"],layout=row["layout"]) if row else dict(revision=0,layout=None)
+
+    def save_lab_layout(self,token,body):
+        from gb_backend.ai.lab_layout import validate
+        layout=validate(body["layout"]);revision=body["revision"]
+        if type(revision) is not int or not 0<=revision<2**53-1:raise ValueError("invalid revision")
+        raw=json.dumps(layout,ensure_ascii=False,allow_nan=False)
+        if len(raw.encode())>7600:raise ValueError("layout too large")
+        # Validate saved strategy references before writing; no credentials or runtime state.
+        for lab in layout["labs"]:
+            if lab["strategy"]:self.review_strategy_revision(token,lab["strategy"])
+        with self.workspace(token) as (c,owner):
+            if revision==0:
+                new=q(c,"""INSERT INTO gb_private.lab_layout(owner_id,revision,layout)
+                    VALUES(:u,1,CAST(:l AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",u=owner,l=raw).scalar()
+            else:
+                new=q(c,"""UPDATE gb_private.lab_layout SET revision=revision+1,layout=CAST(:l AS jsonb),updated_at=clock_timestamp()
+                    WHERE owner_id=:u AND revision=:r RETURNING revision""",u=owner,l=raw,r=revision).scalar()
+            if new is None:raise Denied("stale_or_missing")
+        return dict(revision=new,layout=layout)
+
+    def _scan_criteria(self,body):
+        from gb_backend.ai.advanced_scan import validate
+        if not isinstance(body,dict) or set(body)!={"exchange","as_of","filters"} or body["exchange"] not in ("NSE","BSE"):
+            raise ValueError("invalid scan scope")
+        day=body["as_of"]
+        if day is not None:
+            if not isinstance(day,str) or iso_day(day)>=dt.datetime.now(IST).date():raise ValueError("historical closed day required")
+        return dict(exchange=body["exchange"],as_of=day,filters=validate(body["filters"]))
+
+    def run_advanced_scan(self,token,body):
+        from gb_backend.ai.advanced_scan import evaluate,VERSION
+        from gb_backend.ai.research_evidence import canonical
+        with self.workspace(token) as (c,owner):
+            if body["scan_id"] is not None:
+                if body["criteria"] is not None:raise ValueError("choose saved or custom scan")
+                if not isinstance(body["scan_id"],str):raise ValueError("invalid scan")
+                row=q(c,"SELECT criteria FROM gb_private.saved_scans WHERE owner_id=:u AND scan_id=:i AND archived_at IS NULL",
+                      u=owner,i=uuid.UUID(body["scan_id"])).scalar()
+                if row is None:raise Denied("not_found")
+                criteria=self._scan_criteria(row)
+            else:criteria=self._scan_criteria(body["criteria"])
+        after=body["after"]
+        if after is not None and not isinstance(after,str):raise ValueError("invalid cursor")
+        cursor=uuid.UUID(after) if after is not None else None
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        historical=criteria["as_of"] is not None
+        limit=iso_day(criteria["as_of"])+dt.timedelta(days=1) if historical else dt.datetime.now(IST).date()
+        cutoff=dt.datetime.combine(limit,dt.time.min,tzinfo=IST) if historical else None
+        # One repeatable-read transaction per bounded catalog page. The
+        # catalog itself is not historical membership; never imply otherwise.
+        with self.market_reader.transaction() as c:
+            c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            ids=q(c,"""SELECT instrument_id,symbol,isin FROM gb_market.instruments
+                WHERE exchange=:e AND (CAST(:after AS uuid) IS NULL OR instrument_id>:after)
+                ORDER BY instrument_id LIMIT 51""",e=criteria["exchange"],after=cursor).mappings().all()
+            selected=ids[:50]
+            grouped={str(r["instrument_id"]):[] for r in selected}
+            if selected:
+                history=q(c,"""SELECT i.instrument_id,b.* FROM gb_market.instruments i
+                    CROSS JOIN LATERAL (
+                      SELECT DISTINCT ON (trade_day) trade_day,observed_at,open,high,low,close,volume
+                      FROM gb_market.daily_observations WHERE instrument_id=i.instrument_id
+                        AND provider='yahoo' AND trade_day<:lim AND observed_at<=now()
+                        AND (CAST(:cutoff AS timestamptz) IS NULL OR observed_at<:cutoff)
+                      ORDER BY trade_day DESC,observed_at DESC LIMIT 131
+                    ) b WHERE i.instrument_id=ANY(:ids) ORDER BY i.instrument_id,b.trade_day""",
+                    lim=limit,cutoff=cutoff,ids=[r["instrument_id"] for r in selected]).mappings().all()
+                for r in history:
+                    grouped[str(r["instrument_id"])].append(dict(day=r["trade_day"].isoformat(),fetched_at=r["observed_at"].isoformat(),
+                        **{k:str(r[k]) if r[k] is not None else None for k in ("open","high","low","close","volume")}))
+        items=[];counts=dict(match=0,no_match=0,unknown=0)
+        for r in selected:
+            ident=str(r["instrument_id"]);rows=grouped[ident]
+            result=evaluate(rows if r["isin"] else [],criteria["filters"])
+            # The requested day is a cutoff, not proof of a fresh session.
+            items.append(dict(result,instrument_id=ident,symbol=r["symbol"],exchange=criteria["exchange"]))
+            counts[result["state"]]+=1
+        with self.identity.transaction() as c:self.principal(c,token)
+        return dict(criteria=criteria,criteria_sha256=canonical(criteria)[1],method=VERSION,items=items,counts=counts,
+                    next=str(selected[-1]["instrument_id"]) if len(ids)>50 else None,scanned=len(items),
+                    source="stored_yahoo_daily",live=False,execution_eligible=False,calendar_verified=False,
+                    historical_catalog_verified=False,whole_universe_complete=False,
+                    page_snapshot_atomic=True,across_pages_snapshot_atomic=False,as_of_cutoff_exclusive=limit.isoformat())
+
+    def save_advanced_scan(self,token,body):
+        from gb_backend.ai.research_evidence import canonical
+        name=body["name"]
+        if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise ValueError("invalid scan name")
+        name=name.strip();criteria=self._scan_criteria(body["criteria"]);digest=canonical({"name":name,"criteria":criteria})[1]
+        with self.workspace(token) as (c,owner):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418702))",u=str(owner))
+            row=q(c,"SELECT scan_id,archived_at FROM gb_private.saved_scans WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+            if row is None:
+                if q(c,"SELECT count(*) FROM gb_private.saved_scans WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                    raise Denied("scan_library_full")
+                ident=uuid.uuid4()
+                q(c,"""INSERT INTO gb_private.saved_scans(owner_id,scan_id,name,digest,criteria)
+                    VALUES(:u,:i,:n,:d,CAST(:c AS jsonb))""",u=owner,i=ident,n=name,d=digest,c=json.dumps(criteria))
+            else:
+                if row["archived_at"] is not None:raise Denied("scan_revision_archived")
+                ident=row["scan_id"]
+        return dict(scan_id=str(ident),name=name,digest=digest,criteria=criteria)
+
+    def advanced_scan_library(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT scan_id,name,digest,criteria,created_at FROM gb_private.saved_scans
+                WHERE owner_id=:u AND archived_at IS NULL ORDER BY created_at DESC,scan_id LIMIT 100""",u=owner).mappings().all()
+        return dict(items=[dict(r,scan_id=str(r["scan_id"]),created_at=r["created_at"].isoformat()) for r in rows])
+
+    def archive_advanced_scan(self,token,body):
+        if not isinstance(body["scan_id"],str):raise ValueError("invalid scan")
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""UPDATE gb_private.saved_scans SET archived_at=COALESCE(archived_at,clock_timestamp())
+                WHERE owner_id=:u AND scan_id=:i RETURNING scan_id""",u=owner,i=uuid.UUID(body["scan_id"])).scalar()
+            if row is None:raise Denied("not_found")
+        return dict(scan_id=str(row),archived=True)
+
+    def compare_research(self,token,body):
+        from gb_backend.ai.research_evidence import relationships
+        left,right=body["left"],body["right"]
+        for item in (left,right):
+            if not isinstance(item,dict) or set(item)!={"symbol","exchange"}:raise ValueError("invalid comparison")
+        if left==right:raise ValueError("choose distinct instruments")
+        a=self.instrument_research(token,left);b=self.instrument_research(token,right)
+        return dict(relationships(a["bars"],b["bars"]),left=left,right=right,
+                    left_status=a["status"],right_status=b["status"],source="stored_yahoo_daily",
+                    snapshot_atomic=False,corporate_actions_verified=False,calendar_verified=False)
+
+    def save_research(self,token,body):
+        from gb_backend.ai.research_evidence import canonical
+        selection=body["selection"];expected=body["evidence_sha256"]
+        if (not isinstance(selection,dict) or set(selection)!={"symbol","exchange","timeframe","window"}
+            or selection["timeframe"] not in ("daily","weekly")
+            or not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected)):
+            raise ValueError("invalid research snapshot")
+        # Recompute server-side; never accept a client-provided calculation or market snapshot.
+        report=self.workspace_research(token,selection)
+        if not report.get("instrument") or not report["bars"]:raise Denied("not_found")
+        digest=report.pop("evidence_sha256")
+        raw,actual=canonical(report)
+        if digest!=expected or actual!=expected:raise Denied("research_changed_refresh")
+        if len(raw.encode("utf-8"))>524288:raise ValueError("report too large")
+        with self.workspace(token) as (c,owner):
+            q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,573418701))",u=str(owner))
+            existing=q(c,"SELECT report_id,created_at FROM gb_private.research_library WHERE owner_id=:u AND digest=:d",u=owner,d=digest).mappings().first()
+            if existing is None:
+                if q(c,"SELECT count(*) FROM gb_private.research_library WHERE owner_id=:u",u=owner).scalar_one()>=100:
+                    raise Denied("research_library_full")
+                existing=q(c,"""INSERT INTO gb_private.research_library(owner_id,report_id,digest,report)
+                    VALUES(:u,:i,:d,:r) RETURNING report_id,created_at""",u=owner,i=uuid.uuid4(),d=digest,r=raw).mappings().one()
+        return dict(report_id=str(existing["report_id"]),evidence_sha256=digest,created_at=existing["created_at"].isoformat())
+
+    def research_library(self,token):
+        with self.workspace(token) as (c,owner):
+            rows=q(c,"""SELECT report_id,digest,created_at,report::jsonb->>'symbol' AS symbol,
+                report::jsonb->>'exchange' AS exchange,report::jsonb->>'timeframe' AS timeframe,
+                report::jsonb->>'as_of' AS as_of FROM gb_private.research_library
+                WHERE owner_id=:u ORDER BY created_at DESC,report_id LIMIT 100""",u=owner).mappings().all()
+        return dict(items=[dict(r,report_id=str(r["report_id"]),created_at=r["created_at"].isoformat()) for r in rows],private=True)
+
+    def read_research(self,token,body):
+        from gb_backend.ai.research_evidence import canonical
+        if not isinstance(body["report_id"],str):raise ValueError("invalid report id")
+        ident=uuid.UUID(body["report_id"])
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT report,digest,created_at FROM gb_private.research_library
+                WHERE owner_id=:u AND report_id=:i""",u=owner,i=ident).mappings().first()
+            if row is None:raise Denied("not_found")
+        report=json.loads(row["report"])
+        if canonical(report)[1]!=row["digest"]:raise Denied("research_integrity_failure")
+        return dict(report_id=str(ident),evidence_sha256=row["digest"],created_at=row["created_at"].isoformat(),
+                    report=report,canonical_json=row["report"],private=True)
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')

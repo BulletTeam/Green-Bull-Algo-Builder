@@ -1,0 +1,54 @@
+from datetime import date,timedelta
+from decimal import Decimal
+from unittest import TestCase
+from gb_backend.ai.research_evidence import evidence,relationships,financial_ratios,canonical
+
+def rows(n):
+    out=[]
+    for i in range(n):
+        close=Decimal(100+i)
+        day=(date(2025,1,1)+timedelta(days=i)).isoformat()
+        out.append(dict(day=day,open=str(close-2),high=str(close+1),low=str(close-3),close=str(close),
+                        volume=str(i+10),fetched_at=day+"T18:00:00+05:30"))
+    return out
+
+class ResearchEvidenceTests(TestCase):
+    def test_movement_and_residual(self):
+        r=evidence(rows(20),[])
+        m=r["movement"]
+        contributions=sum(Decimal(c["contribution_pp"]) for c in m["components"])
+        self.assertEqual(contributions+Decimal(m["rounding_residual_pp"]),Decimal(m["total_pct"]))
+        self.assertLess(Decimal(m["components"][0]["contribution_pp"]),0)
+        self.assertGreater(Decimal(m["components"][1]["contribution_pp"]),0)
+        self.assertEqual(r["microscope"]["day"],rows(20)[-1]["day"])
+        self.assertEqual(r["telescope"][0]["return_pct"],m["total_pct"])
+        self.assertIsNone(r["telescope"][-1]["return_pct"])
+        self.assertEqual(sum(x["count"] for x in r["distribution"]["bins"]),19)
+        self.assertFalse(r["distribution"]["calibrated"])
+        self.assertEqual(len(r["timeline"]),20)
+    def test_dna_nonoverlap_and_canonical(self):
+        source=rows(120)
+        r=evidence(source,[])
+        matches=r["dna"]["matches"]
+        self.assertEqual(len(matches),5)
+        self.assertTrue(all(m["end"]<source[-6]["day"] for m in matches))
+        distances=[Decimal(m["distance_pp"]) for m in matches]
+        self.assertEqual(distances,sorted(distances))
+        self.assertEqual(canonical(r),canonical(dict(reversed(list(r.items())))))
+        self.assertNotEqual(canonical(r)[1],canonical(evidence(source[:-1],[]))[1])
+        self.assertIsNone(evidence([],[])["movement"])
+    def test_exact_interval_matching(self):
+        a=rows(30);b=[r.copy() for i,r in enumerate(a) if i!=15]
+        r=relationships(a,b)
+        self.assertEqual(r["pairs"],27)
+        self.assertEqual(r["correlation"],"1.0000")
+        self.assertFalse(r["execution_eligible"])
+        self.assertIsNone(relationships(a[:3],a[:3])["correlation"])
+        flat=[dict(r,close="100") for r in a]
+        self.assertIsNone(relationships(a,flat)["correlation"])
+    def test_financial_period_and_unit_guard(self):
+        a=dict(dataset="income_stmt",metric="Net Income",value="25",unit="INR",period="2025-03-31",source="yahoo")
+        b=dict(a,metric="Total Revenue",value="100")
+        self.assertEqual(financial_ratios([a,b])[0]["value"],"25.0000")
+        for changed in (dict(b,unit=None),dict(b,unit="USD"),dict(b,period="2024-03-31"),dict(b,value="0")):
+            self.assertIsNone(financial_ratios([a,changed])[0]["value"])

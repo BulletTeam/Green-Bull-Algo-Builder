@@ -1,0 +1,81 @@
+"""Bounded typed research layout. No credentials, broker actions or executable formulas."""
+import re
+import uuid
+from decimal import Decimal, InvalidOperation, localcontext
+
+TOOLS={
+    "chart":("stock","portfolio"),
+    "metrics":("stock","portfolio"),
+    "allocation":("portfolio",),
+    "performance":("portfolio",),
+    "strategy":("options",),
+    "notes":("stock","portfolio","options"),
+    "table":("stock","portfolio"),
+}
+def ident(value):
+    if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError("invalid layout id")
+    return value
+
+def label(value,limit):
+    if not isinstance(value,str) or not 1<=len(value.strip())<=limit:raise ValueError("invalid label")
+    return value.strip()
+
+def member(row):
+    if not isinstance(row,dict) or set(row)!={"exchange","symbol","weight"}:raise ValueError("invalid member")
+    if row["exchange"] not in ("NSE","BSE") or not isinstance(row["symbol"],str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",row["symbol"]):
+        raise ValueError("invalid instrument")
+    try:w=Decimal(str(row["weight"]))
+    except InvalidOperation:raise ValueError("invalid weight") from None
+    if not w.is_finite() or not Decimal("0.01")<=w<=100 or w.as_tuple().exponent < -2:raise ValueError("invalid weight")
+    return dict(exchange=row["exchange"],symbol=row["symbol"],weight=format(w,"f"))
+
+def selection(kind,rows,strategy):
+    if kind not in ("stock","portfolio","options") or not isinstance(rows,list) or len(rows)>8:
+        raise ValueError("invalid lab context")
+    members=[member(x) for x in rows]
+    if len({(r["exchange"],r["symbol"]) for r in members})!=len(members):raise ValueError("duplicate instrument")
+    if kind=="options":
+        if members:raise ValueError("invalid options members")
+        if strategy is not None:
+            if not isinstance(strategy,dict) or set(strategy)!={"strategy_id","snapshot_hash"}:raise ValueError("invalid strategy revision")
+            ident(strategy["strategy_id"])
+            if not isinstance(strategy["snapshot_hash"],str) or not re.fullmatch("[a-f0-9]{64}",strategy["snapshot_hash"]):raise ValueError("invalid revision")
+    elif strategy is not None:raise ValueError("invalid strategy context")
+    return members,strategy
+
+def validate(layout):
+    if not isinstance(layout,dict) or set(layout)!={"active","labs"} or not isinstance(layout["labs"],list) or not 1<=len(layout["labs"])<=4:raise ValueError("invalid layout")
+    result=[];seen=set()
+    for lab in layout["labs"]:
+        if not isinstance(lab,dict) or set(lab)!={"id","name","kind","members","strategy","panels"}:raise ValueError("invalid lab")
+        i=ident(lab["id"])
+        if i in seen:raise ValueError("duplicate lab")
+        seen.add(i)
+        members,strategy=selection(lab["kind"],lab["members"],lab["strategy"])
+        if not isinstance(lab["panels"],list) or len(lab["panels"])>8:raise ValueError("too many tools")
+        panels=[];pids=set()
+        for p in lab["panels"]:
+            if not isinstance(p,dict) or set(p)!={"id","tool","wide","note"}:raise ValueError("invalid tool")
+            pid=ident(p["id"]);tool=p["tool"]
+            if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
+            pids.add(pid);panels.append(dict(p))
+        result.append(dict(id=i,name=label(lab["name"],60),kind=lab["kind"],members=members,strategy=strategy,panels=panels))
+    if layout["active"] not in seen:raise ValueError("invalid active lab")
+    return dict(active=layout["active"],labs=result)
+
+def portfolio(members,results):
+    """Fixed initial research weights, no rebalance; common exact observation dates only."""
+    with localcontext() as ctx:
+        ctx.prec=40
+        total=sum(Decimal(m["weight"]) for m in members)
+        if not total:return dict(allocation=[],series=[],return_pct=None,drawdown_pct=None,common_days=0)
+        allocation=[dict(exchange=m["exchange"],symbol=m["symbol"],weight_pct=format(100*Decimal(m["weight"])/total,".4f")) for m in members]
+        histories=[{r["day"]:Decimal(r["close"]) for r in d["bars"]} for d in results]
+        days=sorted(set.intersection(*(set(h) for h in histories))) if histories else []
+        if len(days)<2:return dict(allocation=allocation,series=[],return_pct=None,drawdown_pct=None,common_days=len(days))
+        first=days[0];peak=Decimal(100);drawdown=Decimal(0);series=[]
+        for day in days:
+            value=sum(100*Decimal(m["weight"])/total*h[day]/h[first] for m,h in zip(members,histories))
+            peak=max(peak,value);drawdown=min(drawdown,100*(value/peak-1))
+            series.append(dict(day=day,value=format(value,".4f")))
+        return dict(allocation=allocation,series=series,return_pct=format(value-100,".4f"),drawdown_pct=format(drawdown,".4f"),common_days=len(days))

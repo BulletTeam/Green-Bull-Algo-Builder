@@ -216,6 +216,87 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        from gb_backend.ai.research_evidence import canonical
+        digest=lab_data["evidence_sha256"]
+        payload={k:v for k,v in lab_data.items() if k!="evidence_sha256"}
+        assert canonical(payload)[1]==digest
+        assert lab_data["advanced_evidence"]["distribution"]["samples"]==119
+        save=lab+"/save";read=lab+"/read";library=lab+"/library";compare=lab+"/compare"
+        body={"selection":selection,"evidence_sha256":digest}
+        assert c.post(save,json={**body,"report":{}}).status_code==400
+        assert c.post(save,json={**body,"report":payload}).status_code==413
+        assert c.post(save,json={**body,"evidence_sha256":"0"*64}).status_code==400
+        saved=c.post(save,json=body)
+        assert saved.status_code==200,saved.text
+        saved=saved.json()
+        assert c.post(save,json=body).json()==saved
+        assert len(c.get(library).json()["items"])==1
+        stored=c.post(read,json={"report_id":saved["report_id"]}).json()
+        assert stored["report"]==payload and stored["canonical_json"]==canonical(payload)[0]
+        comparison=c.post(compare,json={"left":{"symbol":"FIXTUREA","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}})
+        assert comparison.status_code==200,comparison.text
+        assert not comparison.json()["execution_eligible"]
+        assert c.post(compare,json={"left":{"symbol":"FIXTUREB","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}}).status_code==400
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(library).status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(library).json()["items"]==[]
+        assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        from uuid import uuid4
+        dock="/api/workspace/labs"
+        assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert any(x["symbol"]=="FIXTUREB" for x in c.post(dock+"/catalog",json={"exchange":"NSE","prefix":"FIXTURE"}).json()["items"])
+        members=[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]
+        lab_id=str(uuid4())
+        state={"active":lab_id,"labs":[{"id":lab_id,"name":"Portfolio","kind":"portfolio","members":members,"strategy":None,
+            "panels":[{"id":str(uuid4()),"tool":"notes","wide":False,"note":"private lab note"}]}]}
+        result=c.post(dock+"/data",json={"kind":"portfolio","members":members,"strategy":None})
+        assert result.status_code==200,result.text
+        assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
+        assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
+        saved=c.post(dock+"/save",json={"revision":0,"layout":state})
+        assert saved.status_code==200,saved.text
+        assert saved.json()=={"revision":1,"layout":state}
+        assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
+        assert c.get(dock+"/layout").json()==saved.json()
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(dock+"/layout").status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        scan="/api/workspace/scans"
+        criteria={"exchange":"NSE","as_of":None,"filters":{"group":"all","children":[
+            {"left":{"field":"close","offset":0},"op":"gt","right":{"number":"200"}},
+            {"left":{"field":"sma20","offset":0},"op":"lt","right":{"field":"close","offset":0}}]}}
+        body={"criteria":criteria,"scan_id":None,"after":None}
+        response=c.post(scan+"/run",json=body)
+        assert response.status_code==200,response.text
+        scanned=response.json()
+        assert sum(scanned["counts"].values())==scanned["scanned"] and not scanned["execution_eligible"]
+        assert next(r for r in scanned["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
+        assert saved_scan.status_code==200,saved_scan.text
+        scan_id=saved_scan.json()["scan_id"]
+        assert c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria}).json()==saved_scan.json()
+        saved_body={"criteria":None,"scan_id":scan_id,"after":None}
+        assert c.post(scan+"/run",json=saved_body).json()["items"]==scanned["items"]
+        assert c.post(scan+"/run",json={**body,"owner_id":"other"}).status_code==400
+        historical=c.post(scan+"/run",json={**body,"criteria":{**criteria,"as_of":"2025-09-30"}}).json()
+        assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.get(scan+"/library").status_code==401
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
+        assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()

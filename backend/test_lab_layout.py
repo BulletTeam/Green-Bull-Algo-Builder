@@ -1,0 +1,37 @@
+from unittest import TestCase
+from uuid import uuid4
+from gb_backend.ai.lab_layout import validate,portfolio
+
+def lab(kind="portfolio"):
+    return dict(id=str(uuid4()),name="Research",kind=kind,members=[
+        dict(exchange="NSE",symbol="ABC",weight="1"),dict(exchange="NSE",symbol="XYZ",weight="3")
+    ] if kind!="options" else [],strategy=None,panels=[dict(id=str(uuid4()),tool="notes",wide=False,note="Private")])
+
+class LabTests(TestCase):
+    def test_independent_labs_and_validation(self):
+        a,b=lab(),lab("stock")
+        layout=dict(active=a["id"],labs=[a,b])
+        self.assertEqual(validate(layout),layout)
+        a["members"].append(a["members"][0])
+        with self.assertRaises(ValueError):validate(layout)
+        a["members"].pop()
+        b["panels"][0]["tool"]="allocation"
+        with self.assertRaises(ValueError):validate(layout)
+    def test_portfolio_fixed_weights_and_missing_dates(self):
+        a=lab()
+        results=[dict(bars=[dict(day="2025-01-01",close="100"),dict(day="2025-01-02",close="120")]),
+                 dict(bars=[dict(day="2025-01-01",close="100"),dict(day="2025-01-02",close="80")])]
+        r=portfolio(a["members"],results)
+        self.assertEqual(r["return_pct"],"-10.0000")
+        self.assertEqual(r["drawdown_pct"],"-10.0000")
+        self.assertEqual(r["allocation"][0]["weight_pct"],"25.0000")
+        results[1]["bars"]=[]
+        self.assertIsNone(portfolio(a["members"],results)["return_pct"])
+    def test_reject_credentials_and_bad_weight(self):
+        a=lab()
+        layout=dict(active=a["id"],labs=[a])
+        a["members"][0]["weight"]="NaN"
+        with self.assertRaises(ValueError):validate(layout)
+        a["members"][0]["weight"]="1"
+        a["token"]="secret"
+        with self.assertRaises(ValueError):validate(layout)
