@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 16/159 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 16/169 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -16,6 +16,10 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 ## Scope amendment — 2026-12-05
 
 Added launch disclaimer, unified notifications, market crash/stress protection, and independent 24x7 Master System Observation with bounded self-healing and Admin incident reporting (sections 14–16). Reuse the existing alert, risk, service health, recovery and execution components after source audit; do not create duplicate authorities. These are target requirements, not implemented or certified functionality. Monitoring continues independently of market hours when hosting resources are available.
+
+## Scope amendment — Advanced Screener and modular Workspace (2026-12-05)
+
+User requested Chartink-style advanced search and saved scans, plus direct search using Strategy Library configurations to discover instruments where the setup occurs. Workspace must support stock/instrument, options strategy and stock portfolio research as individually draggable tools opening in docked positions on the same page. The new acceptance criteria GB-02-09 through GB-02-13 and GB-03-14 through GB-03-18 expand the existing Screener and Workspace; no new standalone Strategy Optimizer or duplicate execution, chart or research authority. Desktop drag/drop and mobile tap-to-add are interaction requirements. This amendment records requested target functionality, not completed implementation.
 
 ## Verified starting evidence
 
@@ -51,6 +55,12 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
 - [ ] **GB-02-08** — Relative Strength Matrix and comparative instrument/sector analysis.
 
+- [ ] **GB-02-09** — Chartink-style Advanced Search in Screener: visual editable condition rows and nested AND/OR groups, field/indicator/function or number operands, arithmetic expressions, comparison and crossover operators, configurable lookback offsets, timeframes and indicator parameters (including Close, Bollinger Bands, RSI, ADX and MACD); add/clone/disable/remove conditions; optional GB AI prompt-to-filter drafts must be reviewable before execution. Reuse shared strategy/indicator mathematics and validate input; explicitly distinguish unavailable data.
+- [ ] **GB-02-10** — Owner-scoped Saved Scans: named reusable searches, editable filters, immutable saved revisions, tags, duplicate/re-run/delete or archive, selected instrument universe and timeframe, columns/sort settings and historical/current mode; restore exact saved criteria across sessions using PostgreSQL. Scan saving is distinct from saving a runnable trading strategy.
+- [ ] **GB-02-11** — Strategy Library Setup Search: select an authorized saved strategy revision and scan the eligible instrument universe for instruments where its actual configured entry setup occurs; use the existing normalized strategy condition engine with exact case, leg, timeframe, session window, instrument/contract mapping and required inputs. Do not substitute a different setup or silently ignore conditions. Show matched case/rules, occurrence time, instrument identity and evidence; distinguish match, no match and unavailable/unsupported mapping. Multi-leg or option setups require contract/expiry/strike data where the rules depend on them. Scan-only: no strategy run, broker order or optimizer.
+- [ ] **GB-02-12** — Historical scan / Backtest History: run the same saved scan or strategy setup against available historical observations with an explicit range, as-of semantics and coverage; selectable history bars or dates open matching instruments and exact filter evidence. Distinguish historical setup occurrences from hypothetical or actual trade results; no look-ahead, survivorship or fill guarantee.
+- [ ] **GB-02-13** — Advanced scan results workspace: searchable/sortable result table, configurable columns, pagination, symbol/sector/price/change/volume and matched indicator values when available, instrument/Workspace drilldown, CSV/Excel export, and optional alert creation from the exact saved scan via the existing scoped alert engine. Report scanned, matched, not matched and unknown counts with source timestamps and coverage.
+
 ## 03 — Workspace: independent research laboratory
 
 - [x] **GB-03-01** — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
@@ -66,6 +76,12 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 - [ ] **GB-03-11** — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
 - [ ] **GB-03-12** — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
 - [ ] **GB-03-13** — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
+
+- [ ] **GB-03-14** — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
+- [ ] **GB-03-15** — Independent docked research tools: each panel has its own selected instrument(s), strategy revision, portfolio and date/timeframe as applicable, context header, evidence and loading/error/unknown states; optional explicit context linking between panels, never silent global replacement. Multiple tool types can coexist and be analyzed side by side in one Workspace; reuse the existing shared chart and data/math engines.
+- [ ] **GB-03-16** — Options Strategy Research tool: research an explicitly chosen saved Strategy Library revision or a research-only draft, including multi-leg CE/PE Buy/Sell, strike/expiry/lot, hedges, premium and Greeks, payoff and scenario/stress analysis, historical setup occurrences, and basket/leg outcomes when verified historical derivatives coverage permits. Use existing strategy, payoff, derivatives and backtest engines; distinguish observed data, modeled outcomes and unknowns. Research does not start a Paper/Live run or send orders.
+- [ ] **GB-03-17** — Stock Portfolio Research tool: choose an authorized saved portfolio, explicitly authorized read-only holdings, or research-only manually entered stock basket/weights; analyze allocation, sector concentration, historical performance, correlation, volatility, drawdown, diversification and scenario/stress evidence with dates, benchmark and explicit weight/rebalance assumptions. Distinguish actual holdings from hypothetical portfolios; preserve owner isolation; no automatic rebalance or orders.
+- [ ] **GB-03-18** — User-owned Workspace layouts: persist dock/slot positions, panel sizes, tool instances and approved research selections in PostgreSQL; save/restore named layouts and reopen on another authenticated session/device. Keep panel data private by default, validate tool IDs/permissions on restore, and never store credentials or trigger trading; test multi-tool desktop, Android touch/tap placement and responsive restore.
 
 ## 04 — Mathematical and market research tools
 
@@ -243,7 +259,9 @@ Added launch disclaimer, unified notifications, market crash/stress protection, 
 
 **GB-15/16 candidate evidence (PR #163):** Independent host observation, scoped downside/upside stress and historical replay extended with private lock-backed local heartbeat, independent check CLI and opt-in Guardian-only bounded process-exit recovery, fixed market HTTP liveness, five-minute resource history with seven-day telemetry-only retention, daily observed-sample reports and unacknowledged critical reminders, owner-only resource plots/report history, and notification write/poll serialization. Prior head Integrated 47496607924 failed the browser notification read-state assertion; Android 47496607941 passed. Regression corrected; fresh combined CI pending. No additional checkbox ticked. Full external uptime monitor, domain readiness hooks, cross-provider stress verification, hung-worker recovery and trading-safe recovery playbooks remain open. No new real-order authority.
 
-**GB-03/04/08/09 candidate evidence:** Research Evidence Workbench adds arithmetic price decomposition and drilldown, observed horizons and anatomy, non-overlapping DNA matches, matched-interval correlation, empirical return distribution, compatible-period financial ratios, immutable private daily/weekly report library and canonical JSON export. Existing Builder normalization review exposes entry windows, legs and configured rules and flags saved/normalized lot differences. No actual historical strategy backtest, new execution authority, verified market-wide attribution, selective report sharing or full financial coverage claimed. Exact-head CI and merge pending; checklist remains 16/159.
+**GB-03/04/08/09 candidate evidence:** Research Evidence Workbench adds arithmetic price decomposition and drilldown, observed horizons and anatomy, non-overlapping DNA matches, matched-interval correlation, empirical return distribution, compatible-period financial ratios, immutable private daily/weekly report library and canonical JSON export. Existing Builder normalization review exposes entry windows, legs and configured rules and flags saved/normalized lot differences. No actual historical strategy backtest, new execution authority, verified market-wide attribution, selective report sharing or full financial coverage claimed. Exact-head CI and merge pending; checklist remains 16/169.
+
+**GB-02 scanner candidate evidence (PR #164):** Nested daily filters, supported shared research indicators, acquisition-time cutoff, catalog-page results and condition drilldown, owner-scoped immutable scans and page CSV integrated. Full universe snapshot, arbitrary indicators/expressions, live/intraday and Strategy Library setup search remain open. Fresh CI pending; no checkbox ticked.
 
 ## Completion evidence log
 
