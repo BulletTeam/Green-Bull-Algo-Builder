@@ -459,6 +459,12 @@ def exercise_browser(pools,directory,root):
             perf.get_by_role("button",name="Exit focus",exact=True).click()
             expect(page.locator("#dockCanvas .dock-panel")).to_have_count(5)
             perf.get_by_role("button",name="Follow Lab",exact=True).click()
+            perf.get_by_role("button",name="↓",exact=True).click()
+            expect(page.locator("#dockCanvas .dock-panel").nth(1)).to_contain_text("Portfolio Performance")
+            perf.get_by_role("button",name="↑",exact=True).click()
+            expect(page.locator("#dockCanvas .dock-panel").first).to_contain_text("Portfolio Performance")
+            page.locator("#dockTools").get_by_role("button",name="Portfolio Correlation",exact=True).click()
+            expect(page.locator("#dockCanvas")).to_contain_text("Matched return correlation heatmap")
 
             page.locator("#dockKind").select_option("stock")
             page.locator("#dockNew").click()

@@ -249,8 +249,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             if request.headers.get('content-type','').split(';')[0].strip().lower() != 'application/json':
                 return response({'error':'json_required'},415)
             raw = bytearray()
+            # Only this authorized layout write accepts a larger bounded document.
+            body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>MAX_BODY:
+                if len(raw)+len(chunk)>body_limit:
                     return response({'error':'body_too_large'},413)
                 raw.extend(chunk)
             body = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)

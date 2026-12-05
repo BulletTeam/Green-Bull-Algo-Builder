@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 26/181 end-to-end items verified against this checklist.** See the completion evidence below.
+**Current progress: 29/181 end-to-end items verified against this checklist.** See the completion evidence below.
 
 ## Completion rules
 
@@ -59,8 +59,8 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-02-03** — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
 - [x] **GB-02-04** — Market scanner with reproducible filters, saved criteria and source timestamps.
 - [ ] **GB-02-05** — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
-- [ ] **GB-02-06** — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
-- [ ] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
+- [x] **GB-02-06** — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
+- [x] **GB-02-07** — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
 - [ ] **GB-02-08** — Relative Strength Matrix and comparative instrument/sector analysis.
 
 - [ ] **GB-02-09** — Chartink-style Advanced Search in Screener: visual editable condition rows and nested AND/OR groups, field/indicator/function or number operands, arithmetic expressions, comparison and crossover operators, configurable lookback offsets, timeframes and indicator parameters (including Close, Bollinger Bands, RSI, ADX and MACD); add/clone/disable/remove conditions; optional GB AI prompt-to-filter drafts must be reviewable before execution. Reuse shared strategy/indicator mathematics and validate input; explicitly distinguish unavailable data.
@@ -117,7 +117,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-04-09** — Earnings Intelligence and Valuation Band Chart.
 - [ ] **GB-04-10** — Market Event Replay.
 - [ ] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics.
-- [ ] **GB-04-12** — Capital Stress Test.
+- [x] **GB-04-12** — Capital Stress Test.
 - [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
 
 ## 05 — Derivatives and LTP Intelligence
@@ -385,3 +385,8 @@ Added [EXECUTION_TREE.md](EXECUTION_TREE.md), based on the complete recursive re
 ## Workspace context and named projects batch — 2026-12-05 candidate
 
 #172 merged at ad9b5cc46f10227631bfa2ab7516873a350f8385 after exact head 49255894379a1c832a435caafa1dc02cfc4ec838 passed Integrated 47515699991 and Android 47515699996. Its comparative research, DNA holdouts and capital stress regression is closed. This batch GB-03-14/15/18/20/21/28 builds on the existing Lab engine and layout validator: explicit selection pin, replace with current master or follow again; pinned context persists with strict typed validation and reauthorization of every saved strategy reference; independent model and market-data contexts, no order path. Collapse/focus unmount hidden chart/math panels. Context groups reuse exact selected stored research responses for at most 15s, eight entries, sequential bounded requests with cancellation and session/render fences. Named projects are independent PostgreSQL records, up to 12 per owner, optimistic revision, unique names, maximum 32KiB stored payload, FORCE RLS, no delete grants; existing default layout remains intact. core_033 migration and HEADS updated for development tests only. Unit, PostgreSQL HTTP and desktop/mobile browser regressions included. New CI and exact acceptance audit required. Named linked groups, arbitrary panel overrides, snapshots, project collaboration/history and physical device tests remain open; no new production migration, broker action or completion count claimed.
+
+
+## Merged comparative acceptance and project request boundary — 2026-12-05
+
+Verified #172 (merged ad9b5cc46f10227631bfa2ab7516873a350f8385, exact head 49255894379a1c832a435caafa1dc02cfc4ec838, Integrated 47515699991 and Android 47515699996 both successful): GB-02-06 exact observed interval relationships with contiguous lead/lag and sample counts in both Instrument Home and Workspace; GB-02-07 historical five-return DNA with chronological disjoint holdouts, prior-only candidate outcomes, prior-mean baseline and explicit non-predictive limitations in both views; GB-04-12 hypothetical capital stress with invested fraction and INR before/after values, tested through the browser (not leverage/margin/liquidation or real holdings). Evidence: test_research_evidence.py, pg_market_ci.py, pg_workspace_browser.py; no verified point-in-time or actual market performance claim. Candidate tracker 29/181, main 26/181 until the tracker batch merges. Named project save alone has bounded 32 KiB HTTP body, ordinary endpoints retain 8 KiB; persisted layout limit remains 32 KiB with tighter input cap. Large-layout, isolation, stale revision, collapse/focus, move and correlation heatmap regression added. No additional feature ticks until exact new-head CI and audit.

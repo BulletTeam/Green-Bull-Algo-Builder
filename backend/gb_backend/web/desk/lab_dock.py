@@ -31,7 +31,7 @@ function dockNew(kind){
 }
 function dockDispose(){for(const c of dockRenderers)c.dispose();dockRenderers=[];dockReadController?.abort();dockReadController=null;}
 function clearDock(){
- dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;
+ dockProjectRequest++;dockProject=null;dockProjectBusy=false;dockFocus=null;dockEvidenceCache.clear();$('dockProjects').replaceChildren();$('dockProjectName').value='';$('dockProjectStatus').textContent='';$('dockUpdateProject').disabled=true;$('dockOpenProject').disabled=true;$('dockSaveAs').disabled=true;$('dockListProjects').disabled=false;
  dockRequest++;dockSelectionRequest++;dockPersist++;dockMutation++;dockDispose();dockCache=null;dockDataTask=null;dockModelCache=null;dockVersion=0;dockState=null;
  for(const id of ['dockTabs','dockSelection','dockTools','dockCanvas','dockStatus','dockDataStatus'])$(id).replaceChildren();
  $('dockSearch').value='';$('dockSlot').replaceChildren();$('dockKind').value='stock';$('dockSave').disabled=true;$('dockLoad').disabled=false;$('dockRefresh').disabled=true;
@@ -220,6 +220,7 @@ $('dockSave').onclick=async()=>{
  finally{if(gen===epoch&&req===dockPersist)$('dockSave').disabled=!dockState;}
 };
 $('dockLoad').onclick=async()=>{
+ if(dockProjectBusy)return;
  if(dockState&&!confirm('Restore saved workspace? Unsaved local changes will be replaced.'))return;
  const gen=epoch,req=++dockPersist,mutation=dockMutation;$('dockLoad').disabled=true;
  try{const r=await api('/api/workspace/labs/layout');if(gen!==epoch||req!==dockPersist||mutation!==dockMutation)return;
@@ -246,7 +247,7 @@ async function dockListProjects(){
  finally{if(gen===epoch&&req===dockProjectRequest){dockProjectBusy=false;dockProjectControls();}}
 }
 async function dockSaveProject(update){
- if(!dockState||dockProjectBusy||update&&!dockProject)return;
+ if(!dockState||dockProjectBusy||update&&!dockProject||$('dockLoad').disabled)return;
  const name=$('dockProjectName').value.trim();if(!name){$('dockProjectStatus').textContent='Enter project name';return;}
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation,project=update?dockProject:{project_id:dockId(),revision:0};
  dockProjectBusy=true;dockProjectControls();
@@ -266,7 +267,7 @@ $('dockProjects').onchange=dockProjectControls;
 $('dockSaveAs').onclick=()=>dockSaveProject(false);
 $('dockUpdateProject').onclick=()=>dockSaveProject(true);
 $('dockOpenProject').onclick=async()=>{
- const project_id=$('dockProjects').value;if(!project_id||dockProjectBusy)return;
+ const project_id=$('dockProjects').value;if(!project_id||dockProjectBusy||$('dockLoad').disabled)return;
  if(dockState&&!confirm('Open saved project? Unsaved local changes will be replaced.'))return;
  const gen=epoch,req=++dockProjectRequest,mutation=dockMutation;dockProjectBusy=true;dockProjectControls();
  try{

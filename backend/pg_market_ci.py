@@ -299,6 +299,11 @@ def exercise_market(pools,root):
         second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
+        large_layout={"active":lab_id,"labs":[{**state["labs"][0],"panels":[{"id":str(uuid4()),"tool":"notes","wide":False,"note":"x"*1000} for _ in range(8)]}]}
+        large=c.post(dock+"/projects/save",json={**named,"project_id":str(uuid4()),"name":"Large private layout","layout":large_layout})
+        assert large.status_code==200,large.text
+        assert c.post(dock+"/projects/save",json={**named,"layout":{"padding":"x"*33000}}).status_code==413
+        assert c.post(dock+"/save",json={"revision":1,"layout":large_layout}).status_code==413
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.get(dock+"/layout").status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
