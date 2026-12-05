@@ -13,6 +13,56 @@ from .shared import (
 
 class GrowwMixin:
 
+    def lab_option_depth(self,token,body):
+        """Explicit owner-authorized research quote, never a live execution preflight."""
+        from decimal import Decimal,InvalidOperation
+        from gb_backend.ai.lab_analytics import INDEXES,catalog_groups,depth_impact
+        from groww_chart_transport import read_execution_depth
+        from groww_instruments import download,parse
+        import requests
+        account=uid(body["account_id"]);underlying=body["underlying"]
+        expiry,side,strike,exchange_token=body["expiry"],body["option_type"],body["strike"],body["exchange_token"]
+        quantity=body["quantity"];direction=body["side"]
+        if underlying not in INDEXES or side not in ("CE","PE") or direction not in ("BUY","SELL") or type(quantity) is not int or not 1<=quantity<=1000000:
+            raise ValueError("invalid research depth request")
+        if not isinstance(strike,(str,int,float)) or isinstance(strike,bool) or not isinstance(exchange_token,str) or not exchange_token.isascii() or not exchange_token.isdigit() or len(exchange_token)>20:
+            raise ValueError("invalid research contract")
+        from gb_backend.ai.lab_analytics import number
+        number(strike,.01,10000000)
+        try:strike=Decimal(str(strike))
+        except InvalidOperation:raise ValueError("invalid research strike") from None
+        from datetime import date
+        if not isinstance(expiry,str) or date.fromisoformat(expiry).isoformat()!=expiry:raise ValueError("invalid expiry")
+        def binding():
+            with self.workspace(token) as (c,owner):
+                row=q(c,"""SELECT a.canonical_account_id,v.envelope,v.groww_session
+                    FROM gb_private.broker_accounts a LEFT JOIN gb_private.broker_credentials v
+                    ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                    WHERE a.owner_id=:u AND a.account_id=:i AND a.provider='groww'""",u=owner,i=account).mappings().first()
+                if row is None:raise Denied("not_found")
+                if self.broker_key is None or row["envelope"] is None or row["groww_session"] is None:
+                    raise Denied("connect_saved_broker_first")
+                envelope=bytes(row["envelope"]);issued=bytes(row["groww_session"])
+                status=self.groww_sessions.read(owner,account,envelope,issued)
+                if status is None:raise Denied("connect_saved_broker_first")
+                return owner,row["canonical_account_id"],envelope,issued,status
+        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            owner,ucc,envelope,issued,status=binding()
+            with requests.Session() as session:
+                session.trust_env=False
+                catalog,_=parse(download(session))
+            now=self.groww_sessions.clock();rows=catalog_groups(underlying,catalog,now).get(expiry,[])
+            exact=[r for r in rows if r["option_type"]==side and r["exchange_token"]==exchange_token and Decimal(r["strike"])==strike]
+            if len(exact)!=1:raise Denied("research_contract_mapping_unavailable")
+            contract=dict(exact[0],exchange=INDEXES[underlying][0],segment="FNO")
+            depth=read_execution_depth(status.access,ucc,contract,clock=self.groww_sessions.clock)
+            if binding()[:4]!=(owner,ucc,envelope,issued):raise Denied("stale_or_missing")
+            result=depth_impact(depth,contract,direction,quantity,self.groww_sessions.clock())
+            return dict(result,underlying=underlying,expiry=expiry,strike=contract["strike"],option_type=side,account_id=str(account))
+        except NeoError as exc:raise Denied("groww_"+str(exc)) from None
+        finally:shared.GROWW_FETCH_LOCK.release()
+
     def read_bound_groww_order_execution(self,owner,account_id,expected):
         """Trusted host-only read for the independently chosen execution account.
 

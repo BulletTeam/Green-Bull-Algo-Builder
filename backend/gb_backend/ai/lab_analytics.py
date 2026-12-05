@@ -29,6 +29,19 @@ def catalog_groups(underlying,catalog,now):
     _,groups=_resolve_option_groups(catalog,exchange=exchange,spot_symbol=symbol,spot_token=spots[0]["exchange_token"],as_of=day)
     return {k.isoformat():v for k,v in groups.items() if {x["option_type"] for x in v}=={"CE","PE"}}
 
+def expiry_intelligence(groups,as_of):
+    """Counts from the full exact catalog group, not the currently paginated rows."""
+    result=[]
+    for expiry,rows in sorted(groups.items()):
+        sides={}
+        for row in rows:sides.setdefault(Decimal(row["strike"]),set()).add(row["option_type"])
+        strikes=sorted(sides)
+        result.append(dict(expiry=expiry,nominal_dte=(date.fromisoformat(expiry)-as_of).days,
+            contracts=len(rows),strikes=len(strikes),paired_strikes=sum(s=={"CE","PE"} for s in sides.values()),
+            lowest_strike=str(strikes[0]) if strikes else None,highest_strike=str(strikes[-1]) if strikes else None,
+            strike_gaps=sorted({str(b-a) for a,b in zip(strikes,strikes[1:])},key=Decimal),observed_quotes_available=False))
+    return result
+
 def current_catalog(underlying,expiry=None,prefix="",after=0):
     global _CACHE
     if underlying not in INDEXES or not isinstance(prefix,str) or len(prefix)>20 or (prefix and not all(c in "0123456789." for c in prefix)):
@@ -48,7 +61,7 @@ def current_catalog(underlying,expiry=None,prefix="",after=0):
             _CACHE=(monotonic(),catalog,datetime.now(timezone.utc).isoformat())
         _,catalog,acquired=_CACHE
         if catalog is None:raise ValueError("catalog unavailable; retry after cache interval")
-        groups=catalog_groups(underlying,catalog,datetime.now(timezone.utc))
+        now=datetime.now(timezone.utc);groups=catalog_groups(underlying,catalog,now)
         dates=sorted(groups)
         if not dates:raise ValueError("no complete expiry")
         selected=expiry or dates[0]
@@ -56,6 +69,7 @@ def current_catalog(underlying,expiry=None,prefix="",after=0):
         rows=[r for r in groups[selected] if r["strike"].startswith(prefix)]
         return dict(underlying=underlying,exchange=INDEXES[underlying][0],expiry=selected,expiries=dates,
                     contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
+                    expiry_summary=expiry_intelligence(groups,now.astimezone(IST).date()),
                     source="groww_public_csv",acquired_at=acquired,master_date_verified=False,
                     quotes_available=False,execution_eligible=False)
     finally:_LOCK.release()
@@ -156,6 +170,73 @@ def option_exposure(legs, spot, day, rate):
             same_iv=call["iv_pct"]==put["iv_pct"],theoretical_difference=round(parity,6)))
     return dict(exposure=exposure,comparisons=comparisons)
 
+def option_surface(legs,spot,day,rate):
+    """Discrete exact selected-contract model points; no observed IV or interpolated surface."""
+    expiries=sorted({l["expiry"] for l in legs});points=[];groups={}
+    for l in legs:
+        groups.setdefault((l["expiry"],l["strike"],l["option_type"],l["exchange_token"]),[]).append(l)
+    for key,items in sorted(groups.items(),key=lambda x:(x[0][0],x[0][1],x[0][2],x[0][3] or "")):
+        expiry,strike,side,token=key;days=(date.fromisoformat(expiry)-day).days
+        assumed={x["iv_pct"] for x in items};inverses={x["inverse_iv_pct"]["value"] for x in items}
+        forward=spot*math.exp(rate*(days+.25)/365)
+        points.append(dict(expiry=expiry,days=days,strike=strike,option_type=side,exchange_token=token,
+            forward=round(forward,6),log_moneyness=round(math.log(strike/forward),8),
+            assumed_iv_pct=next(iter(assumed)) if len(assumed)==1 else None,
+            inverse_assumed_entry_iv_pct=next(iter(inverses)) if len(inverses)==1 else None,
+            observed_iv_pct=None,observed_premium=None,reason="Conflicting selected-leg assumptions" if len(assumed)>1 else "Model only; no synchronized verified quote"))
+    term=[]
+    for strike,side in sorted({(p["strike"],p["option_type"]) for p in points}):
+        series=[p for p in points if p["strike"]==strike and p["option_type"]==side]
+        series=[p for p in series if p["exchange_token"] and sum(x["expiry"]==p["expiry"] for x in series)==1]
+        for x,y in zip(series,series[1:]):
+            # Never compare ambiguously identified contracts or conflicting IV assumptions.
+            if x["expiry"]==y["expiry"]:continue
+            delta=None if x["assumed_iv_pct"] is None or y["assumed_iv_pct"] is None else round(y["assumed_iv_pct"]-x["assumed_iv_pct"],6)
+            term.append(dict(strike=strike,option_type=side,near_expiry=x["expiry"],far_expiry=y["expiry"],assumed_iv_difference_pp=delta))
+    skew=[]
+    for expiry,side in sorted({(p["expiry"],p["option_type"]) for p in points}):
+        series=[p for p in points if p["expiry"]==expiry and p["option_type"]==side]
+        series=[p for p in series if p["exchange_token"] and sum(x["strike"]==p["strike"] for x in series)==1]
+        for x,y in zip(series,series[1:]):
+            if x["strike"]==y["strike"]:continue
+            delta=None if x["assumed_iv_pct"] is None or y["assumed_iv_pct"] is None else round(y["assumed_iv_pct"]-x["assumed_iv_pct"],6)
+            skew.append(dict(expiry=expiry,option_type=side,left_strike=x["strike"],right_strike=y["strike"],assumed_iv_difference_pp=delta))
+    return dict(valuation_day=day.isoformat(),forward_curve=[dict(expiry=e,days=(date.fromisoformat(e)-day).days,
+        model_forward=round(spot*math.exp(rate*((date.fromisoformat(e)-day).days+.25)/365),6),observed_forward=None) for e in expiries],
+        points=points,term=term,skew=skew,observed=False,method="Discrete selected contracts only; zero-dividend cost-of-carry and user IV or inverse assumed premium, not an exchange curve. No interpolation or extrapolation.")
+
+def strike_comparison(legs,spot,day):
+    """Unit-premium and signed basket data are distinct; no exchange-wide estimate."""
+    rows=[]
+    for i,l in enumerate(legs):
+        k=l["strike"];side=l["option_type"];m=(spot-k) if side=="CE" else (k-spot)
+        rows.append(dict(leg=i+1,expiry=l["expiry"],nominal_dte=(date.fromisoformat(l["expiry"])-day).days,
+            strike=k,option_type=side,exchange_token=l["exchange_token"],moneyness="ATM" if m==0 else "ITM" if m>0 else "OTM",
+            distance_pct=round(100*(k/spot-1),6),assumed_entry=l["entry"],model_price=l["model_price"],
+            model_time_value=l["model_time_value"],intrinsic=l["intrinsic"],iv_pct=l["iv_pct"],
+            observed_premium=None,observed_oi=None,signed_units=l["signed_units"],signed_model_pnl=l["model_pnl"]))
+    return dict(valuation_day=day.isoformat(),assumed_spot=spot,rows=sorted(rows,key=lambda r:(r["expiry"],r["strike"],r["option_type"],r["leg"])),
+                observed=False,method="Selected research legs only; per-unit model premiums and signed position P&L. No observed quotes, OI, settlement calendar or fill guarantee.")
+
+def depth_impact(depth,contract,side,quantity,now):
+    """Read-only cost-to-mid from an independently verified fresh top-of-book.
+
+    Deeper execution price and actual trade flow are not available from this projection.
+    """
+    from groww_quotes import validate_sdk_depth
+    if side not in ("BUY","SELL") or type(quantity) is not int or not 1<=quantity<=1000000:raise ValueError("invalid research quantity")
+    b=validate_sdk_depth(depth,contract,now);bid=Decimal(b["bid"]);ask=Decimal(b["ask"]);mid=(bid+ask)/2
+    bq,aq=b["bid_quantity"],b["ask_quantity"];top_qty=aq if side=="BUY" else bq
+    top=ask if side=="BUY" else bid
+    return dict(state="observed_top_book",source=b["source"],exchange=b["exchange"],segment=b["segment"],exchange_token=b["exchange_token"],
+                broker_time_ms=b["broker_time_ms"],received_time_ms=b["received_time_ms"],bid=b["bid"],ask=b["ask"],bid_quantity=bq,ask_quantity=aq,
+                mid=str(mid),spread=str(ask-bid),spread_bps=str(round((ask-bid)/mid*10000,6)),
+                displayed_book_imbalance_pct=str(round(Decimal(bq-aq)/(bq+aq)*100,6)),side=side,quantity=quantity,top_quantity=top_qty,
+                covered_by_displayed_top=quantity<=top_qty,estimated_top_price=str(top) if quantity<=top_qty else None,
+                estimated_cost_to_mid=str(abs(top-mid)*quantity) if quantity<=top_qty else None,
+                executed_order_flow=None,deeper_market_impact=None,live=False,execution_eligible=False,
+                method="Fresh displayed top book only. Imbalance is quoted size, not executed order flow. Conditional cost-to-mid is not a fill or execution guarantee; deeper impact unavailable.")
+
 def model(draft,engine=None):
     d=validate_draft(draft)
     if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
@@ -217,7 +298,7 @@ def model(draft,engine=None):
             finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
         time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
     exposure=option_exposure(out,S,day,rate)
-    return dict(**exposure,signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+    return dict(**exposure,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 

@@ -6,9 +6,9 @@ HTML = """
 """ + lab_dock.HTML + """
 <h3>Standalone research and screener</h3>
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
-<h3 id="scanHeading">Advanced Screener</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
+<h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
-<div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
+<div class="scan-controls"><label>Observed behavior<select id="scanBehavior"><option value="trend">Rising trend: close above SMA20</option><option value="breakout">Break above previous 20-observation range</option><option value="momentum">RSI crosses above 50</option><option value="expansion">Close crosses above upper Bollinger Band</option></select></label><button id="scanBehaviorDraft" type="button">Load editable behavior draft</button></div><p>Behavior drafts are descriptive filters, not recommended trades. Review or edit every condition before running.</p><div id="scanFilters"></div><div class="scan-controls"><label>Scan tags (comma-separated)<input id="scanTags" maxlength="199" placeholder="Momentum, Swing"></label></div><fieldset id="scanColumns"><legend>Result columns</legend></fieldset><div class="scan-controls"><button id="scanRun" type="button">Run scan</button><button id="scanSave" type="button">Save scan revision</button><button id="scanReset" type="button">Reset filters</button><button id="scanLibraryRefresh" type="button">Refresh saved scans</button></div><p id="scanStatus" role="status"></p><div id="scanLibrary"></div>
 <div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div></section>
 </section>
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
@@ -106,7 +106,7 @@ function renderEvidence(r){
  labTable(dna,['Start','End','RMS distance (pp)','Observed returns (%)'],e.dna.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));
  renderDNAValidation(dna,e.dna);
  const dist=evidenceSection(host,'Historical return distribution','Empirical frequencies, not calibrated future probabilities. Samples: '+e.distribution.samples);
- labTable(dist,['Lower (%) inclusive','Upper (%) exclusive','Count','Frequency (%)'],e.distribution.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct]));
+ renderDistributionEvidence(dist,e.distribution);
  const fin=evidenceSection(host,'Matched financial ratios','Only same-period, same-source, matching known units; no division by nonpositive denominator.');
  labTable(fin,['Measure','Frequency','Period','Value','Unit','Evidence status'],e.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.unit,x.reason??'Matched']));
  const timeline=evidenceSection(host,'Historical evidence timeline','Exact source acquisition timestamps, no fabricated observations.');
@@ -188,6 +188,8 @@ const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change
 const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired']];
 const SCAN_DEFAULT_COLUMNS=['symbol','state','close','change_pct','volume','day'];
 let scanColumns=[...SCAN_DEFAULT_COLUMNS];
+const SCAN_INDICATORS={rsi:{period:[14,2,60]},adx:{period:[14,2,60],smooth:[14,2,60]},bb_upper:{period:[20,2,60],width:[2,.1,5]},bb_mid:{period:[20,2,60],width:[2,.1,5]},bb_lower:{period:[20,2,60],width:[2,.1,5]},macd:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_signal:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_hist:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]}};
+const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SCAN_INDICATORS[v]).map(([k,p])=>[k,p[0]])),offset:0});
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
@@ -209,10 +211,10 @@ function invalidateScan(){clearScanHistory();scanRevision++;scanPage=null;scanSa
 function editScan(){invalidateScan();renderScanFilters();}
 function scanOperand(parent,key,label,depth=0){
  const value=parent[key],host=node('div','');host.className='scan-controls';
- const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')])];
+ const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')]),...Object.keys(SCAN_INDICATORS).map(x=>['indicator:'+x,x.toUpperCase().replaceAll('_',' ')+' (configurable)'])];
  if(depth<2)choices.push(['expression','Arithmetic expression']);
- host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.field||'number',v=>{
-  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:{field:v,offset:0};editScan();
+ host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.indicator?'indicator:'+value.indicator:value.field||'number',v=>{
+  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:v.startsWith('indicator:')?scanIndicator(v.slice(10)):{field:v,offset:0};editScan();
  })));
  if('math' in value){
   const box=node('div','');box.className='scan-controls';
@@ -223,6 +225,7 @@ function scanOperand(parent,key,label,depth=0){
  }else{
   const input=node('input','');input.type='number';input.min='0';input.max='10';input.step='1';input.value=String(value.offset);input.oninput=()=>{value.offset=input.value===''?-1:Number(input.value);invalidateScan();};
   host.append(scanLabel('Observation offset',input));
+  if(value.indicator)for(const [k,limits] of Object.entries(SCAN_INDICATORS[value.indicator])){const n=node('input','');n.type='number';n.min=String(limits[1]);n.max=String(limits[2]);n.step=k==='width'?'any':'1';n.value=String(value.params[k]);n.oninput=()=>{value.params[k]=n.value===''?null:Number(n.value);invalidateScan();};host.append(scanLabel(k+' ('+value.indicator+')',n));}
  }return host;
 }
 function renderScanFilters(){
@@ -270,7 +273,7 @@ function visibleScanRows(){
   return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
  });
 }
-function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
+function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
 function renderScanResults(){
  const host=$('scanResults');host.replaceChildren();if(!scanPage)return;
  const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;
@@ -284,7 +287,13 @@ function renderScanResults(){
    const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations));
    labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
    if(!$('labDetail').open)$('labDetail').showModal();
-  }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}));
+  }),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}),scanButton('Add match to active Lab',()=>{
+   if(r.state!=='match'){ $('scanStatus').textContent='Only a matched instrument can be added from this action.';return;}
+   if(!dockState||!['stock','portfolio'].includes(dockCurrent().kind)){ $('scanStatus').textContent='Open a Stock or Portfolio Lab first.';return;}
+   const l=dockCurrent();if(l.members.some(m=>m.exchange===r.exchange&&m.symbol===r.symbol)){ $('scanStatus').textContent='Instrument already selected.';return;}
+   if(l.members.length>=8){$('scanStatus').textContent='Lab selection limit reached.';return;}
+   l.members.push({exchange:r.exchange,symbol:r.symbol,weight:'1'});dockChange();$('scanStatus').textContent='Matched instrument added to research selection; no order.';
+  }));
  }
  if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
  const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
@@ -305,6 +314,11 @@ async function runScan(after=null){
 }
 $('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
 $('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
+$('scanBehaviorDraft').onclick=()=>{
+ const field=(field,offset=0)=>({field,offset}),rule=(left,op,right)=>({left,op,right});
+ const drafts={trend:rule(field('close'),'gt',field('sma20')),breakout:rule(field('close'),'gt',field('range20_high',1)),momentum:rule(scanIndicator('rsi'),'cross_above',{number:'50'}),expansion:rule(field('close'),'cross_above',scanIndicator('bb_upper'))};
+ scanTree={group:'all',children:[drafts[$('scanBehavior').value]]};editScan();$('scanStatus').textContent='Behavior draft loaded. Review editable conditions; no scan run yet.';
+};
 $('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
 function showScanHistoryDay(){
  const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
@@ -377,6 +391,12 @@ function labSourceControls(){
  $('labWindow').value=index?'5':'120';
 }
 $('labExchange').onchange=()=>{clearLab();labSourceControls();};
+function renderDistributionEvidence(host,d){
+ labTable(host,['Lower (%)','Upper (%)','Count','Frequency (%)','Wilson low (%)','Wilson high (%)'],d.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct,x.wilson_low_pct,x.wilson_high_pct]));
+ if(!d.calibration){host.append(node('p','Calibration unavailable for this older saved snapshot.'));return;}
+ const c=d.calibration;host.append(node('p',d.uncertainty),node('h4','Chronological probability reliability'),node('p',c.method),node('p','Holdouts '+c.samples+' · Brier '+(c.brier??'Unavailable')+' · uniform baseline '+(c.uniform_brier??'Unavailable')+' · not a calibrated forecast.'));
+ labTable(host,['Probability lower (%)','Upper (%)','Count','Mean model probability (%)','Observed frequency (%)'],c.reliability.map(x=>[x.lower_pct,x.upper_pct,x.count,x.mean_probability_pct,x.observed_frequency_pct]));
+}
 function renderChartXray(r){
  const host=$('labXray'),rows=r.advanced_evidence?.xray||[];
  host.replaceChildren();host.hidden=!rows.length;

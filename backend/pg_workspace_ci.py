@@ -574,6 +574,27 @@ def exercise_workspace(pools,directory):
             assert retained["status"]=="session_retained" and retained["account_verified"]
             assert "synthetic-issued-token" not in str(retained)
             saved.assert_called_once()
+        # Research depth: real RLS and saved session, explicitly mocked provider catalog/book.
+        depth_url="/api/workspace/labs/options/depth"
+        depth_request=dict(account_id=ga,underlying="NIFTY",expiry="2026-12-31",option_type="CE",strike="26000",exchange_token="2",side="BUY",quantity=50)
+        spot=dict(exchange="NSE",segment="CASH",exchange_token="1",trading_symbol="NIFTY",instrument_type="INDEX",groww_symbol="NSE-NIFTY")
+        def listed(kind,tok):return dict(exchange="NSE",segment="FNO",exchange_token=tok,trading_symbol="FIXTURE-"+kind,instrument_type=kind,groww_symbol="NSE-"+kind,underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",expiry_date_raw="2026-12-31",strike_price_raw="26000",lot_size_raw="65",tick_size_raw="0.05")
+        depth_catalog=dict(spot=spot,ce=listed("CE","2"),pe=listed("PE","3"))
+        stamp=int(groww_time.timestamp()*1000)
+        depth_fixture=dict(source="groww_sdk_market_depth",exchange="NSE",segment="FNO",exchange_token="2",broker_time_ms=stamp-100,received_time_ms=stamp,bid="100.00",ask="100.20",bid_quantity=100,ask_quantity=50)
+        with patch("groww_instruments.download",return_value=b"fixture") as download,patch("groww_instruments.parse",return_value=(depth_catalog,None)),patch("groww_chart_transport.read_execution_depth",return_value=depth_fixture) as fetch:
+            post(a,depth_url,depth_request,404);post(b,depth_url,depth_request,404)
+            download.assert_not_called();fetch.assert_not_called()
+            result=post(o,depth_url,depth_request)
+            assert result["state"]=="observed_top_book" and result["account_id"]==ga and not result["execution_eligible"]
+            assert result["covered_by_displayed_top"] and result["executed_order_flow"] is None
+            assert fetch.call_args.args[:2]==("synthetic-issued-token","GROWWFIXTURE")
+            assert "synthetic-issued-token" not in str(result)
+            post(o,depth_url,{**depth_request,"exchange_token":"3"},400)
+            fetch.assert_called_once()
+            assert post(o,depth_url,{**depth_request,"quantity":51})["estimated_top_price"] is None
+            fetch.return_value={**depth_fixture,"broker_time_ms":stamp-3000}
+            post(o,depth_url,depth_request,400)
         # Authenticated chart routes; synthetic SDK callback only, real owner/session checks.
         import time
         chart_start="/api/workspace/charts/groww/start"

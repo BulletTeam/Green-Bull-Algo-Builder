@@ -97,7 +97,7 @@ function dockSelector(l){
    }catch(e){if(gen===epoch&&req===dockSelectionRequest)results.textContent=e.message;}
   }),results);return;
  }
- host.append(node('h4',l.kind==='portfolio'?'Add to Portfolio':'Add Instrument'));
+ host.append(node('h4',l.kind==='portfolio'?'Add to Portfolio':'Add Instrument'),dockButton('Reverse Market Search',()=>deskQuickGo('advancedScreener')));
  const row=node('div','');row.className='dock-controls';
  const ex=node('select','');for(const e of ['NSE','BSE'])ex.append(new Option(e,e));ex.setAttribute('aria-label','Lab exchange');
  const prefix=node('input','');prefix.maxLength=40;prefix.placeholder='Search catalog symbol';prefix.setAttribute('aria-label','Catalog symbol prefix');
@@ -125,12 +125,12 @@ function dockEditPanelContext(p,l,panel){
    const check=node('input','');check.type='checkbox';check.checked=copy.members.some(x=>x.exchange===m.exchange&&x.symbol===m.symbol);check.setAttribute('aria-label','Include '+key+' in tool');
    const weight=node('input','');weight.type='number';weight.min='0.01';weight.max='100';weight.step='0.01';weight.value=copy.members.find(x=>x.exchange===m.exchange&&x.symbol===m.symbol)?.weight??m.weight;weight.setAttribute('aria-label',key+' tool weight');weight.disabled=l.kind!=='portfolio';
    const label=node('label',key);label.append(check,weight);choices.append(label);
-   check.onchange=()=>{copy.members=copy.members.filter(x=>!(x.exchange===m.exchange&&x.symbol===m.symbol));if(check.checked)copy.members.push({...m,weight:weight.value});};
+   check.onchange=()=>{copy.members=copy.members.filter(x=>!(x.exchange===m.exchange&&x.symbol===m.symbol));if(check.checked){if(copy.members.length>=8||!weight.checkValidity()||!weight.value){check.checked=false;return;}copy.members.push({...m,weight:weight.value});}};
    weight.onchange=()=>{const selected=copy.members.find(x=>x.exchange===m.exchange&&x.symbol===m.symbol);if(selected&&weight.checkValidity()&&weight.value)selected.weight=weight.value;};
   }
  }else{
   const base=copy.draft??l.draft;
-  if(base){const chosen=new Set((copy.draft?.legs??[]).map(x=>JSON.stringify(x)));const legs=base.legs.map((leg,i)=>{const check=node('input','');check.type='checkbox';check.checked=chosen.has(JSON.stringify(leg));check.setAttribute('aria-label','Include option leg '+(i+1)+' in tool');const label=node('label',leg.expiry+' '+leg.strike+' '+leg.option_type+' '+leg.side);label.append(check);choices.append(label);return {leg,check};});
+  if(base){const chosen=copy.draft?.legs??[];const legs=base.legs.map((leg,i)=>{const check=node('input','');check.type='checkbox';check.checked=Boolean(chosen[i]);check.setAttribute('aria-label','Include option leg '+(i+1)+' in tool');const label=node('label',leg.expiry+' '+leg.strike+' '+leg.option_type+' '+leg.side);label.append(check);choices.append(label);return {leg,check};});
    box.collect=()=>{copy.draft={...base,legs:legs.filter(x=>x.check.checked).map(x=>x.leg)};};}
   if(copy.strategy)choices.append(dockButton('Clear tool strategy reference',()=>{copy.strategy=null;choices.append(node('p','Strategy reference cleared'));}));
  }
@@ -147,7 +147,7 @@ function dockPanel(p,index,l){
  }
  header.append(dockButton(p.collapsed?'Expand':'Collapse',()=>{p.collapsed=!p.collapsed;dockChange();}),dockButton(dockFocus===p.id?'Exit focus':'Focus',()=>{dockFocus=dockFocus===p.id?null:p.id;renderDock();}));
  const selected=dockPanelContext(p,l);
- const context=node('p',(p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
+ const context=node('p',p.tool==='notes'?'Private authored note · explicit evidence links only':(p.context?'Pinned selection · ':'Following Lab · ')+(l.kind==='options'?(selected.draft?.legs.length?selected.draft.underlying+' · '+selected.draft.legs.map(x=>x.expiry+' '+x.strike+' '+x.option_type+' '+x.side+' ×'+x.quantity).join(' · '):(selected.strategy?'Saved strategy revision':'No contracts selected')):(selected.members.map(m=>m.exchange+':'+m.symbol).join(', ')||'No instruments selected')));
  context.className='dock-context';const body=node('div','');body.className='dock-body';panel.append(header,context,body);
  if(p.collapsed){body.hidden=true;return panel;}
  if(p.tool==='notes'){
@@ -160,6 +160,7 @@ function dockFill(data,l,panels=l.panels){
  for(const p of panels){
   if(p.tool==='notes'||p.tool==='sheet')continue;
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
+  if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
   if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
   if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l),p);continue;}
@@ -172,6 +173,7 @@ function dockFill(data,l,panels=l.panels){
   }
   const rows=data.results||[];
   if(!rows.length){host.textContent='Add instruments in the master selector.';continue;}
+  const provenance=node('details','');provenance.append(node('summary','Selected context evidence'));labTable(provenance,['Instrument','Source','Last observation','Acquired','Evidence state'],rows.map(r=>[r.exchange+':'+r.symbol,r.source,r.bars.at(-1)?.day,r.bars.at(-1)?.fetched_at,r.status]));host.append(provenance);
   if(p.tool==='chart'){
    const pick=node('select','');pick.setAttribute('aria-label','Selected basket member');for(const [i,r] of rows.entries())pick.append(new Option(r.exchange+' '+r.symbol,String(i)));
    const plot=node('div','');host.append(pick,plot);const chart=new DeskCandleChart(plot);dockRenderers.push(chart);const show=()=>chart.updateStored(rows[Number(pick.value)]);pick.onchange=show;show();
@@ -186,7 +188,7 @@ function dockFill(data,l,panels=l.panels){
    host.append(node('p','Relative compounded returns (%) on latest contiguous matched intervals; positive = row outperformed column. Missing intervals are not filled.'));
    for(const n of [1,5,20,60]){
     host.append(node('h4',n+' matched observations'));
-    const cells=keys.map(a=>[a,...keys.map(b=>{if(a===b)return '—';const pair=pairs.find(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(a)&&[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(b));const v=pair?.relative_strength.find(x=>x.observations===n);if(!v||v.relative_pct===null)return null;return pair.left_exchange+':'+pair.left===a?v.relative_pct:((1/(1+Number(v.relative_pct)/100)-1)*100).toFixed(4);})]);labTable(host,['Instrument',...keys],cells);
+    const cells=keys.map(a=>[a,...keys.map(b=>{if(a===b)return '—';const pair=pairs.find(x=>[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(a)&&[x.left_exchange+':'+x.left,x.right_exchange+':'+x.right].includes(b));const v=pair?.relative_strength.find(x=>x.observations===n);if(!v||v.relative_pct===null)return null;return pair.left_exchange+':'+pair.left===a?v.relative_pct:v.reverse_relative_pct;})]);labTable(host,['Instrument',...keys],cells);
    }
   }else if(p.tool==='correlation'){
    host.append(node('p','Pearson correlation using exact matched daily observation intervals; no forecast.'));

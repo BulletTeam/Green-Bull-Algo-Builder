@@ -85,3 +85,24 @@ class AdvancedScanTests(TestCase):
         rows=[dict(day="2025-10-01",state="match"),dict(day="2025-09-30",state="match"),dict(day="2025-10-01",state="no_match"),dict(day=None,state="unknown")]
         self.assertEqual(history_coverage(rows,"2025-10-01"),dict(observed_on_cutoff=2,older_observation=1,unavailable=1,matched_on_cutoff=1,matched_older=1))
         with self.assertRaises(ValueError):history_coverage([dict(day="2025-10-02",state="match")],"2025-10-01")
+
+    def test_configurable_indicators_share_builder_math_and_prefix(self):
+        from gb_backend.ai.advanced_scan import indicator_value,indicator_operand
+        import numpy as np
+        r=rows([100+i+(i%7)*2 for i in range(80)])
+        c=np.array([float(x["close"]) for x in r]);import sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"builder"))
+        import algo_builder as engine
+        cases=[("rsi",{"period":7},engine.rsi_calc(c,7)[-1]),("adx",{"period":7,"smooth":9},engine.dmi_calc(c,c,c,7,9)[0][-1]),("macd_hist",{"fast":5,"slow":15,"signal":4},engine.macd_calc(c,5,15,4)[2][-1]),("bb_upper",{"period":15,"width":2.5},engine.bb_calc(c,15,2.5)[0][-1])]
+        for name,params,expected in cases:
+            operand=indicator_operand(dict(indicator=name,params=params,offset=0))
+            self.assertAlmostEqual(float(indicator_value(r,operand)),float(expected))
+            rule=validate(dict(left=operand,op="gt",right={"number":"-10000"}))
+            self.assertEqual(evaluate(r,rule)["state"],"match")
+            self.assertEqual(evaluate(r[:2],rule)["state"],"unknown")
+            operand["offset"]=1
+            result=evaluate(r,validate(dict(left=operand,op="gt",right={"number":"-10000"})))
+            self.assertEqual(result["conditions"][0]["left"],indicator_value(r[:-1],operand))
+        for bad in (dict(indicator="rsi",params={"period":True},offset=0),dict(indicator="macd",params={"fast":20,"slow":10,"signal":9},offset=0),dict(indicator="bb_upper",params={"period":20,"width":float("nan")},offset=0)):
+            with self.assertRaises(ValueError):indicator_operand(bad)

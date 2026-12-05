@@ -3,7 +3,7 @@ CSS = """
 .dock-sheet-wrap{overflow:auto;max-height:28rem}.dock-sheet{border-collapse:collapse;width:100%;min-width:22rem}.dock-sheet th,.dock-sheet td{border:1px solid #64748b;padding:3px;vertical-align:top}.dock-sheet input{box-sizing:border-box;min-width:4rem;width:100%}.dock-sheet output{display:block;font-size:.82em;min-height:1.2em;overflow-wrap:anywhere}.dock-option-grid{display:flex;flex-wrap:wrap;gap:6px;align-items:end}.dock-option-grid label{flex:1 1 7rem;min-width:0}.dock-option-grid input,.dock-option-grid select{width:100%;box-sizing:border-box}.dock-curve{display:block;width:100%;max-height:14rem}.dock-model-note{font-size:.88em}
 """
 JS = r"""
-const DOCK_MODEL_TOOLS=['payoff','greeks','premium','vol_scenario','time_scenario','exposure','parity'];
+const DOCK_MODEL_TOOLS=['payoff','greeks','premium','vol_scenario','time_scenario','exposure','parity','surface','strikes'];
 let dockModelCache=null;
 function dockField(label,type,value,options={}){
  const control=node('input','');control.type=type;control.value=value??'';
@@ -40,6 +40,7 @@ function dockOptionMaster(host,l){
    if(r.execution_eligible!==false||r.quotes_available!==false||r.underlying!==u.value)throw Error('Invalid catalog scope');
    catalog=r;expiry.replaceChildren();for(const x of r.expiries)expiry.append(new Option(x,x));expiry.value=r.expiry;
    catalogHost.replaceChildren(node('p','Groww public catalog · acquired '+r.acquired_at+' · master freshness and quotes unverified'));
+   if(r.expiry_summary?.length)labTable(catalogHost,['Listed expiry','Nominal days','Contracts','Strikes','Paired CE/PE strikes','Min strike','Max strike','Strike gaps'],r.expiry_summary.map(x=>[x.expiry,x.nominal_dte,x.contracts,x.strikes,x.paired_strikes,x.lowest_strike,x.highest_strike,x.strike_gaps.join(', ')]));
    const list=node('div','');list.className='dock-controls';
    for(const c of r.contracts){const b=dockButton(c.strike+' '+c.option_type+' · lot '+c.lot_size,()=>{selected=c;renderLeg();});list.append(b);}
    catalogHost.append(list);
@@ -142,6 +143,19 @@ function dockModelFill(host,tool,m){
  }else if(tool==='parity'){
   host.append(node('p','Matched same-expiry and same-strike CE/PE only. Unit straddle and parity use assumed premiums, not synchronized market quotes. Different IV assumptions can generate nonzero model residual. Not an arbitrage signal.'));
   labTable(host,['Expiry','Strike','Assumed straddle','Model straddle','Theory C−P','Assumed residual','Model residual','Same IV','Status'],m.comparisons.map(r=>[r.expiry,r.strike,r.assumed_straddle,r.model_straddle,r.theoretical_difference,r.assumed_parity_residual,r.model_parity_residual,r.state==='modeled'?String(r.same_iv):null,r.reason??'Hypothetical']));
+ }else if(tool==='strikes'){
+  const s=m.strike_comparison;if(!s){host.append(node('p','Strike evidence unavailable'));return;}
+  host.append(node('p',s.method+' · assumed spot '+s.assumed_spot+' · valuation '+s.valuation_day));
+  labTable(host,['Leg','Expiry','Nominal DTE','Strike','Side','Token','Moneyness','Strike distance (%)','Assumed entry','Model premium','Intrinsic','Time value','Assumed IV (%)','Observed premium','Observed OI','Signed units','Model P&L'],s.rows.map(x=>[x.leg,x.expiry,x.nominal_dte,x.strike,x.option_type,x.exchange_token,x.moneyness,x.distance_pct,x.assumed_entry,x.model_price,x.intrinsic,x.model_time_value,x.iv_pct,x.observed_premium,x.observed_oi,x.signed_units,x.signed_model_pnl]));
+  host.append(dockButton('Export strike comparison',()=>dockDownload('greenbull-strike-comparison.json',JSON.stringify(s,null,2))));
+ }else if(tool==='surface'){
+  const s=m.surface;if(!s){host.append(node('p','Model surface unavailable'));return;}
+  host.append(node('p',s.method+' · valuation '+s.valuation_day));
+  labTable(host,['Expiry','Nominal DTE','Model forward','Observed forward'],s.forward_curve.map(x=>[x.expiry,x.days,x.model_forward,x.observed_forward]));
+  labTable(host,['Expiry','Strike','Side','Token','Log moneyness','Assumed IV (%)','Inverse assumed IV (%)','Observed IV (%)','Status'],s.points.map(x=>[x.expiry,x.strike,x.option_type,x.exchange_token,x.log_moneyness,x.assumed_iv_pct,x.inverse_assumed_entry_iv_pct,x.observed_iv_pct,x.reason]));
+  labTable(host,['Strike','Side','Near expiry','Far expiry','Assumed IV difference (pp)'],s.term.map(x=>[x.strike,x.option_type,x.near_expiry,x.far_expiry,x.assumed_iv_difference_pp]));
+  labTable(host,['Expiry','Side','Left strike','Right strike','Assumed IV difference (pp)'],s.skew.map(x=>[x.expiry,x.option_type,x.left_strike,x.right_strike,x.assumed_iv_difference_pp]));
+  host.append(dockButton('Export model curve evidence',()=>dockDownload('greenbull-model-surface.json',JSON.stringify(s,null,2))));
  }else if(tool==='vol_scenario'){
   labTable(host,['IV shift (percentage points)','Model P&L','Unavailable reason'],m.iv_scenarios.map(r=>[r.shift_pp,r.pnl,r.reason]));
  }else if(tool==='time_scenario'){
@@ -151,6 +165,32 @@ function dockModelFill(host,tool,m){
   labTable(host,['Expiry','Contract','Side','Units','Assumed entry','Model price','Intrinsic','Model time value','Assumed entry minus intrinsic','Model P&L'],m.legs.map(r=>[r.expiry,r.strike+' '+r.option_type,r.side,r.quantity,r.entry,r.model_price,r.intrinsic,r.model_time_value,r.assumed_entry_minus_intrinsic,r.model_pnl]));
   labTable(host,['Contract','Inverse model spot','Inverse model IV (%)','Spot inverse status','IV inverse status'],m.legs.map(r=>[r.expiry+' '+r.strike+' '+r.option_type,r.inverse_spot.value,r.inverse_iv_pct.value,r.inverse_spot.reason??'Repriced target '+r.inverse_spot.repriced_premium,r.inverse_iv_pct.reason??'Repriced target '+r.inverse_iv_pct.repriced_premium]));
  }
+}
+function dockDepth(host,l){
+ const legs=l.draft?.legs||[];
+ if(!legs.length){host.textContent='Select listed option contracts first. No verified order flow or market depth available.';return;}
+ const status=node('p','No verified depth read. Select an authorized Groww account explicitly; no account fallback, no trading.'),result=node('div','');let revision=0;
+ const [legLabel,leg]=dockChoice('Depth contract',legs.map((x,i)=>[String(i),x.expiry+' '+x.strike+' '+x.option_type+' · '+(x.exchange_token||'unmapped')]),'0');
+ const [accountLabel,account]=dockChoice('Depth data account',[],''),[sideLabel,side]=dockChoice('Research direction',[['BUY','Buy'],['SELL','Sell']],'BUY'),[quantityLabel,quantity]=dockField('Hypothetical units','number',String(legs[0].quantity),{min:'1',max:'1000000',step:'1'});
+ const reset=()=>{revision++;result.replaceChildren();status.textContent='Inputs changed; request fresh observed top book.';};
+ leg.onchange=()=>{quantity.value=String(legs[Number(leg.value)].quantity);reset();};account.onchange=side.onchange=quantity.oninput=reset;
+ const load=dockButton('Load authorized depth accounts',async()=>{
+  const gen=epoch,req=++revision;try{const r=await api('/api/workspace/brokers');if(gen!==epoch||req!==revision||!host.isConnected)return;
+   account.replaceChildren(new Option('Choose account',''));for(const x of r.items.filter(x=>x.provider==='groww'&&x.configured))account.append(new Option('Groww '+x.account,x.id));
+   status.textContent='Choose an explicitly authorized Groww data account. No quotes fetched.';
+  }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
+ });
+ const read=dockButton('Read observed top book',async()=>{
+  const selected=legs[Number(leg.value)];if(!account.value||!selected?.exchange_token||!quantity.checkValidity()||!quantity.value){status.textContent='Choose account, mapped contract and valid units.';return;}
+  const gen=epoch,req=++revision;read.disabled=true;result.replaceChildren();status.textContent='Reading exact authenticated contract…';
+  try{const r=await api('/api/workspace/labs/options/depth',{account_id:account.value,underlying:l.draft.underlying,expiry:selected.expiry,option_type:selected.option_type,strike:selected.strike,exchange_token:selected.exchange_token,side:side.value,quantity:Number(quantity.value)});
+   if(gen!==epoch||req!==revision||!host.isConnected)return;
+   if(r.execution_eligible!==false||r.state!=='observed_top_book'||r.exchange_token!==selected.exchange_token||r.account_id!==account.value)throw Error('Unverified depth response');
+   status.textContent=r.method;labTable(result,['Observed top-book measure','Value'],[['Broker time',new Date(r.broker_time_ms).toISOString()],['Received',new Date(r.received_time_ms).toISOString()],['Source',r.source],['Bid',r.bid],['Ask',r.ask],['Bid units',r.bid_quantity],['Ask units',r.ask_quantity],['Spread (bps)',r.spread_bps],['Displayed imbalance (%)',r.displayed_book_imbalance_pct],['Conditional top price',r.estimated_top_price],['Conditional cost to mid',r.estimated_cost_to_mid],['Executed order flow',null],['Deeper market impact',null]]);
+   result.append(node('p','Snapshot only; not a streaming depth view or a fill permit.'));
+  }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent='Observed depth unavailable · '+e.message;}
+  finally{if(host.isConnected)read.disabled=false;}
+ });host.append(legLabel,load,accountLabel,sideLabel,quantityLabel,read,status,result);
 }
 function dockDownload(name,data,type='application/json'){
  const url=URL.createObjectURL(new Blob([data],{type}));try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -165,7 +205,7 @@ function dockEvidenceFill(host,tool,items,p,l){
   else if(tool==='telescope'){labTable(content,['Observations','Start','End','Return (%)'],r.telescope.map(x=>[x.observations,x.start,x.end,x.return_pct]));}
   else if(tool==='dna'){labTable(content,['Start','End','Distance (pp)','Returns (%)'],r.dna.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));renderDNAValidation(content,r.dna);}
   else if(tool==='movement'){if(r.movement){const m=r.movement;content.append(node('p','Total '+m.total_pct+'% · residual '+m.rounding_residual_pp+' pp'));for(const c of m.components)content.append(dockButton(c.name+': '+c.contribution_pp+' pp',()=>movementDetail(m,c)));}else content.append(node('p','Insufficient observations'));}
-  else if(tool==='distribution'){labTable(content,['Lower (%)','Upper (%)','Count','Empirical frequency (%)'],r.distribution.bins.map(x=>[x.lower??'−∞',x.upper??'+∞',x.count,x.frequency_pct]));}
+  else if(tool==='distribution'){renderDistributionEvidence(content,r.distribution);}
   else if(tool==='financial'){labTable(content,['Metric','Frequency','Period','Value','Reason'],r.financial_ratios.map(x=>[x.metric,x.frequency,x.period,x.value,x.reason??'Matched']));}
   else if(tool==='timeline'){labTable(content,['Date','Close','Volume','Acquired'],r.timeline.map(x=>[x.day,x.close,x.volume,x.fetched_at]));}
   else if(tool==='research_export'){content.append(dockButton('Export selected evidence JSON',()=>dockDownload('greenbull-evidence.json',JSON.stringify(item,null,2))));}

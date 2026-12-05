@@ -80,3 +80,28 @@ class ResearchEvidenceTests(TestCase):
             self.assertLessEqual(fold["training_outcome_cutoff"],fold["target_start"])
             self.assertLess(fold["target_end"],fold["outcome_end"])
         self.assertEqual(evidence(sample[:10],[])["dna"]["validation"]["samples"],0)
+
+    def test_distribution_uncertainty_and_prior_only_calibration(self):
+        from gb_backend.ai.research_evidence import distribution,distribution_validation
+        values=[Decimal("0")]*30
+        empty=distribution([])
+        self.assertIsNone(empty["bins"][0]["wilson_low_pct"])
+        self.assertIsNone(empty["calibration"]["brier"])
+        a=distribution_validation(values+[Decimal("0")],[Decimal("0")])
+        b=distribution_validation(values+[Decimal("-1")],[Decimal("0")])
+        self.assertEqual(a["samples"],1)
+        self.assertLess(Decimal(a["brier"]),Decimal(b["brier"]))
+        self.assertEqual([x["mean_probability_pct"] for x in a["reliability"]],[x["mean_probability_pct"] for x in b["reliability"]])
+        d=distribution(rows(120))
+        self.assertEqual(d["calibration"]["samples"],89)
+        self.assertEqual(sum(x["count"] for x in d["calibration"]["reliability"]),89*8)
+        for item in d["bins"]:
+            self.assertLessEqual(Decimal(item["wilson_low_pct"]),Decimal(item["frequency_pct"]))
+            self.assertGreaterEqual(Decimal(item["wilson_high_pct"]),Decimal(item["frequency_pct"]))
+        self.assertFalse(d["calibrated"])
+
+    def test_reverse_relative_strength_not_inverted_from_rounded_value(self):
+        a=rows(2);b=rows(2);a[-1]["close"]="0.000001"
+        out=relationships(a,b)["relative_strength"][0]
+        self.assertEqual(out["relative_pct"],"-100.0000")
+        self.assertGreater(Decimal(out["reverse_relative_pct"]),0)

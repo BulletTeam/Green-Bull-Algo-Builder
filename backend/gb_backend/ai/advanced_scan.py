@@ -8,7 +8,51 @@ FIELDS=("open","high","low","close","volume","last_observation_change_pct","chan
         "change_20_observations_pct","sma20","sma50","rsi14","range20_high","range20_low",
         "atr14","bollinger20_mid","bollinger20_upper","bollinger20_lower","return_volatility20_pct")
 OPS=("gt","gte","lt","lte","eq","cross_above","cross_below")
-VERSION="observed_scan_v3"
+VERSION="observed_scan_v4"
+INDICATORS={"rsi":{"period":(14,2,60)},"adx":{"period":(14,2,60),"smooth":(14,2,60)},
+            **{k:{"period":(20,2,60),"width":(2,0.1,5)} for k in ("bb_upper","bb_mid","bb_lower")},
+            **{k:{"fast":(12,2,40),"slow":(26,3,80),"signal":(9,2,30)} for k in ("macd","macd_signal","macd_hist")}}
+
+def indicator_operand(obj):
+    name=obj.get("indicator");params=obj.get("params");offset=obj.get("offset")
+    if not isinstance(name,str) or name not in INDICATORS or not isinstance(params,dict) or set(params)!=set(INDICATORS[name]) or type(offset) is not int or not 0<=offset<=10:
+        raise ValueError("invalid indicator operand")
+    out={}
+    for k,(_,lo,hi) in INDICATORS[name].items():
+        v=params[k]
+        if k=="width":
+            if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("invalid band width")
+        elif type(v) is not int or not lo<=v<=hi:raise ValueError("invalid indicator period")
+        out[k]=v
+    if "fast" in out and (out["fast"]>=out["slow"] or out["slow"]+out["signal"]>120):raise ValueError("invalid MACD periods")
+    if name=="adx" and out["period"]+out["smooth"]>120:raise ValueError("invalid ADX periods")
+    return dict(indicator=name,params=out,offset=offset)
+
+def indicator_value(rows,operand):
+    """Reuse canonical Builder formulas on the same bounded closed observed OHLC."""
+    import math,sys
+    from pathlib import Path
+    from .prepared_math import PUBLIC_MATH
+    name,p=operand["indicator"],operand["params"]
+    if not rows:return None
+    def compute():
+        builder=str(Path(__file__).resolve().parents[3]/"builder")
+        if builder not in sys.path:sys.path.insert(0,builder)
+        import algo_builder as engine
+        import numpy as np
+        c=np.array([float(r["close"]) for r in rows]);h=np.array([float(r["high"]) for r in rows]);l=np.array([float(r["low"]) for r in rows])
+        required=p.get("period",0)
+        if name=="rsi":required+=1
+        elif name=="adx":required+=p["smooth"]
+        elif name.startswith("macd"):required=p["slow"]+p["signal"]-1
+        if len(c)<required:return None
+        if name=="rsi":v=engine.rsi_calc(c,p["period"])[-1]
+        elif name=="adx":v=engine.dmi_calc(h,l,c,p["period"],p["smooth"])[0][-1]
+        elif name.startswith("bb_"):v=engine.bb_calc(c,p["period"],p["width"])[("bb_upper","bb_mid","bb_lower").index(name)][-1]
+        else:v=engine.macd_calc(c,p["fast"],p["slow"],p["signal"])[("macd","macd_signal","macd_hist").index(name)][-1]
+        return str(float(v)) if math.isfinite(v) else None
+    return PUBLIC_MATH.get("scan-configurable-indicator-v1",[rows,name,p],compute)
+
 
 HISTORY_WINDOW_DAYS=7
 
@@ -71,6 +115,7 @@ def validate(tree):
             except InvalidOperation:raise ValueError("invalid number") from None
             if not d.is_finite() or d.copy_abs()>Decimal("1e15") or (d and d.adjusted() < -15):raise ValueError("invalid number")
             return {"number":str(d)}
+        if set(obj)=={"indicator","params","offset"}:return indicator_operand(obj)
         if set(obj)!={"field","offset"} or obj["field"] not in FIELDS or type(obj["offset"]) is not int or not 0<=obj["offset"]<=10:
             raise ValueError("invalid field or observation offset")
         return dict(obj)
@@ -119,7 +164,10 @@ def evaluate(rows,tree):
                     else:v=a/b
                     return v if v.is_finite() and abs(v)<=Decimal("1e15") else None
             except DecimalException:return None
-        raw=values(operand["offset"]+shift).get(operand["field"])
+        if "indicator" in operand:
+            end=max(0,len(rows)-operand["offset"]-shift)
+            raw=indicator_value(rows[max(0,end-120):end],operand)
+        else:raw=values(operand["offset"]+shift).get(operand["field"])
         try:
             v=Decimal(str(raw)) if raw is not None else None
             return v if v is not None and v.is_finite() else None
