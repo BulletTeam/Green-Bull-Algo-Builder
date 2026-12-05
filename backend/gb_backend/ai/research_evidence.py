@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 from statistics import mean
 
-METHOD_VERSION="workspace_evidence_v2"
+METHOD_VERSION="workspace_evidence_v3"
 LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
              "Corporate actions, provider and exchange calendar completeness are unverified.",
              "Observed returns and matching patterns are descriptive, not calibrated predictions.",
@@ -180,12 +180,36 @@ def financial_ratios(facts):
             out.append(row)
     return out
 
+def chart_xray(rows):
+    """Compact per-observation evidence; calculations use only the selected prefix.
+
+    Source revisions are latest stored, not certified acquisition-time history.
+    Missing volume or insufficient prior bars remain unavailable.
+    """
+    result=[]
+    with localcontext() as ctx:
+        ctx.prec=48
+        for i,bar in enumerate(rows):
+            prefix=rows[:i+1]
+            prior=rows[max(0,i-20):i]
+            mean_volume=None
+            if len(prior)==20 and all(b.get("volume") is not None for b in prior):
+                mean_volume=mean(D(b["volume"]) for b in prior)
+            volume_ratio=None if not mean_volume or bar.get("volume") is None else fmt(D(bar["volume"])/mean_volume)
+            result.append(dict(day=bar["day"],anatomy=microscope(prefix),movement=movement(prefix),
+                               horizons=horizons(prefix),relative_volume20=volume_ratio,
+                               prior_volume_samples=len(prior),prior_volume_mean=fmt(mean_volume),
+                               prefix_observations=i+1))
+    return result
+
+
 def evidence(rows,facts):
     with localcontext() as ctx:
         ctx.prec=48
         return dict(version=METHOD_VERSION,limitations=LIMITATIONS,
                     microscope=microscope(rows),telescope=horizons(rows),movement=movement(rows),
                     distribution=distribution(rows),dna=dna(rows),financial_ratios=financial_ratios(facts),
+                    xray=chart_xray(rows),
                     timeline=[dict(day=r["day"],close=r["close"],volume=r.get("volume"),fetched_at=r.get("fetched_at")) for r in rows])
 
 def canonical(report):

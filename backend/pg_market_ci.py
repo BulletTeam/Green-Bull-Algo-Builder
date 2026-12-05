@@ -373,6 +373,11 @@ def exercise_market(pools,root):
         assert scope_saved.status_code==200,scope_saved.text
         scope_id=scope_saved.json()["scan_id"]
         assert c.post(scan+"/run",json={"criteria":None,"scan_id":scope_id,"after":None}).json()["items"]==weekly_scan.json()["items"]
+        # Preserve the full historical/weekly scope, including view and tags, across a new session.
+        scoped_historical={**scope,"as_of":"2025-10-01","view":view}
+        saved_historical=c.post(scan+"/save",json={"name":"CI immutable historical weekly scope","criteria":scoped_historical})
+        assert saved_historical.status_code==200,saved_historical.text
+        historical_id=saved_historical.json()["scan_id"]
         assert c.post(scan+"/archive",json={"scan_id":scope_id}).status_code==200
         history_body={**body,"criteria":{**criteria,"symbols":["FIXTUREB"]},"start":"2025-09-29","end":"2025-10-01"}
         hist=c.post(scan+"/history",json=history_body)
@@ -411,6 +416,15 @@ def exercise_market(pools,root):
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        recovered=next(r for r in c.get(scan+"/library").json()["items"] if r["scan_id"]==historical_id)
+        assert recovered["criteria"]==saved_historical.json()["criteria"]
+        assert recovered["digest"]==saved_historical.json()["digest"]
+        rerun=c.post(scan+"/run",json={"criteria":None,"scan_id":historical_id,"after":None})
+        assert rerun.status_code==200,rerun.text
+        assert rerun.json()["criteria"]==recovered["criteria"]
+        assert rerun.json()["timeframe"]=="weekly"
+        assert rerun.json()["as_of_cutoff_exclusive"]=="2025-10-02"
+        assert c.post(scan+"/archive",json={"scan_id":historical_id}).status_code==200
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
