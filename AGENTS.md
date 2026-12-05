@@ -21,16 +21,16 @@ Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and
 
 ## Work protocol
 
-1. Fetch current main SHA, recent and open PRs, and CI for their exact head SHAs. Read relevant source and tests. Do not assume a tracker item remains missing or duplicate existing modules. Use small coherent changes and existing abstractions.
+1. Fetch current main SHA, recent and open PRs, and CI for their exact head SHAs. Read relevant source and tests. Do not assume a tracker item remains missing or duplicate existing modules. Use the dependency-first [EXECUTION_TREE.md](EXECUTION_TREE.md) to prepare complete coherent multi-file batches and existing abstractions; inspect the full owning source/API/UI/database/test graph before patching.
 2. Select the first unfinished dependency in DEVELOPMENT_STATUS.md, unless the user explicitly changes priorities. Prefer a complete tested vertical slice over isolated duplicate foundations. Record blockers instead of guessing credentials, data, or provider capabilities.
 3. Add or update unit, regression and integration tests. For generated Builder changes, edit builder/src_py and builder/ui then rebuild using python builder/make.py; do not hand-edit generated output. Check UI changes in relevant viewports.
 4. Update README.md, builder/ARCHITECTURE.md and DEVELOPMENT_STATUS.md for each meaningful change. Record exact branch/PR, actual test evidence and remaining steps. Never label a pending CI run as passed or an unmerged PR as delivered. Do not put secrets in docs, commits or logs.
 5. Push development changes for CI; merge only after required checks on the exact head pass and the diff is reviewed. If CI fails, investigate and retest. Keep production changes separately authorized.
 6. On every handover, include the latest verified main/PR status and the next specific task. A new chat should resume from these files and current GitHub evidence without asking the user to repeat established requirements.
 
-## Page-by-page completion
+## Dependency-batch completion
 
-Use one named page/scope at a time. Before touching a page, inspect its existing UI, backend/API, schema, auth, edge cases and tests. Do not repeat completed code or switch to a different page while the active page's checks or fixable acceptance criteria are outstanding. Update the architecture with exact UI entrypoints, endpoint/data flow, permissions, state/error behavior, responsive design and verified tests. Mark only tested scope complete; list external dependencies separately. If blocked by an external requirement, document the precise blocker and retain the active scope until the user changes priority or it is resolved. No prototype APK delivery in place of working features.
+Use one named coherent dependency batch at a time, grouping related pages and shared modules. Complete the active batch's fixable acceptance regressions before switching scope. Before touching a page, inspect its existing UI, backend/API, schema, auth, edge cases and tests. Do not repeat completed code or switch to a different page while the active page's checks or fixable acceptance criteria are outstanding. Update the architecture with exact UI entrypoints, endpoint/data flow, permissions, state/error behavior, responsive design and verified tests. Mark only tested scope complete; list external dependencies separately. If blocked by an external requirement, document the precise blocker and retain the active scope until the user changes priority or it is resolved. No prototype APK delivery in place of working features.
 
 ## Backend organization
 

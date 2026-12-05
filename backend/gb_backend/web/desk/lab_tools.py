@@ -97,6 +97,34 @@ function dockModelCurve(host,curve){
  }
  host.append(svg,node('p','Green: model date · amber: common expiry (if applicable) · dashed: zero P&L'));
 }
+function dockCorrelationHeatmap(host,rows,pairs){
+ const keys=rows.map(r=>r.exchange+':'+r.symbol),table=node('table',''),head=table.createTHead().insertRow();
+ head.append(node('th','Correlation'));for(const k of keys)head.append(node('th',k));
+ const body=table.createTBody();
+ for(const [i,key] of keys.entries()){
+  const tr=body.insertRow();tr.append(node('th',key));
+  for(const [j,other] of keys.entries()){
+   const pair=pairs.find(p=>[p.left_exchange+':'+p.left,p.right_exchange+':'+p.right].includes(key)&&[p.left_exchange+':'+p.left,p.right_exchange+':'+p.right].includes(other));
+   const v=i===j?null:pair?.correlation??null,td=tr.insertCell();
+   td.textContent=i===j?'—':v??'Unavailable';
+   if(v!==null){const n=Number(v);td.style.backgroundColor=n>=0?'rgba(16,185,129,'+(0.1+0.5*Math.abs(n))+')':'rgba(239,68,68,'+(0.1+0.5*Math.abs(n))+')';}
+  }
+ }
+ const wrap=node('div','');wrap.className='evidence-scroll';wrap.append(table);host.append(node('h4','Matched return correlation heatmap'),wrap);
+}
+function dockCapitalStress(host,scenarios){
+ const box=node('section',''),status=node('p',''),result=node('div','');box.append(node('h4','Capital Stress Test'),node('p','Explicit hypothetical capital and invested fraction. Cash remainder unchanged. Not a margin or liquidation calculation.'));
+ const [cl,capital]=dockField('Assumed capital (INR)','number','',{min:'1',max:'100000000000',step:'any'});
+ const [al,allocation]=dockField('Invested capital (%)','number','100',{min:'0',max:'100',step:'any'});
+ const show=()=>{
+  result.replaceChildren();const cap=Number(capital.value),weight=Number(allocation.value)/100;
+  if(!capital.value||!allocation.value||!capital.checkValidity()||!allocation.checkValidity()||!Number.isFinite(cap)||!Number.isFinite(weight)){status.textContent='Enter valid capital and invested fraction';return;}
+  status.textContent='Hypothetical INR stress; excludes costs, leverage, tax and fills.';
+  labTable(result,['Scenario','Capital impact (INR)','Capital after shock (INR)','Capital return (%)'],scenarios.map(x=>{const pct=x.pct*weight,pnl=cap*pct/100;return [x.label,pnl.toFixed(2),(cap+pnl).toFixed(2),pct.toFixed(4)];}));
+ };
+ capital.oninput=allocation.oninput=()=>{result.replaceChildren();status.textContent='Inputs changed · calculate to refresh';};
+ box.append(cl,al,dockButton('Calculate capital stress',show),status,result);host.append(box);
+}
 function dockModelFill(host,tool,m){
  if(!m||!m.legs.length){host.textContent='Select contracts and apply explicit research assumptions.';return;}
  host.append(node('p','Hypothetical model only. '+m.assumptions));

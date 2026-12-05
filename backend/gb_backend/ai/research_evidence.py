@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 from statistics import mean
 
-METHOD_VERSION="workspace_evidence_v1"
+METHOD_VERSION="workspace_evidence_v2"
 LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
              "Corporate actions, provider and exchange calendar completeness are unverified.",
              "Observed returns and matching patterns are descriptive, not calibrated predictions.",
@@ -65,10 +65,35 @@ def distribution(rows):
                 positive=sum(v>0 for v in values),zero=sum(v==0 for v in values),negative=sum(v<0 for v in values),
                 calibrated=False,method="Historical empirical frequencies; lower-inclusive and upper-exclusive bins")
 
+def dna_validation(rows):
+    """Fixed chronological holdouts; prior pattern and its outcome end before target starts."""
+    returns=_returns(rows);n=5;errors=[];baseline_errors=[];folds=[]
+    # Five-observation target and five-observation subsequent outcome, with
+    # disjoint holdout blocks. No later data enters any candidate or baseline.
+    for end in range(25,len(returns)-n+1,2*n):
+        start=end-n;target=returns[start:end]
+        prior=[]
+        for p in range(n,start-n+1,2*n):
+            sample=returns[p-n:p]
+            distance=(sum((a-b)**2 for a,b in zip(sample,target))/n).sqrt()
+            outcome=100*(D(rows[p+n]["close"])/D(rows[p]["close"])-1)
+            prior.append((distance,p,outcome))
+        if len(prior)<2:continue
+        nearest=sorted(prior,key=lambda x:(x[0],x[1]))[:3]
+        estimate=mean(x[2] for x in nearest);baseline=mean(x[2] for x in prior)
+        actual=100*(D(rows[end+n]["close"])/D(rows[end]["close"])-1)
+        errors.append(abs(actual-estimate));baseline_errors.append(abs(actual-baseline))
+        folds.append(dict(target_start=rows[start]["day"],target_end=rows[end]["day"],
+            outcome_end=rows[end+n]["day"],training_outcome_cutoff=rows[start]["day"],
+            candidates=len(prior),estimated_pct=fmt(estimate),actual_pct=fmt(actual),baseline_pct=fmt(baseline)))
+    return dict(samples=len(folds),mae_pp=fmt(mean(errors)) if errors else None,
+                baseline_mae_pp=fmt(mean(baseline_errors)) if errors else None,folds=folds,
+                method="Fixed retrospective chronological holdouts; nearest prior patterns vs prior mean; latest stored revisions, not verified point-in-time. No calibrated prediction.")
+
 def dna(rows):
     """Compare five observed returns with disjoint older windows; no future outcome."""
     returns=_returns(rows);n=5
-    if len(returns)<2*n:return dict(window=n,candidates=0,matches=[])
+    if len(returns)<2*n:return dict(window=n,candidates=0,matches=[],validation=dna_validation(rows))
     target=returns[-n:]
     # Disjoint historical windows, anchored backwards before target's start.
     # Exclude the immediately adjoining window because it shares the target's first close.
@@ -79,10 +104,16 @@ def dna(rows):
         distance=(sum((a-b)**2 for a,b in zip(sample,target))/n).sqrt()
         candidates.append((distance,start,end))
     candidates.sort(key=lambda t:(t[0],t[1]))
-    return dict(window=n,candidates=len(candidates),matches=[
+    return dict(window=n,candidates=len(candidates),validation=dna_validation(rows),matches=[
         dict(start=rows[a]["day"],end=rows[b]["day"],distance_pp=fmt(d),
              returns_pct=[fmt(x) for x in returns[a:b]]) for d,a,b in candidates[:5]],
         method="RMS distance of unscaled five-observation return vectors; no outcome forecast")
+
+def _pearson(xs,ys):
+    if len(xs)<10 or len(xs)!=len(ys):return None
+    x,y=mean(xs),mean(ys)
+    xx=sum((v-x)**2 for v in xs);yy=sum((v-y)**2 for v in ys)
+    return None if not xx or not yy else sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()
 
 def relationships(left,right):
     """Match exact adjacent observation endpoints; do not forward-fill gaps."""
@@ -93,14 +124,35 @@ def relationships(left,right):
         ctx.prec=48
         a,b=pairs(left),pairs(right);keys=sorted(a.keys()&b.keys())
         xs=[a[k] for k in keys];ys=[b[k] for k in keys]
-        corr=None
-        if len(keys)>=10:
-            x,y=mean(xs),mean(ys)
-            xx=sum((v-x)**2 for v in xs);yy=sum((v-y)**2 for v in ys)
-            if xx and yy:corr=sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()
-        return dict(pairs=len(keys),left_returns=len(a),right_returns=len(b),correlation=fmt(corr),
+        corr=_pearson(xs,ys)
+        # Do not bridge a missing matched interval when shifting.
+        lags=[]
+        for lag in (-5,-2,-1,0,1,2,5):
+            xx=[];yy=[]
+            for i,k in enumerate(keys):
+                j=i+lag
+                if not 0<=j<len(keys):continue
+                lo,hi=sorted((i,j))
+                if any(keys[t][1]!=keys[t+1][0] for t in range(lo,hi)):continue
+                xx.append(xs[i]);yy.append(ys[j])
+            lags.append(dict(lag=lag,pairs=len(xx),correlation=fmt(_pearson(xx,yy))))
+        relative=[]
+        # Latest contiguous matched interval chain only, not forward-filled dates.
+        chain=[]
+        for k in keys:
+            if chain and chain[-1][1]!=k[0]:chain=[]
+            chain.append(k)
+        for n in (1,5,20,60):
+            selected=chain[-n:] if len(chain)>=n else []
+            lv=rv=D(1)
+            for k in selected:
+                lv*=1+a[k]/100;rv*=1+b[k]/100
+            relative.append(dict(observations=n,start=selected[0][0] if selected else None,end=selected[-1][1] if selected else None,
+                left_pct=fmt(100*(lv-1)) if selected else None,right_pct=fmt(100*(rv-1)) if selected else None,
+                relative_pct=fmt(100*(lv/rv-1)) if selected else None))
+        return dict(pairs=len(keys),left_returns=len(a),right_returns=len(b),correlation=fmt(corr),lags=lags,relative_strength=relative,
                     observations=[dict(start=k[0],end=k[1],left_pct=fmt(a[k]),right_pct=fmt(b[k])) for k in keys],
-                    method="Pearson correlation of exact matched observed return intervals; minimum 10 nonconstant pairs",
+                    method="Pearson correlation of exact matched observed return intervals; minimum 10 nonconstant pairs. Positive lag means left earlier; shifts require contiguous matched endpoints. Descriptive multiple comparisons, not causal or predictive.",
                     live=False,execution_eligible=False)
 
 def financial_ratios(facts):

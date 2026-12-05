@@ -52,3 +52,18 @@ class ResearchEvidenceTests(TestCase):
         self.assertEqual(financial_ratios([a,b])[0]["value"],"25.0000")
         for changed in (dict(b,unit=None),dict(b,unit="USD"),dict(b,period="2024-03-31"),dict(b,value="0")):
             self.assertIsNone(financial_ratios([a,changed])[0]["value"])
+
+    def test_relative_strength_lags_and_chronological_holdouts(self):
+        sample=rows(120)
+        r=relationships(sample,sample)
+        self.assertEqual(r["lags"][3]["correlation"],"1.0000")
+        self.assertEqual(r["relative_strength"][-1]["relative_pct"],"0.0000")
+        g=relationships(sample,[x for i,x in enumerate(sample) if i!=115])
+        self.assertIsNone(g["relative_strength"][1]["relative_pct"])
+        self.assertLess(g["lags"][-1]["pairs"],g["pairs"])
+        validation=evidence(sample,[])["dna"]["validation"]
+        self.assertGreater(validation["samples"],0)
+        for fold in validation["folds"]:
+            self.assertLessEqual(fold["training_outcome_cutoff"],fold["target_start"])
+            self.assertLess(fold["target_end"],fold["outcome_end"])
+        self.assertEqual(evidence(sample[:10],[])["dna"]["validation"]["samples"],0)
