@@ -1,6 +1,8 @@
 # Green Bull — development handover and backlog
 
-**Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items; existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
+Blueprint amendment (2026-12-05): sections 14–16 in the canonical master checklist add a versioned launch disclaimer, durable unified notification centre, configurable market crash/stress detection and an independent 24x7 Master System Observation / Admin Reliability Centre. Reuse existing alert/risk/recovery hooks. Automated recovery must be bounded, audited, idempotent and verified; unknown broker mutations must never be retried and code defects require reviewed fixes. Default crash policy is alert-only until authorized and tested. These 25 new acceptance items are planned, not implemented or runtime-certified; checklist total is 154. Continuous observation depends on a running host, watchdog and appropriate external monitoring.
+
+**Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items (expanded to 154); existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
 
 ## Current verified release position (supersedes older snapshots below)
 
