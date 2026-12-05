@@ -410,7 +410,7 @@ def main():
                 page.evaluate("document.querySelector('#liq-fixture').remove();document.querySelector('#liq-basket-fixture').remove()")
                 print('TRADE DETAILS PASS: per-event and basket quantity/liquidity evidence',flush=True)
                 pages=page.evaluate("PAGES.map(p=>p[0])")
-                assert len(pages)==19
+                assert len(pages)==18 and 'tune' not in pages
                 for tab in pages:
                     page.evaluate("(t)=>showTab(t)",tab)
                     pane=page.locator('#t-'+tab)
@@ -482,6 +482,10 @@ def main():
                 # The shortcut is real navigation, not a second strategy instance.
                 page.evaluate("showTab('res')")
                 expect(page.locator('#gbQuickTabs button[data-quick-tab="build"]')).to_be_visible()
+                expect(page.locator('#gbComparison')).to_have_count(1)
+                assert page.locator('#t-tune').count()==0
+                page.evaluate("showTab('tune')")
+                expect(page.locator('#t-res')).to_be_visible()
                 draft_before=page.evaluate("JSON.stringify(S)")
                 result_before=page.locator('#t-res').inner_text()
                 page.locator('#gbQuickTabs button[data-quick-tab="build"]').click()
@@ -491,7 +495,7 @@ def main():
                 expect(page.locator('#t-res')).to_be_visible()
                 assert page.locator('#t-res').inner_text()==result_before
                 print('CONTEXTUAL SHORTCUT PASS: backtest to Builder and back without resetting draft/results',flush=True)
-                print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                print('ALL 18 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
                 page.close()
                 additional_viewports(browser,url,pages)
                 browser.close()
