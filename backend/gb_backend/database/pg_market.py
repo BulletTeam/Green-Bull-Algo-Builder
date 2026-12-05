@@ -353,6 +353,49 @@ class MarketMixin:
             result["through_day"]=through.isoformat()
         return result
 
+    def chart_drawings(self,token,body):
+        instrument=uuid.UUID(body["instrument_id"])
+        with self.workspace(token) as (c,owner):
+            row=q(c,"""SELECT revision,drawings FROM gb_private.chart_drawings
+                WHERE owner_id=:u AND instrument_id=:i""",u=owner,i=instrument).mappings().first()
+        return dict(instrument_id=str(instrument),revision=row["revision"] if row else 0,
+                    drawings=row["drawings"] if row else [])
+
+    def save_chart_drawings(self,token,body):
+        import math
+        instrument=uuid.UUID(body["instrument_id"])
+        version,drawings=body["revision"],body["drawings"]
+        if type(version) is not int or not 0<=version<2**53-1 or not isinstance(drawings,list) or len(drawings)>32:
+            raise ValueError("invalid chart layout")
+        for drawing in drawings:
+            if not isinstance(drawing,dict) or set(drawing)!={"kind","anchors"} or drawing["kind"] not in ("horizontal","trendline"):
+                raise ValueError("invalid drawing")
+            anchors=drawing["anchors"]
+            if not isinstance(anchors,list) or len(anchors)!=(1 if drawing["kind"]=="horizontal" else 2):
+                raise ValueError("invalid anchors")
+            for a in anchors:
+                if not isinstance(a,dict) or set(a)!={"time_ms","price"}:
+                    raise ValueError("invalid anchor")
+                if type(a["time_ms"]) is not int or not 946684800000<=a["time_ms"]<=4102444800000:
+                    raise ValueError("invalid timestamp")
+                p=a["price"]
+                if type(p) not in (int,float) or not 0<p<1e12 or not math.isfinite(p):
+                    raise ValueError("invalid price")
+            if len(anchors)==2 and anchors[0]["time_ms"]==anchors[1]["time_ms"]:
+                raise ValueError("identical trend timestamps")
+        with self.workspace(token) as (c,owner):
+            if version==0:
+                new=q(c,"""INSERT INTO gb_private.chart_drawings(owner_id,instrument_id,drawings)
+                    VALUES(:u,:i,CAST(:d AS jsonb)) ON CONFLICT DO NOTHING RETURNING revision""",
+                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False)).scalar()
+            else:
+                new=q(c,"""UPDATE gb_private.chart_drawings SET drawings=CAST(:d AS jsonb),
+                    revision=revision+1,updated_at=clock_timestamp()
+                    WHERE owner_id=:u AND instrument_id=:i AND revision=:r RETURNING revision""",
+                    u=owner,i=instrument,d=json.dumps(drawings,allow_nan=False),r=version).scalar()
+            if new is None:raise Denied("stale_or_missing")
+        return dict(instrument_id=str(instrument),revision=new,drawings=drawings)
+
     def workspace_research(self,token,body):
         from gb_backend.ai.workspace_research import analyze, selection
         timeframe, window = body["timeframe"], body["window"]
