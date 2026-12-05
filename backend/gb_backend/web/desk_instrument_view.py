@@ -203,13 +203,53 @@ function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('re
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
  host.append(svg);select(bars.length-1);
 }
-async function loadInstrumentResearch(){
+// Short-lived, one-shot intent warming of public stored historical research.
+ // Never prefetch drawings, account data, orders, live data or credentials.
+const instrumentWarm=new Map(),instrumentWarmTaken=new Set(),instrumentWarmTTL=4000,instrumentWarmLimit=2;
+function instrumentWarmKey(item){return JSON.stringify([item.exchange,item.symbol]);}
+function dropInstrumentWarm(key,entry,abort=true){
+ if(instrumentWarm.get(key)!==entry)return;
+ instrumentWarm.delete(key);clearTimeout(entry.timer);
+ if(abort)entry.controller.abort();
+}
+function clearInstrumentWarm(){
+ for(const [key,entry] of instrumentWarm)dropInstrumentWarm(key,entry);
+ for(const entry of instrumentWarmTaken){clearTimeout(entry.timer);entry.controller.abort();}
+ instrumentWarmTaken.clear();
+}
+function warmInstrument(item,generation){
+ if(generation!==epoch||$('workspace').hidden||document.hidden)return;
+ const selection={symbol:item.symbol,exchange:item.exchange};
+ if(typeof selection.symbol!=='string'||typeof selection.exchange!=='string')return;
+ const key=instrumentWarmKey(selection);
+ if(instrumentWarm.has(key)||instrumentWarm.size+instrumentWarmTaken.size>=instrumentWarmLimit)return;
+ const controller=new AbortController(),entry={generation,controller,started:performance.now()};
+ instrumentWarm.set(key,entry);
+ entry.timer=setTimeout(()=>dropInstrumentWarm(key,entry),instrumentWarmTTL);
+ // Attach both outcomes immediately; background errors never reach global handlers.
+ entry.result=api('/api/workspace/instrument/research',selection,controller.signal).then(
+  value=>({value}),error=>({error}));
+}
+function takeInstrumentWarm(selection,generation){
+ const key=instrumentWarmKey(selection),entry=instrumentWarm.get(key);
+ if(!entry)return null;
+ if(entry.generation!==generation||performance.now()-entry.started>=instrumentWarmTTL){
+  dropInstrumentWarm(key,entry);return null;
+ }
+ instrumentWarm.delete(key);clearTimeout(entry.timer);instrumentWarmTaken.add(entry);
+ entry.timer=setTimeout(()=>entry.controller.abort(),Math.max(0,instrumentWarmTTL-(performance.now()-entry.started)));
+ return entry.result.finally(()=>{clearTimeout(entry.timer);instrumentWarmTaken.delete(entry);});
+}
+async function loadInstrumentResearch(useWarm=false){
  if(!instrumentSelection||$('instrumentHome').hidden)return;
  const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
  researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
  $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
  try{
-  const r=await api('/api/workspace/instrument/research',selection);
+  const pending=useWarm===true?takeInstrumentWarm(selection,gen):null;
+  const warmed=pending?await pending:null;
+  if(gen!==epoch||rev!==researchRevision)return;
+  const r=warmed&&!warmed.error?warmed.value:await api('/api/workspace/instrument/research',selection);
   if(gen!==epoch||rev!==researchRevision)return;
   if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid research scope');
   researchData=r;$('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
@@ -228,7 +268,7 @@ for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{r
 function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
- clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ clearInstrumentWarm();clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
  hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
  for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
 }
@@ -251,10 +291,11 @@ function openInstrument(item){
  $('instrumentTitle').textContent=item.symbol;$('instrumentIdentity').textContent=item.exchange+' · Unverified symbol';
  const h=instrumentHoldings.find(x=>x.symbol===item.symbol&&x.exchange===item.exchange);
  $('instrumentHolding').textContent=h?'Manual quantity '+h.quantity+' · Average ₹'+h.average_price:'No manual holding recorded';
- showInstrumentPage('instrumentHome');loadInstrumentResearch();
+ showInstrumentPage('instrumentHome');loadInstrumentResearch(true);
 }
 function instrumentLink(item,generation){
  const btn=node('button',item.exchange+' '+item.symbol);btn.type='button';btn.className='instrument-link';
+ for(const event of ['pointerenter','focus','pointerdown'])btn.addEventListener(event,()=>warmInstrument(item,generation));
  btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
 }
 function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
