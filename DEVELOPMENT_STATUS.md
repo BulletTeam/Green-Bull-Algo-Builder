@@ -1,5 +1,11 @@
 # Green Bull — development handover and backlog
 
+## GB-03-10 audit and GB-04-06 / GB-05-02/05/08 research calculator candidate — 2026-12-05
+
+GB-03-10 is verified on merged PR #164, exact head f31dcae335db44c8602098d07d362eb23d6ca093, Integrated 47505350323 and Android 47505350391: existing authenticated Workspace movement contributions open the arithmetic formula, exact observation dates/prices/source acquisition, total, rounding residual and non-causal caveat; test_research_evidence.py checks conservation and pg_workspace_browser.py clicks Open gap and inspects the dialog. This is observed price decomposition, not causal attribution. Proposed verified tracker 19/181 (main remains unchanged until merge).
+
+The existing Options Lab model now adds signed per-leg and combined rho (central derivative of the canonical Builder price per rate percentage point), displays basket net entry cash and all five Greeks, separates modeled premium/time value and assumed entry minus intrinsic, and inverts an assumed entry premium to model-implied spot or IV using bounded monotone bisection of the canonical price, with explicit unavailable/flat/unreachable results and repricing checks. The same authenticated endpoint, master draft and dock tools are reused. No observed quote, order, margin or future prediction claim. Unit regressions cover call/put forward/inverse roundtrip and offsetting signed quantities; actual PostgreSQL browser regressions exercise premium, rho, IV and elapsed-day panels. Model limitations: European zero-dividend, nominal expiry, rate/IV/entry assumptions, no costs/fills; reverse values are hypothetical and not actual market IV or spot. Fresh exact-head CI required before ticking calculator items.
+
 ## GB-07-01 user-facing label reconciliation (Builder) — 2026-12-05
 
 Builder UI text now presents one assistant, **GB AI** (drawer, full-screen page, sidebar entry, AI tab "GB AI Advisor", scanner/stock/portfolio buttons, in-app manual titles). Version suffixes ("Omni-AI", "Screen AI", "v4") were removed from user-visible strings only; engine/module names, job kind `advise_v4` and `/api/ai/*` routes are unchanged. Local evidence: build, `node --check`, nine scratch AI suites, builder unit tests (PostgreSQL-dependent modules not executable here), headless Chromium at 1280 and 390 px.
