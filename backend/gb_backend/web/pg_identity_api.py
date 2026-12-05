@@ -28,7 +28,7 @@ def app_factory():
         auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
-        worker=None
+        worker=None;stress=None
         try:
             review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
             from gb_backend.execution.live_dispatch import live_runtime_available
@@ -45,13 +45,21 @@ def app_factory():
                 from gb_backend.execution.live_reconciliation import LiveReconciliation
                 worker=LiveReconciliation(auth,reconcile_live=live,recover_paper=paper,review_live=review,full_review=full,active_execution=active)
                 worker.start()
+            if os.environ.get("GB_STRESS_OBSERVER")=="alert_only":
+                from gb_backend.reliability.stress import StressObserver,DEFAULT_WARNING,DEFAULT_CRITICAL
+                stress=StressObserver(auth,warning=os.environ.get("GB_STRESS_WARNING_PCT",DEFAULT_WARNING),
+                                      critical=os.environ.get("GB_STRESS_CRITICAL_PCT",DEFAULT_CRITICAL))
+                auth.stress_thresholds=(stress.warning,stress.critical)
+                stress.start()
             yield
         finally:
             # Drain a bounded provider read before disposing its pools.
             try:
-                if worker is not None:
-                    import asyncio
-                    await asyncio.to_thread(worker.close)
+                import asyncio
+                try:
+                    if stress is not None:await asyncio.to_thread(stress.close)
+                finally:
+                    if worker is not None:await asyncio.to_thread(worker.close)
             finally:
                 import asyncio
                 from pg_paper_checkpoints import shutdown_bound_paper_workers
