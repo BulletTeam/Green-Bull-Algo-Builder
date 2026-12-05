@@ -23,6 +23,8 @@ def upgrade():
         occurrences bigint NOT NULL DEFAULT 1 CHECK(occurrences>0),
         acknowledged_at timestamptz,
         resolved_at timestamptz,
+        critical_seen boolean NOT NULL DEFAULT false,
+        critical_delivery boolean NOT NULL DEFAULT false,
         opened_delivery boolean NOT NULL DEFAULT false,
         resolved_delivery boolean NOT NULL DEFAULT false
     )""")
