@@ -30,9 +30,17 @@ def write_heartbeat(directory,*,interval,phase,pid=None):
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
 
-def inspect_heartbeat(directory,*,expected_pid=None,now=None,monotonic_now=None):
+def inspect_heartbeat(directory,*,expected_pid=None,now=None,monotonic_now=None,require_lock=False):
     try:
         directory=private_dir(directory)
+        if require_lock:
+            import fcntl
+            lock=os.open(directory/"guardian-observer.lock",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            try:
+                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:pass
+                else:return dict(state="stopped",reason="observer_lock_not_held")
+            finally:os.close(lock)
         fd=os.open(directory/NAME,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,"r") as f:
             info=os.fstat(f.fileno())
