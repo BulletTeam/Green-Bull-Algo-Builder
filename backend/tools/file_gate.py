@@ -46,7 +46,6 @@ def read_batches(root):
     body = (root / "EXECUTION_TREE.md").read_text(encoding="utf-8")
     blocks = re.findall(r"^```json work-contract\s*\n(.*?)^```\s*$", body, re.M | re.S)
     batches = {}
-    claimed = set()
     for block in blocks:
         try:
             batch = json.loads(block)
@@ -56,6 +55,7 @@ def read_batches(root):
         contracts = batch.get("contracts")
         if not isinstance(bid, str) or bid in batches or not isinstance(contracts, list) or not 1 <= len(contracts) <= 10:
             raise GateError("each batch needs a unique id and 1–10 files")
+        claimed = set()  # Unique within this batch; historical contracts remain auditable.
         for c in contracts:
             if set(c) != FIELDS or c["touch"] != "ONCE":
                 raise GateError(f"incomplete contract: {c.get('file')}")
@@ -241,6 +241,19 @@ class GateTests(unittest.TestCase):
             self.assertEqual(changed_paths(root, "HEAD"), {"a.py", "b.py"})
             with self.assertRaises(GateError):
                 path_for(root, "../outside")
+
+    def test_historical_file_revisit_not_duplicate_in_batch(self):
+        contract = dict(file="a.py", items=["GB-01-03"], symbols_required=["x"],
+                        behavior=["a", "b", "c"], callers_required=[{"file":"a.py","scope":"module","reference":"x"}],
+                        tests_required=["test_x.py::T.test_x"], forbidden=["placeholder"], touch="ONCE")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            def save(batches):
+                (root/"EXECUTION_TREE.md").write_text("\n".join("```json work-contract\n"+json.dumps(b)+"\n```" for b in batches))
+            save([dict(batch="old",contracts=[contract]),dict(batch="new",contracts=[contract])])
+            self.assertEqual(set(read_batches(root)),{"old","new"})
+            save([dict(batch="new",contracts=[contract,contract])])
+            with self.assertRaises(GateError):read_batches(root)
 
     def test_real_named_test_and_skip(self):
         with tempfile.TemporaryDirectory() as tmp:

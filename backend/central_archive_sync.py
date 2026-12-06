@@ -434,6 +434,18 @@ def main(argv=None):
             def free():
                 return min(shutil.disk_usage(home).free,shutil.disk_usage(a.pg_data_dir.expanduser()).free)
             with worker_lock(home/".pg_bulk_import.lock",legacy_readable=True):
+                # The bundled calendar is official, bounded data, not a second scheduler.
+                # Use the existing bulk lock and shared pause/storage decision.
+                if "calendar" in settings["datasets"] and not ingestion_guard(home,settings["reserve_bytes"],free=free):
+                    from reference_ingest import load_official_calendar,read_file
+                    def check_calendar():
+                        reason=ingestion_guard(home,settings["reserve_bytes"],free=free)
+                        if reason:raise InterruptedError(reason)
+                    try:
+                        load_official_calendar(pool,read_file(Path(__file__).resolve().parent/"reference_data/nse_reviewed_sessions.csv"),today=today,check=check_calendar)
+                    except InterruptedError:
+                        # The normal cycle below records its guard decision without advancing the cursor.
+                        if not ingestion_guard(home,settings["reserve_bytes"],free=free):raise
                 receipts=cycle(home,pool,settings,state,path,free=free)
             counts=Counter(r["state"] for r in receipts)
             print(json.dumps(dict(state="bounded_cycle",steps=len(receipts),counts=dict(counts),

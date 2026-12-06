@@ -1763,8 +1763,9 @@ def main():
         exercise_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
-        from pg_reference_ci import exercise_a02_acquisition
+        from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar
         exercise_a02_acquisition(pools,Path(tmp.name))
+        exercise_a03_calendar(pools,Path(tmp.name))
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()

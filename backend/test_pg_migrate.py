@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_036', 'market': 'market_009'})
+        self.assertEqual(HEADS, {'core': 'core_036', 'market': 'market_010'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -44,6 +44,11 @@ class Tests(unittest.TestCase):
                 self.assertNotIn('GRANT ALL ON public.alembic_version', sql)
                 if name == 'market':
                     self.assertIn("CHECK(source IN ('legacy_gb_spot','upstox_spot'))", sql)
+                    self.assertIn('CREATE TABLE gb_market.reviewed_session_sources',sql)
+                    self.assertIn('REFERENCES gb_market.reviewed_session_days(segment,trade_day,source_url,evidence_digest)',sql)
+                    self.assertIn('CHECK(valid_from<=trade_day AND trade_day<=valid_through)',sql)
+                    self.assertIn('GRANT SELECT,INSERT ON gb_market.reviewed_session_sources TO gb_market_ingest',sql)
+                    self.assertIn('GRANT SELECT ON gb_market.reviewed_session_sources TO gb_market_reader',sql)
                     self.assertIn('CREATE TABLE gb_market.daily_price_basis', sql)
                     self.assertIn('REFERENCES gb_market.daily_observations', sql)
                     self.assertIn("CHECK(basis='auto_adjust_false')", sql)

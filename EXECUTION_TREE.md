@@ -2498,3 +2498,510 @@ Acceptance: GB-01-02 Historical equity OHLCV ingestion (Yahoo Finance), full ava
   ]
 }
 ```
+
+
+## A03-CALENDAR-SCHEMA — GB-01-03 / GB-01-10
+
+Exact GB-01-03 acceptance: Historical spot/index candles with verified session calendar and gaps.
+Exact GB-01-10 acceptance: Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+Clause mapping: historical spot/index candles — existing A02 acquisition and immutable import; verified session calendar — official data and source provenance tests; gaps — exact reviewed grid and authenticated inspector; missing-data guard — existing archive worker lock and bounded guarded loader. Full historical coverage and actual provider data are not asserted by these contracts.
+
+```json work-contract
+{
+  "batch": "A03-CALENDAR-SCHEMA",
+  "contracts": [
+    {
+      "file": "backend/tools/file_gate.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "read_batches",
+        "check"
+      ],
+      "behavior": [
+        "Retain exact changed-path, caller and named-test enforcement.",
+        "Allow a new batch to revisit a historically completed file.",
+        "Reject duplicate paths within the same batch."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/tools/file_gate.py",
+          "scope": "main",
+          "reference": "read_batches(ROOT)"
+        }
+      ],
+      "tests_required": [
+        "backend/tools/file_gate.py::GateTests.test_historical_file_revisit_not_duplicate_in_batch"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_migrate.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "HEADS",
+        "migrate"
+      ],
+      "behavior": [
+        "Advance market head to the additive reviewed calendar provenance revision.",
+        "Reject schema drift at migration and runtime checkout.",
+        "Keep the core migration head unchanged."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/pg_runtime.py",
+          "scope": "RuntimePool.__init__",
+          "reference": "HEADS"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads",
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_migrations/market/versions/010_calendar_provenance.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "upgrade",
+        "downgrade",
+        "revision"
+      ],
+      "behavior": [
+        "Persist reviewed source retrieval timestamp, source URL and validity interval without rewriting old sessions.",
+        "Foreign key ties source evidence to the exact calendar identity.",
+        "Only ingest may insert; reader only selects."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_migrate.py",
+          "scope": "module",
+          "reference": "market_010"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_pg_migrate.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "Tests.test_runtime_schema_acl_migrations"
+      ],
+      "behavior": [
+        "Check the new migration chain.",
+        "Check exact source evidence linkage.",
+        "Check append-only grants."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python -m unittest discover -s backend"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/reference_data/nse_reviewed_sessions.csv",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "literal:MSD60677.pdf",
+        "literal:CMTR72349.pdf",
+        "literal:FAOP71777.pdf",
+        "literal:FETCHED_AT"
+      ],
+      "behavior": [
+        "Transcribe exact official normal-market session dates and times.",
+        "Store circular URL, actual retrieval time and validity range.",
+        "Do not infer any unlisted date from the weekday."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/reference_ingest.py",
+          "scope": "main",
+          "reference": "reference_data/nse_reviewed_sessions.csv"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/reference_ingest.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "parse_sessions",
+        "import_sessions",
+        "load_official_calendar",
+        "main"
+      ],
+      "behavior": [
+        "Reuse one strict session parser for local cache and canonical source plans.",
+        "Explicit central loader imports reviewed, completed dates only.",
+        "Bound source file size and guard PostgreSQL writes; preserve conflicting legacy evidence."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/reference_ingest.py",
+          "scope": "main",
+          "reference": "load_official_calendar"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_calendar_loader_guard"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/reference_plans.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "official_calendar_plans",
+        "calendar_source_review",
+        "session_row"
+      ],
+      "behavior": [
+        "Exact official-source validity and fetch time are validated, not inferred.",
+        "Split special sessions preserved as distinct normal-market spans.",
+        "Calendar plans only include completed reviewed dates within the declared source validity."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/reference_ingest.py",
+          "scope": "load_official_calendar",
+          "reference": "official_calendar_plans"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_rejects_invalid_provenance"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/reference_store.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "apply_reference",
+        "_write_calendar_sources",
+        "_verify_plan"
+      ],
+      "behavior": [
+        "Verify official-source metadata against the immutable reviewed rows.",
+        "Attach source evidence atomically with the existing importer, including previously imported matching dates.",
+        "No overwrite, replay idempotency and conflicting source rejection."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/reference_ingest.py",
+          "scope": "load_official_calendar",
+          "reference": "apply_reference"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_rejects_invalid_provenance"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_reference_coverage.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "ReferencePlanTests.test_official_circular_source_plan",
+        "ReferencePlanTests.test_official_circular_rejects_invalid_provenance",
+        "ReferencePlanTests.test_calendar_loader_guard"
+      ],
+      "behavior": [
+        "Test official weekday closure and Saturday split session, unknown year and invalid metadata.",
+        "Verify stop before central write.",
+        "Assert exact gap classifications and timezone boundaries without filling prices."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python -m unittest discover -s backend"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_rejects_invalid_provenance",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_calendar_loader_guard",
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_calendar_gap_boundaries"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/market_data/chart_sessions.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "reviewed_calendar_day"
+      ],
+      "behavior": [
+        "Validate source review and exact calendar digest.",
+        "Preserve source retrieval timestamp and validity range in the consumer.",
+        "Unknown calendar has no provenance or inferred sessions."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/market_inspector.py",
+          "scope": "_calendar",
+          "reference": "reviewed_calendar_day"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_calendar_gap_boundaries"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    }
+  ]
+}
+```
+
+
+## A03-CALENDAR-CONSUMER — GB-01-03 / GB-01-10
+
+Exact GB-01-03 acceptance: Historical spot/index candles with verified session calendar and gaps.
+Exact GB-01-10 acceptance: Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+Clause mapping: historical spot/index candles — existing A02 acquisition and immutable import; verified session calendar — official data and source provenance tests; gaps — exact reviewed grid and authenticated inspector; missing-data guard — existing archive worker lock and bounded guarded loader. Full historical coverage and actual provider data are not asserted by these contracts.
+
+```json work-contract
+{
+  "batch": "A03-CALENDAR-CONSUMER",
+  "contracts": [
+    {
+      "file": "backend/central_archive_sync.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "main",
+        "cycle"
+      ],
+      "behavior": [
+        "Use the existing worker and bulk locks.",
+        "Load completed bundled official evidence through canonical PostgreSQL loader.",
+        "Respect pause and both storage volumes before each plan."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/central_archive_sync.py",
+          "scope": "module",
+          "reference": "main()"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_calendar_loader_guard"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/market_inspector.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "calendar_rows",
+        "index_day",
+        "equity_report"
+      ],
+      "behavior": [
+        "Read source review from PostgreSQL alongside immutable calendar rows.",
+        "Present missing, partial, provider-empty and unknown without weekday assumptions.",
+        "Preserve source and validity for existing authorized inspector."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/pg_market.py",
+          "scope": "MarketMixin.market_inspection",
+          "reference": "inspect("
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_calendar_gap_boundaries"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/web/desk/market_inspector_view.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "literal:Reviewed at",
+        "literal:Source validity"
+      ],
+      "behavior": [
+        "Show source URL and reviewed timestamp.",
+        "Show source validity without equating it to complete archive coverage.",
+        "Keep the existing owner-only request and export."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/web/desk/client.py",
+          "scope": "module",
+          "reference": "market_inspector_view"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_calendar_gap_boundaries"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_reference_ci.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "exercise_a03_calendar"
+      ],
+      "behavior": [
+        "Import actual bundled circular rows using the production loader with disposable PostgreSQL.",
+        "Verify idempotency, immutable source evidence, no unknown dates synthesized.",
+        "Exercise authenticated inspector calendar/gap results and reader mutation denial."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "exercise_a03_calendar("
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::ReferencePlanTests.test_official_circular_source_plan"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_runtime_ci.py",
+      "items": [
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "main"
+      ],
+      "behavior": [
+        "Execute the A03 calendar PostgreSQL integration.",
+        "Retain existing role isolation and migration tests.",
+        "Run the existing browser integration after reference validation."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "pg_runtime_ci.py"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    }
+  ]
+}
+```
