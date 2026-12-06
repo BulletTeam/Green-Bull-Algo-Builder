@@ -247,4 +247,19 @@ def exercise_spot_acquisition(pools,root):
     with reader.transaction() as c:
         assert c.execute(text("SELECT count(*) FROM gb_market.index_minute_bars WHERE source='upstox_spot'")).scalar_one()==60
         assert c.execute(text("SELECT count(*) FROM gb_market.sync_run_receipts WHERE scope->>'kind'='upstox_acquisition' AND state IN ('paused','low_storage')")).scalar_one()==2
+    auth=PgIdentity(pools['identity'],pools['workspace'],market_reader=reader)
+    origin='https://desk.example';route='/api/admin/data-center/inspect'
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={'Origin':origin}) as client:
+        assert client.post(route,json=scope).status_code==401
+        for user,status in (('alice',403),('owner',200)):
+            assert client.post('/api/auth/login',json=dict(username=user,password='ci-fixture-password-123')).status_code==200
+            response=client.post(route,json=scope)
+            assert response.status_code==status,response.text
+            if user=='owner':
+                items=response.json()['items']
+                assert all(x['identity']['source']=='upstox_spot' for x in items)
+                assert {x['identity']['instrument']:x['days'][0]['covered_minutes'] for x in items}=={'N50':0,'BN':60}
+                assert client.post(route,json=dict(scope,index_source='arbitrary')).status_code==400
+                assert client.post(route,json=dict(scope,unexpected=True)).status_code==400
+            assert client.post('/api/auth/logout',json={}).status_code==200
     print('A02 SPOT PASS: separate source, central cursor, real reviewed repair, empty evidence and guard',flush=True)
