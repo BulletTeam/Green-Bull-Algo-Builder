@@ -1742,6 +1742,16 @@ def main():
         audit = reconcile(directory, port)
         assert audit['schema'] == required_revisions and audit['roles_verified']
         assert audit['read_only'] and not audit['coverage_verified'] and audit['import_receipts'], audit
+        core_structure=audit["structure"]["core"]
+        market_structure=audit["structure"]["market"]
+        attachments=next(x for x in core_structure["tables"] if x["table_name"]=="lab_attachments")
+        assert attachments["rls"] and attachments["force_rls"] and attachments["owner_scoped"]
+        assert attachments["foreign_keys"]==3 and attachments["primary_keys"]==1
+        assert not attachments["public_table_grant"] and not attachments["invalid_indexes"]
+        assert market_structure["totals"]["tables"]>0 and market_structure["totals"]["foreign_keys"]>0
+        assert any(x["table"]=="gb_market.financial_facts" and x["issue"]=="unvalidated_constraints"
+                   for x in market_structure["issues"])
+        print("POSTGRES STRUCTURE AUDIT PASS: actual constraints, indexes and owner RLS",flush=True)
         from pg_index_minutes_ci import exercise_minutes
         exercise_minutes(pools,Path(tmp.name))
         with pools["identity"].transaction() as c:
@@ -1775,7 +1785,21 @@ def main():
         backup=Path(tmp.name)/"pg-backup"
         receipt=pg_backup.create(backup,password,port=port,timeout=90,confirm_quiesced=True)
         assert pg_backup.verify(backup,timeout=90)==receipt
-        restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
+        # Verify a real retained attachment in the restored copy, in addition
+        # to the full schema fingerprint. No data from the archive is exposed.
+        from unittest.mock import patch
+        original_inspect=pg_backup.inspect_schema
+        def inspect_restore(conn,target,database,revision=None):
+            result=original_inspect(conn,target,database,revision)
+            if target=="core" and database.startswith("gb_rehearsal_"):
+                rows=conn.execute("""SELECT content,size_bytes,sha256 FROM gb_private.lab_attachments
+                    WHERE filename='evidence.txt'""").fetchall()
+                import hashlib
+                raw=b"fixture research evidence"
+                assert rows==[(raw,len(raw),hashlib.sha256(raw).hexdigest())],rows
+            return result
+        with patch.object(pg_backup,"inspect_schema",side_effect=inspect_restore):
+            restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
         assert restored["restore_rehearsal"]=="passed" and not restored["restored_to_production"]
         with psycopg.connect(dbname="postgres",**args) as c:
             assert not c.execute("SELECT 1 FROM pg_database WHERE datname LIKE 'gb_rehearsal_%'").fetchone()
