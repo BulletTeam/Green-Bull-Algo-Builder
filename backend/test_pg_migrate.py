@@ -151,6 +151,27 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reader.workspace(uuid4())
 
+    def test_runtime_readiness_checks_real_checkout_and_rejects_missing_connector(self):
+        from gb_backend.database.pg_identity import PgIdentity
+        from unittest.mock import MagicMock
+        with patch('gb_backend.database.pg_runtime.create_engine') as engine, patch('gb_backend.database.pg_runtime.event.listens_for'):
+            pool=RuntimePool('reader','fixture')
+            conn=engine.return_value.connect.return_value.__enter__.return_value
+            conn.exec_driver_sql.return_value.scalar_one.return_value=1
+            self.assertTrue(pool.check_ready())
+            conn.exec_driver_sql.assert_called_once_with("SELECT 1")
+            conn.exec_driver_sql.return_value.scalar_one.return_value=0
+            with self.assertRaises(RuntimeError):pool.check_ready()
+        fake=MagicMock()
+        fake.identity.service='identity';fake.workspaces.service='workspace'
+        fake.accounts.service='account';fake.market_reader.service='reader'
+        self.assertTrue(PgIdentity.check_database_ready(fake))
+        for p in (fake.identity,fake.workspaces,fake.accounts,fake.market_reader):
+            p.check_ready.assert_called_once()
+        fake.market_reader=None
+        with self.assertRaisesRegex(RuntimeError,"reader"):
+            PgIdentity.check_database_ready(fake)
+
     def test_wrong_target(self):
         conn = Mock()
         conn.exec_driver_sql.return_value.scalar_one.return_value = 'postgres'
