@@ -11,7 +11,7 @@ from pg_identity import PgIdentity
 from gb_backend.database import derivative_plans as plans,derivative_store as store,derivative_reader as reader
 from gb_backend.database.reference_plans import digest,session_row,report as reference_report
 from gb_backend.database.reference_store import apply_reference
-from test_derivative_archive import FIRST,LAST,URL,fixture_dhan,fixture_options,fixture_futures,pages,epoch
+from test_derivative_archive import FIRST,LAST,URL,fixture_dhan,fixture_options,fixture_futures,pages,epoch,attach_future_evidence
 
 
 def reject(fn):
@@ -32,6 +32,7 @@ def catalog_scope(**filters):
 def exercise_derivatives(pools,root):
     ingest=pools["ingest"];read=pools["reader"]
     dhan=root/"dhan-fixture.db";keys=fixture_dhan(dhan)
+    contract_evidence=attach_future_evidence(dhan)
     option=root/"option-fixture.db";n=fixture_options(option,large=True)
     future=root/"future-fixture.db";fixture_futures(future)
     imported={}
@@ -101,6 +102,17 @@ def exercise_derivatives(pools,root):
     for r in (current,previous):verify_receipt(r)
     d=reader.inspect(read,scope)
     verify_receipt(d)
+    assert d["future_contract_evidence"]["state"]=="provider_master_observed"
+    assert d["future_contract_evidence"]["items"][0]["evidence"]==contract_evidence
+    assert not d["future_contract_evidence"]["exchange_verified"]
+    old_scope=dict(scope,as_of="2026-11-26T01:59:00+00:00")
+    assert reader.inspect(read,old_scope)["future_contract_evidence"]["state"]=="not_observed_at_cutoff"
+    bad=deepcopy(original)
+    from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+    entry=bad["scope"]["future_contract_evidence"][0]
+    entry["evidence"]["expiry"]="2026-12-31"
+    entry["digest"]=evidence_digest(entry["evidence"])
+    reject(lambda:store.apply_plan(ingest,bad,plans.report(bad)["sha256"]))
     assert d["quality"]["days"][0]["grid"]["missing_ranges"]==[[557,558]]
     assert d["quality"]["days"][0]["oi_changes"]["net_change_units"]=="15"
     assert d["jobs"]["items"][0]["status"]=="received" and not d["jobs"]["coverage_verified"]

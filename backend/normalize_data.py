@@ -100,7 +100,23 @@ def store(c, source, identity, digest, rows):
             if k in unique and unique[k]!=row: raise ValueError('conflicting duplicate fact')
             unique[k]=row
         with c:
-            c.executemany('INSERT OR IGNORE INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)',unique.values())
+            for row in unique.values():
+                # The canonical financial store keys a scalar by its observed
+                # time, not by the digest of its enclosing source document.
+                # Downloading the XBRL for an existing ownership filing can
+                # change the document digest without changing the scalar.
+                # Retain the first exact observation/version; never introduce
+                # another version at the same observation time or hide a
+                # conflicting value via INSERT OR IGNORE.
+                existing=c.execute("""SELECT value,unit,published_day FROM facts
+                    WHERE source=? AND isin=? AND dataset=? AND period=?
+                      AND metric=? AND context=? AND observed_at=?""",
+                    (*row[:4],row[5],row[6],row[4])).fetchall()
+                if existing:
+                    if any(tuple(x)!=tuple(row[7:10]) for x in existing):
+                        raise ValueError('conflicting retained financial observation')
+                    continue
+                c.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)',row)
             c.execute('INSERT OR REPLACE INTO normalized_inputs VALUES (?,?,?,?,?)',(source,identity,digest,'ok',str(len(unique))))
         return True
     except Exception as exc:

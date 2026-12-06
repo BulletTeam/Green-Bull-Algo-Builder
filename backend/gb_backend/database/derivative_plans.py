@@ -8,7 +8,11 @@ from datetime import date,datetime,time,timedelta,timezone
 from decimal import Decimal,InvalidOperation
 from zoneinfo import ZoneInfo
 import re
+import json
 
+from gb_backend.brokers.dhan.dhan_manifest import (
+    MAX_FUTURE_REVISIONS,validate_future_evidence,future_terms,evidence_digest,
+)
 from .reference_plans import source,digest,hash_text
 from .derivative_identity import (
     ARCHIVES,INDICES,integer,count,decimal_number,dhan_identity,
@@ -251,6 +255,37 @@ def _future_page(c,key,lo,hi,after,limit):
     return [future_row(r) for r in selected],[],state,selected[-1][0] if selected else None,len(rows)>limit
 
 
+def verify_future_contract_evidence(identity,entries,now):
+    if identity["archive"]!="dhan" or identity["instrument_kind"] not in ("FUTIDX","FUTSTK"):
+        raise ValueError("future contract evidence requires a Dhan futures series")
+    if not isinstance(entries,list) or not 1<=len(entries)<=MAX_FUTURE_REVISIONS:
+        raise ValueError("invalid future contract evidence bound")
+    previous=None
+    for entry in entries:
+        if not isinstance(entry,dict) or set(entry)!={"digest","evidence"}:
+            raise ValueError("invalid future contract evidence entry")
+        value=validate_future_evidence(entry["evidence"],identity["metadata"]["spec"],now=now)
+        if entry["digest"]!=evidence_digest(value):
+            raise ValueError("future contract evidence digest mismatch")
+        if previous is not None and (future_terms(previous)!=future_terms(value) or
+                value["source"]["observed_at"]<=previous["source"]["observed_at"]):
+            raise ValueError("conflicting or unordered future contract evidence")
+        previous=value
+    return entries
+
+
+def _future_contract_evidence(c,identity,now):
+    if identity["archive"]!="dhan" or identity["instrument_kind"] not in ("FUTIDX","FUTSTK"):
+        return []
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='future_contract_evidence'").fetchone():
+        return []  # Existing archives have no master evidence; do not infer it.
+    rows=c.execute("""SELECT evidence_digest,payload FROM future_contract_evidence
+        WHERE series_id=? ORDER BY observed_at,evidence_digest LIMIT ?""",
+        (identity["source_key"],MAX_FUTURE_REVISIONS+1)).fetchall()
+    entries=[dict(digest=d,evidence=json.loads(raw)) for d,raw in rows]
+    return verify_future_contract_evidence(identity,entries,now) if entries else []
+
+
 def read_page(path,archive,first,last,after=None,limit=MAX_PAGE,*,today=None,now=None):
     if archive not in ARCHIVES:raise ValueError("unknown derivative archive")
     now=now or datetime.now(timezone.utc)
@@ -272,8 +307,10 @@ def read_page(path,archive,first,last,after=None,limit=MAX_PAGE,*,today=None,now
             observations,jobs,state,last_key,more=_option_page(c,key,identity,lo,hi,prior,limit)
         else:
             observations,jobs,state,last_key,more=_future_page(c,key,lo,hi,prior,limit)
+        contract_evidence=_future_contract_evidence(c,identity,now)
     scope=dict(first=first,last=last,after=after,source_native_key=key,limit=limit,
                legacy_downloader_state=state)
+    if contract_evidence:scope["future_contract_evidence"]=contract_evidence
     next_cursor=dict(key=key,time=last_key if more else None)
     plan=dict(version=1,archive=archive,identity=identity,scope=scope,observations=observations,jobs=jobs)
     return plan,next_cursor
@@ -294,8 +331,11 @@ def verify_plan(plan,*,now=None,today=None):
     identity=verify_identity(plan["identity"])
     if archive!=identity["archive"]:raise ValueError("archive scope mismatch")
     scope=plan["scope"]
-    if not isinstance(scope,dict) or set(scope)!={"first","last","after","source_native_key","limit","legacy_downloader_state"}:
+    required_scope={"first","last","after","source_native_key","limit","legacy_downloader_state"}
+    if not isinstance(scope,dict) or not required_scope<=set(scope)<=required_scope|{"future_contract_evidence"}:
         raise ValueError("invalid derivative source scope")
+    if "future_contract_evidence" in scope:
+        verify_future_contract_evidence(identity,scope["future_contract_evidence"],now)
     a,b=completed_range(scope["first"],scope["last"],today or now.astimezone(IST).date())
     limit=integer(scope["limit"],1,MAX_PAGE)
     native=source_key(archive,scope["source_native_key"])

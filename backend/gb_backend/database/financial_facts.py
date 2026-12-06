@@ -25,14 +25,18 @@ def read_facts(db, isins, start, end):
     marks = ','.join('?' for _ in isins)
     datasets = ','.join('?' for _ in DATASETS)
     rows = db.execute(f"""SELECT isin,source,dataset,metric,period,observed_at,published_day,
-                                 version,value,unit FROM facts
+                                 version,value,unit,rowid FROM facts
         WHERE isin IN ({marks}) AND period BETWEEN ? AND ? AND dataset IN ({datasets}) AND context=''
-        ORDER BY isin,dataset,metric,period,observed_at,version LIMIT 10001""",
+        ORDER BY isin,dataset,metric,period,observed_at,rowid LIMIT 10001""",
         (*isins, start, end, *DATASETS)).fetchall()
     if not 1 <= len(rows) <= 10000:
         raise ValueError("Select a nonempty financial batch of at most 10000 facts")
-    result = []
-    for isin, source, dataset, metric, period, observed, published, version, value, unit in rows:
+    # Older normalizer versions retained duplicate scalar observations when
+    # only a filing's XBRL attachment changed. Replay the earliest retained
+    # source version for identical evidence, never invent a new version or
+    # silently select a value when the same observation has conflicting facts.
+    result = {}
+    for isin, source, dataset, metric, period, observed, published, version, value, unit, rowid in rows:
         if source != ('nse' if dataset == 'ownership' else 'yahoo'):
             raise ValueError("Unexpected financial source")
         if not isinstance(metric, str) or not 1 <= len(metric) <= 128 or not re.fullmatch('[0-9a-f]{64}', version):
@@ -41,10 +45,19 @@ def read_facts(db, isins, start, end):
         if not number.is_finite() or (published and iso_day(published) < iso_day(period)):
             raise ValueError("Invalid financial evidence")
         timestamp = stamp(observed, max(period, published or period))
-        result.append(dict(isin=isin, source=source, dataset=dataset, metric=metric, period=period,
-                           observed_at=timestamp, published_day=published, version=version,
-                           value=str(number), unit=unit))
-    return result
+        fact=dict(isin=isin, source=source, dataset=dataset, metric=metric, period=period,
+                  observed_at=timestamp, published_day=published, version=version,
+                  value=str(number), unit=unit)
+        key=(isin,dataset,metric,period,timestamp)
+        prior=result.get(key)
+        if prior is not None:
+            _,old=prior
+            if (old["source"],Decimal(old["value"]),old["unit"],old["published_day"]) != (source,number,unit,published):
+                raise ValueError("Conflicting financial observations at the same acquisition time")
+            if rowid>=prior[0]:
+                continue
+        result[key]=(rowid,fact)
+    return [fact for _,fact in result.values()]
 
 
 def insert_facts(c, rows):

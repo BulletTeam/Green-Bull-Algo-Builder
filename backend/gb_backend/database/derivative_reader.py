@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from .derivative_identity import ARCHIVES,INDICES,INSTRUMENTS,integer
-from .derivative_plans import completed_range,epoch_bounds
+from .derivative_plans import completed_range,epoch_bounds,verify_future_contract_evidence
 from .reference_plans import digest,hash_text
 from .market_inspector import calendar_rows
 from .derivative_quality import summarize
@@ -221,6 +221,25 @@ def _job_rows(c,identity,scope):
                 coverage_verified=False,acquisition_cutoff_applied=False)
 
 
+def _future_evidence(c,identity,scope):
+    if identity["archive"]!="dhan" or identity["instrument_kind"] not in ("FUTIDX","FUTSTK"):
+        return dict(state="not_applicable",items=[],exchange_verified=False)
+    rows=q(c,"""SELECT source_scope->'future_contract_evidence'
+        FROM gb_market.derivative_batches
+        WHERE series_id=:sid AND source_scope ? 'future_contract_evidence'
+        ORDER BY jsonb_array_length(source_scope->'future_contract_evidence') DESC,imported_at DESC,digest DESC
+        LIMIT 1""",sid=identity["series_id"]).scalar_one_or_none()
+    if rows is None:
+        return dict(state="not_retained",items=[],exchange_verified=False)
+    verify_future_contract_evidence(identity,rows,datetime.now(timezone.utc))
+    cutoff=datetime.fromisoformat(scope["as_of"]) if scope["as_of"] else None
+    entries=[entry for entry in rows if cutoff is None or
+             datetime.fromisoformat(entry["evidence"]["source"]["observed_at"])<=cutoff]
+    return dict(state="provider_master_observed" if entries else "not_observed_at_cutoff",
+                items=entries,exchange_verified=False,
+                note="Observed provider master snapshots only. No inference of earlier contract terms or listing inception.")
+
+
 def inspect(pool,body):
     require_reader(pool)
     scope=read_scope(body)
@@ -233,9 +252,11 @@ def inspect(pool,body):
         if len(rows)>MAX_SUMMARY_ROWS:raise ValueError("archive summary row bound exceeded")
         cal=calendar_rows(c,scope["first"],scope["last"])
         jobs=_job_rows(c,identity,scope)
+        future_contract_evidence=_future_evidence(c,identity,scope)
         read_at=q(c,"SELECT now()").scalar_one().isoformat()
     quality=summarize(identity,dates,rows,cal)
-    return seal(dict(scope=scope,identity=identity,quality=quality,jobs=jobs,read_at=read_at,
+    return seal(dict(scope=scope,identity=identity,quality=quality,jobs=jobs,
+                     future_contract_evidence=future_contract_evidence,read_at=read_at,
                      **identity_flags(identity),snapshot_atomic=True,
                      limitations=["Archived observations only; no live order or execution authority.",
                         "Dhan rolling relative strikes and legacy futures proxy rows are never treated as exact contracts.",

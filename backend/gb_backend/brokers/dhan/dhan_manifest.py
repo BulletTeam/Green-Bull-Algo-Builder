@@ -5,7 +5,10 @@ import argparse
 import csv
 import datetime as dt
 import io
+import hashlib
 import json
+import re
+from decimal import Decimal, InvalidOperation
 import os
 import sqlite3
 from pathlib import Path
@@ -28,6 +31,67 @@ def valid_security_id(sid):
     return isinstance(sid,str) and 1<=len(sid)<=20 and sid.isascii() and sid.isdecimal() and int(sid)>0
 
 
+MAX_FUTURE_REVISIONS = 64
+
+
+def future_terms(evidence):
+    return tuple(evidence[k] for k in ('exchange_segment','security_id','instrument',
+                                      'underlying_security_id','expiry'))
+
+
+def validate_future_evidence(evidence,spec,*,now=None):
+    """Observed provider-master evidence only, never historical exchange certification."""
+    keys={'exchange_segment','security_id','instrument','underlying_security_id',
+          'underlying_symbol','symbol','expiry','lot_size','source'}
+    if not isinstance(evidence,dict) or set(evidence)!=keys:
+        raise ValueError('invalid future master evidence')
+    if spec.get('instrument') not in ('FUTIDX','FUTSTK') or (
+            evidence['exchange_segment'],evidence['security_id'],evidence['instrument'])!=(
+            spec.get('exchangeSegment'),str(spec.get('securityId')),spec.get('instrument')):
+        raise ValueError('future master evidence scope mismatch')
+    if evidence['exchange_segment'] not in ('NSE_FNO','BSE_FNO') or not all(
+            valid_security_id(evidence[k]) for k in ('security_id','underlying_security_id')):
+        raise ValueError('invalid future master identity')
+    for key in ('symbol','underlying_symbol'):
+        value=evidence[key]
+        if not isinstance(value,str) or not 1<=len(value)<=160 or any(ord(ch)<32 for ch in value):
+            raise ValueError('invalid future symbol')
+    expiry=dt.date.fromisoformat(evidence['expiry'])
+    if expiry.isoformat()!=evidence['expiry']:
+        raise ValueError('invalid future expiry')
+    lot=evidence['lot_size']
+    if lot is not None and (type(lot) is not int or not 1<=lot<=1000000):
+        raise ValueError('invalid observed future lot')
+    source=evidence['source']
+    if not isinstance(source,dict) or set(source)!={'kind','url','sha256','observed_at'}:
+        raise ValueError('invalid future master provenance')
+    if (source['kind'],source['url']) not in (('provider_csv',URL),('local_csv',None)):
+        raise ValueError('invalid future master source')
+    if not isinstance(source['sha256'],str) or not re.fullmatch('[0-9a-f]{64}',source['sha256']):
+        raise ValueError('invalid future master digest')
+    acquired=dt.datetime.fromisoformat(source['observed_at'])
+    if (acquired.utcoffset() is None or acquired!=acquired.astimezone(dt.timezone.utc)
+            or acquired.astimezone(dt.timezone.utc).isoformat()!=source['observed_at']
+            or acquired>(now or dt.datetime.now(dt.timezone.utc))
+            or acquired.astimezone(ZoneInfo('Asia/Kolkata')).date()>expiry):
+        raise ValueError('invalid future master acquisition time')
+    return evidence
+
+
+def evidence_digest(evidence):
+    raw=json.dumps(evidence,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def observed_lot(value):
+    if value is None or value=='':return None
+    try:n=Decimal(str(value))
+    except (InvalidOperation,ValueError):raise ValueError('invalid future lot') from None
+    if not n.is_finite() or not 1<=n<=1000000 or n!=n.to_integral_value():
+        raise ValueError('invalid future lot')
+    return int(n)
+
+
 def parse(text):
     reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
     if not REQUIRED <= set(reader.fieldnames or []):
@@ -36,7 +100,7 @@ def parse(text):
             for row in reader]
 
 
-def build(rows, equities, today, start, stock_options=False, band=3):
+def build(rows, equities, today, start, stock_options=False, band=3, *, source=None):
     if not 0 <= band <= 3 or start > today:
         raise ValueError('invalid band or date')
     bases = {}
@@ -60,7 +124,7 @@ def build(rows, equities, today, start, stock_options=False, band=3):
         ex,sid,kind = (row[k] for k in ('EXCH_ID','SECURITY_ID','INSTRUMENT'))
         if ex in ('NSE','BSE') and kind in ('OPTIDX','OPTSTK','FUTIDX','FUTSTK') and valid_security_id(sid):
             signature = (sid,kind,row['UNDERLYING_SECURITY_ID'],norm(row['UNDERLYING_SYMBOL']),
-                         row['SM_EXPIRY_DATE'][:10],row['SYMBOL_NAME'])
+                         row['SM_EXPIRY_DATE'][:10],row['SYMBOL_NAME'],row.get('LOT_SIZE') or '')
             contracts.setdefault((ex,int(sid)),set()).add(signature)
     manifest, eligible, option_flags, rejected = [], set(), set(), 0
     def add(endpoint, spec, first=start, end=None):
@@ -99,9 +163,22 @@ def build(rows, equities, today, start, stock_options=False, band=3):
             if expiry >= today:
                 # Start with recent history; actual contract inception may be later.
                 first = max(start, today - dt.timedelta(days=90))
-                add('intraday', {'securityId': sid, 'exchangeSegment': ex+'_FNO',
-                                 'instrument': kind, 'interval': '1', 'oi': True},
-                    first, expiry + dt.timedelta(days=1))
+                spec={'securityId':sid,'exchangeSegment':ex+'_FNO',
+                      'instrument':kind,'interval':'1','oi':True}
+                evidence=None
+                if source is not None:
+                    try:
+                        evidence=validate_future_evidence(dict(
+                            exchange_segment=spec['exchangeSegment'],security_id=sid,instrument=kind,
+                            underlying_security_id=key[1],underlying_symbol=base['SYMBOL_NAME'],
+                            symbol=row['SYMBOL_NAME'],expiry=expiry.isoformat(),
+                            lot_size=observed_lot(row.get('LOT_SIZE')),source=dict(source)),spec)
+                    except (ValueError,TypeError,OverflowError):
+                        rejected += 1
+                        continue
+                add('intraday',spec,first,expiry+dt.timedelta(days=1))
+                if evidence is not None:
+                    manifest[-1]['future_contract_evidence']=evidence
     for key, row in sorted(bases.items()):
         ex, sid = key
         index = row['INSTRUMENT'] == 'INDEX'
@@ -165,20 +242,33 @@ def main():
     with sqlite3.connect(HOME / 'gb_equity.db') as c:
         equities = dict(c.execute('SELECT isin,symbol FROM universe WHERE active=1'))
     if a.csv:
-        raw = a.csv.read_text(encoding='utf-8-sig')
+        raw = a.csv.read_bytes()
     else:
         import requests
         response = requests.get(URL, timeout=(10,120))
         response.raise_for_status()
-        raw = response.content.decode('utf-8-sig')
-    today = dt.datetime.now(ZoneInfo('Asia/Kolkata')).date()
-    new, stats = build(parse(raw), equities, today, a.start, a.stock_options, a.band)
+        raw = response.content
+    observed=dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    source=dict(kind='local_csv' if a.csv else 'provider_csv',url=None if a.csv else URL,
+                sha256=hashlib.sha256(raw).hexdigest(),observed_at=observed.isoformat())
+    today=observed.astimezone(ZoneInfo('Asia/Kolkata')).date()
+    new,stats=build(parse(raw.decode('utf-8-sig')),equities,today,a.start,a.stock_options,a.band,source=source)
     path = HOME / 'dhan_manifest.json'
     if path.exists():
         new = preserve_starts(new, json.loads(path.read_text()))
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(new, indent=2))
-    os.replace(tmp, path)
+    # Persist metadata before replacing the current manifest. The same lock
+    # protects the downloader and prevents an expiring contract from losing
+    # its only observed master row when the next CSV no longer contains it.
+    import fcntl
+    from . import dhan_ingest
+    with open(HOME/'.dhan_sync.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        c=dhan_ingest.connect(HOME/'gb_dhan.db')
+        try:dhan_ingest.persist_manifest_evidence(c,new)
+        finally:c.close()
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(new, indent=2))
+        os.replace(tmp, path)
     print(json.dumps(dict(stats, series=len(new))))
 
 

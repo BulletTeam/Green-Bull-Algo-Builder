@@ -1,7 +1,9 @@
 """Set-based immutable PostgreSQL import for bounded derivative archive plans."""
 from sqlalchemy import text
 
-from .derivative_plans import verify_plan
+from .derivative_plans import verify_plan,verify_future_contract_evidence
+from gb_backend.brokers.dhan.dhan_manifest import future_terms
+from datetime import datetime,timezone
 from .reference_plans import canonical
 
 LOCK=573418684
@@ -76,6 +78,31 @@ def _insert_verify(c,insert,verify,rows,series_id,batch):
             raise ValueError("conflicting derivative evidence; transaction rolled back")
 
 
+def _verify_retained_future_contract(c,identity,entries):
+    if not entries:return
+    value=entries[0]["evidence"]
+    # Serialized by the existing archive advisory lock. Do not let a rebuilt
+    # SQLite archive overwrite an already retained provider contract mapping.
+    rows=q(c,"""SELECT DISTINCT ON (s.series_id) s.series_id,
+            b.source_scope->'future_contract_evidence' AS evidence,s.metadata
+        FROM gb_market.derivative_series s JOIN gb_market.derivative_batches b USING(series_id)
+        WHERE s.archive='dhan' AND s.segment=:seg
+          AND ltrim(s.metadata->>'security_id','0')=:sid
+          AND b.source_scope ? 'future_contract_evidence'
+        ORDER BY s.series_id,jsonb_array_length(b.source_scope->'future_contract_evidence') DESC,
+                 b.imported_at DESC,b.digest DESC LIMIT 65""",
+        seg=value["exchange_segment"],sid=str(int(value["security_id"]))).mappings().all()
+    if len(rows)>64:raise ValueError("future contract series bound exceeded")
+    for row in rows:
+        old=row["evidence"]
+        scoped=dict(identity,metadata=row["metadata"])
+        verify_future_contract_evidence(scoped,old,datetime.now(timezone.utc))
+        if future_terms(old[0]["evidence"])!=future_terms(value):
+            raise ValueError("conflicting retained future contract identity")
+        if row["series_id"]==identity["series_id"] and entries[:len(old)]!=old:
+            raise ValueError("future contract evidence history is not append-only")
+
+
 def apply_plan(pool,plan,expected):
     info=verify_plan(plan)
     if pool.service!="ingest" or expected!=info["sha256"]:
@@ -85,6 +112,7 @@ def apply_plan(pool,plan,expected):
         q(c,"SELECT pg_advisory_xact_lock(:lock)",lock=LOCK)
         if q(c,"SELECT 1 FROM gb_market.derivative_batches WHERE digest=:d",d=expected).scalar():
             return dict(info,state="already_imported")
+        _verify_retained_future_contract(c,identity,plan["scope"].get("future_contract_evidence"))
         payload=canonical([identity])
         q(c,SERIES_INSERT,rows=payload)
         if q(c,SERIES_VERIFY,rows=payload).scalar_one()!=1:

@@ -98,4 +98,23 @@ class ManifestTests(unittest.TestCase):
         matching=dict(future,start='2026-09-01')
         self.assertEqual(preserve_starts([dict(future)],[matching])[0]['start'],'2026-09-01')
 
+
+    def test_futures_metadata_only_from_observed_master(self):
+        source=dict(kind='provider_csv',url='https://images.dhan.co/api-data/api-scrip-master-detailed.csv',
+                    sha256='a'*64,observed_at='2026-11-30T12:00:00+00:00')
+        self.rows[-1]['LOT_SIZE']='65.0'
+        result,_=build(self.rows,{'ISIN1':'ABC'},self.today,self.start,source=source)
+        future=next(x for x in result if x['spec']['instrument']=='FUTSTK')
+        evidence=future['future_contract_evidence']
+        self.assertEqual((evidence['security_id'],evidence['underlying_security_id'],evidence['expiry'],evidence['lot_size']),
+                         ('32','20','2026-12-31',65))
+        self.assertEqual(evidence['source'],source)
+        self.assertNotIn('future_contract_evidence',future['spec'])
+        self.rows[-1].pop('LOT_SIZE')
+        result,_=build(self.rows,{'ISIN1':'ABC'},self.today,self.start,source=source)
+        self.assertIsNone(next(x for x in result if x['spec']['instrument']=='FUTSTK')['future_contract_evidence']['lot_size'])
+        self.rows[-1]['LOT_SIZE']='1.5'
+        result,_=build(self.rows,{'ISIN1':'ABC'},self.today,self.start,source=source)
+        self.assertFalse(any(x['spec']['instrument']=='FUTSTK' for x in result))
+
 if __name__=='__main__': unittest.main()

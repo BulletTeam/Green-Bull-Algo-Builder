@@ -118,6 +118,14 @@ def initial_state(settings):
     return dict(version=1,settings_digest=reference_plans.digest(settings),next_lane=0,lanes={})
 
 
+def previous_settings(settings):
+    """Only the explicitly supported base-to-all-derivatives extension."""
+    base=[x for x in settings["datasets"] if x in BASE_LANES]
+    if base and all(x in settings["datasets"] for x in DERIVATIVE_LANES):
+        return dict(settings,datasets=base)
+    return None
+
+
 def validate_state(state,settings):
     if state is None:return initial_state(settings)
     if not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"} or state["version"]!=1:
@@ -125,10 +133,10 @@ def validate_state(state,settings):
     if state["settings_digest"]!=reference_plans.digest(settings):
         # The one supported configuration extension retains all old lane
         # cursors and is recoverable if the process stops after config rename.
-        old_settings=dict(settings,datasets=[x for x in settings["datasets"] if x in BASE_LANES])
-        if (not all(x in settings["datasets"] for x in DERIVATIVE_LANES)
-                or not old_settings["datasets"]
+        old_settings=previous_settings(settings)
+        if (old_settings is None
                 or state["settings_digest"]!=reference_plans.digest(old_settings)
+                or not isinstance(state["lanes"],dict)
                 or not set(state["lanes"])<=set(old_settings["datasets"])):
             raise ValueError("configuration changed; explicit checkpoint reset required")
         state=dict(state,settings_digest=reference_plans.digest(settings))
@@ -305,11 +313,21 @@ def finished_delay(lane):
 def restore_checkpoint(pool,settings):
     """PostgreSQL receipt is authoritative; legacy/local state is a replay hint only."""
     from sqlalchemy import text
-    with pool.transaction() as c:
-        checkpoint=c.execute(text("""SELECT scope->'checkpoint' FROM gb_market.sync_run_receipts
+    statement=text("""SELECT scope->'checkpoint' FROM gb_market.sync_run_receipts
             WHERE scope->>'checkpoint_settings'=:digest AND scope ? 'checkpoint'
-            ORDER BY finished_at DESC,run_id DESC,sequence DESC LIMIT 1"""),
-            {"digest":reference_plans.digest(settings)}).scalar_one_or_none()
+            ORDER BY finished_at DESC,run_id DESC,sequence DESC LIMIT 1""")
+    with pool.transaction() as c:
+        checkpoint=c.execute(statement,{"digest":reference_plans.digest(settings)}).scalar_one_or_none()
+        if checkpoint is None:
+            previous=previous_settings(settings)
+            if previous is not None:
+                # Enabling derivatives changes the configuration digest.
+                # Recover the prior durable cursor, not a possibly stale local
+                # hint. Once a new-config receipt exists it always wins, even
+                # if that receipt is an explicit manual reset.
+                checkpoint=c.execute(statement,{"digest":reference_plans.digest(previous)}).scalar_one_or_none()
+                if checkpoint is not None:
+                    checkpoint=validate_state(checkpoint,previous)
     return validate_state(checkpoint,settings)
 
 
@@ -331,8 +349,11 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
             i=(state["next_lane"]+offset)%len(names);lane=names[i]
             item=states.get(lane)
             if item and item["next_at"]>epoch:continue
-            if lane in ("daily_recent","daily_history","financial") and "catalog" not in states:
-                continue
+            if lane in ("daily_recent","daily_history","financial"):
+                # A failed/paused catalog attempt is not a registered catalog.
+                # Independent calendar/derivative lanes can still make progress.
+                if states.get("catalog",{}).get("last_state") not in ("imported","already_imported"):
+                    continue
             eligible.append((i,lane));break
         if not eligible:break
         i,lane=eligible[0]
@@ -399,6 +420,7 @@ def main(argv=None):
         settings=config(read_private(config_path),today)
         if a.command=="status":
             print(json.dumps(dict(settings=settings,checkpoint=validate_state(read_private(path),settings),
+                                  checkpoint_authority="local_hint_only",
                                   paused=(home/".pg_archive_sync.pause").exists() or (home/".central_sync.pause").exists()),sort_keys=True))
             return 0
         with worker_lock(home/".pg_archive_sync.lock"):
