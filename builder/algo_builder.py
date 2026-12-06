@@ -816,20 +816,52 @@ def eval_slot(S, sl, n):
     raise ValueError("অজানা অপারেটর: %s" % op)
 
 
-def eval_cond(S, slots, n):
-    acc = None
-    for sl in slots:
-        if not sl.get("on", True):
-            continue
-        v = eval_slot(S, sl, n)
-        if acc is None:
-            acc = v
-        elif sl.get("join", "AND") == "OR":
-            acc = acc | v
-        else:
-            acc = acc & v
-    return acc
+def validate_condition_groups(slots):
+    """Explicit parentheses on existing ordered slots; legacy rows stay flat.
 
+    group_open/group_close are counts before/after a row. Disabled rows
+    may not carry parentheses, since disabling a rule must never silently
+    move a group boundary. The first row in each group has no left operand.
+    """
+    depth=0
+    for sl in slots:
+        if not isinstance(sl,dict):
+            raise ValueError("Invalid condition row")
+        opening=sl.get("group_open",0);closing=sl.get("group_close",0)
+        if type(opening) is not int or type(closing) is not int or not 0<=opening<=8 or not 0<=closing<=8:
+            raise ValueError("Condition parentheses must be integers from 0 to 8")
+        if sl.get("join","AND") not in ("AND","OR"):
+            raise ValueError("Invalid condition join")
+        if not sl.get("on",True):
+            if opening or closing:raise ValueError("Disabled condition cannot carry parentheses")
+            continue
+        depth+=opening
+        if depth>8:raise ValueError("Condition group depth exceeds eight")
+        depth-=closing
+        if depth<0:raise ValueError("Unmatched closing condition parenthesis")
+    if depth:raise ValueError("Unclosed condition group")
+
+
+def eval_cond(S, slots, n):
+    validate_condition_groups(slots)
+    acc=None
+    stack=[]
+    def combine(left,right,join):
+        if left is None:return right
+        return left|right if join=="OR" else left&right
+    for sl in slots:
+        if not sl.get("on",True):
+            continue
+        join=sl.get("join","AND")
+        for _ in range(sl.get("group_open",0)):
+            stack.append((acc,join))
+            acc=None
+            join="AND"
+        acc=combine(acc,eval_slot(S,sl,n),join)
+        for _ in range(sl.get("group_close",0)):
+            previous,join=stack.pop()
+            acc=combine(previous,acc,join)
+    return acc
 
 # =====================================================================
 #  ডিফল্ট সেটিংস
@@ -1008,13 +1040,18 @@ def entry_window_minute(value):
 def case_entry_bounds(G,cs):
     """Inclusive Case cutoff. Unset fields retain the original trigger window."""
     mode=cs["trigger"]
-    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
-    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
-    if mode=="both":start=max(start,hm(cs["entry_time"]))
-    if mode=="cond" and cs.get("entry_start"):
-        start=max(start,entry_window_minute(cs["entry_start"]))
+    start=entry_window_minute(cs["entry_time"]) if mode=="time" else entry_window_minute(G["win_from"])
+    square=entry_window_minute(G["sqoff"])
+    end=square-1 if mode=="time" else min(entry_window_minute(G["win_to"]),square-1)
+    if mode=="both":start=max(start,entry_window_minute(cs["entry_time"]))
+    if cs.get("entry_start"):
+        specified=entry_window_minute(cs["entry_start"])
+        # A time-only trigger cannot be shifted to a different clock time.
+        if mode=="time" and start<specified:
+            return specified,min(end,start-1)
+        start=max(start,specified)
     if cs.get("entry_end"):
-        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+        end=min(end,entry_window_minute(cs["entry_end"]))
     return start,end
 
 
@@ -1029,8 +1066,12 @@ def norm_settings(inp):
     for i, c in enumerate(cases):
         dc = default_case(i + 1)
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
-        for part in ("entry", "exit"):
-            m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        for part in ("entry","exit"):
+            supplied=c.get(part,dc[part])
+            if not isinstance(supplied,list) or any(not isinstance(row,dict) for row in supplied):
+                raise ValueError("Invalid condition list")
+            m[part]=[deep_merge(slot(),row) for row in supplied]
+            validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
@@ -1043,10 +1084,9 @@ def norm_settings(inp):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
-        if m.get("trigger") not in ("cond", "time", "both"):
-            m["trigger"] = "cond"
-        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
-            m["entry_time"] = "09:20"
+        if m.get("trigger") not in ("cond","time","both"):
+            raise ValueError("Invalid case trigger")
+        entry_window_minute(m["entry_time"])
         bk = deep_merge(dc["basket"], m.get("basket") or {})
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
@@ -1088,10 +1128,9 @@ def norm_settings(inp):
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
-        if c.get("entry_start") or c.get("entry_end"):
-            start,end=case_entry_bounds(G,c)
-            if c["on"] and start>end:
-                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
+        start,end=case_entry_bounds(G,c)
+        if c["on"] and start>end:
+            raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
@@ -1119,10 +1158,17 @@ def norm_settings(inp):
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
                 if s["r"] not in SRC_IDS:
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
-                for k in ("ls", "rs"):
-                    s[k] = max(int(float(s.get(k, 0))), 0)
-                s["mul"] = float(s["mul"])
-                s["num"] = float(s["num"])
+                if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
+                    raise ValueError("Invalid condition operator")
+                for k in ("ls","rs"):
+                    v=float(s.get(k,0))
+                    if not math.isfinite(v) or v<0 or int(v)!=v:
+                        raise ValueError("Condition shift must be a nonnegative integer")
+                    s[k]=int(v)
+                s["mul"]=float(s["mul"])
+                s["num"]=float(s["num"])
+                if not all(math.isfinite(s[k]) for k in ("mul","num")):
+                    raise ValueError("Condition values must be finite")
     return st
 
 
@@ -17312,13 +17358,30 @@ function srcSel(path, noNumber) {
   return s;
 }
 
+function conditionGroupSummary(list) {
+  let depth=0, expression='', count=0;
+  for(let i=0;i<list.length;i++){
+    const sl=list[i],a=sl.group_open??0,b=sl.group_close??0;
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<0||a>8||b>8)return {error:'Invalid parentheses count'};
+    if(!sl.on){if(a||b)return {error:'Clear parentheses on disabled rule '+(i+1)};continue;}
+    if(count++)expression+=' '+sl.join+' ';
+    depth+=a;
+    if(depth>8)return {error:'Maximum group depth is eight'};
+    expression+='('.repeat(a)+'#'+(i+1)+')'.repeat(b);
+    depth-=b;
+    if(depth<0)return {error:'Unmatched closing parenthesis on rule '+(i+1)};
+  }
+  if(depth)return {error:'Unclosed condition group'};
+  return {expression:expression||'No enabled conditions'};
+}
+
 function condRow(cpath, list, i, cname, part) {
   const p = cpath + '.' + i, sl = list[i];
   const tag = cname + ' ' + part + '#' + (i + 1);
   const row = h('div', {class: 'cond' + (sl.on ? '' : ' off')});
   const on = chkCtl(p + '.on', () => renderBuild());
-  const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']]); join.className = 'jn';
-  if (i === 0) join.style.visibility = 'hidden';
+  const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
+  if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
   const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
@@ -17331,8 +17394,16 @@ function condRow(cpath, list, i, cname, part) {
     if (!isNum) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
     r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
   }
+  const bracket=(key,mark)=>{
+    const ctl=h('select',{'aria-label':tag+' '+key});
+    for(let n=0;n<=8;n++)ctl.append(h('option',{value:n},n?mark.repeat(n):'None'));
+    ctl.value=String(sl[key]??0);
+    ctl.addEventListener('change',()=>{setp(p+'.'+key,Number(ctl.value));renderBuild();});
+    return ctl;
+  };
   r3.append(h('button', {class: 'btn d s', on: {click: () => { list.splice(i, 1); persist(); renderBuild(); }}}, '✕'));
-  row.append(h('div', {class: 'r1'}, on, join, L), h('div', {class: 'r1'}, op, noR ? null : R), r3);
+  row.append(h('div',{class:'r1'},on,join,L),h('div',{class:'r1'},op,noR?null:R),r3,
+    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))));
   return row;
 }
 
@@ -17340,7 +17411,9 @@ function condBlock(ci, part, title, hint) {
   const c = S.cases[ci], list = c[part], cpath = 'cases.' + ci + '.' + part;
   const wrap = h('div', {style: 'flex:1 1 100%;display:flex;flex-direction:column;gap:6px'});
   wrap.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, title), h('span', {}, hint)));
-  list.forEach((_, i) => wrap.append(condRow(cpath, list, i, c.name, part === 'entry' ? 'Entry' : 'Exit')));
+  const grouped=conditionGroupSummary(list);
+  wrap.append(h('div',{class:grouped.error?'warn':'note',role:'status'},grouped.error||('Rule order: '+grouped.expression+' · explicit groups; ungrouped joins evaluate left to right.')));
+  list.forEach((_,i)=>wrap.append(condRow(cpath,list,i,c.name,part==='entry'?'Entry':'Exit')));
   wrap.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => {
     list.push(merge(META.slot, {join: part === 'exit' ? 'OR' : 'AND'})); persist(); renderBuild(); }}}, '＋ শর্ত যোগ'));
   return wrap;
