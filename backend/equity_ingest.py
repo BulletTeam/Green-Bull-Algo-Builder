@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS daily_bars (
  volume REAL, adjusted_close REAL, dividend REAL, split REAL,
  fetched_at TEXT NOT NULL, PRIMARY KEY(isin,day,source)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS daily_price_basis (
+ isin TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL CHECK(source='yahoo'),
+ fetched_at TEXT NOT NULL, basis TEXT NOT NULL CHECK(basis='auto_adjust_false'),
+ PRIMARY KEY(isin,day,source)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS daily_fetch_requests (
+ isin TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL CHECK(source='yahoo'),
+ fetched_at TEXT NOT NULL, request_json TEXT NOT NULL,
+ PRIMARY KEY(isin,day,source,fetched_at)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS snapshots (
  isin TEXT NOT NULL, dataset TEXT NOT NULL, observed_on TEXT NOT NULL,
  source TEXT NOT NULL, payload TEXT NOT NULL, fetched_at TEXT NOT NULL,
@@ -113,34 +123,101 @@ def number(x):
     except (TypeError,ValueError):
         return None
 
-def save_prices(c, isin, ticker, full=False):
+def retry_history(ticker, options, check, *, attempts=3, sleep=time.sleep):
+    """Bounded retries for transport failures only; rate limits propagate."""
+    import requests
+    if type(attempts) is not int or not 1<=attempts<=3:raise ValueError("invalid retry attempts")
+    for attempt in range(attempts):
+        check()
+        try:
+            return ticker.history(interval="1d",auto_adjust=False,actions=True,raise_errors=True,timeout=30,**options)
+        except (TimeoutError,ConnectionError,requests.exceptions.Timeout,requests.exceptions.ConnectionError):
+            if attempt+1==attempts:raise
+            check();sleep(2**attempt)
+
+
+def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=None, sleep=time.sleep):
+    from gb_backend.reliability.guardian import ingestion_guard
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+    from gb_backend.market_data.observation_gaps import classify_reviewed_gap
+    db_path=c.execute("PRAGMA database_list").fetchone()[2]
+    home=Path(db_path).parent if db_path else HOME
+    def check():
+        reason=ingestion_guard(home) if can_continue is None else (None if can_continue() else "paused")
+        if reason:
+            print("Equity acquisition stopped:",reason,flush=True)
+            raise InterruptedError(reason)
+    check()
     last = c.execute("SELECT max(day) FROM daily_bars WHERE isin=? AND source='yahoo'",(isin,)).fetchone()[0]
     # Re-fetch an overlapping range for corrections. A weekly max-history
     # reconciliation also recovers older holes; official session auditing is separate.
     opts = {"period":"max"} if full or not last else {
         "start":(dt.date.fromisoformat(last)-dt.timedelta(days=14)).isoformat()}
-    frame = ticker.history(interval="1d",auto_adjust=False,actions=True,
-                           raise_errors=True,**opts)
+    today=dt.datetime.now(IST).date()
+    if "start" in opts:opts["end"]=today.isoformat()
+    if repair_day is not None:
+        day=dt.date.fromisoformat(repair_day)
+        if full or day>=today or day.isoformat()!=repair_day:raise ValueError("invalid repair date")
+        opts={"start":repair_day,"end":(day+dt.timedelta(days=1)).isoformat()}
+    frame=retry_history(ticker,opts,check,sleep=sleep)
     if frame.empty:
         raise ValueError("provider returned no price rows")
-    stamp = now()
-    rows = []
-    for index, r in frame.iterrows():
+    stamp=dt.datetime.now(IST).isoformat(timespec="microseconds")
+    rows=[];seen=set()
+    for index,r in frame.iterrows():
         day = index.date().isoformat()
-        if day >= stamp[:10] and dt.datetime.now(IST).hour < 18:
-            continue
+        if day>=today.isoformat() or ("start" in opts and not opts["start"]<=day<opts["end"]):continue
+        if day in seen:raise ValueError("duplicate provider day")
+        seen.add(day)
         o,h,l,cl = (number(r.get(k)) for k in ("Open","High","Low","Close"))
         if None in (o,h,l,cl) or min(o,h,l,cl)<=0 or h<max(o,cl,l) or l>min(o,cl):
             continue
-        v = number(r.get("Volume"))
-        if v is not None and v < 0:
-            continue
-        rows.append((isin,day,"yahoo",o,h,l,cl,v,number(r.get("Adj Close")),
-                     number(r.get("Dividends")),number(r.get("Stock Splits")),stamp))
+        v=number(r.get("Volume"))
+        if v is not None and (v<0 or not v.is_integer() or v>9223372036854775807):continue
+        adjusted=number(r.get("Adj Close"));dividends=number(r.get("Dividends"));splits=number(r.get("Stock Splits"))
+        if adjusted is not None and adjusted<=0:continue
+        if any(x is not None and x<0 for x in (dividends,splits)):continue
+        rows.append((isin,day,"yahoo",o,h,l,cl,v,adjusted,dividends,splits,stamp))
     if not rows:
         raise ValueError("no valid completed candles")
+    check()
+    request=json.dumps(dict(opts,interval="1d",auto_adjust=False),sort_keys=True,separators=(",",":"))
     with c:
-        c.executemany("INSERT OR REPLACE INTO daily_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        c.executemany("INSERT OR REPLACE INTO daily_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",rows)
+        c.executemany("INSERT OR REPLACE INTO daily_price_basis VALUES (?,?,?,?,?)",
+                      [(r[0],r[1],r[2],r[-1],"auto_adjust_false") for r in rows])
+        c.executemany("INSERT OR IGNORE INTO daily_fetch_requests VALUES (?,?,?,?,?)",
+                      [(r[0],r[1],r[2],r[-1],request) for r in rows])
+    # The existing daily scheduler reaches this path. Repair at most one
+    # audited, still-missing day per ordinary successful request.
+    gap_path=home/"gb_gaps.db"
+    if repair_day is None and not full and db_path and gap_path.is_file() and not gap_path.is_symlink():
+        from contextlib import closing
+        from gb_backend.database.reference_plans import calendar_plan
+        with closing(sqlite3.connect(gap_path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as gaps:
+            reviewed_table=gaps.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviewed_days'").fetchone()
+            candidates=gaps.execute("SELECT day FROM gaps WHERE provider='yahoo' AND identity=? AND status='candidate' ORDER BY checked,day LIMIT 64",(isin,)).fetchall() if reviewed_table else []
+        for (day,) in candidates:
+            if day>=today.isoformat() or c.execute("SELECT 1 FROM daily_bars WHERE isin=? AND day=? AND source='yahoo'",(isin,day)).fetchone():continue
+            member=c.execute("""SELECT 1 FROM universe_history h JOIN universe u USING(isin)
+                WHERE h.isin=? AND h.observed_on=? AND h.active=1 AND u.active=1 AND h.symbol=u.symbol""",(isin,day)).fetchone()
+            if not member:continue
+            task="repair:"+day
+            previous=c.execute("SELECT last_attempt FROM sync_state WHERE isin=? AND dataset=?",(isin,task)).fetchone()
+            if previous and (dt.datetime.now(IST)-dt.datetime.fromisoformat(previous[0])).total_seconds()<3600:continue
+            plan=calendar_plan(gap_path,day,day,today=today)
+            calendar={(r["segment"],r["trade_day"]):r for r in plan["observations"]}
+            reviewed=reviewed_calendar_day(calendar,"NSE_EQ",day)
+            if classify_reviewed_gap(reviewed,[],unit="session")["kind"]!="missing":continue
+            check()
+            try:
+                count=save_prices(c,isin,ticker,repair_day=day,can_continue=can_continue,sleep=sleep)
+                mark(c,isin,task,"ok",str(count))
+            except InterruptedError:raise
+            except Exception as exc:
+                mark(c,isin,task,"error",type(exc).__name__)
+                if "ratelimit" in type(exc).__name__.lower():raise
+            break
     return len(rows)
 
 def save_snapshot(c, isin, ticker, dataset):
@@ -178,6 +255,8 @@ def sync_equities(c, full=False, limit=0, fundamentals=True, delay=1.0):
                 else:
                     available = save_snapshot(c,isin,ticker,task)
                     mark(c,isin,task,"ok" if available else "unavailable")
+            except InterruptedError:
+                return
             except Exception as exc:
                 # Do not persist exception strings that can contain credentials or URLs.
                 mark(c,isin,task,"error",type(exc).__name__)

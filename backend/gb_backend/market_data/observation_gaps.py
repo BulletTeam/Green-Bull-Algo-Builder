@@ -2,6 +2,35 @@
 from collections import deque
 
 
+def classify_reviewed_gap(calendar, observed, *, unit="minute", provider_empty=False, stale=False):
+    """Classify observed coverage without treating unknown dates as trading days."""
+    from gap_recovery import compare_grid
+    if unit not in ("minute","session") or type(provider_empty) is not bool or type(stale) is not bool:
+        raise ValueError("invalid coverage classification")
+    got=set(observed)
+    if any(type(x) is not int or not 0<=x<(1440 if unit=="minute" else 1) for x in got):
+        raise ValueError("invalid observation bucket")
+    def ranges(values):
+        out=[]
+        for value in sorted(values):
+            if out and out[-1][1]==value:out[-1][1]+=1
+            else:out.append([value,value+1])
+        return out
+    state=calendar["status"]
+    if state=="unknown":
+        return dict(kind="unknown",unit=unit,expected=None,covered=None,missing_ranges=None,extra_ranges=None)
+    if state not in ("open","closed"):raise ValueError("invalid reviewed session status")
+    spans=calendar["spans"] if unit=="minute" else ([[0,1]] if state=="open" else [])
+    grid=compare_grid(spans,got)
+    missing=grid["missing"];extra=grid["extra"];covered=grid["covered"]
+    kind=("unexpected" if extra else "closed") if state=="closed" else (
+        "provider_empty" if missing and not covered and provider_empty else
+        "missing" if missing and not covered else "partial" if missing else
+        "unexpected" if extra else "stale" if stale else "observed")
+    return dict(kind=kind,unit=unit,expected=len(grid["expected"]),covered=len(covered),
+                missing_ranges=ranges(missing),extra_ranges=ranges(extra))
+
+
 class ObservationGaps:
     def __init__(self, interval_ms, limit=120):
         if type(interval_ms) is not int or interval_ms <= 0:

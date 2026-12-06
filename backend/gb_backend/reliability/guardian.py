@@ -72,6 +72,23 @@ def disk_probe(directory):
     except (OSError,ValueError):
         return result("unavailable",reason="disk_probe_unavailable")
 
+def ingestion_guard(home, reserve_bytes=1_000_000_000, *, volumes=(), free=None, paused=None):
+    """Shared stop decision for acquisition and archive writes; no data mutation."""
+    if type(reserve_bytes) is not int or reserve_bytes < 1_000_000_000:
+        raise ValueError("invalid storage reserve")
+    home=Path(home)
+    if (paused() if paused is not None else any((home/name).exists() for name in
+            (".central_sync.pause", ".pg_archive_sync.pause"))):
+        return "paused"
+    try:
+        available=free() if free is not None else min(shutil.disk_usage(p).free for p in (home,*volumes))
+        if type(available) is not int or available < reserve_bytes:
+            return "low_storage"
+    except OSError:
+        return "low_storage"
+    return None
+
+
 def memory_probe(path=Path("/proc/meminfo")):
     try:
         values={}

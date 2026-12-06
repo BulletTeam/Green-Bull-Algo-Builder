@@ -75,6 +75,51 @@ def instrument(isin,symbol):
     isin_valid(isin)
     if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol):raise ValueError("Invalid symbol")
     return {"instrument_id":str(uuid.uuid5(NAMESPACE,"NSE:"+isin)),"exchange":"NSE","canonical_key":isin,"symbol":symbol,"isin":isin}
+def validate_daily_request(window,day):
+    if not isinstance(window,dict) or window.get("interval")!="1d" or window.get("auto_adjust") is not False:
+        raise ValueError("invalid daily request evidence")
+    if set(window)=={"period","interval","auto_adjust"} and window["period"]=="max":return window
+    if set(window)!={"start","end","interval","auto_adjust"} or not iso_day(window["start"])<=iso_day(day)<iso_day(window["end"]):
+        raise ValueError("daily request window mismatch")
+    return window
+
+
+def daily_request_evidence(c,ids,first,last):
+    """Exact stored acquisition request metadata; legacy or ambiguous evidence is unknown."""
+    if not ids:return {}
+    rows=q(c,"""SELECT e.instrument_id,e.trade_day,e.observed_at,e.request_window,r.source_digest
+        FROM gb_market.sync_run_receipts r
+        CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN r.scope->>'kind'='daily_request_evidence'
+           THEN r.scope->'requests' ELSE '[]'::jsonb END) AS e(instrument_id uuid,trade_day date,observed_at timestamptz,request_window jsonb)
+        WHERE r.dataset='daily' AND r.scope->>'kind'='daily_request_evidence'
+          AND r.scope->>'first'<=:last AND r.scope->>'last'>=:first
+          AND e.instrument_id=ANY(:ids) AND e.trade_day BETWEEN CAST(:first AS date) AND CAST(:last AS date)
+          AND e.observed_at=(SELECT max(d.observed_at) FROM gb_market.daily_observations d
+            WHERE d.instrument_id=e.instrument_id AND d.trade_day=e.trade_day AND d.provider='yahoo' AND d.observed_at<=now())
+        ORDER BY r.finished_at,r.run_id""",ids=ids,first=first,last=last).mappings().all()
+    result={}
+    for r in rows:
+        key=(str(r["instrument_id"]),r["trade_day"].isoformat(),r["observed_at"].astimezone(dt.timezone.utc).isoformat())
+        value=dict(request_window=r["request_window"],source_digest=r["source_digest"])
+        if key in result and (result[key] is None or result[key]["request_window"]!=value["request_window"]):result[key]=None
+        else:result[key]=value
+    return result
+
+
+def write_daily_request_evidence(c,plan,source_digest):
+    requests=[]
+    for r in plan["observations"]:
+        if "request_window" not in r:continue
+        if r.get("price_basis")!="auto_adjust_false" or r["provider"]!="yahoo":raise ValueError("request basis mismatch")
+        requests.append(dict(instrument_id=r["instrument_id"],trade_day=r["trade_day"],observed_at=r["observed_at"],
+                             request_window=validate_daily_request(r["request_window"],r["trade_day"])))
+    if not requests:return
+    scope=dict(kind="daily_request_evidence",first=plan["start"],last=plan["end"],requests=requests)
+    q(c,"""INSERT INTO gb_market.sync_run_receipts(run_id,sequence,dataset,scope,state,observations,source_digest,started_at,finished_at)
+        VALUES(:run,0,'daily',CAST(:scope AS jsonb),'imported',:n,:digest,now(),now()) ON CONFLICT DO NOTHING""",
+        run=uuid.uuid5(NAMESPACE,"daily-request:"+source_digest),scope=json.dumps(scope,sort_keys=True),n=len(requests),digest=source_digest)
+
+
 def read_plan(path,kind,isins=(),start=None,end=None):
     path=Path(path).expanduser()
     if path.is_symlink() or not path.is_file():raise ValueError("Missing or unsafe source")
@@ -105,13 +150,16 @@ def read_plan(path,kind,isins=(),start=None,end=None):
         if len({r["isin"] for r in result["instruments"]})!=len(rows):raise ValueError("Duplicate ISIN")
         if kind=="daily":
             result.update(start=start,end=end)
+            tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for ins in result["instruments"]:
-                rows=c.execute("""SELECT day,open,high,low,close,volume,fetched_at,adjusted_close,dividend,split FROM daily_bars
+                basis_sql=",(SELECT basis FROM daily_price_basis p WHERE p.isin=d.isin AND p.day=d.day AND p.source=d.source AND p.fetched_at=d.fetched_at)" if "daily_price_basis" in tables else ",NULL"
+                request_sql=",(SELECT request_json FROM daily_fetch_requests p WHERE p.isin=d.isin AND p.day=d.day AND p.source=d.source AND p.fetched_at=d.fetched_at)" if "daily_fetch_requests" in tables else ",NULL"
+                rows=c.execute("""SELECT day,open,high,low,close,volume,fetched_at,adjusted_close,dividend,split"""+basis_sql+request_sql+""" FROM daily_bars d
                   WHERE isin=? AND source='yahoo' AND day>=? AND day<=? ORDER BY day LIMIT ?""",
                   (ins["isin"],start,end,MAX_DAYS+1)).fetchall()
                 if len(rows)>MAX_DAYS:raise ValueError("Too many bars")
                 seen=set()
-                for day,o,h,l,cl,v,t,adjusted,dividends,splits in rows:
+                for day,o,h,l,cl,v,t,adjusted,dividends,splits,basis,request in rows:
                     d=iso_day(day)
                     if day in seen or not iso_day(start)<=d<=iso_day(end):raise ValueError("Invalid or duplicate day")
                     seen.add(day)
@@ -121,6 +169,12 @@ def read_plan(path,kind,isins=(),start=None,end=None):
                     item={"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)}
                     fields=source_fields(adjusted,dividends,splits)
                     if any(v is not None for v in fields.values()):item["source_fields"]=fields
+                    if basis is not None:
+                        if basis!="auto_adjust_false":raise ValueError("invalid price basis")
+                        item["price_basis"]=basis
+                    if request is not None:
+                        if basis is None:raise ValueError("request evidence without price basis")
+                        item["request_window"]=validate_daily_request(json.loads(request),day)
                     result["observations"].append(item)
     return result
 def report(plan):
@@ -143,6 +197,7 @@ def apply_plan(pool,plan,expected):
             financial_facts.insert_facts(c,plan["observations"])
         else:
             _insert_market_observations(c,plan)
+            if plan["kind"]=="daily":write_daily_request_evidence(c,plan,expected)
         q(c,"INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count) VALUES(:d,:k,:i,:n)",d=expected,k=plan["kind"],i=r["instruments"],n=r["observations"])
     return dict(r,state="imported")
 
@@ -161,7 +216,7 @@ def _insert_market_observations(c,plan):
     for i in range(0,len(plan["observations"]),500):
         batch=[]
         for row in plan["observations"][i:i+500]:
-            x={k:v for k,v in row.items() if k!="source_fields"};x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
+            x={k:row[k] for k in keys};x["instrument_id"]=uuid.UUID(x["instrument_id"]);x["trade_day"]=iso_day(x["trade_day"]);x["observed_at"]=dt.datetime.fromisoformat(x["observed_at"])
             for k in ("open","high","low","close"):x[k]=Decimal(x[k])
             batch.append(x)
         c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
@@ -198,6 +253,17 @@ def _insert_market_observations(c,plan):
               WHERE (d.adjusted_close,d.dividends,d.stock_splits)
                 IS NOT DISTINCT FROM (b.adjusted_close,b.dividends,b.stock_splits)"""),params).scalar_one()
             if matched!=len(extras):raise ValueError("Daily source field conflict; batch rolled back")
+        basis_rows=[]
+        for original,x in zip(plan["observations"][i:i+500],batch):
+            if "price_basis" not in original:continue
+            if original["price_basis"]!="auto_adjust_false" or x["provider"]!="yahoo":raise ValueError("Invalid price basis evidence")
+            basis_rows.append({**{k:str(x[k]) for k in ("instrument_id","trade_day","provider","observed_at")},"basis":original["price_basis"]})
+        if basis_rows:
+            records="""FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(instrument_id uuid,trade_day date,provider text,observed_at timestamptz,basis text)"""
+            params={"p":json.dumps(basis_rows)}
+            c.execute(text("INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis) SELECT b.* "+records+" ON CONFLICT DO NOTHING"),params)
+            matched=c.execute(text("SELECT count(*) "+records+" JOIN gb_market.daily_price_basis d USING(instrument_id,trade_day,provider,observed_at) WHERE d.basis=b.basis"),params).scalar_one()
+            if matched!=len(basis_rows):raise ValueError("Daily price basis conflict; batch rolled back")
 
 
 def coverage(pool):
@@ -208,8 +274,9 @@ def coverage(pool):
             min(trade_day) AS first_day,max(trade_day) AS last_day,max(observed_at) AS latest_fetch
             FROM gb_market.daily_observations WHERE provider='yahoo'""").mappings().one()
         last=q(c,"SELECT count(DISTINCT instrument_id) FROM gb_market.daily_observations WHERE provider='yahoo' AND trade_day=:d",d=row["last_day"]).scalar_one() if row["last_day"] else 0
+        basis=q(c,"SELECT count(*) FROM gb_market.daily_price_basis").scalar_one()
         batches=q(c,"SELECT kind,instrument_count,observation_count,created_at FROM gb_market.import_batches ORDER BY created_at DESC LIMIT 10").mappings().all()
-        return {"registered_instruments":total,"history_instruments":row["covered"],"observations":row["observations"],
+        return {"registered_instruments":total,"history_instruments":row["covered"],"observations":row["observations"],"explicit_price_basis_observations":basis,
             "first_day":str(row["first_day"]) if row["first_day"] else None,"last_day":str(row["last_day"]) if row["last_day"] else None,
             "latest_fetch":row["latest_fetch"].isoformat() if row["latest_fetch"] else None,"instruments_on_last_day":last,
             "batches":[{**dict(b),"created_at":b["created_at"].isoformat()} for b in batches],"live":False,
@@ -1117,9 +1184,10 @@ class MarketMixin:
             day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
             cutoff=dt.datetime.combine(day_limit,dt.time.min,tzinfo=IST)
             rows=q(c,"""SELECT DISTINCT ON (d.trade_day) d.trade_day,d.observed_at,d.open,d.high,d.low,d.close,d.volume,
-                  f.adjusted_close,f.dividends,f.stock_splits
+                  f.adjusted_close,f.dividends,f.stock_splits,b.basis
                 FROM gb_market.daily_observations d LEFT JOIN gb_market.daily_source_fields f
                 USING(instrument_id,trade_day,provider,observed_at)
+                LEFT JOIN gb_market.daily_price_basis b USING(instrument_id,trade_day,provider,observed_at)
                 WHERE d.instrument_id=:i AND d.provider='yahoo'
                   AND d.trade_day<:day_limit AND d.observed_at<=now()
                   AND (CAST(:cutoff AS timestamptz) IS NULL OR d.observed_at<:cutoff)
@@ -1128,13 +1196,15 @@ class MarketMixin:
         bars=[{"day":x["trade_day"].isoformat(),"fetched_at":x["observed_at"].isoformat(),
                **{k:str(x[k]) for k in ("open","high","low","close")},
                "volume":str(x["volume"]) if x["volume"] is not None else None,
+               "price_basis":x["basis"] or "unknown",
                **{k:str(x[k]) if x[k] is not None else None for k in ("adjusted_close","dividends","stock_splits")}}
               for x in reversed(rows)]
         from gb_backend.ai.prepared_math import PUBLIC_MATH,prepared_daily_metrics
         sample=bars[-MAX_BARS:]
         prepared=dict(metrics=prepared_daily_metrics(sample),chart_sma=PUBLIC_MATH.get("chart-sma-v1",sample,lambda:chart_sma_series(sample)))
         result.update(bars=bars,status="stored_history" if bars else "no_history",
-                      price_basis="provider_unadjusted_ohlc",
+                      price_basis=(bars[0]["price_basis"] if bars and len({b["price_basis"] for b in bars})==1 else "mixed" if bars else "unknown"),
+                      explicit_price_basis_observations=sum(b["price_basis"]!="unknown" for b in bars),
                       adjusted_close_observations=sum(b["adjusted_close"] is not None for b in bars),
                       adjusted_prices_reconstructed=False,**prepared)
         return result

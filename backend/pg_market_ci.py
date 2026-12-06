@@ -8,7 +8,7 @@ from sqlalchemy import text
 from starlette.testclient import TestClient
 from pg_identity import PgIdentity
 from desk_identity_api import create_app
-from pg_market import read_plan,report,apply_plan,coverage
+from pg_market import read_plan,report,apply_plan,coverage,_insert_market_observations,daily_request_evidence,write_daily_request_evidence
 from gb_ai_journal import snapshot
 from gb_history_batch import prepare as prepare_history, execute as execute_history
 from equity_ingest import SCHEMA
@@ -45,6 +45,49 @@ def exercise_market(pools,root):
     with reader.transaction() as c:
         assert c.execute(text("SELECT volume FROM gb_market.daily_observations WHERE trade_day='2026-01-06'")).scalar_one() is None
         assert c.execute(text("SELECT count(*) FROM gb_market.daily_source_fields")).scalar_one()==2
+    # Exercise new exact evidence in a rollback-only disposable savepoint, so
+    # subsequent independent schema/reference fixtures keep their baseline.
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO daily_price_basis VALUES(?,'2026-01-05','yahoo','2026-01-06T18:00:00+05:30','auto_adjust_false')",('INE000A01001',))
+        window=dict(period="max",interval="1d",auto_adjust=False)
+        c.execute("INSERT INTO daily_fetch_requests VALUES(?,'2026-01-05','yahoo','2026-01-06T18:00:00+05:30',?)",('INE000A01001',json.dumps(window)))
+    plan=read_plan(path,'daily',['INE000A01001'],'2026-01-05','2026-01-05')
+    source=report(plan)['sha256'];row=plan['observations'][0]
+    with pool.transaction() as c:
+        nested=c.begin_nested()
+        try:
+            for _ in range(2):
+                _insert_market_observations(c,plan);write_daily_request_evidence(c,plan,source)
+            assert c.execute(text("SELECT count(*) FROM gb_market.daily_price_basis")).scalar_one()==1
+            evidence=daily_request_evidence(c,[uuid.UUID(row['instrument_id'])],'2026-01-05','2026-01-05')
+            assert evidence[(row['instrument_id'],row['trade_day'],row['observed_at'])]==dict(request_window=window,source_digest=source)
+            assert c.execute(text("SELECT count(*) FROM gb_market.sync_run_receipts WHERE source_digest=:d"),dict(d=source)).scalar_one()==1
+            assert c.execute(text("SELECT d.close,f.adjusted_close FROM gb_market.daily_observations d JOIN gb_market.daily_source_fields f USING(instrument_id,trade_day,provider,observed_at) WHERE d.trade_day='2026-01-05'")).one()==(105,104)
+            from gb_backend.database.market_inspector import _read_equities
+            items=_read_equities(c,dict(first='2026-01-05',last='2026-01-05',isins=['INE000A01001']),{})
+            observed=items[0]['days'][0]['observation']
+            assert observed['price_basis']=='auto_adjust_false' and observed['acquisition_request']['request_window']==window
+            assert observed['close']!=observed['adjusted_close']
+            from central_archive_sync import config,initial_state,cycle,restore_checkpoint
+            from contextlib import contextmanager
+            from datetime import datetime,timezone
+            from pathlib import Path
+            class TransactionFixture:
+                service='ingest'
+                @contextmanager
+                def transaction(self):yield c
+            fixture=TransactionFixture();settings=config(dict(version=1,first='2026-01-01',datasets=['catalog'],reserve_bytes=10**9,steps_per_cycle=1),date(2026,12,6))
+            checkpoint=root/'a02-pg-checkpoint.json';state=initial_state(settings)
+            result=cycle(root,fixture,settings,state,checkpoint,clock=lambda:datetime(2026,12,6,tzinfo=timezone.utc),free=lambda:10**12,paused=lambda:False,plan_fn=lambda *a:({}, {},None),apply_fn=lambda *a:dict(state='already_imported',observations=1,sha256=source))
+            assert result[0]['state']=='already_imported';checkpoint.unlink();assert restore_checkpoint(fixture,settings)==state
+            # Guard before the write stops the real receipt/cursor path.
+            blocked=initial_state(settings);free=iter([10**12,0])
+            result=cycle(root,fixture,settings,blocked,checkpoint,clock=lambda:datetime(2026,12,6,0,1,tzinfo=timezone.utc),free=lambda:next(free),paused=lambda:False,plan_fn=lambda *a:({}, {},None),apply_fn=lambda *a:(_ for _ in ()).throw(AssertionError('guard bypass')))
+            assert result[0]['state']=='low_storage' and restore_checkpoint(fixture,settings)==blocked
+            checkpoint.unlink()
+        finally:nested.rollback()
+    assert coverage(reader)['explicit_price_basis_observations']==0
+    print('A02 DAILY EVIDENCE PASS: basis, request, idempotency, PostgreSQL resume, storage stop, inspector',flush=True)
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
@@ -63,7 +106,8 @@ def exercise_market(pools,root):
             assert data["instrument"]["isin"]=="INE000A01001"
             assert data["bars"][1]["volume"] is None and data["metrics"]["bar_count"]==2
             assert data["bars"][0]["adjusted_close"]=="104.00000000" and data["bars"][0]["close"]=="105.00000000"
-            assert data["price_basis"]=="provider_unadjusted_ohlc" and not data["adjusted_prices_reconstructed"]
+            assert data["price_basis"]=="unknown" and not data["adjusted_prices_reconstructed"]
+            assert data["explicit_price_basis_observations"]==0
             assert data["live"] is False and data["ai_status"]=="not_connected"
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None

@@ -4,6 +4,25 @@ from threading import Lock
 CHART_INTERVALS = (60, 300, 900, 3600)
 
 
+def reviewed_calendar_day(calendar, segment, day):
+    """Resolve exact reviewed session evidence, not a weekday approximation."""
+    from datetime import date
+    from gb_backend.database.reference_plans import SEGMENTS,session_row
+    if segment not in SEGMENTS or date.fromisoformat(day).isoformat()!=day:
+        raise ValueError("invalid session identity")
+    row=calendar.get((segment,day))
+    if row is None:
+        return dict(segment=segment,trade_day=day,status="unknown",spans=None,
+                    source_url=None,evidence_digest=None,batch_digest=None)
+    if row.get("segment")!=segment or row.get("trade_day")!=day:
+        raise ValueError("calendar identity mismatch")
+    url=row["source_url"]
+    checked=session_row(segment,day,row["status"],url,[(f"{a//60:02d}:{a%60:02d}",f"{b//60:02d}:{b%60:02d}",url) for a,b in row["spans"]])
+    if checked["evidence_digest"]!=row.get("evidence_digest"):
+        raise ValueError("calendar evidence mismatch")
+    return dict(checked,batch_digest=row.get("batch_digest"))
+
+
 class ChartSessions:
     def __init__(self, engine=None):
         if engine is None:

@@ -118,6 +118,42 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(nxt)
         self.assertEqual(sync.first_cursor("daily_recent",self.settings,TODAY)["first"],"2026-11-06")
 
+    def test_daily_basis_exact_revision(self):
+        path=self.home/'gb_equity.db';day='2026-01-05';stamp='2026-01-06T18:00:00+05:30'
+        with sqlite3.connect(path) as c:
+            c.executescript(SCHEMA)
+            c.execute("INSERT INTO universe VALUES(?, 'FIXTUREA',NULL,'EQ',NULL,1,'2026-01-01','{}')",(ISIN,))
+            c.execute("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,105,95,101,100,99,NULL,NULL,?)",(ISIN,day,stamp))
+            c.execute("INSERT INTO daily_price_basis VALUES(?,?,'yahoo',?,'auto_adjust_false')",(ISIN,day,stamp))
+            request=dict(period="max",interval="1d",auto_adjust=False)
+            c.execute("INSERT INTO daily_fetch_requests VALUES(?,?,'yahoo',?,?)",(ISIN,day,stamp,json.dumps(request)))
+        cursor=sync.first_cursor('daily_history',self.settings,TODAY)
+        plan,_,_=sync.step_plan(self.home,'daily_history',cursor,self.settings,TODAY)
+        self.assertEqual(plan['observations'][0]['price_basis'],'auto_adjust_false')
+        self.assertEqual(plan['observations'][0]['request_window'],request)
+        self.assertEqual(plan['observations'][0]['source_fields']['adjusted_close'],'99.00000000')
+        with sqlite3.connect(path) as c:c.execute("UPDATE daily_bars SET fetched_at='2026-01-07T18:00:00+05:30'")
+        plan,_,_=sync.step_plan(self.home,'daily_history',cursor,self.settings,TODAY)
+        self.assertNotIn('price_basis',plan['observations'][0]);self.assertNotIn('request_window',plan['observations'][0])
+        with sqlite3.connect(path) as c:
+            c.execute('DROP TABLE daily_price_basis');c.execute('DROP TABLE daily_fetch_requests')
+        legacy,_,_=sync.step_plan(self.home,'daily_history',cursor,self.settings,TODAY)
+        self.assertEqual(legacy,plan)
+
+    def test_postgres_checkpoint_resume(self):
+        self.cycle(lambda *a:({}, {},None))
+        checkpoint=self.receipts[-1]['scope']['checkpoint']
+        self.assertEqual(checkpoint,self.state)
+        # A missing or stale local file is not an authoritative cursor.
+        self.path.unlink()
+        from unittest.mock import MagicMock
+        pool=MagicMock();conn=pool.transaction.return_value.__enter__.return_value
+        conn.execute.return_value.scalar_one_or_none.return_value=checkpoint
+        self.assertEqual(sync.restore_checkpoint(pool,self.settings),self.state)
+        self.assertIn('sync_run_receipts',str(conn.execute.call_args.args[0]))
+        conn.execute.return_value.scalar_one_or_none.return_value=None
+        self.assertEqual(sync.restore_checkpoint(pool,self.settings),sync.initial_state(self.settings))
+
     def test_empty_window_is_not_coverage_success(self):
         r=sync.apply(self.pool,"daily_history",None)
         self.assertEqual(r["state"],"source_empty")
