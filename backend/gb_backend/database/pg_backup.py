@@ -22,9 +22,10 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 
-from pg_migrate import DATABASES, HEADS
+from pg_migrate import DATABASES, HEADS, config_for
+from alembic.script import ScriptDirectory
 from .pg_provision import admin_args
-from sqlite_snapshot import private_folder, regular, digest, flush, sync_dir
+from sqlite_snapshot import private_folder, regular, digest, sync_dir
 
 SCHEMAS = {"core": ("gb_identity", "gb_private", "public"),
            "market": ("gb_market", "public")}
@@ -124,10 +125,10 @@ def schema_fingerprint(connection, target):
     return hashlib.sha256(canonical(sections).encode()).hexdigest()
 
 
-def inspect_schema(c, target, database):
+def inspect_schema(c, target, database, revision=None):
     if c.execute("SELECT current_user,current_database()").fetchone() != ("gb_admin", database):
         raise RuntimeError("Unexpected PostgreSQL connection")
-    if c.execute("SELECT version_num FROM public.alembic_version").fetchall() != [(HEADS[target],)]:
+    if c.execute("SELECT version_num FROM public.alembic_version").fetchall() != [(revision or HEADS[target],)]:
         raise RuntimeError("Unexpected PostgreSQL schema revision")
     return schema_fingerprint(c, target)
 
@@ -154,10 +155,16 @@ def read_manifest(destination):
         raise ValueError("Invalid backup timestamp")
     for target, record in value["databases"].items():
         if (not isinstance(record, dict) or set(record) != {"revision","schema_sha256","bytes","sha256"}
-                or record["revision"] != HEADS[target] or type(record["bytes"]) is not int or record["bytes"] <= 0
+                or not isinstance(record["revision"],str) or not re.fullmatch(target+r"_[0-9]{3}",record["revision"])
+                or type(record["bytes"]) is not int or record["bytes"] <= 0
                 or any(not isinstance(record[k],str) or not re.fullmatch("[0-9a-f]{64}",record[k])
                        for k in ("schema_sha256","sha256"))):
-            raise ValueError("Invalid backup database entry or incompatible revision")
+            raise ValueError("Invalid backup database entry")
+        # A prior known schema remains a valid backup after an upgrade.
+        # Never execute or resolve an arbitrary manifest-supplied revision.
+        revisions={x.revision for x in ScriptDirectory.from_config(config_for(target)).walk_revisions()}
+        if record["revision"] not in revisions:
+            raise ValueError("Unknown backup schema revision")
     return value
 
 
@@ -245,7 +252,7 @@ def rehearse(destination,password,*,port=5433,timeout=1800,confirm_scratch=False
                          "--exit-on-error","--no-owner"],password,stdin=source,timeout=timeout)
             with psycopg.connect(dbname=name,**admin_args(password,port)) as c:
                 c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                if inspect_schema(c,target,name)!=record["schema_sha256"]:
+                if inspect_schema(c,target,name,record["revision"])!=record["schema_sha256"]:
                     raise ValueError("Restored schema fingerprint mismatch")
     if verify(destination,timeout=timeout)!=expected:
         raise ValueError("Backup changed during rehearsal")
