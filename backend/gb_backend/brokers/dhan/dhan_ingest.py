@@ -9,6 +9,8 @@ import sqlite3
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from .dhan_manifest import (MAX_FUTURE_REVISIONS,valid_security_id,validate_future_evidence,
+                            future_terms,evidence_digest)
 
 IST = ZoneInfo('Asia/Kolkata')
 FIELDS = ('open','high','low','close','volume','iv','oi','strike','spot')
@@ -28,7 +30,15 @@ def connect(path):
         series_id TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
         next_try INTEGER NOT NULL DEFAULT 0, rows INTEGER NOT NULL DEFAULT 0,
-        error TEXT, PRIMARY KEY(series_id,start,end));''')
+        error TEXT, PRIMARY KEY(series_id,start,end));
+    CREATE TABLE IF NOT EXISTS future_contract_evidence (
+        series_id TEXT NOT NULL REFERENCES series(id), segment TEXT NOT NULL,
+        security_id TEXT NOT NULL, observed_at TEXT NOT NULL, evidence_digest TEXT NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(series_id,evidence_digest));
+    CREATE INDEX IF NOT EXISTS future_contract_lookup
+        ON future_contract_evidence(segment,security_id,observed_at);
+    CREATE INDEX IF NOT EXISTS future_contract_series
+        ON future_contract_evidence(series_id,observed_at);''')
     return c
 
 
@@ -38,6 +48,62 @@ def windows(start, end, days):
         stop = min(start + dt.timedelta(days=days), end)
         yield start.isoformat(), stop.isoformat()
         start = stop
+
+
+def retain_future(c,key,spec,item):
+    evidence=item.get('future_contract_evidence')
+    if spec.get('instrument') not in ('FUTIDX','FUTSTK'):
+        if evidence is not None:raise ValueError('future metadata on a non-future series')
+        return
+    sid=str(spec.get('securityId'))
+    if not valid_security_id(sid):raise ValueError('invalid future security ID')
+    segment=spec.get('exchangeSegment')
+    previous=c.execute("""SELECT evidence_digest,payload FROM future_contract_evidence
+        WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",
+        (segment,str(int(sid)))).fetchall()
+    prior=[json.loads(raw) for _,raw in previous]
+    # Legacy manifests remain readable but cannot extend a known contract
+    # beyond its retained expiry or silently reuse an old provider ID.
+    for old in prior:
+        expected_end=(dt.date.fromisoformat(old['expiry'])+dt.timedelta(days=1)).isoformat()
+        if (old['instrument']!=spec['instrument'] or old['security_id']!=sid
+                or item.get('end')!=expected_end):
+            raise ValueError('retained future contract identity conflict')
+    if evidence is None:return
+    validate_future_evidence(evidence,spec)
+    expected_end=(dt.date.fromisoformat(evidence['expiry'])+dt.timedelta(days=1)).isoformat()
+    if item.get('end')!=expected_end:
+        raise ValueError('future evidence expiry/window mismatch')
+    if any(future_terms(old)!=future_terms(evidence) for old in prior):
+        raise ValueError('retained future contract identity conflict')
+    checksum=evidence_digest(evidence)
+    if any(d==checksum for d,_ in previous):return
+    # Keep the first observation and each actual metadata change, not daily
+    # copies of identical terms. Retain the original source digest and time.
+    latest=prior[-1] if prior else None
+    if latest:
+        terms=lambda x:{k:v for k,v in x.items() if k!='source'}
+        if terms(latest)==terms(evidence):return
+        if evidence['source']['observed_at']<=latest['source']['observed_at']:
+            raise ValueError('out-of-order future metadata change')
+    if len(previous)>=MAX_FUTURE_REVISIONS:
+        raise ValueError('future metadata revision bound exceeded')
+    payload=json.dumps(evidence,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+    c.execute("INSERT INTO future_contract_evidence VALUES (?,?,?,?,?,?)",
+              (key,segment,str(int(sid)),evidence['source']['observed_at'],checksum,payload))
+
+
+def persist_manifest_evidence(c,manifest):
+    """Persist selected master rows even if a downloader run is delayed."""
+    with c:
+        for item in manifest:
+            if item.get('future_contract_evidence') is None:continue
+            endpoint,spec=item['endpoint'],item['spec']
+            if endpoint!='intraday':raise ValueError('unsupported future metadata endpoint')
+            raw=json.dumps(spec,sort_keys=True,separators=(',',':'))
+            key=hashlib.sha256((endpoint+raw).encode()).hexdigest()
+            c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
+            retain_future(c,key,spec,item)
 
 
 def plan(c, manifest, end):
@@ -62,6 +128,7 @@ def plan(c, manifest, end):
         days = {'rollingoption':30,'intraday':90,'historical':365}[endpoint]
         with c:
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
+            retain_future(c,key,spec,item)
             cursor, finish = start.isoformat(), stop.isoformat()
             existing = c.execute('SELECT start,end FROM jobs WHERE series_id=? AND end>? AND start<? ORDER BY start,end',
                                  (key,cursor,finish)).fetchall()
