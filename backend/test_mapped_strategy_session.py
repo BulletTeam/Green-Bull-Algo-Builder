@@ -3,7 +3,6 @@ import datetime as dt
 import hashlib
 import json
 from pathlib import Path
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -65,6 +64,22 @@ class MappedSessionTests(unittest.TestCase):
         self.db.execute("DELETE FROM bars WHERE series_id=? AND ts=?", (key,self.start))
         self.db.commit()
         self.assertEqual(self.review("FUTSTK","NSE_FNO")["state"], "incomplete_session")
+
+    def test_vault_roundtrip_binds_exact_source_and_blocks_unrelated_runs(self):
+        key = self.seed("FUTSTK","NSE_FNO")
+        result = self.review("FUTSTK","NSE_FNO")
+        self.settings["general"]["mapped_series"] = result["binding"]
+        vault = engine.StrategyVault(str(self.home / "vault"))
+        saved = vault.save_new("Future close rule",self.settings)
+        self.settings = vault.get(saved)["settings"]
+        self.assertEqual(self.review("FUTSTK","NSE_FNO")["series_id"],key)
+        self.seed("EQUITY","NSE_EQ")
+        with self.assertRaisesRegex(ValueError,"binding"):
+            self.review("EQUITY","NSE_EQ")
+        with self.assertRaisesRegex(ValueError,"mapped instrument"):
+            engine.backtest(None,self.settings)
+        self.settings["cases"][0]["entry"] = [engine.slot(num=250)]
+        self.assertEqual(self.review("FUTSTK","NSE_FNO")["cases"][0]["entry_matches"],0)
 
     def test_uncertain_volume_does_not_become_zero_matches(self):
         self.seed("INDEX","IDX_I")
