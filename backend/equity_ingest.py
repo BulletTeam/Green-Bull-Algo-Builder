@@ -136,58 +136,106 @@ def retry_history(ticker, options, check, *, attempts=3, sleep=time.sleep):
             check();sleep(2**attempt)
 
 
-def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=None, sleep=time.sleep):
+class EmptyPriceResponse(ValueError):
+    """Provider returned no usable completed observation; never zero-fill."""
+
+
+def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=None, sleep=time.sleep,
+                pool=None, reserve_bytes=1_000_000_000, volumes=()):
     from gb_backend.reliability.guardian import ingestion_guard
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     from gb_backend.market_data.observation_gaps import classify_reviewed_gap
     db_path=c.execute("PRAGMA database_list").fetchone()[2]
     home=Path(db_path).parent if db_path else HOME
     def check():
-        reason=ingestion_guard(home) if can_continue is None else (None if can_continue() else "paused")
+        reason=ingestion_guard(home,reserve_bytes,volumes=volumes) if can_continue is None else (None if can_continue() else "paused")
         if reason:
             print("Equity acquisition stopped:",reason,flush=True)
             raise InterruptedError(reason)
-    check()
-    last = c.execute("SELECT max(day) FROM daily_bars WHERE isin=? AND source='yahoo'",(isin,)).fetchone()[0]
-    # Re-fetch an overlapping range for corrections. A weekly max-history
-    # reconciliation also recovers older holes; official session auditing is separate.
+    today=dt.datetime.now(IST).date()
+    symbol=None;central=None
+    if pool is not None:
+        from gb_backend.database import pg_market
+        symbol=c.execute("SELECT symbol FROM universe WHERE isin=? AND active=1",(isin,)).fetchone()
+        if not symbol:raise ValueError("active acquisition identity unavailable")
+        symbol=symbol[0]
+        central=pg_market.yahoo_acquisition_state(pool,isin,symbol,today)
+        last=central["last"] if central["full"] else None
+    else:
+        last=c.execute("SELECT max(day) FROM daily_bars WHERE isin=? AND source='yahoo'",(isin,)).fetchone()[0]
+    # An imported legacy bar is not proof of a completed maximum-history request.
     opts = {"period":"max"} if full or not last else {
         "start":(dt.date.fromisoformat(last)-dt.timedelta(days=14)).isoformat()}
-    today=dt.datetime.now(IST).date()
     if "start" in opts:opts["end"]=today.isoformat()
     if repair_day is not None:
         day=dt.date.fromisoformat(repair_day)
         if full or day>=today or day.isoformat()!=repair_day:raise ValueError("invalid repair date")
         opts={"start":repair_day,"end":(day+dt.timedelta(days=1)).isoformat()}
-    frame=retry_history(ticker,opts,check,sleep=sleep)
-    if frame.empty:
-        raise ValueError("provider returned no price rows")
-    stamp=dt.datetime.now(IST).isoformat(timespec="microseconds")
-    rows=[];seen=set()
-    for index,r in frame.iterrows():
-        day = index.date().isoformat()
-        if day>=today.isoformat() or ("start" in opts and not opts["start"]<=day<opts["end"]):continue
-        if day in seen:raise ValueError("duplicate provider day")
-        seen.add(day)
-        o,h,l,cl = (number(r.get(k)) for k in ("Open","High","Low","Close"))
-        if None in (o,h,l,cl) or min(o,h,l,cl)<=0 or h<max(o,cl,l) or l>min(o,cl):
-            continue
-        v=number(r.get("Volume"))
-        if v is not None and (v<0 or not v.is_integer() or v>9223372036854775807):continue
-        adjusted=number(r.get("Adj Close"));dividends=number(r.get("Dividends"));splits=number(r.get("Stock Splits"))
-        if adjusted is not None and adjusted<=0:continue
-        if any(x is not None and x<0 for x in (dividends,splits)):continue
-        rows.append((isin,day,"yahoo",o,h,l,cl,v,adjusted,dividends,splits,stamp))
-    if not rows:
-        raise ValueError("no valid completed candles")
-    check()
-    request=json.dumps(dict(opts,interval="1d",auto_adjust=False),sort_keys=True,separators=(",",":"))
-    with c:
-        c.executemany("INSERT OR REPLACE INTO daily_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",rows)
-        c.executemany("INSERT OR REPLACE INTO daily_price_basis VALUES (?,?,?,?,?)",
-                      [(r[0],r[1],r[2],r[-1],"auto_adjust_false") for r in rows])
-        c.executemany("INSERT OR IGNORE INTO daily_fetch_requests VALUES (?,?,?,?,?)",
-                      [(r[0],r[1],r[2],r[-1],request) for r in rows])
+    started=dt.datetime.now(dt.timezone.utc);imported=0
+    request_scope=dict(opts,interval="1d",auto_adjust=False)
+    def receipt(state,error=None):
+        if pool is not None:
+            pg_market.record_yahoo_attempt(pool,isin,symbol,request_scope,repair_day,started,state,imported,error)
+    try:
+        check()
+        frame=retry_history(ticker,opts,check,sleep=sleep)
+        if frame.empty:
+            raise EmptyPriceResponse("provider returned no price rows")
+        stamp=dt.datetime.now(IST).isoformat(timespec="microseconds")
+        rows=[];seen=set();invalid=0
+        for index,r in frame.iterrows():
+            day = index.date().isoformat()
+            if day>=today.isoformat() or ("start" in opts and not opts["start"]<=day<opts["end"]):continue
+            if day in seen:raise ValueError("duplicate provider day")
+            seen.add(day)
+            o,h,l,cl = (number(r.get(k)) for k in ("Open","High","Low","Close"))
+            if None in (o,h,l,cl) or min(o,h,l,cl)<=0 or h<max(o,cl,l) or l>min(o,cl):
+                invalid+=1;continue
+            v=number(r.get("Volume"))
+            if v is not None and (v<0 or not v.is_integer() or v>9223372036854775807):invalid+=1;continue
+            adjusted=number(r.get("Adj Close"));dividends=number(r.get("Dividends"));splits=number(r.get("Stock Splits"))
+            if adjusted is not None and adjusted<=0:invalid+=1;continue
+            if any(x is not None and x<0 for x in (dividends,splits)):invalid+=1;continue
+            rows.append((isin,day,"yahoo",o,h,l,cl,v,adjusted,dividends,splits,stamp))
+        if invalid and pool is not None:raise ValueError("invalid completed provider candles")
+        if not rows:
+            raise ValueError("no valid completed candles")
+        check()
+        request=json.dumps(dict(opts,interval="1d",auto_adjust=False),sort_keys=True,separators=(",",":"))
+        if pool is not None:
+            for committed in pg_market.publish_yahoo_rows(pool,isin,symbol,rows,request,check):
+                imported+=committed
+            check()
+        with c:
+            c.executemany("INSERT OR REPLACE INTO daily_bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",rows)
+            c.executemany("INSERT OR REPLACE INTO daily_price_basis VALUES (?,?,?,?,?)",
+                          [(r[0],r[1],r[2],r[-1],"auto_adjust_false") for r in rows])
+            c.executemany("INSERT OR IGNORE INTO daily_fetch_requests VALUES (?,?,?,?,?)",
+                          [(r[0],r[1],r[2],r[-1],request) for r in rows])
+    except InterruptedError as exc:
+        receipt("low_storage" if str(exc)=="low_storage" else "paused")
+        raise
+    except EmptyPriceResponse:
+        receipt("source_empty","empty_price_response")
+        raise
+    except Exception as exc:
+        receipt("failed",type(exc).__name__[:80])
+        raise
+    receipt("imported")
+    if central is not None:
+        # Central-only exact-day repair; no SQLite candidate or watermark overrides it.
+        if repair_day is None and not full and central["repair"]:
+            day=central["repair"]
+            # A normal fetch may already have repaired the candidate.
+            current=pg_market.yahoo_acquisition_state(pool,isin,symbol,today)
+            if current["repair"]==day:
+                try:
+                    save_prices(c,isin,ticker,repair_day=day,can_continue=can_continue,sleep=sleep,
+                                pool=pool,reserve_bytes=reserve_bytes,volumes=volumes)
+                except InterruptedError:raise
+                except Exception as exc:
+                    if "ratelimit" in type(exc).__name__.lower():raise
+        return len(rows)
     # The existing daily scheduler reaches this path. Repair at most one
     # audited, still-missing day per ordinary successful request.
     gap_path=home/"gb_gaps.db"
@@ -234,7 +282,7 @@ def save_snapshot(c, isin, ticker, dataset):
                   (isin,dataset,stamp[:10],"yahoo",payload,stamp))
     return True
 
-def sync_equities(c, full=False, limit=0, fundamentals=True, delay=1.0):
+def sync_equities(c, full=False, limit=0, fundamentals=True, delay=1.0, *, pool=None, reserve_bytes=1_000_000_000, volumes=()):
     import yfinance as yf
     universe = c.execute("SELECT isin,symbol FROM universe WHERE active=1 ORDER BY symbol").fetchall()
     if limit:
@@ -250,7 +298,7 @@ def sync_equities(c, full=False, limit=0, fundamentals=True, delay=1.0):
                     continue
             try:
                 if task == "daily_bars":
-                    count = save_prices(c,isin,ticker,full)
+                    count = save_prices(c,isin,ticker,full,pool=pool,reserve_bytes=reserve_bytes,volumes=volumes)
                     mark(c,isin,task,"ok",str(count))
                 else:
                     available = save_snapshot(c,isin,ticker,task)
@@ -265,6 +313,31 @@ def sync_equities(c, full=False, limit=0, fundamentals=True, delay=1.0):
                     return
             time.sleep(max(.2,delay))
         print(symbol, "processed",flush=True)
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def configured_price_runtime(home):
+    """Use the already enabled central archive's runtime identity and reserve."""
+    marker=home/".pg_archive_sync.enabled"
+    if not marker.exists() and not marker.is_symlink():
+        yield {};return
+    from central_archive_sync import read_private,config
+    from pg_provision import DEFAULT_DIR,credentials
+    from credential_vault import LocalVault
+    from pg_runtime import RuntimePool
+    settings=config(read_private(marker),dt.datetime.now(IST).date())
+    if not {"daily_recent","daily_history"}.intersection(settings["datasets"]):
+        raise ValueError("central daily acquisition is not enabled")
+    port=int(os.environ.get("GB_PG_PORT","5433"))
+    directory=Path(os.environ.get("GB_RUNTIME_DIR",str(DEFAULT_DIR)))
+    pool=RuntimePool("ingest",credentials(LocalVault(directory),port)["ingest"],port=port,pool_size=1)
+    try:
+        yield dict(pool=pool,reserve_bytes=settings["reserve_bytes"],
+                   volumes=(Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))),))
+    finally:pool.dispose()
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -290,7 +363,8 @@ def main():
                 return
             print("Universe",refresh_universe(c))
             if a.command != "universe":
-                sync_equities(c,a.command in ("backfill","reconcile"),a.limit,not a.prices_only,a.delay)
+                with configured_price_runtime(HOME) as runtime:
+                    sync_equities(c,a.command in ("backfill","reconcile"),a.limit,not a.prices_only,a.delay,**runtime)
         finally:
             c.close()
 

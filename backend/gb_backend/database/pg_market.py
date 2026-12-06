@@ -120,6 +120,97 @@ def write_daily_request_evidence(c,plan,source_digest):
         run=uuid.uuid5(NAMESPACE,"daily-request:"+source_digest),scope=json.dumps(scope,sort_keys=True),n=len(requests),digest=source_digest)
 
 
+def daily_observation(ins,day,o,h,l,cl,v,t,adjusted,dividends,splits,basis,request):
+    raw=[Decimal(str(x)) for x in (o,h,l,cl)]
+    if any(not x.is_finite() or x<=0 for x in raw) or not raw[2]<=min(raw[0],raw[3]) or not raw[1]>=max(raw[0],raw[3]):raise ValueError("Invalid OHLC")
+    o,h,l,cl=map(price,(o,h,l,cl))
+    item={"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)}
+    fields=source_fields(adjusted,dividends,splits)
+    if any(v is not None for v in fields.values()):item["source_fields"]=fields
+    if basis is not None:
+        if basis!="auto_adjust_false":raise ValueError("invalid price basis")
+        item["price_basis"]=basis
+    if request is not None:
+        if basis is None:raise ValueError("request evidence without price basis")
+        item["request_window"]=validate_daily_request(json.loads(request),day)
+    return item
+
+
+def yahoo_acquisition_state(pool,isin,symbol,today):
+    """Only durable central evidence advances the Yahoo watermark or repair queue."""
+    identity=uuid.UUID(instrument(isin,symbol)["instrument_id"])
+    with pool.transaction() as c:
+        last=q(c,"""SELECT max(trade_day) FROM gb_market.daily_observations
+            WHERE instrument_id=:i AND provider='yahoo' AND trade_day<:today AND observed_at<=now()""",i=identity,today=today).scalar_one()
+        full=q(c,"""SELECT EXISTS(SELECT 1 FROM gb_market.sync_run_receipts
+            WHERE dataset='daily' AND scope->>'kind'='yahoo_acquisition' AND scope->>'isin'=:isin
+            AND scope->>'symbol'=:symbol AND scope->'request'->>'period'='max' AND state='imported')""",isin=isin,symbol=symbol).scalar_one()
+        repair=q(c,"""SELECT u.observed_day FROM gb_market.universe_observations u
+            JOIN gb_market.reviewed_session_days s ON s.segment='NSE_EQ' AND s.trade_day=u.observed_day AND s.status='open'
+            WHERE u.instrument_id=:i AND u.active AND u.symbol=:symbol AND u.observed_day<:today
+            AND (u.listed_on IS NULL OR u.listed_on<=u.observed_day)
+            AND NOT EXISTS(SELECT 1 FROM gb_market.daily_observations d WHERE d.instrument_id=u.instrument_id
+                AND d.trade_day=u.observed_day AND d.provider='yahoo' AND d.observed_at<=now())
+            AND NOT EXISTS(SELECT 1 FROM gb_market.sync_run_receipts r WHERE r.dataset='daily'
+                AND r.scope->>'kind'='yahoo_acquisition' AND r.scope->>'isin'=:isin AND r.scope->>'symbol'=:symbol
+                AND r.scope->>'repair_day'=u.observed_day::text AND r.finished_at>now()-interval '1 hour')
+            ORDER BY u.observed_day LIMIT 1""",i=identity,isin=isin,symbol=symbol,today=today).scalar_one_or_none()
+    return dict(last=last.isoformat() if last else None,full=bool(full),repair=repair.isoformat() if repair else None)
+
+
+def yahoo_attempts(c,isins):
+    if not isins:return {}
+    rows=q(c,"""SELECT DISTINCT ON(scope->>'isin',scope->>'symbol') scope->>'isin' AS isin,
+        scope->>'symbol' AS symbol,scope->'request' AS request,state,finished_at,observations,error_code
+        FROM gb_market.sync_run_receipts WHERE dataset='daily' AND scope->>'kind'='yahoo_acquisition'
+        AND scope->>'isin'=ANY(:ids) AND scope->>'repair_day' IS NULL
+        ORDER BY scope->>'isin',scope->>'symbol',finished_at DESC,run_id DESC""",ids=list(isins)).mappings().all()
+    return {(r["isin"],r["symbol"]):dict(state=r["state"],finished_at=r["finished_at"].isoformat(),
+            request=r["request"],observations=r["observations"],error_code=r["error_code"]) for r in rows}
+
+
+def yahoo_repair_attempts(c,isins,first,last):
+    if not isins:return {}
+    rows=q(c,"""SELECT DISTINCT ON(scope->>'isin',scope->>'symbol',scope->>'repair_day')
+        scope->>'isin' AS isin,scope->>'symbol' AS symbol,scope->>'repair_day' AS day,
+        state,finished_at,error_code FROM gb_market.sync_run_receipts
+        WHERE dataset='daily' AND scope->>'kind'='yahoo_acquisition' AND scope->>'isin'=ANY(:ids)
+          AND scope->>'repair_day' BETWEEN :first AND :last
+        ORDER BY scope->>'isin',scope->>'symbol',scope->>'repair_day',finished_at DESC,run_id DESC""",
+        ids=list(isins),first=first,last=last).mappings().all()
+    return {(r["isin"],r["symbol"],r["day"]):dict(state=r["state"],finished_at=r["finished_at"].isoformat(),
+            error_code=r["error_code"]) for r in rows}
+
+
+def record_yahoo_attempt(pool,isin,symbol,request,repair_day,started,state,count,error=None):
+    from .reference_store import write_receipt
+    write_receipt(pool,dict(run_id=str(uuid.uuid4()),sequence=0,dataset="daily",
+        scope=dict(kind="yahoo_acquisition",isin=isin,symbol=symbol,request=request,repair_day=repair_day),
+        state=state,observations=count,source_digest=None,error_code=error,
+        started_at=started.isoformat(),finished_at=max(started,dt.datetime.now(dt.timezone.utc)).isoformat()))
+
+
+def publish_yahoo_rows(pool,isin,symbol,rows,request,check):
+    """Reuse the immutable importer; each committed window is bounded to 366 days."""
+    ins=instrument(isin,symbol)
+    rows=sorted(rows,key=lambda r:r[1]);offset=0
+    while offset<len(rows):
+        first=iso_day(rows[offset][1]);end=first+dt.timedelta(days=MAX_DAYS-1)
+        stop=offset
+        while stop<len(rows) and iso_day(rows[stop][1])<=end:stop+=1
+        observations=[]
+        for r in rows[offset:stop]:
+            _,day,provider,o,h,l,cl,v,adjusted,dividends,splits,t=r
+            if r[0]!=isin or provider!="yahoo":raise ValueError("daily source identity mismatch")
+            observations.append(daily_observation(ins,day,o,h,l,cl,v,t,adjusted,dividends,splits,"auto_adjust_false",request))
+        plan=dict(version=1,kind="daily",instruments=[ins],start=rows[offset][1],end=rows[stop-1][1],observations=observations)
+        check()
+        result=apply_plan(pool,plan,report(plan)["sha256"])
+        if result["state"] not in ("imported","already_imported"):raise ValueError("daily import not committed")
+        offset=stop
+        yield len(observations)
+
+
 def read_plan(path,kind,isins=(),start=None,end=None):
     path=Path(path).expanduser()
     if path.is_symlink() or not path.is_file():raise ValueError("Missing or unsafe source")
@@ -163,19 +254,7 @@ def read_plan(path,kind,isins=(),start=None,end=None):
                     d=iso_day(day)
                     if day in seen or not iso_day(start)<=d<=iso_day(end):raise ValueError("Invalid or duplicate day")
                     seen.add(day)
-                    raw=[Decimal(str(x)) for x in (o,h,l,cl)]
-                    if any(not x.is_finite() or x<=0 for x in raw) or not raw[2]<=min(raw[0],raw[3]) or not raw[1]>=max(raw[0],raw[3]):raise ValueError("Invalid OHLC")
-                    o,h,l,cl=map(price,(o,h,l,cl))
-                    item={"instrument_id":ins["instrument_id"],"trade_day":day,"provider":"yahoo","observed_at":stamp(t,day),"open":str(o),"high":str(h),"low":str(l),"close":str(cl),"volume":volume(v)}
-                    fields=source_fields(adjusted,dividends,splits)
-                    if any(v is not None for v in fields.values()):item["source_fields"]=fields
-                    if basis is not None:
-                        if basis!="auto_adjust_false":raise ValueError("invalid price basis")
-                        item["price_basis"]=basis
-                    if request is not None:
-                        if basis is None:raise ValueError("request evidence without price basis")
-                        item["request_window"]=validate_daily_request(json.loads(request),day)
-                    result["observations"].append(item)
+                    result["observations"].append(daily_observation(ins,day,o,h,l,cl,v,t,adjusted,dividends,splits,basis,request))
     return result
 def report(plan):
     raw=json.dumps(plan,sort_keys=True,separators=(",",":"),allow_nan=False).encode()

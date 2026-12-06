@@ -15,7 +15,7 @@ from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 from gb_backend.market_data.observation_gaps import classify_reviewed_gap
 from .reference_plans import SEGMENTS,digest
 from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE
-from .pg_market import iso_day,isin_valid,daily_request_evidence
+from .pg_market import iso_day,isin_valid,daily_request_evidence,yahoo_attempts,yahoo_repair_attempts
 
 IST=ZoneInfo("Asia/Kolkata")
 MAX_DAYS=31
@@ -102,21 +102,24 @@ def _membership(r):
                 listed_on=stamp(r["listed_on"]),active=r["active"],evidence_digest=r["evidence_digest"])
 
 
-def equity_report(identity,dates,calendar,membership,observations):
+def equity_report(identity,dates,calendar,membership,observations,repairs=None,acquisition=None):
     result=[]
     for day in dates:
         cal=_calendar(calendar,"NSE_EQ",day)
         m=membership.get(day);o=observations.get(day)
         state=date_state(cal,m,o is not None)
         gap=classify_reviewed_gap(cal,[0] if o else [],unit="session") if state in ("observed","missing_candidate","closed","unexpected_observation") else dict(kind="unknown",unit="session",expected=None,covered=None,missing_ranges=None,extra_ranges=None)
-        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o,gap=gap))
+        attempt=(repairs or {}).get(day)
+        if state=="missing_candidate" and attempt and attempt["state"]=="source_empty":
+            gap=classify_reviewed_gap(cal,[],unit="session",provider_empty=True)
+        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o,gap=gap,repair_attempt=attempt))
     counts=dict(sorted(Counter(x["state"] for x in result).items()))
     return dict(kind="equity",identity=identity,days=result,counts=counts,
                 observed_days=sum(x["observation"] is not None for x in result),
                 missing_candidates=counts.get("missing_candidate",0),
                 unknown_volume_days=sum(x["observation"] is not None and x["observation"]["volume"] is None for x in result),
                 explicit_price_basis_days=sum(x["observation"] is not None and x["observation"].get("price_basis")=="auto_adjust_false" for x in result),
-                complete=False,coverage_scope="current stored latest versions, exact-day catalog evidence only")
+                latest_acquisition=acquisition,complete=False,coverage_scope="current stored latest versions, exact-day catalog evidence only")
 
 
 def _read_equities(c,scope,calendar):
@@ -149,6 +152,8 @@ def _read_equities(c,scope,calendar):
         for r in o:
             key=(str(r["instrument_id"]),stamp(r["trade_day"]),r["observed_at"].astimezone(timezone.utc).isoformat())
             observations.setdefault(r["instrument_id"],{})[stamp(r["trade_day"])]=_daily_row(dict(r,request_evidence=requests.get(key)))
+    attempts=yahoo_attempts(c,ids)
+    repairs=yahoo_repair_attempts(c,ids,scope["first"],scope["last"])
     dates=days(scope["first"],scope["last"])
     out=[]
     for isin in ids:
@@ -159,8 +164,10 @@ def _read_equities(c,scope,calendar):
                             unknown_volume_days=0,complete=False))
             continue
         identity=dict(isin=isin,exchange="NSE",symbol=r["symbol"],instrument_id=str(r["instrument_id"]))
+        key=(isin,r["symbol"])
+        exact_repairs={d:repairs[(*key,d)] for d in dates if (*key,d) in repairs}
         out.append(equity_report(identity,dates,calendar,memberships.get(r["instrument_id"],{}),
-                                 observations.get(r["instrument_id"],{})))
+                                 observations.get(r["instrument_id"],{}),exact_repairs,attempts.get(key)))
     return out
 
 

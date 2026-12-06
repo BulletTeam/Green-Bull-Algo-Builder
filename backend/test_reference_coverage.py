@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from equity_ingest import SCHEMA
 from gap_recovery import connect
@@ -54,6 +54,20 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertEqual(store._verify_plan(p),plans.report(p))
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
+
+    def test_official_calendar_subset_and_unknown_days(self):
+        path=self.root/"official.db"
+        raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
+        with connect(path) as c:
+            self.assertEqual(import_sessions(c,raw),20)
+        rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
+        by={x["trade_day"]:x for x in rows}
+        self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
+        self.assertTrue(by["2025-10-21"]["source_url"].endswith("CMTR70319.pdf"))
+        self.assertEqual(by["2026-01-15"]["status"],"closed")
+        self.assertTrue(by["2026-01-15"]["source_url"].endswith("CMTR72260.pdf"))
+        self.assertEqual(by["2026-01-26"]["status"],"closed")
+        self.assertNotIn("2026-01-16",by)
 
     def test_conflicting_reviewed_calendar_rejected(self):
         p=self.calendar()
@@ -200,6 +214,39 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(ticker.history.call_args.kwargs["start"],repair)
         self.assertEqual(self.c.execute("SELECT day FROM daily_bars ORDER BY day").fetchall(),[(DAY,),(repair,),(recent,)])
         self.assertEqual(self.c.execute("SELECT status FROM sync_state WHERE dataset=?",("repair:"+repair,)).fetchone(),("ok",))
+    def test_central_watermark_ignores_cache_and_publishes_before_cache(self):
+        from equity_ingest import save_prices
+        from gb_backend.database import pg_market as pg
+        pool=Mock();ticker=Mock();ticker.history.return_value=self.frame((DAY,))
+        self.c.execute("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,105,95,101,100,99,NULL,NULL,?)",(ISIN,"2026-02-01","2026-02-02T18:00:00+05:30"));self.c.commit()
+        def imported(pool,plan,digest):
+            self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars WHERE day=?",(DAY,)).fetchone()[0],0)
+            row=plan['observations'][0]
+            self.assertEqual(row['close'],"105.00000000")
+            self.assertEqual(row['source_fields']['adjusted_close'],"99.00000000")
+            self.assertEqual(row['request_window']['period'],'max')
+            self.assertEqual(digest,pg.report(plan)['sha256'])
+            return dict(state='imported')
+        with patch.object(pg,'yahoo_acquisition_state',return_value=dict(last="2026-02-01",full=False,repair=None)), patch.object(pg,'apply_plan',side_effect=imported) as publish, patch.object(pg,'record_yahoo_attempt') as receipt:
+            self.assertEqual(save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:True),1)
+            self.assertEqual(ticker.history.call_args.kwargs['period'],'max')
+            self.assertEqual(receipt.call_args.args[-3:-1],('imported',1))
+            publish.assert_called_once()
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars WHERE day=?",(DAY,)).fetchone()[0],1)
+
+    def test_central_failed_or_stopped_fetch_never_publishes(self):
+        from equity_ingest import save_prices,EmptyPriceResponse
+        from gb_backend.database import pg_market as pg
+        pool=Mock();ticker=Mock();ticker.history.return_value=self.frame(())
+        with patch.object(pg,'yahoo_acquisition_state',return_value=dict(last=None,full=False,repair=None)), patch.object(pg,'apply_plan') as publish, patch.object(pg,'record_yahoo_attempt') as receipt:
+            with self.assertRaises(EmptyPriceResponse):save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:True)
+            self.assertEqual(receipt.call_args.args[-3:-1],('source_empty',0))
+            ticker.reset_mock()
+            with self.assertRaises(InterruptedError):save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:False)
+            self.assertEqual(receipt.call_args.args[-3:-1],('paused',0))
+            ticker.history.assert_not_called();publish.assert_not_called()
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars").fetchone()[0],0)
+
     def test_retry_and_guard(self):
         from equity_ingest import save_prices
         from gb_backend.reliability.guardian import ingestion_guard

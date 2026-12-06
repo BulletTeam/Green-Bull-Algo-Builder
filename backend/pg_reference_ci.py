@@ -131,3 +131,73 @@ def exercise_reference(pools,root):
                 assert [d["state"] for d in eq["items"][1]["days"]]==["missing_candidate","inactive_snapshot"]
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
+
+
+def exercise_a02_acquisition(pools,root):
+    """Recorded-frame fixture through actual ingest, PostgreSQL and owner API."""
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pandas as pd
+    from equity_ingest import save_prices
+    from gb_backend.database import pg_market as pg
+    ingest,reader=pools['ingest'],pools['reader']
+    path=root/'a02-acquisition.db';calendar_path=root/'a02-official-calendar.db'
+    isin='INE000C01003';symbol='A02FIXTURE';special='2025-10-21';previous='2025-10-20'
+    with connect(calendar_path) as c:
+        import_sessions(c,(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes())
+    for first,last in ((special,special),('2026-01-15','2026-01-26')):
+        plan=plans.calendar_plan(calendar_path,first,last)
+        store.apply_reference(ingest,plan,plans.report(plan)['sha256'])
+    def frame(days):
+        return pd.DataFrame([dict(Open=100,High=110,Low=90,Close=105,Volume=12,**{'Adj Close':99}) for _ in days],index=pd.to_datetime(days))
+    with sqlite3.connect(path) as c:
+        c.executescript(SCHEMA)
+        c.execute("INSERT INTO universe VALUES(?,?,NULL,'EQ',NULL,1,'2026-01-05','{}')",(isin,symbol))
+        c.execute("INSERT INTO universe_history VALUES(?,?,?,'EQ',1)",(isin,special,symbol));c.commit()
+        plan=plans.universe_plan(path)
+        store.apply_reference(ingest,plan,plans.report(plan)['sha256'])
+        ticker=Mock();ticker.history.side_effect=[frame([previous,'2026-01-05']),frame([])]
+        assert save_prices(c,isin,ticker,pool=ingest,can_continue=lambda:True)==2
+        calls=[x.kwargs for x in ticker.history.call_args_list]
+        assert calls[0]['period']=='max' and not calls[0]['auto_adjust']
+        assert calls[1]['start']==special and calls[1]['end']=='2025-10-22'
+        today=dt.date(2026,12,6)
+        assert pg.yahoo_acquisition_state(ingest,isin,symbol,today)==dict(last='2026-01-05',full=True,repair=None)
+        # Cache loss or advancement must never set the central watermark.
+        c.execute('DELETE FROM daily_bars');c.commit()
+        ticker.history.side_effect=None;ticker.history.return_value=frame(['2026-01-06'])
+        assert save_prices(c,isin,ticker,pool=ingest,can_continue=lambda:True)==1
+        assert ticker.history.call_args.kwargs['start']=='2025-12-22'
+        ticker.reset_mock()
+        for kwargs in (dict(can_continue=lambda:False),dict(volumes=(root/'unavailable-volume',))):
+            try:save_prices(c,isin,ticker,pool=ingest,**kwargs)
+            except InterruptedError:pass
+            else:raise AssertionError('guard bypass')
+        ticker.history.assert_not_called()
+    with reader.transaction() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_market.daily_observations d JOIN gb_market.instruments i USING(instrument_id) WHERE i.isin=:isin"),dict(isin=isin)).scalar_one()==3
+        attempts=c.execute(text("SELECT state FROM gb_market.sync_run_receipts WHERE scope->>'kind'='yahoo_acquisition' AND scope->>'isin'=:isin"),dict(isin=isin)).scalars().all()
+        assert sorted(attempts)==sorted(['imported','source_empty','imported','paused','low_storage']),attempts
+    auth=PgIdentity(pools['identity'],pools['workspace'],market_reader=reader)
+    origin='https://desk.example';route='/api/admin/data-center/inspect'
+    scope=dict(first=previous,last='2025-10-22',isins=[isin],indices=['N50'])
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={'Origin':origin}) as c:
+        assert c.post(route,json=scope).status_code==401
+        for user,status in (('alice',403),('owner',200)):
+            assert c.post('/api/auth/login',json=dict(username=user,password='ci-fixture-password-123')).status_code==200
+            result=c.post(route,json=scope)
+            assert result.status_code==status,result.text
+            if user=='owner':
+                items=result.json()['items'];eq=next(x for x in items if x['kind']=='equity');index=next(x for x in items if x['kind']=='index_minute')
+                first,gap,unknown=eq['days'];obs=first['observation']
+                assert obs['close']=='105.00000000' and obs['adjusted_close']=='99.00000000' and obs['price_basis']=='auto_adjust_false'
+                assert obs['acquisition_request']['request_window']['period']=='max'
+                assert gap['gap']['kind']=='provider_empty' and gap['observation'] is None
+                assert gap['repair_attempt']['state']=='source_empty' and eq['latest_acquisition']['state']=='low_storage'
+                assert unknown['calendar']['status']=='unknown' and unknown['gap']['kind']=='unknown'
+                assert index['days'][1]['expected_minutes']==60
+                assert index['days'][1]['missing_ranges']==[[825,885]]
+                closed=c.post(route,json=dict(first='2026-01-15',last='2026-01-16',isins=[],indices=['N50'])).json()['items'][0]['days']
+                assert closed[0]['expected_minutes']==0 and closed[1]['expected_minutes'] is None
+            assert c.post('/api/auth/logout',json={}).status_code==200
+    print('A02 ACQUISITION PASS: canonical ingestion, exact calendar, central watermark, guard and authenticated inspector',flush=True)
