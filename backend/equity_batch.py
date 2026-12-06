@@ -8,11 +8,17 @@ from pathlib import Path
 import equity_ingest as eq
 
 
-def due_tasks(c, mode, limit, stamp):
+def due_tasks(c, mode, limit, stamp, *, pool=None):
     datasets = ('daily_bars',) if mode == 'prices' else eq.DATASETS
     # Select least recently attempted tasks first; unknown tasks are highest priority.
     universe = c.execute('SELECT isin,symbol FROM universe WHERE active=1').fetchall()
     states = {(i,d):(a,s) for i,d,a,s in c.execute('SELECT isin,dataset,last_attempt,status FROM sync_state')}
+    if mode=='prices' and pool is not None:
+        from gb_backend.database.pg_market import yahoo_attempts
+        with pool.transaction() as connection:
+            attempts=yahoo_attempts(connection,[i for i,_ in universe])
+        states={(i,'daily_bars'):(a['finished_at'],'ok' if a['state']=='imported' else 'error')
+                for (i,s),a in attempts.items() if a['state'] not in ('paused','low_storage') and (i,s) in universe}
     tasks = []
     now = dt.datetime.fromisoformat(stamp)
     for isin, symbol in universe:
@@ -27,17 +33,19 @@ def due_tasks(c, mode, limit, stamp):
     return [(i,s,d) for _,i,s,d in tasks[:limit]]
 
 
-def run(c, mode, limit, ticker_factory, delay=1):
+def run(c, mode, limit, ticker_factory, delay=1, **runtime):
     count = 0
-    for isin,symbol,dataset in due_tasks(c,mode,limit,eq.now()):
+    for isin,symbol,dataset in due_tasks(c,mode,limit,eq.now(),pool=runtime.get("pool")):
         try:
             ticker = ticker_factory(symbol+'.NS')
             if dataset == 'daily_bars':
-                n = eq.save_prices(c,isin,ticker)
+                n = eq.save_prices(c,isin,ticker,**runtime)
                 eq.mark(c,isin,dataset,'ok',str(n))
             else:
                 ok = eq.save_snapshot(c,isin,ticker,dataset)
                 eq.mark(c,isin,dataset,'ok' if ok else 'unavailable')
+        except InterruptedError:
+            return 3
         except Exception as exc:
             eq.mark(c,isin,dataset,'error',type(exc).__name__)
             if 'ratelimit' in type(exc).__name__.lower():
@@ -60,7 +68,11 @@ def main():
     with open(eq.HOME/'.equity_sync.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         c=eq.connect()
-        try: return run(c,a.mode,a.limit,yf.Ticker)
+        try:
+            if a.mode=='prices':
+                with eq.configured_price_runtime(eq.HOME) as runtime:
+                    return run(c,a.mode,a.limit,yf.Ticker,**runtime)
+            return run(c,a.mode,a.limit,yf.Ticker)
         finally: c.close()
 
 if __name__=='__main__': raise SystemExit(main())

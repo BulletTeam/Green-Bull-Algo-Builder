@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from gb_backend.database import pg_market,pg_index_minutes,reference_plans,reference_store
 from gb_backend.database.financial_facts import DATASETS
 from gb_backend.database import derivative_plans,derivative_store
+from gb_backend.reliability.guardian import ingestion_guard
 
 IST=ZoneInfo("Asia/Kolkata")
 BASE_LANES=("catalog","daily_recent","daily_history","financial","index_minute","calendar","actions","universe")
@@ -301,6 +302,17 @@ def finished_delay(lane):
             "actions":3600,"universe":86400}[lane]
 
 
+def restore_checkpoint(pool,settings):
+    """PostgreSQL receipt is authoritative; legacy/local state is a replay hint only."""
+    from sqlalchemy import text
+    with pool.transaction() as c:
+        checkpoint=c.execute(text("""SELECT scope->'checkpoint' FROM gb_market.sync_run_receipts
+            WHERE scope->>'checkpoint_settings'=:digest AND scope ? 'checkpoint'
+            ORDER BY finished_at DESC,run_id DESC,sequence DESC LIMIT 1"""),
+            {"digest":reference_plans.digest(settings)}).scalar_one_or_none()
+    return validate_state(checkpoint,settings)
+
+
 def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
           plan_fn=step_plan,apply_fn=apply,receipt_fn=reference_store.write_receipt):
     """Round-robin lanes, bounded steps, cursor advanced only after receipt commit."""
@@ -309,8 +321,10 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
     run_id=str(uuid.uuid4())
     states=state["lanes"];names=settings["datasets"];results=[]
     for sequence in range(settings["steps_per_cycle"]):
-        if paused():break
-        if free()<settings["reserve_bytes"]:break
+        reason=ingestion_guard(home,settings["reserve_bytes"],free=free,paused=paused)
+        if reason:
+            print("Archive sync stopped:",reason,flush=True)
+            break
         started=clock();epoch=int(started.timestamp());today=started.astimezone(IST).date()
         eligible=[]
         for offset in range(len(names)):
@@ -332,10 +346,9 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
             else:
                 plan,details,nxt=plan_fn(home,lane,cursor,settings,today)
                 scope.update(details)
-                if paused():
-                    result=dict(state="paused",observations=0,sha256=None);nxt=cursor
-                elif free()<settings["reserve_bytes"]:
-                    result=dict(state="low_storage",observations=0,sha256=None);nxt=cursor
+                stop=ingestion_guard(home,settings["reserve_bytes"],free=free,paused=paused)
+                if stop:
+                    result=dict(state=stop,observations=0,sha256=None);nxt=cursor
                 else:result=apply_fn(pool,lane,plan)
         except FileNotFoundError:
             result=dict(state="source_unavailable",observations=0,sha256=None);error="source_missing";nxt=cursor
@@ -345,15 +358,15 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
         receipt=dict(run_id=run_id,sequence=sequence,dataset=dataset(lane),scope=scope,
                      state=result["state"],observations=result["observations"],source_digest=result["sha256"],
                      error_code=error,started_at=started.isoformat(),finished_at=max(started,finished).isoformat())
-        # If receipt insertion fails, leave cursor unchanged. Canonical writes
-        # may already be committed; repeat the exact bounded import safely.
-        receipt_fn(pool,receipt)
         failed=result["state"] in ("failed","source_unavailable")
         stopped=result["state"] in ("paused","low_storage")
         failures=min(100,old["failures"]+1) if failed else old["failures"] if stopped else 0
         due=int(finished.timestamp())+(retry_delay(failures) if failed else 60 if stopped else finished_delay(lane) if nxt is None else 0)
-        states[lane]=dict(cursor=nxt,next_at=due,failures=failures,last_state=result["state"])
-        state["next_lane"]=(i+1)%len(names)
+        candidate=dict(state,lanes={**states,lane:dict(cursor=nxt,next_at=due,failures=failures,last_state=result["state"])},next_lane=(i+1)%len(names))
+        receipt["scope"].update(checkpoint_settings=state["settings_digest"],checkpoint=candidate)
+        # Commit the exact next cursor in PostgreSQL before updating the local hint.
+        receipt_fn(pool,receipt)
+        state.update(candidate);states=state["lanes"]
         atomic_write(path,state)
         results.append(receipt)
         if stopped:break
@@ -401,16 +414,20 @@ def main(argv=None):
                 atomic_write(path,state)
                 print(json.dumps(dict(state="derivatives_enabled",settings=updated,live=False),sort_keys=True))
                 return 0
-            if a.command=="reset-checkpoint":
-                if not a.confirm_local:raise ValueError("explicit checkpoint reset required")
-                atomic_write(path,initial_state(settings))
-                print("Checkpoint reset; no database rows changed");return 0
-            state=validate_state(read_private(path),settings)
             from pg_provision import DEFAULT_DIR,credentials
             from credential_vault import LocalVault
             from pg_runtime import RuntimePool
             pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
             pool=RuntimePool("ingest",pw["ingest"],port=a.port,pool_size=1)
+            if a.command=="reset-checkpoint":
+                if not a.confirm_local:raise ValueError("explicit checkpoint reset required")
+                state=initial_state(settings);stamp=now().isoformat()
+                reference_store.write_receipt(pool,dict(run_id=str(uuid.uuid4()),sequence=0,dataset=dataset(settings["datasets"][0]),
+                    scope=dict(kind="manual_checkpoint_reset",checkpoint_settings=state["settings_digest"],checkpoint=state),
+                    state="paused",observations=0,source_digest=None,error_code="manual_reset",started_at=stamp,finished_at=stamp))
+                atomic_write(path,state)
+                print("Checkpoint reset; historical observations unchanged");return 0
+            state=restore_checkpoint(pool,settings)
             # The prior supervisor branch correctly guarded both source and
             # database volumes. Integrate that protection here instead of
             # creating a second scheduler. Existing bulk-import lock is shared.

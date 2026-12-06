@@ -11,10 +11,11 @@ from zoneinfo import ZoneInfo
 import uuid
 import re
 from sqlalchemy import text
-from gap_recovery import compare_grid
+from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+from gb_backend.market_data.observation_gaps import classify_reviewed_gap
 from .reference_plans import SEGMENTS,digest
-from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE
-from .pg_market import iso_day,isin_valid
+from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE,SOURCES,UPSTOX_SOURCE,spot_repair_attempts
+from .pg_market import iso_day,isin_valid,daily_request_evidence,yahoo_attempts,yahoo_repair_attempts
 
 IST=ZoneInfo("Asia/Kolkata")
 MAX_DAYS=31
@@ -37,7 +38,7 @@ def days(first,last):
 
 
 def validate_scope(body,today=None):
-    if not isinstance(body,dict) or set(body)!={"first","last","isins","indices"}:
+    if not isinstance(body,dict) or not {"first","last","isins","indices"}<=set(body) or set(body)-{"first","last","isins","indices","index_source"}:
         raise ValueError("invalid data inspection scope")
     dates=days(body["first"],body["last"])
     if iso_day(dates[-1])>=(today or datetime.now(IST).date()):
@@ -50,7 +51,11 @@ def validate_scope(body,today=None):
         raise ValueError("unsupported index")
     if len(ids)!=len(set(ids)) or len(indices)!=len(set(indices)):
         raise ValueError("duplicate selection")
-    return dict(first=dates[0],last=dates[-1],isins=sorted(ids),indices=sorted(indices))
+    source=body.get("index_source",SOURCE)
+    if source not in SOURCES:raise ValueError("unsupported index source")
+    result=dict(first=dates[0],last=dates[-1],isins=sorted(ids),indices=sorted(indices))
+    if "index_source" in body:result["index_source"]=source
+    return result
 
 
 def calendar_rows(c,first,last):
@@ -67,7 +72,7 @@ def empty_calendar(segment,day):
 
 
 def _calendar(calendar,segment,day):
-    return calendar.get((segment,day)) or empty_calendar(segment,day)
+    return reviewed_calendar_day(calendar,segment,day)
 
 
 def date_state(calendar,membership,present):
@@ -89,7 +94,10 @@ def _daily_row(r):
     if r is None:return None
     return dict(day=stamp(r["trade_day"]),observed_at=stamp(r["observed_at"]),
                 open=str(r["open"]),high=str(r["high"]),low=str(r["low"]),
-                close=str(r["close"]),volume=str(r["volume"]) if r["volume"] is not None else None)
+                close=str(r["close"]),volume=str(r["volume"]) if r["volume"] is not None else None,
+                provider="yahoo",price_basis=r.get("basis") or "unknown",
+                adjusted_close=str(r["adjusted_close"]) if r.get("adjusted_close") is not None else None,
+                acquisition_request=r.get("request_evidence"))
 
 
 def _membership(r):
@@ -98,19 +106,24 @@ def _membership(r):
                 listed_on=stamp(r["listed_on"]),active=r["active"],evidence_digest=r["evidence_digest"])
 
 
-def equity_report(identity,dates,calendar,membership,observations):
+def equity_report(identity,dates,calendar,membership,observations,repairs=None,acquisition=None):
     result=[]
     for day in dates:
         cal=_calendar(calendar,"NSE_EQ",day)
         m=membership.get(day);o=observations.get(day)
         state=date_state(cal,m,o is not None)
-        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o))
+        gap=classify_reviewed_gap(cal,[0] if o else [],unit="session") if state in ("observed","missing_candidate","closed","unexpected_observation") else dict(kind="unknown",unit="session",expected=None,covered=None,missing_ranges=None,extra_ranges=None)
+        attempt=(repairs or {}).get(day)
+        if state=="missing_candidate" and attempt and attempt["state"]=="source_empty":
+            gap=classify_reviewed_gap(cal,[],unit="session",provider_empty=True)
+        result.append(dict(day=day,state=state,calendar=cal,membership=m,observation=o,gap=gap,repair_attempt=attempt))
     counts=dict(sorted(Counter(x["state"] for x in result).items()))
     return dict(kind="equity",identity=identity,days=result,counts=counts,
                 observed_days=sum(x["observation"] is not None for x in result),
                 missing_candidates=counts.get("missing_candidate",0),
                 unknown_volume_days=sum(x["observation"] is not None and x["observation"]["volume"] is None for x in result),
-                complete=False,coverage_scope="current stored latest versions, exact-day catalog evidence only")
+                explicit_price_basis_days=sum(x["observation"] is not None and x["observation"].get("price_basis")=="auto_adjust_false" for x in result),
+                latest_acquisition=acquisition,complete=False,coverage_scope="current stored latest versions, exact-day catalog evidence only")
 
 
 def _read_equities(c,scope,calendar):
@@ -131,13 +144,20 @@ def _read_equities(c,scope,calendar):
             a=iso_day(scope["first"]),b=iso_day(scope["last"])).mappings().all()
         for r in m:memberships.setdefault(r["instrument_id"],{})[stamp(r["observed_day"])]=_membership(r)
         o=q(c,"""SELECT DISTINCT ON(instrument_id,trade_day) instrument_id,trade_day,observed_at,
-                  open,high,low,close,volume
-            FROM gb_market.daily_observations
+                  d.open,d.high,d.low,d.close,d.volume,b.basis,f.adjusted_close
+            FROM gb_market.daily_observations d
+            LEFT JOIN gb_market.daily_price_basis b USING(instrument_id,trade_day,provider,observed_at)
+            LEFT JOIN gb_market.daily_source_fields f USING(instrument_id,trade_day,provider,observed_at)
             WHERE instrument_id=ANY(:ids) AND provider='yahoo' AND trade_day BETWEEN :a AND :b
             AND observed_at<=now()
             ORDER BY instrument_id,trade_day,observed_at DESC""",ids=instrument_ids,
             a=iso_day(scope["first"]),b=iso_day(scope["last"])).mappings().all()
-        for r in o:observations.setdefault(r["instrument_id"],{})[stamp(r["trade_day"])]=_daily_row(r)
+        requests=daily_request_evidence(c,instrument_ids,scope["first"],scope["last"])
+        for r in o:
+            key=(str(r["instrument_id"]),stamp(r["trade_day"]),r["observed_at"].astimezone(timezone.utc).isoformat())
+            observations.setdefault(r["instrument_id"],{})[stamp(r["trade_day"])]=_daily_row(dict(r,request_evidence=requests.get(key)))
+    attempts=yahoo_attempts(c,ids)
+    repairs=yahoo_repair_attempts(c,ids,scope["first"],scope["last"])
     dates=days(scope["first"],scope["last"])
     out=[]
     for isin in ids:
@@ -148,8 +168,10 @@ def _read_equities(c,scope,calendar):
                             unknown_volume_days=0,complete=False))
             continue
         identity=dict(isin=isin,exchange="NSE",symbol=r["symbol"],instrument_id=str(r["instrument_id"]))
+        key=(isin,r["symbol"])
+        exact_repairs={d:repairs[(*key,d)] for d in dates if (*key,d) in repairs}
         out.append(equity_report(identity,dates,calendar,memberships.get(r["instrument_id"],{}),
-                                 observations.get(r["instrument_id"],{})))
+                                 observations.get(r["instrument_id"],{}),exact_repairs,attempts.get(key)))
     return out
 
 
@@ -162,24 +184,18 @@ def minute_ranges(minutes):
     return ranges
 
 
-def index_day(instrument,day,calendar,observations):
+def index_day(instrument,day,calendar,observations,attempt=None):
     got={r["minute"]:r for r in observations}
     if len(got)!=len(observations):raise ValueError("duplicate stored minute identity")
     segment=INDEX_SEGMENTS[instrument]
     cal=_calendar(calendar,segment,day)
     state=cal["status"]
-    missing=None;unexpected=None;expected=None;covered=None
-    if state!="unknown":
-        grid=compare_grid(cal["spans"],got)
-        expected=len(grid["expected"])
-        missing=minute_ranges(grid["missing"])
-        unexpected=minute_ranges(grid["extra"])
-        covered=len(grid["covered"])
-        if state=="closed":state="unexpected_observation" if got else "closed"
-        elif missing or unexpected:state="gap_or_extra_candidate"
-        else:state="grid_observed"
-    else:state="observed_calendar_unknown" if got else "calendar_unknown"
-    return dict(day=day,state=state,calendar=cal,observed_minutes=len(got),
+    gap=classify_reviewed_gap(cal,got,provider_empty=bool(attempt and attempt["state"]=="source_empty"))
+    missing=gap["missing_ranges"];unexpected=gap["extra_ranges"];expected=gap["expected"];covered=gap["covered"]
+    if state=="unknown":state="observed_calendar_unknown" if got else "calendar_unknown"
+    elif state=="closed":state="unexpected_observation" if got else "closed"
+    else:state="gap_or_extra_candidate" if missing or unexpected else "grid_observed"
+    return dict(day=day,state=state,calendar=cal,gap=gap,repair_attempt=attempt,observed_minutes=len(got),
                 expected_minutes=expected,covered_minutes=covered,missing_ranges=missing,
                 unexpected_ranges=unexpected,observed_ranges=minute_ranges(got),
                 unknown_volume_minutes=sum(r["volume"] is None for r in observations),
@@ -189,19 +205,21 @@ def index_day(instrument,day,calendar,observations):
 def _read_indices(c,scope,calendar):
     indices=scope["indices"]
     if not indices:return []
+    source=scope.get("index_source",SOURCE)
     lo=(iso_day(scope["first"])-EPOCH).days*1440
     hi=((iso_day(scope["last"])-EPOCH).days+1)*1440
     rows=q(c,"""SELECT instrument,minute,volume FROM gb_market.index_minute_bars
         WHERE instrument=ANY(:ids) AND source=:source AND minute>=:lo AND minute<:hi
-        ORDER BY instrument,minute""",ids=indices,source=SOURCE,lo=lo,hi=hi).mappings().all()
+        ORDER BY instrument,minute""",ids=indices,source=source,lo=lo,hi=hi).mappings().all()
     grouped={}
     for r in rows:
         day=stamp(EPOCH+timedelta(days=r["minute"]//1440))
         grouped.setdefault((r["instrument"],day),[]).append(dict(minute=r["minute"]%1440,volume=r["volume"]))
+    attempts=spot_repair_attempts(c,indices,scope["first"],scope["last"]) if source==UPSTOX_SOURCE else {}
     out=[]
     for inst in indices:
-        evidence=[index_day(inst,d,calendar,grouped.get((inst,d),[])) for d in days(scope["first"],scope["last"])]
-        out.append(dict(kind="index_minute",identity=dict(instrument=inst,segment=INDEX_SEGMENTS[inst],source=SOURCE),
+        evidence=[index_day(inst,d,calendar,grouped.get((inst,d),[]),attempts.get((inst,d))) for d in days(scope["first"],scope["last"])]
+        out.append(dict(kind="index_minute",identity=dict(instrument=inst,segment=INDEX_SEGMENTS[inst],source=source),
                         days=evidence,counts=dict(sorted(Counter(r["state"] for r in evidence).items())),
                         observed_minutes=sum(r["observed_minutes"] for r in evidence),
                         missing_candidate_minutes=sum(sum(b-a for a,b in r["missing_ranges"] or []) for r in evidence),
@@ -242,8 +260,9 @@ def overview(pool):
         actions=q(c,"""SELECT count(*) AS observations,count(DISTINCT event_digest) AS distinct_events,
             count(DISTINCT report_digest) AS reports,max(observed_at) AS latest_fetch
             FROM gb_market.action_report_observations""").mappings().one()
-        receipts=q(c,"""SELECT run_id,sequence,dataset,scope,state,observations,source_digest,error_code,
-            started_at,finished_at FROM gb_market.sync_run_receipts ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
+        receipts=q(c,"""SELECT run_id,sequence,dataset,scope - 'checkpoint' AS scope,state,observations,source_digest,error_code,
+            started_at,finished_at FROM gb_market.sync_run_receipts
+            WHERE scope->>'kind' IS DISTINCT FROM 'daily_request_evidence' ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
     from central_sync import source_health
     return dict(source_health=source_health(),
                 reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],

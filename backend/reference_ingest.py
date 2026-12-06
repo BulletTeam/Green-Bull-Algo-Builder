@@ -132,8 +132,14 @@ def read_file(path):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('command',choices=['actions','calendar'])
-    p.add_argument('--file',required=True,type=Path); p.add_argument('--source')
-    a=p.parse_args(); HOME.mkdir(parents=True,exist_ok=True)
+    p.add_argument('--file',type=Path); p.add_argument('--source')
+    p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
+    a=p.parse_args()
+    if a.bundled_calendar:
+        if a.command!='calendar' or a.file or a.source:p.error('bundled calendar is an explicit calendar-only import')
+        a.file=Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
+    if a.file is None:p.error('--file or --bundled-calendar required')
+    HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
     raw=read_file(a.file)
     if a.command=='actions':

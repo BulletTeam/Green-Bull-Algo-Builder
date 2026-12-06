@@ -10,6 +10,7 @@ HTML="""
 <label>Exact NSE ISINs, comma separated<input id="marketInspectIsins" maxlength="224" placeholder="INE..."></label>
 </div>
 <fieldset><legend>Index minute archives</legend>
+<label>Index source<select id="marketInspectIndexSource"><option value="legacy_gb_spot">Legacy archive (provider unknown)</option><option value="upstox_spot">Upstox acquired spot</option></select></label>
 <label><input type="checkbox" value="N50" name="index">NIFTY 50</label>
 <label><input type="checkbox" value="BN" name="index">BANK NIFTY</label>
 <label><input type="checkbox" value="FIN" name="index">FIN NIFTY</label>
@@ -106,12 +107,14 @@ function marketInspectRender(host,r){
   marketTable(details,['State','Days'],Object.entries(x.counts));
   if(x.kind==='equity'){
    details.append(node('p','Observed days '+x.observed_days+' · missing candidates '+x.missing_candidates+' · unknown-volume days '+x.unknown_volume_days));
-   marketTable(details,['Date','State','Calendar','Catalog snapshot','Close','Volume','Acquired'],
-    x.days.map(d=>[d.day,d.state,d.calendar.status,d.membership?(d.membership.active?'Active':'Inactive'):null,d.observation?.close,d.observation?.volume,d.observation?.observed_at]));
+   if(x.latest_acquisition){const a=x.latest_acquisition;details.append(node('p','Latest Yahoo acquisition: '+a.state+' · '+a.finished_at+' · '+a.observations+' observations · '+(a.error_code??'No recorded error')),node('p','Request '+JSON.stringify(a.request)));}
+   marketTable(details,['Date','State','Gap type','Calendar','Catalog snapshot','Source OHLC basis','Open','High','Low','Close','Provider adjusted close','Volume','Acquired','Request window','Source digest','Repair outcome'],
+    x.days.map(d=>[d.day,d.state,d.gap?.kind,d.calendar.status,d.membership?(d.membership.active?'Active':'Inactive'):null,d.observation?.price_basis,d.observation?.open,d.observation?.high,d.observation?.low,d.observation?.close,d.observation?.adjusted_close,d.observation?.volume,d.observation?.observed_at,d.observation?.acquisition_request?JSON.stringify(d.observation.acquisition_request.request_window):null,d.observation?.acquisition_request?.source_digest,d.repair_attempt?d.repair_attempt.state+' · '+d.repair_attempt.finished_at:null]));
+   details.append(node('p','Provider adjusted close is a separate observed field; full adjusted OHLC is not inferred.'));
   }else{
    details.append(node('p','Observed minutes '+x.observed_minutes+' · missing candidates '+x.missing_candidate_minutes+' · unknown-volume minutes '+x.unknown_volume_minutes));
-   marketTable(details,['Date','State','Expected','Observed','Covered','Missing IST ranges','Extra IST ranges','Unknown volume','Zero volume'],
-    x.days.map(d=>[d.day,d.state,d.expected_minutes,d.observed_minutes,d.covered_minutes,marketRangeText(d.missing_ranges),marketRangeText(d.unexpected_ranges),d.unknown_volume_minutes,d.zero_volume_minutes]));
+   marketTable(details,['Date','State','Gap type','Expected','Observed','Covered','Missing IST ranges','Extra IST ranges','Unknown volume','Zero volume','Repair outcome'],
+    x.days.map(d=>[d.day,d.state,d.gap?.kind,d.expected_minutes,d.observed_minutes,d.covered_minutes,marketRangeText(d.missing_ranges),marketRangeText(d.unexpected_ranges),d.unknown_volume_minutes,d.zero_volume_minutes,d.repair_attempt?d.repair_attempt.state+' · '+d.repair_attempt.finished_at:null]));
   }
   const provenance=node('details','');provenance.append(node('summary','Day-level reference evidence'));
   marketTable(provenance,['Day','Reference source URL','Calendar digest','Membership digest'],
@@ -127,7 +130,7 @@ $('marketInspectForm').onsubmit=async e=>{
  const gen=epoch,rev=++marketInspectRevision,button=$('marketInspectForm').querySelector('button');
  const isins=$('marketInspectIsins').value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean);
  const indices=[...$('marketInspectForm').querySelectorAll('input[name=index]:checked')].map(b=>b.value);
- const body={first:$('marketInspectFirst').value,last:$('marketInspectLast').value,isins,indices};
+ const body={first:$('marketInspectFirst').value,last:$('marketInspectLast').value,isins,indices,index_source:$('marketInspectIndexSource').value};
  $('marketInspectResult').replaceChildren();$('marketInspectStatus').textContent='Reading bounded stored evidence…';button.disabled=true;
  try{
   const r=await api('/api/admin/data-center/inspect',body);

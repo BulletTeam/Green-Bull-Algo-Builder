@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from equity_ingest import SCHEMA
 from gap_recovery import connect
@@ -54,6 +54,20 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertEqual(store._verify_plan(p),plans.report(p))
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
+
+    def test_official_calendar_subset_and_unknown_days(self):
+        path=self.root/"official.db"
+        raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
+        with connect(path) as c:
+            self.assertEqual(import_sessions(c,raw),20)
+        rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
+        by={x["trade_day"]:x for x in rows}
+        self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
+        self.assertTrue(by["2025-10-21"]["source_url"].endswith("CMTR70319.pdf"))
+        self.assertEqual(by["2026-01-15"]["status"],"closed")
+        self.assertTrue(by["2026-01-15"]["source_url"].endswith("CMTR72260.pdf"))
+        self.assertEqual(by["2026-01-26"]["status"],"closed")
+        self.assertNotIn("2026-01-16",by)
 
     def test_conflicting_reviewed_calendar_rejected(self):
         p=self.calendar()
@@ -168,3 +182,96 @@ class InspectionMathTests(unittest.TestCase):
                        dict(isins=[],indices=[]),dict(last=TODAY.isoformat()),dict(last="2026-03-01"),
                        dict(owner_id="secret")):
             with self.assertRaises(ValueError):inspector.validate_scope(dict(scope,**change),TODAY)
+
+
+class AcquisitionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.home=Path(self.temp.name)
+        self.path=self.home/"gb_equity.db";self.c=sqlite3.connect(self.path)
+        self.addCleanup(self.temp.cleanup);self.addCleanup(self.c.close)
+        self.c.executescript(SCHEMA)
+        self.c.execute("INSERT INTO universe VALUES(?,'FIXTUREA',NULL,'EQ',NULL,1,'2026-01-01','{}')",(ISIN,));self.c.commit()
+    def frame(self,days=(DAY,)):
+        import pandas as pd
+        return pd.DataFrame([dict(Open=100,High=110,Low=90,Close=105,Volume=12,**{"Adj Close":99}) for _ in days],index=pd.to_datetime(list(days)))
+    def test_fetch_basis_and_request_window(self):
+        from equity_ingest import save_prices
+        from gb_backend.database.pg_market import read_plan
+        ticker=Mock();ticker.history.return_value=self.frame((DAY,NEXT))
+        self.assertEqual(save_prices(self.c,ISIN,ticker,repair_day=DAY,can_continue=lambda:True),1)
+        opts=ticker.history.call_args.kwargs;self.assertFalse(opts["auto_adjust"]);self.assertEqual((opts["start"],opts["end"]),(DAY,NEXT))
+        row=read_plan(self.path,"daily",[ISIN],DAY,NEXT)["observations"][0]
+        self.assertEqual(row["close"],"105.00000000");self.assertEqual(row["source_fields"]["adjusted_close"],"99.00000000")
+        self.assertEqual(row["price_basis"],"auto_adjust_false");self.assertEqual(row["request_window"],dict(start=DAY,end=NEXT,interval="1d",auto_adjust=False))
+        # Existing scheduler-facing save_prices consumes a still-missing, exactly reviewed candidate.
+        repair="2026-01-07";following="2026-01-08";recent="2026-01-30"
+        self.c.execute("INSERT INTO universe_history VALUES(?,?,'FIXTUREA','EQ',1)",(ISIN,repair));self.c.commit()
+        with connect(self.home/"gb_gaps.db") as g:
+            import_sessions(g,calendar_csv([("NSE_EQ",repair,"open","09:15","15:30",URL)]))
+            g.execute("INSERT INTO gaps VALUES('yahoo',?,?,1,1,'candidate',1)",(ISIN,repair))
+        ticker.history.side_effect=[self.frame((recent,)),self.frame((repair,following))]
+        save_prices(self.c,ISIN,ticker,can_continue=lambda:True)
+        self.assertEqual(ticker.history.call_args.kwargs["start"],repair)
+        self.assertEqual(self.c.execute("SELECT day FROM daily_bars ORDER BY day").fetchall(),[(DAY,),(repair,),(recent,)])
+        self.assertEqual(self.c.execute("SELECT status FROM sync_state WHERE dataset=?",("repair:"+repair,)).fetchone(),("ok",))
+    def test_central_watermark_ignores_cache_and_publishes_before_cache(self):
+        from equity_ingest import save_prices
+        from gb_backend.database import pg_market as pg
+        pool=Mock();ticker=Mock();ticker.history.return_value=self.frame((DAY,))
+        self.c.execute("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,105,95,101,100,99,NULL,NULL,?)",(ISIN,"2026-02-01","2026-02-02T18:00:00+05:30"));self.c.commit()
+        def imported(pool,plan,digest):
+            self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars WHERE day=?",(DAY,)).fetchone()[0],0)
+            row=plan['observations'][0]
+            self.assertEqual(row['close'],"105.00000000")
+            self.assertEqual(row['source_fields']['adjusted_close'],"99.00000000")
+            self.assertEqual(row['request_window']['period'],'max')
+            self.assertEqual(digest,pg.report(plan)['sha256'])
+            return dict(state='imported')
+        with patch.object(pg,'yahoo_acquisition_state',return_value=dict(last="2026-02-01",full=False,repair=None)), patch.object(pg,'apply_plan',side_effect=imported) as publish, patch.object(pg,'record_yahoo_attempt') as receipt:
+            self.assertEqual(save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:True),1)
+            self.assertEqual(ticker.history.call_args.kwargs['period'],'max')
+            self.assertEqual(receipt.call_args.args[-3:-1],('imported',1))
+            publish.assert_called_once()
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars WHERE day=?",(DAY,)).fetchone()[0],1)
+
+    def test_central_failed_or_stopped_fetch_never_publishes(self):
+        from equity_ingest import save_prices,EmptyPriceResponse
+        from gb_backend.database import pg_market as pg
+        pool=Mock();ticker=Mock();ticker.history.return_value=self.frame(())
+        with patch.object(pg,'yahoo_acquisition_state',return_value=dict(last=None,full=False,repair=None)), patch.object(pg,'apply_plan') as publish, patch.object(pg,'record_yahoo_attempt') as receipt:
+            with self.assertRaises(EmptyPriceResponse):save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:True)
+            self.assertEqual(receipt.call_args.args[-3:-1],('source_empty',0))
+            ticker.reset_mock()
+            with self.assertRaises(InterruptedError):save_prices(self.c,ISIN,ticker,pool=pool,can_continue=lambda:False)
+            self.assertEqual(receipt.call_args.args[-3:-1],('paused',0))
+            ticker.history.assert_not_called();publish.assert_not_called()
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars").fetchone()[0],0)
+
+    def test_retry_and_guard(self):
+        from equity_ingest import save_prices
+        from gb_backend.reliability.guardian import ingestion_guard
+        ticker=Mock();ticker.history.side_effect=[TimeoutError(),TimeoutError(),self.frame()];sleeps=[]
+        self.assertEqual(save_prices(self.c,ISIN,ticker,can_continue=lambda:True,sleep=sleeps.append),1)
+        self.assertEqual(sleeps,[1,2]);self.assertEqual(ticker.history.call_count,3)
+        self.assertEqual(ingestion_guard(self.home,free=lambda:0),"low_storage")
+        (self.home/".central_sync.pause").touch();self.assertEqual(ingestion_guard(self.home),"paused")
+        ticker.reset_mock()
+        with self.assertRaises(InterruptedError):save_prices(self.c,ISIN,ticker)
+        ticker.history.assert_not_called()
+        ticker.history.side_effect=None;ticker.history.return_value=self.frame((NEXT,));checks=iter([True,True,False])
+        with self.assertRaises(InterruptedError):save_prices(self.c,ISIN,ticker,can_continue=lambda:next(checks))
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars").fetchone()[0],1)
+        ticker.history.return_value=self.frame(())
+        with self.assertRaises(ValueError):save_prices(self.c,ISIN,ticker,can_continue=lambda:True)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM daily_bars").fetchone()[0],1)
+    def test_reviewed_gap_types(self):
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        from gb_backend.market_data.observation_gaps import classify_reviewed_gap
+        row=plans.session_row("NSE_EQ",DAY,"open",URL,[("09:15","09:17",URL),("09:20","09:21",URL)])
+        key=("NSE_EQ",DAY);cal=reviewed_calendar_day({key:row},*key)
+        self.assertEqual(classify_reviewed_gap(cal,[555])['missing_ranges'],[[556,557],[560,561]])
+        self.assertEqual(classify_reviewed_gap(cal,[555])['kind'],'partial')
+        self.assertEqual(classify_reviewed_gap(cal,[],provider_empty=True)['kind'],'provider_empty')
+        self.assertEqual(classify_reviewed_gap(cal,[555,556,560],stale=True)['kind'],'stale')
+        self.assertEqual(classify_reviewed_gap(reviewed_calendar_day({},*key),[])['kind'],'unknown')
+        with self.assertRaises(ValueError):reviewed_calendar_day({key:dict(row,spans=[[555,556]])},*key)

@@ -2115,3 +2115,386 @@ Duplicate names: same-name functions are not automatically same semantics. Revie
 - Complete exact semantic contracts for candidate paths outside A01 and verify prior branch reuse before freezing the full roadmap.
 - PostgreSQL local driver/server unavailable; exact candidate-head CI must run.
 - Actual provider data coverage and owner broker/device evidence remain separate from code tests.
+
+## A02 — equity and spot coverage, guarded import (owner locked scope)
+
+Acceptance: GB-01-02 Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction; GB-01-03 Historical spot/index candles with verified session calendar and gaps; GB-01-10 Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard. No verified full archive/live source claim without owner evidence. Existing market_008 keys preserve immutable revisions and adjusted close; independent adjusted OHLC is unavailable. Existing Desk inspector JSON export consumes additional evidence; changing the actual backend Desk table or scheduling a separate repair queue would require files outside the locked scope.
+
+```json work-contract
+{
+  "batch": "A02",
+  "contracts": [
+    {
+      "file": "backend/equity_ingest.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "save_prices",
+        "sync_equities",
+        "retry_history"
+      ],
+      "behavior": [
+        "Guard requests and writes using guardian.",
+        "Retry bounded transient errors without filling gaps.",
+        "Retain exact request window and separate adjusted close with raw provider basis."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/equity_batch.py",
+          "scope": "run",
+          "reference": "eq.save_prices"
+        },
+        {
+          "file": "backend/gb_backend/database/pg_market.py",
+          "scope": "read_plan",
+          "reference": "daily_fetch_requests"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_fetch_basis_and_request_window",
+        "backend/test_reference_coverage.py::AcquisitionTests.test_retry_and_guard"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/pg_market.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "read_plan",
+        "apply_plan",
+        "_insert_market_observations",
+        "daily_request_evidence"
+      ],
+      "behavior": [
+        "Validate immutable source request evidence.",
+        "Import exact OHLC and optional adjusted close atomically via canonical importer.",
+        "Use receipt scope for exact source request evidence; no invented history."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/central_archive_sync.py",
+          "scope": "apply",
+          "reference": "adapter.apply_plan"
+        },
+        {
+          "file": "backend/gb_backend/database/market_inspector.py",
+          "scope": "_read_equities",
+          "reference": "daily_request_evidence"
+        }
+      ],
+      "tests_required": [
+        "backend/test_central_archive_sync.py::SyncTests.test_daily_basis_exact_revision",
+        "backend/test_reference_coverage.py::AcquisitionTests.test_fetch_basis_and_request_window"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/market_data/chart_sessions.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "reviewed_calendar_day",
+        "ChartSessions"
+      ],
+      "behavior": [
+        "Reuse reviewed session grid.",
+        "Keep dates outside stored evidence unknown.",
+        "Validate status, source and split sessions."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/market_inspector.py",
+          "scope": "_calendar",
+          "reference": "reviewed_calendar_day"
+        },
+        {
+          "file": "backend/equity_ingest.py",
+          "scope": "save_prices",
+          "reference": "reviewed_calendar_day"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_reviewed_gap_types",
+        "backend/test_reference_coverage.py::InspectionMathTests.test_split_session_gap_and_outside_observation"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/market_data/observation_gaps.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "classify_reviewed_gap",
+        "ObservationGaps"
+      ],
+      "behavior": [
+        "Report missing and partial only for reviewed sessions.",
+        "Preserve unknown calendar, stale and provider-empty as separate states.",
+        "Use contiguous half-open ranges with no synthetic bars."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/market_inspector.py",
+          "scope": "index_day",
+          "reference": "classify_reviewed_gap"
+        },
+        {
+          "file": "backend/equity_ingest.py",
+          "scope": "save_prices",
+          "reference": "classify_reviewed_gap"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_reviewed_gap_types",
+        "backend/test_reference_coverage.py::InspectionMathTests.test_split_session_gap_and_outside_observation",
+        "backend/test_reference_coverage.py::InspectionMathTests.test_unknown_calendar_and_membership_not_missing"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/market_inspector.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "equity_report",
+        "index_day",
+        "_read_equities"
+      ],
+      "behavior": [
+        "Read canonical PostgreSQL only.",
+        "Expose per-day basis, separate adjusted close, exact request evidence and typed gaps.",
+        "Never label missing membership or calendar as a verified gap."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/pg_market.py",
+          "scope": "MarketMixin.market_inspection",
+          "reference": "inspect("
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_reviewed_gap_types",
+        "backend/test_reference_coverage.py::InspectionMathTests.test_split_session_gap_and_outside_observation",
+        "backend/test_reference_coverage.py::InspectionMathTests.test_unknown_calendar_and_membership_not_missing"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/central_archive_sync.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "cycle",
+        "restore_checkpoint",
+        "step_plan"
+      ],
+      "behavior": [
+        "Use shared guard.",
+        "Write next cursor into durable PostgreSQL receipts before local checkpoint.",
+        "Recover latest per-lane state on restart without relying on local file."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/central_archive_sync.py",
+          "scope": "main",
+          "reference": "restore_checkpoint"
+        },
+        {
+          "file": "backend/central_archive_sync.py",
+          "scope": "main",
+          "reference": "cycle("
+        }
+      ],
+      "tests_required": [
+        "backend/test_central_archive_sync.py::SyncTests.test_pause_and_low_storage_before_and_after_plan",
+        "backend/test_central_archive_sync.py::SyncTests.test_postgres_checkpoint_resume",
+        "backend/test_central_archive_sync.py::SyncTests.test_rotation_and_cursor_advances_after_durable_receipt"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/reliability/guardian.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "ingestion_guard",
+        "disk_probe"
+      ],
+      "behavior": [
+        "Check pause flags and all configured volumes.",
+        "Fail closed if storage cannot be measured.",
+        "Return explicit pause/low-storage reason."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/equity_ingest.py",
+          "scope": "save_prices",
+          "reference": "ingestion_guard"
+        },
+        {
+          "file": "backend/central_archive_sync.py",
+          "scope": "cycle",
+          "reference": "ingestion_guard"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_retry_and_guard",
+        "backend/test_central_archive_sync.py::SyncTests.test_pause_and_low_storage_before_and_after_plan"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_reference_coverage.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "AcquisitionTests.test_fetch_basis_and_request_window",
+        "AcquisitionTests.test_retry_and_guard",
+        "AcquisitionTests.test_reviewed_gap_types"
+      ],
+      "behavior": [
+        "Use controlled provider frames.",
+        "Assert retries and no writes on stop.",
+        "Assert reviewed split session and unknown evidence semantics."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python -m unittest discover -s backend"
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_fetch_basis_and_request_window",
+        "backend/test_reference_coverage.py::AcquisitionTests.test_retry_and_guard",
+        "backend/test_reference_coverage.py::AcquisitionTests.test_reviewed_gap_types"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_market_ci.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "exercise_market"
+      ],
+      "behavior": [
+        "Exercise canonical import and exact basis against disposable PostgreSQL.",
+        "Assert request metadata is retrieved from PostgreSQL, not local cache.",
+        "Retain idempotency and unknown legacy behavior."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "exercise_market("
+        }
+      ],
+      "tests_required": [
+        "backend/test_reference_coverage.py::AcquisitionTests.test_fetch_basis_and_request_window",
+        "backend/test_central_archive_sync.py::SyncTests.test_daily_basis_exact_revision"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_central_archive_sync.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-03",
+        "GB-01-10"
+      ],
+      "symbols_required": [
+        "SyncTests.test_daily_basis_exact_revision",
+        "SyncTests.test_postgres_checkpoint_resume"
+      ],
+      "behavior": [
+        "Test source revisions and exact basis.",
+        "Test recovery of committed cursor and lost local checkpoint.",
+        "Retain receipt failure and guard regressions."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python -m unittest discover -s backend"
+        }
+      ],
+      "tests_required": [
+        "backend/test_central_archive_sync.py::SyncTests.test_daily_basis_exact_revision",
+        "backend/test_central_archive_sync.py::SyncTests.test_postgres_checkpoint_resume",
+        "backend/test_central_archive_sync.py::SyncTests.test_pause_and_low_storage_before_and_after_plan",
+        "backend/test_central_archive_sync.py::SyncTests.test_rotation_and_cursor_advances_after_durable_receipt"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    }
+  ]
+}
+```
