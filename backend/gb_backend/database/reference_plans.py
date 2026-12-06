@@ -106,6 +106,34 @@ def session_row(segment,day,status,url,spans):
     return dict(row,evidence_digest=digest(row))
 
 
+def calendar_source_review(day,review):
+    """Validate source validity independently of the date-range query scope."""
+    if not isinstance(review,dict) or set(review)!={'fetched_at','valid_from','valid_through'}:
+        raise ValueError('calendar source retrieval evidence required')
+    first,last=checked_day(review['valid_from']),checked_day(review['valid_through'])
+    if not first<=checked_day(day)<=last or (iso_day(last)-iso_day(first)).days>=MAX_WINDOW:
+        raise ValueError('calendar day outside source validity')
+    return dict(fetched_at=observation_stamp(review['fetched_at']),valid_from=first,valid_through=last)
+
+
+def official_calendar_plans(raw,*,today=None):
+    """Exact source rows grouped into bounded completed-year import windows."""
+    from reference_ingest import parse_sessions
+    today=today or datetime.now(IST).date()
+    groups,reviews=parse_sessions(raw)
+    by_year={}
+    for (segment,day),(status,url,spans) in sorted(groups.items()):
+        review=calendar_source_review(day,reviews[(segment,day)])
+        if iso_day(day)>=today:continue  # declared future dates are not historical coverage
+        row=session_row(segment,day,status,url,[(a,b,u) for a,b,u in spans])
+        by_year.setdefault(day[:4],[]).append(dict(row,source_review=review))
+    for _,rows in sorted(by_year.items()):
+        first=min(r['trade_day'] for r in rows);last=max(r['trade_day'] for r in rows)
+        scope_days(first,last,today)
+        yield dict(version=1,kind='calendar',source='official_exchange_circular',
+                   scope=dict(first=first,last=last),observations=rows)
+
+
 def calendar_plan(path,first,last,*,today=None):
     scope_days(first,last,today)
     with source(path) as c:

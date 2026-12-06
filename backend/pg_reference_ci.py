@@ -263,3 +263,48 @@ def exercise_spot_acquisition(pools,root):
                 assert client.post(route,json=dict(scope,unexpected=True)).status_code==400
             assert client.post('/api/auth/logout',json={}).status_code==200
     print('A02 SPOT PASS: separate source, central cursor, real reviewed repair, empty evidence and guard',flush=True)
+
+
+
+def exercise_a03_calendar(pools,root):
+    """Official circular -> production loader -> PostgreSQL -> authorized inspector."""
+    from pathlib import Path
+    from reference_ingest import load_official_calendar
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+    ingest,reader=pools['ingest'],pools['reader']
+    raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+    first=load_official_calendar(ingest,raw)
+    second=load_official_calendar(ingest,raw)
+    assert len(first)==3 and all(x['state']=='imported' for x in first)
+    assert all(x['state']=='already_imported' for x in second)
+    with reader.transaction() as c:
+        count=c.execute(text('SELECT count(*) FROM gb_market.reviewed_session_sources')).scalar_one()
+        assert count==sum(x['observations'] for x in first)
+        rows=inspector.calendar_rows(c,'2024-03-01','2024-03-03')
+        split=reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')
+        assert split['spans']==[[555,600],[690,750]] and split['source_url'].endswith('MSD60677.pdf')
+        assert split['source_review']['valid_from']==split['source_review']['valid_through']=='2024-03-02'
+        assert split['source_review']['fetched_at'] and len(rows)==2
+        holiday=reviewed_calendar_day(inspector.calendar_rows(c,'2026-01-15','2026-01-16'),'NSE_EQ','2026-01-15')
+        assert holiday['status']=='closed' and holiday['source_review']['valid_through']=='2026-01-15'
+        assert reviewed_calendar_day(rows,'NSE_EQ','2024-03-03')['status']=='unknown'
+    for pool in (reader,ingest):
+        try:
+            with pool.transaction() as c:c.execute(text('DELETE FROM gb_market.reviewed_session_sources'))
+        except DBAPIError:pass
+        else:raise AssertionError('Calendar source evidence was mutable')
+    auth=PgIdentity(pools['identity'],pools['workspace'],market_reader=reader)
+    origin='https://desk.example';route='/api/admin/data-center/inspect'
+    scope=dict(first='2024-03-02',last='2024-03-03',isins=[],indices=['N50'],index_source='upstox_spot')
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={'Origin':origin}) as client:
+        assert client.post(route,json=scope).status_code==401
+        for user,status in (('alice',403),('owner',200)):
+            assert client.post('/api/auth/login',json=dict(username=user,password='ci-fixture-password-123')).status_code==200
+            response=client.post(route,json=scope);assert response.status_code==status,response.text
+            if user=='owner':
+                days=response.json()['items'][0]['days']
+                assert days[0]['calendar']['source_review']==split['source_review']
+                assert days[0]['expected_minutes']==105 and days[0]['missing_ranges']==[[555,600],[690,750]]
+                assert days[1]['calendar']['source_review'] is None and days[1]['gap']['kind']=='unknown'
+            assert client.post('/api/auth/logout',json={}).status_code==200
+    print('A03 CALENDAR PASS: official circulars, exact split session, source provenance, idempotency and owner inspection',flush=True)

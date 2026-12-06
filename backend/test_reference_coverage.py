@@ -59,15 +59,82 @@ class ReferencePlanTests(unittest.TestCase):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
         with connect(path) as c:
-            self.assertEqual(import_sessions(c,raw),20)
+            self.assertEqual(import_sessions(c,raw),42)
         rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
-        by={x["trade_day"]:x for x in rows}
+        by={x["trade_day"]:x for x in rows if x["segment"]=="NSE_EQ"}
         self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
         self.assertTrue(by["2025-10-21"]["source_url"].endswith("CMTR70319.pdf"))
         self.assertEqual(by["2026-01-15"]["status"],"closed")
         self.assertTrue(by["2026-01-15"]["source_url"].endswith("CMTR72260.pdf"))
         self.assertEqual(by["2026-01-26"]["status"],"closed")
         self.assertNotIn("2026-01-16",by)
+
+    def test_official_circular_source_plan(self):
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        batches=list(plans.official_calendar_plans(raw,today=TODAY))
+        self.assertEqual(len(batches),3)
+        rows={(r['segment'],r['trade_day']):r for p in batches for r in p['observations']}
+        self.assertEqual(len(rows),40)  # two declared future Christmas rows excluded
+        for p in batches:self.assertEqual(store._verify_plan(p),plans.report(p))
+        eq=rows['NSE_EQ','2026-01-15'];self.assertEqual(eq['status'],'closed')
+        self.assertTrue(eq['source_url'].endswith('CMTR72260.pdf'))
+        self.assertEqual(rows['NSE_FNO','2026-01-15']['status'],'closed')
+        split=rows['NSE_EQ','2024-03-02'];self.assertEqual(split['spans'],[[555,600],[690,750]])
+        self.assertTrue(split['source_url'].endswith('MSD60677.pdf'))
+        self.assertEqual(split['source_review']['valid_from'],'2024-03-02')
+        self.assertEqual(split['source_review']['valid_through'],'2024-03-02')
+        self.assertIsNotNone(dt.datetime.fromisoformat(split['source_review']['fetched_at']).utcoffset())
+        self.assertEqual(rows['NSE_EQ','2026-02-01']['spans'],[[555,930]])
+        self.assertNotIn(('NSE_EQ','2026-11-08'),rows)  # mixed CAS schedule not flattened
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2030-01-01')['status'],'unknown')
+        self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')['source_review'],split['source_review'])
+
+    def test_official_circular_rejects_invalid_provenance(self):
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        p=list(plans.official_calendar_plans(raw,today=TODAY))[0]
+        row=p['observations'][0]
+        for change in ({'valid_through':'2024-03-01'},{'fetched_at':'2099-01-01T00:00:00+00:00'}, {'fetched_at':'2026-01-01'}):
+            invalid=dict(row,source_review=dict(row['source_review'],**change))
+            with self.assertRaises(ValueError):store._verify_plan(dict(p,observations=[invalid,*p['observations'][1:]]))
+        with self.assertRaises(ValueError):list(plans.official_calendar_plans(calendar_csv([('NSE_EQ',DAY,'closed','','',URL)]),today=TODAY))
+
+    def test_calendar_loader_guard(self):
+        from reference_ingest import load_official_calendar
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        pool=Mock(service='ingest')
+        with patch('gb_backend.database.reference_store.apply_reference') as publish:
+            with self.assertRaises(InterruptedError):load_official_calendar(pool,raw,today=TODAY,check=Mock(side_effect=InterruptedError('paused')))
+            publish.assert_not_called()
+            load_official_calendar(pool,raw,today=TODAY)
+            self.assertEqual(publish.call_count,3)
+            for call in publish.call_args_list:
+                self.assertEqual(call.args[2],plans.report(call.args[1])['sha256'])
+
+    def test_official_calendar_gap_boundaries(self):
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        from gb_backend.market_data.observation_gaps import classify_reviewed_gap
+        from zoneinfo import ZoneInfo
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        rows={(r['segment'],r['trade_day']):r for p in plans.official_calendar_plans(raw,today=TODAY) for r in p['observations']}
+        split=reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')
+        self.assertEqual(classify_reviewed_gap(split,[])['missing_ranges'],[[555,600],[690,750]])
+        self.assertEqual(classify_reviewed_gap(split,[],provider_empty=True)['kind'],'provider_empty')
+        self.assertEqual(classify_reviewed_gap(split,[555,690])['missing_ranges'],[[556,600],[691,750]])
+        observed=list(range(555,600))+list(range(690,750))
+        self.assertEqual(classify_reviewed_gap(split,observed,stale=True)['kind'],'stale')
+        self.assertEqual(classify_reviewed_gap(split,observed)['kind'],'observed')
+        self.assertEqual(classify_reviewed_gap(split,observed+[689])['extra_ranges'],[[689,690]])
+        # IST has no DST; midnight UTC belongs to the same IST day and 18:30 UTC starts the next one.
+        for instant in ('2024-03-02T03:45:00+00:00','2024-03-02T06:00:00+00:00'):
+            stamp=dt.datetime.fromisoformat(instant).astimezone(ZoneInfo('Asia/Kolkata'))
+            self.assertEqual(stamp.date().isoformat(),'2024-03-02')
+            self.assertIn(stamp.hour*60+stamp.minute,observed)
+        midnight=dt.datetime.fromisoformat('2024-03-01T18:30:00+00:00').astimezone(ZoneInfo('Asia/Kolkata'))
+        self.assertEqual((midnight.date().isoformat(),midnight.hour,midnight.minute),('2024-03-02',0,0))
+        holiday=reviewed_calendar_day(rows,'NSE_EQ','2026-01-15')
+        self.assertEqual(classify_reviewed_gap(holiday,[])['kind'],'closed')
+        self.assertEqual(classify_reviewed_gap(reviewed_calendar_day(rows,'NSE_EQ','2030-01-01'),[])['kind'],'unknown')
 
     def test_conflicting_reviewed_calendar_rejected(self):
         p=self.calendar()

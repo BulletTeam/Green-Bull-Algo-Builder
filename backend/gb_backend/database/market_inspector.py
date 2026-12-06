@@ -59,16 +59,26 @@ def validate_scope(body,today=None):
 
 
 def calendar_rows(c,first,last):
-    rows=q(c,"""SELECT segment,trade_day,status,source_url,spans,evidence_digest,batch_digest
-        FROM gb_market.reviewed_session_days WHERE trade_day BETWEEN :a AND :b
-        ORDER BY segment,trade_day""",a=iso_day(first),b=iso_day(last)).mappings().all()
-    return {(r["segment"],stamp(r["trade_day"])):{**dict(r),"trade_day":stamp(r["trade_day"])}
-            for r in rows}
+    rows=q(c,"""SELECT d.segment,d.trade_day,d.status,d.source_url,d.spans,d.evidence_digest,d.batch_digest,
+        s.fetched_at,s.valid_from,s.valid_through
+        FROM gb_market.reviewed_session_days d LEFT JOIN LATERAL (
+            SELECT fetched_at,valid_from,valid_through FROM gb_market.reviewed_session_sources s
+            WHERE (s.segment,s.trade_day,s.source_url,s.evidence_digest)=(d.segment,d.trade_day,d.source_url,d.evidence_digest)
+            AND s.fetched_at<=now() ORDER BY fetched_at DESC LIMIT 1
+        ) s ON true WHERE d.trade_day BETWEEN :a AND :b ORDER BY d.segment,d.trade_day""",
+        a=iso_day(first),b=iso_day(last)).mappings().all()
+    result={}
+    for r in rows:
+        row=dict(r);row['trade_day']=stamp(row['trade_day'])
+        fetched,first,last=(row.pop(k) for k in ('fetched_at','valid_from','valid_through'))
+        row['source_review']=dict(fetched_at=fetched.astimezone(timezone.utc).isoformat(),valid_from=stamp(first),valid_through=stamp(last)) if fetched else None
+        result[row['segment'],row['trade_day']]=row
+    return result
 
 
 def empty_calendar(segment,day):
     return dict(segment=segment,trade_day=day,status="unknown",spans=None,
-                source_url=None,evidence_digest=None,batch_digest=None)
+                source_url=None,evidence_digest=None,batch_digest=None,source_review=None)
 
 
 def _calendar(calendar,segment,day):

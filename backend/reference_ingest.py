@@ -88,9 +88,10 @@ def import_actions(c, raw, source):
     return len(prepared)
 
 
-def import_sessions(c,raw):
-    # Explicit reviewed rows only: never infer holidays, normal hours, or special sessions.
+def parse_sessions(raw):
+    """One parser for reviewed cache rows and direct PostgreSQL source evidence."""
     groups={}
+    reviews={}
     for r in csv_rows(raw,{'SEGMENT','DAY','STATUS','START','END','SOURCE'}):
         segment,day,status=r['SEGMENT'],date_value(r['DAY'],True),r['STATUS']
         if segment not in SEGMENTS or status not in ('open','closed'): raise ValueError('invalid segment or status')
@@ -103,12 +104,27 @@ def import_sessions(c,raw):
             if a>=b or any(t.second or t.microsecond or t.tzinfo for t in (a,b)): raise ValueError('invalid session times')
             spans=[(a.isoformat(),b.isoformat(),source)]
         key=(segment,day)
+        meta_fields={'FETCHED_AT','VALID_FROM','VALID_THROUGH'}
+        provided=meta_fields & set(r)
+        if provided and provided!=meta_fields:raise ValueError('incomplete calendar source evidence')
+        review=dict(fetched_at=r['FETCHED_AT'],valid_from=r['VALID_FROM'],valid_through=r['VALID_THROUGH']) if provided else None
+        if key in reviews and reviews[key]!=review:raise ValueError('conflicting calendar source evidence')
+        reviews[key]=review
         if key in groups and groups[key][:2]!=(status,source): raise ValueError('conflicting session evidence')
         groups.setdefault(key,(status,source,[]))[2].extend(spans)
     if not groups: raise ValueError('empty calendar')
     for status,source,spans in groups.values():
         spans.sort()
         if any(a[1]>b[0] for a,b in zip(spans,spans[1:])): raise ValueError('overlapping session times')
+    return groups,reviews
+
+
+def import_sessions(c,raw):
+    # Explicit reviewed rows only; the cache is not canonical when PG is enabled.
+    groups,reviews=parse_sessions(raw)
+    from gb_backend.database.reference_plans import calendar_source_review
+    for key,review in reviews.items():
+        if review is not None:calendar_source_review(key[1],review)
     c.execute('''CREATE TABLE IF NOT EXISTS reviewed_days (
       segment TEXT,day TEXT,status TEXT,source TEXT,PRIMARY KEY(segment,day))''')
     with c:
@@ -129,12 +145,27 @@ def read_file(path):
     return raw
 
 
+def load_official_calendar(pool,raw,*,today=None,check=lambda:None):
+    """Publish exact completed exchange rows directly, with their retrieval evidence."""
+    from gb_backend.database.reference_plans import official_calendar_plans,report
+    from gb_backend.database.reference_store import apply_reference
+    if pool.service!='ingest':raise ValueError('ingest service required')
+    results=[]
+    for plan in official_calendar_plans(raw,today=today):
+        check()
+        results.append(apply_reference(pool,plan,report(plan)['sha256'],check=check))
+    return results
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('command',choices=['actions','calendar'])
     p.add_argument('--file',type=Path); p.add_argument('--source')
     p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
+    p.add_argument('--central',action='store_true',help='publish official source evidence directly to PostgreSQL')
+    p.add_argument('--directory',type=Path);p.add_argument('--port',type=int,default=int(os.environ.get('GB_PG_PORT','5433')))
     a=p.parse_args()
+    if a.central and a.command!='calendar':p.error('central source loader requires calendar')
     if a.bundled_calendar:
         if a.command!='calendar' or a.file or a.source:p.error('bundled calendar is an explicit calendar-only import')
         a.file=Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
@@ -142,6 +173,21 @@ def main():
     HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
     raw=read_file(a.file)
+    if a.central:
+        from gb_backend.reliability.guardian import ingestion_guard
+        from pg_provision import DEFAULT_DIR,credentials
+        from credential_vault import LocalVault
+        from pg_runtime import RuntimePool
+        volume=Path(os.environ.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data'))).expanduser()
+        def check():
+            reason=ingestion_guard(HOME,5_000_000_000,volumes=(volume,))
+            if reason:raise InterruptedError(reason)
+        check()
+        pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
+        pool=RuntimePool('ingest',pw['ingest'],port=a.port,pool_size=1)
+        try:print(json.dumps(load_official_calendar(pool,raw,check=check),sort_keys=True))
+        finally:pool.dispose()
+        return
     if a.command=='actions':
         if not a.source: p.error('--source required')
         with closing(actions_connect(HOME/'gb_actions.db')) as c: print('Action observations:',import_actions(c,raw,a.source))

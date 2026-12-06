@@ -18,7 +18,8 @@ def _verify_plan(plan):
     if plan["version"]!=1 or not rows:
         raise ValueError("empty or unsupported reference import")
     if kind=="calendar":
-        if plan["source"]!="reviewed_sqlite_sessions":raise ValueError("unexpected calendar source")
+        official=plan['source']=='official_exchange_circular'
+        if not official and plan['source']!='reviewed_sqlite_sessions':raise ValueError('unexpected calendar source')
         first,last=plan["scope"]["first"],plan["scope"]["last"]
         from .reference_plans import scope_days
         scope_days(first,last)
@@ -28,8 +29,11 @@ def _verify_plan(plan):
             if key in keys or not first<=key[1]<=last:raise ValueError("duplicate or outside calendar scope")
             keys.add(key)
             spans=[(f"{a//60:02d}:{a%60:02d}",f"{b//60:02d}:{b%60:02d}",row["source_url"]) for a,b in row["spans"]]
-            if session_row(*key,row["status"],row["source_url"],spans)!=row:
-                raise ValueError("invalid calendar row")
+            base=session_row(*key,row['status'],row['source_url'],spans)
+            if official:
+                from .reference_plans import calendar_source_review
+                base['source_review']=calendar_source_review(key[1],row.get('source_review'))
+            if base!=row:raise ValueError('invalid calendar row')
     elif kind=="actions":
         if plan["source"]!="reviewed_sqlite_actions":raise ValueError("unexpected action source")
         keys=set()
@@ -134,12 +138,33 @@ def _universe_instruments(c,rows):
         if matched!=len(batch):raise ValueError("stable instrument identity conflict")
 
 
-def apply_reference(pool,plan,expected):
+def _write_calendar_sources(c,rows,batch_digest):
+    """Append metadata only when the exact canonical date, URL and digest match."""
+    data=[dict(segment=r['segment'],trade_day=r['trade_day'],source_url=r['source_url'],
+               evidence_digest=r['evidence_digest'],**r['source_review']) for r in rows]
+    source="""FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(
+        segment text,trade_day date,source_url text,evidence_digest text,
+        fetched_at timestamptz,valid_from date,valid_through date)
+        JOIN gb_market.reviewed_session_days d USING(segment,trade_day)
+        WHERE (d.source_url,d.evidence_digest)=(b.source_url,b.evidence_digest)"""
+    params=dict(rows=canonical(data),digest=batch_digest)
+    q(c,"""INSERT INTO gb_market.reviewed_session_sources(segment,trade_day,source_url,evidence_digest,
+        fetched_at,valid_from,valid_through,batch_digest)
+        SELECT b.segment,b.trade_day,b.source_url,b.evidence_digest,b.fetched_at,b.valid_from,b.valid_through,:digest """
+        +source+" ON CONFLICT DO NOTHING",**params)
+    matched=q(c,"SELECT count(*) "+source+""" AND EXISTS(SELECT 1 FROM gb_market.reviewed_session_sources s
+        WHERE (s.segment,s.trade_day,s.source_url,s.evidence_digest,s.fetched_at,s.valid_from,s.valid_through)=
+              (b.segment,b.trade_day,b.source_url,b.evidence_digest,b.fetched_at,b.valid_from,b.valid_through))""",**params).scalar_one()
+    if matched!=len(data):raise ValueError('calendar source evidence conflict')
+
+
+def apply_reference(pool,plan,expected,*,check=lambda:None):
     info=_verify_plan(plan)
     if pool.service!="ingest" or expected!=info["sha256"]:
         raise ValueError("reference import scope or digest mismatch")
     kind=plan["kind"]
     insert,verify=STATEMENTS[kind]
+    check()
     with pool.transaction() as c:
         q(c,"SELECT pg_advisory_xact_lock(573418684)")
         if q(c,"SELECT 1 FROM gb_market.reference_batches WHERE digest=:d",d=expected).scalar():
@@ -147,12 +172,15 @@ def apply_reference(pool,plan,expected):
         q(c,"""INSERT INTO gb_market.reference_batches(digest,kind,source,observation_count)
             VALUES(:d,:k,:s,:n)""",d=expected,k=kind,s=plan["source"],n=info["observations"])
         if kind=="universe":_universe_instruments(c,plan["instruments"])
-        for offset in range(0,len(plan["observations"]),250):
-            rows=plan["observations"][offset:offset+250]
+        for offset in range(0,len(plan['observations']),250):
+            check()
+            rows=plan['observations'][offset:offset+250]
             payload=canonical(rows)
             q(c,insert,rows=payload,digest=expected)
             matched=q(c,verify,rows=payload).scalar_one()
             if matched!=len(rows):raise ValueError("reference conflict; entire import rolled back")
+            if kind=='calendar' and plan['source']=='official_exchange_circular':
+                _write_calendar_sources(c,rows,expected)
     return dict(info,state="imported")
 
 

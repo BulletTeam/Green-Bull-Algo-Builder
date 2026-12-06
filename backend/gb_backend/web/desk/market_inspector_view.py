@@ -117,8 +117,9 @@ function marketInspectRender(host,r){
     x.days.map(d=>[d.day,d.state,d.gap?.kind,d.expected_minutes,d.observed_minutes,d.covered_minutes,marketRangeText(d.missing_ranges),marketRangeText(d.unexpected_ranges),d.unknown_volume_minutes,d.zero_volume_minutes,d.repair_attempt?d.repair_attempt.state+' · '+d.repair_attempt.finished_at:null]));
   }
   const provenance=node('details','');provenance.append(node('summary','Day-level reference evidence'));
-  marketTable(provenance,['Day','Reference source URL','Calendar digest','Membership digest'],
-   x.days.map(d=>[d.day,d.calendar.source_url,d.calendar.evidence_digest,d.membership?.evidence_digest]));details.append(provenance);
+  marketTable(provenance,['Day','Reference source URL','Reviewed at','Source validity','Calendar digest','Membership digest'],
+   x.days.map(d=>[d.day,d.calendar.source_url,d.calendar.source_review?.fetched_at,d.calendar.source_review?d.calendar.source_review.valid_from+' – '+d.calendar.source_review.valid_through:null,d.calendar.evidence_digest,d.membership?.evidence_digest]));details.append(provenance);
+  provenance.append(node('p','Source validity is the circular scope, not proof that every date in the interval was reviewed or every candle is stored.'));
   host.append(details);
  }
  for(const line of r.limitations)host.append(node('p',line));
