@@ -70,32 +70,61 @@ def connect():
     c.executescript(SCHEMA)
     return c
 
-def refresh_universe(c):
+def refresh_universe(c, *, pool=None):
     import requests
-    r = requests.get(NSE_URL, headers={"User-Agent": "GreenBull/1.0"}, timeout=45)
+    from hashlib import sha256
+    from gb_backend.database.reference_plans import universe_row
+    r = requests.get(NSE_URL, headers={"User-Agent": "GreenBull/1.0",
+                    "Accept-Encoding": "identity"}, timeout=45)
     r.raise_for_status()
-    rows = []
+    payload = r.content
+    length = r.headers.get("Content-Length")
+    if (length is not None and r.headers.get("Content-Encoding", "identity").lower() == "identity"
+            and int(length) != len(payload)):
+        raise ValueError("incomplete NSE universe response")
+    if not payload.endswith(b"\n"):
+        raise ValueError("incomplete NSE universe final record")
+    reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
+    required = {"SYMBOL","NAME OF COMPANY","SERIES","DATE OF LISTING",
+                "PAID UP VALUE","MARKET LOT","ISIN NUMBER","FACE VALUE"}
+    fields = [k.strip().upper() for k in (reader.fieldnames or [])]
+    if len(set(fields)) != len(fields) or not required.issubset(fields):
+        raise ValueError("invalid NSE universe header")
+    rows, snapshot = [], []
     seen = set()
     stamp = now()
-    for raw in csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"))):
-        x = {str(k).strip().upper(): (v or "").strip() for k,v in raw.items()}
-        if x.get("SERIES") not in ("EQ", "BE", "BZ"):
+    for raw in reader:
+        if None in raw or any(v is None for v in raw.values()):
+            raise ValueError("incomplete NSE universe record")
+        x = {k.strip().upper(): v.strip() for k,v in raw.items()}
+        if not x["SERIES"]:
+            raise ValueError("missing NSE series")
+        if x["SERIES"] not in ("EQ", "BE", "BZ"):
             continue
-        isin, symbol = x.get("ISIN NUMBER"), x.get("SYMBOL")
+        isin, symbol = x["ISIN NUMBER"], x["SYMBOL"]
         if not isin or not symbol or isin in seen:
-            continue
+            raise ValueError("invalid or duplicate NSE universe identity")
         seen.add(isin)
-        listed = x.get("DATE OF LISTING")
+        listed = x["DATE OF LISTING"]
         if listed:
-            try:
-                listed = dt.datetime.strptime(listed,"%d-%b-%Y").date().isoformat()
-            except ValueError:
-                listed = None
-        rows.append((isin,symbol,x.get("NAME OF COMPANY"),x["SERIES"],
-                     listed,1,stamp,json.dumps(x,ensure_ascii=False)))
+            listed = dt.datetime.strptime(listed,"%d-%b-%Y").date().isoformat()
+        else:
+            listed = None
+        name = x["NAME OF COMPANY"] or None
+        metadata = dict(paid_up_value=x["PAID UP VALUE"],market_lot=x["MARKET LOT"],
+                        face_value=x["FACE VALUE"])
+        normalized = universe_row(isin,symbol,name,x["SERIES"],listed,1,stamp,**metadata)
+        metadata = {k:normalized[k] for k in metadata}
+        snapshot.append((isin,symbol,name,x["SERIES"],listed,metadata))
+        rows.append((isin,symbol,name,x["SERIES"],listed,1,stamp,
+                     json.dumps(x,ensure_ascii=False)))
     previous = c.execute("SELECT count(*) FROM universe WHERE active=1").fetchone()[0]
     if len(rows) < 100 or (previous and len(rows) < previous * .8):
         raise ValueError("NSE universe suspiciously small; old universe preserved")
+    # The central transaction must succeed before the local cache is changed.
+    if pool is not None:
+        from gb_backend.database.reference_store import publish_universe_snapshot
+        publish_universe_snapshot(pool,snapshot,stamp,sha256(payload).hexdigest())
     with c:
         c.execute("UPDATE universe SET active=0")
         c.executemany("""INSERT INTO universe VALUES (?,?,?,?,?,?,?,?)
@@ -105,6 +134,7 @@ def refresh_universe(c):
         c.execute("""INSERT OR REPLACE INTO universe_history
             SELECT isin,?,symbol,series,active FROM universe""",(stamp[:10],))
     return len(rows)
+
 
 def mark(c, isin, dataset, status, detail=""):
     stamp = now()
@@ -363,9 +393,10 @@ def main():
                 print("Daily bars",c.execute("SELECT count(*) FROM daily_bars").fetchone()[0])
                 print("Sync",c.execute("SELECT dataset,status,count(*) FROM sync_state GROUP BY dataset,status").fetchall())
                 return
-            print("Universe",refresh_universe(c))
-            if a.command != "universe":
-                with configured_price_runtime(HOME) as runtime:
+            lanes=("universe","catalog") if a.command=="universe" else ("daily_recent","daily_history")
+            with configured_price_runtime(HOME,lanes=lanes) as runtime:
+                print("Universe",refresh_universe(c,pool=runtime.get("pool")))
+                if a.command != "universe":
                     sync_equities(c,a.command in ("backfill","reconcile"),a.limit,not a.prices_only,a.delay,**runtime)
         finally:
             c.close()
