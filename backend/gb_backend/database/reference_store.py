@@ -3,12 +3,60 @@ from datetime import datetime,timezone
 import json
 import uuid
 from sqlalchemy import text
-from .reference_plans import report,digest,canonical,hash_text,session_row,action_row,universe_row,SEGMENTS
+from .reference_plans import (report,digest,canonical,hash_text,session_row,action_row,universe_row,
+    universe_diff,observation_stamp,MAX_ROWS,IST,SEGMENTS)
 from .pg_market import instrument,iso_day
 
 
 def q(c,sql,**params):
     return c.execute(text(sql),params)
+
+
+SNAPSHOT_SOURCE="nse_equity_snapshot"
+SNAPSHOT_URL="https://archives.nseindia.com/content/equities/EQUITY_L.csv"
+METADATA_FIELDS=("series","paid_up_value","market_lot","face_value","listed_on")
+
+
+def universe_snapshot_plan(rows,observed_at,source_digest):
+    """Prepare a complete, validated EQUITY_L snapshot, not a history page.
+
+    Caller supplies the SHA256 of the downloaded bytes and the actual fetch
+    timestamp. All rows must be present/active; absent identities are derived
+    only inside the serialized PostgreSQL transaction.
+    """
+    observed_at=observation_stamp(observed_at)
+    day=datetime.fromisoformat(observed_at).astimezone(IST).date().isoformat()
+    hash_text(source_digest)
+    if not 100<=len(rows)<=MAX_ROWS:raise ValueError("suspicious NSE snapshot size")
+    identities={};observations=[]
+    for row in rows:
+        ins=instrument(row["isin"],row["symbol"])
+        key=ins["instrument_id"]
+        if key in identities or row["series"] not in ("EQ","BE","BZ"):
+            raise ValueError("duplicate or unsupported NSE snapshot identity")
+        identities[key]=ins
+        observations.append(universe_row(row["isin"],row["symbol"],row.get("name"),row["series"],
+            row.get("listed_on"),1,day,**{k:row.get(k) for k in METADATA_FIELDS[1:4]}))
+    return dict(version=1,kind="universe",source=SNAPSHOT_SOURCE,
+        scope=dict(observed_at=observed_at,snapshot_day=day,raw_digest=source_digest,source_url=SNAPSHOT_URL),
+        instruments=[identities[k] for k in sorted(identities)],
+        observations=sorted(observations,key=lambda r:r["instrument_id"]))
+
+
+def _snapshot_scope(plan):
+    scope=plan["scope"]
+    if set(scope)!={"observed_at","snapshot_day","raw_digest","source_url"} or scope["source_url"]!=SNAPSHOT_URL:
+        raise ValueError("invalid complete snapshot scope")
+    stamp=observation_stamp(scope["observed_at"])
+    day=datetime.fromisoformat(stamp).astimezone(IST).date().isoformat()
+    if stamp!=scope["observed_at"] or day!=scope["snapshot_day"]:
+        raise ValueError("snapshot date/timestamp mismatch")
+    hash_text(scope["raw_digest"])
+    rows=plan["observations"]
+    if not 100<=len(rows)<=MAX_ROWS or any(r["observed_day"]!=day or r["active"] is not True or
+                                         r["series"] not in ("EQ","BE","BZ") for r in rows):
+        raise ValueError("incomplete or invalid NSE snapshot")
+    return scope
 
 
 def _verify_plan(plan):
@@ -45,7 +93,9 @@ def _verify_plan(plan):
             if action_row(*args,json.dumps(row["categories"]),row["raw_payload"])!=row:
                 raise ValueError("invalid action row")
     elif kind=="universe":
-        if plan["source"]!="stored_sqlite_nse_catalog":raise ValueError("unexpected universe source")
+        snapshot=plan["source"]==SNAPSHOT_SOURCE
+        if not snapshot and plan["source"]!="stored_sqlite_nse_catalog":raise ValueError("unexpected universe source")
+        if snapshot:_snapshot_scope(plan)
         identities={}
         for ins in plan["instruments"]:
             if instrument(ins["isin"],ins["symbol"])!=ins or ins["instrument_id"] in identities:
@@ -57,9 +107,13 @@ def _verify_plan(plan):
             key=(row["instrument_id"],row["observed_day"])
             if ins is None or key in keys:raise ValueError("missing or duplicate universe identity")
             keys.add(key)
+            metadata={k:row.get(k) for k in METADATA_FIELDS[1:4]}
+            if not snapshot and any(v is not None for v in metadata.values()):
+                raise ValueError("exchange metadata requires a complete timestamped snapshot")
             if type(row["active"]) is not bool or universe_row(ins["isin"],row["symbol"],row["name"],
-                    row["series"],row["listed_on"],int(row["active"]),row["observed_day"])!=row:
+                    row["series"],row["listed_on"],int(row["active"]),row["observed_day"],**metadata)!=dict(row,**metadata):
                 raise ValueError("invalid universe evidence")
+            if snapshot and ins["symbol"]!=row["symbol"]:raise ValueError("snapshot symbol mismatch")
         if set(identities)!={r["instrument_id"] for r in rows}:raise ValueError("unused universe identity")
     else:raise ValueError("invalid reference kind")
     return info
@@ -110,8 +164,13 @@ UNIVERSE_VERIFY="""
 SELECT count(*) FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(
     instrument_id uuid,observed_day date,symbol text,series text,name text,listed_on date,active boolean,evidence_digest text)
 JOIN gb_market.universe_observations d USING(instrument_id,observed_day)
-WHERE (d.symbol,d.series,d.active,d.evidence_digest)=(b.symbol,b.series,b.active,b.evidence_digest)
-AND d.name IS NOT DISTINCT FROM b.name AND d.listed_on IS NOT DISTINCT FROM b.listed_on
+JOIN gb_market.reference_batches rb ON rb.digest=d.batch_digest
+WHERE (d.symbol,d.series,d.active)=(b.symbol,b.series,b.active)
+AND ((d.evidence_digest=b.evidence_digest AND d.name IS NOT DISTINCT FROM b.name AND d.listed_on IS NOT DISTINCT FROM b.listed_on)
+    OR (:snapshot AND rb.source='stored_sqlite_nse_catalog' AND (d.name IS NULL OR d.name=b.name)
+        AND (d.listed_on IS NULL OR d.listed_on=b.listed_on))
+    OR (NOT :snapshot AND rb.source='nse_equity_snapshot' AND (b.name IS NULL OR d.name=b.name)
+        AND (b.listed_on IS NULL OR d.listed_on=b.listed_on)))
 """
 STATEMENTS={
     "calendar":(CALENDAR_INSERT,CALENDAR_VERIFY),
@@ -158,6 +217,74 @@ def _write_calendar_sources(c,rows,batch_digest):
     if matched!=len(data):raise ValueError('calendar source evidence conflict')
 
 
+def _latest_snapshot(c):
+    return q(c,"""SELECT source_digest,scope FROM gb_market.sync_run_receipts
+        WHERE dataset='universe' AND scope->>'kind'='nse_universe_snapshot' AND state='imported'
+        ORDER BY scope->>'snapshot_day' DESC LIMIT 1""").mappings().first()
+
+
+def _write_universe_rows(c,rows,batch_digest,*,snapshot,check):
+    for offset in range(0,len(rows),250):
+        check();batch=rows[offset:offset+250];payload=canonical(batch)
+        q(c,UNIVERSE_INSERT,rows=payload,digest=batch_digest)
+        if q(c,UNIVERSE_VERIFY,rows=payload,snapshot=snapshot).scalar_one()!=len(batch):
+            raise ValueError("universe evidence conflict; entire import rolled back")
+
+
+def _persist_universe_snapshot(c,plan,batch_digest,previous,check):
+    """Append snapshot evidence and close intervals once, under the import lock."""
+    from .pg_market import _instrument_catalog
+    scope=plan["scope"];day=scope["snapshot_day"];current=plan["observations"];source_digest=scope["raw_digest"]
+    before=_instrument_catalog(c,iso_day(previous["scope"]["snapshot_day"]),True) if previous else []
+    old={r["instrument_id"]:r for r in before};new={r["instrument_id"]:r for r in current}
+    events=universe_diff(before,current)
+    kinds={k:set() for k in ("listed","relisted","symbol_changed","delisted","metadata_changed")}
+    for e in events:kinds[e["type"]].add(e["instrument_id"])
+    opening=kinds["listed"]|kinds["relisted"]
+    closing=kinds["delisted"]
+    renames=kinds["symbol_changed"]-opening
+    # An absent row is a membership inference at this complete snapshot, not
+    # a fresh provider observation of the last-known exchange metadata.
+    absent=[]
+    for key in sorted(closing):
+        r=old[key]
+        absent.append(universe_row(r["isin"],r["symbol"],r["name"],r["series"],r["listed_on"],0,day))
+    _write_universe_rows(c,current+absent,batch_digest,snapshot=True,check=check)
+    def apply_ids(keys,sql):
+        for offset in range(0,len(keys),250):
+            check();batch=sorted(keys)[offset:offset+250]
+            result=q(c,sql,ids=[uuid.UUID(k) for k in batch],day=day,digest=source_digest)
+            if result.rowcount!=len(batch):raise ValueError("universe interval state conflict")
+    apply_ids(closing|renames,"""UPDATE gb_market.instrument_symbol_history SET valid_to=CAST(:day AS date)
+        WHERE instrument_id=ANY(:ids) AND valid_to IS NULL""")
+    apply_ids(closing,"""UPDATE gb_market.instrument_listing_intervals SET absent_from=CAST(:day AS date),evidence_digest_to=:digest
+        WHERE instrument_id=ANY(:ids) AND absent_from IS NULL""")
+    apply_ids(opening,"""INSERT INTO gb_market.instrument_listing_intervals(instrument_id,listed_from,evidence_digest_from)
+        SELECT id,CAST(:day AS date),:digest FROM unnest(CAST(:ids AS uuid[])) AS x(id)""")
+    symbol_rows=[dict(instrument_id=k,symbol=new[k]["symbol"]) for k in sorted(opening|renames)]
+    metadata_rows=[{k:r[k] for k in ("instrument_id",*METADATA_FIELDS)} for r in current
+                   if r["instrument_id"] not in old or any(r.get(k)!=old[r["instrument_id"]].get(k) for k in METADATA_FIELDS)]
+    for rows,sql in ((symbol_rows,"""INSERT INTO gb_market.instrument_symbol_history(instrument_id,symbol,valid_from,source_digest)
+            SELECT b.instrument_id,b.symbol,CAST(:day AS date),:digest FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(instrument_id uuid,symbol text)"""),
+        (metadata_rows,"""INSERT INTO gb_market.instrument_exchange_metadata(instrument_id,observed_at,series,paid_up_value,market_lot,face_value,listing_date,source_digest)
+            SELECT b.instrument_id,CAST(:stamp AS timestamptz),b.series,b.paid_up_value,b.market_lot,b.face_value,b.listed_on,:digest
+            FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(instrument_id uuid,series text,paid_up_value numeric,market_lot integer,face_value numeric,listed_on date)""")):
+        for offset in range(0,len(rows),250):
+            check();batch=rows[offset:offset+250]
+            if q(c,sql,rows=canonical(batch),day=day,digest=source_digest,stamp=scope["observed_at"]).rowcount!=len(batch):
+                raise ValueError("universe history write conflict")
+    # Both the previous accepted complete snapshot and this snapshot are
+    # retained as immutable evidence. Raw download digest is not an API price.
+    receipt=dict(scope,kind="nse_universe_snapshot",previous_snapshot_digest=previous["source_digest"] if previous else None,
+                 previous_raw_digest=previous["scope"]["raw_digest"] if previous else None,
+                 rows_digest=digest(current),events={k:len(v) for k,v in kinds.items()},active_count=len(current))
+    check()
+    q(c,"""INSERT INTO gb_market.sync_run_receipts(run_id,sequence,dataset,scope,state,observations,source_digest,started_at,finished_at)
+        VALUES(:run,0,'universe',CAST(:scope AS jsonb),'imported',:n,:digest,CAST(:stamp AS timestamptz),now())""",
+        run=uuid.uuid5(uuid.NAMESPACE_URL,"nse-universe:"+batch_digest),scope=canonical(receipt),n=len(current),digest=batch_digest,stamp=scope["observed_at"])
+    return events,receipt["events"]
+
+
 def apply_reference(pool,plan,expected,*,check=lambda:None):
     info=_verify_plan(plan)
     if pool.service!="ingest" or expected!=info["sha256"]:
@@ -168,10 +295,27 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
     with pool.transaction() as c:
         q(c,"SELECT pg_advisory_xact_lock(573418684)")
         if q(c,"SELECT 1 FROM gb_market.reference_batches WHERE digest=:d",d=expected).scalar():
-            return dict(info,state="already_imported")
+            return dict(info,state="already_imported",**({"events":[],"event_counts":{}} if kind=="universe" else {}))
+        snapshot=kind=="universe" and plan["source"]==SNAPSHOT_SOURCE
+        previous=_latest_snapshot(c) if snapshot else None
+        if previous:
+            prior=previous["scope"];scope=plan["scope"]
+            if scope["snapshot_day"]<=prior["snapshot_day"]:
+                if (scope["snapshot_day"]==prior["snapshot_day"] and scope["raw_digest"]==prior["raw_digest"]
+                        and digest(plan["observations"])==prior["rows_digest"]):
+                    return dict(info,state="already_imported",accepted_snapshot_digest=previous["source_digest"],events=[],event_counts={})
+                raise ValueError("out-of-order or conflicting same-day NSE snapshot")
+            if info["observations"]*5<prior["active_count"]*4:
+                raise ValueError("suspicious NSE snapshot shrinkage")
         q(c,"""INSERT INTO gb_market.reference_batches(digest,kind,source,observation_count)
             VALUES(:d,:k,:s,:n)""",d=expected,k=kind,s=plan["source"],n=info["observations"])
-        if kind=="universe":_universe_instruments(c,plan["instruments"])
+        if kind=="universe":
+            _universe_instruments(c,plan["instruments"])
+            if snapshot:
+                events,counts=_persist_universe_snapshot(c,plan,expected,previous,check)
+                return dict(info,state="imported",events=events,event_counts=counts)
+            _write_universe_rows(c,plan["observations"],expected,snapshot=False,check=check)
+            return dict(info,state="imported")
         for offset in range(0,len(plan['observations']),250):
             check()
             rows=plan['observations'][offset:offset+250]
@@ -182,6 +326,14 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
             if kind=='calendar' and plan['source']=='official_exchange_circular':
                 _write_calendar_sources(c,rows,expected)
     return dict(info,state="imported")
+
+
+def publish_universe_snapshot(pool,rows,observed_at,source_digest):
+    """Existing NSE acquisition entry point; one canonical persistence path."""
+    normalized=[dict(isin=isin,symbol=symbol,name=name,series=series,listed_on=listed,**metadata)
+                for isin,symbol,name,series,listed,metadata in rows]
+    plan=universe_snapshot_plan(normalized,observed_at,source_digest)
+    return apply_reference(pool,plan,report(plan)["sha256"])
 
 
 def write_receipt(pool,receipt):

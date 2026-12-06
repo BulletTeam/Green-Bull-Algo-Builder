@@ -131,6 +131,120 @@ def exercise_reference(pools,root):
                 assert [d["state"] for d in eq["items"][1]["days"]]==["missing_candidate","inactive_snapshot"]
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
+    exercise_universe_identity(pools)
+
+
+def exercise_universe_snapshot(pools,root):
+    """Recorded exchange CSV through refresh, PG evidence and inspector."""
+    from hashlib import sha256
+    from test_reference_coverage import UNIVERSE_FIXTURE,fixture_rows,fixture_csv,refresh_fixture
+    ingest,reader=pools["ingest"],pools["reader"]
+    rows=fixture_rows()
+    isin,original=rows[1][6],rows[1][0]
+    renamed="GBFIXTURENEW"
+    first,rename_day,absent_day,relist_day=("2025-12-01","2025-12-02","2025-12-03","2025-12-04")
+    scope=dict(first=first,last=relist_day,isins=[isin],indices=[])
+    def catalog():
+        return inspector.inspect(reader,scope)["items"][0]
+    path=root/"recorded-universe.db"
+    with sqlite3.connect(path) as c:
+        c.executescript(SCHEMA)
+        raw=UNIVERSE_FIXTURE.read_bytes()
+        assert refresh_fixture(c,raw,first,ingest)==150
+        initial=catalog()
+        stable_id=initial["identity"]["instrument_id"]
+        assert initial["instrument_catalog"]["state"]=="listed"
+        assert initial["instrument_catalog"]["symbol"]==original
+        assert initial["instrument_catalog"]["listing_intervals"]==[dict(
+            listed_from=first,absent_from=None,evidence_digest_from=sha256(raw).hexdigest(),
+            evidence_digest_to=None)]
+        assert initial["instrument_catalog"]["exchange_metadata"]["paid_up_value"]=="5"
+        assert initial["instrument_catalog"]["exchange_metadata"]["market_lot"]==1
+        assert initial["instrument_catalog"]["exchange_metadata"]["face_value"]=="5"
+        assert refresh_fixture(c,raw,first,ingest)==150
+        assert catalog()["instrument_catalog"]==initial["instrument_catalog"]
+
+        # Stable identity and exact evidence of the rename.
+        rows[1][0]=renamed
+        rows[1][4]=rows[1][5]=rows[1][7]=""
+        raw_rename=fixture_csv(rows)
+        assert refresh_fixture(c,raw_rename,rename_day,ingest)==150
+        renamed_item=catalog()
+        assert renamed_item["identity"]["instrument_id"]==stable_id
+        assert renamed_item["identity"]["symbol"]==renamed
+        history=renamed_item["instrument_catalog"]["symbol_history"]
+        assert [(r["symbol"],r["valid_from"],r["valid_to"]) for r in history]==[
+            (original,first,rename_day),(renamed,rename_day,None)]
+        metadata=renamed_item["instrument_catalog"]["exchange_metadata"]
+        assert all(metadata[k] is None for k in ("paid_up_value","market_lot","face_value"))
+        assert metadata["source_digest"]==sha256(raw_rename).hexdigest()
+
+        # Transport truncation, undersized response and malformed row are
+        # rejected before either database can change.
+        cache_before=tuple(c.iterdump())
+        with reader.transaction() as db:
+            def counts():
+                return tuple(db.execute(text("SELECT count(*) FROM gb_market."+t)).scalar_one()
+                    for t in ("instrument_symbol_history","instrument_listing_intervals",
+                              "instrument_exchange_metadata","universe_observations","reference_batches"))
+            pg_before=counts()
+        for payload,length in ((raw_rename[:-8],None),
+                               (fixture_csv(rows[:111]),None),
+                               (fixture_csv(rows[:141]),len(raw_rename))):
+            check_failure(lambda:refresh_fixture(c,payload,absent_day,ingest,length=length))
+            assert tuple(c.iterdump())==cache_before
+            assert catalog()["instrument_catalog"]==renamed_item["instrument_catalog"]
+        with reader.transaction() as db:
+            assert counts()==pg_before
+
+        # An independently stale local cache cannot bypass the central count.
+        with sqlite3.connect(":memory:") as empty:
+            empty.executescript(SCHEMA)
+            check_failure(lambda:refresh_fixture(empty,fixture_csv(rows[:111]),absent_day,ingest))
+            assert empty.execute("SELECT count(*) FROM universe").fetchone()[0]==0
+
+        # Delisting is recorded as absence, not deletion or an invented
+        # official delisting date; the same ID survives.
+        raw_absent=fixture_csv(rows[:1]+rows[2:])
+        assert refresh_fixture(c,raw_absent,absent_day,ingest)==149
+        absent=catalog()
+        assert absent["identity"]["instrument_id"]==stable_id
+        assert absent["instrument_catalog"]["state"]=="delisted"
+        intervals=absent["instrument_catalog"]["listing_intervals"]
+        assert intervals[0]["absent_from"]==absent_day
+        assert intervals[0]["evidence_digest_to"]==sha256(raw_absent).hexdigest()
+        assert absent["days"][2]["membership"]["active"] is False
+
+        # Relisting opens a second interval, not a second instrument.
+        rows[1][4],rows[1][5],rows[1][7]="2","1","2"
+        assert refresh_fixture(c,fixture_csv(rows),relist_day,ingest)==150
+        relisted=catalog()
+        assert relisted["identity"]["instrument_id"]==stable_id
+        assert relisted["instrument_catalog"]["state"]=="listed"
+        assert [(r["listed_from"],r["absent_from"]) for r in relisted["instrument_catalog"]["listing_intervals"]]==[
+            (first,absent_day),(relist_day,None)]
+        assert [(r["symbol"],r["valid_from"],r["valid_to"]) for r in relisted["instrument_catalog"]["symbol_history"]]==[
+            (original,first,rename_day),(renamed,rename_day,absent_day),(renamed,relist_day,None)]
+        assert relisted["instrument_catalog"]["exchange_metadata"]["face_value"]=="2"
+
+    # The existing archive lane can replay daily membership without erasing
+    # point-in-time exchange metadata or duplicating stable IDs.
+    cursor=None
+    while True:
+        plan=plans.universe_plan(path,cursor)
+        store.apply_reference(ingest,plan,plans.report(plan)["sha256"])
+        cursor=plan["next"]
+        if cursor is None:break
+    assert catalog()["instrument_catalog"]==relisted["instrument_catalog"]
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        assert c.post("/api/auth/login",json=dict(username="owner",password="ci-fixture-password-123")).status_code==200
+        response=c.post("/api/admin/data-center/inspect",json=scope)
+        assert response.status_code==200,response.text
+        assert response.json()["items"][0]["instrument_catalog"]==relisted["instrument_catalog"]
+        assert c.post("/api/auth/logout",json={}).status_code==200
+    print("NSE UNIVERSE PASS: recorded refresh, stable rename, absence/relist, nullable metadata and inspector",flush=True)
 
 
 def exercise_a02_acquisition(pools,root):
@@ -308,3 +422,92 @@ def exercise_a03_calendar(pools,root):
                 assert days[1]['calendar']['source_review'] is None and days[1]['gap']['kind']=='unknown'
             assert client.post('/api/auth/logout',json={}).status_code==200
     print('A03 CALENDAR PASS: official circulars, exact split session, source provenance, idempotency and owner inspection',flush=True)
+
+
+def exercise_universe_identity(pools):
+    """Real PG migration, snapshot events, replay, history, and least privilege.
+
+    A rollback-only fixture uses the already imported market instrument and
+    bars. No real exchange snapshot or live provider coverage is claimed.
+    """
+    from contextlib import contextmanager
+    from pg_market_ci import exercise_universe_catalog
+    from gb_backend.database.pg_market import instrument,instrument_catalog,instrument_history
+    from hashlib import sha256
+    ingest,reader=pools['ingest'],pools['reader']
+    first,renamed,absent,relisted=('2026-03-02','2026-03-03','2026-03-04','2026-03-05')
+    identity=instrument(ISIN_A,'FIXTUREA')['instrument_id']
+    fixture=[dict(isin='INEFIX'+f'{n:06d}',symbol=f'GBTEST{n}',name=None,series='EQ',listed_on=None)
+             for n in range(101)]
+    base=dict(isin=ISIN_A,symbol='FIXTUREA',name='Fixture company',series='EQ',listed_on='2025-01-01',
+              paid_up_value='5.00',market_lot='1',face_value=None)
+    def plan(day,rows):
+        # Digest is of the synthetic recorded fixture serialization, not a claim of live NSE evidence.
+        raw=plans.canonical(rows).encode()
+        return store.universe_snapshot_plan(rows,day+'T18:00:00+05:30',sha256(raw).hexdigest())
+    with reader.transaction() as c:
+        assert c.execute(text('SELECT version_num FROM public.alembic_version')).scalar_one()=='market_011'
+        for table in ('instrument_symbol_history','instrument_listing_intervals','instrument_exchange_metadata'):
+            assert c.execute(text('SELECT count(*) FROM gb_market.'+table)).scalar_one()==0
+    for sql in ('UPDATE gb_market.instrument_symbol_history SET valid_to=NULL WHERE false',
+                'UPDATE gb_market.instrument_listing_intervals SET absent_from=NULL WHERE false',
+                'DELETE FROM gb_market.instrument_exchange_metadata WHERE false'):
+        try:
+            with reader.transaction() as c:c.execute(text(sql))
+        except DBAPIError as exc:assert exc.orig.sqlstate in ('42501','25006')
+        else:raise AssertionError('reader unexpectedly allowed universe write')
+    with ingest.transaction() as c:
+        outer=c.begin_nested()
+        try:
+            class TransactionFixture:
+                service='ingest'
+                @contextmanager
+                def transaction(self):
+                    with c.begin_nested():yield c
+            pool=TransactionFixture()
+            def apply(p):return store.apply_reference(pool,p,plans.report(p)['sha256'])
+            snapshots=[plan(first,[base,*fixture]),plan(renamed,[dict(base,symbol='FIXTUREA-NEW'),*fixture]),
+                       plan(absent,fixture),plan(relisted,[dict(base,symbol='FIXTUREA-NEW',market_lot=2),*fixture])]
+            digests=[plans.report(p)['sha256'] for p in snapshots]
+            assert apply(snapshots[0])['event_counts']['listed']==102
+            assert apply(snapshots[0])['state']=='already_imported'
+            assert apply(snapshots[1])['event_counts']['symbol_changed']==1
+            # A legacy history page is never interpreted as a complete list.
+            legacy=plans.universe_row(ISIN_A,'FIXTUREA-NEW',None,'EQ',None,1,renamed)
+            legacy_plan=dict(version=1,kind='universe',source='stored_sqlite_nse_catalog',scope=dict(after=None,limit=250),
+                instruments=[instrument(ISIN_A,'FIXTUREA-NEW')],observations=[legacy],next=None)
+            assert apply(legacy_plan)['state']=='imported'
+            assert len(instrument_catalog(pool,renamed))==102
+            assert apply(snapshots[2])['event_counts']['delisted']==1
+            assert identity not in {r['instrument_id'] for r in instrument_catalog(pool,absent)}
+            assert len(instrument_history(pool,identity)['daily_observations'])==2
+            assert apply(snapshots[3])['event_counts']['relisted']==1
+            before=instrument_history(pool,identity)
+            assert apply(snapshots[3])['state']=='already_imported'
+            same_day=dict(snapshots[3],scope=dict(snapshots[3]['scope'],observed_at=relisted+'T13:00:00+00:00'))
+            assert apply(same_day)['state']=='already_imported'
+            assert instrument_history(pool,identity)==before
+            assert c.execute(text('SELECT count(*) FROM gb_market.instruments WHERE exchange=\'NSE\' AND isin=:i'),dict(i=ISIN_A)).scalar_one()==1
+            receipts=c.execute(text("""SELECT source_digest,scope FROM gb_market.sync_run_receipts
+              WHERE scope->>'kind'='nse_universe_snapshot' ORDER BY scope->>'snapshot_day'""")).mappings().all()
+            assert [r['source_digest'] for r in receipts]==digests
+            assert [r['scope']['previous_snapshot_digest'] for r in receipts]==[None,*digests[:-1]]
+            assert receipts[2]['scope']['events']['delisted']==1
+            check_failure(lambda:plan('2026-03-06',fixture[:99]))
+            # >=100 rows but below 80% of the last accepted complete universe.
+            # First grow the fixture to 152; then a 101-row file must not delist anything.
+            extra=[dict(isin='INEFIX'+f'{n:06d}',symbol=f'GBTEST{n}',name=None,series='EQ') for n in range(101,151)]
+            grown=plan('2026-03-06',[dict(base,symbol='FIXTUREA-NEW',market_lot=2),*fixture,*extra]);apply(grown)
+            after_growth=instrument_history(pool,identity)
+            check_failure(lambda:apply(plan('2026-03-07',fixture)))
+            assert len(instrument_catalog(pool,'2026-03-07'))==152
+            check_failure(lambda:apply(plan(relisted,[base,*fixture])))
+            assert instrument_history(pool,identity)==after_growth
+            exercise_universe_catalog(pool,identity,first,renamed,absent,relisted,[p["scope"]["raw_digest"] for p in snapshots])
+            # Even ingest cannot rewrite a closed interval or alter identity evidence.
+            try:
+                with c.begin_nested():c.execute(text("UPDATE gb_market.instrument_listing_intervals SET absent_from='2026-03-05' WHERE instrument_id=:i AND listed_from=:d"),dict(i=uuid.UUID(identity),d=dt.date.fromisoformat(first)))
+            except DBAPIError:pass
+            else:raise AssertionError('closed listing interval rewritten')
+        finally:outer.rollback()
+    print('GB-01-01 RUN2 PASS: exact snapshot replay, ISIN rename, absence, relisting, metadata, historical prices and reader isolation',flush=True)

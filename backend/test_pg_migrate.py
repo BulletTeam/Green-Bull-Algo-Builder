@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_036', 'market': 'market_010'})
+        self.assertEqual(HEADS, {'core': 'core_036', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -56,6 +56,17 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT SELECT,INSERT ON gb_market.daily_price_basis TO gb_market_ingest', sql)
                     self.assertIn('GRANT SELECT ON gb_market.daily_price_basis TO gb_market_reader', sql)
                     self.assertNotIn('UPDATE gb_market.daily_observations SET', sql)
+                    for table in ('instrument_symbol_history','instrument_listing_intervals','instrument_exchange_metadata'):
+                        self.assertIn('CREATE TABLE gb_market.'+table, sql)
+                        self.assertIn('GRANT SELECT,INSERT ON gb_market.'+table+' TO gb_market_ingest', sql)
+                        self.assertIn('GRANT SELECT ON gb_market.'+table+' TO gb_market_reader', sql)
+                        self.assertNotIn('GRANT UPDATE ON gb_market.'+table, sql)
+                        self.assertNotIn('GRANT DELETE ON gb_market.'+table, sql)
+                    self.assertIn('CREATE TRIGGER close_symbol_once', sql)
+                    self.assertIn('CREATE TRIGGER close_listing_once', sql)
+                    self.assertIn('CHECK((absent_from IS NULL)=(evidence_digest_to IS NULL))', sql)
+                    self.assertIn('GRANT UPDATE(valid_to) ON gb_market.instrument_symbol_history TO gb_market_ingest', sql)
+                    self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
                     self.assertIn('legacy_import_owner_reconciliation', sql)
                     self.assertIn('FORCE ROW LEVEL SECURITY', sql)
