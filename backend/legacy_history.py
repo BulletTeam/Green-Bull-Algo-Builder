@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from desk_auth import username
-from legacy_import import canonical,MAX_BYTES,LIMIT
+from legacy_import import canonical,MAX_BYTES,LIMIT,resolve_owner
 
 APP={
 "folders":("folder_id","name","kind","sort_order","created_at"),
@@ -105,25 +105,32 @@ def plan_history(snapshot):
     return {"sha256":hashlib.sha256(raw).hexdigest(),"source_id":snapshot["source_id"],"target_username":snapshot["target_username"],
         "category":snapshot["category"],"counts":{k:len(v) for k,v in snapshot["records"].items()},"reconciliation":snapshot["reconciliation"]}
 
-def apply_history(auth,snapshot,expected):
+def write_history(c,uid,snapshot,expected):
+    """Use the same owner-scoped transaction as the portfolio mapping."""
     report=plan_history(snapshot)
     if expected!=report["sha256"]:raise ValueError("Confirmation mismatch")
+    args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"k":snapshot["category"],"h":report["sha256"],"p":canonical(snapshot).decode()}
+    if c.execute(text("SELECT 1 FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l AND owner_id=:u"),args).scalar() is None:
+        raise ValueError("Import portfolio/watchlist mapping first; no remapping")
+    c.execute(text("""INSERT INTO gb_private.legacy_history(source_id,legacy_user,owner_id,category,snapshot_hash,payload)
+        VALUES(:s,:l,:u,:k,:h,CAST(:p AS jsonb)) ON CONFLICT(source_id,legacy_user,category) DO NOTHING"""),args)
+    stored=c.execute(text("""SELECT snapshot_hash,payload FROM gb_private.legacy_history
+        WHERE source_id=:s AND legacy_user=:l AND category=:k AND owner_id=:u"""),args).mappings().first()
+    if stored is None or stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):
+        raise ValueError("Existing history differs; no overwrite")
+    return dict(report,state="verified")
+
+
+def apply_history(auth,snapshot,expected):
+    if expected!=plan_history(snapshot)["sha256"]:raise ValueError("Confirmation mismatch")
     with auth.identity.transaction() as i:
-        uid=i.execute(text("SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE"),{"n":snapshot["target_username"]}).scalar()
-        if uid is None:raise ValueError("Target account unavailable")
-        args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"k":snapshot["category"],"h":report["sha256"],"p":canonical(snapshot).decode()}
+        uid=resolve_owner(i,snapshot["target_username"])
         try:
             with auth.workspaces.workspace(uid) as c:
-                if c.execute(text("SELECT 1 FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l AND owner_id=:u"),args).scalar() is None:
-                    raise ValueError("Import portfolio/watchlist mapping first; no remapping")
-                c.execute(text("""INSERT INTO gb_private.legacy_history(source_id,legacy_user,owner_id,category,snapshot_hash,payload)
-                    VALUES(:s,:l,:u,:k,:h,CAST(:p AS jsonb)) ON CONFLICT(source_id,legacy_user,category) DO NOTHING"""),args)
-                stored=c.execute(text("""SELECT snapshot_hash,payload FROM gb_private.legacy_history
-                    WHERE source_id=:s AND legacy_user=:l AND category=:k"""),args).mappings().one()
-                if stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):raise ValueError("Existing history differs; no overwrite")
-        except IntegrityError:raise ValueError("History mapping conflict") from None
-    report["state"]="verified"
-    return report
+                return write_history(c,uid,snapshot,expected)
+        except IntegrityError:
+            raise ValueError("History mapping conflict") from None
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
