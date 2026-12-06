@@ -1693,6 +1693,18 @@ def main():
         for service in SERVICES:
             pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
         print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
+        # A brand-new empty migrated database must serve canonical HTTPS startup
+        # without legacy SQLite, owner rows or provider data.
+        from unittest.mock import patch
+        from starlette.testclient import TestClient
+        from gb_backend.web.pg_identity_api import app_factory
+        with patch.dict(os.environ,{"GB_AUTH_ORIGIN":"https://desk.example",
+                  "GB_RUNTIME_DIR":str(directory),"GB_PG_PORT":str(port),
+                  "GB_LIVE_EXECUTION":"","GB_PAPER_RECOVERY":"","GB_LIVE_RECONCILIATION":"",
+                  "GB_LIVE_STRATEGY_REVIEW":"","GB_STRESS_OBSERVER":""}):
+            with TestClient(app_factory(),base_url="https://desk.example"):
+                pass
+        print("EMPTY POSTGRES STARTUP PASS: all canonical HTTPS service pools",flush=True)
         exercise(pools)
         exercise_import(pools,Path(tmp.name))
         u,v=uuid.uuid4(),uuid.uuid4()
