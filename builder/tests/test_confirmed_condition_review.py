@@ -71,3 +71,81 @@ class CompletedConditionTests(unittest.TestCase):
         self.rows=[(*row[:5],10) for row in self.rows]
         self.assertEqual(self.evaluate(self.opening+2)[0],"condition_source_requires_warmup")
         self.assertEqual(self.evaluate(self.opening+3),(None,set(range(self.opening+3,self.cutoff))))
+
+    def test_nested_exit_conditions_use_identical_completed_bar_evaluation(self):
+        # A OR (B AND C) differs from legacy (A OR B) AND C.
+        a=dict(l="close",op="above",r="number",num=105)
+        b=dict(l="close",op="below",r="number",num=105,join="OR",group_open=1)
+        c=dict(l="close",op="above",r="number",num=105,join="AND",group_close=1)
+        self.raw["cases"][0]["exit"]=[a,b,c]
+        self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
+        b.pop("group_open");c.pop("group_close")
+        self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
+        # Make C false for all bars; explicit group must preserve A.
+        c["num"]=120
+        self.assertEqual(self.evaluate(),(None,set()))
+        b["group_open"]=1;c["group_close"]=1
+        self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
+
+    def test_grouped_conditions_fail_closed_on_unknown_volume(self):
+        self.raw["cases"][0]["exit"]=[
+            dict(l="close",op="above",r="number",num=105),
+            dict(l="volume",op="above",r="number",num=0,join="OR",group_open=1),
+            dict(l="close",op="above",r="number",num=105,group_close=1)]
+        self.assertEqual(self.evaluate()[0],"condition_volume_unavailable")
+        self.rows=[(*row[:5],200) for row in self.rows]
+        self.assertEqual(self.evaluate(),(None,{self.opening+3,self.opening+6,self.opening+7}))
+
+
+class ConditionGrammarTests(unittest.TestCase):
+    def setUp(self):
+        self.S={k:gb.np.array(v,dtype=float) for k,v in {
+            "close":[1,1,0,0,1,0,1,0],
+            "open":[0,1,1,0,1,0,0,1],
+            "high":[0,0,1,1,1,0,1,1],
+            "low":[0,1,0,1,0,1,1,0]}.items()}
+        self.n=8
+
+    def row(self,source,join="AND",**kw):
+        return dict(gb.slot(source,"above","number",.5,join=join),**kw)
+
+    def test_nested_groups_and_legacy_left_to_right(self):
+        a,b,c,d=(self.S[k]>.5 for k in ("close","open","high","low"))
+        flat=[self.row("close"),self.row("open","OR"),self.row("high"),self.row("low","OR")]
+        gb.np.testing.assert_array_equal(gb.eval_cond(self.S,flat,self.n),((a|b)&c)|d)
+        grouped=[self.row("close"),self.row("open","OR",group_open=1),
+                 self.row("high",group_open=1),self.row("low","OR",group_close=2)]
+        gb.np.testing.assert_array_equal(gb.eval_cond(self.S,grouped,self.n),a|(b&(c|d)))
+
+    def test_disabled_rows_do_not_move_group_boundaries(self):
+        a,b=self.S["close"]>.5,self.S["open"]>.5
+        rows=[self.row("high",on=False),self.row("close",group_open=1),
+              self.row("low","OR",on=False),self.row("open",group_close=1)]
+        gb.np.testing.assert_array_equal(gb.eval_cond(self.S,rows,self.n),a&b)
+        self.assertIsNone(gb.eval_cond(self.S,[self.row("close",on=False)],self.n))
+        self.assertIsNone(gb.eval_cond(self.S,[],self.n))
+
+    def test_invalid_group_shapes_rejected_before_evaluation(self):
+        for row in (self.row("close",group_open=1),self.row("close",group_close=1),
+                    self.row("close",group_open=9,group_close=9),
+                    self.row("close",group_open=True,group_close=1),
+                    self.row("close",group_open=1.0,group_close=1),
+                    self.row("close",group_open=-1),
+                    self.row("close",on=False,group_open=1,group_close=1),
+                    self.row("close","XOR")):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                gb.eval_cond(self.S,[row],self.n)
+
+    def test_normalization_preserves_group_fields_in_saved_and_replayed_settings(self):
+        grouped=[self.row("close",group_open=1),self.row("open","OR",group_close=1)]
+        raw={"general":{"tf":1},"cases":[{"entry":grouped,"exit":grouped}]}
+        st,_=_normalized_review_settings(gb,raw)
+        case=st["cases"][0]
+        self.assertEqual(case["entry"],case["exit"])
+        self.assertEqual(case["entry"][0]["group_open"],1)
+        self.assertEqual(case["entry"][1]["group_close"],1)
+        gb.np.testing.assert_array_equal(gb.eval_cond(self.S,case["entry"],self.n),
+                                         gb.eval_cond(self.S,grouped,self.n))
+        bad={"general":{"tf":1},"cases":[{"entry":[self.row("close",group_open=1)]}]}
+        with self.assertRaises(ValueError):_normalized_review_settings(gb,bad)
+
