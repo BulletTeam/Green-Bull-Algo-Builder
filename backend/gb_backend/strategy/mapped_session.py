@@ -17,9 +17,13 @@ SEGMENTS = {
 }
 
 
-def _read(home, kind, segment, security, interval, day):
+def _specs(kind, segment, security, interval):
     # dhan_ingest.plan keys each exact endpoint and canonical spec by SHA256.
     # Indexed lookups avoid scanning rolling selectors or unrelated securities.
+    if (not isinstance(kind,str) or kind not in SEGMENTS or segment not in SEGMENTS[kind] or not isinstance(security,str)
+            or not re.fullmatch(r"[0-9]{1,20}",security) or int(security)==0
+            or type(interval) is not int or interval not in (1,5,15,25)):
+        raise ValueError("Choose an exact supported segment, security ID and candle interval")
     candidates = {}
     for sid in {security, int(security)}:
         if str(sid) != security:
@@ -30,6 +34,20 @@ def _read(home, kind, segment, security, interval, day):
                 spec["oi"] = flag
             raw = json.dumps(spec, sort_keys=True, separators=(",", ":"))
             candidates[sha256(("intraday"+raw).encode()).hexdigest()] = raw
+    return candidates
+
+
+def validate_binding(binding):
+    fields = {"source","instrument","segment","security_id","interval","series_id"}
+    if not isinstance(binding,dict) or set(binding)!=fields or binding["source"]!="dhan_intraday":
+        raise ValueError("Invalid mapped instrument binding")
+    candidates = _specs(binding["instrument"],binding["segment"],binding["security_id"],binding["interval"])
+    if not isinstance(binding["series_id"],str) or binding["series_id"] not in candidates:
+        raise ValueError("Instrument binding does not match the archive identity")
+
+
+def _read(home, kind, segment, security, interval, day):
+    candidates = _specs(kind, segment, security, interval)
     path = home / "gb_dhan.db"
     if path.is_symlink() or not path.is_file():
         return {"state": "archive_unavailable"}, []
@@ -95,10 +113,6 @@ def _case(engine, case, general, sources, bars, available, interval):
 
 def review(engine, home, request):
     kind, segment, security, interval = (request[k] for k in ("instrument","segment","security_id","interval"))
-    if (kind not in SEGMENTS or segment not in SEGMENTS[kind] or not isinstance(security,str)
-            or not re.fullmatch(r"[0-9]{1,20}",security) or int(security)==0
-            or type(interval) is not int or interval not in (1,5,15,25)):
-        raise ValueError("Choose an exact supported segment, security ID and candle interval")
     day = date.fromisoformat(request["day"])
     if day.isoformat()!=request["day"] or day >= datetime.now(IST).date():
         raise ValueError("Choose a completed historical date")
