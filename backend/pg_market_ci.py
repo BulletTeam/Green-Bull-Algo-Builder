@@ -432,6 +432,24 @@ def exercise_market(pools,root):
         assert saved.json()=={"revision":1,"layout":state}
         assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
         assert c.get(dock+"/layout").json()==saved.json()
+        import base64
+        attachment_api=dock+"/attachments"
+        file_scope=dict(project_id=None,lab_id=lab_id,panel_id=state["labs"][0]["panels"][0]["id"])
+        file_body=dict(file_scope,revision=1,attachment_id=str(uuid4()),filename="evidence.txt",
+                       content_type="text/plain",data=base64.b64encode(b"fixture research evidence").decode())
+        attached=c.post(attachment_api+"/create",json=file_body)
+        assert attached.status_code==200,attached.text
+        meta=attached.json()
+        assert meta["size_bytes"]==25 and meta["layout_revision"]==1
+        assert c.post(attachment_api+"/create",json=file_body).json()==meta
+        assert c.post(attachment_api+"/create",json=dict(file_body,filename="changed.txt")).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),revision=2)).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),panel_id=state["labs"][0]["panels"][1]["id"])).status_code==404
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
+        downloaded=c.post(attachment_api+"/read",json={"attachment_id":meta["attachment_id"]})
+        assert downloaded.status_code==200 and downloaded.json()["data"]==file_body["data"] and downloaded.json()["download_only"]
+        assert downloaded.headers["cache-control"]=="no-store"
+        assert c.post(attachment_api+"/create",json=dict(file_body,data="x"*360000)).status_code==413
         day=stored["report"]["bars"][-1]["day"]
         ds=c.post(dock+"/dataset",json={"report_id":stored["report_id"],"start":day,"end":day})
         assert ds.status_code==200,ds.text
@@ -464,6 +482,13 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/save",json=named).status_code==400
         assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
         assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
+        project_scope=dict(file_scope,project_id=pid)
+        project_file=dict(file_body,project_id=pid,attachment_id=str(uuid4()))
+        project_upload=c.post(attachment_api+"/create",json=project_file)
+        assert project_upload.status_code==200,project_upload.text
+        project_meta=project_upload.json()
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[project_meta]
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
         second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
         assert second.status_code==200 and second.json()["revision"]==2,second.text
         assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
@@ -489,6 +514,10 @@ def exercise_market(pools,root):
         assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
         assert c.post(dock+"/projects/history",json={"project_id":pid}).status_code==404
         assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1}).status_code==404
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).status_code==404
+        assert c.post(attachment_api+"/create",json=project_file).status_code==400
         assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
         assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
         assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
@@ -496,6 +525,11 @@ def exercise_market(pools,root):
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).json()["layout_revision"]==1
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":"0"*64}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).json()["deleted"]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        # Leave the default-layout attachment for the actual backup rehearsal.
         scan="/api/workspace/scans"
         strategy_scope="/api/workspace/strategies"
         setup=scan+"/strategy-setup"

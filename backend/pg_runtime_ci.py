@@ -1693,6 +1693,18 @@ def main():
         for service in SERVICES:
             pools[service]=RuntimePool(service,pw[service],port=port,pool_size=1)
         print("SERVICE VAULT PASS: real provision, encrypted persistence, idempotent rerun, cross-DB login denied",flush=True)
+        # A brand-new empty migrated database must serve canonical HTTPS startup
+        # without legacy SQLite, owner rows or provider data.
+        from unittest.mock import patch
+        from starlette.testclient import TestClient
+        from gb_backend.web.pg_identity_api import app_factory
+        with patch.dict(os.environ,{"GB_AUTH_ORIGIN":"https://desk.example",
+                  "GB_RUNTIME_DIR":str(directory),"GB_PG_PORT":str(port),
+                  "GB_LIVE_EXECUTION":"","GB_PAPER_RECOVERY":"","GB_LIVE_RECONCILIATION":"",
+                  "GB_LIVE_STRATEGY_REVIEW":"","GB_STRESS_OBSERVER":""}):
+            with TestClient(app_factory(),base_url="https://desk.example"):
+                pass
+        print("EMPTY POSTGRES STARTUP PASS: all canonical HTTPS service pools",flush=True)
         exercise(pools)
         exercise_import(pools,Path(tmp.name))
         u,v=uuid.uuid4(),uuid.uuid4()
@@ -1742,6 +1754,16 @@ def main():
         audit = reconcile(directory, port)
         assert audit['schema'] == required_revisions and audit['roles_verified']
         assert audit['read_only'] and not audit['coverage_verified'] and audit['import_receipts'], audit
+        core_structure=audit["structure"]["core"]
+        market_structure=audit["structure"]["market"]
+        attachments=next(x for x in core_structure["tables"] if x["table_name"]=="lab_attachments")
+        assert attachments["rls"] and attachments["force_rls"] and attachments["owner_scoped"]
+        assert attachments["foreign_keys"]==3 and attachments["primary_keys"]==1
+        assert not attachments["public_table_grant"] and not attachments["invalid_indexes"]
+        assert market_structure["totals"]["tables"]>0 and market_structure["totals"]["foreign_keys"]>0
+        assert any(x["table"]=="gb_market.financial_facts" and x["issue"]=="unvalidated_constraints"
+                   for x in market_structure["issues"])
+        print("POSTGRES STRUCTURE AUDIT PASS: actual constraints, indexes and owner RLS",flush=True)
         from pg_index_minutes_ci import exercise_minutes
         exercise_minutes(pools,Path(tmp.name))
         with pools["identity"].transaction() as c:
@@ -1769,6 +1791,50 @@ def main():
         # Commits a real complete-universe snapshot (delists unrelated fixtures): must run after browser/other tests.
         from pg_reference_ci import exercise_universe_snapshot
         exercise_universe_snapshot(pools,Path(tmp.name))
+        from legacy_history_ci import exercise_coordinated_import
+        exercise_coordinated_import(pools,Path(tmp.name))
+        # All suites above have stopped writing. Use the same backup CLI code
+        # and PostgreSQL major-version clients on the disposable cluster.
+        from gb_backend.database import pg_backup
+        backup=Path(tmp.name)/"pg-backup"
+        receipt=pg_backup.create(backup,password,port=port,timeout=90,confirm_quiesced=True)
+        assert pg_backup.verify(backup,timeout=90)==receipt
+        # Verify a real retained attachment in the restored copy, in addition
+        # to the full schema fingerprint. No data from the archive is exposed.
+        from unittest.mock import patch
+        original_inspect=pg_backup.inspect_schema
+        # Capture only disposable fixture catalog definitions, not stored data.
+        # Report the precise object difference if logical restore is unequal.
+        source_sections={}
+        for target,dbname in DATABASES.items():
+            with psycopg.connect(dbname=dbname,**args) as source:
+                source_sections[target]=pg_backup.schema_sections(source,target)
+        def inspect_restore(conn,target,database,revision=None):
+            result=original_inspect(conn,target,database,revision)
+            if database.startswith("gb_rehearsal_") and result!=receipt["databases"][target]["schema_sha256"]:
+                actual=pg_backup.schema_sections(conn,target)
+                for section,expected in source_sections[target].items():
+                    if actual[section]!=expected:
+                        before={pg_backup.canonical(row) for row in expected}
+                        after={pg_backup.canonical(row) for row in actual[section]}
+                        print("RESTORE SCHEMA DIFF",target,section,
+                              "source only",sorted(before-after)[:5],
+                              "restored only",sorted(after-before)[:5],flush=True)
+            if target=="core" and database.startswith("gb_rehearsal_"):
+                rows=conn.execute("""SELECT content,size_bytes,sha256 FROM gb_private.lab_attachments
+                    WHERE filename='evidence.txt'""").fetchall()
+                import hashlib
+                raw=b"fixture research evidence"
+                assert rows==[(raw,len(raw),hashlib.sha256(raw).hexdigest())],rows
+            return result
+        with patch.object(pg_backup,"inspect_schema",side_effect=inspect_restore):
+            restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
+        assert restored["restore_rehearsal"]=="passed" and not restored["restored_to_production"]
+        with psycopg.connect(dbname="postgres",**args) as c:
+            assert not c.execute("SELECT 1 FROM pg_database WHERE datname LIKE 'gb_rehearsal_%'").fetchone()
+        # The same authorized services remain connected to original databases.
+        verify(directory,port)
+        print("POSTGRES BACKUP PASS: both logical archives, checksums, real restored schema and ACL fingerprints",flush=True)
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()

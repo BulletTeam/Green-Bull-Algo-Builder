@@ -53,6 +53,31 @@ def exercise_import(pools,root):
         c.cookies.set(COOKIE,a)
         assert c.get("/api/workspace/imports").json()["items"][0]["holdings"]==1
         assert c.get("/api/workspace/imports/snapshot",params={"source_id":str(source)}).json()==s
+        request=dict(source_id=str(source),snapshot_hash=r["sha256"],holding_ids=["h1"],watchlist_ids=["w1"])
+        endpoint="/api/workspace/imports/adopt"
+        headers={"Origin":"https://desk.example"}
+        assert c.post(endpoint,json=dict(request,snapshot_hash="0"*64),headers=headers).status_code==400
+        c.cookies.set(COOKIE,b)
+        assert c.post(endpoint,json=request,headers=headers).status_code==404
+        c.cookies.set(COOKIE,a)
+        result=c.post(endpoint,json=request,headers=headers)
+        assert result.status_code==200,result.text
+        adopted=result.json()
+        assert adopted["holdings"][0]["state"]=="adopted" and adopted["watchlist"][0]["state"]=="adopted"
+        assert adopted["original_archive_preserved"] and not adopted["execution_eligible"]
+        again=c.post(endpoint,json=request,headers=headers)
+        assert again.status_code==200,again.text
+        assert again.json()["holdings"][0]["state"]=="already_adopted"
+        assert again.json()["watchlist"][0]["state"]=="already_present"
+        assert c.get("/api/workspace/imports/snapshot",params={"source_id":str(source)}).json()==s
+        holding=adopted["holdings"][0]["id"];watch=adopted["watchlist"][0]["id"]
+        with auth.workspace(a) as (db,owner):
+            rows=db.execute(text("SELECT symbol,quantity,average_price FROM gb_private.manual_holdings WHERE id=:i"),{"i":uuid.UUID(holding)}).fetchall()
+            assert rows==[("TEST",2,100)]
+            assert db.execute(text("SELECT symbol FROM gb_private.watch_items WHERE id=:i"),{"i":uuid.UUID(watch)}).scalar_one()=="TEST"
+        # Restore the disposable baseline for subsequent workspace suites.
+        assert c.post("/api/workspace/holdings/delete",json={"id":holding,"revision":1},headers=headers).status_code==200
+        assert c.post("/api/workspace/watchlist/delete",json={"id":watch},headers=headers).status_code==200
     with pools["workspace"]._engine.begin() as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.legacy_imports")).scalar_one()==0
     from legacy_history_ci import exercise_history

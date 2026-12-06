@@ -79,5 +79,12 @@ class RuntimePool:
             raise ValueError("Workspace requires a server-authenticated UUID")
         return self._transaction(trusted_uid)
 
+    def check_ready(self):
+        """Force the real checkout identity/schema guard without user data or writes."""
+        with self._engine.connect() as conn:
+            if conn.exec_driver_sql("SELECT 1").scalar_one()!=1:
+                raise RuntimeError("Runtime database readiness failed")
+        return True
+
     def dispose(self):
         self._engine.dispose()

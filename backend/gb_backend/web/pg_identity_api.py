@@ -31,6 +31,10 @@ def app_factory():
     async def lifespan(app):
         worker=None;stress=None
         try:
+            # Fail before accepting traffic or starting workers if any required
+            # canonical DB login or migration head is unavailable. No SQLite fallback.
+            import asyncio
+            await asyncio.to_thread(auth.check_database_ready)
             review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
             from gb_backend.execution.live_dispatch import live_runtime_available
             active=live_runtime_available(auth)

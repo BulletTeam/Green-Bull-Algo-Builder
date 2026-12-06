@@ -19,6 +19,7 @@ from pg_provision import DEFAULT_DIR,credentials
 from credential_vault import LocalVault
 from pg_workspace import WorkspaceMixin
 from pg_market import MarketMixin
+from .lab_attachments import AttachmentMixin
 from broker_vault import load_key
 from kotak_sessions import KotakSessions
 from groww_session_cache import GrowwSessionCache
@@ -32,7 +33,7 @@ def token_digest(token):return bytes.fromhex(digest(token))
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
 
-class PgIdentity(WorkspaceMixin,MarketMixin):
+class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
     def __init__(self,identity,workspace,accounts=None,broker_key=None,market_reader=None):
         if identity.service!="identity" or workspace.service!="workspace":
             raise ValueError("Incorrect identity pools")
@@ -347,6 +348,14 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             if row is None:raise Denied("not_found")
             return row
 
+    def adopt_legacy_portfolio(self,token,body):
+        from gb_backend.workspace.portfolio import adopt_legacy_portfolio
+        try:
+            with self.workspace(token) as (c,owner):
+                return adopt_legacy_portfolio(c,owner,body)
+        except IntegrityError:
+            raise Denied("duplicate_instrument") from None
+
     def history_imports(self,token):
         with self.workspace(token) as (c,uid):
             rows=query(c,"""SELECT source_id,category,snapshot_hash,created_at,
@@ -409,6 +418,16 @@ class PgIdentity(WorkspaceMixin,MarketMixin):
             if result.rowcount!=1:raise Denied("not_found")
         return {"ok":True}
 
+    def check_database_ready(self):
+        """Canonical HTTPS runtime must have every required DB connection."""
+        required={"identity":self.identity,"workspace":self.workspaces,
+                  "account":self.accounts,"reader":self.market_reader}
+        for service,pool in required.items():
+            if pool is None or pool.service!=service:
+                raise RuntimeError("Required database service unavailable: "+service)
+            pool.check_ready()
+        return True
+
     def dispose(self):
         self.chart_sessions.close()
         self.kotak_sessions.discard()
@@ -420,7 +439,14 @@ def from_vault(directory=DEFAULT_DIR,port=5433):
     pw=credentials(LocalVault(directory),port)
     try:key=load_key(directory)
     except FileNotFoundError:key=None
-    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key,RuntimePool("reader",pw["reader"],port=port))
+    pools={}
+    try:
+        for service in ("identity","workspace","account","reader"):
+            pools[service]=RuntimePool(service,pw[service],port=port)
+        return PgIdentity(pools["identity"],pools["workspace"],pools["account"],key,pools["reader"])
+    except Exception:
+        for pool in pools.values():pool.dispose()
+        raise
 
 def main():
     p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")

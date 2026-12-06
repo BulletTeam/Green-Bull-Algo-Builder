@@ -76,32 +76,41 @@ def plan(snapshot):
     if len(raw)>MAX_BYTES:raise ValueError("Snapshot byte limit exceeded")
     return {"sha256":hashlib.sha256(raw).hexdigest(),"counts":{k:len(v) for k,v in snapshot["records"].items()},"target_username":snapshot["target_username"],"source_id":snapshot["source_id"]}
 
-def apply_snapshot(auth,snapshot,expected):
+def resolve_owner(connection,target):
+    uid=connection.execute(text("SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE"),{"n":target}).scalar()
+    if uid is None:raise ValueError("Target account unavailable")
+    return uid
+
+
+def write_snapshot(c,uid,snapshot,expected):
+    """Write and reconcile in a caller-owned PostgreSQL transaction."""
     report=plan(snapshot)
-    if not isinstance(expected,str) or expected!=report["sha256"]:raise ValueError("Snapshot changed or confirmation mismatch")
+    if not isinstance(expected,str) or expected!=report["sha256"]:
+        raise ValueError("Snapshot changed or confirmation mismatch")
+    args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"h":report["sha256"],"p":canonical(snapshot).decode()}
+    # INSERT conflict handling makes simultaneous exact retries idempotent.
+    inserted=c.execute(text("""INSERT INTO gb_private.legacy_imports(source_id,legacy_user,owner_id,snapshot_hash,payload)
+        VALUES(:s,:l,:u,:h,CAST(:p AS jsonb))
+        ON CONFLICT(source_id,legacy_user) DO NOTHING RETURNING source_id"""),args).scalar()
+    stored=c.execute(text("""SELECT snapshot_hash,payload FROM gb_private.legacy_imports
+        WHERE source_id=:s AND legacy_user=:l AND owner_id=:u"""),args).mappings().first()
+    if stored is None or stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):
+        raise ValueError("Existing snapshot differs or mapping conflict; no overwrite")
+    return dict(report,state="imported" if inserted is not None else "already_imported")
+
+
+def apply_snapshot(auth,snapshot,expected):
+    if not isinstance(expected,str) or expected!=plan(snapshot)["sha256"]:
+        raise ValueError("Snapshot changed or confirmation mismatch")
     # Offline operator explicitly maps a legacy ID to an existing active user.
-    # No user-supplied UUID is accepted by any HTTP route.
     with auth.identity.transaction() as i:
-        uid=i.execute(text("SELECT uid FROM gb_identity.users WHERE username=:n AND active FOR SHARE"),{"n":snapshot["target_username"]}).scalar()
-        if uid is None:raise ValueError("Target account unavailable")
-        args={"s":uuid.UUID(snapshot["source_id"]),"l":snapshot["legacy_user"],"u":uid,"h":report["sha256"],"p":canonical(snapshot).decode()}
+        uid=resolve_owner(i,snapshot["target_username"])
         try:
             with auth.workspaces.workspace(uid) as c:
-                existing=c.execute(text("SELECT snapshot_hash,payload FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l"),args).mappings().first()
-                if existing:
-                    if existing["snapshot_hash"]!=report["sha256"] or canonical(existing["payload"])!=canonical(snapshot):
-                        raise ValueError("Existing snapshot differs; no overwrite")
-                    report["state"]="already_imported"
-                else:
-                    c.execute(text("""INSERT INTO gb_private.legacy_imports(source_id,legacy_user,owner_id,snapshot_hash,payload)
-                        VALUES(:s,:l,:u,:h,CAST(:p AS jsonb))"""),args)
-                    stored=c.execute(text("SELECT snapshot_hash,payload FROM gb_private.legacy_imports WHERE source_id=:s AND legacy_user=:l"),args).mappings().one()
-                    if stored["snapshot_hash"]!=report["sha256"] or canonical(stored["payload"])!=canonical(snapshot):
-                        raise RuntimeError("Import reconciliation failed")
-                    report["state"]="imported"
+                return write_snapshot(c,uid,snapshot,expected)
         except IntegrityError:
             raise ValueError("Source mapping or snapshot conflict; no changes applied") from None
-    return report
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
