@@ -136,5 +136,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.c.execute('select count(*) from future_contract_evidence').fetchone()[0],2)
         plan(self.c,[dict(item,future_contract_evidence=changed)],self.end)
         self.assertEqual(self.c.execute("select count(*) from jobs where series_id in (select series_id from future_contract_evidence)").fetchone()[0],1)
+        # A second exact request interval must carry its own provenance.
+        other=dict(item,spec=dict(spec,interval='5'),future_contract_evidence=changed)
+        persist_manifest_evidence(self.c,[other])
+        self.assertEqual(self.c.execute('select count(distinct series_id) from future_contract_evidence').fetchone()[0],2)
 
 if __name__=='__main__': unittest.main()
