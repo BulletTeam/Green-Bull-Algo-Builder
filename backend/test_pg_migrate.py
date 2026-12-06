@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_037', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_038', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -69,6 +69,8 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
                     self.assertIn('CREATE TABLE gb_private.lab_attachments',sql)
+                    self.assertIn("CHECK(category IN ('app_history','paper_history','app_auxiliary','paper_auxiliary','alerts_history'))",sql)
+                    self.assertIn("DROP CONSTRAINT legacy_history_category_check",sql)
                     self.assertIn("CHECK(char_length(filename)>=1 AND char_length(filename)<=120",sql)
                     self.assertNotIn("CHECK(char_length(filename) BETWEEN 1 AND 120",sql)
                     self.assertIn('FOREIGN KEY(owner_id,project_id) REFERENCES gb_private.lab_projects(owner_id,project_id)',sql)
