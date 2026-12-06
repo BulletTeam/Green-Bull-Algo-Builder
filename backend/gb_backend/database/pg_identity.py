@@ -410,6 +410,16 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if result.rowcount!=1:raise Denied("not_found")
         return {"ok":True}
 
+    def check_database_ready(self):
+        """Canonical HTTPS runtime must have every required DB connection."""
+        required={"identity":self.identity,"workspace":self.workspaces,
+                  "account":self.accounts,"reader":self.market_reader}
+        for service,pool in required.items():
+            if pool is None or pool.service!=service:
+                raise RuntimeError("Required database service unavailable: "+service)
+            pool.check_ready()
+        return True
+
     def dispose(self):
         self.chart_sessions.close()
         self.kotak_sessions.discard()
@@ -421,7 +431,14 @@ def from_vault(directory=DEFAULT_DIR,port=5433):
     pw=credentials(LocalVault(directory),port)
     try:key=load_key(directory)
     except FileNotFoundError:key=None
-    return PgIdentity(RuntimePool("identity",pw["identity"],port=port),RuntimePool("workspace",pw["workspace"],port=port),RuntimePool("account",pw["account"],port=port),key,RuntimePool("reader",pw["reader"],port=port))
+    pools={}
+    try:
+        for service in ("identity","workspace","account","reader"):
+            pools[service]=RuntimePool(service,pw[service],port=port)
+        return PgIdentity(pools["identity"],pools["workspace"],pools["account"],key,pools["reader"])
+    except Exception:
+        for pool in pools.values():pool.dispose()
+        raise
 
 def main():
     p=argparse.ArgumentParser(description="Bootstrap PostgreSQL owner (no default password)")
