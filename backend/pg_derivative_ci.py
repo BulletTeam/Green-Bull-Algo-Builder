@@ -129,6 +129,28 @@ def exercise_derivatives(pools,root):
     assert second["items"][0]["ts"]>opt["items"][-1]["ts"]
     assert reader.inspect(read,dict(scope,series_id=oc))["quality"]["observations"]==n
     reject(lambda:reader.bars(read,dict(scope,series_id=oc,as_of=cutoff,after=None)))
+    # The shared Builder now accepts the exact same PostgreSQL archive without
+    # materializing a SQLite mirror or implicitly selecting another provider.
+    from gb_backend.database.builder_history import read_dataset,load_builder_dataset
+    from gb_backend.database.pg_index_minutes import SOURCE,UPSTOX_SOURCE
+    dataset_request=dict(instrument="N50",first=FIRST,last=LAST,spot_source=SOURCE,option_archive="upstox_option")
+    raw,dataset=read_dataset(read,dataset_request)
+    assert dataset["spot_rows"]==750 and dataset["option_rows"]==n
+    assert dataset["option_contracts"]==1 and dataset["option_volume_precision_limited"]==1
+    assert dataset["dataset_sha256"]==digest(raw) and not dataset["execution_eligible"]
+    gb,loaded,receipt=load_builder_dataset(read,dataset_request)
+    assert receipt==dataset and loaded.base==1 and len(loaded.t)==750
+    k=(gb.day_int(LAST),"CE",26000.0)
+    assert loaded.opt[k][4][0]==102.5 and loaded.opt_contract_lot[k]==65
+    assert gb.np.isnan(loaded.opt_liq[k][0][0]) and gb.np.isnan(loaded.opt_liq[k][0][1])
+    assert gb.np.isnan(loaded.opt_liq[k][1][0])
+    missing=dict(dataset_request,spot_source=UPSTOX_SOURCE)
+    assert read_dataset(read,missing)[1]["state"]=="no_spot_history"
+    reject(lambda:load_builder_dataset(read,missing))
+    reject(lambda:read_dataset(ingest,dataset_request))
+    reject(lambda:read_dataset(read,dict(dataset_request,option_archive="dhan")))
+    assert read_dataset(read,dict(dataset_request,option_archive=None))[1]["option_rows"]==0
+    print("BUILDER HISTORY PASS: exact canonical PostgreSQL sources, shared engine input, unknown liquidity and no fallback",flush=True)
     # Existing historical pricing/OI/levels engine now reads the central
     # archive via the same API, not a parallel model implementation.
     from gb_backend.ai.derivative_research import historical_research
@@ -185,10 +207,16 @@ def exercise_derivatives(pools,root):
     origin="https://desk.example";base="/api/admin/data-center/derivatives"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
         assert c.get(base).status_code==401
+        history_inspect="/api/workspace/backtest/history/inspect"
+        assert c.post(history_inspect,json=dataset_request).status_code==401
         assert c.post("/api/workspace/labs/options/history/read",json=paired_request).status_code==401
         for name,status in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
             assert c.get(base).status_code==status
+            history_receipt=c.post(history_inspect,json=dataset_request)
+            assert history_receipt.status_code==200,history_receipt.text
+            assert history_receipt.json()==dataset
+            assert c.post(history_inspect,json=dict(dataset_request,option_archive="dhan")).status_code==400
             history="/api/workspace/labs/options/history"
             assert c.post(history+"/expiries",json=dict(account_id=None,underlying="NIFTY",year=2026,month=11)).json()["expiries"]==[LAST]
             assert c.post(history+"/contracts",json=dict(account_id=None,underlying="NIFTY",expiry=LAST,prefix="26000",after=0)).json()["contracts"][0]["symbol"]==oc

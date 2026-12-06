@@ -1388,6 +1388,18 @@ class MarketMixin:
                       adjusted_prices_reconstructed=False,**prepared)
         return result
 
+    def builder_history(self,token,body):
+        """Authenticated research input; no administration or execution capability."""
+        from .builder_history import read_dataset
+        # Hold the authenticated identity scope during the bounded read.
+        # This API exposes only the input receipt, not a global database audit
+        # or a new strategy engine.
+        with self.identity.transaction() as c:
+            self.principal(c,token)
+            if self.market_reader is None:raise Denied("market_service_unavailable")
+            _,receipt=read_dataset(self.market_reader,body)
+            return receipt
+
     def _admin_market_reader(self,token):
         with self.identity.transaction() as c:
             if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
