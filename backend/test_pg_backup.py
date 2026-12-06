@@ -75,7 +75,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(self.dest.exists())
 
     def test_partial_backup_never_publishes_manifest(self):
-        with patch.object(b.psycopg,"connect") as connect, patch.object(b,"inspect_schema",return_value="a"*64), patch.object(b,"run_tool",side_effect=RuntimeError):
+        with patch.object(b.psycopg,"connect") as connect, patch.object(b,"inspect_schema",return_value="a"*64), patch.object(b,"schema_section_hashes",return_value={k:"b"*64 for k in ("schemas","relations","columns","constraints","indexes","policies","triggers","functions")}), patch.object(b,"run_tool",side_effect=RuntimeError):
             c=connect.return_value.__enter__.return_value
             c.execute.return_value.fetchone.return_value=("test-snapshot",)
             with self.assertRaises(RuntimeError):
@@ -90,7 +90,7 @@ class BackupTests(unittest.TestCase):
             if tool=="pg_dump":
                 kw["stdout"].write(b"PGDMPfixture")
                 self.assertIn("--snapshot=test-snapshot",args)
-        with patch.object(b.psycopg,"connect") as connect, patch.object(b,"inspect_schema",return_value="a"*64), patch.object(b,"run_tool",side_effect=run):
+        with patch.object(b.psycopg,"connect") as connect, patch.object(b,"inspect_schema",return_value="a"*64), patch.object(b,"schema_section_hashes",return_value={k:"b"*64 for k in ("schemas","relations","columns","constraints","indexes","policies","triggers","functions")}), patch.object(b,"run_tool",side_effect=run):
             c=connect.return_value.__enter__.return_value
             c.execute.return_value.fetchone.return_value=("test-snapshot",)
             m=b.create(self.dest,"fixture",confirm_quiesced=True)
@@ -121,6 +121,23 @@ class BackupTests(unittest.TestCase):
             self.assertIn("--dbname=gb_rehearsal_test",restore[0].args[1])
             self.assertNotIn("--clean",restore[0].args[1])
             self.assertNotIn("--create",restore[0].args[1])
+
+    def test_section_hashes_fail_closed(self):
+        m=self.fixture()
+        m["databases"]["core"]["schema_sections"]={"columns":"a"*64}
+        self.write_manifest(m)
+        with self.assertRaisesRegex(ValueError,"section hashes"):b.verify(self.dest)
+
+    def test_logical_column_order_query_preserves_constraints(self):
+        connection=MagicMock()
+        connection.execute.return_value.fetchall.return_value=[]
+        sections=b.schema_sections(connection,"core")
+        self.assertEqual(set(sections),{"schemas","relations","columns","constraints","indexes","policies","triggers","functions"})
+        query=connection.execute.call_args_list[3].args[0]
+        self.assertIn("row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum)",query)
+        self.assertIn("NOT a.attisdropped",query)
+        self.assertIn("a.attgenerated",query)
+        self.assertIn("pg_get_constraintdef",connection.execute.call_args_list[4].args[0])
 
     def test_scratch_cleanup_only_after_successful_reservation(self):
         with patch.object(b.psycopg,"connect") as connect:
