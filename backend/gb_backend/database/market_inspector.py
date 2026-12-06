@@ -136,6 +136,42 @@ def equity_report(identity,dates,calendar,membership,observations,repairs=None,a
                 latest_acquisition=acquisition,complete=False,coverage_scope="current stored latest versions, exact-day catalog evidence only")
 
 
+
+def instrument_catalog(c, instrument_ids):
+    """Accepted complete NSE snapshots; legacy membership is not listing proof."""
+    result={str(i):dict(state="unknown",symbol=None,symbol_history=[],listing_intervals=[],
+                        exchange_metadata=None) for i in instrument_ids}
+    if not result:return result
+    symbols=q(c,"""SELECT instrument_id,symbol,valid_from,valid_to,source_digest
+        FROM gb_market.instrument_symbol_history WHERE instrument_id=ANY(:ids)
+        ORDER BY instrument_id,valid_from,symbol""",ids=instrument_ids).mappings().all()
+    intervals=q(c,"""SELECT instrument_id,listed_from,absent_from,evidence_digest_from,evidence_digest_to
+        FROM gb_market.instrument_listing_intervals WHERE instrument_id=ANY(:ids)
+        ORDER BY instrument_id,listed_from""",ids=instrument_ids).mappings().all()
+    metadata=q(c,"""SELECT DISTINCT ON(instrument_id) instrument_id,observed_at,series,
+        paid_up_value,market_lot,face_value,listing_date,source_digest
+        FROM gb_market.instrument_exchange_metadata WHERE instrument_id=ANY(:ids)
+        ORDER BY instrument_id,observed_at DESC""",ids=instrument_ids).mappings().all()
+    for r in symbols:
+        item=result[str(r["instrument_id"])]
+        item["symbol"]=r["symbol"]
+        item["symbol_history"].append(dict(symbol=r["symbol"],valid_from=stamp(r["valid_from"]),
+            valid_to=stamp(r["valid_to"]),source_digest=r["source_digest"]))
+    for r in intervals:
+        item=result[str(r["instrument_id"])]
+        item["state"]="listed" if r["absent_from"] is None else "delisted"
+        item["listing_intervals"].append(dict(listed_from=stamp(r["listed_from"]),
+            absent_from=stamp(r["absent_from"]),evidence_digest_from=r["evidence_digest_from"],
+            evidence_digest_to=r["evidence_digest_to"]))
+    for r in metadata:
+        item=result[str(r["instrument_id"])]
+        item["exchange_metadata"]=dict(observed_at=stamp(r["observed_at"]),series=r["series"],
+            paid_up_value=str(r["paid_up_value"]) if r["paid_up_value"] is not None else None,
+            market_lot=r["market_lot"],face_value=str(r["face_value"]) if r["face_value"] is not None else None,
+            listing_date=stamp(r["listing_date"]),source_digest=r["source_digest"])
+    return result
+
+
 def _read_equities(c,scope,calendar):
     ids=scope["isins"]
     if not ids:return []
@@ -144,6 +180,7 @@ def _read_equities(c,scope,calendar):
     by_isin={r["isin"]:r for r in rows}
     if len(rows)!=len(by_isin):raise ValueError("ambiguous stable catalog identity")
     instrument_ids=[r["instrument_id"] for r in rows]
+    catalog=instrument_catalog(c,instrument_ids)
     memberships={}
     observations={}
     if instrument_ids:
@@ -177,11 +214,15 @@ def _read_equities(c,scope,calendar):
                             state="catalog_unavailable",days=[],counts={},observed_days=0,missing_candidates=0,
                             unknown_volume_days=0,complete=False))
             continue
-        identity=dict(isin=isin,exchange="NSE",symbol=r["symbol"],instrument_id=str(r["instrument_id"]))
-        key=(isin,r["symbol"])
+        history=catalog[str(r["instrument_id"])]
+        symbol=history["symbol"] or r["symbol"]
+        identity=dict(isin=isin,exchange="NSE",symbol=symbol,instrument_id=str(r["instrument_id"]))
+        key=(isin,symbol)
         exact_repairs={d:repairs[(*key,d)] for d in dates if (*key,d) in repairs}
-        out.append(equity_report(identity,dates,calendar,memberships.get(r["instrument_id"],{}),
-                                 observations.get(r["instrument_id"],{}),exact_repairs,attempts.get(key)))
+        report=equity_report(identity,dates,calendar,memberships.get(r["instrument_id"],{}),
+                             observations.get(r["instrument_id"],{}),exact_repairs,attempts.get(key))
+        report["instrument_catalog"]=history
+        out.append(report)
     return out
 
 
