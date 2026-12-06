@@ -345,6 +345,103 @@ def _insert_market_observations(c,plan):
             if matched!=len(basis_rows):raise ValueError("Daily price basis conflict; batch rolled back")
 
 
+def _instrument_catalog(c,asof,include_delisted=False):
+    """Read complete-snapshot intervals; legacy history pages are not absence proof."""
+    from .reference_plans import _universe_number
+    rows=q(c,"""SELECT i.instrument_id,i.isin,i.exchange,sh.symbol,
+           li.listed_from,li.absent_from,li.evidence_digest_from,li.evidence_digest_to,
+           sh.valid_from AS symbol_valid_from,sh.valid_to AS symbol_valid_to,sh.source_digest AS symbol_source_digest,
+           u.name,u.observed_day,u.batch_digest AS observation_digest,
+           m.series,m.paid_up_value,m.market_lot,m.face_value,m.listing_date,
+           m.observed_at AS metadata_observed_at,m.source_digest AS metadata_source_digest,
+           latest.raw_digest AS snapshot_digest,latest.source_digest AS snapshot_batch_digest
+        FROM gb_market.instruments i
+        CROSS JOIN (SELECT source_digest,scope->>'raw_digest' AS raw_digest,CAST(scope->>'snapshot_day' AS date) AS snapshot_day FROM gb_market.sync_run_receipts
+          WHERE dataset='universe' AND state='imported' AND scope->>'kind'='nse_universe_snapshot'
+            AND scope->>'snapshot_day'<=:day_text ORDER BY scope->>'snapshot_day' DESC LIMIT 1) latest
+        JOIN LATERAL (SELECT * FROM gb_market.instrument_listing_intervals l
+          WHERE l.instrument_id=i.instrument_id AND l.listed_from<=:day ORDER BY l.listed_from DESC LIMIT 1) li ON true
+        JOIN LATERAL (SELECT * FROM gb_market.instrument_symbol_history h
+          WHERE h.instrument_id=i.instrument_id AND h.valid_from<=:day ORDER BY h.valid_from DESC LIMIT 1) sh ON true
+        LEFT JOIN LATERAL (SELECT o.name,o.observed_day,o.batch_digest FROM gb_market.universe_observations o
+          WHERE o.instrument_id=i.instrument_id AND o.observed_day<=latest.snapshot_day
+          ORDER BY o.observed_day DESC LIMIT 1) u ON true
+        LEFT JOIN LATERAL (SELECT * FROM gb_market.instrument_exchange_metadata m0
+          WHERE m0.instrument_id=i.instrument_id AND m0.observed_at<:cutoff ORDER BY m0.observed_at DESC LIMIT 1) m ON true
+        WHERE i.exchange='NSE' AND (:include OR li.absent_from IS NULL OR li.absent_from>:day)
+        ORDER BY i.isin""",day=asof,day_text=asof.isoformat(),
+        cutoff=dt.datetime.combine(asof+dt.timedelta(days=1),dt.time.min,IST),include=include_delisted).mappings().all()
+    result=[]
+    for raw in rows:
+        r=dict(raw);r["instrument_id"]=str(r["instrument_id"])
+        r["active"]=r["absent_from"] is None or r["absent_from"]>asof
+        r["listing_state"]="listed" if r["active"] else "inactive_snapshot"
+        # Do not reveal future changes in a historical catalog query.
+        if r["active"]:r["absent_from"]=r["evidence_digest_to"]=None
+        if r["symbol_valid_to"] is not None and r["symbol_valid_to"]>asof:r["symbol_valid_to"]=None
+        r["segment"]="NSE_EQ"
+        r["listed_on"]=r.pop("listing_date")
+        for key in ("paid_up_value","face_value"):r[key]=_universe_number(r[key])
+        for key in ("listed_from","absent_from","symbol_valid_from","symbol_valid_to","observed_day","listed_on","metadata_observed_at"):
+            if r[key] is not None:r[key]=r[key].isoformat()
+        result.append(r)
+    return result
+
+
+def instrument_catalog(pool,as_of_date,include_delisted=False):
+    """Point-in-time NSE catalog from reviewed complete snapshot evidence only.
+
+    Interval dates are observation dates, not claimed legal delisting dates.
+    Prior to the first complete snapshot there is no verified universe.
+    """
+    day=iso_day(as_of_date)
+    if type(include_delisted) is not bool or day>dt.datetime.now(IST).date():
+        raise ValueError("invalid catalog date or inclusion flag")
+    with pool.transaction() as c:
+        return _instrument_catalog(c,day,include_delisted)
+
+
+def instrument_history(pool,instrument_id,*,daily_after=None,daily_limit=MAX_ROWS):
+    """Exact symbol, listing, metadata and immutable daily revisions by stable ID.
+
+    Delisting does not remove observations. Large histories are keyset-paged
+    explicitly, never silently truncated. Legacy membership evidence is
+    returned separately rather than promoted into complete listing intervals.
+    """
+    from .reference_plans import _universe_number
+    try:identity=uuid.UUID(str(instrument_id))
+    except (ValueError,TypeError,AttributeError) as exc:raise ValueError("invalid instrument id") from exc
+    if type(daily_limit) is not int or not 1<=daily_limit<=MAX_ROWS:raise ValueError("invalid daily history limit")
+    params=dict(i=identity,n=daily_limit+1)
+    predicate=""
+    if daily_after is not None:
+        if not isinstance(daily_after,(tuple,list)) or len(daily_after)!=3 or not isinstance(daily_after[1],str):
+            raise ValueError("invalid daily history cursor")
+        seen=dt.datetime.fromisoformat(daily_after[2])
+        if seen.utcoffset() is None:raise ValueError("invalid daily history timestamp")
+        params.update(day=iso_day(daily_after[0]),provider=daily_after[1],seen=seen)
+        predicate=" AND (trade_day,provider,observed_at)>(:day,:provider,:seen)"
+    def serialize(rows):
+        return [{k:(str(v) if isinstance(v,(Decimal,uuid.UUID)) else v.isoformat() if isinstance(v,(dt.date,dt.datetime)) else v)
+                 for k,v in dict(r).items()} for r in rows]
+    with pool.transaction() as c:
+        ins=q(c,"SELECT instrument_id,exchange,canonical_key,isin FROM gb_market.instruments WHERE instrument_id=:i",i=identity).mappings().first()
+        if ins is None:raise ValueError("unknown instrument id")
+        history=dict(instrument=serialize([ins])[0])
+        for key,table,order in (("symbol_history","instrument_symbol_history","valid_from,symbol"),
+            ("listing_intervals","instrument_listing_intervals","listed_from"),
+            ("exchange_metadata","instrument_exchange_metadata","observed_at"),
+            ("universe_observations","universe_observations","observed_day")):
+            history[key]=serialize(q(c,"SELECT * FROM gb_market."+table+" WHERE instrument_id=:i ORDER BY "+order,i=identity).mappings().all())
+        for row in history["exchange_metadata"]:
+            for key in ("paid_up_value","face_value"):row[key]=_universe_number(row[key])
+        daily=serialize(q(c,"""SELECT * FROM gb_market.daily_observations WHERE instrument_id=:i"""+predicate+
+            " ORDER BY trade_day,provider,observed_at LIMIT :n",**params).mappings().all())
+        history["daily_observations"]=daily[:daily_limit]
+        history["daily_next"]=[daily[daily_limit-1][k] for k in ("trade_day","provider","observed_at")] if len(daily)>daily_limit else None
+        return history
+
+
 def coverage(pool):
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -1306,6 +1403,16 @@ class MarketMixin:
     def market_reference_status(self,token):
         from .market_inspector import overview
         result=overview(self._admin_market_reader(token))
+        self._admin_market_reader(token)
+        return result
+
+    def instrument_catalog(self,token,as_of_date,include_delisted=False):
+        result=instrument_catalog(self._admin_market_reader(token),as_of_date,include_delisted)
+        self._admin_market_reader(token)
+        return result
+
+    def instrument_history(self,token,instrument_id,**pagination):
+        result=instrument_history(self._admin_market_reader(token),instrument_id,**pagination)
         self._admin_market_reader(token)
         return result
 
