@@ -348,6 +348,14 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             if row is None:raise Denied("not_found")
             return row
 
+    def adopt_legacy_portfolio(self,token,body):
+        from gb_backend.workspace.portfolio import adopt_legacy_portfolio
+        try:
+            with self.workspace(token) as (c,owner):
+                return adopt_legacy_portfolio(c,owner,body)
+        except IntegrityError:
+            raise Denied("duplicate_instrument") from None
+
     def history_imports(self,token):
         with self.workspace(token) as (c,uid):
             rows=query(c,"""SELECT source_id,category,snapshot_hash,created_at,
