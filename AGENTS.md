@@ -35,3 +35,16 @@ Use one named coherent dependency batch at a time, grouping related pages and sh
 ## Backend organization
 
 Keep new implementation in the existing domain packages listed in `backend/BACKEND_TREE.md`; AI, provider-specific broker integrations, strategy, execution, market data, database, security and web services must remain separated. Do not create a second implementation in a flat compatibility entrypoint. Preserve actual module identity, owner isolation and shared locks. Keep Alembic migration history stable. Split large modules by responsibility with regression coverage rather than moving code into another monolith.
+
+## Autonomous long-run mode (Codex cloud/CLI or any agent that reads this file)
+
+Applies when the task prompt says "lane X" or "autonomous run". This section adds to, and never weakens, the rules above.
+
+1. **Lane = the only scope.** Work only on open items of your lane, in this order, finishing the first open item before touching the next (never skip to an easier item):
+   - Lane A: 01, 04, 05 · Lane B: 06, 02 · Lane C: 03 · Lane D: 08, 09, 10 · Lane E: 11, 12, 07 · Lane F: 13, 14, 15, 16.
+   Lanes use disjoint branches (`feat/lane-<x>-<item>`) so several agents can run at once. Do not edit a file another lane owns; if it is unavoidable, record it as a blocker and continue with your lane's next independent step.
+2. **Loop until the budget ends:** read item acceptance text and affected files/callers/tests -> write complete files in one touch with their tests -> run targeted tests -> `git commit` and `git push` after every finished file (unpushed work is lost) -> open a PR with auto-merge enabled -> poll the exact-head check runs (`GET /repos/BulletTeam/Green-Bull-Algo-Builder/commits/<sha>/check-runs`; pg-runtime-integration, offline-tests 3.11 and 3.13, mongo-paper-recovery, android) -> fix failures at the owning file and push again -> after merge, update MASTER_BLUEPRINT.md/DEVELOPMENT_STATUS.md -> continue with the next item. Do not stop to report between items; one final report when the budget ends or the lane is exhausted.
+3. **Done means** every clause of the item's acceptance text has a test that fails on the previous main and passes on the new head, the path is connected end to end, missing/stale/failed data are explicit states, no stubs or invented values, and exact-head CI is green. Otherwise leave `[ ]` with one line why.
+4. **Broker and live items** are completed in code with recorded-fixture tests behind the existing fail-closed gates and marked `[~]` ("code-complete, CI green, awaiting owner live certification"); `[x]` only after the owner records live evidence in DEVELOPMENT_STATUS.md "Owner evidence". Never loosen a live-execution gate. Owner evidence so far: Kotak Neo login and read-only reports (2026-12-06); Groww denied (token), Upstox unrun; nothing else live-verified.
+5. **Reference data** (calendars, lot sizes, holidays) comes from the official source with its URL stored as data; otherwise it stays "unknown".
+6. **Final report (max 10 lines):** items ticked with PR number and CI run id, `[~]` items with the owner check, open items with one reason, files finished, lane status.
