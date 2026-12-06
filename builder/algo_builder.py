@@ -1018,7 +1018,13 @@ def case_entry_bounds(G,cs):
     return start,end
 
 
-def norm_settings(inp):
+def norm_settings(inp, *, mapped_binding=None, source_interval=None):
+    # A research draft may be evaluated only after its archive identity is
+    # resolved again. Existing Paper/Live and option-backtest callers supply none.
+    general = (inp or {}).get("general", {})
+    if "mapped_series" in general and (mapped_binding is None or general["mapped_series"] != mapped_binding):
+        raise ValueError("Use the bound mapped instrument for this strategy")
+    base_tf = BASE_TF if source_interval is None else source_interval
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
           "ind": deep_merge(d["ind"], (inp or {}).get("ind", {}))}
@@ -1083,8 +1089,8 @@ def norm_settings(inp):
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
-    if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
-        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
+    if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
+        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
@@ -17109,6 +17115,79 @@ function dtl(key, def, ...kids) {
   e.addEventListener('toggle', () => { OPEN[key] = e.open; try { sessionStorage.setItem('ab_open', JSON.stringify(OPEN)); } catch (_) {} });
   return e;
 }
+// The historical subject is independent of the active options workspace.
+const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedSessionPanel() {
+  const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
+    FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
+  const labels = {EQUITY:'Equity', INDEX:'Index', FUTIDX:'Index future', FUTSTK:'Stock future',
+    OPTIDX:'Index option', OPTSTK:'Stock option'};
+  const binding = S.general.mapped_series;
+  if (binding) Object.assign(mappedDraft,{asset:binding.instrument,segment:binding.segment,
+    security_id:binding.security_id,interval:String(binding.interval)});
+  const output = h('div',{class:'note',role:'status',style:'flex:1 1 100%'});
+  const subject = h('select',{'aria-label':'Instrument',disabled:!!binding}, ...Object.entries(labels).map(([k,v]) =>
+    h('option',{value:k,selected:mappedDraft.asset===k},v)));
+  const exchange = h('select',{'aria-label':'Segment',disabled:!!binding});
+  function exchanges() {
+    exchange.replaceChildren(...segments[subject.value].map(k =>
+      h('option',{value:k,selected:k===mappedDraft.segment},k)));
+    mappedDraft.segment = exchange.value;
+  }
+  exchanges();
+  const security = h('input',{type:'text',disabled:!!binding,inputmode:'numeric',maxlength:20,value:mappedDraft.security_id});
+  const date = h('input',{type:'date',value:mappedDraft.day});
+  const interval = h('select',{'aria-label':'Source candle interval',disabled:!!binding}, ...[1,5,15,25].map(n =>
+    h('option',{value:n,selected:String(n)===mappedDraft.interval},n+' min')));
+  subject.onchange = () => { mappedDraft.asset=subject.value; exchanges(); };
+  let revision = 0;
+  const button = h('button',{class:'btn g',type:'button'},'Review draft conditions');
+  const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
+    F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
+    button,output,h('div',{class:'note'},'Uses the selected instrument’s historical candles for entry and exit conditions. Counts are signal observations. Position sizing and simulated fills are outside this review.'));
+  if (binding) body.append(h('button',{type:'button',class:'btn s',on:{click:()=>{
+    delete S.general.mapped_series; setActive(null); persist(); renderBuild();
+  }}},'Detach instrument from draft'));
+  body.addEventListener('input', () => {
+    Object.assign(mappedDraft,{security_id:security.value,day:date.value,interval:interval.value,segment:exchange.value});
+    revision++; output.replaceChildren(); button.disabled=false;
+  });
+  button.onclick = async () => {
+    if (!/^[0-9]{1,20}$/.test(security.value) || !date.value) {
+      output.textContent='Enter a security ID and historical date.'; return;
+    }
+    const version=++revision, snapshot=JSON.stringify(S);
+    button.disabled=true; output.textContent='Reading historical session…';
+    try {
+      const r=await api('/api/strategy/mapped-session',{instrument:subject.value,segment:exchange.value,
+        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot)});
+      if (version!==revision) return;
+      if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
+      if (r.error) throw new Error(r.error);
+      if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
+      output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
+        h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
+      if (!binding) output.append(h('button',{type:'button',class:'btn g',on:{click:()=>{
+        if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
+        S.general.mapped_series=r.binding; setActive(null); persist(); renderBuild();
+      }}},'Bind this instrument to draft'));
+      if (!r.cases.length) output.append(h('div',{},'No enabled cases.'));
+      for (const c of r.cases) {
+        output.append(h('b',{},c.name));
+        for (const part of ['entry','exit']) {
+          const state=c[part+'_state'];
+          output.append(h('div',{},part+' · '+(state==='evaluated' ?
+            c[part+'_matches']+' matches / '+c[part+'_unknown']+' unknown' : state.replaceAll('_',' '))));
+          if (c[part+'_times']?.length) output.append(h('div',{},c[part+'_times'].join(', ')));
+        }
+      }
+    } catch (err) { if (version===revision) output.textContent=err.message; }
+    finally { if (version===revision) button.disabled=false; }
+  };
+  const title = binding ? 'Bound instrument · '+binding.instrument+' · '+binding.segment+' '+binding.security_id :
+    'Historical instrument rule review';
+  return dtl('mapped-session', !!binding, h('summary',{},title), body);
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -17117,9 +17196,11 @@ function renderBuild() {
 
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
     h('b', {}, 'Strategy Workspace'),
-    h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
-    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
+    S.general.mapped_series ? h('button',{class:'btn p',on:{click:()=>showTab('pre')}},'Save in private Builder Vault') :
+      h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
+    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
+  if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
@@ -18306,6 +18387,7 @@ function renderMulti(box, r) {
 // Explicit one-way transfer. No Desk cookies, credentials or private data ever
 // cross back to this unauthenticated local Builder origin.
 function builderLibraryDraft(name=''){
+  if(S?.general?.mapped_series) throw Error('Save this instrument-bound strategy in the private Builder Vault.');
   if(!S||!META?.info||!['N50','BN','SEN','FIN'].includes(META.info.inst))
     throw Error('Select an instrument and load the Builder first.');
   const active=(META.vault?.items||[]).find(x=>x.id===VLT.active);
@@ -18404,7 +18486,7 @@ function renderPresets() {
   if (act) sb.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, '📌 লোড করা আছে: ', h('b', {}, act.name)), h('button', {class: 'btn p', on: {click: updateActive}}, '🔄 আপডেট করুন'));
   sb.append(F(act ? 'নতুন কপি হিসেবে সেভ (নাম)' : 'বর্তমান সেটিং সেভ করুন', nm), F('নোট', nt), F('ফোল্ডার', fsel),
     h('button', {class: 'btn ' + (act ? 's' : 'p'), style: 'align-self:flex-end', on: {click: () => saveStrategy(nm.value, nt.value, fsel.value)}}, act ? '💾 নতুন কপি সেভ' : '💾 সেভ'));
-  sb.append(h('button',{class:'btn g',on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
+  sb.append(h('button',{class:'btn g',disabled:!!S.general.mapped_series,on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
   root.append(h('div', {class: 'card'}, sb));
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);

@@ -185,7 +185,13 @@ def case_entry_bounds(G,cs):
     return start,end
 
 
-def norm_settings(inp):
+def norm_settings(inp, *, mapped_binding=None, source_interval=None):
+    # A research draft may be evaluated only after its archive identity is
+    # resolved again. Existing Paper/Live and option-backtest callers supply none.
+    general = (inp or {}).get("general", {})
+    if "mapped_series" in general and (mapped_binding is None or general["mapped_series"] != mapped_binding):
+        raise ValueError("Use the bound mapped instrument for this strategy")
+    base_tf = BASE_TF if source_interval is None else source_interval
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
           "ind": deep_merge(d["ind"], (inp or {}).get("ind", {}))}
@@ -250,8 +256,8 @@ def norm_settings(inp):
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
-    if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
-        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
+    if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
+        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
