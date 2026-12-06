@@ -120,9 +120,9 @@ function renderBuild() {
 
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'},
     h('b', {}, 'Strategy Workspace'),
-    S.general.mapped_series ? h('button',{class:'btn p',on:{click:()=>showTab('presets')}},'Save in private Builder Vault') :
+    S.general.mapped_series ? h('button',{class:'btn p',on:{click:()=>showTab('pre')}},'Save in private Builder Vault') :
       h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
-    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
+    h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length || !!S.general.mapped_series, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
   if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
