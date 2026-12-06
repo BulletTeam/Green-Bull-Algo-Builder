@@ -2,6 +2,20 @@
 
 Baseline GitHub main `4784d9955044836e4f0ac7389970ced622911200`, 50/181 checked, 131 open. Local Git snapshot reconstructed from the supplied ZIP; it is not the upstream commit object. Exact main CI: Integrated 47610081726, Android 47610081713.
 
+## Mandatory Project Tree file queue — owner instruction 2026-12-06
+
+[AGENTS.md](AGENTS.md) is the controlling file-first policy. The owner prohibits section-wise/feature-wise implementation and hopping between unfinished files. The inventories, acceptance mappings and historical candidate batches below are reference material only. Use them to derive a dependency-ordered list of unique file paths for the assigned scope; do not execute the section or batch headings as work orders.
+
+Before editing, audit current main and all relevant dependencies and tests read-only, map every remaining feature responsibility and connection to its owning file, and record the ordered queue. Complete one file's whole contract, including imports, exports, validation, errors and interfaces; verify, commit and push it before writing the next file. A test file has its own ordered turn. Generated Builder outputs are final build steps, not manual patches. An unresolved blocker stops the active queue. Only an explicitly documented integration regression permits reopening a completed file.
+
+Maintain this ledger for each assigned queue (one row per unique path, not one row per feature):
+
+| Order | File path | All feature IDs and file acceptance obligations | Status | Pushed commit | Verification evidence / blocker |
+|---|---|---|---|---|---|
+| — | Populate from current tree before implementation | Complete contract across all mapped sections | Pending | — | — |
+
+Allowed states: pending, active (one per contributor), blocked, pushed-awaiting-integration, complete. Only complete files count in X/N. Report X/N and remaining files after every task. A file does not become complete merely because it was changed or pushed. Blueprint ticks follow verified end-to-end feature completion across all mapped files; never inflate counts. Merge the assigned queue only after full integration and exact-head CI, without crossing another contributor's ownership.
+
 ## Execution rules and evidence
 
 One canonical authority per capability; no production migration, secrets, fabricated observations, duplicate engine or live mutation. No file is done unless the actual behavior, tests, runtime caller and gate all pass. A local structural gate does not certify PostgreSQL/browser/APK/owner evidence. Generated Builder files only from `python builder/make.py`.
@@ -350,7 +364,7 @@ External evidence: exact-head Integrated PostgreSQL and authenticated browser; A
 }
 ```
 
-## Exact acceptance and ordered candidate file ownership (131 open items)
+## Historical acceptance-to-file mapping (131 open items at baseline; reference only)
 
 ### GB-01-01 — open
 NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
@@ -1400,7 +1414,7 @@ Existing test references: `backend/pg_workspace_ci.py`, `backend/test_guardian_s
 Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
 Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
 
-## Dependency-ordered candidate batches (at most 10 paths; no duplicate path allocation)
+## Historical candidate dependency groups (reference only; not execution units)
 
 Only A01 above has approved executable contracts in this draft. Remaining groups are inspection order, not permission to blindly edit. Cross-batch integration dependencies require review.
 
