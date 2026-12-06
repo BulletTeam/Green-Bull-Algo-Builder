@@ -6,7 +6,7 @@ from uuid import UUID,uuid4,uuid5
 from sqlalchemy import text
 from desk_auth import Denied
 
-INSTRUMENTS=("N50","BN","SEN","FIN")
+INSTRUMENTS=("N50","BN","SEN","FIN","MAPPED")
 FIELDS="strategy_id,code,name,instrument,revision_hash,is_public,visibility_revision"
 FORBIDDEN={"apikey","accesstoken","refreshtoken","authtoken","token","totp","totpsecret",
            "password","secret","clientsecret","consumerkey","mpin","credentials",
@@ -27,6 +27,14 @@ def _validate(name,instrument,settings):
             or not isinstance(settings["general"],dict) or not isinstance(settings["ind"],dict)
             or not isinstance(settings["cases"],list) or len(settings["cases"])>32
             or any(not isinstance(case,dict) for case in settings["cases"])):
+        raise Denied("invalid_strategy")
+    if instrument == "MAPPED":
+        from .mapped_session import validate_binding
+        try:
+            validate_binding(settings["general"].get("mapped_series"))
+        except ValueError:
+            raise Denied("invalid_strategy") from None
+    elif "mapped_series" in settings["general"]:
         raise Denied("invalid_strategy")
     def walk(value,depth=0):
         if depth>24:raise Denied("invalid_strategy")
