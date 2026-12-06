@@ -96,6 +96,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
+        if hasattr(auth,'create_lab_attachment'):
+            attachment_base='/api/workspace/labs/attachments'
+            attachment_scope={'project_id','lab_id','panel_id'}
+            post_ops[attachment_base+'/create']=('create_lab_attachment',attachment_scope|{'revision','attachment_id','filename','content_type','data'})
+            post_ops[attachment_base+'/list']=('list_lab_attachments',attachment_scope)
+            post_ops[attachment_base+'/read']=('read_lab_attachment',{'attachment_id'})
+            post_ops[attachment_base+'/delete']=('delete_lab_attachment',{'attachment_id','sha256'})
         if hasattr(auth,'lab_portfolio_import'):
             post_ops['/api/workspace/labs/portfolio/import']=('lab_portfolio_import',{'holding_ids'})
         post_ops['/api/workspace/labs/options/catalog']=('lab_option_catalog',{'underlying','expiry','prefix','after'})
@@ -299,6 +306,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
+            if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
+                from gb_backend.database.lab_attachments import MAX_ENCODED
+                body_limit=MAX_ENCODED+4096
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>body_limit:
                     return response({'error':'body_too_large'},413)
