@@ -119,10 +119,63 @@ def provision(directory,password,port=5433):
             # Vault was durably staged before the DB transaction; retry is safe.
         verify(directory,port)
 
+def structure_inventory(c,schemas):
+    """Catalog-only audit of actual tables, keys, indexes, constraints and ACLs.
+
+    No user data is read. Unvalidated legacy constraints remain explicit;
+    never silently validate or repair schema objects in a diagnostic command.
+    """
+    if tuple(schemas) not in (("gb_identity","gb_private"),("gb_market",)):
+        raise ValueError("Unknown structural audit scope")
+    params={"schemas":list(schemas)}
+    present=c.execute(text("""SELECT nspname FROM pg_catalog.pg_namespace
+        WHERE nspname::text=ANY(:schemas) ORDER BY nspname"""),params).scalars().all()
+    if set(present)!=set(schemas):raise RuntimeError("Expected database schema missing")
+    rows=c.execute(text("""SELECT n.nspname AS schema_name,t.relname AS table_name,
+        t.relrowsecurity AS rls,t.relforcerowsecurity AS force_rls,
+        EXISTS(SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=t.oid
+            AND a.attnum>0 AND NOT a.attisdropped AND a.attname='owner_id') AS owner_scoped,
+        (SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid=t.oid
+            AND a.attnum>0 AND NOT a.attisdropped) AS columns,
+        (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid=t.oid AND k.contype='p') AS primary_keys,
+        (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid=t.oid AND k.contype='f') AS foreign_keys,
+        (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid=t.oid) AS constraints,
+        (SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid=t.oid) AS indexes,
+        ARRAY(SELECT k.conname::text FROM pg_catalog.pg_constraint k
+            WHERE k.conrelid=t.oid AND NOT k.convalidated ORDER BY k.conname) AS unvalidated_constraints,
+        ARRAY(SELECT ix.relname::text FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ix ON ix.oid=i.indexrelid
+            WHERE i.indrelid=t.oid AND (NOT i.indisvalid OR NOT i.indisready) ORDER BY ix.relname) AS invalid_indexes,
+        EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(t.relacl,pg_catalog.acldefault('r',t.relowner)))
+            WHERE grantee=0) AS public_table_grant
+        FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+        WHERE n.nspname::text=ANY(:schemas) AND t.relkind IN ('r','p')
+        ORDER BY n.nspname,t.relname"""),params).mappings().all()
+    tables=[dict(r) for r in rows]
+    issues=[]
+    for row in tables:
+        name=row["schema_name"]+"."+row["table_name"]
+        if not row["primary_keys"]:issues.append(dict(table=name,issue="missing_primary_key"))
+        if row["invalid_indexes"]:issues.append(dict(table=name,issue="invalid_indexes",objects=row["invalid_indexes"]))
+        if row["unvalidated_constraints"]:issues.append(dict(table=name,issue="unvalidated_constraints",objects=row["unvalidated_constraints"]))
+        if row["public_table_grant"]:issues.append(dict(table=name,issue="public_table_grant"))
+        if row["schema_name"]=="gb_private" and row["owner_scoped"] and not (row["rls"] and row["force_rls"]):
+            issues.append(dict(table=name,issue="owner_rls_not_forced"))
+    return dict(schemas=present,tables=tables,totals=dict(tables=len(tables),**{
+        field:sum(row[field] for row in tables)
+        for field in ("columns","primary_keys","foreign_keys","constraints","indexes")}),issues=issues,
+        scope="catalog_inventory_not_full_application_certification")
+
+
 def reconcile(directory,port=5433):
     """Read-only schema and import-receipt audit; not a coverage certification."""
     verify(directory,port)
     pw=credentials(LocalVault(directory),port)
+    core=RuntimePool("identity",pw["identity"],port=port,pool_size=1)
+    try:
+        with core.transaction() as c:
+            c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            core_structure=structure_inventory(c,("gb_identity","gb_private"))
+    finally:core.dispose()
     pool=RuntimePool("reader",pw["reader"],port=port,pool_size=1)
     try:
         with pool.transaction() as c:
@@ -130,7 +183,9 @@ def reconcile(directory,port=5433):
             rows=c.execute(text("""SELECT kind,count(*) AS batches,
                 coalesce(sum(observation_count),0) AS reported_rows
                 FROM gb_market.import_batches GROUP BY kind ORDER BY kind""")).mappings().all()
+            market_structure=structure_inventory(c,("gb_market",))
             return dict(schema=dict(DATABASES),roles_verified=True,
+                        structure=dict(core=core_structure,market=market_structure),
                         import_receipts=[dict(kind=r["kind"],batches=int(r["batches"]),
                                               reported_rows=int(r["reported_rows"])) for r in rows],
                         coverage_verified=False,read_only=True)
