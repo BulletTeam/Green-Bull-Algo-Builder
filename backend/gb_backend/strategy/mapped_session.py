@@ -112,10 +112,10 @@ def review(engine, home, request):
                   interval=interval, scope="historical_conditions", execution_eligible=False)
     if not rows:
         return result
-    # Normalize just as the active Builder does. The mapped interval adds a
-    # second constraint on aggregation and never changes the running workspace.
-    with engine.RUN_LOCK:
-        settings = engine.norm_settings(raw)
+    binding = {k:result[k] for k in ("source","instrument","segment","security_id","interval","series_id")}
+    if "mapped_series" in raw["general"] and raw["general"]["mapped_series"] != binding:
+        raise ValueError("Instrument binding differs from the reviewed archive series")
+    settings = engine.norm_settings(raw,mapped_binding=binding,source_interval=interval)
     g = settings["general"]
     tf = g["tf"]
     if tf < interval or tf % interval or 375 % tf:
@@ -130,5 +130,5 @@ def review(engine, home, request):
     if params["orb"]["mins"] % interval:
         available = available - ORB
     sources, bars = session_sources(engine,data,tf,params,available)
-    return dict(result,state="reviewed",cases=[
+    return dict(result,state="reviewed",binding=binding,cases=[
         _case(engine,c,g,sources,bars,available,interval) for c in settings["cases"] if c["on"]])
