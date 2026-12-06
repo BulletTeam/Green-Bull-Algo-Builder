@@ -69,8 +69,33 @@ class MarketWorkbenchTests(unittest.TestCase):
         chart['marker_source']='unavailable';self.assertEqual(execution_quality(chart,{})['rows'],[])
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
-        s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],2);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
+        s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],3);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
         b=bundle();b['items'].append(b['items'][0]);self.assertRaises(ValueError,historical_research,b,dict(iv_pct='20',rate_pct='5'))
+    def test_straddle_without_spot_and_exposure_evidence(self):
+        b=bundle(); b['spot']['rows']=b['spot']['rows'][:1]
+        b['items'][0]['sample']['rows'][1]=(BASE+1,6,8,5,7,10,120)
+        b['items'][1]['sample']['rows'][1]=(BASE+1,3,5,2,4,10,80)
+        r=historical_research(b,dict(iv_pct='20',rate_pct='5'))
+        pair=r['straddles'][0]; self.assertEqual(pair['matched'],3)
+        self.assertEqual(pair['spot_matched'],1)
+        p=pair['points'][1]; self.assertEqual(Decimal(p['observed_straddle']),11)
+        self.assertEqual(Decimal(p['observed_difference']),3)
+        self.assertIsNone(p['spot_close']); self.assertIsNone(p['parity_residual'])
+        self.assertIsNone(p['model_straddle']); self.assertEqual(p['parity_state'],'spot_unavailable')
+        self.assertEqual(r['parity_summary'][0]['matched'],1)
+        self.assertEqual(r['parity_summary'][0]['missing_spot'],2)
+        # No spot interpolation, no fabricated quote, and no assumption that
+        # open interest implies signed positioning or market-wide exposure.
+        m=r['exposure_map']; self.assertFalse(m['market_wide']); self.assertFalse(m['signed_positions_available'])
+        rows=m['strikes'][0]['points']; self.assertEqual(rows[1]['call_oi'],120); self.assertEqual(rows[1]['put_oi'],80)
+        self.assertEqual(rows[1]['call_volume'],10); self.assertIsNone(rows[2]['call_oi'])
+        self.assertIsNone(rows[2]['put_oi']); self.assertEqual(rows[2]['minute'],BASE+3)
+        self.assertFalse(r['execution_eligible']); self.assertFalse(r['observed_tick_ltp_available'])
+        b['items'][1]['sample']['rows']=b['items'][1]['sample']['rows'][:1]
+        r=historical_research(b,dict(iv_pct='20',rate_pct='5'))
+        self.assertEqual(r['straddles'][0]['matched'],1)
+        self.assertIsNone(r['exposure_map']['strikes'][0]['points'][1]['put_oi'])
+
     def test_deep_otm_canonical_pricing_tail(self):
         from gb_backend.ai.derivative_research import _engine
         import numpy as np
