@@ -1769,6 +1769,19 @@ def main():
         # Commits a real complete-universe snapshot (delists unrelated fixtures): must run after browser/other tests.
         from pg_reference_ci import exercise_universe_snapshot
         exercise_universe_snapshot(pools,Path(tmp.name))
+        # All suites above have stopped writing. Use the same backup CLI code
+        # and PostgreSQL major-version clients on the disposable cluster.
+        from gb_backend.database import pg_backup
+        backup=Path(tmp.name)/"pg-backup"
+        receipt=pg_backup.create(backup,password,port=port,timeout=90,confirm_quiesced=True)
+        assert pg_backup.verify(backup,timeout=90)==receipt
+        restored=pg_backup.rehearse(backup,password,port=port,timeout=90,confirm_scratch=True)
+        assert restored["restore_rehearsal"]=="passed" and not restored["restored_to_production"]
+        with psycopg.connect(dbname="postgres",**args) as c:
+            assert not c.execute("SELECT 1 FROM pg_database WHERE datname LIKE 'gb_rehearsal_%'").fetchone()
+        # The same authorized services remain connected to original databases.
+        verify(directory,port)
+        print("POSTGRES BACKUP PASS: both logical archives, checksums, real restored schema and ACL fingerprints",flush=True)
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()
