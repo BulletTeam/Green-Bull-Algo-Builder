@@ -112,4 +112,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.c.execute('select status from jobs').fetchone()[0],'error')
         self.assertEqual(self.c.execute('select count(*) from bars').fetchone()[0],0)
 
+
+    def test_retained_future_metadata_survives_manifest_removal_and_reuse(self):
+        from dhan_ingest import persist_manifest_evidence
+        spec={'securityId':'999','exchangeSegment':'NSE_FNO','instrument':'FUTIDX','interval':'1','oi':True}
+        evidence=dict(exchange_segment='NSE_FNO',security_id='999',instrument='FUTIDX',
+            underlying_security_id='13',underlying_symbol='NIFTY',symbol='NIFTY FUT',
+            expiry='2025-01-30',lot_size=65,
+            source=dict(kind='local_csv',url=None,sha256='a'*64,observed_at='2025-01-01T01:00:00+00:00'))
+        item=dict(endpoint='intraday',spec=spec,start='2025-01-01',end='2025-01-31',future_contract_evidence=evidence)
+        persist_manifest_evidence(self.c,[item])
+        self.assertEqual(self.c.execute('select count(*) from future_contract_evidence').fetchone()[0],1)
+        self.assertEqual(self.c.execute("select count(*) from jobs where series_id in (select series_id from future_contract_evidence)").fetchone()[0],0)
+        same=dict(evidence,source=dict(evidence['source'],sha256='b'*64,observed_at='2025-01-02T01:00:00+00:00'))
+        persist_manifest_evidence(self.c,[dict(item,future_contract_evidence=same)])
+        changed=dict(same,lot_size=75)
+        persist_manifest_evidence(self.c,[dict(item,future_contract_evidence=changed)])
+        self.assertEqual(self.c.execute('select count(*) from future_contract_evidence').fetchone()[0],2)
+        persist_manifest_evidence(self.c,[])
+        bad=dict(evidence,expiry='2025-02-27')
+        with self.assertRaisesRegex(ValueError,'identity conflict'):
+            plan(self.c,[dict(item,end='2025-02-28',future_contract_evidence=bad)],self.end)
+        self.assertEqual(self.c.execute('select count(*) from future_contract_evidence').fetchone()[0],2)
+        plan(self.c,[dict(item,future_contract_evidence=changed)],self.end)
+        self.assertEqual(self.c.execute("select count(*) from jobs where series_id in (select series_id from future_contract_evidence)").fetchone()[0],1)
+
 if __name__=='__main__': unittest.main()
