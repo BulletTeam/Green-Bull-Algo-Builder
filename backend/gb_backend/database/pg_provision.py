@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import fcntl
 import getpass
+import json
 import os
 import secrets
 import sys
@@ -63,6 +64,12 @@ def verify(directory,port=5433):
                     raise RuntimeError("Cross-database access granted")
                 if c.execute(text("SELECT has_schema_privilege(current_user,'public','CREATE')")).scalar_one():
                     raise RuntimeError("Unexpected public schema create privilege")
+                revision=c.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()
+                if revision!=DATABASES[db]:raise RuntimeError("Unexpected schema revision")
+                # Runtime roles must never have migration metadata write access.
+                for privilege in ("INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES","TRIGGER"):
+                    if c.execute(text("SELECT has_table_privilege(current_user,'public.alembic_version',:p)"),{"p":privilege}).scalar_one():
+                        raise RuntimeError("Unexpected migration write privilege")
             try:
                 with psycopg.connect(host="127.0.0.1",port=port,user=login,password=pw[service],dbname=other,connect_timeout=5):
                     pass
@@ -112,9 +119,27 @@ def provision(directory,password,port=5433):
             # Vault was durably staged before the DB transaction; retry is safe.
         verify(directory,port)
 
+def reconcile(directory,port=5433):
+    """Read-only schema and import-receipt audit; not a coverage certification."""
+    verify(directory,port)
+    pw=credentials(LocalVault(directory),port)
+    pool=RuntimePool("reader",pw["reader"],port=port,pool_size=1)
+    try:
+        with pool.transaction() as c:
+            c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            rows=c.execute(text("""SELECT kind,count(*) AS batches,
+                coalesce(sum(observation_count),0) AS reported_rows
+                FROM gb_market.import_batches GROUP BY kind ORDER BY kind""")).mappings().all()
+            return dict(schema=dict(DATABASES),roles_verified=True,
+                        import_receipts=[dict(kind=r["kind"],batches=int(r["batches"]),
+                                              reported_rows=int(r["reported_rows"])) for r in rows],
+                        coverage_verified=False,read_only=True)
+    finally:pool.dispose()
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=["create","check"])
+    p.add_argument("mode",choices=["create","check","reconcile"])
     p.add_argument("--directory",type=Path,default=DEFAULT_DIR)
     p.add_argument("--port",type=int,default=5433)
     p.add_argument("--confirm-dev",action="store_true")
@@ -123,6 +148,8 @@ def main():
     if a.mode=="create" and not a.confirm_dev:p.error("create requires --confirm-dev (restricts PUBLIC database access)")
     try:
         if a.mode=="create":provision(a.directory,getpass.getpass("PostgreSQL bootstrap password: "),a.port)
+        elif a.mode=="reconcile":
+            print(json.dumps(reconcile(a.directory,a.port),sort_keys=True));return 0
         else:verify(a.directory,a.port)
     except Exception as exc:
         print("SERVICE PROVISION FAILED:",type(exc).__name__,file=sys.stderr)

@@ -1,4 +1,4 @@
-"""Bounded development PostgreSQL pools. Not connected to the legacy HTTP app.
+"""Bounded PostgreSQL service pools with strict schema and role contracts.
 Only server-trusted authenticated UUIDs may be passed to workspace(). Never expose
 these connections or SQL execution directly to a client.
 """
@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import URL, create_engine, event, text
 from sqlalchemy.exc import DisconnectionError
+from pg_migrate import HEADS
 
 SERVICES={
     "identity":("gb_core","gb_identity_login","gb_identity_runtime"),
@@ -20,7 +21,7 @@ class RuntimePool:
     def __init__(self,service,password,*,port=5433,pool_size=2):
         if service not in SERVICES or not isinstance(password,str) or not password:
             raise ValueError("Invalid runtime configuration")
-        if not 1<=pool_size<=4 or not 1<=port<=65535:
+        if type(pool_size) is not int or type(port) is not int or not 1<=pool_size<=4 or not 1<=port<=65535:
             raise ValueError("Invalid pool bounds")
         self.service=service
         db,login,group=SERVICES[service]
@@ -44,6 +45,12 @@ class RuntimePool:
                         FROM pg_roles WHERE rolname<>current_user AND pg_has_role(current_user,oid,'MEMBER')""")
                     if cur.fetchall()!=[(group,False,False,False,False,False,False)]:
                         raise DisconnectionError("Unexpected runtime role membership")
+                    # The runtime can read (never write) the migration revision.
+                    # Refuse a partially upgraded or mismatched database.
+                    cur.execute("SELECT version_num FROM public.alembic_version")
+                    expected = HEADS["core" if db == "gb_core" else "market"]
+                    if cur.fetchall() != [(expected,)]:
+                        raise DisconnectionError("Unexpected runtime schema revision")
                 conn.rollback()
             except Exception:
                 conn.rollback()
