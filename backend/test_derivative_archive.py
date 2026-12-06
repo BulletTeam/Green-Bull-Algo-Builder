@@ -59,6 +59,18 @@ def fixture_dhan(path):
     return dict(future=future[0],rolling=rolling[0],empty=empty[0])
 
 
+def attach_future_evidence(path):
+    spec=dict(securityId="101",exchangeSegment="NSE_FNO",instrument="FUTIDX",interval="1",oi=True)
+    evidence=dict(exchange_segment="NSE_FNO",security_id="101",instrument="FUTIDX",
+                  underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY FUT",
+                  expiry=LAST,lot_size=65,source=dict(kind="local_csv",url=None,sha256="a"*64,
+                  observed_at="2026-11-26T02:00:00+00:00"))
+    with dhan_ingest.connect(path) as c:
+        dhan_ingest.persist_manifest_evidence(c,[dict(endpoint="intraday",spec=spec,start=FIRST,
+                    end="2026-11-28",future_contract_evidence=evidence)])
+    return evidence
+
+
 def fixture_options(path,large=False):
     with sqlite3.connect(path) as c:
         for ddl in OPT_SCHEMA:c.execute(ddl)
@@ -169,6 +181,24 @@ class ArchivePlanTests(unittest.TestCase):
         empty=[p for p in out if p["identity"]["source_key"]==keys["empty"]][0]
         self.assertEqual(empty["observations"],[])
         self.assertEqual(empty["jobs"][0]["status"],"empty")
+
+    def test_future_metadata_archive_attachment_and_validation(self):
+        path=self.root/"dhan.db";keys=fixture_dhan(path)
+        evidence=attach_future_evidence(path)
+        future=[p for p in pages(path,"dhan",limit=2) if p["identity"]["source_key"]==keys["future"]]
+        self.assertEqual(len(future),2)
+        for p in future:
+            self.assertEqual(p["scope"]["future_contract_evidence"][0]["evidence"],evidence)
+            self.assertEqual(plans.verify_plan(p,now=NOW),plans.report(p))
+            self.assertIsNone(p["identity"]["expiry"])  # master acquisition does not rewrite series identity
+        bad=deepcopy(future[0])
+        bad["scope"]["future_contract_evidence"][0]["evidence"]["lot_size"]=75
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            plans.verify_plan(bad,now=NOW)
+        rolling=next(p for p in pages(path,"dhan") if p["identity"]["source_key"]==keys["rolling"])
+        self.assertNotIn("future_contract_evidence",rolling["scope"])
+        rolling["scope"]["future_contract_evidence"]=future[0]["scope"]["future_contract_evidence"]
+        with self.assertRaises(ValueError):plans.verify_plan(rolling,now=NOW)
 
     def test_option_paise_ist_and_legacy_zero(self):
         path=self.root/"option.db";fixture_options(path)
