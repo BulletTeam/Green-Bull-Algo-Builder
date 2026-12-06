@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_036', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_037', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -68,6 +68,13 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT UPDATE(valid_to) ON gb_market.instrument_symbol_history TO gb_market_ingest', sql)
                     self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
+                    self.assertIn('CREATE TABLE gb_private.lab_attachments',sql)
+                    self.assertIn('FOREIGN KEY(owner_id,project_id) REFERENCES gb_private.lab_projects(owner_id,project_id)',sql)
+                    self.assertIn('FOREIGN KEY(default_layout_owner) REFERENCES gb_private.lab_layout(owner_id)',sql)
+                    self.assertIn("encode(sha256(content),'hex')",sql)
+                    self.assertIn('GRANT SELECT,INSERT,DELETE ON gb_private.lab_attachments TO gb_core_runtime',sql)
+                    self.assertIn('ALTER TABLE gb_private.lab_attachments FORCE ROW LEVEL SECURITY',sql)
+                    self.assertNotIn('GRANT UPDATE ON gb_private.lab_attachments',sql)
                     self.assertIn('legacy_import_owner_reconciliation', sql)
                     self.assertIn('FORCE ROW LEVEL SECURITY', sql)
                 latest = next((ROOT / name / 'versions').glob(HEADS[name].split('_')[1] + '_*.py'))
