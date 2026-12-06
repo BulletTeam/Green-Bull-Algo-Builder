@@ -204,6 +204,12 @@ function derivativeExportWorkbook(host,label,name,build){
 function derivativeSummaryRender(host,r){
  const q=r.quality;host.replaceChildren(node('h4','Stored observation quality'),node('p',q.note),
   node('p',q.observations+' observations · '+q.observed_days+' observed days · '+q.known_oi_observations+' known OI observations · '+q.same_source_oi_pairs+' comparable OI pairs'));
+ const contract=r.future_contract_evidence;
+ if(contract&&contract.state!=='not_applicable'){
+  host.append(node('h5','Observed futures contract master'),node('p',contract.note||contract.state));
+  marketTable(host,['Security ID','Underlying ID','Symbol','Expiry','Observed lot','Acquired at','Master SHA-256'],
+   contract.items.map(x=>{const e=x.evidence;return [e.security_id,e.underlying_security_id,e.symbol,e.expiry,e.lot_size,e.source.observed_at,e.source.sha256];}));
+ }
  marketTable(host,['Day','Observations','Observed open','High','Low','Close','Raw IV min/max','Observed strike values'],
   q.days.map(d=>[d.day,d.observations,d.prices.open,d.prices.high,d.prices.low,d.prices.close,[d.iv_raw_min,d.iv_raw_max].filter(x=>x!==null).join(' / ')||null,d.observed_strikes.join(', ')||null]));
  marketTable(host,['Day','Known volume sum','All-observed volume sum','Unknown volume','Ambiguous volume zeros','First OI','Last OI','Unknown OI','Ambiguous OI zeros'],
