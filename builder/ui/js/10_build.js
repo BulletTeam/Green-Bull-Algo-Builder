@@ -145,7 +145,7 @@ function condRow(cpath, list, i, cname, part) {
   const tag = cname + ' ' + part + '#' + (i + 1);
   const row = h('div', {class: 'cond' + (sl.on ? '' : ' off')});
   const on = chkCtl(p + '.on', () => renderBuild());
-  const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']]); join.className = 'jn';
+  const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']], () => renderBuild()); join.className = 'jn';
   if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
   const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
