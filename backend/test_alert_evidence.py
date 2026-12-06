@@ -1,0 +1,83 @@
+"""GB-04-13: alert triggers carry observed evidence; demo/stale data never fires; owner scope holds."""
+import datetime as dt, json, math, os, tempfile, threading, time, unittest, uuid
+from pathlib import Path
+import numpy as np
+
+SRC = Path(__file__).resolve().parent.parent / 'builder/src_py'
+DAY = 86400
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.demo, self.last_age, self.price = False, 0, 150.0
+        today = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        def md_daily(sym):
+            end = int(today.timestamp()) - self.last_age * DAY
+            rows = [(end - (89 - i) * DAY, 100, 101, 99, 100.0 if i < 89 else self.price, 1000) for i in range(90)]
+            return rows, self.demo, None
+        self.sent = []
+        ns = dict(os=os, json=json, math=math, dt=dt, uuid=uuid, threading=threading, time=time, np=np,
+                  SECTOR_OF={'ABC': 'T'}, md_daily=md_daily, mdata_status=lambda: {'pref': 'yahoo'},
+                  send_alert=lambda *a: self.sent.append(a), STORE=None)
+        for f in ('84b_scanner.py', '84d_alerts_engine.py'):
+            exec(compile((SRC / f).read_text(), f, 'exec'), ns)
+        ns['ALERTS']['thread'] = True          # no background loop in tests
+        ns['init_alerts'](self.tmp.name)
+        self.ns = ns
+
+    def tearDown(self):
+        self.ns['ALERTS']['db'].close(); self.tmp.cleanup()
+
+    def api(self, path, b=None, uid='u'):
+        return self.ns['alerts_api'](path, b or {}, uid)
+
+    def rule(self, uid='u'):
+        return self.api('save', {'kind': 'price', 'symbol': 'ABC', 'cond': {'op': '>', 'value': 120}, 'notify': True}, uid)['id']
+
+    def test_fire_has_evidence(self):
+        self.rule()
+        r = self.api('run')['results'][0]
+        self.assertTrue(r['fired'])
+        ev = self.api('events')['items'][0]['evidence']
+        self.assertEqual(ev['rule']['cond'], {'op': '>', 'value': 120})
+        self.assertEqual((ev['bars'], ev['bar_age_days'], ev['source'], ev['demo']), (90, 0, 'yahoo', False))
+        self.assertIn('150.00', ev['observation'])
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.api('run')['results'][0]['fired'])   # no re-fire while condition stays true
+
+    def test_demo_never_fires(self):
+        self.demo = True
+        self.rule()
+        r = self.api('run')['results'][0]
+        self.assertEqual((r['fired'], r['status']), (False, 'paused_demo'))
+        self.assertEqual(self.api('events')['items'], [])
+
+    def test_stale_data_never_fires(self):
+        self.last_age = 20
+        self.rule()
+        r = self.api('run')['results'][0]
+        self.assertFalse(r['fired'])
+        self.assertEqual(r['status'], 'error')
+        self.assertIn('stale', r['msg'])
+        self.assertEqual(self.api('events')['items'], [])
+
+    def test_owner_scope(self):
+        self.rule('u')
+        self.assertEqual(self.api('rules', uid='other')['items'], [])
+        self.assertEqual(len(self.api('rules')['items']), 1)
+        self.api('run', uid='other')                         # another owner's run never evaluates u's rule
+        self.assertEqual(self.api('events')['items'], [])
+        self.assertEqual(self.api('events', uid='other')['items'], [])
+        self.assertTrue(self.api('run', uid='u')['results'][0]['fired'])
+        self.assertEqual(self.api('events', uid='other')['items'], [])
+
+    def test_legacy_events_without_evidence_load(self):
+        db = self.ns['ALERTS']['db']
+        db.execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read) VALUES('u','','t','system','info','x','',0)")
+        db.commit()
+        self.assertIsNone(self.api('events')['items'][0]['evidence'])
+
+
+if __name__ == '__main__':
+    unittest.main()

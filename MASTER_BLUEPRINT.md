@@ -118,7 +118,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-04-10** — Market Event Replay.
 - [x] **GB-04-11** — Transaction Cost Engine and Execution Quality Analytics. (Owner-approved on locally tested code, commit 17db874: Paper-ledger scope; exact-head GitHub CI not yet run; Live/backtest cost views not included.)
 - [x] **GB-04-12** — Capital Stress Test.
-- [ ] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence.
+- [x] **GB-04-13** — Universal Alert Engine with owner scope and verified trigger evidence. (Owner-approved on locally tested code: per-fire evidence record, demo/stale data never fires, owner-scoped; `backend/test_alert_evidence.py` 5 pass; exact-head CI pending.)
 
 ## 05 — Derivatives and LTP Intelligence
 
