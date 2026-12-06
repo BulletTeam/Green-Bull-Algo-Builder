@@ -6,7 +6,8 @@ import tempfile
 import unittest
 import uuid
 
-from migration_preflight import preflight, apply
+from migration_preflight import preflight, apply, prepare
+from legacy_history import read_history, plan_history
 from sqlite_snapshot import create, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +78,54 @@ class MigrationPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"digest mismatch"):
             apply(auth,*inputs,different["sha256"],confirm_dev=True)
         auth.identity.transaction.assert_not_called()
+
+    def test_full_auxiliary_archive_and_owner_filter(self):
+        # Older sources are not silently treated as complete empty tables.
+        original=self.run_plan()
+        self.assertEqual(original["alerts_source"],"not_supplied")
+        self.assertEqual(original["plans"]["paper_auxiliary"]["reconciliation"]["state"],"source_schema_incomplete")
+        with closing(sqlite3.connect(self.app)) as c:
+            c.execute("INSERT INTO trade_sessions(session_id,user_id) VALUES('s1','old_a')")
+            c.execute("INSERT INTO paper_archive_state VALUES('old_a','s1','{}')")
+            c.commit()
+        with closing(sqlite3.connect(self.paper)) as c:
+            c.executescript("""CREATE TABLE mp_risk(user_id TEXT PRIMARY KEY,paused INTEGER,daily_loss_limit REAL);
+                CREATE TABLE mp_cost_schedule(user_id TEXT PRIMARY KEY,schedule_json TEXT,updated TEXT);
+                CREATE TABLE mp_exec_quality(order_id TEXT PRIMARY KEY,user_id TEXT,ts TEXT,sym TEXT,side TEXT,
+                    qty INTEGER,ref_price REAL,fill_price REAL,slippage_bps REAL,slippage_amount REAL,explicit_cost REAL,cost_json TEXT);
+                CREATE TABLE mp_requests(user_id TEXT,request_id TEXT,fingerprint TEXT,response TEXT);
+                INSERT INTO mp_risk VALUES('old_a',1,200),('old_b',0,999);
+                INSERT INTO mp_cost_schedule VALUES('old_a','{}','2026-01-01');
+                INSERT INTO mp_exec_quality VALUES('o1','old_a','2026-01-01','TEST','BUY',2,10,11,100,2,1,'{}');
+                INSERT INTO mp_requests VALUES('old_a','req','fingerprint','NEVER_REPLAY');""")
+            c.commit()
+        alerts=self.root/"alerts.db";alerts_backup=self.root/"alerts-backup"
+        with closing(sqlite3.connect(alerts)) as c:
+            c.executescript(ddl("84d_alerts_engine.py"))
+            c.execute("ALTER TABLE alert_events ADD COLUMN evidence TEXT")
+            c.execute("INSERT INTO alert_rules(id,user_id,cond,enabled,notify,once) VALUES('rule','old_a','{}',1,0,1)")
+            c.execute("INSERT INTO alert_events(user_id,rule_id,read,evidence) VALUES('old_a','rule',0,'{}'),('old_b','other',1,'{}')")
+            c.commit()
+        ab=self.root/"app-full";pb=self.root/"paper-full"
+        create(self.app,ab);create(self.paper,pb);create(alerts,alerts_backup)
+        report,(_,archives,_)=prepare(ab,pb,"old_a",self.sid,"alice",alerts_backup=alerts_backup)
+        self.assertEqual(report["alerts_source"],"supplied")
+        self.assertEqual(report["plans"]["app_auxiliary"]["counts"],{"paper_archive_state":1})
+        self.assertEqual(report["plans"]["paper_auxiliary"]["counts"],{"mp_risk":1,"mp_cost_schedule":1,"mp_exec_quality":1})
+        self.assertEqual(report["plans"]["alerts_history"]["counts"],{"alert_rules":1,"alert_events":1})
+        self.assertEqual(archives["paper_auxiliary"]["records"]["mp_risk"],[{"paused":1,"daily_loss_limit":200.0}])
+        self.assertNotIn("NEVER_REPLAY",str(archives))
+        self.assertNotIn("other",str(archives["alerts_history"]))
+        self.assertFalse(archives["alerts_history"]["reconciliation"]["runtime_reactivation"])
+        self.assertNotEqual(report["sha256"],preflight(ab,pb,"old_a",self.sid,"alice")["sha256"])
+        with self.assertRaises(ValueError):
+            preflight(ab,pb,"old_a",self.sid,"alice",alerts_backup=ab)
+        self.assertEqual(report,preflight(ab,pb,"old_a",self.sid,"alice",alerts_backup=alerts_backup))
+        # Bad source data is rejected before an immutable archive can be written.
+        with closing(sqlite3.connect(self.paper)) as c:
+            c.execute("UPDATE mp_risk SET paused=2 WHERE user_id='old_a'");c.commit()
+        with self.assertRaisesRegex(ValueError,"archived flag"):
+            read_history(self.paper,"old_a",self.sid,"alice","paper_auxiliary")
 
     def test_tampered_snapshot_refused(self):
         with (self.pb / "snapshot.db").open("ab") as f:

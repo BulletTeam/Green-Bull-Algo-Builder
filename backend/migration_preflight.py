@@ -11,56 +11,55 @@ from sqlalchemy.exc import IntegrityError
 from sqlite_snapshot import private_folder, verify
 
 
-def prepare(app_backup, paper_backup, legacy_user, source_id, target):
-    app_backup = private_folder(app_backup)
-    paper_backup = private_folder(paper_backup)
-    if app_backup == paper_backup:
-        raise ValueError("Separate app and paper snapshots required")
-    before = {"app": verify(app_backup), "paper": verify(paper_backup)}
-    app = app_backup / "snapshot.db"
-    paper = paper_backup / "snapshot.db"
-    mapping = read_snapshot(app, legacy_user, source_id, target)
-    history = read_history(app, legacy_user, source_id, target, "app_history")
-    ledger = read_history(paper, legacy_user, source_id, target, "paper_history")
-    if before != {"app": verify(app_backup), "paper": verify(paper_backup)}:
-        raise ValueError("Snapshot changed during preflight")
-    reports={"portfolio_watchlist":plan(mapping),"app_history":plan_history(history),
-             "paper_history":plan_history(ledger)}
+def verify_sources(sources):
+    return {key:verify(directory) for key,directory in sources.items()}
+
+
+def prepare(app_backup, paper_backup, legacy_user, source_id, target, *, alerts_backup=None):
+    sources={"app":private_folder(app_backup),"paper":private_folder(paper_backup)}
+    if alerts_backup is not None:sources["alerts"]=private_folder(alerts_backup)
+    if len(set(sources.values()))!=len(sources):
+        raise ValueError("Separate source snapshots required")
+    before=verify_sources(sources)
+    app=sources["app"]/"snapshot.db";paper=sources["paper"]/"snapshot.db"
+    mapping=read_snapshot(app,legacy_user,source_id,target)
+    scopes=[("app_history",app),("paper_history",paper),("app_auxiliary",app),("paper_auxiliary",paper)]
+    if "alerts" in sources:scopes.append(("alerts_history",sources["alerts"]/"snapshot.db"))
+    archives={category:read_history(path,legacy_user,source_id,target,category) for category,path in scopes}
+    if before!=verify_sources(sources):raise ValueError("Snapshot changed during preflight")
+    reports={"portfolio_watchlist":plan(mapping),**{category:plan_history(item) for category,item in archives.items()}}
     payload={"source_id":mapping["source_id"],"target_username":mapping["target_username"],
-             "snapshot_manifests":before,"plans":reports}
+             "snapshot_manifests":before,"plans":reports,
+             "alerts_source":"supplied" if "alerts" in sources else "not_supplied"}
     report=dict(payload,sha256=hashlib.sha256(canonical(payload)).hexdigest(),
                 mode="archive_plan_only",postgres_target_checked=False,applied=False,live_orders_enabled=False)
-    return report,(mapping,history,ledger)
+    return report,(mapping,archives,sources)
 
 
-def preflight(app_backup,paper_backup,legacy_user,source_id,target):
-    return prepare(app_backup,paper_backup,legacy_user,source_id,target)[0]
+def preflight(app_backup,paper_backup,legacy_user,source_id,target,*,alerts_backup=None):
+    return prepare(app_backup,paper_backup,legacy_user,source_id,target,alerts_backup=alerts_backup)[0]
 
 
-def apply(auth,app_backup,paper_backup,legacy_user,source_id,target,expected,*,confirm_dev=False):
-    """All three immutable archives commit together or not at all.
+def apply(auth,app_backup,paper_backup,legacy_user,source_id,target,expected,*,confirm_dev=False,alerts_backup=None):
+    """Commit every selected immutable archive together, or none.
 
-    No historical order is dispatched or reactivated and no broker credentials
-    are copied. The reviewed digest binds exact snapshot hashes and owner mapping.
+    Archived strategies, paper state, risk settings and alert rules are
+    evidence only. Nothing is reactivated; passwords, broker credentials and
+    order request replay caches are never imported.
     """
     if confirm_dev is not True or not isinstance(expected,str):
         raise ValueError("Explicit development confirmation and reviewed plan digest required")
-    report,(mapping,history,ledger)=prepare(app_backup,paper_backup,legacy_user,source_id,target)
-    if expected!=report["sha256"]:
-        raise ValueError("Coordinated plan digest mismatch")
+    report,(mapping,archives,sources)=prepare(app_backup,paper_backup,legacy_user,source_id,target,alerts_backup=alerts_backup)
+    if expected!=report["sha256"]:raise ValueError("Coordinated plan digest mismatch")
     with auth.identity.transaction() as identity:
         owner=resolve_owner(identity,mapping["target_username"])
         try:
             with auth.workspaces.workspace(owner) as c:
                 reports=report["plans"]
-                results={
-                    "portfolio_watchlist":write_snapshot(c,owner,mapping,reports["portfolio_watchlist"]["sha256"]),
-                    "app_history":write_history(c,owner,history,reports["app_history"]["sha256"]),
-                    "paper_history":write_history(c,owner,ledger,reports["paper_history"]["sha256"]),
-                }
-                # Keep the owner mapping and all archive hashes immutable; reject
-                # a changed source before the PostgreSQL transaction commits.
-                if report["snapshot_manifests"]!={"app":verify(app_backup),"paper":verify(paper_backup)}:
+                results={"portfolio_watchlist":write_snapshot(c,owner,mapping,reports["portfolio_watchlist"]["sha256"])}
+                for category,snapshot in archives.items():
+                    results[category]=write_history(c,owner,snapshot,reports[category]["sha256"])
+                if report["snapshot_manifests"]!=verify_sources(sources):
                     raise ValueError("Snapshot changed during coordinated apply")
         except IntegrityError:
             raise ValueError("Coordinated archive conflict; transaction rolled back") from None
@@ -76,6 +75,7 @@ def main(argv=None):
     parser.add_argument("--port",type=int,default=5433)
     parser.add_argument("--app-backup", required=True, type=Path)
     parser.add_argument("--paper-backup", required=True, type=Path)
+    parser.add_argument("--alerts-backup",type=Path,help="Verified private gb_alerts.db snapshot; omit only when unavailable")
     parser.add_argument("--legacy-user", required=True)
     parser.add_argument("--source-id", required=True)
     parser.add_argument("--target-username", required=True)
@@ -89,9 +89,9 @@ def main(argv=None):
             from pg_identity import from_vault
             from pg_provision import DEFAULT_DIR
             auth=from_vault(args.directory or DEFAULT_DIR,args.port)
-            result=apply(auth,*inputs,args.expected_sha256,confirm_dev=True)
+            result=apply(auth,*inputs,args.expected_sha256,confirm_dev=True,alerts_backup=args.alerts_backup)
         else:
-            result=preflight(*inputs)
+            result=preflight(*inputs,alerts_backup=args.alerts_backup)
         print(json.dumps(result, sort_keys=True))
         return 0
     except Exception as exc:

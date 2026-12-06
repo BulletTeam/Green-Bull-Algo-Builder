@@ -1,3 +1,11 @@
+## Canonical database legacy archive completion — PR #206 (2026-12-06)
+
+PR #205 merged at `0005fe2486239074722c68167fa0888ae6a3e9da`; exact reconciled head `e044300010bbdda0bdcd776ec2fe5c4381962567` passed Integrated 47673339938 and Android 47673339681, preserving the owner file-first instructions.
+
+Core migration `core_038` extends the existing immutable owner-scoped history categories; it creates no parallel storage engine and never rewrites a previously imported archive. Additional retained source tables: paper_archive_state, mp_risk, mp_cost_schedule, mp_exec_quality, alert_rules, alert_events. The existing reviewed coordinated importer now accepts a separately verified private `--alerts-backup` alongside app/paper backups and commits all selected archives atomically. With all three source snapshots, it writes one portfolio/watchlist mapping plus five history categories (app_history, paper_history, app_auxiliary, paper_auxiliary, alerts_history). Missing older source schema and an omitted alert snapshot are explicit states, not invented empty history. The owner-scoped history API recognizes all categories. No archived order, strategy, risk state or alert rule is reactivated; encrypted profiles, passwords and request replay caches are not read. Existing source snapshots remain unchanged. Existing immutable digests remain valid for individual original categories; coordinated plan digests must be freshly reviewed when changing source scope. The original production runtime is not modified.
+
+The eight implementation/test files were committed individually. Exact implementation head `fb93453f05fe08d27fbabe0661e2a868b22ee70a`; Integrated 47674237323 and Android 47674237343 provide the acceptance evidence once successful. Do not infer production migration, data coverage or standalone legacy UI feature-parity from these fixtures. GB-01-11 remains unchecked until the active legacy writers are cut over and the owner verifies the actual runtime. Database collection and GB Future Plan are outside this change.
+
 ## Canonical Builder history connector — GB-01-11 (PR #205, 2026-12-06)
 
 PR #203 merged at `f0b201f142860cb848c011e5390268e7d865ba0d` after Integrated 47668229624 and Android 47668229592 passed. Both canonical PostgreSQL databases retain their existing 37 core and 11 market migrations.

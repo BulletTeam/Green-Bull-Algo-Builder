@@ -366,7 +366,8 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
     def history_snapshot(self,token,source_id,category):
         try:s=uuid.UUID(source_id)
         except (TypeError,ValueError,AttributeError):raise Denied("not_found") from None
-        if category not in ("app_history","paper_history"):raise Denied("not_found")
+        from legacy_history import CATEGORIES
+        if not isinstance(category,str) or category not in CATEGORIES:raise Denied("not_found")
         with self.workspace(token) as (c,uid):
             row=query(c,"SELECT payload FROM gb_private.legacy_history WHERE source_id=:s AND category=:k",s=s,k=category).scalar()
             if row is None:raise Denied("not_found")
