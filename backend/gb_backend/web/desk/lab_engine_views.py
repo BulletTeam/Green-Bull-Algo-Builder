@@ -1,21 +1,113 @@
 """Read-only panels for the shared five-engine report."""
 JS=r"""
 const DOCK_ENGINE_TOOLS=['trend_engine','fundamental_engine','participation_engine','cycle_engine','regime_engine','research_fusion'];
+function engineDetails(host,title,render){
+ const part=node('details','');part.append(node('summary',title));host.append(part);
+ let mounted=false;part.ontoggle=()=>{if(part.open&&!mounted){mounted=true;render(part);}};
+ return part;
+}
+function engineScalars(host,record){
+ if(record)labTable(host,['Measure','Value'],Object.entries(record).filter(([k,v])=>v===null||typeof v!=='object'));
+}
+function genesisTrajectory(host,genesis,rows){
+ if(!rows?.length){host.append(node('p','No observed trajectory in this phase.'));return;}
+ labTable(host,['Channel','Unit',...rows.map(x=>x.day)],genesis.channels.map(c=>[c.name,c.unit,...rows.map(x=>x.values[c.name])]));
+ labTable(host,['Observation','Source acquired'],rows.map(x=>[x.day,x.fetched_at]));
+}
+function renderTrendGenesis(host,g){
+ if(!g)return;
+ host.append(node('h4','Trend Genesis · thirty indicator channels'),
+  node('p',g.history_count+' observations · '+(g.first_day||'Unavailable')+' to '+(g.last_day||'Unavailable')+
+   (g.history_capped?' · bounded history cap reached':'')+' · '+g.status.replaceAll('_',' ')),
+  node('p',g.method),node('p','Source history SHA-256 '+g.source_history_sha256));
+ labTable(host,['Retrospective outcome','Count'],Object.entries(g.event_counts));
+ engineDetails(host,'Current indicator trajectory',part=>genesisTrajectory(part,g,g.current_trajectory));
+ host.append(node('h4','Observed trend origins and early continuation'));
+ if(!g.recent_events.length)host.append(node('p','No qualifying observed breakout in this history.'));
+ for(const e of [...g.recent_events].reverse()){
+  engineDetails(host,e.onset_day+' · '+e.direction+' · '+e.outcome.state.replaceAll('_',' '),part=>{
+   labTable(part,['Prior support','Prior resistance','Outcome date','Directional return (%)','Max favorable (%)','Max adverse (%)'],
+    [[e.prior_low,e.prior_high,e.outcome.end_day,e.outcome.directional_return_pct,e.outcome.max_favorable_pct,e.outcome.max_adverse_pct]]);
+   part.append(node('h4','Pre-onset'),node('p','Five observations strictly before onset.'));
+   genesisTrajectory(part,g,e.pre_onset);
+   part.append(node('h4','Early continuation'),node('p',e.early_complete?'Complete observed phase.':'Only the observed part of this phase is available.'));
+   genesisTrajectory(part,g,e.early_continuation);
+  });
+ }
+ host.append(node('h4','Same-instrument historical matches'),node('p',g.candidate_count+' comparable phases. Lower distance means closer fixed-scale indicator trajectories, not higher future probability.'));
+ const matchTable=(part,items)=>labTable(part,['Phase','Start','End','Direction','Distance','Common channels','Outcome','Outcome date','Directional return (%)'],
+  items.map(m=>[m.phase,m.start_day,m.end_day,m.direction,m.distance,m.common_channels,m.outcome,m.outcome_end_day,m.directional_return_pct]));
+ if(!g.matches.length)host.append(node('p','Insufficient comparable history with a fully observed earlier outcome.'));
+ matchTable(host,g.matches);
+ const best=Object.values(g.best_by_outcome||{});
+ if(best.length){
+  host.append(node('h4','Closest examples by outcome — includes failed and reversed trends'));
+  matchTable(host,best);
+ }
+ const unique=new Map([...g.matches,...best].map(m=>[m.phase+':'+m.start_day,m]));
+ for(const m of unique.values())engineDetails(host,m.start_day+' · '+m.phase+' · '+m.outcome,part=>genesisTrajectory(part,g,m.trajectory));
+ for(const note of g.limitations||[])host.append(node('p',note));
+}
+function renderFundamentalEvidence(host,a){
+ if(!a)return;
+ host.append(node('h4','Reported history and reporting-period comparisons'),node('p',a.method));
+ labTable(host,['Dataset','Latest facts','Missing units','Missing publication','Reporting periods','Sources'],
+  Object.entries(a.coverage).map(([name,c])=>[name,c.facts,c.missing_unit,c.missing_publication,c.periods.join(', '),c.sources.join(', ')]));
+ labTable(host,['Dataset','Metric','Current period','Previous period','Current','Previous','Unit','Absolute change','Change (%)','Status'],
+  a.period_changes.map(x=>[x.dataset,x.metric,x.current.period,x.prior.period,x.current.value,x.prior.value,x.current.unit,x.absolute_change,x.change_pct,x.reason??'Compatible reported facts']));
+ labTable(host,['Valuation metric','Observations','Positive observations','Lower quartile','Median','Upper quartile','Status'],
+  a.valuation_bands.map(x=>[x.metric,x.observations,x.positive_observations,x.low,x.median,x.high,x.reason??'Descriptive positive sample']));
+ if(a.valuations.length)engineDetails(host,'Reported valuation history',part=>labTable(part,['Metric','Acquired day','Reported value','Unit','Source','Revision'],
+  a.valuations.map(x=>[x.metric,x.day,x.value,x.unit,x.source,x.version])));
+ if(a.recent_events.length)engineDetails(host,'Recent filing and acquisition event paths',part=>{
+  part.append(node('p',a.recent_events.length+' of '+a.event_count+' retained retrospective event paths. Acquisition is not necessarily release.'));
+  for(const event of a.recent_events){
+   const p=engineDetails(part,event.event_day+' · '+event.kind+' · '+event.dataset,body=>{
+    labTable(body,['Metric','Value','Unit','Period','Published','Acquired'],event.references.map(f=>[f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at]));
+    if(event.pre_event)labTable(body,['Prior observation','Close','Acquired'],[[event.pre_event.day,event.pre_event.close,event.pre_event.fetched_at]]);
+    labTable(body,['Strictly later observation','Close','Change from prior (%)','Acquired'],event.after.map(x=>[x.day,x.close,x.relative_pct,x.fetched_at]));
+    body.append(node('p',event.status));
+   });
+  }
+ });
+ host.append(node('p',a.history_fact_count+' retained historical facts · '+a.history_source_truncated.length+' source metric limits · '+a.report_truncated.length+' report metric limits.'));
+}
+function renderParticipationEvidence(host,v){
+ if(!v.direction_groups)return;
+ host.append(node('h4','Participation by observed close direction'),node('p',v.direction_method));
+ labTable(host,['Close direction','Observations','Known volume','Unknown volume','Reported volume'],v.direction_groups.map(x=>[x.direction,x.observations,x.known,x.missing,x.volume]));
+}
+function renderCycleEvidence(host,c){
+ if(c.method)host.append(node('p',c.method));
+ labTable(host,['Bucket','Samples','Mean (%)','Median (%)','Minimum (%)','Maximum (%)','Std dev (%)','Positive','Zero','Negative','Sample state'],
+  c.seasonality.map(x=>[x.bucket,x.count,x.mean_pct,x.median_pct,x.minimum_pct,x.maximum_pct,x.std_pct,x.positive,x.zero,x.negative,x.sample_state]));
+ labTable(host,['Observation lag','Pairs','Correlation','State'],c.periodicity.map(x=>[x.lag,x.pairs,x.correlation,x.state]));
+}
+function renderRegimeEvidence(host,r){
+ if(r.method)host.append(node('p',r.method));
+ engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>engineScalars(part,r.risk));
+ if(r.distribution)engineDetails(host,'Historical regime distribution',part=>engineScalars(part,r.distribution));
+}
+function renderFusionEvidence(host,f){
+ if(f.method)host.append(node('p',f.method));
+ labTable(host,['Independent engine','Evidence state'],Object.entries(f.engine_states||{}));
+ if(f.historical_outcomes)labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
+}
 function dockEngineView(host,tool,receipt){
  const items=receipt?.items||[];if(!items.length){host.append(node('p','Select an instrument in this research context.'));return;}
  const [label,pick]=dockChoice('Research instrument',items.map((r,i)=>[String(i),r.exchange+':'+r.symbol]),'0'),out=node('div','');host.append(label,out);
  const render=()=>{const r=items[Number(pick.value)];if(!r)return;out.replaceChildren();
  out.append(node('p',r.timeframe+' · '+r.observations+' observations · as of '+(r.as_of||'Unavailable')+' · acquired '+(r.acquired_at||'Unavailable')),node('p','Source '+r.source+' · '+r.status+' · '+r.source_evidence_sha256));
- const table=(o)=>labTable(out,['Measure','Value'],Object.entries(o).filter(([k,v])=>v===null||typeof v!=='object'));
- if(tool==='trend_engine'){table(r.trend);}
+ if(tool==='trend_engine'){engineScalars(out,r.trend);renderTrendGenesis(out,r.trend.genesis);}
  if(tool==='fundamental_engine'){
   out.append(node('p',r.financial.method));for(const [dataset,facts] of Object.entries(r.financial.groups)){out.append(node('h4',dataset));labTable(out,['Metric','Reported value','Unit','Period','Published','Acquired','Source'],facts.map(f=>[f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source]));}
   labTable(out,['Ratio','Frequency','Value','Unit','Reason'],r.financial.ratios.map(x=>[x.metric,x.frequency,x.value,x.unit,x.reason]));if(!Object.keys(r.financial.groups).length)out.append(node('p','No reported financial facts available.'));
+  renderFundamentalEvidence(out,r.financial.analysis);
  }
- if(tool==='participation_engine'){table(r.volume);labTable(out,['Close-price bin lower','Upper','Observed volume','Known','Missing'],r.volume.profile.map(b=>[b.lower,b.upper,b.volume,b.known,b.missing]));}
- if(tool==='cycle_engine'){labTable(out,['Bucket','Samples','Mean open-to-close (%)'],r.cycle.seasonality.map(x=>[x.bucket,x.count,x.mean_pct]));labTable(out,['Observation lag','Pairs','Correlation'],r.cycle.periodicity.map(x=>[x.lag,x.pairs,x.correlation]));}
- if(tool==='regime_engine'){table(r.regime);table(r.regime.distribution||{});}
- if(tool==='research_fusion'){table(r.fusion.evidence);table(r.fusion);out.append(node('p','Descriptive research only; missing evidence is not a neutral score.'));}
+ if(tool==='participation_engine'){engineScalars(out,r.volume);labTable(out,['Close-price bin lower','Upper','Observed volume','Known','Missing'],r.volume.profile.map(b=>[b.lower,b.upper,b.volume,b.known,b.missing]));renderParticipationEvidence(out,r.volume);}
+ if(tool==='cycle_engine')renderCycleEvidence(out,r.cycle);
+ if(tool==='regime_engine')renderRegimeEvidence(out,r.regime);
+ if(tool==='research_fusion'){engineScalars(out,r.fusion.evidence);engineScalars(out,r.fusion);renderFusionEvidence(out,r.fusion);out.append(node('p','Descriptive research only; missing evidence is not a neutral score.'));}
  out.append(dockButton('Export engine evidence',()=>dockDownload('greenbull-engine-evidence.json',JSON.stringify(r,null,2))));
  };pick.onchange=render;render();
 }
