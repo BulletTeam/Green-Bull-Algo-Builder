@@ -18,8 +18,16 @@ def engine_scope(value):
 
 def project(report):
     """A compact read-only view with the exact source report identity."""
+    if canonical({k:v for k,v in report.items() if k!="evidence_sha256"})[1]!=report["evidence_sha256"]:
+        raise ValueError("research source evidence digest mismatch")
     facts=report["financial"]
     bars=report["bars"]
+    genesis=report.get("trend_genesis")
+    # The complete bounded raw history remains in the canonical report, not
+    # duplicated into every dock projection. The source hash binds that report.
+    if genesis is not None:
+        genesis=dict((k,v) for k,v in genesis.items() if k!="source_history")
+        genesis["source_history_in_canonical_report"]=True
     financial_groups={}
     for f in facts:
         financial_groups.setdefault(f["dataset"],[]).append(f)
@@ -40,7 +48,8 @@ def project(report):
                 source=report["source"],status=report["status"],timeframe=report["timeframe"],window=report["window"],
                 as_of=report["as_of"],observations=len(bars),acquired_at=bars[-1]["fetched_at"] if bars else None,
                 source_evidence_sha256=report["evidence_sha256"],quality=report["quality"],
-                trend=report["technical"],financial=dict(groups=financial_groups,
+                trend=dict(report["technical"],genesis=genesis),financial=dict(groups=financial_groups,
+                    analysis=report.get("fundamental_evidence"),
                     ratios=report["advanced_evidence"]["financial_ratios"],
                     coverage={k:len(v) for k,v in financial_groups.items()},
                     method="Reported facts retain independent period, unit, acquisition and publication. Missing filing dates and units are not inferred."),
