@@ -38,6 +38,21 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertEqual(Decimal(r['bands'][0]['median']),25);self.assertEqual(Decimal(r['bands'][0]['low']),Decimal('17.5'))
         self.assertTrue(all(e['kind']=='acquisition' for e in r['events']));event=r['events'][1];self.assertEqual(event['pre_event']['day'],'2025-01-01');self.assertEqual(event['after'][0]['day'],'2025-01-03');self.assertEqual(Decimal(event['after'][0]['relative_pct']),50)
         self.assertIsNone(r['bands'][1]['median'])
+    def test_financial_asof_cutoff(self):
+        from gb_backend.database.financial_facts import financial_cutoff,latest_facts,research_history
+        from unittest.mock import MagicMock
+        day=date(2025,1,2);scope=financial_cutoff(day)
+        self.assertEqual(scope['cutoff'].isoformat(),'2025-01-03T00:00:00+05:30')
+        self.assertEqual(financial_cutoff('2025-01-02'),scope)
+        for invalid in ('20250102','2025-02-31',datetime(2025,1,2),date(9999,12,31),1):
+            with self.assertRaises(ValueError):financial_cutoff(invalid)
+        for query in (latest_facts,research_history):
+            c=MagicMock();c.execute.return_value.mappings.return_value.all.return_value=[]
+            query(c,'fixture',through_day=day)
+            statement,params=c.execute.call_args.args
+            self.assertEqual(params['through'],day);self.assertEqual(params['cutoff'],scope['cutoff'])
+            for term in ('period<=:through','observed_at<:cutoff','published_day<=:through',"dataset='info' AND published_day IS NULL"):
+                self.assertIn(term,str(statement))
     def test_explicit_costs_and_verified_fill_scope(self):
         a=dict(side='SELL',quantity=10,reference_price='100',fill_price='99',brokerage='5',charges_pct='1',extra_cost='2')
         from gb_backend.execution.transaction_cost import fill_cost
@@ -54,8 +69,33 @@ class MarketWorkbenchTests(unittest.TestCase):
         chart['marker_source']='unavailable';self.assertEqual(execution_quality(chart,{})['rows'],[])
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
-        s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],2);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
+        s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],3);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
         b=bundle();b['items'].append(b['items'][0]);self.assertRaises(ValueError,historical_research,b,dict(iv_pct='20',rate_pct='5'))
+    def test_straddle_without_spot_and_exposure_evidence(self):
+        b=bundle(); b['spot']['rows']=b['spot']['rows'][:1]
+        b['items'][0]['sample']['rows'][1]=(BASE+1,6,8,5,7,10,120)
+        b['items'][1]['sample']['rows'][1]=(BASE+1,3,5,2,4,10,80)
+        r=historical_research(b,dict(iv_pct='20',rate_pct='5'))
+        pair=r['straddles'][0]; self.assertEqual(pair['matched'],3)
+        self.assertEqual(pair['spot_matched'],1)
+        p=pair['points'][1]; self.assertEqual(Decimal(p['observed_straddle']),11)
+        self.assertEqual(Decimal(p['observed_difference']),3)
+        self.assertIsNone(p['spot_close']); self.assertIsNone(p['parity_residual'])
+        self.assertIsNone(p['model_straddle']); self.assertEqual(p['parity_state'],'spot_unavailable')
+        self.assertEqual(r['parity_summary'][0]['matched'],1)
+        self.assertEqual(r['parity_summary'][0]['missing_spot'],2)
+        # No spot interpolation, no fabricated quote, and no assumption that
+        # open interest implies signed positioning or market-wide exposure.
+        m=r['exposure_map']; self.assertFalse(m['market_wide']); self.assertFalse(m['signed_positions_available'])
+        rows=m['strikes'][0]['points']; self.assertEqual(rows[1]['call_oi'],120); self.assertEqual(rows[1]['put_oi'],80)
+        self.assertEqual(rows[1]['call_volume'],10); self.assertIsNone(rows[2]['call_oi'])
+        self.assertIsNone(rows[2]['put_oi']); self.assertEqual(rows[2]['minute'],BASE+3)
+        self.assertFalse(r['execution_eligible']); self.assertFalse(r['observed_tick_ltp_available'])
+        b['items'][1]['sample']['rows']=b['items'][1]['sample']['rows'][:1]
+        r=historical_research(b,dict(iv_pct='20',rate_pct='5'))
+        self.assertEqual(r['straddles'][0]['matched'],1)
+        self.assertIsNone(r['exposure_map']['strikes'][0]['points'][1]['put_oi'])
+
     def test_deep_otm_canonical_pricing_tail(self):
         from gb_backend.ai.derivative_research import _engine
         import numpy as np

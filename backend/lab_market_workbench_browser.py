@@ -11,7 +11,8 @@ class MarketFixture(Fixture):
         if path.endswith('/equation'):return price_equation([dict(exchange=x['exchange'],symbol=x['symbol'],source='fixture',bars=BARS) for x in b['members']],b['assumptions'])
         if path.endswith('/financial-history'):
             fact=dict(dataset='info',metric='pe',value='12.5',source='fixture',observed_at='2025-01-05T12:00:00+05:30',published_day=None,period='2024-12-31',version='a'*64,unit='ratio')
-            return seal(dict(report=financial_history(BARS,[fact]),truncated=[]))
+            cutoff=b.get('through_day'); rows=[x for x in BARS if not cutoff or x['day']<=cutoff]
+            return seal(dict(report=financial_history(rows,[fact] if not cutoff or cutoff>='2025-01-05' else []),truncated=[],through_day=cutoff))
         if path.endswith('/cost'):return transaction_cost(b['assumptions'])
         if path.endswith('/brokers'):return dict(items=[dict(provider='groww',configured=True,account='fixture',id=ID)])
         if path.endswith('/history/expiries'):return dict(expiries=[EXP])
@@ -31,11 +32,18 @@ def run():
             page.locator('#dockTools').get_by_role('button',name=name,exact=True).click();return page.locator('#dockCanvas .dock-panel').filter(has=page.get_by_text(name,exact=True))
         eq=add('Market Equation Workbench');eq.get_by_role('button',name='Calculate market equation').click();expect(eq).to_contain_text('112.00000000');expect(eq.locator('svg')).to_be_visible()
         eq.get_by_label('Coefficient NSE:FIXTURE').fill('2');expect(eq).not_to_contain_text('112.00000000');eq.get_by_role('button',name='Calculate market equation').click();expect(eq).to_contain_text('224.00000000')
-        val=add('Earnings & Valuation Bands');val.get_by_role('button',name='Read reported financial history').click();expect(val).to_contain_text('12.5');expect(val.locator('svg')).to_be_visible()
+        val=add('Earnings & Valuation Bands');val.get_by_role('button',name='Read reported financial history').click();expect(val).to_contain_text('12.5');expect(val.locator('svg')).to_be_visible();val.get_by_label('Completed IST day (optional)').fill('2025-01-04');val.get_by_role('button',name='Read reported financial history').click();expect(val).to_contain_text('Evidence cutoff: 2025-01-04');expect(val).not_to_contain_text('12.5')
         event=add('Market Event Replay');event.get_by_role('button',name='Read reported financial history').click();expect(event).to_contain_text('acquisition · 2025-01-05');expect(event.locator('svg')).to_be_visible()
         cost=add('Transaction Cost & Execution Quality');
         for label,value in [('Units','2'),('Assumed reference price','10'),('Assumed fill price','11'),('Brokerage per fill','1'),('Sell turnover charge %','0'),('Additional cost','0')]:cost.get_by_label(label,exact=True).fill(value)
         cost.get_by_role('button',name='Calculate hypothetical cost').click();expect(cost).to_contain_text('3.00000000')
         page.locator('#dockKind').select_option('options');page.locator('#dockNew').click();h=add('Historical LTP Accuracy Replay');h.get_by_role('button',name='Load authorized history accounts').click();h.get_by_label('Authorized Groww account').select_option(ID);h.get_by_label('Expiry year').fill('2025');h.get_by_label('Expiry month').fill('1');h.get_by_role('button',name='Load historical expiries').click();h.get_by_label('Listed expiry').select_option(EXP);h.get_by_role('button',name='Load listed contracts').click();h.get_by_label(CE,exact=True).check();h.get_by_label(PE,exact=True).check();h.get_by_label('Historical session').fill(DAY);h.get_by_label('Fixed assumed IV %').fill('20');h.get_by_label('Assumed rate %').fill('5');h.get_by_role('button',name='Read completed historical session').click();expect(h).to_contain_text('Observed versus modeled premium');expect(h.locator('svg')).to_have_count(2)
+        def read_options(panel):
+            panel.get_by_role('button',name='Load authorized history accounts').click();panel.get_by_label('Authorized Groww account').select_option(ID)
+            panel.get_by_label('Expiry year').fill('2025');panel.get_by_label('Expiry month').fill('1');panel.get_by_role('button',name='Load historical expiries').click();panel.get_by_label('Listed expiry').select_option(EXP)
+            panel.get_by_role('button',name='Load listed contracts').click();panel.get_by_label(CE,exact=True).check();panel.get_by_label(PE,exact=True).check();panel.get_by_label('Historical session').fill(DAY);panel.get_by_label('Fixed assumed IV %').fill('20');panel.get_by_label('Assumed rate %').fill('5');panel.get_by_role('button',name='Read completed historical session').click()
+        straddle=add('Options Straddle & Synthetic Chart');read_options(straddle);expect(straddle).to_contain_text('Option pairs 3 · spot-matched 2');expect(straddle).to_contain_text('spot_unavailable');expect(straddle.locator('svg')).to_have_count(2)
+        parity=add('Straddle & Model Parity');read_options(parity);expect(parity).to_contain_text('Option pairs without spot');expect(parity).to_contain_text('Descriptive parity residual (not executable)');expect(parity.locator('svg')).to_have_count(2)
+        exposure=add('Selected Option Exposure');read_options(exposure);expect(exposure).to_contain_text('Observed contract OI');expect(exposure).to_contain_text('Call volume');expect(exposure.locator('svg')).to_have_count(1)
         assert not errors,errors;browser.close();print('MARKET WORKBENCH BROWSER PASS (fixture API)')
 if __name__=='__main__':run()

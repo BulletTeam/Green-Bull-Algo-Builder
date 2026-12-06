@@ -3005,3 +3005,201 @@ Clause mapping: historical spot/index candles — existing A02 acquisition and i
   ]
 }
 ```
+
+
+## A03-FINANCIAL-CUTOFF — GB-01-06 / GB-01-07
+
+Exact GB-01-06 acceptance: Financial statements: income, balance sheet and cash flow with filing dates.
+Exact GB-01-07 acceptance: Fundamentals, valuation ratios and historical shareholding filings.
+Scope: prevent future evidence in completed-day reads; publication-date completeness requires separately sourced exchange filings and remains open.
+
+```json work-contract
+{
+  "batch": "A03-FINANCIAL-CUTOFF",
+  "contracts": [
+    {
+      "file": "backend/gb_backend/database/financial_facts.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "financial_cutoff",
+        "latest_facts",
+        "research_history"
+      ],
+      "behavior": [
+        "Apply completed IST day cutoff to publication, period and acquisition timestamps.",
+        "Exclude undated statement and ownership facts from historical filing-qualified reads.",
+        "Retain unknown publication dates explicitly for current and ratio observations."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/pg_market.py",
+          "scope": "MarketMixin.instrument_research",
+          "reference": "financial_facts.latest_facts"
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/pg_market.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "MarketMixin.lab_financial_history",
+        "MarketMixin.instrument_research"
+      ],
+      "behavior": [
+        "Use the same cutoff for bars and financial facts.",
+        "Authenticate and recheck authorization for financial history.",
+        "Echo the requested completed IST day."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/web/desk_identity_api.py",
+          "scope": "module",
+          "reference": "lab_financial_history"
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/web/desk_identity_api.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "literal:method=='lab_financial_history'"
+      ],
+      "behavior": [
+        "Permit only the exact optional through_day field.",
+        "Retain existing identity authorization.",
+        "Reject unrelated request fields."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/web/desk/lab_market_workbench.py",
+          "scope": "module",
+          "reference": "/api/workspace/labs/financial-history"
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/web/desk/lab_market_workbench.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "literal:Completed IST day (optional)"
+      ],
+      "behavior": [
+        "Expose optional historical cutoff.",
+        "Echo verified selected date or latest snapshot.",
+        "Keep filing date distinct from acquisition."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/web/desk/lab_market_workbench.py",
+          "scope": "module",
+          "reference": "through_day"
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_market_workbench.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "behavior": [
+        "Validate IST midnight cutoff.",
+        "Reject future and malformed cutoffs.",
+        "Verify strict SQL scope passed to both readers."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/test_market_workbench.py",
+          "scope": "MarketWorkbenchTests.test_financial_asof_cutoff",
+          "reference": "financial_cutoff"
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_market_ci.py",
+      "items": [
+        "GB-01-06",
+        "GB-01-07"
+      ],
+      "symbols_required": [
+        "exercise_market"
+      ],
+      "behavior": [
+        "Import filing and acquisition revisions into disposable PostgreSQL.",
+        "Assert before-filing and before-acquisition exclusion and after-date inclusion.",
+        "Verify authenticated financial-history request shape."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "exercise_market("
+        }
+      ],
+      "tests_required": [
+        "backend/test_market_workbench.py::MarketWorkbenchTests.test_financial_asof_cutoff"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    }
+  ]
+}
+```

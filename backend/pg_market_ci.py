@@ -693,5 +693,37 @@ def exercise_market(pools,root):
         assert result["active_profit_rate_pct"]=="100.0000"
         assert result["mean_rule_return_pct"]==outcome["metrics"]["rule_return_pct"]
         assert result["mean_excess_return_pp"]==outcome["metrics"]["excess_return_pp"]
+        # Filing-qualified snapshots: later acquisition, later filing and unknown
+        # statement publication are excluded independently. Disposable data only.
+        from gb_backend.database.financial_facts import latest_facts,research_history
+        instrument=uuid.UUID(c.post(research,json=dict(symbol='FIXTUREA',exchange='NSE')).json()['instrument']['id'])
+        def fact(dataset,metric,observed,published,value,source='yahoo'):
+            return dict(isin='INE000A01001',source=source,dataset=dataset,metric=metric,
+                        period='2025-09-30',observed_at=observed,published_day=published,
+                        version='a'*64,value=str(value),unit=None)
+        from gb_backend.database.financial_facts import insert_facts
+        with pool.transaction() as conn:
+            insert_facts(conn,[fact('info','pe','2025-10-01T18:00:00+05:30',None,12.5),fact('income_stmt','Net Income','2025-10-03T00:00:00+05:30','2025-10-02',100),
+                fact('income_stmt','Net Income','2025-10-05T00:00:00+05:30','2025-10-02',120),
+                fact('balance_sheet','Total Assets','2025-10-04T00:00:00+05:30',None,500),
+                fact('cashflow','Operating Cash Flow','2025-10-04T00:00:00+05:30','2025-10-03',50),
+                fact('ownership','promoter_pct','2025-10-04T00:00:00+05:30','2025-10-04',60,'nse')])
+        with reader.transaction() as conn:
+            assert not latest_facts(conn,instrument,through_day=date(2025,9,30))
+            first=latest_facts(conn,instrument,through_day=date(2025,10,2))
+            assert {x['dataset'] for x in first}=={'info'},first
+            middle=latest_facts(conn,instrument,through_day=date(2025,10,4))
+            assert {x['dataset'] for x in middle}=={'info','income_stmt','cashflow','ownership'},middle
+            assert next(x for x in middle if x['dataset']=='income_stmt')['value']=='100'
+            end=research_history(conn,instrument,through_day=date(2025,10,5))['facts']
+            assert {x['value'] for x in end if x['dataset']=='income_stmt'}=={'100','120'}
+            assert not any(x['dataset']=='balance_sheet' for x in end)
+        payload=dict(member=dict(exchange='NSE',symbol='FIXTUREA',weight='1'),through_day='2025-10-02')
+        result=c.post('/api/workspace/labs/financial-history',json=payload)
+        assert result.status_code==200,result.text
+        assert result.json()['through_day']=='2025-10-02' and not result.json()['report']['earnings']
+        assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day=None)).status_code==400
+        assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day='9999-12-31')).status_code==400
+        print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)

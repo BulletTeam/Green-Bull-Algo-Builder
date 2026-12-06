@@ -97,20 +97,34 @@ def historical_research(bundle,assumptions,engine=None):
                 result.update(calendar=sample['calendar'],
                               excluded_outside_reviewed_grid=sample['excluded_outside_reviewed_grid'])
             series.append(result);series_by_strike[(strike,side)]={p['minute']:p for p in points}
-        straddles=[]
+        straddles=[];exposure=[]
         for strike in sorted({k for k,_ in series_by_strike}):
-            ce=series_by_strike.get((strike,'CE'));pe=series_by_strike.get((strike,'PE'))
-            if ce is None or pe is None:continue
+            ce=series_by_strike.get((strike,'CE'),{});pe=series_by_strike.get((strike,'PE'),{})
+            # Preserve the selected contract observations independently of
+            # spot and the opposite leg. OI is not signed position exposure.
+            observations=[]
+            for minute in sorted(ce.keys()|pe.keys()):
+                c,p=ce.get(minute,{}),pe.get(minute,{})
+                observations.append(dict(minute=minute,close_time=timestamp(minute).isoformat(),
+                    call_oi=c.get('oi'),put_oi=p.get('oi'),call_volume=c.get('volume'),put_volume=p.get('volume'),
+                    call_close=c.get('observed_close'),put_close=p.get('observed_close')))
+            exposure.append(dict(strike=str(strike),points=observations))
+            if (strike,'CE') not in series_by_strike or (strike,'PE') not in series_by_strike:continue
             points=[]
-            for minute in sorted(ce.keys()&pe.keys()&spot.keys()):
-                c,p=ce[minute],pe[minute];s=D(str(spot[minute][4]));call=D(c['observed_close']);put=D(p['observed_close'])
+            for minute in sorted(ce.keys()&pe.keys()):
+                c,p=ce[minute],pe[minute];s=D(str(spot[minute][4])) if minute in spot else None
+                call=D(c['observed_close']);put=D(p['observed_close'])
                 remaining=(expiry_cutoff-timestamp(minute)).total_seconds()
-                years=D(str(max(remaining,0)/(365*86400)));theory=s-strike*(-rate/100*years).exp()
-                points.append(dict(minute=minute,close_time=c['close_time'],spot_close=str(s),observed_straddle=fmt(call+put),
-                    observed_difference=fmt(call-put),model_straddle=fmt(D(c['model_close'])+D(p['model_close'])) if c['model_close'] is not None and p['model_close'] is not None else None,
-                    theoretical_difference=fmt(theory),parity_residual=fmt(call-put-theory),
+                years=D(str(max(remaining,0)/(365*86400)))
+                theory=s-strike*(-rate/100*years).exp() if s is not None else None
+                points.append(dict(minute=minute,close_time=c['close_time'],spot_close=str(s) if s is not None else None,
+                    observed_straddle=fmt(call+put),observed_difference=fmt(call-put),
+                    model_straddle=fmt(D(c['model_close'])+D(p['model_close'])) if c['model_close'] is not None and p['model_close'] is not None else None,
+                    theoretical_difference=fmt(theory),parity_residual=fmt(call-put-theory) if theory is not None else None,
+                    parity_state='descriptive_close_comparison' if theory is not None else 'spot_unavailable',
                     call_oi=c['oi'],put_oi=p['oi'],put_call_oi_ratio=fmt(D(p['oi'])/c['oi']) if c['oi'] and p['oi'] is not None else None))
-            straddles.append(dict(strike=str(strike),points=points,matched=len(points)))
+            straddles.append(dict(strike=str(strike),points=points,matched=len(points),
+                                  spot_matched=sum(p['spot_close'] is not None for p in points)))
         # Retrospective candidate levels only from simultaneous selected strikes.
         # The level is fixed at the prior observation; an outcome is recorded
         # only when the next consecutive spot close is actually present.
@@ -156,8 +170,9 @@ def historical_research(bundle,assumptions,engine=None):
                 observed_fraction_pct=fmt(100*D(count)/len(selected)) if selected else None))
         parity_summary=[]
         for pair in straddles:
-            residuals=[D(p["parity_residual"]) for p in pair["points"]]
+            residuals=[D(p["parity_residual"]) for p in pair["points"] if p["parity_residual"] is not None]
             parity_summary.append(dict(strike=pair["strike"],matched=len(residuals),
+                missing_spot=pair["matched"]-len(residuals),
                 mean_residual=fmt(sum(residuals)/len(residuals)) if residuals else None,
                 mean_absolute_residual=fmt(sum(abs(v) for v in residuals)/len(residuals)) if residuals else None,
                 simultaneous_executable_quotes=False))
@@ -165,6 +180,7 @@ def historical_research(bundle,assumptions,engine=None):
             assumptions={'rate_pct':str(rate),'iv_pct':str(iv)},calendar_verified=False,observed_tick_ltp_available=False,
             spot_observations=len(spot),series=series,straddles=straddles,levels=levels,reversals=reversals,
             oi_coverage=oi_coverage,outcome_summary=outcome_summary,parity_summary=parity_summary,
+            exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
             result.update(archive_session=True,spot_source=bundle['spot_source'],

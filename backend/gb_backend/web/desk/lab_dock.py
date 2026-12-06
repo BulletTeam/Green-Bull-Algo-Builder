@@ -219,7 +219,7 @@ function dockFill(data,l,panels=l.panels){
   const host=$('dockCanvas').querySelector('[data-panel="'+p.id+'"] .dock-body');if(!host)continue;host.replaceChildren();
   if(DOCK_ENGINE_TOOLS.includes(p.tool)){dockEngineView(host,p.tool,data.engines);continue;}
   if(p.tool==='depth'){dockDepth(host,dockPanelContext(p,l));continue;}
-  if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(p.tool==='parity')dockHistoricalResearch(host,dockPanelContext(p,l),'parity',false);continue;}
+  if(DOCK_MODEL_TOOLS.includes(p.tool)){dockModelFill(host,p.tool,data.model);if(['parity','exposure'].includes(p.tool))dockHistoricalResearch(host,dockPanelContext(p,l),p.tool,false);continue;}
   if(DOCK_EVIDENCE_TOOLS.includes(p.tool)){dockEvidenceFill(host,p.tool,data.evidence?.items||[],p,l);continue;}
   if(p.tool==='scenario'){dockScenario(host,dockPanelContext(p,l),p);continue;}
   if(p.tool==='strategy'){

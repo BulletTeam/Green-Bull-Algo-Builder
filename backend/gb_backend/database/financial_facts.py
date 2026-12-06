@@ -2,6 +2,8 @@
 import json
 import re
 from decimal import Decimal
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from normalize_data import INFO, STATEMENTS
@@ -68,7 +70,33 @@ def insert_facts(c, rows):
             raise ValueError("Missing catalog identity or conflicting financial fact")
 
 
-def latest_facts(c, instrument_id):
+IST=ZoneInfo('Asia/Kolkata')
+
+
+def financial_cutoff(through_day=None):
+    """Bound point-in-time facts by a completed IST day, not UTC midnight."""
+    if through_day is None:
+        return dict(through=None,cutoff=None)
+    if isinstance(through_day,str):
+        value=date.fromisoformat(through_day)
+        if value.isoformat()!=through_day:raise ValueError('invalid financial cutoff')
+        through_day=value
+    if type(through_day) is not date or through_day>=datetime.now(IST).date():
+        raise ValueError('select a completed IST day')
+    return dict(through=through_day,cutoff=datetime.combine(through_day+timedelta(days=1),time.min,IST))
+
+
+# Unpublished statement/ownership rows have no verified filing date. They may
+# appear in current retrospective research, but not a filing-qualified as-of.
+_FACT_SCOPE="""AND observed_at<=now()
+    AND period<=(now() AT TIME ZONE 'Asia/Kolkata')::date
+    AND (published_day IS NULL OR published_day<=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+    AND (CAST(:through AS date) IS NULL OR
+         (period<=:through AND observed_at<:cutoff AND
+          (published_day<=:through OR (dataset='info' AND published_day IS NULL))))"""
+
+
+def latest_facts(c, instrument_id, *, through_day=None):
     # Indexed top-one lookup per reported metric and frequency. Each value
     # retains its own period and acquisition time, including stale statements.
     wanted = [(dataset, metric) for dataset in DATASETS
@@ -77,22 +105,22 @@ def latest_facts(c, instrument_id):
         AS w(dataset text,metric text) CROSS JOIN LATERAL (
             SELECT source,dataset,metric,period,observed_at,published_day,version,value,unit
             FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
-            AND observed_at<=now() AND (published_day IS NULL OR published_day<=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+            """+_FACT_SCOPE+"""
             ORDER BY period DESC,observed_at DESC LIMIT 1
         ) f ORDER BY f.dataset,f.metric"""),
-        dict(id=instrument_id, wanted=json.dumps([dict(dataset=d, metric=m) for d,m in wanted]))).mappings()
+        dict(id=instrument_id, wanted=json.dumps([dict(dataset=d, metric=m) for d,m in wanted]),**financial_cutoff(through_day))).mappings()
     return [{**r, 'period':r['period'].isoformat(), 'observed_at':r['observed_at'].isoformat(),
              'published_day':r['published_day'].isoformat() if r['published_day'] else None,
              'value':str(r['value'])} for r in rows]
 
 
-def research_history(c,instrument_id):
+def research_history(c,instrument_id,*,through_day=None):
     """Bounded acquisition-day revisions of observed financial metrics.
 
     Retrospective only: do not infer release dates or combine incompatible units.
     At most sixteen acquisition-day revisions per metric, with truncation flags.
     """
-    wanted=[(dataset,metric) for dataset in ('info','ownership','income_stmt','quarterly_income_stmt')
+    wanted=[(dataset,metric) for dataset in DATASETS
             for metric in METRICS[dataset.removeprefix('quarterly_')]
             if dataset!='info' or metric in ('pe','pb','eps')]
     rows=c.execute(text("""SELECT f.* FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
@@ -101,11 +129,11 @@ def research_history(c,instrument_id):
              SELECT DISTINCT ON (period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date)
               source,dataset,metric,period,observed_at,published_day,version,value,unit
               FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
-              AND observed_at<=now() AND (published_day IS NULL OR published_day<=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+              """+_FACT_SCOPE+"""
               ORDER BY period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date,observed_at DESC
            ) history ORDER BY observed_at DESC,period DESC LIMIT 17
         ) f ORDER BY f.dataset,f.metric,f.observed_at DESC,f.period DESC"""),
-        dict(id=instrument_id,wanted=json.dumps([dict(dataset=d,metric=m) for d,m in wanted]))).mappings().all()
+        dict(id=instrument_id,wanted=json.dumps([dict(dataset=d,metric=m) for d,m in wanted]),**financial_cutoff(through_day))).mappings().all()
     counts={};truncated=[];result=[]
     for r in rows:
         key=(r['dataset'],r['metric']);counts[key]=counts.get(key,0)+1
