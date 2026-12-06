@@ -123,13 +123,30 @@ function srcSel(path, noNumber) {
   return s;
 }
 
+function conditionGroupSummary(list) {
+  let depth=0, expression='', count=0;
+  for(let i=0;i<list.length;i++){
+    const sl=list[i],a=sl.group_open??0,b=sl.group_close??0;
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||b<0||a>8||b>8)return {error:'Invalid parentheses count'};
+    if(!sl.on){if(a||b)return {error:'Clear parentheses on disabled rule '+(i+1)};continue;}
+    if(count++)expression+=' '+sl.join+' ';
+    depth+=a;
+    if(depth>8)return {error:'Maximum group depth is eight'};
+    expression+='('.repeat(a)+'#'+(i+1)+')'.repeat(b);
+    depth-=b;
+    if(depth<0)return {error:'Unmatched closing parenthesis on rule '+(i+1)};
+  }
+  if(depth)return {error:'Unclosed condition group'};
+  return {expression:expression||'No enabled conditions'};
+}
+
 function condRow(cpath, list, i, cname, part) {
   const p = cpath + '.' + i, sl = list[i];
   const tag = cname + ' ' + part + '#' + (i + 1);
   const row = h('div', {class: 'cond' + (sl.on ? '' : ' off')});
   const on = chkCtl(p + '.on', () => renderBuild());
   const join = selCtl(p + '.join', [['AND', 'AND'], ['OR', 'OR']]); join.className = 'jn';
-  if (i === 0) join.style.visibility = 'hidden';
+  if (!list.slice(0,i).some(r=>r.on)) join.style.visibility='hidden';
   const L = srcSel(p + '.l', true); L.addEventListener('change', () => setp(p + '.l', L.value));
   const op = selCtl(p + '.op', META.ops, () => renderBuild());
   const noR = (sl.op === 'rising' || sl.op === 'falling');
@@ -142,8 +159,16 @@ function condRow(cpath, list, i, cname, part) {
     if (!isNum) { const rs = numCtl(p + '.rs', tag + ' ডান shift', 1); rs.min = 0; r3.append(mini('ডান shift', rs)); }
     r3.append(mini(isNum ? 'সংখ্যা' : 'গুণক ×', isNum ? numCtl(p + '.num', tag + ' সংখ্যা', 'any') : numCtl(p + '.mul', tag + ' গুণক', 0.05)));
   }
+  const bracket=(key,mark)=>{
+    const ctl=h('select',{'aria-label':tag+' '+key});
+    for(let n=0;n<=8;n++)ctl.append(h('option',{value:n},n?mark.repeat(n):'None'));
+    ctl.value=String(sl[key]??0);
+    ctl.addEventListener('change',()=>{setp(p+'.'+key,Number(ctl.value));renderBuild();});
+    return ctl;
+  };
   r3.append(h('button', {class: 'btn d s', on: {click: () => { list.splice(i, 1); persist(); renderBuild(); }}}, '✕'));
-  row.append(h('div', {class: 'r1'}, on, join, L), h('div', {class: 'r1'}, op, noR ? null : R), r3);
+  row.append(h('div',{class:'r1'},on,join,L),h('div',{class:'r1'},op,noR?null:R),r3,
+    h('div',{class:'r1'},mini('Open group (',bracket('group_open','(')),mini('Close group )',bracket('group_close',')'))));
   return row;
 }
 
@@ -151,7 +176,9 @@ function condBlock(ci, part, title, hint) {
   const c = S.cases[ci], list = c[part], cpath = 'cases.' + ci + '.' + part;
   const wrap = h('div', {style: 'flex:1 1 100%;display:flex;flex-direction:column;gap:6px'});
   wrap.append(h('div', {class: 'sub'}, h('b', {style: 'color:var(--tx)'}, title), h('span', {}, hint)));
-  list.forEach((_, i) => wrap.append(condRow(cpath, list, i, c.name, part === 'entry' ? 'Entry' : 'Exit')));
+  const grouped=conditionGroupSummary(list);
+  wrap.append(h('div',{class:grouped.error?'warn':'note',role:'status'},grouped.error||('Rule order: '+grouped.expression+' · explicit groups; ungrouped joins evaluate left to right.')));
+  list.forEach((_,i)=>wrap.append(condRow(cpath,list,i,c.name,part==='entry'?'Entry':'Exit')));
   wrap.append(h('button', {class: 'btn s', style: 'align-self:flex-start', on: {click: () => {
     list.push(merge(META.slot, {join: part === 'exit' ? 'OR' : 'AND'})); persist(); renderBuild(); }}}, '＋ শর্ত যোগ'));
   return wrap;
