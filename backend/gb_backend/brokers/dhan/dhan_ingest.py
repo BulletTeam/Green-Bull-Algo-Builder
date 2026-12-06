@@ -58,10 +58,10 @@ def retain_future(c,key,spec,item):
     sid=str(spec.get('securityId'))
     if not valid_security_id(sid):raise ValueError('invalid future security ID')
     segment=spec.get('exchangeSegment')
-    previous=c.execute("""SELECT evidence_digest,payload FROM future_contract_evidence
+    previous=c.execute("""SELECT series_id,evidence_digest,payload FROM future_contract_evidence
         WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",
         (segment,str(int(sid)))).fetchall()
-    prior=[json.loads(raw) for _,raw in previous]
+    prior=[json.loads(raw) for _,_,raw in previous]
     # Legacy manifests remain readable but cannot extend a known contract
     # beyond its retained expiry or silently reuse an old provider ID.
     for old in prior:
@@ -77,16 +77,20 @@ def retain_future(c,key,spec,item):
     if any(future_terms(old)!=future_terms(evidence) for old in prior):
         raise ValueError('retained future contract identity conflict')
     checksum=evidence_digest(evidence)
-    if any(d==checksum for d,_ in previous):return
-    # Keep the first observation and each actual metadata change, not daily
-    # copies of identical terms. Retain the original source digest and time.
-    latest=prior[-1] if prior else None
+    series_previous=[(d,json.loads(raw)) for series,d,raw in previous if series==key]
+    if any(d==checksum for d,_ in series_previous):return
+    # Keep the first observation and each actual metadata change per series,
+    # not daily copies of identical terms or evidence from a different interval.
+    terms=lambda x:{k:v for k,v in x.items() if k!='source'}
+    if any(old['source']['observed_at']==evidence['source']['observed_at']
+           and terms(old)!=terms(evidence) for old in prior):
+        raise ValueError('conflicting future metadata at acquisition time')
+    latest=series_previous[-1][1] if series_previous else None
     if latest:
-        terms=lambda x:{k:v for k,v in x.items() if k!='source'}
         if terms(latest)==terms(evidence):return
         if evidence['source']['observed_at']<=latest['source']['observed_at']:
             raise ValueError('out-of-order future metadata change')
-    if len(previous)>=MAX_FUTURE_REVISIONS:
+    if len(series_previous)>=MAX_FUTURE_REVISIONS:
         raise ValueError('future metadata revision bound exceeded')
     payload=json.dumps(evidence,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
     c.execute("INSERT INTO future_contract_evidence VALUES (?,?,?,?,?,?)",
