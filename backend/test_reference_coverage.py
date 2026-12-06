@@ -403,3 +403,87 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(classify_reviewed_gap(cal,[555,556,560],stale=True)['kind'],'stale')
         self.assertEqual(classify_reviewed_gap(reviewed_calendar_day({},*key),[])['kind'],'unknown')
         with self.assertRaises(ValueError):reviewed_calendar_day({key:dict(row,spans=[[555,556]])},*key)
+
+
+# Recorded subset (first 150 data records) of the public archived EQUITY_L.csv:
+# https://github.com/pavan130/NSELIST/blob/main/EQUITY_L.csv
+# Original Git blob bec5dece20dc9d28ffe71ea05f70466eb182f8b5.
+# The subset is a complete *test* universe, not proof of current NSE membership.
+UNIVERSE_FIXTURE=Path(__file__).parent/"fixtures/gb_01_01/EQUITY_L.csv"
+
+
+def fixture_rows():
+    import csv
+    with UNIVERSE_FIXTURE.open(encoding="utf-8",newline="") as f:
+        return list(csv.reader(f))
+
+
+def fixture_csv(rows):
+    import csv
+    import io
+    out=io.StringIO(newline="")
+    csv.writer(out).writerows(rows)
+    return out.getvalue().encode("utf-8")
+
+
+def refresh_fixture(c,payload,day,pool=None,*,length=None):
+    from equity_ingest import refresh_universe
+    response=Mock(content=payload,headers={"Content-Length":str(len(payload) if length is None else length)})
+    with patch("requests.get",return_value=response),patch("equity_ingest.now",return_value=day+"T17:00:00+05:30"):
+        return refresh_universe(c,pool=pool)
+
+
+class UniverseRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.c=sqlite3.connect(":memory:")
+        self.c.executescript(SCHEMA)
+        self.addCleanup(self.c.close)
+        self.rows=fixture_rows()
+        self.raw=UNIVERSE_FIXTURE.read_bytes()
+        self.pool=Mock(service="ingest")
+
+    def snapshot(self):
+        return tuple(tuple(self.c.execute("SELECT * FROM "+table+" ORDER BY 1,2").fetchall())
+                     for table in ("universe","universe_history"))
+
+    def test_recorded_exchange_metadata_and_unknown_values(self):
+        self.rows[2][4]=self.rows[2][5]=self.rows[2][7]=""
+        with patch.object(store,"publish_universe_snapshot") as publish:
+            self.assertEqual(refresh_fixture(self.c,fixture_csv(self.rows),"2025-12-01",self.pool),150)
+        sent=publish.call_args.args[1]
+        self.assertEqual(sent[0][-1],dict(paid_up_value="5",market_lot=1,face_value="5"))
+        self.assertEqual(sent[1][-1],dict(paid_up_value=None,market_lot=None,face_value=None))
+        self.assertEqual(publish.call_args.args[3],hashlib.sha256(fixture_csv(self.rows)).hexdigest())
+
+    def test_truncated_or_small_download_preserves_every_row(self):
+        with patch.object(store,"publish_universe_snapshot") as publish:
+            self.assertEqual(refresh_fixture(self.c,self.raw,"2025-12-01",self.pool),150)
+            publish.reset_mock()
+            before=self.snapshot()
+            invalid=[(self.raw[:-8],None),(fixture_csv(self.rows[:111]),None),
+                     (fixture_csv(self.rows[:141]),len(self.raw)),
+                     (fixture_csv(self.rows[:-1]+[self.rows[-1][:-1]]),None)]
+            for payload,length in invalid:
+                with self.subTest(length=len(payload)):
+                    with self.assertRaises(ValueError):
+                        refresh_fixture(self.c,payload,"2025-12-02",self.pool,length=length)
+                    self.assertEqual(self.snapshot(),before)
+            publish.assert_not_called()
+
+    def test_failed_download_preserves_every_row(self):
+        from equity_ingest import refresh_universe
+        import requests
+        refresh_fixture(self.c,self.raw,"2025-12-01")
+        before=self.snapshot()
+        with patch("requests.get",side_effect=requests.ConnectionError("offline")),patch.object(store,"publish_universe_snapshot") as publish:
+            with self.assertRaises(requests.ConnectionError):refresh_universe(self.c,pool=self.pool)
+        self.assertEqual(self.snapshot(),before)
+        publish.assert_not_called()
+
+    def test_failed_central_publication_preserves_cache(self):
+        refresh_fixture(self.c,self.raw,"2025-12-01")
+        before=self.snapshot()
+        with patch.object(store,"publish_universe_snapshot",side_effect=ValueError("conflict")):
+            with self.assertRaises(ValueError):
+                refresh_fixture(self.c,fixture_csv(self.rows[:-1]),"2025-12-02",self.pool)
+        self.assertEqual(self.snapshot(),before)
