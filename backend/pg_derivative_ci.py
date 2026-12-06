@@ -146,10 +146,34 @@ def exercise_derivatives(pools,root):
             with pool.transaction() as c:c.execute(text(sql))
         except DBAPIError:pass
         else:raise AssertionError("archive write privilege escaped append-only role")
+    # Real archive -> canonical importer -> shared research API, using the
+    # existing BN spot fixture with the first minute deliberately missing.
+    # Imported option observations are explicit fixtures, not live quotes.
+    from store import OPT_SCHEMA
+    from test_derivative_archive import wall
+    paired=root/"paired-options-fixture.db"
+    with sqlite3.connect(paired) as c:
+        for ddl in OPT_SCHEMA:c.execute(ddl)
+        c.executemany("INSERT INTO contracts VALUES(?,?,?,?,?,?,?,?,?)",[
+            (1,"NSE_FO|301|27-11-2026","BN",LAST,24000,"CE",1,30,"BANKNIFTY 24000 CE"),
+            (2,"NSE_FO|302|27-11-2026","BN",LAST,24000,"PE",1,30,"BANKNIFTY 24000 PE")])
+        for key,premium,oi in ((1,10000,120),(2,8000,80)):
+            c.executemany("INSERT INTO obars VALUES(?,?,?,?,?,?,?,?)",[
+                (key,wall(FIRST,m),premium,premium+100,premium-100,premium,10,oi if m!=558 else None)
+                for m in (555,556,558)])
+            c.execute("INSERT INTO ostate VALUES(?,?,?,?)",(key,1,3,"2026-11-28T10:00:00"))
+    paired_ids=[]
+    for plan in pages(paired,"upstox_option"):
+        assert store.apply_plan(ingest,plan,plans.report(plan)["sha256"])["state"]=="imported"
+        paired_ids.append(plan["identity"]["series_id"])
+    assert len(set(paired_ids))==2
+    paired_request=dict(account_id=None,underlying="BANKNIFTY",expiry=LAST,contracts=paired_ids,
+                        day=FIRST,assumptions=dict(iv_pct="20",rate_pct="5"))
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=read)
     origin="https://desk.example";base="/api/admin/data-center/derivatives"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
         assert c.get(base).status_code==401
+        assert c.post("/api/workspace/labs/options/history/read",json=paired_request).status_code==401
         for name,status in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
             assert c.get(base).status_code==status
@@ -162,6 +186,19 @@ def exercise_derivatives(pools,root):
             evidence=replay.json()
             assert evidence["archive_source"] and evidence["acquired_at"] is None and evidence["account_id"] is None
             assert evidence["report"]["series"][0]["observations"]==4
+            paired_response=c.post(history+"/read",json=paired_request)
+            assert paired_response.status_code==200,paired_response.text
+            pair_report=paired_response.json()["report"]
+            pair=pair_report["straddles"][0];assert pair["matched"]==3 and pair["spot_matched"]==2
+            first=pair["points"][0];assert first["observed_straddle"]=="180.00000000"
+            assert first["observed_difference"]=="20.00000000" and first["spot_close"] is None
+            assert first["parity_residual"] is None and first["parity_state"]=="spot_unavailable"
+            assert pair_report["parity_summary"][0]["missing_spot"]==1
+            exp=pair_report["exposure_map"];assert not exp["market_wide"] and not exp["signed_positions_available"]
+            assert exp["strikes"][0]["points"][0]["call_oi"]==120 and exp["strikes"][0]["points"][0]["put_oi"]==80
+            assert exp["strikes"][0]["points"][2]["call_oi"] is None
+            assert not pair_report["execution_eligible"] and not pair_report["observed_tick_ltp_available"]
+            assert c.post(history+"/read",json=dict(paired_request,underlying="NIFTY")).status_code==400
             assert c.post(history+"/read",json=dict(request,contracts=[dr])).status_code==400
             assert c.post(base+"/catalog",json=catalog_scope(archive="upstox_option")).status_code==status
             assert c.post(base+"/inspect",json=scope).status_code==status
@@ -173,4 +210,5 @@ def exercise_derivatives(pools,root):
                 assert c.post(base+"/inspect",json=dict(scope,series_id=oc,as_of=cutoff)).status_code==400
                 assert c.post(base+"/catalog",json=dict(catalog_scope(),security_id="13")).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
+    print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
