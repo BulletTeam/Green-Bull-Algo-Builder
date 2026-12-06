@@ -106,6 +106,15 @@ function marketInspectRender(host,r){
   if(x.state==='catalog_unavailable'){details.append(node('p','Exact stable catalog identity unavailable.'));host.append(details);continue;}
   marketTable(details,['State','Days'],Object.entries(x.counts));
   if(x.kind==='equity'){
+   const catalog=x.instrument_catalog;
+   if(catalog){
+    details.append(node('h4','NSE instrument catalog'),node('p','Stable ID '+i.instrument_id+' · '+(catalog.state==='listed'?'Listed in latest accepted snapshot':catalog.state==='delisted'?'Delisted / absent in accepted snapshot':'Listing evidence unavailable')));
+    details.append(node('p','Intervals use observed snapshot dates; absence is not an official exchange delisting notice.'));
+    marketTable(details,['Symbol','Observed from','Observed until (exclusive)','Source digest'],catalog.symbol_history.map(h=>[h.symbol,h.valid_from,h.valid_to,h.source_digest]));
+    marketTable(details,['Listing observed from','Absent from','Listing evidence','Absence evidence'],catalog.listing_intervals.map(h=>[h.listed_from,h.absent_from,h.evidence_digest_from,h.evidence_digest_to]));
+    const m=catalog.exchange_metadata;
+    if(m)marketTable(details,['Metadata observed','Series','Exchange listing date','Paid-up value','Market lot','Face value','Source digest'],[[m.observed_at,m.series,m.listing_date,m.paid_up_value,m.market_lot,m.face_value,m.source_digest]]);
+   }
    details.append(node('p','Observed days '+x.observed_days+' · missing candidates '+x.missing_candidates+' · unknown-volume days '+x.unknown_volume_days));
    if(x.latest_acquisition){const a=x.latest_acquisition;details.append(node('p','Latest Yahoo acquisition: '+a.state+' · '+a.finished_at+' · '+a.observations+' observations · '+(a.error_code??'No recorded error')),node('p','Request '+JSON.stringify(a.request)));}
    marketTable(details,['Date','State','Gap type','Calendar','Catalog snapshot','Source OHLC basis','Open','High','Low','Close','Provider adjusted close','Volume','Acquired','Request window','Source digest','Repair outcome'],
