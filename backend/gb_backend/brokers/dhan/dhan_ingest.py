@@ -94,17 +94,33 @@ def decode(payload, endpoint, spec, lo, hi):
     rows = []
     seen = set()
     for i,t in enumerate(ts):
-        if not isinstance(t,int) or isinstance(t,bool) or t in seen:
+        if type(t) is not int or t < 0 or t in seen:
             raise ValueError('invalid or duplicate timestamp')
+        if endpoint != 'historical' and t % 60:
+            raise ValueError('unaligned minute timestamp')
         seen.add(t)
-        day = dt.datetime.fromtimestamp(t,IST).date().isoformat()
+        try:
+            day = dt.datetime.fromtimestamp(t,IST).date().isoformat()
+        except (OverflowError,OSError,ValueError):
+            raise ValueError('invalid timestamp') from None
         if not lo <= day < hi:
             raise ValueError('timestamp outside requested window')
         vals = [arrays[f][i] for f in FIELDS]
-        if any(v is not None and (not isinstance(v,(int,float)) or not math.isfinite(v) or v<0) for v in vals):
-            raise ValueError('invalid numeric data')
+        # Validate the complete response before committing any bars. The SQLite
+        # cache uses REAL for counts: reject values outside its safe integer range
+        # rather than silently rounding volume/OI before PostgreSQL publication.
+        for field,value in zip(FIELDS,vals):
+            if value is None:
+                continue
+            is_count = field in ('volume','oi')
+            limit = 2**53 if is_count else 10**12
+            if type(value) not in (int,float) or value < 0 or value >= limit or not math.isfinite(value):
+                raise ValueError('invalid numeric data: '+field)
+            if is_count and value != int(value):
+                raise ValueError('nonintegral count: '+field)
         o,h,l,cl = vals[:4]
-        if None in (o,h,l,cl) or min(o,h,l,cl)<=0 or h<max(o,l,cl) or l>min(o,cl):
+        # The canonical archive stores positive OHLC at eight decimal places.
+        if None in (o,h,l,cl) or min(o,h,l,cl)<=5e-9 or h<max(o,l,cl) or l>min(o,cl):
             raise ValueError('invalid OHLC')
         rows.append((t,*vals))
     return rows
@@ -145,6 +161,8 @@ def run(c, limit=100, requester=fetch, delay=1):
             spec=json.loads(raw)
             rows=decode(requester(endpoint,spec,lo,hi),endpoint,spec,lo,hi)
             stamp=int(time.time())
+            if any(r[0]>stamp for r in rows):
+                raise ValueError('observation after acquisition time')
             with c:
                 c.executemany('INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                               [(key,*r,stamp) for r in rows])

@@ -63,4 +63,39 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(preserve_starts([{'spec':spec,'start':'2026-12-01'}],[{'spec':spec,'start':'2026-11-01'}])[0]['start'],'2026-11-01')
 
 
+    def test_conflicting_future_master_rows_rejected_in_both_orders(self):
+        future=self.rows[-1]
+        for changed in (dict(future,SM_EXPIRY_DATE='2027-01-28'),
+                        dict(future,UNDERLYING_SECURITY_ID='13',UNDERLYING_SYMBOL='NIFTY',INSTRUMENT='FUTIDX'),
+                        dict(future,INSTRUMENT='OPTSTK')):
+            for pair in ([future,changed],[changed,future]):
+                with self.subTest(pair=pair):
+                    result,stats=build(self.rows[:-1]+pair,{'ISIN1':'ABC'},self.today,self.start)
+                    self.assertFalse(any(x['spec']['instrument'].startswith('FUT') for x in result))
+                    self.assertGreaterEqual(stats['rejected_derivatives'],1)
+
+    def test_duplicate_identical_future_collapses(self):
+        self.rows.append(dict(self.rows[-1]))
+        result,_=self.run_build()
+        self.assertEqual(sum(x['spec']['instrument']=='FUTSTK' for x in result),1)
+
+    def test_invalid_future_security_identity_rejected(self):
+        for sid in ('0','１２','9'*21):
+            with self.subTest(sid=sid):
+                self.rows[-1]['SECURITY_ID']=sid
+                result,stats=self.run_build()
+                self.assertFalse(any(x['spec']['instrument']=='FUTSTK' for x in result))
+                self.assertEqual(stats['rejected_derivatives'],1)
+
+    def test_preserve_start_rejects_future_id_expiry_reuse(self):
+        result,_=self.run_build()
+        future=next(x for x in result if x['spec']['instrument']=='FUTSTK')
+        old=dict(future,start='2026-09-01',end='2026-11-01')
+        with self.assertRaisesRegex(ValueError,'conflicting future'):
+            preserve_starts([dict(future)],[old])
+        with self.assertRaisesRegex(ValueError,'conflicting future'):
+            preserve_starts([dict(future)],[old,dict(future)])
+        matching=dict(future,start='2026-09-01')
+        self.assertEqual(preserve_starts([dict(future)],[matching])[0]['start'],'2026-09-01')
+
 if __name__=='__main__': unittest.main()

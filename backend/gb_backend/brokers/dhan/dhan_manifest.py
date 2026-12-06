@@ -24,6 +24,10 @@ def norm(value):
     return ''.join(c for c in value.upper() if c.isalnum())
 
 
+def valid_security_id(sid):
+    return isinstance(sid,str) and 1<=len(sid)<=20 and sid.isascii() and sid.isdecimal() and int(sid)>0
+
+
 def parse(text):
     reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
     if not REQUIRED <= set(reader.fieldnames or []):
@@ -48,6 +52,16 @@ def build(rows, equities, today, start, stock_options=False, band=3):
                 bases[(ex, sid)] = row
     if not any(r['INSTRUMENT'] == 'INDEX' for r in bases.values()):
         raise ValueError('no configured index matched; inspect master')
+    # Dhan FNO security IDs must not refer to competing contracts in the same
+    # exchange segment. Check before filtering eligible underlying rows, so a
+    # contradictory unselected row cannot silently validate a selected future.
+    contracts = {}
+    for row in rows:
+        ex,sid,kind = (row[k] for k in ('EXCH_ID','SECURITY_ID','INSTRUMENT'))
+        if ex in ('NSE','BSE') and kind in ('OPTIDX','OPTSTK','FUTIDX','FUTSTK') and valid_security_id(sid):
+            signature = (sid,kind,row['UNDERLYING_SECURITY_ID'],norm(row['UNDERLYING_SYMBOL']),
+                         row['SM_EXPIRY_DATE'][:10],row['SYMBOL_NAME'])
+            contracts.setdefault((ex,int(sid)),set()).add(signature)
     manifest, eligible, option_flags, rejected = [], set(), set(), 0
     def add(endpoint, spec, first=start, end=None):
         item = {'endpoint': endpoint, 'spec': spec, 'start': first.isoformat()}
@@ -57,6 +71,9 @@ def build(rows, equities, today, start, stock_options=False, band=3):
     for row in rows:
         kind, ex, sid = (row[k] for k in ('INSTRUMENT', 'EXCH_ID', 'SECURITY_ID'))
         if kind not in ('OPTIDX', 'OPTSTK', 'FUTIDX', 'FUTSTK') or ex not in ('NSE', 'BSE'):
+            continue
+        if kind.startswith('FUT') and (not valid_security_id(sid) or len(contracts[(ex,int(sid))])!=1):
+            rejected += 1
             continue
         key = (ex, row['UNDERLYING_SECURITY_ID'])
         base = bases.get(key)
@@ -73,7 +90,7 @@ def build(rows, equities, today, start, stock_options=False, band=3):
             flag = {'M': 'MONTH', 'W': 'WEEK'}.get(row['EXPIRY_FLAG'])
             if flag:
                 option_flags.add((key, flag))
-        elif sid.isdigit():
+        else:
             try:
                 expiry = dt.date.fromisoformat(row['SM_EXPIRY_DATE'][:10])
             except ValueError:
@@ -108,7 +125,27 @@ def build(rows, equities, today, start, stock_options=False, band=3):
 
 
 def preserve_starts(new, old):
-    previous = {json.dumps(x['spec'], sort_keys=True): x for x in old}
+    # The request digest deliberately excludes dates; an expiry change on a
+    # retained provider security ID would merge distinct futures histories.
+    # Reject the refresh before touching the previous durable manifest.
+    futures = {}
+    for item in [*old,*new]:
+        spec = item['spec']
+        if spec.get('instrument') not in ('FUTIDX','FUTSTK'):
+            continue
+        sid = str(spec['securityId'])
+        if not valid_security_id(sid) or not item.get('end'):
+            raise ValueError('conflicting future identity or unknown expiry')
+        key = (spec['exchangeSegment'],int(sid))
+        value = (spec['instrument'],item['end'])
+        if key in futures and futures[key]!=value:
+            raise ValueError('conflicting future contract expiry or kind')
+        futures[key] = value
+    previous = {}
+    for item in old:
+        key = json.dumps(item['spec'], sort_keys=True)
+        if key not in previous or item['start']<previous[key]['start']:
+            previous[key] = item
     for item in new:
         match = previous.get(json.dumps(item['spec'], sort_keys=True))
         if match:
