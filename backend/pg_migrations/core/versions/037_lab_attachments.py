@@ -17,7 +17,7 @@ def upgrade():
         lab_id uuid NOT NULL,
         panel_id uuid NOT NULL,
         layout_revision bigint NOT NULL CHECK(layout_revision>0 AND layout_revision<9007199254740991),
-        filename text NOT NULL CHECK(char_length(filename) BETWEEN 1 AND 120
+        filename text NOT NULL CHECK(char_length(filename)>=1 AND char_length(filename)<=120
             AND filename=trim(filename) AND filename NOT IN ('.','..')
             AND filename !~ '[[:cntrl:]/]' AND position(chr(92) in filename)=0),
         content_type text NOT NULL CHECK(content_type IN
