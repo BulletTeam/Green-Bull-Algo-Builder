@@ -2,11 +2,12 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 49/181 checked items; includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 51/181 checked items (130 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
 - `[ ]` = pending, partial, not independently audited, or blocked. `[x]` = every acceptance condition for that item is verified; append a link to the implementing merged commit/PR, exact CI run, and real/device evidence where necessary.
+- `[~]` = code complete with green exact-head CI, awaiting owner live/device certification; not counted as checked.
 - Do not tick an item merely because its file, UI, API, test fixture or merged PR exists. Distinguish real data, simulations, unavailable sources and prospective analysis.
 - Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One coherent vertical slice, no duplicated engines, no fake data, no unapproved live order or production migration.
 - For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
@@ -110,7 +111,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [x] **GB-04-02** — Interactive Mathematical Drawing Tools on existing chart.
 - [x] **GB-04-03** — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
 - [x] **GB-04-04** — Market Probability Distribution with calibration and uncertainty.
-- [ ] **GB-04-05** — Synthetic Instrument and Options Straddle Chart.
+- [x] **GB-04-05** — Synthetic Instrument and Options Straddle Chart. ([#198](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/198), [Integrated 47632593238](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593238), [Android 47632593200](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593200))
 - [x] **GB-04-06** — Option Premium Decomposition.
 - [x] **GB-04-07** — Forward Curve, IV Term Structure and Volatility Skew.
 - [ ] **GB-04-08** — Options Exposure Map and Put-Call Parity Monitor.
@@ -576,3 +577,11 @@ Remaining acceptance dependencies: actual provider history coverage/entitlements
 [PR #194](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/194) merged at `64e7e7a959bac1e957fa6c14ebeaf2abd99a64ab`. Implementing head `14366708fa6e3384cd0ada7ca91c0516fb9a200f`: [Integrated 47578860691](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860691) PASS (Python 3.11/3.13, Mongo recovery, real PostgreSQL 18 and authenticated Chromium, mobile navigation and market workbench); [Android 47578860751](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47578860751) PASS. The earlier failed head exposed a missing workspace-composition registry entry and deep-OTM cancellation in the canonical Builder CDF; both corrected, with a vectorized call/put nonnegative and parity regression. The same canonical source fragment and generated Builder were updated.
 
 GB-01-12 accepted: existing owner-only Data Centre displays stored coverage, reviewed source/calendar/membership evidence, known missing ranges versus unknown sessions, immutable receipts, derivative archive provenance and scheduler/availability/storage health. Existing PostgreSQL owner-only read tests, source journal unit tests and authenticated browser inspection/export exercise these actual application paths on disposable stored evidence. No real market completeness claim. Current tracker: 49/181 checked (132 open). All other Attempt 1 items remain open until their individual acceptance criteria are met, including real provider history and metadata coverage, actual broker feeds, chart interoperability and physical device performance. No deployment or live orders.
+
+
+## A3 — verified synthetic/straddle and financial cutoff (2026-12-06)
+
+[PR #198](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/198) merged at `2eb91dedd5ea5e0d867ddfa437354ca04a79da25`. Exact implementation head `59514c606353c1fcaa736b0c65ab11cc0acf3d9f`: [Integrated 47632593238](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593238) and [Android 47632593200](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593200) PASS. Offline Python 3.11/3.13, Mongo recovery, disposable PostgreSQL and Chromium verified. Local financial 24/24 and research 34/34; old straddle regression returned 1 instead of 3 exact option pairs.
+
+GB-04-05 accepted: existing authenticated Math Workspace reads canonical historical archive, pairs exact CE/PE without requiring spot, plots observed straddle and synthetic difference with elapsed-minute gaps; assumptions and unavailable model inputs remain explicit. PG authenticated exact-pair acceptance and browser plots verified. GB-06-03 canonical Advanced Chart integration stays open. GB-04-08 remains open: selected-contract reported OI/volume and descriptive close parity implemented, not synchronized live quote monitor. GB-01-06/07 historical research cutoff restricts filing and acquisition date; full filing-dated provider coverage still open. Other GB-01-01..11 acceptance remains open. No new engine, live dispatch or production migration. Real verified count 51/181; A3 target 63 not reached. Follow the owner's ten-attempt plan (A3 Database + Math, A4 Derivatives + Chart 01..08, A5 Chart 09..13 + Market Intelligence + Identity/Admin, A6 Broker + GB AI, A7 Workspace, A8 Strategy/Backtest/14, A9 Paper/Live + Notifications, A10 Crash Protection + Monitoring, A11 deep audit). Track fixture-only owner-dependent acceptance separately as [~], not [x].
+

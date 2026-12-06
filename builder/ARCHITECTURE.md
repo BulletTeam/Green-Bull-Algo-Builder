@@ -1,3 +1,9 @@
+## A3 — verified synthetic/straddle and financial cutoff (2026-12-06)
+
+[PR #198](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/198) merged at `2eb91dedd5ea5e0d867ddfa437354ca04a79da25`. Exact implementation head `59514c606353c1fcaa736b0c65ab11cc0acf3d9f`: [Integrated 47632593238](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593238) and [Android 47632593200](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47632593200) PASS. Offline Python 3.11/3.13, Mongo recovery, disposable PostgreSQL and Chromium verified. Local financial 24/24 and research 34/34; old straddle regression returned 1 instead of 3 exact option pairs.
+
+GB-04-05 accepted: existing authenticated Math Workspace reads canonical historical archive, pairs exact CE/PE without requiring spot, plots observed straddle and synthetic difference with elapsed-minute gaps; assumptions and unavailable model inputs remain explicit. PG authenticated exact-pair acceptance and browser plots verified. GB-06-03 canonical Advanced Chart integration stays open. GB-04-08 remains open: selected-contract reported OI/volume and descriptive close parity implemented, not synchronized live quote monitor. GB-01-06/07 historical research cutoff restricts filing and acquisition date; full filing-dated provider coverage still open. Other GB-01-01..11 acceptance remains open. No new engine, live dispatch or production migration. Real verified count 51/181; A3 target 63 not reached. Follow the owner's ten-attempt plan (A3 Database + Math, A4 Derivatives + Chart 01..08, A5 Chart 09..13 + Market Intelligence + Identity/Admin, A6 Broker + GB AI, A7 Workspace, A8 Strategy/Backtest/14, A9 Paper/Live + Notifications, A10 Crash Protection + Monitoring, A11 deep audit). Track fixture-only owner-dependent acceptance separately as [~], not [x].
+
 # Green Bull Algo Builder — কোড-মানচিত্র
 
 ## Integrated research toolbox batch — 2026-12-05 candidate
