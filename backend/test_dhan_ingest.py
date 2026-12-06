@@ -73,4 +73,43 @@ class Tests(unittest.TestCase):
     def test_outside_window(self):
         with self.assertRaises(ValueError): decode(self.payload,'rollingoption',self.spec,'2025-01-02','2025-01-03')
 
+    def test_invalid_archive_counts_and_prices(self):
+        for field,value in [('volume',True),('oi',2.5),('volume',2**53+1),
+                            ('oi',2**63),('open',True),('strike',10**12),('iv',float('nan'))]:
+            with self.subTest(field=field,value=value):
+                p={'data':{'ce':dict(self.payload['data']['ce'],**{field:[value]})}}
+                with self.assertRaises(ValueError):
+                    decode(p,'rollingoption',self.spec,'2025-01-01','2025-01-02')
+        p={'data':{'ce':dict(self.payload['data']['ce'],open=[5e-9],low=[5e-9])}}
+        with self.assertRaises(ValueError):
+            decode(p,'rollingoption',self.spec,'2025-01-01','2025-01-02')
+
+    def test_minute_alignment_and_daily_timestamp(self):
+        p={'timestamp':[self.ts+1],'open':[10],'high':[12],'low':[9],'close':[11]}
+        with self.assertRaises(ValueError):
+            decode(p,'intraday',{},'2025-01-01','2025-01-02')
+        self.assertEqual(decode(p,'historical',{},'2025-01-01','2025-01-02')[0][0],self.ts+1)
+
+    def test_future_window_atomic_recovery_and_unknown_counts(self):
+        spec={'securityId':'999','exchangeSegment':'NSE_FNO','instrument':'FUTIDX','interval':'1','oi':True}
+        plan(self.c,[{'endpoint':'intraday','spec':spec,'start':'2025-01-01'}],self.end)
+        p={'timestamp':[self.ts,self.ts+60],'open':[10,11],'high':[12,13],
+           'low':[9,10],'close':[11,12],'volume':[0,None],'open_interest':[200,1.5]}
+        run(self.c,limit=1,requester=lambda *a:p,delay=0)
+        self.assertEqual(self.c.execute("select status,rows from jobs where status!='pending'").fetchone(),('error',0))
+        self.assertEqual(self.c.execute('select count(*) from bars').fetchone()[0],0)
+        p['open_interest']=[200,None]
+        self.c.execute("update jobs set next_try=0 where status='error'")
+        self.c.commit()
+        run(self.c,requester=lambda endpoint,*a:p if endpoint=='intraday' else self.payload,delay=0)
+        self.assertEqual(self.c.execute("select status,rows from jobs j join series s on s.id=j.series_id where endpoint='intraday'").fetchone(),('received',2))
+        self.assertEqual(self.c.execute("select volume,oi from bars b join series s on s.id=b.series_id where endpoint='intraday' order by ts").fetchall(),[(0,200),(None,None)])
+
+    def test_future_observation_not_published(self):
+        from unittest.mock import patch
+        with patch('dhan_ingest.time.time',return_value=self.ts-1):
+            run(self.c,requester=lambda *a:self.payload,delay=0)
+        self.assertEqual(self.c.execute('select status from jobs').fetchone()[0],'error')
+        self.assertEqual(self.c.execute('select count(*) from bars').fetchone()[0],0)
+
 if __name__=='__main__': unittest.main()
