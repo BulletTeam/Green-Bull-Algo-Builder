@@ -131,6 +131,7 @@ def exercise_reference(pools,root):
                 assert [d["state"] for d in eq["items"][1]["days"]]==["missing_candidate","inactive_snapshot"]
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
+    exercise_universe_identity(pools)
     exercise_universe_snapshot(pools,root)
 
 
@@ -422,3 +423,92 @@ def exercise_a03_calendar(pools,root):
                 assert days[1]['calendar']['source_review'] is None and days[1]['gap']['kind']=='unknown'
             assert client.post('/api/auth/logout',json={}).status_code==200
     print('A03 CALENDAR PASS: official circulars, exact split session, source provenance, idempotency and owner inspection',flush=True)
+
+
+def exercise_universe_identity(pools):
+    """Real PG migration, snapshot events, replay, history, and least privilege.
+
+    A rollback-only fixture uses the already imported market instrument and
+    bars. No real exchange snapshot or live provider coverage is claimed.
+    """
+    from contextlib import contextmanager
+    from pg_market_ci import exercise_universe_catalog
+    from gb_backend.database.pg_market import instrument,instrument_catalog,instrument_history
+    from hashlib import sha256
+    ingest,reader=pools['ingest'],pools['reader']
+    first,renamed,absent,relisted=('2026-03-02','2026-03-03','2026-03-04','2026-03-05')
+    identity=instrument(ISIN_A,'FIXTUREA')['instrument_id']
+    fixture=[dict(isin='INEFIX'+f'{n:06d}',symbol=f'GBTEST{n}',name=None,series='EQ',listed_on=None)
+             for n in range(101)]
+    base=dict(isin=ISIN_A,symbol='FIXTUREA',name='Fixture company',series='EQ',listed_on='2025-01-01',
+              paid_up_value='5.00',market_lot='1',face_value=None)
+    def plan(day,rows):
+        # Digest is of the synthetic recorded fixture serialization, not a claim of live NSE evidence.
+        raw=plans.canonical(rows).encode()
+        return store.universe_snapshot_plan(rows,day+'T18:00:00+05:30',sha256(raw).hexdigest())
+    with reader.transaction() as c:
+        assert c.execute(text('SELECT version_num FROM public.alembic_version')).scalar_one()=='market_011'
+        for table in ('instrument_symbol_history','instrument_listing_intervals','instrument_exchange_metadata'):
+            assert c.execute(text('SELECT count(*) FROM gb_market.'+table)).scalar_one()==0
+    for sql in ('UPDATE gb_market.instrument_symbol_history SET valid_to=NULL WHERE false',
+                'UPDATE gb_market.instrument_listing_intervals SET absent_from=NULL WHERE false',
+                'DELETE FROM gb_market.instrument_exchange_metadata WHERE false'):
+        try:
+            with reader.transaction() as c:c.execute(text(sql))
+        except DBAPIError as exc:assert exc.orig.sqlstate in ('42501','25006')
+        else:raise AssertionError('reader unexpectedly allowed universe write')
+    with ingest.transaction() as c:
+        outer=c.begin_nested()
+        try:
+            class TransactionFixture:
+                service='ingest'
+                @contextmanager
+                def transaction(self):
+                    with c.begin_nested():yield c
+            pool=TransactionFixture()
+            def apply(p):return store.apply_reference(pool,p,plans.report(p)['sha256'])
+            snapshots=[plan(first,[base,*fixture]),plan(renamed,[dict(base,symbol='FIXTUREA-NEW'),*fixture]),
+                       plan(absent,fixture),plan(relisted,[dict(base,symbol='FIXTUREA-NEW',market_lot=2),*fixture])]
+            digests=[plans.report(p)['sha256'] for p in snapshots]
+            assert apply(snapshots[0])['event_counts']['listed']==102
+            assert apply(snapshots[0])['state']=='already_imported'
+            assert apply(snapshots[1])['event_counts']['symbol_changed']==1
+            # A legacy history page is never interpreted as a complete list.
+            legacy=plans.universe_row(ISIN_A,'FIXTUREA-NEW',None,'EQ',None,1,renamed)
+            legacy_plan=dict(version=1,kind='universe',source='stored_sqlite_nse_catalog',scope=dict(after=None,limit=250),
+                instruments=[instrument(ISIN_A,'FIXTUREA-NEW')],observations=[legacy],next=None)
+            assert apply(legacy_plan)['state']=='imported'
+            assert len(instrument_catalog(pool,renamed))==102
+            assert apply(snapshots[2])['event_counts']['delisted']==1
+            assert identity not in {r['instrument_id'] for r in instrument_catalog(pool,absent)}
+            assert len(instrument_history(pool,identity)['daily_observations'])==2
+            assert apply(snapshots[3])['event_counts']['relisted']==1
+            before=instrument_history(pool,identity)
+            assert apply(snapshots[3])['state']=='already_imported'
+            same_day=dict(snapshots[3],scope=dict(snapshots[3]['scope'],observed_at=relisted+'T13:00:00+00:00'))
+            assert apply(same_day)['state']=='already_imported'
+            assert instrument_history(pool,identity)==before
+            assert c.execute(text('SELECT count(*) FROM gb_market.instruments WHERE exchange=\'NSE\' AND isin=:i'),dict(i=ISIN_A)).scalar_one()==1
+            receipts=c.execute(text("""SELECT source_digest,scope FROM gb_market.sync_run_receipts
+              WHERE scope->>'kind'='nse_universe_snapshot' ORDER BY scope->>'snapshot_day'""")).mappings().all()
+            assert [r['source_digest'] for r in receipts]==digests
+            assert [r['scope']['previous_snapshot_digest'] for r in receipts]==[None,*digests[:-1]]
+            assert receipts[2]['scope']['events']['delisted']==1
+            check_failure(lambda:plan('2026-03-06',fixture[:99]))
+            # >=100 rows but below 80% of the last accepted complete universe.
+            # First grow the fixture to 152; then a 101-row file must not delist anything.
+            extra=[dict(isin='INEFIX'+f'{n:06d}',symbol=f'GBTEST{n}',name=None,series='EQ') for n in range(101,151)]
+            grown=plan('2026-03-06',[dict(base,symbol='FIXTUREA-NEW',market_lot=2),*fixture,*extra]);apply(grown)
+            after_growth=instrument_history(pool,identity)
+            check_failure(lambda:apply(plan('2026-03-07',fixture)))
+            assert len(instrument_catalog(pool,'2026-03-07'))==152
+            check_failure(lambda:apply(plan(relisted,[base,*fixture])))
+            assert instrument_history(pool,identity)==after_growth
+            exercise_universe_catalog(pool,identity,first,renamed,absent,relisted,[p["scope"]["raw_digest"] for p in snapshots])
+            # Even ingest cannot rewrite a closed interval or alter identity evidence.
+            try:
+                with c.begin_nested():c.execute(text("UPDATE gb_market.instrument_listing_intervals SET absent_from='2026-03-05' WHERE instrument_id=:i AND listed_from=:d"),dict(i=uuid.UUID(identity),d=dt.date.fromisoformat(first)))
+            except DBAPIError:pass
+            else:raise AssertionError('closed listing interval rewritten')
+        finally:outer.rollback()
+    print('GB-01-01 RUN2 PASS: exact snapshot replay, ISIN rename, absence, relisting, metadata, historical prices and reader isolation',flush=True)
