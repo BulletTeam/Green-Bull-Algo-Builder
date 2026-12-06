@@ -2099,8 +2099,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     by = {}
     for t in trades:
         by[t["date"]] = by.get(t["date"], 0.0) + t["net"]
-    days = list(days_list) if days_list else sorted(by)
+    days = sorted(set(days_list or ()) | set(by))
     dp = np.array([by.get(d, 0.0) for d in days], float)
+    # This is the selected dataset's eligible-day ledger, not evidence that
+    # every exchange session or historical contract was acquired.
     nd = len(dp)
     mu, sd = float(dp.mean()), float(dp.std(ddof=1)) if nd > 1 else 0.0
     dn = dp[dp < 0]
@@ -2127,11 +2129,25 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     mfe = np.array([abs(t["mfe"]) for t in trades], float)
     mae = np.array([abs(t["mae"]) for t in trades], float)
     eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    dep = np.array([(t.get("deployed") or t["entry"] * t["qty"]) for t in trades], float)
+    # Do not substitute a signed basket credit or an assumed margin for
+    # missing deployment evidence. A zero or unknown denominator is not ROI.
+    deployment = []
+    for t in trades:
+        v = t.get("deployed")
+        if v is None and not t.get("basket") and str(t.get("side","")).startswith("BUY "):
+            v = t["entry"] * t["qty"]
+        deployment.append(float(v) if v is not None and np.isfinite(v) and v > 0 else None)
+    dep = np.array([v for v in deployment if v is not None], float)
+    complete_deployment = len(dep) == len(trades)
     out = {"sharpe": float(sharpe), "sortino": float(sortino), "calmar": float(calmar), "sqn": sqn, "eratio": eratio,
            "ann_net": ann, "ann_pct": 100.0 * ann / cap if cap else 0.0, "uw_max": int(best), "uw_now": int(uw), "days": nd,
-           "avg_deployed": float(dep.mean()), "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if dep.sum() > 0 else 0.0,
-           "daily_win": float(100.0 * (dp > 0).sum() / max(1, (dp != 0).sum()))}
+           "avg_deployed": float(dep.mean()) if len(dep) else None,
+           "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if complete_deployment and len(dep) else None,
+           "deployment_coverage":{"observed":len(dep),"total":len(trades)},
+           "daily_win": float(100.0 * sum(v>0 for v in by.values()) / len(by)),
+           "sample_scope":{"eligible_days":nd,"traded_days":len(by),"zero_trade_days":nd-len(by),
+                           "exchange_calendar_certified":False,"annualization_sessions":252,
+                           "equity_basis":"daily_net_model_pnl","regime_basis":"entry_observation"}}
     # রেজিম
     reg = {}
     if Sx is not None:
@@ -2142,7 +2158,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             g = {}
             for t in trades:
                 try:
-                    v = float(a[t["ib"]])
+                    idx = int(t["ib"])
+                    if idx < 0 or idx >= len(a):
+                        continue
+                    v = float(a[idx])
                 except Exception:
                     continue
                 if not np.isfinite(v):
@@ -2159,11 +2178,26 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             reg["adx"] = bucket("adx", [20, 30], ["ADX<20 (রেঞ্জ)", "ADX 20-30", "ADX>30 (ট্রেন্ড)"])
             a = Sx.get("atr")
             if a is not None:
-                vv = np.array([a[t["ib"]] for t in trades], float)
-                ok = vv[np.isfinite(vv)]
-                if len(ok) >= 9:
-                    q1, q2 = np.percentile(ok, [33.3, 66.7])
-                    reg["atr"] = bucket("atr", [q1, q2], ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"])
+                # Expanding historical thresholds use only values preceding
+                # the entry index; never fit regimes on future trades.
+                groups = {}
+                labels = ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"]
+                for t in trades:
+                    idx = int(t["ib"])
+                    if idx < 9 or idx >= len(a) or not np.isfinite(a[idx]):
+                        continue
+                    prior = np.asarray(a[max(0,idx-252):idx], float)
+                    prior = prior[np.isfinite(prior)]
+                    if len(prior) < 9:
+                        continue
+                    q1,q2 = np.percentile(prior,[33.3,66.7])
+                    label = labels[int(np.searchsorted([q1,q2],float(a[idx]),side="right"))]
+                    groups.setdefault(label,[]).append(t)
+                reg["atr"] = []
+                for label in labels:
+                    if label in groups:
+                        st = calc_stats(groups[label],cap)
+                        reg["atr"].append({k:st[k] for k in ("n","win","net","pf","exp")} | {"k":label})
             reg["rsi"] = bucket("rsi", [40, 60], ["RSI<40", "RSI 40-60", "RSI>60"])
         except Exception:
             pass
@@ -2173,7 +2207,9 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             gg = {}
             for t in trades:
                 j = int(np.searchsorted(D.du, day_int(t["date"])))
-                if j <= 0 or j >= len(D.du):
+                if j <= 0 or j >= len(D.du) or int(D.du[j]) != day_int(t["date"]):
+                    continue
+                if not np.isfinite(D.dO[j]) or not np.isfinite(D.dC[j-1]) or D.dC[j-1] <= 0:
                     continue
                 gp = (D.dO[j] / D.dC[j - 1] - 1) * 100
                 k = "Gap-Up (>0.3%)" if gp > 0.3 else ("Gap-Down (<-0.3%)" if gp < -0.3 else "Flat গ্যাপ")
@@ -2198,20 +2234,31 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                     j0 = int(np.searchsorted(ct[0], te))
                     if j0 >= len(ct[0]) or ct[0][j0] != te:
                         continue
-                    j1 = int(np.searchsorted(ct[0], te + h_, "right"))
-                    e0 = float(ct[1][j0])
-                    if e0 <= 0 or j1 <= j0:
+                    # Forward excursion is descriptive counterfactual
+                    # research, not actual post-exit strategy P&L. Require a
+                    # complete contiguous observed horizon within the session.
+                    base = int(getattr(D,"base",BASE_TF))
+                    if base <= 0 or h_ % base or te % 1440 + h_ > 930:
                         continue
-                    hh, ll = float(ct[2][j0:j1].max()), float(ct[3][j0:j1].min())
+                    j1 = int(np.searchsorted(ct[0], te + h_, "left"))
+                    expected = np.arange(te,te+h_,base)
+                    if not np.array_equal(ct[0][j0:j1],expected):
+                        continue
+                    e0 = float(ct[1][j0])
+                    high,low = ct[2][j0:j1],ct[3][j0:j1]
+                    if not np.isfinite(e0) or e0 <= 0 or not np.all(np.isfinite(high)) or not np.all(np.isfinite(low)):
+                        continue
+                    hh, ll = float(high.max()), float(low.min())
                     sd = 1 if sp_[0] == "BUY" else -1
                     f_, a_ = ((hh - e0), (e0 - ll)) if sd == 1 else ((e0 - ll), (hh - e0))
                     fav.append(100 * max(f_, 0) / e0)
                     adv.append(100 * max(a_, 0) / e0)
                 if fav:
-                    ed.append({"min": h_, "n": len(fav), "mfe": float(np.mean(fav)), "mae": float(np.mean(adv)), "ratio": float(np.mean(fav) / np.mean(adv)) if np.mean(adv) > 0 else 0.0})
+                    ed.append({"min":h_,"n":len(fav),"total":len(trades),"mfe":float(np.mean(fav)),
+                               "mae":float(np.mean(adv)),"ratio":float(np.mean(fav)/np.mean(adv)) if np.mean(adv)>0 else None})
             out["eratio_decay"] = ed
             # টপ-৫ ড্রডাউন + স্থবিরতা + সিঙ্কড চার্ট
-            dts = list(days_list) if days_list else sorted(by)
+            dts = days
             eqd = np.cumsum(dp)
             pk = np.maximum.accumulate(np.r_[0.0, eqd])[1:]
             ddd = eqd - pk
@@ -2223,7 +2270,7 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                         j += 1
                     seg = ddd[i:j]
                     k_ = int(np.argmin(seg)) + i
-                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i + 1)})
+                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i)})
                     i = j
                 else:
                     i += 1
@@ -2241,11 +2288,24 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             spot_b = []
             for dd_ in dts:
                 j = int(np.searchsorted(D.du, day_int(dd_)))
-                v = float(D.dC[min(j, len(D.dC) - 1)])
+                if j >= len(D.du) or int(D.du[j]) != day_int(dd_):
+                    spot_b.append(None)
+                    continue
+                v = float(D.dC[j])
+                if not np.isfinite(v) or v <= 0:
+                    spot_b.append(None)
+                    continue
                 sp0 = v if sp0 is None else sp0
-                spot_b.append(round(cap * (v / sp0 - 1), 0))
-            step = max(1, len(dts) // 400)
-            out["sync"] = {"dates": dts[::step], "eq": [round(float(x), 0) for x in eqd[::step]], "dd": [round(float(x), 0) for x in ddd[::step]], "spot": spot_b[::step]}
+                spot_b.append(round(cap*(v/sp0-1),0))
+            # Retain the final observation and deepest drawdown when sampling.
+            step = max(1,len(dts)//400)
+            selected = sorted(set(range(0,len(dts),step)) | {len(dts)-1,int(np.argmin(ddd))})
+            out["sync"] = {"dates":[dts[i] for i in selected],
+                           "eq":[round(float(eqd[i]),2) for i in selected],
+                           "dd":[round(float(ddd[i]),2) for i in selected],
+                           "spot":[spot_b[i] for i in selected],
+                           "benchmark_observed":sum(v is not None for v in spot_b),
+                           "benchmark_base_date":next((d for d,v in zip(dts,spot_b) if v is not None),None)}
     except Exception as e:
         out["adv_err"] = str(e)
     out["regime"] = {k: v for k, v in reg.items() if v}
@@ -2319,6 +2379,16 @@ def bs_iv(price, S, K, T, typ, r=_RF):
     """ভেক্টরাইজড বাইসেকশন IV (বার্ষিক, দশমিকে, যেমন 0.14). অসম্ভব দাম হলে nan"""
     price, S, K, T = (np.asarray(a, float) for a in (price, S, K, T))
     price, S, K, T = np.broadcast_arrays(price, S, K, T)
+    if typ not in ("CE","PE") or not math.isfinite(float(r)):
+        raise ValueError("Invalid option type or risk-free rate")
+    valid=np.isfinite(price)&np.isfinite(S)&np.isfinite(K)&np.isfinite(T)&(price>0)&(S>0)&(K>0)&(T>0)
+    # Work only on positive finite model inputs. Invalid cells remain NaN.
+    S=np.where(valid,S,1.0);K=np.where(valid,K,1.0);T=np.where(valid,T,1.0)
+    price=np.where(valid,price,0.0)
+    discounted=K*np.exp(-r*T)
+    lower=np.maximum(S-discounted if typ=="CE" else discounted-S,0.0)
+    upper=S if typ=="CE" else discounted
+    valid=valid&(price>lower)&(price<upper)
     lo = np.full(price.shape, 0.005)
     hi = np.full(price.shape, 4.0)
     for _ in range(46):
@@ -2328,8 +2398,7 @@ def bs_iv(price, S, K, T, typ, r=_RF):
         lo = np.where(up, mid, lo)
         hi = np.where(up, hi, mid)
     iv = 0.5 * (lo + hi)
-    intr = np.maximum((S - K) if typ == "CE" else (K - S), 0.0)
-    bad = (price <= 0) | (price < intr * 0.999) | (iv > 3.99) | (iv < 0.0051)
+    bad = (~valid) | (iv > 3.99) | (iv < 0.0051)
     return np.where(bad, np.nan, iv)
 
 
@@ -2399,17 +2468,33 @@ def sell_norm(raw):
     for k in ("name", "template"):
         if raw.get(k):
             d[k] = str(raw[k])
-    if raw.get("legs"):
+    if "legs" in raw:
+        if not isinstance(raw["legs"],list) or not raw["legs"]:
+            raise ValueError("Basket requires explicit nonempty legs")
         d["legs"] = []
         for lg in raw["legs"]:
+            if not isinstance(lg,dict):
+                raise ValueError("Invalid basket leg")
             s = lg.get("strike") or {}
-            d["legs"].append({"act": "SELL" if str(lg.get("act", "SELL")).upper() == "SELL" else "BUY",
-                              "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
-                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
-                                         "search_steps": basket_search_steps(s.get("search_steps",45))},
-                              "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+            act,opt=str(lg.get("act","SELL")).upper(),str(lg.get("opt","CE")).upper()
+            mode=s.get("mode","atm")
+            value=float(s.get("val",0) or 0)
+            lots,exp=lg.get("lots",1),lg.get("exp",0)
+            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta"):
+                raise ValueError("Invalid basket action, option type or strike mode")
+            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode=="prem" and value<=0) or (mode=="delta" and not 0<value<=1):
+                raise ValueError("Invalid basket strike target")
+            if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
+                raise ValueError("Invalid basket leg lots")
+            if type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
+                raise ValueError("Unsupported basket expiry offset")
+            if lg.get("role","core") not in ("core","hedge"):
+                raise ValueError("Invalid basket leg role")
+            d["legs"].append({"act":act,"opt":opt,
+                              "strike":{"mode":mode,"val":value,"search_steps":basket_search_steps(s.get("search_steps",45))},
+                              "lots":int(lots), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
-                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
+                              "role":lg.get("role","core"),"exp":int(exp),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
@@ -2464,8 +2549,15 @@ def _bar_at(ct, t):
 
 
 def _spot_at(D, t):
-    i = int(np.searchsorted(D.t, t, "right")) - 1
-    return float(D.o[i]) if i >= 0 and D.t[i] == t else (float(D.c[i]) if i >= 0 else None)
+    """Exact open, or bounded same-session preceding close in research only."""
+    i=int(np.searchsorted(D.t,t,"right"))-1
+    if i<0 or int(D.t[i])//1440!=int(t)//1440:
+        return None
+    age=int(t)-int(D.t[i])
+    if age>10 or (age and getattr(D,"_strict_paper",False)):
+        return None
+    price=float(D.o[i] if age==0 else D.c[i])
+    return price if math.isfinite(price) and price>0 else None
 
 
 def _find_ct(D, ex, typ, stk, te):
@@ -2473,7 +2565,12 @@ def _find_ct(D, ex, typ, stk, te):
     if ct is None:
         return None
     j = int(np.searchsorted(ct[0], te))
-    if j >= len(ct[0]) or ct[0][j] - te > 10 or (getattr(D,"_strict_paper",False) and ct[0][j]!=te):
+    # A next available candle is not a fill at the requested timestamp.
+    # Keep historical and bound basket execution on the same exact grid.
+    if j >= len(ct[0]) or int(ct[0][j])!=int(te):
+        return None
+    price=float(ct[1][j])
+    if not math.isfinite(price) or price<=0:
         return None
     return ct, j
 
@@ -2524,7 +2621,7 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
             ct_ = D.opt.get((ex, typ, float(s_)))
             if ct_ is not None:
                 j_ = int(np.searchsorted(ct_[0], te, side="right")) - 1
-                if j_ >= 0 and te - int(ct_[0][j_]) <= 10:
+                if j_ >= 0 and int(ct_[0][j_])//1440==int(te)//1440 and te-int(ct_[0][j_])<=10:
                     r = (ct_, j_)
         if r is None:
             if strict_catalog:
@@ -2640,6 +2737,8 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if k >= len(exps):
             return None, "পরের এক্সপায়ারি নেই"
         e2 = exps[k]
+        if e2 < d:
+            return None,"Expiry precedes entry session"
         stk = _pick_strike(D, e2, lg["opt"], lg["strike"], te, spot)
         if stk is None:
             return None, "স্ট্রাইক পাওয়া যায়নি"
@@ -2666,7 +2765,10 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
                 lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if getattr(D,"_strict_paper",False) and not lot:
                     raise ValueError("Exact auto-hedge contract lot unavailable")
-                return int(lot or D.exp_lot.get(x["ex"],1))
+                if lot is None:lot=D.exp_lot.get(x["ex"])
+                if lot is None or not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+                    raise ValueError("Auto-hedge lot metadata unavailable")
+                return int(lot)
             need=sum(x["lots"]*contract_lot(x) for x in sh)-sum(x["lots"]*contract_lot(x) for x in lo)
             if need<=0:continue
             cand=basket_exact_candidates(D,expiry,typ,te,spot,rules["adjust_search_steps"],protective)
@@ -3038,7 +3140,15 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if legs0 is None:
             sk(spot)
             continue
-        lot = D.exp_lot.get(ex, 1)
+        lot = D.exp_lot.get(ex)
+        if lot is None:
+            # Margin helpers may use the base expiry lot; don't invent it.
+            sk("Basket expiry lot metadata unavailable")
+            continue
+        if not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+            sk("Invalid basket expiry lot metadata")
+            continue
+        lot=int(lot)
         # Whole basket ratios are frozen at entry; only prior closed case
         # returns can change the next basket's size.
         mult=basket_size_multiplier(cfg,realized)
@@ -3050,15 +3160,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
-            leg_lot=lot
-            if later_expiry or R["auto_hedge"] or R["adjust"]:
-                key=(lg["ex"],lg["opt"],float(lg["strike"]))
-                exact=getattr(D,"opt_contract_lot",{}).get(key)
-                if strict and not exact:
-                    raise ValueError("Exact basket contract lot unavailable")
-                leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
-            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*int(leg_lot),leg_lot,
+            key=(lg["ex"],lg["opt"],float(lg["strike"]))
+            exact=getattr(D,"opt_contract_lot",{}).get(key)
+            if strict and (later_expiry or R["auto_hedge"] or R["adjust"]) and exact is None:
+                raise ValueError("Exact basket contract lot unavailable")
+            leg_lot=exact if exact is not None else D.exp_lot.get(lg["ex"])
+            if leg_lot is None or not math.isfinite(leg_lot) or leg_lot<=0 or int(leg_lot)!=leg_lot:
+                legs=[]
+                sk("Basket contract lot metadata unavailable")
+                break
+            leg_lot=int(leg_lot)
+            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*leg_lot,leg_lot,
                                         lg["ct"][0][lg["j0"]],slip,R["reentry_max"]))
+        if len(legs)!=len(legs0):
+            continue
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -3115,9 +3230,10 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                     key=(win["ex"],win["opt"],strike)
                                     lot_new=getattr(D,"opt_contract_lot",{}).get(key)
                                     if strict and not lot_new:raise ValueError("Exact rolled contract lot unavailable")
-                                    lot_new=int(lot_new or D.exp_lot.get(win["ex"],win["lot_size"]))
+                                    if lot_new is None:lot_new=D.exp_lot.get(win["ex"])
                                     remaining=win.get("remaining_qty",win["qty"])
-                                    if remaining%lot_new==0:
+                                    if lot_new is not None and math.isfinite(lot_new) and lot_new>0 and int(lot_new)==lot_new and remaining%int(lot_new)==0:
+                                        lot_new=int(lot_new)
                                         close=bars[id(win)][0]
                                         win.update(open=False,exit_raw=close,exit=close-win["side"]*slip,
                                                    t_out=t,why="Adjust (roll)")
@@ -3421,20 +3537,23 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
         leg_lots = int(lg["lots"]) * mult
         T = _T_years(lg["ex"], te)
         iv = float(bs_iv(px, spot, lg["strike"], T, lg["opt"]))
-        g = bs_greeks(spot, lg["strike"], T, iv if np.isfinite(iv) else 0.2, lg["opt"])
+        g = bs_greeks(spot,lg["strike"],T,iv,lg["opt"]) if np.isfinite(iv) else None
+        greek=lambda key,places:round(float(g[key]),places) if g is not None and np.isfinite(g[key]) else None
         res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": leg_lots, "qty": leg_lots * int(leg_lot), "lot_size": int(leg_lot), "lot_source": lot_source, "premium": round(px, 2),
-                    "iv": round(iv * 100, 2) if np.isfinite(iv) else None, "delta": round(float(g["delta"]), 3), "theta": round(float(max(g["theta"], -px)), 2),
-                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 6), "role": lg["role"], "ex": day_str(lg["ex"])})
+                    "iv":round(iv*100,2) if np.isfinite(iv) else None,"delta":greek("delta",3),"theta":greek("theta",2),
+                    "vega":greek("vega",2),"gamma":greek("gamma",5),"T_days":round(T*365,6),"role":lg["role"],"ex":day_str(lg["ex"])})
         ivs.append(iv)
-    atm_iv = float(np.nanmean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else 0.2
+    atm_iv = float(np.mean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else None
     mixed = any(x["ex"] != day_str(ex) for x in res)
     m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
             "size_mode":cfg["size"]["mode"],"basket_units":mult,
-            "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
-            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
+            "atm_iv":round(atm_iv*100,2) if atm_iv is not None else None,
+            "iv_basis":"mean_available_selected_leg_implied_volatility" if atm_iv is not None else None,
+            "margin":None if m is None else round(m,0),"mixed_expiry":mixed,
+            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk)>1 else None}
 
 
 
@@ -17791,6 +17910,8 @@ function heatCell(v, mx) {
 let SCAT_REDRAW = null;
 function drawAdv(root, V) {
   root.append(h('h3', {}, '📐 রিস্ক-অ্যাডজাস্টেড মেট্রিক্স'));
+  const coverage=V.sample_scope;
+  if(coverage)root.append(h('div',{class:'note'},'Eligible dataset days: '+coverage.eligible_days+' · traded days: '+coverage.traded_days+' · no model trade: '+coverage.zero_trade_days+' · 252-session annualization assumption, not independently verified exchange coverage.'));
   root.append(tbl(['মেট্রিক', 'মান', 'মানে'], [
     ['Sharpe (দৈনিক P&L, ×√252)', f2(V.sharpe), '১+ ভালো, ২+ খুব ভালো'],
     ['Sortino', f2(V.sortino), 'শুধু লসের ওঠানামা ধরে'],
@@ -17799,25 +17920,26 @@ function drawAdv(root, V) {
     ['E-ratio (গড় MFE ÷ গড় MAE)', f2(V.eratio), '১-এর বেশি = এন্ট্রিতে সামান্য ধার আছে'],
     ['বার্ষিক নেট (আনুমানিক)', pn(V.ann_net) + ' (' + V.ann_pct.toFixed(0) + '% মূলধনের)', V.days + ' ট্রেডিং-দিনের ভিত্তিতে'],
     ['সবচেয়ে লম্বা আন্ডারওয়াটার', V.uw_max + ' দিন', 'এখন: ' + V.uw_now + ' দিন'],
-    ['গড় বিনিয়োগ প্রতি ট্রেড (প্রিমিয়াম)', inr(V.avg_deployed), 'বিনিয়োগের ওপর ROI: ' + V.roi_deployed.toFixed(1) + '%'],
+    ['গড় নথিভুক্ত মডেল বিনিয়োগ', V.avg_deployed==null?'Unavailable':inr(V.avg_deployed), 'ROI: '+(V.roi_deployed==null?'Unavailable':V.roi_deployed.toFixed(1)+'%')+(V.deployment_coverage?' · '+V.deployment_coverage.observed+'/'+V.deployment_coverage.total+' trades with deployment evidence':'')],
     ['লাভজনক দিন (ট্রেড হওয়া দিনের)', V.daily_win.toFixed(0) + '%', '']]));
   const R = V.regime || {}, keys = Object.keys(R);
   if (keys.length) {
     root.append(h('h3', {}, '🌦 মার্কেট রেজিম অনুযায়ী (সিগন্যালের সময়ের মান)'));
     keys.forEach(k => root.append(tbl(['রেজিম', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড়/ট্রেড'], R[k].map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), f2(r.pf), pn(r.exp)]))));
-    root.append(h('div', {class: 'note'}, 'কোন রেজিমে নেট ঋণাত্মক হলে সেখানে এন্ট্রি ফিল্টার (যেমন ADX শর্ত) যোগ করার কথা ভাবুন — AI v2-র ফিল্টার মাইনিং এটা যাচাই করে দেখে।'));
+    root.append(h('div', {class: 'note'}, 'Entry-time observed regimes are descriptive; ATR uses preceding observations only. Changing rules after inspecting these results requires independent validation.'));
   }
   if (V.sync) {
     root.append(h('h3', {}, '📈 ইকুইটি + আন্ডারওয়াটার DD + স্পট বেঞ্চমার্ক'));
     const c3 = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px'}); root.append(c3);
-    root.append(h('div', {class: 'note'}, 'সবুজ = আপনার ইকুইটি; ধূসর = স্পট ইনডেক্স (একই মূলধনে বাই-অ্যান্ড-হোল্ড); নিচের লাল অংশ = ডড্রডাউন (শিখর থেকে কত নিচে)।'));
+    root.append(h('div', {class: 'note'}, 'সবুজ = model daily net P&L; ধূসর = spot benchmark from first exact available date; লাল = drawdown. Missing benchmark dates remain gaps.'));
+    if(V.sync.benchmark_observed!==undefined)root.append(h('div',{class:'note'},'Exact benchmark dates: '+V.sync.benchmark_observed+' / '+V.days+' · base: '+(V.sync.benchmark_base_date||'Unavailable')));
     setTimeout(() => {
       const W = c3.clientWidth || 340, H = 260, dpr = Math.min(window.devicePixelRatio || 1, 2); c3.width = W * dpr; c3.height = H * dpr; const g = c3.getContext('2d'); g.scale(dpr, dpr);
       const Y1 = V.sync, n = Y1.eq.length, L = 8, R = 8, top = 8, split = H * 0.68, bot = H - 14;
-      const a1 = Y1.eq.concat(Y1.spot, [0]), mx = Math.max(...a1), mn = Math.min(...a1), dm = Math.min(...Y1.dd, -1);
+      const a1 = Y1.eq.concat(Y1.spot,[0]).filter(Number.isFinite), mx = Math.max(...a1), mn = Math.min(...a1), dm = Math.min(...Y1.dd, -1);
       const X = i => L + (W - L - R) * i / Math.max(n - 1, 1), Ya = v => top + (split - top - 6) * (1 - (v - mn) / Math.max(mx - mn, 1)), Yb = v => split + 8 + (bot - split - 8) * (v / dm);
       g.strokeStyle = '#1c2431'; g.beginPath(); g.moveTo(L, Ya(0)); g.lineTo(W - R, Ya(0)); g.stroke();
-      const ln = (arr, col, f, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); arr.forEach((v, i) => i ? g.lineTo(X(i), f(v)) : g.moveTo(X(i), f(v))); g.stroke(); };
+      const ln = (arr,col,f,w)=>{g.strokeStyle=col;g.lineWidth=w;g.beginPath();let started=false;arr.forEach((v,i)=>{if(!Number.isFinite(v)){started=false;return;}if(started)g.lineTo(X(i),f(v));else{g.moveTo(X(i),f(v));started=true;}});g.stroke();};
       ln(Y1.spot, '#8b96a8', Ya, 1.2); ln(Y1.eq, '#26c281', Ya, 2);
       g.fillStyle = 'rgba(255,93,93,.35)'; g.beginPath(); g.moveTo(X(0), Yb(0)); Y1.dd.forEach((v, i) => g.lineTo(X(i), Yb(v))); g.lineTo(X(n - 1), Yb(0)); g.closePath(); g.fill();
       g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'left'; g.fillText(Y1.dates[0], L, H - 2); g.textAlign = 'right'; g.fillText(Y1.dates[n - 1], W - R, H - 2);
@@ -17831,8 +17953,8 @@ function drawAdv(root, V) {
   }
   if (V.eratio_decay && V.eratio_decay.length) {
     root.append(h('h3', {}, '⏱ টাইম-ডিকে E-Ratio (এন্ট্রির পর গড় MFE ÷ MAE)'));
-    root.append(tbl(['এন্ট্রির পর', 'ট্রেড', 'গড় MFE %', 'গড় MAE %', 'E-ratio'], V.eratio_decay.map(e => [e.min + ' মিনিট', e.n, e.mfe.toFixed(1), e.mae.toFixed(1), '<b>' + e.ratio.toFixed(2) + '</b>'])));
-    root.append(h('div', {class: 'note'}, 'প্রিমিয়ামের শতাংশে। ১-এর বেশি এবং সময়ের সাথে বাড়লে এন্ট্রি-সিগন্যালে সত্যিকারের এজ আছে; কোন মিনিটে ratio সর্বোচ্চ সেটাই আদর্শ টাইম-স্টপের ইঙ্গিত।'));
+    root.append(tbl(['এন্ট্রির পর','Complete horizon / trades','গড় MFE %','গড় MAE %','E-ratio'],V.eratio_decay.map(e=>[e.min+' মিনিট',e.n+' / '+(e.total??'–'),e.mfe.toFixed(1),e.mae.toFixed(1),e.ratio==null?'Unavailable':f2(e.ratio)])));
+    root.append(h('div', {class: 'note'}, 'Counterfactual post-entry excursion, not actual trade P&L. Only complete observed horizons are included. Selecting a time-stop here does not establish an out-of-sample edge.'));
   }
   /* MAE/MFE স্ক্যাটার */
   root.append(h('h3', {}, '🎯 MAE বনাম MFE (প্রতি ট্রেড)'));
@@ -17875,7 +17997,7 @@ function drawAdv(root, V) {
   root.append(h('h3', {}, '🧪 স্লিপেজ / খরচ স্ট্রেস টেস্ট'));
   root.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn p', on: {click: async () => {
     const r = await runJob({kind: 'stress', settings: S}, 'স্ট্রেস টেস্ট');
-    if (r) { box.innerHTML = ''; box.append(tbl(['পরিস্থিতি', 'ট্রেড', 'নেট ₹', 'PF', 'Win%', 'Max DD'], r.rows.map(x => [x.k, x.n, pn(x.net), f2(x.pf), x.win.toFixed(0) + '%', inr(x.dd)]))); box.append(h('div', {class: 'note'}, 'স্লিপেজ ×৩-এও নেট ধনাত্মক থাকলে স্ট্র্যাটেজি বাস্তবে (খারাপ ফিলে) টিকবে বলে আশা করা যায়; ×২-এই ঋণাত্মক হলে এজ খুব পাতলা।')); }
+    if (r) { box.innerHTML = ''; box.append(tbl(['পরিস্থিতি', 'ট্রেড', 'নেট ₹', 'PF', 'Win%', 'Max DD'], r.rows.map(x => [x.k, x.n, pn(x.net), f2(x.pf), x.win.toFixed(0) + '%', inr(x.dd)]))); box.append(h('div', {class: 'note'}, 'Modeled slippage and fee stress only; positive results do not certify live fills or future profitability.')); }
   }}}, '▶ স্ট্রেস টেস্ট চালান'), h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, 'আসল ইঞ্জিনে ৬ বার চালায় (স্লিপেজ ২×/৩×, ব্রোকারেজ ১.৫×, +১/+২ ক্যান্ডেল দেরিতে এন্ট্রি)।'))));
   root.append(box);
 }
@@ -18655,41 +18777,97 @@ function jG(S, K, T, s, typ, r) {
   let th = -S * pdf * s / (2 * Math.sqrt(T)); th += typ === 'CE' ? -r * K * Math.exp(-r * T) * jN(d2) : r * K * Math.exp(-r * T) * jN(-d2);
   return {delta, vega, theta: th / 365};
 }
+// Exact piecewise-linear terminal payoff. Probability uses the full
+// lognormal distribution, not a renormalized sample inside the chart viewport.
 function payoffCalc(P, w) {
-  const sg = l => l.act === 'BUY' ? 1 : -1, S0 = P.spot, Tt = Math.max(P.T_days - w.day, 0) / 365, iv0 = P.atm_iv / 100;
-  const mixed = !!P.mixed_expiry || P.legs.some(l=>l.ex!==P.expiry);
-  const knots = [...new Set([0,...P.legs.map(l=>l.strike)])].sort((a,b)=>a-b);
-  const expiryPnl = S => P.legs.reduce((a,l)=>a+sg(l)*l.qty*(Math.max(l.opt==='CE'?S-l.strike:l.strike-S,0)-l.premium),0);
-  const tail = P.legs.filter(l=>l.opt==='CE').reduce((a,l)=>a+sg(l)*l.qty,0);
-  const lo = Math.max(0,Math.min(S0*0.82,knots[1]*0.98)), hi = Math.max(S0*1.18,knots[knots.length-1]*1.02), N = 260, xs = [], ex = [], t0 = [];
-  for (let i = 0; i <= N; i++) {
-    const S = lo + (hi - lo) * i / N; xs.push(S); let a = 0, b = 0;
-    P.legs.forEach(l => {
-      const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l), intr = Math.max(l.opt === 'CE' ? S - l.strike : l.strike - S, 0);
-      const horizonT = Math.max(l.T_days - P.T_days, 0) / 365;
-      a += q * ((mixed && horizonT>1e-6 ? jP(S,l.strike,horizonT,iv,l.opt,P.rf) : intr) - l.premium);
-      const Tl = Math.max((l.T_days - w.day), 0) / 365; b += q * (jP(S, l.strike, Tl, iv, l.opt, P.rf) - l.premium);
-    });
-    ex.push(a); t0.push(b);
+  const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+  if(!P || !finite(P.spot) || P.spot<=0 || !finite(P.T_days) || P.T_days<0 ||
+     !finite(P.rf) || !Array.isArray(P.legs) || !P.legs.length ||
+     !w || ![w.spot,w.iv,w.day].every(finite) || w.spot<=-100 || w.iv<=-100 || w.day<0)
+    throw Error('Invalid payoff scenario');
+  for(const l of P.legs){
+    if(!['BUY','SELL'].includes(l.act)||!['CE','PE'].includes(l.opt)||
+       !finite(l.strike)||l.strike<=0||!Number.isSafeInteger(l.qty)||l.qty<=0||
+       !finite(l.premium)||l.premium<0||!finite(l.T_days)||l.T_days<0)
+      throw Error('Invalid payoff leg');
   }
-  const ys = knots.map(expiryPnl);
-  const mx = mixed ? null : Math.max(...ys), mn = mixed ? null : Math.min(...ys);
-  const roots = [];
-  if (!mixed) {
+  const sg=l=>l.act==='BUY'?1:-1, S0=P.spot;
+  const iv0=finite(P.atm_iv)&&P.atm_iv>0?P.atm_iv/100:null;
+  const modelIV=l=>finite(l.iv)&&l.iv>0?l.iv/100:iv0;
+  const vol=l=>modelIV(l)===null?null:modelIV(l)*(1+w.iv/100);
+  const mixed=!!P.mixed_expiry||P.legs.some(l=>l.ex!==P.expiry);
+  const horizon=Math.min(...P.legs.map(l=>l.T_days),P.T_days);
+  const intrinsic=(l,S)=>Math.max(l.opt==='CE'?S-l.strike:l.strike-S,0);
+  const expiryPnl=S=>P.legs.reduce((a,l)=>a+sg(l)*l.qty*(intrinsic(l,S)-l.premium),0);
+  const tail=P.legs.filter(l=>l.opt==='CE').reduce((a,l)=>a+sg(l)*l.qty,0);
+  const knots=[...new Set([0,...P.legs.map(l=>l.strike)])].sort((a,b)=>a-b);
+  const ys=knots.map(expiryPnl);
+  const mx=mixed?null:Math.max(...ys), mn=mixed?null:Math.min(...ys);
+  const roots=[], flat=[];
+  if(!mixed){
     for(let i=0;i<knots.length;i++){
       if(Math.abs(ys[i])<1e-8)roots.push(knots[i]);
-      if(i>0&&ys[i-1]*ys[i]<0)roots.push(knots[i-1]+(knots[i]-knots[i-1])*(-ys[i-1])/(ys[i]-ys[i-1]));
+      if(i>0){
+        if(Math.abs(ys[i-1])<1e-8&&Math.abs(ys[i])<1e-8)flat.push([knots[i-1],knots[i]]);
+        else if(ys[i-1]*ys[i]<0)roots.push(knots[i-1]+(knots[i]-knots[i-1])*(-ys[i-1])/(ys[i]-ys[i-1]));
+      }
     }
     if(tail&&ys[ys.length-1]*tail<0)roots.push(knots[knots.length-1]-ys[ys.length-1]/tail);
+    if(!tail&&Math.abs(ys[ys.length-1])<1e-8)flat.push([knots[knots.length-1],null]);
   }
-  const be=[...new Set(roots)];
-  // POP: লগ-নরমাল (শূন্য ড্রিফট) ও বর্তমান IV
-  const sd = iv0 * Math.sqrt(P.T_days / 365); let pop = 0, tot = 0;
-  for (let i = 0; i <= N; i++) { const z = (Math.log(xs[i] / S0) + sd * sd / 2) / sd, wt = Math.exp(-z * z / 2) / xs[i]; tot += wt; if (ex[i] > 0) pop += wt; }
-  const Sx = S0 * (1 + w.spot / 100); let nd = 0, nt = 0, nv = 0, ng = 0;
-  P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), g = jG(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); nd += g.delta * q; nt += g.theta * q; nv += g.vega * q; });
-  let now = 0; P.legs.forEach(l => { const iv = Math.max(((l.iv || P.atm_iv) / 100) * (1 + w.iv / 100), 0.02), q = l.qty * sg(l); now += q * (jP(Sx, l.strike, Math.max(l.T_days - w.day, 0) / 365, iv, l.opt, P.rf) - l.premium); });
-  return {xs, ex, t0, mx, mn, mixed, unlimLoss: !mixed&&tail<0, unlimProfit: !mixed&&tail>0, be, pop: mixed||!tot?null:100*pop/tot, sd, nd, nt, nv, now, Sx};
+  const be=[...new Set(roots)].sort((a,b)=>a-b);
+  const lo=Math.max(0,Math.min(S0*.82,knots[1]*.98,...be));
+  const hi=Math.max(S0*1.18,knots[knots.length-1]*1.02,...be.map(v=>v*1.02));
+  const N=260,xs=[],ex=[],t0=[];
+  const mark=(l,S,T)=>{
+    if(T<=0)return intrinsic(l,S);
+    const iv=vol(l);
+    if(iv===null)return null;
+    if(S===0)return l.opt==='CE'?0:l.strike*Math.exp(-P.rf*T);
+    return jP(S,l.strike,T,iv,l.opt,P.rf);
+  };
+  const value=(S,day)=>{
+    let total=0;
+    for(const l of P.legs){
+      const price=mark(l,S,Math.max(l.T_days-day,0)/365);
+      if(price===null)return null;
+      total+=sg(l)*l.qty*(price-l.premium);
+    }
+    return total;
+  };
+  for(let i=0;i<=N;i++){
+    const S=lo+(hi-lo)*i/N;xs.push(S);
+    ex.push(mixed?value(S,horizon):expiryPnl(S));
+    t0.push(value(S,w.day));
+  }
+  const sd=iv0===null?null:iv0*Math.sqrt(horizon/365);
+  // Zero-drift terminal lognormal; include both tails and exclude flat
+  // zero-P&L regions. This is a model probability, not a trading forecast.
+  let pop=null;
+  if(!mixed&&sd!==null){
+    if(sd===0)pop=expiryPnl(S0)>0?100:0;
+    else{
+      const cdf=x=>x<=0?0:x===Infinity?1:jN((Math.log(x/S0)+sd*sd/2)/sd);
+      const edges=[...new Set([...knots,...be])].sort((a,b)=>a-b);
+      edges.push(Infinity);
+      let probability=0;
+      for(let i=1;i<edges.length;i++){
+        const a=edges[i-1],b=edges[i],mid=b===Infinity?a+Math.max(S0,1):(a+b)/2;
+        if(expiryPnl(mid)>0)probability+=Math.max(0,cdf(b)-cdf(a));
+      }
+      pop=100*Math.min(1,Math.max(0,probability));
+    }
+  }
+  const Sx=S0*(1+w.spot/100);
+  let nd=0,nt=0,nv=0,greeks=true;
+  for(const l of P.legs){
+    const T=(l.T_days-w.day)/365,iv=vol(l),q=l.qty*sg(l);
+    if(T<=0||iv===null){greeks=false;break;}
+    const g=jG(Sx,l.strike,T,iv,l.opt,P.rf);
+    nd+=g.delta*q;nt+=g.theta*q;nv+=g.vega*q;
+  }
+  return {xs,ex,t0,mx,mn,mixed,unlimLoss:!mixed&&tail<0,unlimProfit:!mixed&&tail>0,
+    be,flat,pop,sd,nd:greeks?nd:null,nt:greeks?nt:null,nv:greeks?nv:null,now:value(Sx,w.day),Sx};
 }
 function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   if (!box || !P) return;
@@ -18703,15 +18881,15 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   function redraw() {
     const C = payoffCalc(P, scenario), W = cv.clientWidth || 340, H = 260, dpr = Math.min(window.devicePixelRatio || 1, 2);
     cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext('2d'); g.scale(dpr, dpr);
-    const L = 8, R = 8, Tp = 10, B = 22, all = C.ex.concat(C.t0), mn = Math.min(...all, 0), mx = Math.max(...all, 0), x0 = C.xs[0], x1 = C.xs[C.xs.length - 1];
+    const L = 8, R = 8, Tp = 10, B = 22, all = C.ex.concat(C.t0).filter(Number.isFinite), mn = Math.min(...all, 0), mx = Math.max(...all, 0), x0 = C.xs[0], x1 = C.xs[C.xs.length - 1];
     const X = v => L + (W - L - R) * (v - x0) / (x1 - x0), Y = v => Tp + (H - Tp - B) * (1 - (v - mn) / Math.max(mx - mn, 1));
-    g.fillStyle = 'rgba(86,182,194,.10)'; g.fillRect(X(P.spot - 2 * C.sd * P.spot), Tp, X(P.spot + 2 * C.sd * P.spot) - X(P.spot - 2 * C.sd * P.spot), H - Tp - B);
-    g.fillStyle = 'rgba(86,182,194,.16)'; g.fillRect(X(P.spot - C.sd * P.spot), Tp, X(P.spot + C.sd * P.spot) - X(P.spot - C.sd * P.spot), H - Tp - B);
+    if(C.sd!==null){g.fillStyle = 'rgba(86,182,194,.10)'; g.fillRect(X(P.spot - 2 * C.sd * P.spot), Tp, X(P.spot + 2 * C.sd * P.spot) - X(P.spot - 2 * C.sd * P.spot), H - Tp - B);
+    g.fillStyle = 'rgba(86,182,194,.16)'; g.fillRect(X(P.spot - C.sd * P.spot), Tp, X(P.spot + C.sd * P.spot) - X(P.spot - C.sd * P.spot), H - Tp - B);}
     g.strokeStyle = '#2f4a3b'; g.beginPath(); g.moveTo(L, Y(0)); g.lineTo(W - R, Y(0)); g.stroke();
     g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'center';
     for (let k = 0; k <= 4; k++) { const v = x0 + (x1 - x0) * k / 4; g.fillText(Math.round(v), X(v), H - 8); }
     g.textAlign = 'left'; g.fillText(Math.round(mx).toLocaleString('en-IN'), L + 2, Tp + 8); g.fillText(Math.round(mn).toLocaleString('en-IN'), L + 2, H - B - 3);
-    const line = (arr, col, dash, w) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(dash); g.beginPath(); arr.forEach((v, i) => i ? g.lineTo(X(C.xs[i]), Y(v)) : g.moveTo(X(C.xs[i]), Y(v))); g.stroke(); g.setLineDash([]); };
+    const line = (arr, col, dash, w) => { g.strokeStyle = col; g.lineWidth = w; g.setLineDash(dash); g.beginPath(); let started=false;arr.forEach((v,i)=>{if(v===null){started=false;return;}if(started)g.lineTo(X(C.xs[i]),Y(v));else{g.moveTo(X(C.xs[i]),Y(v));started=true;}}); g.stroke(); g.setLineDash([]); };
     line(C.ex, '#26c281', [], 2); line(C.t0, '#f1c40f', [5, 3], 2);
     g.strokeStyle = '#8b96a8'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(P.spot), Tp); g.lineTo(X(P.spot), H - B); g.stroke(); g.setLineDash([]);
     g.strokeStyle = '#ff9f43'; g.beginPath(); g.moveTo(X(C.Sx), Tp); g.lineTo(X(C.Sx), H - B); g.stroke();
@@ -18719,10 +18897,10 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
     const fm = v => inr(v), lim = (v, un) => v==null?'Not defined for mixed expiry':un?'অসীম':fm(v);
     out.append(tbl(['পে-অফ সারাংশ', ''], [
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
-      ['ব্রেকইভেন', C.be.length ? C.be.map(v => Math.round(v)).join(' / ') : '–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
-      ['±1SD / ±2SD রেঞ্জ', Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', pn(C.now)], ['Net Δ (qty)', C.nd.toFixed(1)], ['Net Θ প্রতিদিন', pn(C.nt)], ['Net ν প্রতি ১ vol-pt', pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable':inr(P.margin)]]));
-    out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. IV/POP are model assumptions; missing IV uses a proxy.'));
+      ['ব্রেকইভেন', (C.be.length||C.flat.length)?[...C.be.map(v=>Math.round(v)),...C.flat.map(([a,b])=>Math.round(a)+'–'+(b===null?'∞':Math.round(b)))].join(' / '):'–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
+      ['±1SD / ±2SD রেঞ্জ', C.sd===null?'Unavailable':Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
+      ['এখনকার (T+0) P&L এই স্লাইডারে', C.now===null?'Unavailable':pn(C.now)], ['Net Δ (qty)', C.nd===null?'Unavailable':C.nd.toFixed(1)], ['Net Θ প্রতিদিন', C.nt===null?'Unavailable':pn(C.nt)], ['Net ν প্রতি ১ vol-pt', C.nv===null?'Unavailable':pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable':inr(P.margin)]]));
+    out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. POP uses the full zero-drift lognormal model, including tails. Missing leg IV uses the labeled scenario proxy when available; otherwise modeled marks are unavailable.'));
   }
   setTimeout(redraw, 0);
   /* Greeks কার্ভ (স্পট বনাম Net Δ / Net Θ) ও IV স্কিউ */
@@ -18730,9 +18908,11 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   const gcv = h('canvas', {style: 'width:100%;height:200px;background:#10151d;border-radius:10px'});
   gb.append(h('h3', {}, '📐 Greeks কার্ভ — স্পট বনাম Net Δ (সবুজ) ও Net Θ/দিন (হলুদ)'), gcv);
   setTimeout(() => {
+    if(P.legs.some(l=>!(Number.isFinite(l.iv)&&l.iv>0)&&!(Number.isFinite(P.atm_iv)&&P.atm_iv>0))){gb.append(h('p',{class:'note'},'Greeks unavailable: no volatility input.'));return;}
+    if(P.legs.some(l=>l.T_days<=0)){gb.append(h('p',{class:'note'},'Greeks unavailable at expiry.'));return;}
     const W = gcv.clientWidth || 340, H = 200, dpr = Math.min(window.devicePixelRatio || 1, 2); gcv.width = W * dpr; gcv.height = H * dpr; const g = gcv.getContext('2d'); g.scale(dpr, dpr);
     const sg = l => l.act === 'BUY' ? 1 : -1, lo = P.spot * 0.9, hi = P.spot * 1.1, N = 120, xs = [], dl = [], th = [];
-    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = Math.max((l.iv || P.atm_iv) / 100, 0.02), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
+    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = ((l.iv>0?l.iv:P.atm_iv)/100), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
     const L = 6, Rr = 6, Tp = 8, B = 20, X = v => L + (W - L - Rr) * (v - lo) / (hi - lo);
     const sc = (arr, y0, y1) => { const mn = Math.min(...arr, 0), mx = Math.max(...arr, 0), rg = Math.max(mx - mn, 1e-9); return v => y0 + (y1 - y0) * (1 - (v - mn) / rg); };
     const Yd = sc(dl, Tp, H - B), Yt = sc(th, Tp, H - B);
@@ -18752,6 +18932,7 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);
     const W = c2.clientWidth || 340, H = 210, dpr = Math.min(window.devicePixelRatio || 1, 2); c2.width = W * dpr; c2.height = H * dpr; const g = c2.getContext('2d'); g.scale(dpr, dpr);
     const rows = r.rows.filter(x => x.iv != null), ks = rows.map(x => x.strike), k0 = Math.min(...ks), k1 = Math.max(...ks), iv0 = Math.min(...rows.map(x => x.iv)), iv1 = Math.max(...rows.map(x => x.iv));
+    if(!rows.length){sk.append(h('p',{class:'note'},'No valid implied volatility observations.'));return;}
     const X = v => 36 + (W - 44) * (v - k0) / Math.max(k1 - k0, 1), Y = v => 10 + (H - 32) * (1 - (v - iv0) / Math.max(iv1 - iv0, 0.01));
     g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'right'; [iv0, (iv0 + iv1) / 2, iv1].forEach(v => g.fillText(v.toFixed(1) + '%', 32, Y(v) + 3));
     g.textAlign = 'center'; for (let k = 0; k <= 4; k++) { const v = k0 + (k1 - k0) * k / 4; g.fillText(Math.round(v), X(v), H - 6); }

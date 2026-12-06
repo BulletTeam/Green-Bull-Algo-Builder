@@ -102,5 +102,67 @@ class DynamicBasketStrikeTests(unittest.TestCase):
         with patch.object(gb,"bs_iv",return_value=gb.np.array([.2])):
             self.assertEqual(gb._pick_strike(D,e,"CE",spec,t,24000.),24000.)
 
+
+class BasketEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.d=gb.day_int("2026-12-03")
+        self.e=self.d+7
+        self.t=self.d*1440+560
+        self.key=(self.e,"CE",100.)
+        self.D=SimpleNamespace(t=gb.np.array([self.t-1,self.t]),o=gb.np.array([99.,100.]),
+            c=gb.np.array([99.,100.]),du=gb.np.array([self.d]),expiries=[self.e],
+            strikes={(self.e,"CE"):gb.np.array([100.])},exp_lot={self.e:65},
+            exp_range={self.e:(self.t,self.t+1)},opt={})
+
+    def test_exact_entry_cannot_use_future_option_bar(self):
+        self.D.opt[self.key]=(gb.np.array([self.t+1]),gb.np.array([5.]))
+        self.assertIsNone(gb._find_ct(self.D,*self.key,self.t))
+        cfg=gb.sell_norm({"legs":[dict(act="BUY",opt="CE",strike=dict(mode="atm",val=0))]})
+        self.assertIsNone(gb._sell_day_setup(self.D,cfg,self.d,self.e,self.t)[0])
+        self.D.opt[self.key]=(gb.np.array([self.t]),gb.np.array([5.]))
+        self.assertIsNotNone(gb._sell_day_setup(self.D,cfg,self.d,self.e,self.t)[0])
+
+    def test_spot_must_be_same_session_finite_and_recent(self):
+        self.assertEqual(gb._spot_at(self.D,self.t),100.)
+        self.assertEqual(gb._spot_at(self.D,self.t+1),100.)
+        self.assertIsNone(gb._spot_at(self.D,self.t+11))
+        self.assertIsNone(gb._spot_at(self.D,self.t+1440))
+        self.D._strict_paper=True
+        self.assertIsNone(gb._spot_at(self.D,self.t+1))
+        self.D.o[-1]=gb.np.nan
+        self.assertIsNone(gb._spot_at(self.D,self.t))
+
+    def test_invalid_basket_controls_are_not_reinterpreted(self):
+        for field,value in (("act","HOLD"),("opt","XX"),("lots",1.5),("lots",True),
+                            ("exp",-1),("exp",2),("role","unknown"),
+                            ("strike",dict(mode="delta",val=1.1)),
+                            ("strike",dict(mode="atm",val=0.5)),
+                            ("strike",dict(mode="prem",val=0))):
+            with self.subTest(field=field,value=value),self.assertRaises(ValueError):
+                gb.sell_norm({"legs":[{field:value}]})
+        with self.assertRaises(ValueError):gb.sell_norm({"legs":[]})
+
+    def test_discounted_no_arbitrage_bounds_and_expired_iv(self):
+        T=.5;r=.07
+        # A European put may trade below raw intrinsic due to discounting.
+        px=float(gb.bs_price(50,100,T,.25,"PE",r))
+        self.assertLess(px,50)
+        self.assertAlmostEqual(float(gb.bs_iv(px,50,100,T,"PE",r)),.25,places=5)
+        for args in ((10,100,100,0,"CE"),(100,100,100,T,"CE"),
+                     (1,100,50,T,"CE"),(10,gb.np.nan,100,T,"CE")):
+            self.assertTrue(gb.np.isnan(gb.bs_iv(*args)))
+
+    def test_preview_preserves_unknown_iv_and_strike_step(self):
+        ct=(gb.np.array([self.t]),gb.np.array([101.]))
+        leg=dict(act="BUY",opt="CE",strike=100.,lots=1,ex=self.e,role="core",ct=ct,j0=0)
+        with patch.object(gb,"_sell_day_setup",return_value=([leg],100.)):
+            result=gb.sell_preview(self.D,{"entry":{"time":"09:20"}})
+        self.assertIsNone(result["atm_iv"])
+        self.assertIsNone(result["iv_basis"])
+        self.assertIsNone(result["strike_step"])
+        for field in ("iv","delta","theta","vega","gamma"):
+            self.assertIsNone(result["legs"][0][field])
+
+
 if __name__=="__main__":
     unittest.main()
