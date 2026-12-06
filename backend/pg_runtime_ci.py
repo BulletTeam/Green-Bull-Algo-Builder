@@ -1766,6 +1766,9 @@ def main():
         from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar
         exercise_a02_acquisition(pools,Path(tmp.name))
         exercise_a03_calendar(pools,Path(tmp.name))
+        # Commits a real complete-universe snapshot (delists unrelated fixtures): must run after browser/other tests.
+        from pg_reference_ci import exercise_universe_snapshot
+        exercise_universe_snapshot(pools,Path(tmp.name))
         print("POSTGRES RUNTIME PASS: five real service logins, RLS commit/rollback reset, account isolation, reader denied write",flush=True)
     finally:
         for pool in pools.values():pool.dispose()

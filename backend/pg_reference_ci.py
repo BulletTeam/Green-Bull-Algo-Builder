@@ -132,7 +132,6 @@ def exercise_reference(pools,root):
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
     exercise_universe_identity(pools)
-    exercise_universe_snapshot(pools,root)
 
 
 def exercise_universe_snapshot(pools,root):
