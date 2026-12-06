@@ -238,3 +238,40 @@ class SyncTests(unittest.TestCase):
         # Historical archive replay may not retroactively attach latest metadata.
         self.assertTrue(all(r["paid_up_value"] is None and r["market_lot"] is None
                             and r["face_value"] is None for r in evidence))
+
+    def test_catalog_failure_blocks_dependents_not_independent_lanes(self):
+        def plan(home,lane,cursor,settings,today):
+            if lane=="catalog":raise FileNotFoundError()
+            return dict(test=lane),{},None
+        out=self.cycle(plan)
+        self.assertEqual([(r["scope"]["lane"],r["state"]) for r in out],
+                         [("catalog","source_unavailable"),("actions","imported")])
+        self.assertNotIn("daily_recent",self.state["lanes"])
+        self.assertNotIn("daily_history",self.state["lanes"])
+        self.state["lanes"]["catalog"]["next_at"]=0
+        out=self.cycle(lambda *a:({}, {},None))
+        self.assertEqual([r["scope"]["lane"] for r in out],
+                         ["catalog","daily_recent","daily_history"])
+
+    def test_restore_durable_checkpoint_after_derivative_extension(self):
+        from unittest.mock import MagicMock
+        self.cycle(lambda *a:({}, {},None))
+        old=self.receipts[-1]["scope"]["checkpoint"]
+        extended=sync.config(dict(self.settings,datasets=self.settings["datasets"]+list(sync.DERIVATIVE_LANES)),TODAY)
+        pool=MagicMock()
+        conn=pool.transaction.return_value.__enter__.return_value
+        scalar=conn.execute.return_value.scalar_one_or_none
+        scalar.side_effect=[None,old]
+        expected=sync.validate_state(old,extended)
+        self.assertEqual(sync.restore_checkpoint(pool,extended),expected)
+        self.assertEqual([x.args[1]["digest"] for x in conn.execute.call_args_list],
+                         [expected["settings_digest"],old["settings_digest"]])
+        # A current-config reset/receipt must win over the old cursor.
+        reset=sync.initial_state(extended)
+        conn.execute.reset_mock()
+        scalar.side_effect=[reset]
+        self.assertEqual(sync.restore_checkpoint(pool,extended),reset)
+        self.assertEqual(conn.execute.call_count,1)
+        # Neither digest has a receipt: a new configuration starts empty.
+        scalar.side_effect=[None,None]
+        self.assertEqual(sync.restore_checkpoint(pool,extended),reset)
