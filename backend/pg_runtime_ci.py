@@ -1789,8 +1789,23 @@ def main():
         # to the full schema fingerprint. No data from the archive is exposed.
         from unittest.mock import patch
         original_inspect=pg_backup.inspect_schema
+        # Capture only disposable fixture catalog definitions, not stored data.
+        # Report the precise object difference if logical restore is unequal.
+        source_sections={}
+        for target,dbname in DATABASES.items():
+            with psycopg.connect(dbname=dbname,**args) as source:
+                source_sections[target]=pg_backup.schema_sections(source,target)
         def inspect_restore(conn,target,database,revision=None):
             result=original_inspect(conn,target,database,revision)
+            if database.startswith("gb_rehearsal_") and result!=receipt["databases"][target]["schema_sha256"]:
+                actual=pg_backup.schema_sections(conn,target)
+                for section,expected in source_sections[target].items():
+                    if actual[section]!=expected:
+                        before={pg_backup.canonical(row) for row in expected}
+                        after={pg_backup.canonical(row) for row in actual[section]}
+                        print("RESTORE SCHEMA DIFF",target,section,
+                              "source only",sorted(before-after)[:5],
+                              "restored only",sorted(after-before)[:5],flush=True)
             if target=="core" and database.startswith("gb_rehearsal_"):
                 rows=conn.execute("""SELECT content,size_bytes,sha256 FROM gb_private.lab_attachments
                     WHERE filename='evidence.txt'""").fetchall()
