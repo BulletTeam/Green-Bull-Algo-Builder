@@ -11,6 +11,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from gb_backend.reliability.guardian import ingestion_guard
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +26,7 @@ def plan(home, env, day):
         jobs += [('manifest', ['dhan_manifest.py', '--start', start.isoformat()], 86400, 300, 'universe'),
                  ('dhan', ['dhan_ingest.py', 'sync', '--limit', '20'], 3600, 1800, 'manifest')]
     if (home / 'upstox_token.txt').is_file():
-        jobs += [('upstox_spot', ['downloader.py'], 86400, 1800, None),
+        jobs += [('upstox_spot', ['downloader.py'], 900 if (home/'.pg_archive_sync.enabled').is_file() else 86400, 1800, None),
                  ('upstox_futures', ['futures.py'], 86400, 1800, None),
                  ('upstox_options', ['options.py'], 86400, 1800, 'upstox_spot')]
     jobs += [('equity_prices', ['equity_batch.py', 'prices', '--limit', '100'], 900, 1800, 'universe'),
@@ -78,7 +79,7 @@ def source_health(home=None,*,now=None,env=None):
                 if name not in allowed:continue
                 if not isinstance(item,dict) or set(item)!={'at','status'} or type(item['at']) is not int or not 0<=item['at']<=stamp:
                     raise ValueError('invalid scheduler entry')
-                if item['status'] not in ('exited_zero','failed','low_storage','timeout'):
+                if item['status'] not in ('exited_zero','failed','low_storage','timeout','paused'):
                     raise ValueError('invalid scheduler outcome')
                 state[name]=item
             journal_state='stored'
@@ -94,6 +95,7 @@ def source_health(home=None,*,now=None,env=None):
         if j is None:condition='not_configured'
         elif journal_state!='stored':condition='journal_unavailable'
         elif old is None:condition='not_run'
+        elif outcome=='paused' and (home/'.central_sync.pause').exists():condition='paused'
         elif eligible(j,state,stamp):condition='due_or_retry'
         elif j[4] and state.get(j[4],{}).get('status')!='exited_zero':condition='dependency_unavailable'
         else:condition='recent_attempt'
@@ -115,7 +117,7 @@ def eligible(job, state, stamp):
     if dependency and state.get(dependency, {}).get('status') != 'exited_zero':
         return False
     old = state.get(name, {})
-    wait = interval if old.get('status') == 'exited_zero' else 900
+    wait = 0 if old.get('status') == 'paused' else interval if old.get('status') == 'exited_zero' else 900
     return stamp - old.get('at', 0) >= wait
 
 
@@ -134,16 +136,24 @@ def environment(home, environ):
 
 
 def guarded(args, home, env, reserve, timeout, poll=2):
-    if shutil.disk_usage(home).free < reserve:
-        return 'low_storage'
+    """Guard before and during a worker; pause does not mark success or lose its cursor."""
+    home=Path(home)
+    pg_enabled=(home/'.pg_archive_sync.enabled').exists()
+    volumes=(Path(env.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data'))),) if pg_enabled else ()
+    def check():
+        return ingestion_guard(home,max(1_000_000_000,reserve),volumes=volumes,
+                               paused=lambda:(home/'.central_sync.pause').exists() or (pg_enabled and (home/'.pg_archive_sync.pause').exists()))
+    reason=check()
+    if reason:return reason
     p = subprocess.Popen([sys.executable, *args], cwd=ROOT, env=env, start_new_session=True)
     deadline = time.monotonic() + timeout
     try:
         while True:
+            reason=check()
+            if reason:return reason
             rc = p.poll()
-            if rc is not None: return 'exited_zero' if rc == 0 else 'failed'
-            if shutil.disk_usage(home).free < reserve: return 'low_storage'
-            if time.monotonic() >= deadline: return 'timeout'
+            if rc is not None:return 'exited_zero' if rc == 0 else 'failed'
+            if time.monotonic() >= deadline:return 'timeout'
             time.sleep(poll)
     finally:
         if p.poll() is None:
@@ -166,7 +176,7 @@ def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False):
         state[name] = {'at': int(clock()), 'status': result}
         save(path, state)
         print(name, result, flush=True)
-        if result == 'low_storage': break
+        if result in ('low_storage','paused'): break
 
 
 def main():

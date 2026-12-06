@@ -318,7 +318,7 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def configured_price_runtime(home):
+def configured_price_runtime(home,*,lanes=("daily_recent","daily_history"),include_first=False):
     """Use the already enabled central archive's runtime identity and reserve."""
     marker=home/".pg_archive_sync.enabled"
     if not marker.exists() and not marker.is_symlink():
@@ -328,14 +328,16 @@ def configured_price_runtime(home):
     from credential_vault import LocalVault
     from pg_runtime import RuntimePool
     settings=config(read_private(marker),dt.datetime.now(IST).date())
-    if not {"daily_recent","daily_history"}.intersection(settings["datasets"]):
-        raise ValueError("central daily acquisition is not enabled")
+    if not set(lanes).intersection(settings["datasets"]):
+        raise ValueError("requested central acquisition lane is not enabled")
     port=int(os.environ.get("GB_PG_PORT","5433"))
     directory=Path(os.environ.get("GB_RUNTIME_DIR",str(DEFAULT_DIR)))
     pool=RuntimePool("ingest",credentials(LocalVault(directory),port)["ingest"],port=port,pool_size=1)
     try:
-        yield dict(pool=pool,reserve_bytes=settings["reserve_bytes"],
-                   volumes=(Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))),))
+        runtime=dict(pool=pool,reserve_bytes=settings["reserve_bytes"],
+                     volumes=(Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))),))
+        if include_first:runtime["first"]=settings["first"]
+        yield runtime
     finally:pool.dispose()
 
 

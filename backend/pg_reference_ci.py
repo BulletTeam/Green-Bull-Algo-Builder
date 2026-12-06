@@ -201,3 +201,50 @@ def exercise_a02_acquisition(pools,root):
                 assert closed[0]['expected_minutes']==0 and closed[1]['expected_minutes'] is None
             assert c.post('/api/auth/logout',json={}).status_code==200
     print('A02 ACQUISITION PASS: canonical ingestion, exact calendar, central watermark, guard and authenticated inspector',flush=True)
+
+
+def exercise_spot_acquisition(pools,root):
+    """Exact source separated from legacy, real central cursor and reviewed repair."""
+    from pathlib import Path
+    from unittest.mock import Mock
+    from downloader import acquire_spot
+    from gb_backend.database import pg_index_minutes as pg
+    ingest,reader=pools['ingest'],pools['reader'];special='2025-10-21';first=dt.date.fromisoformat(special)
+    calendar=root/'a02-spot-calendar.db'
+    with connect(calendar) as c:import_sessions(c,(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes())
+    plan=plans.calendar_plan(calendar,special,special)
+    store.apply_reference(ingest,plan,plans.report(plan)['sha256'])
+    # N50: empty response is durable evidence, not a synthetic minute; exact reviewed repair remains empty.
+    empty=Mock(return_value=[])
+    r=acquire_spot('N50',pool=ingest,first=special,max_windows=1,fetch=empty,guard=lambda:None)
+    assert r['windows']==2 and r['observations']==0
+    assert empty.call_args_list[0].args[1:]==(first,first+dt.timedelta(days=27))
+    assert empty.call_args_list[1].args[1:]==(first,first)
+    # BN: preserve all source bars in the verified special session, fill one real missing minute.
+    rows=[[f'{special}T{m//60:02d}:{m%60:02d}:00+05:30',100,101,99,100,0,0] for m in range(825,885)]
+    fetch=Mock(side_effect=[rows[:-1],rows])
+    result=acquire_spot('BN',pool=ingest,first=special,max_windows=1,fetch=fetch,guard=lambda:None)
+    assert result['windows']==2 and result['observations']==119
+    assert pg.spot_acquisition_state(ingest,'BN',first,dt.date.today())['repair'] is None
+    scope=dict(first=special,last=special,isins=[],indices=['N50','BN'],index_source='upstox_spot')
+    by={x['identity']['instrument']:x['days'][0] for x in inspector.inspect(reader,scope)['items']}
+    assert by['N50']['gap']['kind']=='provider_empty' and by['N50']['missing_ranges']==[[825,885]]
+    assert by['BN']['gap']['kind']=='observed' and by['BN']['covered_minutes']==60 and by['BN']['missing_ranges']==[]
+    assert by['BN']['repair_attempt']['source_digest'] and by['BN']['repair_attempt']['state']=='imported'
+    # The existing legacy archive remains a separate source, not a fallback.
+    legacy=inspector.inspect(reader,dict(scope,index_source='legacy_gb_spot'))['items']
+    assert all(x['identity']['source']=='legacy_gb_spot' and x['days'][0]['observed_minutes']==0 for x in legacy)
+    # Resume the next bounded date window, while empty repair is cooled down.
+    nxt=Mock(return_value=[])
+    result=acquire_spot('N50',pool=ingest,first=special,max_windows=1,fetch=nxt,guard=lambda:None)
+    assert result['windows']==1 and nxt.call_args.args[1]==first+dt.timedelta(days=28)
+    for reason in ('paused','low_storage'):
+        nxt.reset_mock()
+        try:acquire_spot('N50',pool=ingest,first=special,max_windows=1,fetch=nxt,guard=lambda:reason)
+        except InterruptedError:pass
+        else:raise AssertionError('spot acquisition guard bypass')
+        nxt.assert_not_called()
+    with reader.transaction() as c:
+        assert c.execute(text("SELECT count(*) FROM gb_market.index_minute_bars WHERE source='upstox_spot'")).scalar_one()==60
+        assert c.execute(text("SELECT count(*) FROM gb_market.sync_run_receipts WHERE scope->>'kind'='upstox_acquisition' AND state IN ('paused','low_storage')")).scalar_one()==2
+    print('A02 SPOT PASS: separate source, central cursor, real reviewed repair, empty evidence and guard',flush=True)

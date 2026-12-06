@@ -9,7 +9,11 @@ from config import TOKEN_FILE, V2, V3
 
 
 class TokenError(Exception):
-    pass
+    """Configured provider token unavailable or rejected."""
+
+
+class SpotFetchError(ValueError):
+    """A provider failure is not an empty successful candle response."""
 
 
 _session = None
@@ -49,23 +53,27 @@ def get(url):
     return 0, {}
 
 
-def fetch_spot_1m(key, d0, d1):
+def fetch_spot_1m(key, d0, d1, *, check=lambda:None):
     """d0..d1 (date) এর ১-মিনিট ক্যান্ডেল, Upstox-এর কাঁচা সারি। 401 হলে TokenError।"""
     q = quote(key, safe="")
     rows = []
     cur = d0
     while cur <= d1:
+        check()
         nxt = min(cur + dt.timedelta(days=28 - 1), d1)
         url = "%s/%s/minutes/1/%s/%s" % (V3, q, nxt.isoformat(), cur.isoformat())
         status, body = get(url)
         if status == 401:
             raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
         if status != 200:
-            print("  সতর্কতা: %s → %s, status %s" % (cur, nxt, status))
+            raise SpotFetchError("historical candle request failed")
         data = body.get("data") if isinstance(body, dict) else None
+        if (not isinstance(data,dict) or not isinstance(data.get("candles"),list) or body.get("status")!="success"):
+            raise SpotFetchError("invalid historical candle response")
         if isinstance(data, dict):
             rows += data.get("candles", []) or []
         cur = nxt + dt.timedelta(days=1)
+    check()
     return rows
 
 

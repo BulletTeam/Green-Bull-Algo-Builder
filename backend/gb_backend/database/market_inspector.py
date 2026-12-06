@@ -14,7 +14,7 @@ from sqlalchemy import text
 from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 from gb_backend.market_data.observation_gaps import classify_reviewed_gap
 from .reference_plans import SEGMENTS,digest
-from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE
+from .pg_index_minutes import INSTRUMENTS,EPOCH,SOURCE,SOURCES,UPSTOX_SOURCE,spot_repair_attempts
 from .pg_market import iso_day,isin_valid,daily_request_evidence,yahoo_attempts,yahoo_repair_attempts
 
 IST=ZoneInfo("Asia/Kolkata")
@@ -38,7 +38,7 @@ def days(first,last):
 
 
 def validate_scope(body,today=None):
-    if not isinstance(body,dict) or set(body)!={"first","last","isins","indices"}:
+    if not isinstance(body,dict) or not {"first","last","isins","indices"}<=set(body) or set(body)-{"first","last","isins","indices","index_source"}:
         raise ValueError("invalid data inspection scope")
     dates=days(body["first"],body["last"])
     if iso_day(dates[-1])>=(today or datetime.now(IST).date()):
@@ -51,7 +51,11 @@ def validate_scope(body,today=None):
         raise ValueError("unsupported index")
     if len(ids)!=len(set(ids)) or len(indices)!=len(set(indices)):
         raise ValueError("duplicate selection")
-    return dict(first=dates[0],last=dates[-1],isins=sorted(ids),indices=sorted(indices))
+    source=body.get("index_source",SOURCE)
+    if source not in SOURCES:raise ValueError("unsupported index source")
+    result=dict(first=dates[0],last=dates[-1],isins=sorted(ids),indices=sorted(indices))
+    if "index_source" in body:result["index_source"]=source
+    return result
 
 
 def calendar_rows(c,first,last):
@@ -180,18 +184,18 @@ def minute_ranges(minutes):
     return ranges
 
 
-def index_day(instrument,day,calendar,observations):
+def index_day(instrument,day,calendar,observations,attempt=None):
     got={r["minute"]:r for r in observations}
     if len(got)!=len(observations):raise ValueError("duplicate stored minute identity")
     segment=INDEX_SEGMENTS[instrument]
     cal=_calendar(calendar,segment,day)
     state=cal["status"]
-    gap=classify_reviewed_gap(cal,got)
+    gap=classify_reviewed_gap(cal,got,provider_empty=bool(attempt and attempt["state"]=="source_empty"))
     missing=gap["missing_ranges"];unexpected=gap["extra_ranges"];expected=gap["expected"];covered=gap["covered"]
     if state=="unknown":state="observed_calendar_unknown" if got else "calendar_unknown"
     elif state=="closed":state="unexpected_observation" if got else "closed"
     else:state="gap_or_extra_candidate" if missing or unexpected else "grid_observed"
-    return dict(day=day,state=state,calendar=cal,gap=gap,observed_minutes=len(got),
+    return dict(day=day,state=state,calendar=cal,gap=gap,repair_attempt=attempt,observed_minutes=len(got),
                 expected_minutes=expected,covered_minutes=covered,missing_ranges=missing,
                 unexpected_ranges=unexpected,observed_ranges=minute_ranges(got),
                 unknown_volume_minutes=sum(r["volume"] is None for r in observations),
@@ -201,19 +205,21 @@ def index_day(instrument,day,calendar,observations):
 def _read_indices(c,scope,calendar):
     indices=scope["indices"]
     if not indices:return []
+    source=scope.get("index_source",SOURCE)
     lo=(iso_day(scope["first"])-EPOCH).days*1440
     hi=((iso_day(scope["last"])-EPOCH).days+1)*1440
     rows=q(c,"""SELECT instrument,minute,volume FROM gb_market.index_minute_bars
         WHERE instrument=ANY(:ids) AND source=:source AND minute>=:lo AND minute<:hi
-        ORDER BY instrument,minute""",ids=indices,source=SOURCE,lo=lo,hi=hi).mappings().all()
+        ORDER BY instrument,minute""",ids=indices,source=source,lo=lo,hi=hi).mappings().all()
     grouped={}
     for r in rows:
         day=stamp(EPOCH+timedelta(days=r["minute"]//1440))
         grouped.setdefault((r["instrument"],day),[]).append(dict(minute=r["minute"]%1440,volume=r["volume"]))
+    attempts=spot_repair_attempts(c,indices,scope["first"],scope["last"]) if source==UPSTOX_SOURCE else {}
     out=[]
     for inst in indices:
-        evidence=[index_day(inst,d,calendar,grouped.get((inst,d),[])) for d in days(scope["first"],scope["last"])]
-        out.append(dict(kind="index_minute",identity=dict(instrument=inst,segment=INDEX_SEGMENTS[inst],source=SOURCE),
+        evidence=[index_day(inst,d,calendar,grouped.get((inst,d),[]),attempts.get((inst,d))) for d in days(scope["first"],scope["last"])]
+        out.append(dict(kind="index_minute",identity=dict(instrument=inst,segment=INDEX_SEGMENTS[inst],source=source),
                         days=evidence,counts=dict(sorted(Counter(r["state"] for r in evidence).items())),
                         observed_minutes=sum(r["observed_minutes"] for r in evidence),
                         missing_candidate_minutes=sum(sum(b-a for a,b in r["missing_ranges"] or []) for r in evidence),
