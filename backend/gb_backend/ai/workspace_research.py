@@ -3,13 +3,14 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal as D, localcontext
 from itertools import groupby
-from statistics import mean
+from statistics import mean, median
 from zoneinfo import ZoneInfo
 
-from . import gb_ai_quant, gb_ai_regime, gb_ai_structure
+from . import gb_ai_quant, gb_ai_regime, gb_ai_structure, trend_genesis
 from .instrument_research import MAX_BARS, summarize
 from .research_risk import risk_metrics
 from .research_evidence import evidence
+from .market_workbench import financial_history
 
 WINDOWS = (20, 60, MAX_BARS)
 TIMEFRAMES = ('daily', 'weekly')
@@ -40,7 +41,9 @@ def weekly_bars(rows, today, capped):
                            low=min((r['low'] for r in bars), key=D),
                            volume=str(sum(map(int, volumes))) if None not in volumes else None,
                            fetched_at=max((r['fetched_at'] for r in bars), key=datetime.fromisoformat),
-                           source_bars=len(bars)))
+                           source_bars=len(bars),
+                           price_basis=(bars[0].get("price_basis") or "unknown")
+                           if len({r.get("price_basis") or "unknown" for r in bars})==1 else "mixed"))
     return result
 
 
@@ -84,6 +87,100 @@ def volume_profile(rows):
     return bins
 
 
+def compact_history(rows):
+    """Lossless rectangular representation of the exact source observations.
+
+    Missing optional fields differ from explicit null. Preserve that distinction
+    so an exported snapshot can be reconstructed and checked against its digest.
+    """
+    columns=sorted({k for row in rows for k in row})
+    missing={}
+    result=[]
+    for i,row in enumerate(rows):
+        absent=[j for j,k in enumerate(columns) if k not in row]
+        if absent:missing[str(i)]=absent
+        result.append([row.get(k) for k in columns])
+    return dict(columns=columns,rows=result,absent_columns=missing)
+
+
+def fundamental_evidence(latest, history, bars):
+    """Reported period comparisons; no financial unit/date inference."""
+    coverage={}
+    for row in latest:
+        group=coverage.setdefault(row["dataset"],dict(facts=0,missing_unit=0,missing_publication=0,periods=set(),sources=set()))
+        group["facts"]+=1
+        group["missing_unit"]+=int(not row.get("unit"))
+        group["missing_publication"]+=int(not row.get("published_day"))
+        if row.get("period"):group["periods"].add(row["period"])
+        if row.get("source"):group["sources"].add(row["source"])
+    coverage={key:dict(value,periods=sorted(value["periods"]),sources=sorted(value["sources"]))
+              for key,value in coverage.items()}
+    selected=[]
+    truncated=[]
+    growth=[]
+    if history is not None:
+        # Keep the report bounded, with exact selected evidence. Valuation
+        # observations are acquisition-dated; statements are period-dated.
+        groups=defaultdict(list)
+        for row in history["facts"]:groups[(row["dataset"],row["metric"])].append(row)
+        for (dataset,metric),items in sorted(groups.items()):
+            items=sorted(items,key=lambda r:(r["observed_at"],r["period"]),reverse=True)
+            limit=8 if dataset=="info" else 4
+            unique={}
+            for row in items:
+                key=(row["observed_at"],row["source"]) if dataset=="info" else (row["period"],row["source"])
+                if key not in unique:unique[key]=row
+            sample=list(unique.values())[:limit]
+            if len(unique)>limit:truncated.append(dict(dataset=dataset,metric=metric))
+            selected.extend(sample)
+            if dataset=="info":continue
+            ordered=sorted(sample,key=lambda r:(r["period"],r["observed_at"]),reverse=True)
+            if len(ordered)<2:continue
+            current,prior=ordered[:2]
+            same=(current["period"]>prior["period"] and current.get("unit") and
+                  current["unit"]==prior.get("unit") and current.get("source") and current["source"]==prior.get("source"))
+            delta=pct=None
+            if same:
+                x,y=D(current["value"]),D(prior["value"])
+                if x.is_finite() and y.is_finite():
+                    delta=fmt(x-y)
+                    pct=fmt(100*(x/y-1)) if y>0 else None
+            growth.append(dict(dataset=dataset,metric=metric,current=current,prior=prior,
+                               absolute_change=delta,change_pct=pct,
+                               reason=None if pct is not None else "nonpositive_prior_or_incompatible_period_unit_source"))
+    details=financial_history(bars,selected) if selected else None
+    # Full filing/acquisition replay remains the existing financial-history
+    # tool. Here retain at most eight most recent event paths plus exact inputs.
+    events=details["events"] if details else []
+    return dict(status="historical_facts" if selected else "latest_only" if latest else "unavailable",
+                coverage=coverage,latest_fact_count=len(latest),history_fact_count=len(selected),
+                history_source_truncated=history["truncated"] if history is not None else [],
+                report_truncated=truncated,history=compact_history(selected),period_changes=growth,
+                valuation_bands=details["bands"] if details else [],
+                valuations=details["valuations"] if details else [],
+                recent_events=events[-8:],event_count=len(events),
+                method="Latest retained facts and bounded earlier reporting periods or acquisition observations. Period changes require matching source and explicit units; percentage change requires positive prior value. Event replay is retrospective, not an announcement-time or causal claim.")
+
+
+def participation(rows):
+    """Observed volume by close direction, not buyer/seller aggressor flow."""
+    groups={k:dict(direction=k,observations=0,known=0,missing=0,volume=0)
+            for k in ("up","down","flat","no_prior")}
+    previous=None
+    for row in rows:
+        close=D(row["close"])
+        direction="no_prior" if previous is None else "up" if close>previous else "down" if close<previous else "flat"
+        item=groups[direction];item["observations"]+=1
+        if row.get("volume") is None:item["missing"]+=1
+        else:
+            item["known"]+=1
+            item["volume"]+=int(row["volume"])
+        previous=close
+    for item in groups.values():
+        item["volume"]=str(item["volume"]) if item["known"] else None
+    return list(groups.values())
+
+
 def time_cycles(rows, timeframe):
     groups = defaultdict(list)
     increments = []
@@ -96,10 +193,17 @@ def time_cycles(rows, timeframe):
         if last is not None:
             increments.append(close/last-1)
         last = close
-    seasonal = [dict(bucket=label, count=len(values), mean_pct=fmt(mean(values)))
-                for label,values in groups.items()]
+    seasonal=[]
+    for label,values in groups.items():
+        avg=mean(values);n=len(values)
+        sd=(sum((v-avg)**2 for v in values)/(n-1)).sqrt() if n>=2 else None
+        seasonal.append(dict(bucket=label,count=n,mean_pct=fmt(avg),median_pct=fmt(median(values)),
+                             minimum_pct=fmt(min(values)),maximum_pct=fmt(max(values)),std_pct=fmt(sd),
+                             positive=sum(v>0 for v in values),zero=sum(v==0 for v in values),
+                             negative=sum(v<0 for v in values),
+                             sample_state="descriptive" if n>=10 else "small_sample"))
     periodicity = []
-    for lag in (1, 5, 20):
+    for lag in (1, 5, 10, 20):
         xs, ys = increments[:-lag], increments[lag:]
         corr = None
         if len(xs) >= 10:
@@ -108,24 +212,33 @@ def time_cycles(rows, timeframe):
             yy = sum((y-b)**2 for y in ys)
             if xx and yy:
                 corr = sum((x-a)*(y-b) for x,y in zip(xs,ys))/(xx*yy).sqrt()
-        periodicity.append(dict(lag=lag, pairs=len(xs), correlation=fmt(corr)))
-    return dict(seasonality=seasonal, periodicity=periodicity)
+        periodicity.append(dict(lag=lag, pairs=len(xs), correlation=fmt(corr),
+                                state="descriptive" if corr is not None else "insufficient_or_constant"))
+    return dict(seasonality=seasonal, periodicity=periodicity,return_observations=len(increments),
+                method="Observed open-to-close returns by weekday or last-observation month; close-to-close autocorrelation uses observation lags, not verified session intervals. Small samples, dependence, missing sessions and multiple comparisons limit interpretation. No periodic forecast.")
 
 
-def fuse(trend, facts, volume, cycle, volatility):
-    evidence = dict(technical=trend['breakout'], financial=len(facts) or None,
+def fuse(trend, facts, volume, cycle, volatility, *, genesis=None, financial=None):
+    readings = dict(technical=trend['breakout'], financial=len(facts) or None,
                     volume=volume['volume_ratio5_50'], time=len(cycle['seasonality']) or None,
                     volatility=volatility['realized20_pct'])
-    ratio = evidence['volume']
+    ratio = readings['volume']
     participation = None
     if trend['breakout'] is not None and ratio is not None:
         relative = D(ratio)
         volume_state = 'above' if relative > 1 else 'below' if relative < 1 else 'at'
         participation = f"Close {trend['breakout']} with mean 5-bar volume {volume_state} its 50-bar mean."
-    return dict(evidence=evidence, available=sum(v is not None for v in evidence.values()),
+    return dict(evidence=readings, available=sum(v is not None for v in readings.values()),
                 price_volume=participation, regime=volatility['regime'],
                 financial_datasets=sorted({f['dataset'] for f in facts}),
-                seasonal_samples=sum(b['count'] for b in cycle['seasonality']))
+                seasonal_samples=sum(b['count'] for b in cycle['seasonality']),
+                engine_states=dict(technical=(genesis or {}).get("status","unavailable"),
+                                   financial=(financial or {}).get("status","unavailable"),
+                                   participation="reported_volume" if any(x["known"] for x in volume.get("profile",[])) else "unavailable",
+                                   cycle="descriptive" if cycle["seasonality"] else "unavailable",
+                                   volatility=volatility.get("regime_status","unavailable")),
+                historical_outcomes=(genesis or {}).get("event_counts"),
+                method="Independent evidence inventory, not a composite score or probability. Different windows, sources and reporting dates are retained. No strategy, entry/exit recommendation or order authorization.")
 
 
 def analyze(data, timeframe, window, *, today=None, history_capped=False):
@@ -135,28 +248,40 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
     facts = data.get('facts', [])
     with localcontext() as ctx:
         ctx.prec = 48
-        bars = (weekly_bars(daily,today,history_capped) if timeframe == 'weekly' else daily)[-window:]
+        full = weekly_bars(daily,today,history_capped) if timeframe == 'weekly' else daily
+        bars = full[-window:]
         metrics = summarize(bars)
         quant = gb_ai_quant.features(bars)
         regime = gb_ai_regime.analyze(bars, today)
         structure = gb_ai_structure.structure(bars, today, regime=regime)
         trend = technical(bars, metrics, quant)
+        genesis = trend_genesis.analyze(full,history_capped=history_capped)
+        genesis["source_history"]=compact_history(full)
+        financial = fundamental_evidence(facts,data.get("financial_history"),daily)
         risk = risk_metrics(bars)
         volume = {k:structure['metrics'][k] for k in ('volume_ratio5_50','amihud60_scaled','mean_turnover_proxy60')}
         volume.update(profile=volume_profile(bars), missing=regime['quality']['missing_volume'],
-                      zero=regime['quality']['zero_volume'], depth=None, order_flow=None)
+                      zero=regime['quality']['zero_volume'], direction_groups=participation(bars),
+                      depth=None, order_flow=None,
+                      direction_method="Reported volume grouped by close relative to prior close; not signed order flow, market depth or executed value.")
         cycle = time_cycles(bars, timeframe)
+        ratio=quant['true_range_ratio10_50']
+        range_state=None if ratio is None else "expanded" if D(ratio)>1 else "contracted" if D(ratio)<1 else "unchanged"
         volatility = dict(realized20_pct=risk['return_volatility20_pct'], regime=regime['regime'],
-                          range_ratio10_50=quant['true_range_ratio10_50'], distribution=regime['metrics'],
-                          implied_volatility=None)
-    # Fusion records which independent evidence supports each conclusion. It
-    # cannot silently promote a missing component to a neutral/zero score.
+                          regime_status=regime['status'],range_ratio10_50=ratio,range_state=range_state,
+                          contracting_ranges30=quant['contracting_ranges30'],variance_ratio5_60=quant['variance_ratio5_60'],
+                          downside_deviation60_pct=quant['downside_deviation60_pct'],risk=risk,
+                          distribution=regime['metrics'],implied_volatility=None,
+                          implied_volatility_status="not_available_in_daily_equity_source",
+                          method="Observation-based realized volatility, drawdown, ATR, bands and historical instrument regime; no annualization or inferred contract IV.")
+        advanced=evidence(bars,facts)
     return dict(symbol=data['symbol'], exchange=data['exchange'], instrument=data['instrument'],
                 source=data['source'], status=data['status'], timeframe=timeframe, window=window,
                 bars=bars, as_of=bars[-1]['day'] if bars else None, live=False, execution_eligible=False,
-                quality=regime['quality'], technical=trend, financial=facts, volume=volume, time=cycle,
-                volatility=volatility, fusion=fuse(trend,facts,volume,cycle,volatility),
-                advanced_evidence=evidence(bars,facts))
+                quality=regime['quality'], technical=trend,trend_genesis=genesis,financial=facts,
+                fundamental_evidence=financial,volume=volume,time=cycle,volatility=volatility,
+                fusion=fuse(trend,facts,volume,cycle,volatility,genesis=genesis,financial=financial),
+                advanced_evidence=advanced)
 
 
 def intraday_cycles(rows):

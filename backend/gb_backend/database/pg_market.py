@@ -697,8 +697,12 @@ class MarketMixin:
                 self.principal(c,token)
             return research_minutes(self.market_reader,body["symbol"],window,dt.datetime.now(IST).date())
         selection(timeframe, window)
-        limit = MAX_HISTORY if timeframe == "weekly" else MAX_BARS
-        data = self.instrument_research(token, body, history_limit=limit, include_facts=True)
+        # Genesis uses the same bounded raw history, while other engines keep
+        # the user's selected observation window. Financial evidence is read
+        # within the same repeatable-read snapshot as the stored price history.
+        limit = MAX_HISTORY
+        data = self.instrument_research(token, body, history_limit=limit, include_facts=True,
+                                        include_financial_history=True)
         from gb_backend.ai.prepared_math import PUBLIC_MATH
         from gb_backend.ai.research_evidence import canonical
         today=dt.datetime.now(IST).date()
@@ -706,7 +710,7 @@ class MarketMixin:
             report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==limit)
             report["evidence_sha256"]=canonical(report)[1]
             return report
-        return PUBLIC_MATH.get("workspace-daily-weekly-v4",[data,timeframe,window,limit,today.isoformat()],prepare)
+        return PUBLIC_MATH.get("workspace-daily-weekly-v5",[data,timeframe,window,limit,today.isoformat()],prepare)
 
     def lab_catalog(self,token,body):
         symbol,exchange=body["prefix"],body["exchange"]
@@ -1327,7 +1331,8 @@ class MarketMixin:
         return dict(report_id=str(ident),evidence_sha256=row["digest"],created_at=row["created_at"].isoformat(),
                     report=report,canonical_json=row["report"],private=True)
 
-    def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False):
+    def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
+                            include_financial_history=False):
         if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
@@ -1358,6 +1363,8 @@ class MarketMixin:
             result["instrument"]={"id":str(match["instrument_id"]),"isin":match["isin"]}
             if include_facts:
                 result["facts"]=financial_facts.latest_facts(c,match["instrument_id"],through_day=through_day)
+            if include_financial_history:
+                result["financial_history"]=financial_facts.research_history(c,match["instrument_id"],through_day=through_day)
             # A historical query uses both the trading day and the recorded
             # observation timestamp, so a later correction cannot enter the sample.
             day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
