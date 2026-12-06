@@ -698,15 +698,18 @@ class MarketMixin:
         from gb_backend.ai.lab_layout import selection
         from gb_backend.ai.market_workbench import financial_history,seal
         members,_=selection('stock',[body['member']],None)
-        data=self.instrument_research(token,members[0])
+        through=financial_facts.financial_cutoff(body['through_day'])['through'] if 'through_day' in body else None
+        if 'through_day' in body and through is None:raise ValueError('invalid financial cutoff')
+        data=self.instrument_research(token,members[0],through_day=through)
         if data['instrument'] is None:raise Denied('not_found')
         with self.market_reader.transaction() as c:
             c.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-            sample=financial_facts.research_history(c,uuid.UUID(data['instrument']['id']))
+            sample=financial_facts.research_history(c,uuid.UUID(data['instrument']['id']),through_day=through)
         report=financial_history(data['bars'],sample['facts'])
         with self.identity.transaction() as c:self.principal(c,token)
         return seal(dict(exchange=data['exchange'],symbol=data['symbol'],instrument=data['instrument'],report=report,
-                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=False))
+                         truncated=sample['truncated'],per_metric_limit=sample['per_metric_limit'],snapshot_atomic=False,
+                         through_day=through.isoformat() if through else None))
 
     def lab_transaction_cost(self,token,body):
         from gb_backend.ai.market_workbench import transaction_cost
@@ -1257,7 +1260,7 @@ class MarketMixin:
             match=matches[0]
             result["instrument"]={"id":str(match["instrument_id"]),"isin":match["isin"]}
             if include_facts:
-                result["facts"]=financial_facts.latest_facts(c,match["instrument_id"])
+                result["facts"]=financial_facts.latest_facts(c,match["instrument_id"],through_day=through_day)
             # A historical query uses both the trading day and the recorded
             # observation timestamp, so a later correction cannot enter the sample.
             day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
