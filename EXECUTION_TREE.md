@@ -1,432 +1,2117 @@
-# Green Bull execution tree — four coordinated delivery batches
-
-Baseline: main 819da5ee9677fdf6e3c83ce08fadc3e0773f91bb (26/181 verified); active #172 source 3ab78b6695de72cb67de3cf2689bbf746661efab. Recursive Git tree returned 567 entries, not truncated. This map identifies existing candidate source ownership, not a claim that every file was reviewed line by line or every feature implemented. Paths in braces are grouped existing modules; inspect actual source and tests before patching. MASTER_BLUEPRINT.md remains the only acceptance counter.
-
-## Dependency and commit contract
-
-1. Resolve each work package's full UI → API → authorization → canonical service/math → database/cache → unit/integration/browser tests graph before editing.
-2. Reuse existing engines and public contracts. Define cross-package typed interfaces and missing-data/permissions behavior before changing consumers. Generated Builder output must be rebuilt from sources; never independent edits.
-3. Collect a coherent multi-file patch, validate source anchors and build, review full diff, push one atomic Git tree/commit per coherent batch where practical. Do not use unrelated changes to inflate feature counts. Existing #172 remains the active research batch until its failing browser regression is resolved.
-4. Four batches are a dependency/ownership plan, not a promise of four chat messages or of immediate production certification. Parallel independent preparation is fine; merge in dependency-safe order. Record exact tests and external gates. No live orders or production migrations from development alone.
-5. CI failure means fix the owning batch and rerun exact head; do not abandon it for unrelated PRs. Update README, ARCHITECTURE, DEVELOPMENT_STATUS and MASTER_BLUEPRINT once per completed batch. Count only verified merged acceptance. Preserve existing code and user data.
-
-## Batch allocation
-
-| Batch | Blueprint sections | Total | Verified baseline | Open | Dependency order |
-|---|---|---:|---:|---:|---|
-| A: Runtime foundation, authorization and data reliability | 01, 11, 12, 16 | 43 | 2 | 41 | PostgreSQL schemas/roles and data provenance → ingestion/coverage → scoped account/vault/session contracts → supervisor and admin diagnostics. Provider mutation certification remains dependent on D. |
-| B: Canonical market mathematics, chart and AI adapters | 02, 04, 05, 06, 07 | 57 | 7 | 50 | Normalized observations → reusable math/option valuation and evidence → chart renderer/market relationships/scanner → GB AI routing. Cross-surface adapters close jointly with C; authorized live feed validation depends on A/D. |
-| C: Research Workspace, Strategy Studio and Backtest | 03, 08, 09 | 50 | 13 | 37 | Typed context and tool registry → Labs/layout/notes/sheets → canonical strategy normalization, baskets, expiry and conditions → historical evaluator/results and export. Workspace tools consume B; no duplicate engine or optimizer. |
-| D: Execution, risk, notifications and final release | 10, 13, 14, 15 | 31 | 4 | 27 | One Paper/Live evaluator and frozen run bindings → simulated/actual ledgers and reconciled adapters → risk and stress policy → notification delivery → all-route warm navigation, device and release acceptance. Requires A/B/C contracts; live authorization and physical release are separate gates. |
-| Total | 01–16 | 181 | 26 | 155 | |
-
-## Source ownership and integration test map
-
-### GB-01
-
-- Canonical source: backend/gb_backend/database/pg_market.py; pg_index_minutes.py; financial_facts.py; backend/{equity_ingest,reference_ingest,shareholding_ingest,central_sync,exchange_sync,market_sync}.py; gb_backend/brokers/{dhan,upstox}; gb_backend/market_data/
-- UI/API/persistence integration: backend/pg_migrations/market/; builder/src_py/{84f_datamgr,84g_data_center,90z_db_first}.py; builder/ui/js/47b_data_center.js; desk admin markup/client
-- Existing test anchors: backend/test_*ingest.py; test_central_sync.py; pg_market_ci.py; pg_index_minutes_ci.py; pg_runtime_ci.py
-- Remaining acceptance boundary: Full data coverage/provenance, adjusted prices and live entitlements need actual archives/account evidence; do not claim from fixtures.
-
-### GB-02
-
-- Canonical source: backend/gb_backend/ai/{instrument_research,advanced_scan,scan_receipts,research_evidence,prepared_math}.py; database/pg_market.py; builder/src_py/84b_scanner.py
-- UI/API/persistence integration: backend/gb_backend/web/{desk_instrument_view.py,desk/research.py}; builder/ui/js/{54_scanner,85_home,93_stock}.js; core_031 saved scans
-- Existing test anchors: backend/test_advanced_scan.py; test_scan_receipts.py; test_research_evidence.py; pg_market_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: Advanced scanner expression/strategy/as-of contract, real availability, cross-surface evidence; #172 comparative research pending.
-
-### GB-03
-
-- Canonical source: backend/gb_backend/ai/{workspace_research,lab_layout,lab_analytics,research_sheet,research_evidence,prepared_math}.py; database/pg_market.py
-- UI/API/persistence integration: backend/gb_backend/web/desk/{lab_dock,lab_tools,research}.py; core_030/032; desk_identity_api.py
-- Existing test anchors: backend/test_lab_layout.py; test_lab_analytics_sheet.py; test_workspace_research.py; pg_market_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: Registry, typed overrides, persistence, rich notes/sheet, datasets/scenarios/replay and project sharing need full acceptance, not merely visible panels.
-
-### GB-04
-
-- Canonical source: backend/gb_backend/ai/{research_evidence,research_risk,lab_analytics}.py; builder/src_py/{20_indicators,70_selling,84d_alerts_engine,90e_ai_portfolio}.py
-- UI/API/persistence integration: backend/gb_backend/web/desk/{lab_dock,lab_tools,research}.py; desk chart; builder/ui/js/89_alerts.js
-- Existing test anchors: backend/test_research_evidence.py; test_lab_analytics_sheet.py; test_research_risk.py; pg_market_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: Separate mathematical model and observed depth/market evidence; #172 capital stress and relative research pending.
-
-### GB-05
-
-- Canonical source: backend/gb_backend/ai/lab_analytics.py; builder/src_py/70_selling.py; gb_backend/brokers/{dhan,groww,kotak}; database/pg_market.py
-- UI/API/persistence integration: backend/gb_backend/web/desk/{lab_tools,lab_dock}.py; existing option chain, Builder, chart and GB AI adapters
-- Existing test anchors: backend/test_lab_analytics_sheet.py; test_dhan_ingest.py; test_groww_quotes via existing provider suites; pg_market_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: Actual chain premiums/OI/history and term/skew require verified timestamps and contract identity; model calculators do not certify observed parity.
-
-### GB-06
-
-- Canonical source: backend/gb_backend/market_data/{chart_sessions,observation_candles,observation_gaps,live_tick_cache}.py; workspace/charts.py; builder/src_py/{94_charts,97_livechart}.py
-- UI/API/persistence integration: backend/gb_backend/web/{desk_chart_view,desk_instrument_view}.py; builder/ui/js/{56_mchart,80_livechart,34_tradechart}.js; core_026
-- Existing test anchors: backend/test_chart_sessions.py; test_chart_reconnect.py; test_pg_paper_checkpoint_chart.py; pg_workspace_browser.py; dashboard_browser.py
-- Remaining acceptance boundary: Unify renderer contracts, marker evidence, timeframe, drawing remap, bounded measured paint and actual feed/device gates.
-
-### GB-07
-
-- Canonical source: backend/gb_backend/ai/gb_ai*.py; builder/src_py/90[a-h]_*.py; 80_copilot.py
-- UI/API/persistence integration: backend/gb_backend/web/desk_gb_ai.py; builder/ui/js/{60_ai,61_ai_v4,64_screenai,65_ai_inline}.js; core_011 and identity chat/memory
-- Existing test anchors: backend/test_gb_ai*.py; pg_market_ci.py; pg_runtime_ci.py; dashboard_browser.py
-- Remaining acceptance boundary: One router and context contract; don't delete tested math; chart vision needs real screenshot plus matching observations, no fabricated indicators.
-
-### GB-08
-
-- Canonical source: builder/src_py/{20_indicators,30_conditions,40_settings,60_engine,70_selling,95_presets}.py; backend/gb_backend/strategy/{pg_strategy_library,revision_review}.py
-- UI/API/persistence integration: builder/ui/js/{10_build,45_library,50_sell_lab}.js; core_020/023; desk strategy routes
-- Existing test anchors: backend/test_payoff_workspace_ui.js; test_strategy_dispatch.py; test_private_builder.py; pg_workspace_ci.py; dashboard_browser.py
-- Remaining acceptance boundary: Complete exact multi-leg rules, dynamic strike/expiry and payoff; retain saved immutable revisions; rebuild canonical generated files.
-
-### GB-09
-
-- Canonical source: builder/src_py/{10_data,50_stats,60_engine,70_selling,98d_jobs_server}.py; backend/gb_backend/ai/gb_ai_validation.py
-- UI/API/persistence integration: builder/ui/js/{20_jobs,30_results,31_results_tabs,32_analytics,34_tradechart,40_tune}.js
-- Existing test anchors: backend/test_paper_integrity.py; test_shared_paper_minutes.py; test_gb_ai_validation.py; dashboard_browser.py
-- Remaining acceptance boundary: Historical data bounds, replay and reproducible export; liquidity evidence never changes trades.
-
-### GB-10
-
-- Canonical source: backend/gb_backend/strategy/{pg_paper_start,pg_paper_checkpoints,strategy_dispatch}.py; execution/; workspace/{trading,execution,run_diagnostics}.py; builder/src_py/98{a_paper_core,aa_replay_recovery,c_paper_run}.py
-- UI/API/persistence integration: backend/pg_migrations/core/013–025; desk routes/client; builder/ui/js/{70_paper,72_paper_page}.js
-- Existing test anchors: backend/test_*execution*.py; test_strategy_dispatch.py; test_order_intents.py; test_live_reconciliation.py; pg_runtime_ci.py; pg_workspace_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: One evaluator; adapters only; actual live orders remain gated and separately authorized.
-
-### GB-11
-
-- Canonical source: backend/gb_backend/brokers/; security/{broker_vault,credential_vault}.py; workspace/{accounts,groww,kotak,portfolio}.py
-- UI/API/persistence integration: builder/ui/js/{88_profile,88a_broker_fields,91a_broker_data_settings,92_profilepage}.js; desk client; core_008/009/010/012
-- Existing test anchors: backend/test_broker_session_policy.py; test_routing_preferences.py; test_credential_vault.py; provider tests; pg_workspace_ci.py
-- Remaining acceptance boundary: Independent route roles, daily session reuse and verified provider capabilities; no permanent pairing or fallback.
-
-### GB-12
-
-- Canonical source: backend/gb_backend/database/pg_identity.py; security/desk_auth.py; workspace/facade.py; web/desk_identity_api.py
-- UI/API/persistence integration: backend/gb_backend/web/desk/{markup,client,routes}.py; core identity/private schema and scoped grants
-- Existing test anchors: backend/pg_identity_ci.py; pg_workspace_ci.py; pg_runtime_ci.py; pg_workspace_browser.py
-- Remaining acceptance boundary: Selective categories, admin-only data, private audits and restore rehearsal remain explicit.
-
-### GB-13
-
-- Canonical source: backend/gb_backend/web/desk/{quick_nav,client,styles,routes}.py; ai/prepared_math.py; builder/ui/js/{00_core,75_tabs,76_shell,99_init}.js
-- UI/API/persistence integration: builder/ui/css/; flutter_app/lib/{main,local_api,builder_launcher}.dart; builder/make.py; .github/workflows/
-- Existing test anchors: backend/dashboard_browser.py; pg_workspace_browser.py; test_prepared_math.py; flutter_app/test/widget_test.dart
-- Remaining acceptance boundary: One route graph, bounded login/viewport preloading, no private speculation, measured Termux/Android 60FPS and release provenance.
-
-### GB-14
-
-- Canonical source: backend/gb_backend/database/pg_identity.py; workspace/; reliability/guardian.py; core_027
-- UI/API/persistence integration: backend/gb_backend/web/desk/{markup,client}.py; flutter_app/lib/main.dart
-- Existing test anchors: backend/pg_workspace_ci.py; pg_workspace_browser.py; flutter_app/test/widget_test.dart
-- Remaining acceptance boundary: Durable source event delivery, prefs/quiet hours, Android background permission and lock-screen safety.
-
-### GB-15
-
-- Canonical source: backend/gb_backend/reliability/stress.py; execution/execution_safety.py; market_data/; workspace/execution.py
-- UI/API/persistence integration: desk admin and notification views; existing risk policies
-- Existing test anchors: backend/test_guardian_stress.py; test_execution_safety.py; pg_workspace_ci.py
-- Remaining acceptance boundary: Verified source and account exposure, replay and latency, alert-only default, no automatic flattening.
-
-### GB-16
-
-- Canonical source: backend/gb_backend/reliability/{guardian,heartbeat,watchdog,stress}.py; database/pg_identity.py
-- UI/API/persistence integration: core_028/029; desk admin markup/client; Termux service launch
-- Existing test anchors: backend/test_guardian_stress.py; pg_workspace_ci.py; pg_workspace_browser.py; test_deploy_check.py
-- Remaining acceptance boundary: Independent observer, bounded recovery and escalation; physical reboot/Doze/network and fault injection still required.
-
-## Exact feature work queue (all 181 IDs, once each)
-
-### A — Runtime foundation, authorization and data reliability
-
-- GB-01-01 — open; audit source then implement/test missing criteria — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
-- GB-01-02 — open; audit source then implement/test missing criteria — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
-- GB-01-03 — open; audit source then implement/test missing criteria — Historical spot/index candles with verified session calendar and gaps.
-- GB-01-04 — open; audit source then implement/test missing criteria — Historical futures price, volume and OI.
-- GB-01-05 — open; audit source then implement/test missing criteria — Dhan expired options history with contract/expiry/strike/lot metadata.
-- GB-01-06 — open; audit source then implement/test missing criteria — Financial statements: income, balance sheet and cash flow with filing dates.
-- GB-01-07 — open; audit source then implement/test missing criteria — Fundamentals, valuation ratios and historical shareholding filings.
-- GB-01-08 — open; audit source then implement/test missing criteria — Corporate actions, earnings, announcements and events.
-- GB-01-09 — open; audit source then implement/test missing criteria — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
-- GB-01-10 — open; audit source then implement/test missing criteria — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
-- GB-01-11 — open; audit source then implement/test missing criteria — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
-- GB-01-12 — open; audit source then implement/test missing criteria — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
-- GB-11-01 — open; audit source then implement/test missing criteria — Six extensible broker slots; Dhan, Upstox, Kotak Neo, Groww and two reserved slots.
-- GB-11-02 — open; audit source then implement/test missing criteria — Owner-authorized independent account selection with per-strategy overrides; no hardcoded pairing or silent fallback.
-- GB-11-03 — open; audit source then implement/test missing criteria — Encrypted account-scoped credential vault and broker-rule-compliant built-in TOTP.
-- GB-11-04 — open; audit source then implement/test missing criteria — Daily/expiry-based connection reuse; no repeated authentication on normal app login; safe renewal and reconciliation.
-- GB-11-05 — open; audit source then implement/test missing criteria — Dhan account/catalog/feed/portfolio and certified order adapter integration.
-- GB-11-06 — open; audit source then implement/test missing criteria — Upstox account/catalog/feed/portfolio and certified order adapter integration.
-- GB-11-07 — open; audit source then implement/test missing criteria — Kotak account identity/session/catalog/feed/portfolio and certified order adapter integration.
-- GB-11-08 — open; audit source then implement/test missing criteria — Groww account/catalog/feed/portfolio and certified order adapter integration.
-- GB-11-09 — open; audit source then implement/test missing criteria — Unified multi-broker portfolio, holdings, positions, orders, trades and margins with source/completeness.
-- GB-11-10 — open; audit source then implement/test missing criteria — Real broker evidence and permitted account-specific tests; no real-money test order from development request alone.
-- GB-12-01 — verified at baseline — Invite/login/signup, owner/trader/admin permissions and default-private owner isolation.
-- GB-12-02 — open; audit source then implement/test missing criteria — Profile sharing toggle, searchable recipient and category selection with revoke controls.
-- GB-12-03 — verified at baseline — Private user research, strategies, runs and AI data isolated; sharing permission tests.
-- GB-12-04 — open; audit source then implement/test missing criteria — Admin Control Centre for community, user permissions, data and broker administration.
-- GB-12-05 — open; audit source then implement/test missing criteria — Central Data Centre only in admin; ordinary Profile for authorized accounts and user settings.
-- GB-12-06 — open; audit source then implement/test missing criteria — Full Blind Market Research admin controls and research evidence audit.
-- GB-12-07 — open; audit source then implement/test missing criteria — System health, storage, sync status, execution monitoring and audit logs.
-- GB-12-08 — open; audit source then implement/test missing criteria — Security review, trusted local/TLS deployment, secrets protection, backups and restore rehearsal.
-- GB-16-01 — open; audit source then implement/test missing criteria — One server-owned independent supervisory service, intended to observe the whole running system 24x7, across app close/logout and trading/non-trading hours; register service heartbeat, liveness/readiness, schedule and dependencies. Detect absent supervisor via independent watchdog and external heartbeat where configured; no promise of uptime when device/network/power is unavailable.
-- GB-16-02 — open; audit source then implement/test missing criteria — Observe APIs, worker/task loops, market feed, data ingestion, database, cache, storage, memory/CPU, network, authentication/session, broker adapters, execution ledger, strategy runners, backtest, chart, notification and GB AI/LLM dependencies through existing domain health hooks.
-- GB-16-03 — open; audit source then implement/test missing criteria — Detect exceptions, timeouts, failed/stuck jobs, deadlocks/heartbeat loss, stale or missing data, inconsistent state, duplicate work, reconciliation discrepancies, performance degradation, configuration drift and invariant breaches; distinguish scheduled inactivity and upstream/provider outages from faults.
-- GB-16-04 — open; audit source then implement/test missing criteria — Use structured redacted logs, metrics, trace/correlation IDs and durable incident journal in PostgreSQL; restrict private run/account details by permission; never collect secrets, tokens, TOTP, passwords or unredacted broker payloads.
-- GB-16-05 — open; audit source then implement/test missing criteria — Classify severity, affected scope, first/last seen, frequency and likely cause with evidence; correlate repeated events into one incident and avoid notification storms; show diagnosis confidence and unresolved root causes.
-- GB-16-06 — open; audit source then implement/test missing criteria — Apply only approved bounded deterministic self-healing playbooks: restart isolated failed workers, reconnect approved feeds, retry idempotent jobs, resume missing-data fetch, invalidate safe caches and recover from confirmed checkpoints with locks, backoff, retry budgets and circuit breakers.
-- GB-16-07 — open; audit source then implement/test missing criteria — Before and after recovery check dependencies, data integrity, ownership, leases, run/checkpoint version and relevant invariants; validate actual health and reconciliation, record outcome, roll back safe reversible changes when supported; otherwise isolate or escalate.
-- GB-16-08 — open; audit source then implement/test missing criteria — Trading safety: on unknown order/fill state, stale or inconsistent feed, or ownership/risk mismatch, fence unsafe actions and reconcile using exact account/run and broker evidence. Never retry uncertain mutations, fabricate fills, auto-enable Live, change strategy parameters, force exits or bypass risk controls.
-- GB-16-09 — open; audit source then implement/test missing criteria — Never automatically rewrite production source, deploy unreviewed patches, alter security permissions, delete data, reset ledgers or run destructive migrations. Code defects and uncertain repairs produce an admin incident with proposed patch/evidence for reviewed tests and deployment.
-- GB-16-10 — open; audit source then implement/test missing criteria — Admin Reliability Centre: live service topology/status, uptime and heartbeat age, incidents, severity, root-cause evidence, recovery attempts, unresolved issues, resource graphs, logs and action history; authorized acknowledge/assign/resolve and disable individual recovery playbooks.
-- GB-16-11 — open; audit source then implement/test missing criteria — Report each significant incident and recovery result to authorized admin through notification centre, with critical immediate escalation, recurrence and unresolved incident reminders, plus daily system health/reliability summary and audit trail.
-- GB-16-12 — open; audit source then implement/test missing criteria — Retain observation and incident state across process restarts; use resource-bounded sampling, retention and independent watchdog; test Termux/Android background, Doze, reboot, power/network loss, and external monitor if needed for genuine continuous observation.
-- GB-16-13 — open; audit source then implement/test missing criteria — Fault-injection and integration acceptance: crashed worker, blocked scheduler, database outage, stale feed, disk pressure, token expiry, broker timeout/unknown order, duplicate event, supervisor death and failed recovery; verify safe actions, bounded retries, no order duplication, permissions and admin delivery.
-
-### B — Canonical market mathematics, chart and AI adapters
-
-- GB-02-01 — open; audit source then implement/test missing criteria — Market overview: indices, breadth, sectors, watchlists and verified market status.
-- GB-02-02 — verified at baseline — Instrument Home compact desktop and responsive mobile with identity, price, source and historical chart.
-- GB-02-03 — open; audit source then implement/test missing criteria — Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
-- GB-02-04 — verified at baseline — Market scanner with reproducible filters, saved criteria and source timestamps.
-- GB-02-05 — verified research-tool scope; see merged #180 evidence — Reverse Market Search Engine in Screener and Workspace; query by observed behavior and return matching instruments with evidence.
-- GB-02-06 — open; audit source then implement/test missing criteria — Multi-Dimensional Market Relationship in Instrument Home and Workspace; aligned timestamps, correlation, lead/lag and caveats.
-- GB-02-07 — open; audit source then implement/test missing criteria — Historical Market DNA Matching in Instrument Home and Workspace; similarity, sample size, out-of-sample checks and uncertainty.
-- GB-02-08 — open; audit source then implement/test missing criteria — Relative Strength Matrix and comparative instrument/sector analysis.
-- GB-02-09 — verified research-tool scope; see merged #180 evidence — Chartink-style Advanced Search in Screener: visual editable condition rows and nested AND/OR groups, field/indicator/function or number operands, arithmetic expressions, comparison and crossover operators, configurable lookback offsets, timeframes and indicator parameters (including Close, Bollinger Bands, RSI, ADX and MACD); add/clone/disable/remove conditions; optional GB AI prompt-to-filter drafts must be reviewable before execution. Reuse shared strategy/indicator mathematics and validate input; explicitly distinguish unavailable data.
-- GB-02-10 — verified; see merged #178 acceptance evidence — Owner-scoped Saved Scans: named reusable searches, editable filters, immutable saved revisions, tags, duplicate/re-run/delete or archive, selected instrument universe and timeframe, columns/sort settings and historical/current mode; restore exact saved criteria across sessions using PostgreSQL. Scan saving is distinct from saving a runnable trading strategy.
-- GB-02-11 — open; audit source then implement/test missing criteria — Strategy Library Setup Search: select an authorized saved strategy revision and scan the eligible instrument universe for instruments where its actual configured entry setup occurs; use the existing normalized strategy condition engine with exact case, leg, timeframe, session window, instrument/contract mapping and required inputs. Do not substitute a different setup or silently ignore conditions. Show matched case/rules, occurrence time, instrument identity and evidence; distinguish match, no match and unavailable/unsupported mapping. Multi-leg or option setups require contract/expiry/strike data where the rules depend on them. Scan-only: no strategy run, broker order or optimizer.
-- GB-02-12 — open; audit source then implement/test missing criteria — Historical scan / Backtest History: run the same saved scan or strategy setup against available historical observations with an explicit range, as-of semantics and coverage; selectable history bars or dates open matching instruments and exact filter evidence. Distinguish historical setup occurrences from hypothetical or actual trade results; no look-ahead, survivorship or fill guarantee.
-- GB-02-13 — open; audit source then implement/test missing criteria — Advanced scan results workspace: searchable/sortable result table, configurable columns, pagination, symbol/sector/price/change/volume and matched indicator values when available, instrument/Workspace drilldown, CSV/Excel export, and optional alert creation from the exact saved scan via the existing scoped alert engine. Report scanned, matched, not matched and unknown counts with source timestamps and coverage.
-- GB-04-01 — open; audit source then implement/test missing criteria — Universal Price Mapping and Market Equation Workbench.
-- GB-04-02 — open; audit source then implement/test missing criteria — Interactive Mathematical Drawing Tools on existing chart.
-- GB-04-03 — verified research-tool scope; see merged #180 evidence — Order Flow and Market Impact Calculator (verified depth/trades or explicitly unavailable).
-- GB-04-04 — verified research-tool scope; see merged #180 evidence — Market Probability Distribution with calibration and uncertainty.
-- GB-04-05 — open; audit source then implement/test missing criteria — Synthetic Instrument and Options Straddle Chart.
-- GB-04-06 — verified at baseline — Option Premium Decomposition.
-- GB-04-07 — verified research-tool scope; see merged #180 evidence — Forward Curve, IV Term Structure and Volatility Skew.
-- GB-04-08 — open; audit source then implement/test missing criteria — Options Exposure Map and Put-Call Parity Monitor.
-- GB-04-09 — open; audit source then implement/test missing criteria — Earnings Intelligence and Valuation Band Chart.
-- GB-04-10 — open; audit source then implement/test missing criteria — Market Event Replay.
-- GB-04-11 — open; audit source then implement/test missing criteria — Transaction Cost Engine and Execution Quality Analytics.
-- GB-04-12 — open; audit source then implement/test missing criteria — Capital Stress Test.
-- GB-04-13 — open; audit source then implement/test missing criteria — Universal Alert Engine with owner scope and verified trigger evidence.
-- GB-05-01 — open; audit source then implement/test missing criteria — Options chain and futures analytics with exact contract identity, expiry, lot, tick and source time.
-- GB-05-02 — verified at baseline — LTP Calculator and Reverse LTP Calculator with explicit model assumptions.
-- GB-05-03 — open; audit source then implement/test missing criteria — Options-derived support/resistance and conditional reversal research.
-- GB-05-04 — open; audit source then implement/test missing criteria — Dynamic OI and OI Timeflow.
-- GB-05-05 — verified at baseline — Premium decay, Greeks Lab (delta/gamma/theta/vega/rho) and IV Simulator.
-- GB-05-06 — verified research-tool scope; see merged #180 evidence — Strike comparison and expiry intelligence.
-- GB-05-07 — open; audit source then implement/test missing criteria — Historical LTP Replay and calculation-versus-observed accuracy research.
-- GB-05-08 — verified at baseline — Multi-leg premium/Greeks calculator.
-- GB-05-09 — open; audit source then implement/test missing criteria — Integrate LTP intelligence into Options Chain, Derivatives Analytics, Instrument Home, existing Advanced Chart, Workspace, Strategy Studio and GB AI.
-- GB-06-01 — open; audit source then implement/test missing criteria — One shared chart engine with verified instrument identity, history and live feed.
-- GB-06-02 — open; audit source then implement/test missing criteria — Multi-timeframe/multi-chart layouts, overlays, indicators, custom studies and saved drawings.
-- GB-06-03 — open; audit source then implement/test missing criteria — Comparative and synthetic charts, option straddle charts.
-- GB-06-04 — open; audit source then implement/test missing criteria — Volume profile, OI, Greeks and IV overlays when data is available.
-- GB-06-05 — open; audit source then implement/test missing criteria — Market replay, backtest trade visualization and historical data loading.
-- GB-06-06 — open; audit source then implement/test missing criteria — Show Trades on Chart for every Paper/Live run; exact run, mode, data account, actual/simulated per-leg markers, times, prices and quantities.
-- GB-06-07 — open; audit source then implement/test missing criteria — Market X-Ray and GB AI analysis overlays.
-- GB-06-08 — open; audit source then implement/test missing criteria — Screenshot, fullscreen, undo/redo and saved layouts; responsive input and viewport testing.
-- GB-06-09 — open; audit source then implement/test missing criteria — Use existing normalized PostgreSQL minute history and authorized live tick stream as a shared market-data foundation; session-aware deterministic timeframe aggregation, explicit gaps, incremental updates, bounded cache and provenance; no broker/database roundtrip on warm timeframe switch.
-- GB-06-10 — open; audit source then implement/test missing criteria — Persistent per-pane chart instance and separate data/geometry, indicator, drawing, trade-marker and interaction layers; share indicator math and renderer across chart consumers; GPU-accelerated Canvas/WebGL where practical, with measured fallback.
-- GB-06-11 — open; audit source then implement/test missing criteria — Live chart paint target 100 ms (up to ten market-driven paints/sec when new observations arrive); coalesce latest validated snapshot without delaying backend tick, strategy or risk processing; use bounded authorized delta transport, no fabricated prices, report actual source/update latency.
-- GB-06-12 — open; audit source then implement/test missing criteria — Timestamp/price anchored drawings and user-scoped layout persistence; exact coordinate remapping across timeframes, pan, zoom, resize, session gaps and replay.
-- GB-06-13 — open; audit source then implement/test missing criteria — Warm instrument preloading, lazy history, bounded cache and device resources; measure p50/p95/p99 delivery/render latency, smooth 60 FPS where supported, verify warm switch without network wait and Android responsiveness.
-- GB-07-01 — open; audit source then implement/test missing criteria — One user-facing GB AI + LLM integration, no duplicate advisor/assistant; reconcile legacy V4/V5 labels without deleting useful verified engines.
-- GB-07-02 — verified at baseline — Reuse existing quant, structure, regime, risk, validation, walk-forward and journal components.
-- GB-07-03 — open; audit source then implement/test missing criteria — GB AI Home and contextual access inside Workspace, Instrument Home, chart and strategy analysis.
-- GB-07-04 — open; audit source then implement/test missing criteria — Connect research engines and mathematical tools; show methods, sources and limitations.
-- GB-07-05 — open; audit source then implement/test missing criteria — Chart Vision: accept a clean raw candlestick screenshot without user drawings or indicators.
-- GB-07-06 — open; audit source then implement/test missing criteria — Derive structure independently, generate own chart annotations and calculate indicators only from verified matching market data.
-- GB-07-07 — open; audit source then implement/test missing criteria — Conditional entry/exit/invalidation/risk analysis, explicit uncertainty and unavailable evidence; never invent indicator values.
-- GB-07-08 — open; audit source then implement/test missing criteria — User-scoped memory, chat history, research context, explicit privacy and isolation.
-- GB-07-09 — open; audit source then implement/test missing criteria — LLM/Hey GB interface with owner context and no unauthorized execution or data disclosure.
-
-### C — Research Workspace, Strategy Studio and Backtest
-
-- GB-03-01 — verified at baseline — One authenticated responsive Workspace with expandable panels, shared chart, selected instrument, timeframe and evidence context.
-- GB-03-02 — verified at baseline — Technical & Trend Genesis Engine: trend/structure, support/resistance, momentum, breakout and indicator mathematics.
-- GB-03-03 — open; audit source then implement/test missing criteria — Fundamental & Financial Engine: statements, valuation, earnings, cash flow, debt, profitability and ownership.
-- GB-03-04 — open; audit source then implement/test missing criteria — Volume & Liquidity Engine: relative volume, volume profile, available order flow/depth, coverage and unknowns.
-- GB-03-05 — verified at baseline — Time & Cycle Engine: intraday time distributions, seasonality, cycles and periodicity with sample-size and multiple-testing caveats.
-- GB-03-06 — verified at baseline — Volatility & Regime Engine: realized/available implied volatility, expansion/contraction, distributions and regimes.
-- GB-03-07 — verified at baseline — Master Research Fusion: combine five independent raw-data engines without using a trading strategy as input.
-- GB-03-08 — open; audit source then implement/test missing criteria — Market Microscope, Market Telescope, Instrument DNA, relationship heatmap and historical timeline.
-- GB-03-09 — verified; see merged #178 acceptance evidence — Market X-Ray integrated in Workspace chart with drill-down and evidence provenance.
-- GB-03-10 — verified at baseline — Market Movement Decomposition in Workspace; clickable contribution percentages open calculations, evidence, unexplained residual and attribution caveats.
-- GB-03-11 — open; audit source then implement/test missing criteria — Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
-- GB-03-12 — open; audit source then implement/test missing criteria — Research Library: owner-scoped saved research, immutable evidence snapshot, timestamps, retrieval and selective sharing.
-- GB-03-13 — verified at baseline — Research Export Engine: reproducible reports with data sources, methods and uncertainty.
-- GB-03-14 — open; audit source then implement/test missing criteria — Modular Research Workspace, not stock-only: one authenticated Tool Palette/Toolbox containing Stock/Instrument Research, Options Strategy Research, Stock Portfolio Research and existing research/chart tools; drag a chosen tool into an available Workspace dock/slot to open a functional panel on the same page. Support drag/drop placement, moving, resizing, closing, and a tap-to-add/select-slot alternative on touch devices; responsive layout without duplicate engines.
-- GB-03-15 — verified research-tool scope; see merged #180 evidence — Docked research tools inherit the current typed Lab master selection by default, including newly added tools; each has a context header, evidence and loading/error/unknown states. Explicitly pinned or independently overridden tools retain their own context and display that override. No silent propagation across Labs. Multiple tool instances can coexist; reuse canonical chart and data/math engines.
-- GB-03-16 — open; audit source then implement/test missing criteria — Options Strategy Research Lab: top master contract selector for underlying, expiry, verified CE/PE strike/contracts and observed premium, with explicit Buy/Sell, lots, hedge roles and research entry premium as needed; import authorized saved strategy revisions or research-only drafts. All compatible added tools inherit exact selected contracts/legs; per-leg views and signed basket payoff/Greeks, premium, scenario/stress, historical setup and outcomes where verified derivatives data permits. Unresolved mappings and missing inputs are explicit. Reuse existing engines; no Paper/Live start or orders.
-- GB-03-17 — open; audit source then implement/test missing criteria — Stock Portfolio Research Lab: top Add to Portfolio selector for authorized saved portfolio, read-only holdings or research-only stock basket, with selected instrument list, quantities/weights, remove and optional benchmark. All compatible tools inherit the same selected basket automatically; per-instrument tools select only members and aggregate tools consume whole basket. Analyze allocation, sector concentration, historical performance, correlation, volatility, drawdown, diversification and scenario/stress with explicit assumptions and coverage. Actual holdings remain read-only; no automatic rebalance or orders.
-- GB-03-18 — open; audit source then implement/test missing criteria — User-owned Workspace layouts: persist dock/slot positions, panel sizes, tool instances and approved research selections in PostgreSQL; save/restore named layouts and reopen on another authenticated session/device. Keep panel data private by default, validate tool IDs/permissions on restore, and never store credentials or trigger trading; test multi-tool desktop, Android touch/tap placement and responsive restore.
-- GB-03-19 — open; audit source then implement/test missing criteria — Universal Green Bull Tool Registry: expose every existing authorized user-facing Green Bull engine, research view, chart, screener, mathematical calculator and analytics capability as a searchable categorized Toolbox item, including sections GB-04/05/06/07/08/09. One typed adapter per canonical tool; no parallel engines, dummy widgets or client-side credential access. Unsupported/admin-only tools remain explicitly gated; tool catalogue declares availability, dependencies, context types, permissions, data freshness and resource budget. Blank canvas mounts only user-added tools.
-- GB-03-20 — open; audit source then implement/test missing criteria — Multi-Workspace shell and adaptive docking: named tabs/projects, blank canvas plus optional equity/options/portfolio/custom templates, persistent top Lab master selection, snap grid, split panes, drag/drop, resize, reorder, collapse, maximize/fullscreen, undo/redo placement, keyboard and Android touch controls, responsive stacked mode. Templates opt-in; stable tool and Workspace IDs; new tools inherit current Lab selection, explicit local overrides allowed. Closing a panel never stops a server trading run.
-- GB-03-21 — open; audit source then implement/test missing criteria — Typed Research Context Bus: default Lab-level publish/subscribe for master selection (instrument/contract, strategy revision, portfolio/weights, timeframe, as-of, scenario); compatible tools automatically inherit current context on mount and refresh on revision change. Explicit named linked groups, follow/unlink/pin/override, validated types and units, generation fences, cycle prevention, deterministic propagation and shared subscription reuse. Separate Labs stay isolated; incompatible tools show unavailable inputs. Notes/sheets use explicit references without overwriting authored content.
-- GB-03-22 — open; audit source then implement/test missing criteria — Scenario Lab and comparison boards: independent baseline and what-if branches for equity (price/earnings/valuation/volume), options (spot, IV, DTE, rates, strike, quantity, costs), portfolio (weights, shocks, cash, correlation, rebalancing assumptions); synchronized comparisons, waterfall/sensitivity tables and heatmaps where inputs support them. Every scenario has explicit assumptions, source timestamps, model limitations and immutable version; no automatic optimizer, forecast guarantee, actual-holdings mutation or trading side effect.
-- GB-03-23 — open; audit source then implement/test missing criteria — Research Notebook / Notepad tool: plain text and rich structured research notes, headings, checklists, tables, tags, hypotheses, evidence and decision journal; link exact instrument, chart interval/drawing, strategy revision, scan match, run read-only receipt and research snapshot through permission-checked IDs, timestamps and citations. Markdown sanitized, bounded attachments, private autosave, revision conflicts/history, search and export; no script execution or broker secrets.
-- GB-03-24 — open; audit source then implement/test missing criteria — Research Spreadsheet tool: Excel-like editable grid with named sheets/ranges, cell references, safe allowlisted arithmetic/statistical/financial formulas, validation, formatting, filter/sort, fill, undo/redo, charts, CSV/XLSX import/export, formula dependency graph and cycle/error handling. GB functions such as GB.PRICE/GB.RSI/GB.IV use canonical authorized data/math adapters with units, as-of and provenance, return explicit unavailable errors, and permit pin-to-snapshot vs refresh. Bound sheet sizes, formula complexity and import size; disable macros, arbitrary code, external links and formula injection. No spreadsheet formula can submit orders or edit authoritative portfolios.
-- GB-03-25 — open; audit source then implement/test missing criteria — Cross-tool Data Workbench: user explicitly maps a selected scan result, table, calculated series, chart selection or research evidence to a typed dataset/range in another tool; read-only reference or immutable copy, filter/pivot/group, calculated columns, correlation tables, charts and linked highlights. Trace each derived cell/result to source/version/assumptions, enforce data visibility and units, handle stale/missing rows; no implicit writes back to source systems.
-- GB-03-26 — open; audit source then implement/test missing criteria — Research Timeline, Replay and snapshots: common explicit historical clock for selected linked panels, pause/step/seek over available observations, pin comparisons, capture research checkpoint with exact inputs/layout/tool revisions and evidence hashes; reopen without substituting current market data. Point-in-time claims require verified acquisition/effective dates, calendar and coverage. Live and historical/simulated panels have unmistakable labels; no replay-to-order route.
-- GB-03-27 — open; audit source then implement/test missing criteria — GB AI Workspace Copilot: analyze only user-authorized active/selected tool evidence, summarize conflicts/unknowns, propose notes, formulas, charts, tool selections and scenario changes with citations and reviewable diffs; user explicitly applies changes. Keep single existing GB AI and memory isolation. No automatic strategy optimization, fabricated values, secret access or live trade action; defend against instructions embedded in imported notes/tables.
-- GB-03-28 — open; audit source then implement/test missing criteria — Workspace project management and collaboration: owner-scoped named projects with notes, sheets, layouts, scenarios, linked research snapshots, search/tags/favorites, autosave with optimistic revisions, named checkpoints and recoverable history; export reproducible project/report package with provenance; share only explicitly selected authorized artifacts read-only via existing sharing model, revocable and audited. Never include credentials, private broker payloads, hidden tools or unauthorized user data.
-- GB-03-29 — open; audit source then implement/test missing criteria — Premium responsive Workspace design system: consistent existing Green Bull theme, compact financial tables, contextual tool headers/menus, command palette and keyboard shortcuts, mobile tap-to-add and focus mode, accessible contrast/touch targets, skeleton/loading/empty/stale/error states, lightweight meaningful motion and reduced-motion support; chart/table virtualization, lazy mounting, bounded cache, deduplicated subscriptions and disposal of inactive tools. Measure real desktop/mobile frame time, memory and interaction latency; no fabricated performance claims.
-- GB-03-30 — open; audit source then implement/test missing criteria — End-to-end modular Workspace acceptance: demonstrate stock, options multi-leg and portfolio projects with different master selections and tools. Add/remove selections and verify all compatible existing/new tools receive the same exact context revision, aggregate/per-member and signed leg semantics, explicit pinned overrides and incompatible/missing inputs. Verify no cross-Lab changes, stale responses or order effects; link evidence to notes/spreadsheet, formula/provenance and scenario reproducibility, save/restore, user isolation, mobile touch/desktop drag, network loss, revocation, resource cleanup and applicable device evidence before ticking.
-- GB-08-01 — open; audit source then implement/test missing criteria — Advanced strategy builder supporting equity/index/futures/options where mapped data is available.
-- GB-08-02 — open; audit source then implement/test missing criteria — Multi-leg CE+PE and Buy+Sell baskets, fixed strike and hedges.
-- GB-08-03 — open; audit source then implement/test missing criteria — ATM/ITM/OTM, delta and premium based strike selection.
-- GB-08-04 — open; audit source then implement/test missing criteria — Current/next/selected expiry and cross-expiry legs.
-- GB-08-05 — open; audit source then implement/test missing criteria — Price, indicator, volume, time and nested logical entry/exit rules.
-- GB-08-06 — open; audit source then implement/test missing criteria — Entry start and end time, timed/conditional exit, per-leg SL/TP and trailing.
-- GB-08-07 — open; audit source then implement/test missing criteria — Combined basket P&L/SL/TP/trailing, sizing, partial booking, re-entry and dynamic adjustment.
-- GB-08-08 — open; audit source then implement/test missing criteria — Payoff chart for every strategy, current expiry fetched by default with user override; modeled versus actual marks distinct.
-- GB-08-09 — verified at baseline — Saved Strategy Vault/Library with immutable revisions, unique numeric sharing codes and independent private imports.
-- GB-08-10 — verified at baseline — Start Paper/Live only from explicitly saved authorized revision, freeze configuration for run; drafts allowed in backtest.
-- GB-08-11 — verified at baseline — Remove standalone Strategy Optimizer/Quant Optimizer from navigation and default workflow; no automatic profit-seeking optimization; retain scientific validation and explicit user-directed comparisons.
-- GB-09-01 — open; audit source then implement/test missing criteria — Shared strategy semantics and historical multi-leg evaluation with no look-ahead or survivorship claims.
-- GB-09-02 — open; audit source then implement/test missing criteria — Equity curve, drawdown, risk/return, performance distribution and per-leg/basket P&L.
-- GB-09-03 — open; audit source then implement/test missing criteria — Slippage, fees, transaction costs and stress scenarios.
-- GB-09-04 — verified at baseline — Daily Trade Details: entry/exit time and price, quantity/lot, leg, partial exits and source.
-- GB-09-05 — verified at baseline — Liquidity aggregate counts at top of Daily Trade Details: observed positive, observed zero, unknown; per-entry/exit evidence.
-- GB-09-06 — verified at baseline — Liquidity reporting only: no trade removal, resizing or P&L change based on evidence.
-- GB-09-07 — open; audit source then implement/test missing criteria — Historical trade replay and existing Advanced Chart markers.
-- GB-09-08 — open; audit source then implement/test missing criteria — Regime breakdown, MAE/MFE, robust scientific validation and user-directed scenario comparison.
-- GB-09-09 — open; audit source then implement/test missing criteria — Reproducible report/export, input snapshots and coverage limitations.
-
-### D — Execution, risk, notifications and final release
-
-- GB-10-01 — verified at baseline — One Trading page with Paper/Live mode selector and shared feature layout.
-- GB-10-02 — open; audit source then implement/test missing criteria — One strategy evaluator, risk and basket lifecycle; only execution adapters differ; parity tests for identical input/event fixtures.
-- GB-10-03 — open; audit source then implement/test missing criteria — Immutable owner/run/mode/account/route/revision binding and independently chosen data, backup data and execution accounts.
-- GB-10-04 — open; audit source then implement/test missing criteria — Server-owned concurrent strategy lifecycle, independent of app/logout; durable checkpoint, restart and reconciliation.
-- GB-10-05 — open; audit source then implement/test missing criteria — Paper simulated acknowledgement/fill lifecycle with realistic provenance and no real order sends.
-- GB-10-06 — open; audit source then implement/test missing criteria — Live actual order ledger with durable claim, idempotency, acknowledgement versus confirmed fill, partial fills, reject/cancel and uncertain-order recovery.
-- GB-10-07 — open; audit source then implement/test missing criteria — Full multi-leg/multi-case parity: strike selection, next expiry, partial booking, roll, hedge, SL/TP, re-entry and dynamic adjustments.
-- GB-10-08 — open; audit source then implement/test missing criteria — Exact account/instrument/tick/lot/freeze mapping, margin, depth freshness, exposure, daily loss, spread and kill switch.
-- GB-10-09 — open; audit source then implement/test missing criteria — Run monitor: orders, positions, P&L, signals, actual trades, broker errors, latency, reconciliation and emergency stop.
-- GB-10-10 — open; audit source then implement/test missing criteria — Show on Chart for each run and read-only recipient-bound expiring/revocable run sharing.
-- GB-10-11 — open; audit source then implement/test missing criteria — Actual market/account/broker certification and authorized deployment; production gates remain closed until verified.
-- GB-13-01 — open; audit source then implement/test missing criteria — Canonical navigation: Market Home, Instrument Home, Screener, Derivatives Analytics, Workspace, GB AI, Research Library, Strategy Studio, Strategy Vault, Backtest Analytics, Trading Terminal, Portfolio, Profile, Admin Control Centre. Consistent top contextual quick navigation: 4–5 relevant destination shortcuts per page, not a fixed global list; direct Backtest ↔ Builder roundtrip retains draft and result; Chart ↔ Workspace/GB AI retains authorized instrument context; responsive touch/desktop, no hidden or unauthorized destinations, no implicit execution.
-- GB-13-02 — open; audit source then implement/test missing criteria — Reuse existing authenticated desk and Builder components; no duplicate engines, obsolete visible pages or dummy production features.
-- GB-13-03 — open; audit source then implement/test missing criteria — Institutional dark/emerald visual system, responsive mobile/desktop, purposeful animation, accessible charts and states.
-- GB-13-04 — open; audit source then implement/test missing criteria — Loading, empty, stale, unauthorized, partial and error states; source and evidence labels.
-- GB-13-05 — open; audit source then implement/test missing criteria — Measured performance, bounded data reads/cache, resource use on Termux and durable service recovery. System-wide master pre-processing across all authorized domains, shared prepared snapshots, incremental dependency updates, bounded priority scheduling, revision/permission-aware caching and measured cold/warm parity and resource budgets; see system-wide contract below. Login-stage shell warm-up, authorized dashboard/menu/visible-action predictive preloading, persistent route state and measured next-frame warm navigation/60 FPS target under bounded resources; see viewport-aware contract.
-- GB-13-06 — verified at baseline — End-to-end browser tests and full integrated CI on exact source commit.
-- GB-13-07 — open; audit source then implement/test missing criteria — Physical Android/Termux test, authorized data/broker market-hour validation, signed final APK and release provenance.
-- GB-13-08 — open; audit source then implement/test missing criteria — README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
-- GB-14-01 — verified at baseline — Display a versioned risk disclaimer modal on each fresh app launch, before interactive trading access; clear acknowledgement, market risk, model/backtest limitations, real versus simulated trading and no return guarantee. Acknowledgement must not start, stop or otherwise mutate server-owned runs; retain versioned acknowledgement evidence if required.
-- GB-14-02 — verified at baseline — One notification centre with unread badge, timestamp, category, severity, read/unread state, history and deep links to authorized relevant context; responsive Android and desktop UI.
-- GB-14-03 — open; audit source then implement/test missing criteria — Deliver owner-scoped order/fill/rejection, strategy start/stop, SL/TP, risk, broker/session, data freshness, market, system and admin notices from verified events; distinguish Paper, Live and informational events.
-- GB-14-04 — open; audit source then implement/test missing criteria — Support in-app alerts and Android notification delivery when app is closed where permissions and transport permit; optional approved external channels, without sensitive credentials or private trading data on lock screen.
-- GB-14-05 — open; audit source then implement/test missing criteria — Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
-- GB-14-06 — open; audit source then implement/test missing criteria — User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
-- GB-15-01 — open; audit source then implement/test missing criteria — Central market crash/stress detector consumes verified benchmark, sector, instrument and authorized derivatives feeds; evaluate fast decline, gaps, abnormal volatility, breadth, liquidity/spread deterioration and exchange halt evidence using configurable windows and thresholds. No invented values or certainty of prediction.
-- GB-15-02 — open; audit source then implement/test missing criteria — Detect both sudden falls and adverse upside spikes relevant to short exposure; distinguish market-wide, sector, instrument and account-specific risks; label data gaps/staleness separately from genuine market events.
-- GB-15-03 — open; audit source then implement/test missing criteria — Multi-level warning / critical alerts with affected instruments/runs, observed change, source/time, threshold, evidence, uncertainty and protective status; alert users and authorized admin through the unified notification centre.
-- GB-15-04 — open; audit source then implement/test missing criteria — Connect verified stress state to existing unified execution risk gate, per-account exposure and basket risk, with explicit operator-configured policies; default alert-only until policy and provider/account authorization are verified.
-- GB-15-05 — open; audit source then implement/test missing criteria — Authorized protection may block new/increasing-risk entries and use the existing durable cancel/exit/reconciliation path only according to approved policies. Never blindly flatten, resend unknown orders, switch broker, promise fills or bypass existing gates. Preserve emergency and manual recovery paths.
-- GB-15-06 — open; audit source then implement/test missing criteria — Replay and stress-test historical crash, flash move, gap, illiquidity, false alarm, stale feed, exchange halt and broker outage; measure detection latency, false positives and delivery, verify Paper/Live policy parity and recovery before real deployment.
-
-## Immediate gate
-
-#172 Integrated 47515073522 failed the real PostgreSQL browser interaction: research table intercepted the mobile Buy/Sell button. Offline 3.11/3.13 and legacy recovery succeeded. This patch bounds research table scrolling, reserves a full-width desktop grid area, gives mobile ticket bar explicit stacking priority and tests actual pointer hit-testing at 390/1366 px after loading research results. Fresh exact-head CI required. No new checkbox in this patch.
-
-## Workspace context and named projects batch — 2026-12-05 candidate
-
-#172 merged at ad9b5cc46f10227631bfa2ab7516873a350f8385 after exact head 49255894379a1c832a435caafa1dc02cfc4ec838 passed Integrated 47515699991 and Android 47515699996. Its comparative research, DNA holdouts and capital stress regression is closed. This batch GB-03-14/15/18/20/21/28 builds on the existing Lab engine and layout validator: explicit selection pin, replace with current master or follow again; pinned context persists with strict typed validation and reauthorization of every saved strategy reference; independent model and market-data contexts, no order path. Collapse/focus unmount hidden chart/math panels. Context groups reuse exact selected stored research responses for at most 15s, eight entries, sequential bounded requests with cancellation and session/render fences. Named projects are independent PostgreSQL records, up to 12 per owner, optimistic revision, unique names, maximum 32KiB stored payload, FORCE RLS, no delete grants; existing default layout remains intact. core_033 migration and HEADS updated for development tests only. Unit, PostgreSQL HTTP and desktop/mobile browser regressions included. New CI and exact acceptance audit required. Named linked groups, arbitrary panel overrides, snapshots, project collaboration/history and physical device tests remain open; no new production migration, broker action or completion count claimed.
-
-
-## Merged comparative acceptance and project request boundary — 2026-12-05
-
-Verified #172 (merged ad9b5cc46f10227631bfa2ab7516873a350f8385, exact head 49255894379a1c832a435caafa1dc02cfc4ec838, Integrated 47515699991 and Android 47515699996 both successful): GB-02-06 exact observed interval relationships with contiguous lead/lag and sample counts in both Instrument Home and Workspace; GB-02-07 historical five-return DNA with chronological disjoint holdouts, prior-only candidate outcomes, prior-mean baseline and explicit non-predictive limitations in both views; GB-04-12 hypothetical capital stress with invested fraction and INR before/after values, tested through the browser (not leverage/margin/liquidation or real holdings). Evidence: test_research_evidence.py, pg_market_ci.py, pg_workspace_browser.py; no verified point-in-time or actual market performance claim. Candidate tracker 29/181, main 26/181 until the tracker batch merges. Named project save alone has bounded 32 KiB HTTP body, ordinary endpoints retain 8 KiB; persisted layout limit remains 32 KiB with tighter input cap. Large-layout, isolation, stale revision, collapse/focus, move and correlation heatmap regression added. No additional feature ticks until exact new-head CI and audit.
-
-
-## Integrated research toolbox batch — 2026-12-05 candidate
-
-#173 merged at 4b44688bcac531d71ee0df416b12b7de263dd661, exact head e92e5a91d3ca40eea088991beaf7903218c99a12 passed Integrated 47516552578 and Android 47516552569. Main 29/181. This batch reuses the canonical evidence engine and adds ten existing evidence adapters (microscope, telescope, DNA, movement, distribution, timeline, replay, dataset workbench, financial ratios, export) plus explicit scenario comparison to the same authenticated Toolbox. A single server-defined registry now supplies browser metadata and layout validation. Grouped context reads, bounded cache and existing pin/follow behavior are retained. Existing sheet engine adds COUNT/MEDIAN/STDEV, explicit dependency edges and transitive source lineage. Model comparison preserves the original assumptions and uses canonical pricing, validates changed inputs, does not alter master settings or submit orders. Dataset filtering/sorting/export and manual seek are retrospective stored observations, not full point-in-time replay or cross-tool dataset graph. No market-wide probability calibration, observed quote parity, complete spreadsheet, full tool registry or production certification asserted. New unit, PostgreSQL and browser tests included; exact CI pending.
-
-
-## Advanced Screener expression and saved-view batch — 2026-12-05 candidate
-
-Based on merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6), exact PR head a5f5097e165f36940139bc9f70a1d3c58ecc6c2d passed Integrated 47517249831 and Android 47517249833. GB-02-09/10/13: extend the existing bounded, read-only daily scanner, not a duplicate engine. Nested arithmetic operands (add/subtract/multiply/divide), explicit disabled conditions, bounded Decimal results and crossover evidence; division by zero/unknown inputs return unknown and groups with no active condition are rejected. Visual editor supports expression nesting, clone/disable/enable; immutable owner-scoped saved criteria retain optional tags, columns, sort and match-state settings, including duplicate-to-edit and CSV displayed-column export. Legacy saved criteria remain valid. Existing daily/source acquisition cutoffs, bounded catalog pages, authorization and shared prepared math remain unchanged. Unit, PostgreSQL and browser regression tests added; exact new-head CI required. Configurable indicator periods/timeframes, full historical range, exact saved-strategy setup search and alert integration remain open. No new acceptance ticks, broker mutation or production migration.
-
-
-### Screener accessibility and evidence regression — 2026-12-05
-
-PR #175 head 9a137f9f2ac7461494331eaaa616402466ff3f4b passed Android 47518443913 and offline Python 3.11/3.13, but Integrated 47518443993 failed in the browser at the exact Left operand selector. Explicit accessible names on generated scan controls, responsive result-column controls, and a condition dialog showing both configured expressions and evaluated values repair the UI/test boundary. Browser assertions retain actual select, save/restore and evidence interaction. New exact-head CI required; no completion tick or deployment claim.
-
-
-## Verified merged research tools and modular docking — 2026-12-05
-
-GB-03-08 and GB-03-14: reviewed merged #174 (0724f6214ca6504ab921f5d26458c46587f522f6) and #175 (996c4e8a0fe0f5af7c1c0d153aed421acc83bfc1). Exact #174 Integrated 47517249831 / Android 47517249833, exact #175 Integrated 47520964275 / Android 47520964290 passed. Existing research_evidence.py, test_research_evidence.py, lab_dock.py, lab_tools.py, pg_market_ci.py and pg_workspace_browser.py cover Microscope OHLC anatomy, Telescope observed horizons, Instrument DNA, relationship heatmap and acquisition timeline; the authenticated blank Lab Toolbox supports equity/options/portfolio tools, actual desktop drag/drop, mobile viewport tap/slot insertion, move, two-width resize and close. This scope is browser-responsive, not physical Android/device-performance certification. Tracker acceptance proposed 31/181 after this evidence commit merges; current main 29/181.
-
-
-## Historical scan and workspace interaction suite — 2026-12-05 candidate
-
-GB-02-05/08/10/12/13, GB-03-15/19/20/21/28/30: extend the existing authenticated scanner with explicit catalog-symbol scope (max 50), completed-week aggregation from canonical weekly_bars, immutable saved scope, seven-day bounded acquisition-cutoff history, date drilldown and page counts; missing catalog symbols explicit. No historical catalog guarantee, new-occurrence claim, strategy setup substitution, alert or live trade. Workspace adds read-only pairwise relative-strength matrix, explicit panel-local editable selection, bounded undo/redo and opt-in starter templates; no parallel chart or strategy evaluator. Existing PostgreSQL RLS, saved layout validator, owner-scoped strategy references and source caches retained. No new schema, live mutation or device performance claim. Added unit/PG/browser tests; exact new-head CI required. Full strategy setup search, sector coverage, observed option quotes, named context groups, rich notebook/sheet and physical device acceptance remain open.
-
-
-## Workspace artifact integration — local candidate, 2026-12-05
-
-Base main 456d6d99669665405396eb04957d754594e5ebef (#176 merged, Integrated 47522956144 and Android 47522956235 passed; 31/181). This batch extends GB-03-15/18/19/22/23/24/25/26/28/30 within the existing authenticated Lab. `research_artifacts.py` validates bounded notebook fields, owner-scoped saved report IDs, exact dated dataset mappings, literal CSV imports and up to six named independent scenario branches. `research_sheet.py` extends the canonical formula evaluator to 12×6, adds GB.CLOSEAT/GB.VOLUMEAT against immutable authorized daily reports only and preserves transitive source hashes. `pg_market.py` and `desk_identity_api.py` expose four scoped read-only artifact operations; persisted layouts recheck report ownership. `lab_artifacts.py` provides notebook title/tags/hypothesis/decision/checklist and report links, named sheets, explicit pin/unpin, CSV import/literal fill, workbench preview and confirmed mapping, and scenario branch comparison/hashed export. Existing model and PostgreSQL permissions retained; no migration, live order, duplicate engine or optimizer. Existing request/layout size bounds retained.
-
-Local verification: `python -m unittest discover -s backend -p 'test_lab*.py' -q` (15 PASS); `python -m unittest discover -s backend -p 'test_research*.py' -q` (15 PASS); `GB_CHROMIUM=/usr/bin/chromium python backend/lab_artifacts_browser.py` PASS (actual UI scripts, explicit synthetic API fixtures, mobile/desktop viewport and restore; not real PostgreSQL); `python -m compileall -q backend`, Node syntax check, and `git diff --check` PASS. Real PostgreSQL API and browser regression added to existing CI, not executed locally because PostgreSQL/psycopg unavailable. Exact-head Integrated and Android CI and physical device evidence remain outstanding. No checkbox advanced. Remaining full requirements include XLSX, rich notebook, project revision history/collaboration, broader typed context and shared replay clock.
-
-
-## Saved scans and Market X-Ray acceptance candidate — 2026-12-05
-
-#177 merged at ff0c6e9a433824ab9b6ac7971f160072b02830cb; exact head 1b444c603832c93eebc789f822342b0f709071c9 passed Integrated 47526918324 and Android 47526918334/47526913629. GB-02-10 and GB-03-09 candidate: exact immutable saved historical weekly criteria cross-session regression and chart-point/date/keyboard-driven X-Ray using canonical prefix-only observation math, source acquisition timestamps and evidence hash; existing research chart and movement dialog reused. Latest stored revisions are not certified point-in-time data. Local commands `PYTHONPATH=backend python -m unittest discover -s backend -p 'test_research*.py' -q` (16 PASS), `PYTHONPATH=backend python -m unittest discover -s backend -p 'test_advanced_scan.py' -q` (8 PASS), `git diff --check` PASS. Real PostgreSQL/browser regression included; exact-head CI pending, no additional checkbox until verification.
-
-
-## Verified acceptance — Saved Scans and Market X-Ray (2026-12-05)
-
-GB-02-10 and GB-03-09 complete against their stated acceptance criteria on merged PR #178, main commit d33f8c71eda3367c36e4390a93bcdb232e110b11, exact head c270239322600af95fb6b49f9a419bdedceac172. Integrated 47531595735 (offline Python 3.11/3.13, mobile Chromium, real PostgreSQL runtime integration) and Android 47531595737 / 47531590885 all passed. Saved Scans uses existing private PostgreSQL storage, immutable normalized criteria/digest, explicit symbols and daily/weekly timeframe, view tags/columns/sort, historical cutoff, editable/duplicate/re-run/archive UI and exact cross-session restore; pg_market_ci.py tests owner isolation, archive denial, full saved historical-weekly criteria and re-run. Existing browser regression tests saved view controls. Market X-Ray uses the existing shared researchChart with chart selection, keyboard/date control, canonical prefix-only OHLC/volume/horizon/movement evidence, source acquisition timestamps and report hash; test_research_evidence.py and pg_workspace_browser.py exercise prefix invariance, unavailable volume, chart selection and contribution drilldown. Latest stored data is not certified point-in-time data. No live trading or physical device performance claim. Verified implementation count 33/181; tracker publication pending this documentation PR. Other unchecked criteria are unchanged.
-
-
-## Research acceptance batch (2026-12-05)
-
-Seven candidate items: GB-02-05, GB-02-09, GB-03-15, GB-04-03, GB-04-04, GB-04-07, GB-05-06. Reused Builder indicator implementations for bounded parameterized RSI/ADX/MACD/Bollinger comparisons with explicit warm-up and source evidence; observed-behavior templates and scanner-to-active-Lab selection; independent dock instances with typed inherited/overridden context and isolation; prior-only expanding-window categorical probability reliability, Brier benchmark and marginal Wilson intervals (IID caveat, no predictive guarantee); modeled zero-dividend forward term, selected-point IV term/skew and strike/expiry comparisons with unavailable observed quotes/OI; owner-scoped existing Groww session depth reader, exact contract identity, fresh verified top-of-book checks and conditional quantity-limited spread cost, not executed flow or deeper impact. No order submission, credential changes or provider substitution. Targeted local tests: 17 lab, 18 research, 9 scanner, 4 workspace research (48 total PASS); compileall, JavaScript syntax, diff check and artifact browser fixture PASS. Real PostgreSQL/browser regression and Android exact-head CI pending. No actual broker market-hour proof, calibrated future forecast, or observed full IV surface claimed. Canonical completion count remains 33/181 until acceptance and merge verified.
-
-
-## Verified research tool acceptance — 2026-12-05
-
-Merged implementation [#180](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/180), main `efc9ec3b93eca4647d2236259f9adeb997f3b5e7`, exact PR head `27011529d6e583f33f290a569120ec5ddbe90478`: [Integrated 47538645097](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538645097) PASS (Python 3.11/3.13, Mongo recovery, real disposable PostgreSQL, authenticated desk browser); [Android 47538645167](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538645167) and [push Android 47538641235](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47538641235) PASS. 48 targeted local tests, compile and JS syntax passed; initial full unit failure was the composition allowlist for the added Groww research method, fixed with an explicit owning-module assertion, rerun exact head passed.
-
-- GB-02-05: observed-behavior templates and editable filters use one existing scanner, return match/unknown evidence and acquisition cutoffs; Workspace links to the scanner and explicitly adds matches to the active equity/portfolio Lab. Historical coverage and full strategy occurrence search remain separate items.
-- GB-02-09: existing nested editable groups, clone/disable/remove, arithmetic/offset/crossover and daily/weekly controls extended with validated RSI, ADX, MACD and Bollinger parameters using Builder formulas. Unit parity and PostgreSQL/browser checks verify warm-up/unknown handling and editable parameters. Optional AI draft is not represented as implemented.
-- GB-03-15: inherited typed selection, per-panel pinned/independent context, evidence headers, load/error/unknown states, stale-generation fences and separate Labs use existing registry, chart and math. Browser duplicate-instance regression verifies one pinned and one following portfolio panel through master removal. Broader project/device acceptance remains GB-03-30.
-- GB-04-03: owner-selected Groww saved-session research depth, exact contract matching and fresh verified top-book checks, spread/displayed imbalance and conditional cost to midpoint for quantities covered by quoted top. PostgreSQL RLS and mocked provider tests cover wrong owner/token, stale book and insufficient depth. Executed flow/deeper impact explicitly unavailable; not a real market-hours/provider certification or order permit.
-- GB-04-04: empirical probability bins with marginal Wilson uncertainty and chronological expanding prior-only reliability/Brier vs uniform; tests verify no lookahead. Not a calibrated live probability forecast.
-- GB-04-07: selected-contract modeled forward curve, same-strike same-side IV term and same-expiry skew comparisons, explicit assumed and inverse-assumed premium inputs, no interpolation or fabricated observed quotes; unit/PG/browser verify the modeled research calculator. Observed synchronized forward/IV data and full options-chain coverage remain unavailable and not certified under GB-05-01.
-- GB-05-06: full listed expiry-group counts/paired strikes/gaps and selected-leg strike/moneyness/DTE/price decomposition, assumed IV and signed P&L comparisons; exact catalog and calculator tests, PG/browser checks. Observed premium/OI and live contract data coverage remain separate, not inferred from model values.
-
-Verified research-tool implementation count: 40/181, not a claim of real provider, production deployment, full live data, or physical Android-device certification. Keep all other acceptance items unchanged. Next: audit the existing saved-strategy setup search and exact historical setup-occurrence evidence (GB-02-11/12), then unresolved research workspace acceptance by dependency.
-
-
-## Market analytics research batch (2026-12-05)
-
-Candidates: GB-04-01/05/08/09/10/11, GB-05-03/04/07 and GB-06-03. Added exact common-date signed price equations, ratios, base-100 comparisons and algebraic inversion; selected-leg same-strike/expiry modeled straddle and signed exposure plots using the existing pricing implementation; bounded reported financial ratios, earnings and strict before/after filing/acquisition replay; explicit cost assumptions and owner-selected fill evidence without invented actual fees; authenticated Groww historical expiry/contract selection and completed-minute candles using the existing verified-account session transport. Historical model-vs-close residuals, OI changes across consecutive minutes, matched CE/PE straddle/parity, selected-strike OI candidate levels and prior-level touch/next-close reversal outcomes are labeled retrospective, not forecasts. The shared numeric plot renderer distinguishes derived/model series from actual candles; no new candle engine, live order or production migration. Missing contracts, OI, observed tick LTP, fees, session/calendar verification and lot/tick evidence remain unavailable. Historical provider contract and OI schema reference: https://groww.in/trade-api/docs/curl/backtesting. Real provider access/entitlement and actual device testing have not been independently exercised. Local targeted tests: 48 pass (17 Lab, 5 workbench, 8 Groww candle, 18 research); two Chromium suites pass with explicitly synthetic fixtures; Python compileall and diff check pass. New real PG financial/equation/cost API checks and fixture browser regression included in Integrated workflow. Exact-head CI and acceptance review required; canonical tracker stays 40/181 until verified.
-
-
-### Current-main integration
-
-Original #182 exact head 06f793ea9cbe8fc342b236ef25a0c26f11d0d6bc passed Integrated 47544322038 and Android 47544322077/47544315464. Preserve independent main changes, including canonical schedule-based transaction cost and Paper wiring. Workspace hypothetical cost and selected-run adverse slippage reuse the canonical execution cost math; missing statutory components and actual fees remain unknown. Fresh merged-tree CI and acceptance required; no checklist promotion or production trade.
-
-## Verified market research integration — 2026-12-05
-
-Merged [PR #182](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/182) at `222b14449192de15e43baf3dd71cfe94747c496c`; exact tested head `dce1652591b4acf9432e8df36875069047990c0b`, identical Git tree `d5f2720342689d8ec660785914e5590290887791`. [Integrated CI 47547542632](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47547542632) PASS (Python 3.11 and 3.13, mobile Chromium, Mongo recovery, real disposable PostgreSQL integration); [Android CI 47547542649](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/47547542649) PASS. Fixed obsolete 18-page mobile assertion to check the exact 17 canonical destinations and exercise the V4 advisor in the single GB AI page. No production deployment or real provider certification.
-
-Accepted research-tool scope:
-- GB-04-01: signed market equations, ratios, normalized comparisons and explicit algebraic inversion with exact common-date observations; authenticated Workspace registry, validated assumptions, PostgreSQL API and mobile browser equation recalculation and evidence chart.
-- GB-04-09: reported P/E/P/B ratio observations and positive-sample quartile bands, earnings facts and source/acquisition provenance; unit, PostgreSQL and browser evidence. Unknown publication dates and insufficient ratio samples stay unavailable; not predicted valuation targets.
-- GB-04-10: retrospective financial-event replay with separate reported publication/acquisition dates, prior close, same-day timing uncertainty and strictly after-event observation series; unit, PostgreSQL and browser evidence. Broader corporate/macro event-source coverage stays in GB-01-08.
-
-The following remain OPEN: GB-04-05 and GB-04-08 (complete end-to-end synthetic/straddle chart and parity-monitor acceptance, including observed quote limitations); GB-05-03/04/07 (real authorized historical contract/OI evidence; completed candle closes are not tick LTP); GB-06-03 (comparative/synthetic/straddle integration into the canonical Advanced Chart Terminal, not only Workspace numeric plots). GB-04-11 was already owner-approved for Paper scope; do not count it twice. No live trade or broker credential changes. Next dependency: complete the remaining chart and derivative acceptance within the existing architecture, and verify authorized provider inputs where necessary.
-
-Current checklist: 44/181 checked, 137 open (41 prior checks including the owner-approved Paper cost item plus three verified research tools). Exact implementation CI is cited above; subsequent main push CI is separate.
-
-## Screener observation identity and receipt hardening — 2026-12-06 candidate
-
-GB-02-12/13: historical transitions now compare the latest observed bar date with the preceding acquisition cutoff rather than requiring the bar date to equal the cutoff. Completed weekly bars and late-acquired daily observations can advance; same-bar revisions cannot be labeled new observations. Unknown prior states remain distinct. `scan_receipts.py` uses canonical JSON SHA-256 for exact bounded input observations and sealed current/historical page and window receipts. The existing authenticated Screener preserves the original scan request across catalog pages/date windows, rejects a mismatched criteria digest, and adds input/page hashes to condition drilldown, CSV and XLSX exports. Hashes identify the evaluated input snapshot, not provider completeness or independent source verification. Added unit, real disposable PostgreSQL and Chromium regression assertions. Prior exact head f294abab2a09b4ccc007c79a59a188524fc15c64 Integrated 47557011027 passed; fresh exact-head CI required for this follow-up. Strategy Library setup mapping, sector coverage, and scoped scan alerts remain open. No new completion ticks, real orders, or deployment; verified main 48/181.
+# Green Bull execution tree — MASTER_PROMPT file-first roadmap
+
+Baseline GitHub main `4784d9955044836e4f0ac7389970ced622911200`, 50/181 checked, 131 open. Local Git snapshot reconstructed from the supplied ZIP; it is not the upstream commit object. Exact main CI: Integrated 47610081726, Android 47610081713.
+
+## Execution rules and evidence
+
+One canonical authority per capability; no production migration, secrets, fabricated observations, duplicate engine or live mutation. No file is done unless the actual behavior, tests, runtime caller and gate all pass. A local structural gate does not certify PostgreSQL/browser/APK/owner evidence. Generated Builder files only from `python builder/make.py`.
+
+**Readiness:** inventory and all unchecked acceptance conditions mapped; A01 has executable contracts. Other ownership paths and batches below are audit candidates, not approved final per-file contracts. Static call edges are lexical/import evidence, not proof of authenticated runtime reachability. Complete semantic contracts and branch review before freezing the roadmap. Do not equate this draft with Phase 0 completion.
+
+## Open PR reuse / supersession decisions
+
+| PR | Exact head | Decision before implementation |
+|---|---|---|
+| #191 | `1bdab31e34265038932c5fd573b25fe6b639376e` | Do not merge colliding market_005/006; retain existing main chain; review core 036–038 schema needs separately. |
+| #190 | `76aafd913c2413ec775fcb8deab335e69b706317` | Preserve existing central archive scheduler and storage guard from merged #193; review any remaining sweep checkpoint behavior, no second scheduler. |
+| #189 | `7a0868c0b64329fe43eeecb1c2e438a7b74e7bce` | Reuse exact expiry risk/leg scenario tests where still missing; browser failure prevents merge as-is. |
+| #169 | `045a4fc7b7e1976714ba3525e6c559c1dd904456` | Compare calculator math against already accepted main calculator evidence; do not restore older tracker or duplicate pricing. |
+| #168 | `b043b4b807970464990bdbae0ad911962ed56bbe` | Review authorized navigation prewarm and generation fences in performance batch. |
+| #166 | `7f7367297f95c1a8ff3b34c4e137e1df285c8940` | Compare contextual navigation with current canonical quick-nav; do not overwrite generated Builder. |
+
+PR metadata and changed files reviewed. Full branch diffs/ancestry and cherry-pick review remain outstanding; no remote PR closed. Direct GitHub git transport is unavailable in this environment.
+
+## A01 — executable schema/runtime contract (7 files)
+
+External evidence: exact-head Integrated PostgreSQL and authenticated browser; Android workflow where required. Local command: `python backend/tools/file_gate.py --batch A01 --base <local roadmap commit>`. Named unittest identifiers are below. This batch may not tick GB-01-11 or price/filing coverage from local fixtures.
+
+```json work-contract
+{
+  "batch": "A01",
+  "contracts": [
+    {
+      "file": "backend/pg_migrations/core/versions/036_runtime_reconciliation.py",
+      "items": [
+        "GB-01-11"
+      ],
+      "symbols_required": [
+        "revision",
+        "down_revision",
+        "upgrade",
+        "downgrade",
+        "literal:public.alembic_version",
+        "literal:legacy_import_owner_reconciliation"
+      ],
+      "behavior": [
+        "Append only from core_035; preserve existing history.",
+        "Read-only revision visibility for the three existing core role groups; no DDL or metadata writes.",
+        "Index existing immutable owner import receipt path, preserving FORCE RLS.",
+        "Reject destructive downgrade."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_migrate.py",
+          "scope": "HEADS",
+          "reference": "core_036"
+        },
+        {
+          "file": "backend/pg_migrate.py",
+          "scope": "migrate",
+          "reference": "command.upgrade"
+        },
+        {
+          "file": "backend/gb_backend/database/pg_runtime.py",
+          "scope": "RuntimePool.__init__",
+          "reference": "public.alembic_version"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads",
+        "backend/test_pg_migrate.py::Tests.test_offline_sql",
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_migrations/market/versions/008_source_evidence.py",
+      "items": [
+        "GB-01-02",
+        "GB-01-06",
+        "GB-01-07",
+        "GB-01-11"
+      ],
+      "symbols_required": [
+        "revision",
+        "down_revision",
+        "upgrade",
+        "downgrade",
+        "literal:gb_market.daily_price_basis",
+        "literal:financial_filing_order",
+        "literal:public.alembic_version"
+      ],
+      "behavior": [
+        "Append only from market_007; historical price observations remain unchanged.",
+        "Store exact original acquisition basis with FK to immutable daily observation, Yahoo only.",
+        "Reader SELECT; ingest SELECT/INSERT; no public writes.",
+        "Reject impossible future inserts with filing day before period; preserve old rows.",
+        "Index latest financial lookup and refuse downgrade."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_migrate.py",
+          "scope": "HEADS",
+          "reference": "market_008"
+        },
+        {
+          "file": "backend/pg_migrate.py",
+          "scope": "migrate",
+          "reference": "command.upgrade"
+        },
+        {
+          "file": "backend/gb_backend/database/pg_runtime.py",
+          "scope": "RuntimePool.__init__",
+          "reference": "public.alembic_version"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads",
+        "backend/test_pg_migrate.py::Tests.test_offline_sql",
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_migrate.py",
+      "items": [
+        "GB-01-11"
+      ],
+      "symbols_required": [
+        "HEADS",
+        "config_for",
+        "migrate",
+        "run",
+        "main"
+      ],
+      "behavior": [
+        "Map both exact target database names and heads.",
+        "Wrong target rejected before migration.",
+        "Serialize migration runners by transaction advisory lock; bounded statement/lock timeout.",
+        "Require exact resulting revision; rollback check mode; explicit development confirmation for apply.",
+        "Never expose connection secrets."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "migrate(c,target)"
+        },
+        {
+          "file": "backend/gb_backend/database/pg_provision.py",
+          "scope": "module",
+          "reference": "HEADS"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads",
+        "backend/test_pg_migrate.py::Tests.test_wrong_target",
+        "backend/test_pg_migrate.py::Tests.test_unknown_target",
+        "backend/test_pg_migrate.py::Tests.test_migration_serializes_and_checks_revision",
+        "backend/test_pg_migrate.py::Tests.test_offline_sql"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/pg_runtime.py",
+      "items": [
+        "GB-01-11",
+        "GB-12-08"
+      ],
+      "symbols_required": [
+        "SERVICES",
+        "RuntimePool",
+        "RuntimePool.__init__",
+        "RuntimePool._transaction",
+        "RuntimePool.workspace",
+        "RuntimePool.transaction",
+        "RuntimePool.dispose"
+      ],
+      "behavior": [
+        "Validate pool/port types and bounded range.",
+        "Check login, role flags, membership, clean owner context and exact schema on every checkout.",
+        "Roll back failed checkout; do not hand out mismatched connections.",
+        "Set bounded transaction timeouts, safe search path, reader read-only and transaction-local trusted UUID.",
+        "Reject unscoped workspace and wrong service; dispose pool."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/gb_backend/database/pg_provision.py",
+          "scope": "verify",
+          "reference": "RuntimePool("
+        },
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "RuntimePool("
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_runtime_checkout_rejects_schema_and_scope_drift",
+        "backend/test_pg_migrate.py::Tests.test_runtime_pool_bounds_and_scope",
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/gb_backend/database/pg_provision.py",
+      "items": [
+        "GB-01-11",
+        "GB-12-08"
+      ],
+      "symbols_required": [
+        "locked",
+        "credentials",
+        "provision",
+        "verify",
+        "reconcile",
+        "main"
+      ],
+      "behavior": [
+        "Preserve staged encrypted vault and idempotent five restricted logins.",
+        "Verify exact database, schema, no migration write privilege, no cross-database access.",
+        "No passwords printed, rotated or silently reset.",
+        "Read-only reconciliation reports stored import receipt counts, not data completeness.",
+        "Explicit development apply confirmation retained."
+      ],
+      "callers_required": [
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "provision("
+        },
+        {
+          "file": "backend/pg_runtime_ci.py",
+          "scope": "main",
+          "reference": "reconcile("
+        },
+        {
+          "file": "backend/gb_backend/database/pg_provision.py",
+          "scope": "main",
+          "reference": "reconcile("
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations",
+        "backend/test_pg_migrate.py::Tests.test_runtime_checkout_rejects_schema_and_scope_drift"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/test_pg_migrate.py",
+      "items": [
+        "GB-01-11",
+        "GB-01-02",
+        "GB-01-06"
+      ],
+      "symbols_required": [
+        "Tests.test_revision_heads",
+        "Tests.test_offline_sql",
+        "Tests.test_runtime_schema_acl_migrations",
+        "Tests.test_migration_serializes_and_checks_revision",
+        "Tests.test_runtime_checkout_rejects_schema_and_scope_drift",
+        "Tests.test_runtime_pool_bounds_and_scope"
+      ],
+      "behavior": [
+        "Execute both full migration chains offline.",
+        "Assert additive schemas, exact heads and read-only metadata permissions.",
+        "Exercise serialized migration and mismatch rejection.",
+        "Exercise checkout success, stale schema and leaked owner scope failure using explicit mock DB connection.",
+        "Exercise invalid runtime bounds and trusted UUID requirements."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python -m unittest discover -s backend"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_revision_heads",
+        "backend/test_pg_migrate.py::Tests.test_offline_sql",
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations",
+        "backend/test_pg_migrate.py::Tests.test_migration_serializes_and_checks_revision",
+        "backend/test_pg_migrate.py::Tests.test_runtime_checkout_rejects_schema_and_scope_drift",
+        "backend/test_pg_migrate.py::Tests.test_runtime_pool_bounds_and_scope",
+        "backend/test_pg_migrate.py::Tests.test_wrong_target",
+        "backend/test_pg_migrate.py::Tests.test_unknown_target",
+        "backend/test_pg_migrate.py::Tests.test_downgrade_disabled"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    },
+    {
+      "file": "backend/pg_runtime_ci.py",
+      "items": [
+        "GB-01-11",
+        "GB-01-02",
+        "GB-01-06"
+      ],
+      "symbols_required": [
+        "main",
+        "exercise_schema_evidence"
+      ],
+      "behavior": [
+        "Only disposable GitHub Actions cluster.",
+        "Use all five real service connections to verify exact head and no metadata writes.",
+        "Test immutable price basis FK and market reader denial, invalid filing chronology rejection.",
+        "Call read-only reconciliation on actual stored receipts; do not claim coverage.",
+        "Retain existing RLS and owner-isolation assertions."
+      ],
+      "callers_required": [
+        {
+          "file": ".github/workflows/data-tests.yml",
+          "scope": "module",
+          "reference": "python backend/pg_runtime_ci.py"
+        }
+      ],
+      "tests_required": [
+        "backend/test_pg_migrate.py::Tests.test_runtime_schema_acl_migrations",
+        "backend/test_pg_migrate.py::Tests.test_runtime_checkout_rejects_schema_and_scope_drift"
+      ],
+      "forbidden": [
+        "\\bTODO\\b",
+        "\\bNotImplementedError\\b"
+      ],
+      "touch": "ONCE"
+    }
+  ]
+}
+```
+
+## Exact acceptance and ordered candidate file ownership (131 open items)
+
+### GB-01-01 — open
+NSE active instrument universe with stable instrument IDs, delistings and exchange metadata.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/database/reference_plans.py` → `backend/gb_backend/database/reference_store.py` → `backend/reference_ingest.py` → `backend/gb_backend/database/pg_identity.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_derivative_archive.py`, `backend/test_gap_recovery.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gap_recovery.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_ingest.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-02 — open
+Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
+
+Ordered candidate ownership: `backend/equity_ingest.py` → `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/database/market_inspector.py` → `backend/central_archive_sync.py`.
+Existing test references: `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-03 — open
+Historical spot/index candles with verified session calendar and gaps.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_index_minutes.py` → `backend/gb_backend/market_data/chart_sessions.py` → `backend/gb_backend/market_data/observation_gaps.py` → `backend/gb_backend/database/reference_store.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_reference_ci.py`, `backend/test_chart_sessions.py`, `backend/test_observation_gaps.py`, `backend/test_reference_coverage.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_observation_gaps.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-04 — open
+Historical futures price, volume and OI.
+
+Ordered candidate ownership: `backend/futures.py` → `backend/gb_backend/database/derivative_identity.py` → `backend/gb_backend/database/derivative_store.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/derivative_plans.py` → `backend/central_archive_sync.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_derivative_archive.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-05 — open
+Dhan expired options history with contract/expiry/strike/lot metadata.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/dhan/dhan_ingest.py` → `backend/gb_backend/brokers/dhan/dhan_manifest.py` → `backend/gb_backend/database/derivative_identity.py` → `backend/gb_backend/database/derivative_store.py` → `backend/central_archive_sync.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_derivative_archive.py`, `backend/test_dhan_ingest.py`, `backend/test_dhan_manifest.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_ingest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-06 — open
+Financial statements: income, balance sheet and cash flow with filing dates.
+
+Ordered candidate ownership: `backend/reference_ingest.py` → `backend/normalize_data.py` → `backend/gb_backend/database/financial_facts.py` → `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/database/reference_store.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/test_gap_recovery.py`, `backend/test_normalize_data.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gap_recovery.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_normalize_data.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_ingest.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-07 — open
+Fundamentals, valuation ratios and historical shareholding filings.
+
+Ordered candidate ownership: `backend/shareholding_ingest.py` → `backend/normalize_data.py` → `backend/gb_backend/database/financial_facts.py` → `backend/gb_backend/database/reference_store.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/test_normalize_data.py`, `backend/test_reference_coverage.py`, `backend/test_shareholding_ingest.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_normalize_data.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_shareholding_ingest.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-08 — open
+Corporate actions, earnings, announcements and events.
+
+Ordered candidate ownership: `backend/reference_ingest.py` → `backend/gb_backend/database/reference_plans.py` → `backend/gb_backend/database/reference_store.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_derivative_archive.py`, `backend/test_gap_recovery.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gap_recovery.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_ingest.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-09 — open
+Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
+
+Ordered candidate ownership: `backend/gb_backend/market_data/live_tick_cache.py` → `backend/gb_backend/legacy/tick_journal.py` → `backend/gb_backend/legacy/async_tick_writer.py` → `backend/gb_backend/market_data/feed_failover.py` → `backend/gb_backend/market_data/dedicated_feed_worker.py` → `backend/gb_backend/workspace/groww.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/test_async_tick_writer.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py`, `backend/test_market_data_engine.py`, `backend/test_strategy_dispatch.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_async_tick_writer.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_feed_failover.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_callback.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-10 — open
+Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+
+Ordered candidate ownership: `backend/central_archive_sync.py` → `backend/central_sync.py` → `backend/gap_recovery.py` → `backend/gb_backend/market_data/observation_gaps.py` → `backend/gb_backend/reliability/guardian.py` → `backend/equity_ingest.py`.
+Existing test references: `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_central_pause.py`, `backend/test_central_sync.py`, `backend/test_gap_recovery.py`, `backend/test_guardian_stress.py`, `backend/test_observation_gaps.py`, `backend/test_reference_coverage.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_pause.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gap_recovery.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-01-11 — open
+PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
+
+Ordered candidate ownership: `backend/pg_migrate.py` → `backend/gb_backend/database/pg_runtime.py` → `backend/gb_backend/database/pg_provision.py` → `backend/database_inventory.py` → `backend/pg_runtime_ci.py` → `backend/legacy_import.py` → `backend/migration_preflight.py`.
+Existing test references: `backend/legacy_import_ci.py`, `backend/pg_runtime_ci.py`, `backend/test_database_inventory.py`, `backend/test_migration_preflight.py`, `backend/test_pg_migrate.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_database_inventory.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_migration_preflight.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_pg_migrate.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-01 — open
+Market overview: indices, breadth, sectors, watchlists and verified market status.
+
+Ordered candidate ownership: `builder/src_py/84a_mdata_core.py` → `builder/src_py/84c_mkt_api.py` → `builder/ui/js/85_home.js` → `backend/gb_backend/web/desk_instrument_view.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_market_ci.py`, `backend/test_alert_evidence.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_alert_evidence.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-03 — open
+Instrument technical, fundamental, financial, volume, derivatives, news and risk panels backed by real evidence.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_instrument_view.py` → `backend/gb_backend/ai/instrument_research.py` → `backend/gb_backend/database/financial_facts.py` → `backend/gb_backend/ai/market_workbench.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/pg_market_ci.py`, `backend/test_derivative_archive.py`, `backend/test_instrument_research.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_instrument_research.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-08 — open
+Relative Strength Matrix and comparative instrument/sector analysis.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_evidence.py` → `backend/gb_backend/ai/workspace_research.py` → `backend/gb_backend/web/desk_instrument_view.py` → `backend/gb_backend/web/desk/research.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_scan_receipts.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_workspace_research.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-11 — open
+Strategy Library Setup Search: select an authorized saved strategy revision and scan the eligible instrument universe for instruments where its actual configured entry setup occurs; use the existing normalized strategy condition engine with exact case, leg, timeframe, session window, instrument/contract mapping and required inputs. Do not substitute a different setup or silently ignore conditions. Show matched case/rules, occurrence time, instrument identity and evidence; distinguish match, no match and unavailable/unsupported mapping. Multi-leg or option setups require contract/expiry/strike data where the rules depend on them. Scan-only: no strategy run, broker order or optimizer.
+
+Ordered candidate ownership: `backend/gb_backend/strategy/setup_scan.py` → `backend/gb_backend/strategy/setup_sources.py` → `backend/gb_backend/strategy/setup_evidence.py` → `backend/gb_backend/strategy/pg_strategy_library.py` → `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/web/desk/setup_scan_view.py`.
+Existing test references: `backend/pg_index_minutes_ci.py`, `backend/pg_market_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `backend/test_setup_sources.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_sources.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-12 — open
+Historical scan / Backtest History: run the same saved scan or strategy setup against available historical observations with an explicit range, as-of semantics and coverage; selectable history bars or dates open matching instruments and exact filter evidence. Distinguish historical setup occurrences from hypothetical or actual trade results; no look-ahead, survivorship or fill guarantee.
+
+Ordered candidate ownership: `backend/gb_backend/strategy/setup_scan.py` → `backend/gb_backend/strategy/setup_evidence.py` → `backend/gb_backend/ai/advanced_scan.py` → `backend/gb_backend/ai/scan_receipts.py` → `backend/gb_backend/web/desk/setup_scan_view.py` → `backend/gb_backend/web/desk/research.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/pg_index_minutes_ci.py`, `backend/pg_market_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_advanced_scan.py`, `backend/test_portfolio_benchmark.py`, `backend/test_portfolio_positions.py`, `backend/test_scan_receipts.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `backend/test_setup_sources.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_benchmark.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_scan_receipts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-02-13 — open
+Advanced scan results workspace: searchable/sortable result table, configurable columns, pagination, symbol/sector/price/change/volume and matched indicator values when available, instrument/Workspace drilldown, CSV/Excel export, and optional alert creation from the exact saved scan via the existing scoped alert engine. Report scanned, matched, not matched and unknown counts with source timestamps and coverage.
+
+Ordered candidate ownership: `backend/gb_backend/ai/advanced_scan.py` → `backend/gb_backend/ai/scan_receipts.py` → `backend/gb_backend/web/desk/research.py` → `backend/gb_backend/web/desk/setup_scan_view.py` → `builder/src_py/84d_alerts_engine.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_market_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_advanced_scan.py`, `backend/test_alert_evidence.py`, `backend/test_portfolio_benchmark.py`, `backend/test_portfolio_positions.py`, `backend/test_scan_receipts.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_alert_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_benchmark.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-11 — open
+Blind Market Research: limited view in GB AI Home, complete research/admin control in Admin Panel.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_gb_ai.py` → `backend/gb_backend/ai/gb_ai_validation.py` → `backend/gb_backend/ai/gb_ai_walkforward.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk_identity_api.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`, `backend/test_gb_ai_bootstrap.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_desk_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_bootstrap.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_validation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_walkforward.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-16 — open
+Options Strategy Research Lab: top master contract selector for underlying, expiry, verified CE/PE strike/contracts and observed premium, with explicit Buy/Sell, lots, hedge roles and research entry premium as needed; import authorized saved strategy revisions or research-only drafts. All compatible added tools inherit exact selected contracts/legs; per-leg views and signed basket payoff/Greeks, premium, scenario/stress, historical setup and outcomes where verified derivatives data permits. Unresolved mappings and missing inputs are explicit. Reuse existing engines; no Paper/Live start or orders.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/ai/lab_analytics.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/web/desk/lab_market_workbench.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-17 — open
+Stock Portfolio Research Lab: top Add to Portfolio selector for authorized saved portfolio, read-only holdings or research-only stock basket, with selected instrument list, quantities/weights, remove and optional benchmark. All compatible tools inherit the same selected basket automatically; per-instrument tools select only members and aggregate tools consume whole basket. Analyze allocation, sector concentration, historical performance, correlation, volatility, drawdown, diversification and scenario/stress with explicit assumptions and coverage. Actual holdings remain read-only; no automatic rebalance or orders.
+
+Ordered candidate ownership: `backend/gb_backend/ai/portfolio_book.py` → `backend/gb_backend/ai/portfolio_positions.py` → `backend/gb_backend/ai/portfolio_benchmark.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk/portfolio_book_view.py` → `backend/gb_backend/web/desk/lab_dock.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_benchmark.py`, `backend/test_portfolio_book.py`, `backend/test_portfolio_positions.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_benchmark.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-18 — open
+User-owned Workspace layouts: persist dock/slot positions, panel sizes, tool instances and approved research selections in PostgreSQL; save/restore named layouts and reopen on another authenticated session/device. Keep panel data private by default, validate tool IDs/permissions on restore, and never store credentials or trigger trading; test multi-tool desktop, Android touch/tap placement and responsive restore.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_artifacts.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-19 — open
+Universal Green Bull Tool Registry: expose every existing authorized user-facing Green Bull engine, research view, chart, screener, mathematical calculator and analytics capability as a searchable categorized Toolbox item, including sections GB-04/05/06/07/08/09. One typed adapter per canonical tool; no parallel engines, dummy widgets or client-side credential access. Unsupported/admin-only tools remain explicitly gated; tool catalogue declares availability, dependencies, context types, permissions, data freshness and resource budget. Blank canvas mounts only user-added tools.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_engine_views.py` → `backend/gb_backend/web/desk/lab_market_workbench.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-20 — open
+Multi-Workspace shell and adaptive docking: named tabs/projects, blank canvas plus optional equity/options/portfolio/custom templates, persistent top Lab master selection, snap grid, split panes, drag/drop, resize, reorder, collapse, maximize/fullscreen, undo/redo placement, keyboard and Android touch controls, responsive stacked mode. Templates opt-in; stable tool and Workspace IDs; new tools inherit current Lab selection, explicit local overrides allowed. Closing a panel never stops a server trading run.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/web/desk/client.py` → `backend/gb_backend/web/desk/styles.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-21 — open
+Typed Research Context Bus: default Lab-level publish/subscribe for master selection (instrument/contract, strategy revision, portfolio/weights, timeframe, as-of, scenario); compatible tools automatically inherit current context on mount and refresh on revision change. Explicit named linked groups, follow/unlink/pin/override, validated types and units, generation fences, cycle prevention, deterministic propagation and shared subscription reuse. Separate Labs stay isolated; incompatible tools show unavailable inputs. Notes/sheets use explicit references without overwriting authored content.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/web/desk/lab_market_workbench.py` → `backend/gb_backend/ai/prepared_math.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_prepared_math.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_prepared_math.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-22 — open
+Scenario Lab and comparison boards: independent baseline and what-if branches for equity (price/earnings/valuation/volume), options (spot, IV, DTE, rates, strike, quantity, costs), portfolio (weights, shocks, cash, correlation, rebalancing assumptions); synchronized comparisons, waterfall/sensitivity tables and heatmaps where inputs support them. Every scenario has explicit assumptions, source timestamps, model limitations and immutable version; no automatic optimizer, forecast guarantee, actual-holdings mutation or trading side effect.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/ai/lab_analytics.py` → `backend/gb_backend/ai/portfolio_positions.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/web/desk/lab_dock.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_portfolio_positions.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-23 — open
+Research Notebook / Notepad tool: plain text and rich structured research notes, headings, checklists, tables, tags, hypotheses, evidence and decision journal; link exact instrument, chart interval/drawing, strategy revision, scan match, run read-only receipt and research snapshot through permission-checked IDs, timestamps and citations. Markdown sanitized, bounded attachments, private autosave, revision conflicts/history, search and export; no script execution or broker secrets.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-24 — open
+Research Spreadsheet tool: Excel-like editable grid with named sheets/ranges, cell references, safe allowlisted arithmetic/statistical/financial formulas, validation, formatting, filter/sort, fill, undo/redo, charts, CSV/XLSX import/export, formula dependency graph and cycle/error handling. GB functions such as GB.PRICE/GB.RSI/GB.IV use canonical authorized data/math adapters with units, as-of and provenance, return explicit unavailable errors, and permit pin-to-snapshot vs refresh. Bound sheet sizes, formula complexity and import size; disable macros, arbitrary code, external links and formula injection. No spreadsheet formula can submit orders or edit authoritative portfolios.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_sheet.py` → `backend/gb_backend/ai/research_workbook.py` → `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/ai/lab_layout.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`, `backend/test_research_workbook.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-25 — open
+Cross-tool Data Workbench: user explicitly maps a selected scan result, table, calculated series, chart selection or research evidence to a typed dataset/range in another tool; read-only reference or immutable copy, filter/pivot/group, calculated columns, correlation tables, charts and linked highlights. Trace each derived cell/result to source/version/assumptions, enforce data visibility and units, handle stale/missing rows; no implicit writes back to source systems.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/ai/research_sheet.py` → `backend/gb_backend/ai/research_workbook.py` → `backend/gb_backend/web/desk/lab_market_workbench.py` → `backend/gb_backend/web/desk/lab_artifacts.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_research_artifacts.py`, `backend/test_research_workbook.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_workbook.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-26 — open
+Research Timeline, Replay and snapshots: common explicit historical clock for selected linked panels, pause/step/seek over available observations, pin comparisons, capture research checkpoint with exact inputs/layout/tool revisions and evidence hashes; reopen without substituting current market data. Point-in-time claims require verified acquisition/effective dates, calendar and coverage. Live and historical/simulated panels have unmistakable labels; no replay-to-order route.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_evidence.py` → `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/web/desk/lab_dock.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_research_artifacts.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_scan_receipts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-27 — open
+GB AI Workspace Copilot: analyze only user-authorized active/selected tool evidence, summarize conflicts/unknowns, propose notes, formulas, charts, tool selections and scenario changes with citations and reviewable diffs; user explicitly applies changes. Keep single existing GB AI and memory isolation. No automatic strategy optimization, fabricated values, secret access or live trade action; defend against instructions embedded in imported notes/tables.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai.py` → `backend/gb_backend/web/desk_gb_ai.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/database/pg_market.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_gb_ai.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-28 — open
+Workspace project management and collaboration: owner-scoped named projects with notes, sheets, layouts, scenarios, linked research snapshots, search/tags/favorites, autosave with optimistic revisions, named checkpoints and recoverable history; export reproducible project/report package with provenance; share only explicitly selected authorized artifacts read-only via existing sharing model, revocable and audited. Never include credentials, private broker payloads, hidden tools or unauthorized user data.
+
+Ordered candidate ownership: `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/database/pg_market.py` → `backend/gb_backend/web/desk/lab_artifacts.py` → `backend/gb_backend/web/desk/lab_dock.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-29 — open
+Premium responsive Workspace design system: consistent existing Green Bull theme, compact financial tables, contextual tool headers/menus, command palette and keyboard shortcuts, mobile tap-to-add and focus mode, accessible contrast/touch targets, skeleton/loading/empty/stale/error states, lightweight meaningful motion and reduced-motion support; chart/table virtualization, lazy mounting, bounded cache, deduplicated subscriptions and disposal of inactive tools. Measure real desktop/mobile frame time, memory and interaction latency; no fabricated performance claims.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/web/desk/styles.py` → `backend/gb_backend/ai/prepared_math.py` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/test_prepared_math.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_prepared_math.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-03-30 — open
+End-to-end modular Workspace acceptance: demonstrate stock, options multi-leg and portfolio projects with different master selections and tools. Add/remove selections and verify all compatible existing/new tools receive the same exact context revision, aggregate/per-member and signed leg semantics, explicit pinned overrides and incompatible/missing inputs. Verify no cross-Lab changes, stale responses or order effects; link evidence to notes/spreadsheet, formula/provenance and scenario reproducibility, save/restore, user isolation, mobile touch/desktop drag, network loss, revocation, resource cleanup and applicable device evidence before ticking.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk/lab_dock.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/ai/research_artifacts.py` → `backend/gb_backend/ai/research_sheet.py` → `backend/pg_workspace_browser.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_runtime_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`, `backend/test_research_workbook.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_book.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_artifacts.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-04-05 — open
+Synthetic Instrument and Options Straddle Chart.
+
+Ordered candidate ownership: `backend/gb_backend/ai/lab_analytics.py` → `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/web/desk/lab_tools.py` → `builder/ui/js/56_mchart.js`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-04-08 — open
+Options Exposure Map and Put-Call Parity Monitor.
+
+Ordered candidate ownership: `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/ai/lab_analytics.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/web/desk/lab_tools.py` → `backend/gb_backend/web/desk/lab_market_workbench.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-05-01 — open
+Options chain and futures analytics with exact contract identity, expiry, lot, tick and source time.
+
+Ordered candidate ownership: `backend/gb_backend/database/derivative_identity.py` → `backend/gb_backend/database/derivative_store.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/derivative_plans.py` → `backend/gb_backend/web/desk_instrument_view.py`.
+Existing test references: `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-05-03 — open
+Options-derived support/resistance and conditional reversal research.
+
+Ordered candidate ownership: `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/derivative_quality.py` → `backend/gb_backend/web/desk/lab_tools.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-05-04 — open
+Dynamic OI and OI Timeflow.
+
+Ordered candidate ownership: `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/derivative_store.py` → `backend/gb_backend/database/derivative_plans.py` → `backend/gb_backend/database/derivative_quality.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-05-07 — open
+Historical LTP Replay and calculation-versus-observed accuracy research.
+
+Ordered candidate ownership: `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/database/derivative_quality.py` → `backend/gb_backend/web/desk/lab_market_workbench.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-05-09 — open
+Integrate LTP intelligence into Options Chain, Derivatives Analytics, Instrument Home, existing Advanced Chart, Workspace, Strategy Studio and GB AI.
+
+Ordered candidate ownership: `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/ai/market_workbench.py` → `backend/gb_backend/web/desk_instrument_view.py` → `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/web/desk/lab_market_workbench.py` → `builder/ui/js/50_sell_lab.js` → `backend/gb_backend/web/desk_gb_ai.py`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_market_workbench.py`, `backend/test_payoff_workspace_ui.js`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-01 — open
+One shared chart engine with verified instrument identity, history and live feed.
+
+Ordered candidate ownership: `backend/gb_backend/market_data/market_data_engine.py` → `backend/gb_backend/market_data/observation_candles.py` → `backend/gb_backend/market_data/chart_sessions.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/src_py/97_livechart.py` → `builder/ui/js/80_livechart.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-02 — open
+Multi-timeframe/multi-chart layouts, overlays, indicators, custom studies and saved drawings.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/charts.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/80_livechart.js` → `builder/ui/css/96_art.css`.
+Existing test references: `backend/dashboard_browser.py`, `backend/lab_artifacts_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-03 — open
+Comparative and synthetic charts, option straddle charts.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/ai/derivative_research.py` → `backend/gb_backend/ai/lab_analytics.py` → `builder/ui/js/56_mchart.js`.
+Existing test references: `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-04 — open
+Volume profile, OI, Greeks and IV overlays when data is available.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/database/derivative_reader.py` → `backend/gb_backend/ai/lab_analytics.py` → `builder/ui/js/56_mchart.js` → `builder/ui/js/80_livechart.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_derivative_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_derivative_archive.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-05 — open
+Market replay, backtest trade visualization and historical data loading.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/34_tradechart.js` → `builder/src_py/97_livechart.py` → `builder/src_py/90z_db_first.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_db_first.py`, `backend/test_dhan_manifest.py`, `backend/test_payoff_workspace_ui.js`, `backend/test_setup_scan.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_db_first.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_groww_paper_runtime.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-06 — open
+Show Trades on Chart for every Paper/Live run; exact run, mode, data account, actual/simulated per-leg markers, times, prices and quantities.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/trading.py` → `backend/gb_backend/workspace/charts.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/34_tradechart.js` → `builder/ui/js/72_paper_page.js`.
+Existing test references: `backend/payoff_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_dhan_manifest.py`, `backend/test_payoff_workspace_ui.js`, `backend/test_run_basket_valuation.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_run_basket_valuation.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_groww_paper_runtime.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_initial_live_entry_review.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-07 — open
+Market X-Ray and GB AI analysis overlays.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_chart_view.py` → `backend/gb_backend/ai/research_evidence.py` → `backend/gb_backend/web/desk_gb_ai.py` → `builder/ui/js/65_ai_inline.js`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_research_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_scan_receipts.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_workspace_research.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-08 — open
+Screenshot, fullscreen, undo/redo and saved layouts; responsive input and viewport testing.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/charts.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/80_livechart.js` → `builder/ui/css/96_art.css`.
+Existing test references: `backend/dashboard_browser.py`, `backend/lab_artifacts_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-09 — open
+Use existing normalized PostgreSQL minute history and authorized live tick stream as a shared market-data foundation; session-aware deterministic timeframe aggregation, explicit gaps, incremental updates, bounded cache and provenance; no broker/database roundtrip on warm timeframe switch.
+
+Ordered candidate ownership: `backend/gb_backend/market_data/market_data_engine.py` → `backend/gb_backend/market_data/observation_candles.py` → `backend/gb_backend/market_data/observation_gaps.py` → `backend/gb_backend/market_data/chart_sessions.py` → `builder/src_py/90z_db_first.py` → `builder/src_py/98b_live_feed.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_chart_sessions.py`, `backend/test_db_first.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`, `backend/test_observation_feed.py`, `backend/test_observation_gaps.py`, `backend/test_setup_scan.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_db_first.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_callback.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_data_engine.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-10 — open
+Persistent per-pane chart instance and separate data/geometry, indicator, drawing, trade-marker and interaction layers; share indicator math and renderer across chart consumers; GPU-accelerated Canvas/WebGL where practical, with measured fallback.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/80_livechart.js` → `builder/ui/js/34_tradechart.js` → `builder/ui/js/56_mchart.js` → `builder/src_py/20_indicators.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_workspace_browser.py`, `backend/test_advanced_scan.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_dhan_manifest.py`, `backend/test_feed_failover.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-11 — open
+Live chart paint target 100 ms (up to ten market-driven paints/sec when new observations arrive); coalesce latest validated snapshot without delaying backend tick, strategy or risk processing; use bounded authorized delta transport, no fabricated prices, report actual source/update latency.
+
+Ordered candidate ownership: `backend/gb_backend/market_data/market_data_engine.py` → `backend/gb_backend/market_data/dedicated_feed_worker.py` → `backend/gb_backend/market_data/live_tick_cache.py` → `builder/src_py/97_livechart.py` → `builder/src_py/98b_live_feed.py` → `builder/ui/js/80_livechart.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-12 — open
+Timestamp/price anchored drawings and user-scoped layout persistence; exact coordinate remapping across timeframes, pan, zoom, resize, session gaps and replay.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/charts.py` → `backend/gb_backend/ai/lab_layout.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/80_livechart.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/lab_artifacts_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-06-13 — open
+Warm instrument preloading, lazy history, bounded cache and device resources; measure p50/p95/p99 delivery/render latency, smooth 60 FPS where supported, verify warm switch without network wait and Android responsiveness.
+
+Ordered candidate ownership: `backend/gb_backend/market_data/dedicated_feed_worker.py` → `backend/gb_backend/market_data/market_data_engine.py` → `backend/gb_backend/ai/prepared_math.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/80_livechart.js` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_reconciliation.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-01 — open
+One user-facing GB AI + LLM integration, no duplicate advisor/assistant; reconcile legacy V4/V5 labels without deleting useful verified engines.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai.py` → `backend/gb_backend/ai/gb_ai_bootstrap.py` → `backend/gb_backend/web/desk_gb_ai.py` → `builder/src_py/90h_ai_core.py` → `builder/src_py/90d_ai_advisor.py` → `builder/ui/js/61_ai_v4.js`.
+Existing test references: `backend/test_gb_ai.py`, `backend/test_gb_ai_bootstrap.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_bootstrap.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-03 — open
+GB AI Home and contextual access inside Workspace, Instrument Home, chart and strategy analysis.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_gb_ai.py` → `backend/gb_backend/web/desk_instrument_view.py` → `backend/gb_backend/web/desk/lab_dock.py` → `builder/ui/js/65_ai_inline.js` → `builder/ui/js/60_ai.js`.
+Existing test references: `backend/lab_artifacts_browser.py`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-04 — open
+Connect research engines and mathematical tools; show methods, sources and limitations.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai.py` → `backend/gb_backend/ai/market_workbench.py` → `backend/gb_backend/ai/research_engine_views.py` → `backend/gb_backend/ai/research_evidence.py` → `backend/gb_backend/ai/lab_analytics.py`.
+Existing test references: `backend/lab_artifacts_browser.py`, `backend/lab_market_workbench_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_gb_ai.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-05 — open
+Chart Vision: accept a clean raw candlestick screenshot without user drawings or indicators.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk_gb_ai.py` → `builder/ui/js/64_screenai.js` → `builder/ui/js/65_ai_inline.js` → `builder/src_py/90h_ai_core.py`.
+Existing test references: `backend/dashboard_browser.py`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-06 — open
+Derive structure independently, generate own chart annotations and calculate indicators only from verified matching market data.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai_structure.py` → `backend/gb_backend/ai/gb_ai_quant.py` → `backend/gb_backend/web/desk_gb_ai.py` → `builder/ui/js/64_screenai.js` → `builder/src_py/20_indicators.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/test_advanced_scan.py`, `backend/test_gb_ai_quant.py`, `backend/test_gb_ai_structure.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_quant.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_structure.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-07 — open
+Conditional entry/exit/invalidation/risk analysis, explicit uncertainty and unavailable evidence; never invent indicator values.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai_quant.py` → `backend/gb_backend/ai/gb_ai_regime.py` → `backend/gb_backend/ai/gb_ai_validation.py` → `backend/gb_backend/web/desk_gb_ai.py` → `builder/src_py/90a_ai_exec_plan.py`.
+Existing test references: `backend/test_gb_ai_quant.py`, `backend/test_gb_ai_regime.py`, `backend/test_gb_ai_validation.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_quant.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_regime.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_validation.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-08 — open
+User-scoped memory, chat history, research context, explicit privacy and isolation.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk_gb_ai.py` → `backend/gb_backend/ai/gb_ai_journal.py` → `builder/src_py/97a_store_core.py` → `builder/src_py/90h_ai_core.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_broker_profile.py`, `backend/test_gb_ai_journal.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_journal.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_auth_foundation.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_master_key.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-07-09 — open
+LLM/Hey GB interface with owner context and no unauthorized execution or data disclosure.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai.py` → `backend/gb_backend/web/desk_gb_ai.py` → `builder/src_py/90h_ai_core.py` → `builder/ui/js/60_ai.js` → `builder/ui/js/61_ai_v4.js`.
+Existing test references: `backend/test_gb_ai.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-01 — open
+Advanced strategy builder supporting equity/index/futures/options where mapped data is available.
+
+Ordered candidate ownership: `builder/src_py/40_settings.py` → `builder/src_py/60_engine.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js` → `backend/gb_backend/strategy/pg_strategy_library.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-02 — open
+Multi-leg CE+PE and Buy+Sell baskets, fixed strike and hedges.
+
+Ordered candidate ownership: `builder/src_py/40_settings.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js` → `builder/ui/js/50_sell_lab.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_payoff_workspace_ui.js`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-03 — open
+ATM/ITM/OTM, delta and premium based strike selection.
+
+Ordered candidate ownership: `builder/src_py/40_settings.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js` → `builder/src_py/98c_paper_run.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-04 — open
+Current/next/selected expiry and cross-expiry legs.
+
+Ordered candidate ownership: `builder/src_py/40_settings.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js` → `builder/src_py/98b_live_feed.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_feed_diagnostic.py`, `builder/tests/test_groww_paper_runtime.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-05 — open
+Price, indicator, volume, time and nested logical entry/exit rules.
+
+Ordered candidate ownership: `builder/src_py/20_indicators.py` → `builder/src_py/30_conditions.py` → `builder/src_py/40_settings.py` → `builder/src_py/60_engine.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/test_advanced_scan.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_target_replay.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_advanced_scan.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-06 — open
+Entry start and end time, timed/conditional exit, per-leg SL/TP and trailing.
+
+Ordered candidate ownership: `builder/src_py/40_settings.py` → `builder/src_py/60_engine.py` → `builder/src_py/70_selling.py` → `builder/ui/js/10_build.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_target_replay.py`, `builder/tests/test_groww_paper_runtime.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_scan.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-07 — open
+Combined basket P&L/SL/TP/trailing, sizing, partial booking, re-entry and dynamic adjustment.
+
+Ordered candidate ownership: `builder/src_py/70_selling.py` → `builder/src_py/40_settings.py` → `builder/src_py/60_engine.py` → `backend/gb_backend/execution/strategy_model_orders.py` → `backend/gb_backend/execution/basket_close_coordination.py` → `builder/ui/js/10_build.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_runtime_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_case_entry_window.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_basket_close_coordination.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_evidence.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-08-08 — open
+Payoff chart for every strategy, current expiry fetched by default with user override; modeled versus actual marks distinct.
+
+Ordered candidate ownership: `builder/src_py/70_selling.py` → `builder/ui/js/50_sell_lab.js` → `builder/ui/js/34_tradechart.js` → `builder/ui/js/10_build.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/test_dhan_manifest.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_payoff_workspace_ui.js`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_case_entry_window.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-01 — open
+Shared strategy semantics and historical multi-leg evaluation with no look-ahead or survivorship claims.
+
+Ordered candidate ownership: `builder/src_py/10_data.py` → `builder/src_py/60_engine.py` → `builder/src_py/70_selling.py` → `builder/src_py/98d_jobs_server.py` → `backend/gb_backend/strategy/setup_sources.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_setup_sources.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_target_replay.py`, `builder/tests/test_groww_paper_runtime.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_setup_sources.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_case_entry_window.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-02 — open
+Equity curve, drawdown, risk/return, performance distribution and per-leg/basket P&L.
+
+Ordered candidate ownership: `builder/src_py/50_stats.py` → `builder/ui/js/30_results.js` → `builder/ui/js/32_analytics.js` → `builder/src_py/70_selling.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/test_gb_ai_regime.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_portfolio_positions.py`, `backend/test_workspace_research.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_payoff_workspace.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_regime.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-03 — open
+Slippage, fees, transaction costs and stress scenarios.
+
+Ordered candidate ownership: `backend/gb_backend/execution/transaction_cost.py` → `builder/src_py/84e1_txn_cost.py` → `builder/src_py/70_selling.py` → `builder/src_py/50_stats.py` → `builder/ui/js/32_analytics.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/test_gb_ai_regime.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_paper_cost_wiring.py`, `backend/test_paper_integrity.py`, `backend/test_portfolio_positions.py`, `backend/test_transaction_cost.py`, `backend/test_workspace_research.py`, `builder/tests/test_case_entry_window.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_regime.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_paper_cost_wiring.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-07 — open
+Historical trade replay and existing Advanced Chart markers.
+
+Ordered candidate ownership: `builder/ui/js/34_tradechart.js` → `backend/gb_backend/web/desk_chart_view.py` → `builder/src_py/97_livechart.py` → `builder/ui/js/30_results.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/payoff_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_dhan_manifest.py`, `backend/test_payoff_workspace_ui.js`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_groww_paper_runtime.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_initial_live_entry_review.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-08 — open
+Regime breakdown, MAE/MFE, robust scientific validation and user-directed scenario comparison.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai_validation.py` → `backend/gb_backend/ai/gb_ai_regime.py` → `backend/gb_backend/ai/gb_ai_walkforward.py` → `builder/src_py/50_stats.py` → `builder/ui/js/32_analytics.js`.
+Existing test references: `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_regime.py`, `backend/test_gb_ai_validation.py`, `backend/test_gb_ai_walkforward.py`, `backend/test_portfolio_positions.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_bootstrap.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_regime.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_validation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_walkforward.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-09-09 — open
+Reproducible report/export, input snapshots and coverage limitations.
+
+Ordered candidate ownership: `builder/src_py/98d_jobs_server.py` → `builder/src_py/50_stats.py` → `builder/ui/js/30_results.js` → `builder/ui/js/31_results_tabs.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/test_gb_ai_regime.py`, `backend/test_portfolio_positions.py`, `backend/test_workspace_research.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_regime.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_portfolio_positions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_workspace_research.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-02 — open
+One strategy evaluator, risk and basket lifecycle; only execution adapters differ; parity tests for identical input/event fixtures.
+
+Ordered candidate ownership: `backend/gb_backend/strategy/strategy_dispatch.py` → `backend/gb_backend/execution/strategy_model_orders.py` → `backend/gb_backend/execution/pg_order_lifecycle.py` → `builder/src_py/98a_paper_core.py` → `builder/src_py/98c_paper_run.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_run_basket_valuation.py`, `backend/test_strategy_dispatch.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`, `builder/tests/test_option_liquidity.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_run_basket_valuation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_dispatch.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_model_orders.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_confirmed_basket_review.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-03 — open
+Immutable owner/run/mode/account/route/revision binding and independently chosen data, backup data and execution accounts.
+
+Ordered candidate ownership: `backend/gb_backend/strategy/pg_paper_start.py` → `backend/gb_backend/strategy/pg_strategy_library.py` → `backend/gb_backend/brokers/common/routing_preferences.py` → `backend/gb_backend/workspace/trading.py` → `backend/gb_backend/execution/order_intents.py`.
+Existing test references: `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py`, `backend/test_groww_readonly.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py`, `backend/test_routing_preferences.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_backend_package_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_order_intents.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-04 — open
+Server-owned concurrent strategy lifecycle, independent of app/logout; durable checkpoint, restart and reconciliation.
+
+Ordered candidate ownership: `backend/gb_backend/strategy/pg_paper_checkpoints.py` → `backend/gb_backend/legacy/strategy_recovery.py` → `backend/gb_backend/workspace/trading.py` → `builder/src_py/98aa_replay_recovery.py` → `backend/local_start.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_local_start.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_strategy_model_orders.py`, `backend/test_strategy_recovery.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_option_liquidity.py`, `builder/tests/test_replay_restart.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_pg_paper_checkpoint_chart.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_model_orders.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_recovery.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-05 — open
+Paper simulated acknowledgement/fill lifecycle with realistic provenance and no real order sends.
+
+Ordered candidate ownership: `backend/gb_backend/execution/pg_order_lifecycle.py` → `backend/gb_backend/execution/strategy_model_orders.py` → `builder/src_py/98c_paper_run.py` → `builder/src_py/98a_paper_core.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_run_basket_valuation.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`, `builder/tests/test_option_liquidity.py`, `builder/tests/test_paper_owner.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_run_basket_valuation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_model_orders.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_confirmed_basket_review.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_confirmed_condition_review.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-06 — open
+Live actual order ledger with durable claim, idempotency, acknowledgement versus confirmed fill, partial fills, reject/cancel and uncertain-order recovery.
+
+Ordered candidate ownership: `backend/gb_backend/execution/pg_order_lifecycle.py` → `backend/gb_backend/execution/live_dispatch.py` → `backend/gb_backend/execution/live_reconciliation.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/execution/priority_order_worker.py` → `backend/gb_backend/execution/order_intents.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_groww_readonly.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py`, `backend/test_priority_order_worker.py`, `backend/test_run_basket_valuation.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_order_intents.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-07 — open
+Full multi-leg/multi-case parity: strike selection, next expiry, partial booking, roll, hedge, SL/TP, re-entry and dynamic adjustments.
+
+Ordered candidate ownership: `backend/gb_backend/execution/strategy_model_orders.py` → `backend/gb_backend/execution/basket_close_coordination.py` → `backend/gb_backend/execution/confirmed_run_review.py` → `builder/src_py/70_selling.py` → `builder/src_py/98c_paper_run.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_basket_close_coordination.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_confirmed_run_review.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_lab_analytics_sheet.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_workbench.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-08 — open
+Exact account/instrument/tick/lot/freeze mapping, margin, depth freshness, exposure, daily loss, spread and kill switch.
+
+Ordered candidate ownership: `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/execution/order_intents.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/execution/live_dispatch.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/test_execution_safety.py`, `backend/test_groww_readonly.py`, `backend/test_guardian_stress.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-09 — open
+Run monitor: orders, positions, P&L, signals, actual trades, broker errors, latency, reconciliation and emergency stop.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/run_diagnostics.py` → `backend/gb_backend/workspace/trading.py` → `backend/gb_backend/execution/confirmed_run_review.py` → `backend/gb_backend/execution/pg_order_lifecycle.py` → `builder/ui/js/72_paper_page.js`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_run_basket_valuation.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`, `builder/tests/test_initial_live_entry_review.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_basket_close_coordination.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_confirmed_run_review.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_run_basket_valuation.py -v`; `PYTHONPATH=backend python -m unittest discover -s builder/tests -p test_confirmed_basket_review.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-10 — open
+Show on Chart for each run and read-only recipient-bound expiring/revocable run sharing.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/trading.py` → `backend/gb_backend/workspace/charts.py` → `backend/gb_backend/web/desk_chart_view.py` → `builder/ui/js/72_paper_page.js` → `backend/gb_backend/database/pg_identity.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_run_basket_valuation.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_run_basket_valuation.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-10-11 — open
+Actual market/account/broker certification and authorized deployment; production gates remain closed until verified.
+
+Ordered candidate ownership: `backend/gb_backend/execution/live_dispatch.py` → `backend/gb_backend/execution/live_reconciliation.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/execution/execution_safety.py` → `backend/deploy_check.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_deploy_check.py`, `backend/test_execution_safety.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_deploy_check.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-01 — open
+Six extensible broker slots; Dhan, Upstox, Kotak Neo, Groww and two reserved slots.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/accounts.py` → `backend/gb_backend/security/broker_vault.py` → `builder/ui/js/88_profile.js` → `builder/ui/js/88a_broker_fields.js` → `builder/ui/js/91a_broker_data_settings.js`.
+Existing test references: `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_broker_settings_ui.js`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-02 — open
+Owner-authorized independent account selection with per-strategy overrides; no hardcoded pairing or silent fallback.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/common/routing_preferences.py` → `backend/gb_backend/brokers/common/broker_router.py` → `backend/gb_backend/workspace/accounts.py` → `backend/gb_backend/workspace/trading.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_multi_provider.py`, `backend/test_routing_preferences.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_multi_provider.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_routing_preferences.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-03 — open
+Encrypted account-scoped credential vault and broker-rule-compliant built-in TOTP.
+
+Ordered candidate ownership: `backend/gb_backend/security/credential_vault.py` → `backend/gb_backend/security/broker_vault.py` → `backend/gb_backend/brokers/groww/groww_auth.py` → `backend/gb_backend/brokers/kotak/kotak_sessions.py` → `builder/src_py/96_vault.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_credential_vault.py`, `backend/test_groww_auth.py`, `backend/test_kotak_sessions.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_credential_vault.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_kotak_sessions.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-04 — open
+Daily/expiry-based connection reuse; no repeated authentication on normal app login; safe renewal and reconciliation.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/common/broker_session_policy.py` → `backend/gb_backend/brokers/groww/groww_session_cache.py` → `backend/gb_backend/brokers/groww/groww_auth.py` → `backend/gb_backend/brokers/kotak/kotak_sessions.py` → `backend/gb_backend/brokers/common/broker_router.py`.
+Existing test references: `backend/test_broker_session_policy.py`, `backend/test_groww_auth.py`, `backend/test_groww_session_cache.py`, `backend/test_kotak_sessions.py`, `backend/test_multi_provider.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_session_policy.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_session_cache.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_kotak_sessions.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-05 — open
+Dhan account/catalog/feed/portfolio and certified order adapter integration.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/dhan/dhan_ingest.py` → `backend/gb_backend/brokers/dhan/dhan_manifest.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/workspace/accounts.py`.
+Existing test references: `backend/test_derivative_archive.py`, `backend/test_dhan_ingest.py`, `backend/test_dhan_manifest.py`, `backend/test_native_execution.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_ingest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dhan_manifest.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-06 — open
+Upstox account/catalog/feed/portfolio and certified order adapter integration.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/upstox/upstox.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/workspace/accounts.py`.
+Existing test references: `backend/test_native_execution.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-07 — open
+Kotak account identity/session/catalog/feed/portfolio and certified order adapter integration.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/kotak/kotak_readonly.py` → `backend/gb_backend/brokers/kotak/kotak_sessions.py` → `backend/gb_backend/brokers/kotak/kotak_instruments.py` → `backend/gb_backend/brokers/kotak/kotak_index_stream.py` → `backend/gb_backend/brokers/kotak/kotak_reconcile.py` → `backend/gb_backend/brokers/common/native_execution.py`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`, `backend/test_kotak_reconcile.py`, `backend/test_kotak_sessions.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_market.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_kotak_index_stream.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-08 — open
+Groww account/catalog/feed/portfolio and certified order adapter integration.
+
+Ordered candidate ownership: `backend/gb_backend/brokers/groww/groww_readonly.py` → `backend/gb_backend/brokers/groww/groww_auth.py` → `backend/gb_backend/brokers/groww/groww_instruments.py` → `backend/gb_backend/brokers/groww/groww_stream.py` → `backend/gb_backend/brokers/groww/groww_quotes.py` → `backend/gb_backend/brokers/common/native_execution.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_native_execution.py`, `backend/test_observation_feed.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_market.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-09 — open
+Unified multi-broker portfolio, holdings, positions, orders, trades and margins with source/completeness.
+
+Ordered candidate ownership: `backend/gb_backend/workspace/portfolio.py` → `backend/gb_backend/ai/portfolio_positions.py` → `backend/gb_backend/brokers/groww/groww_readonly.py` → `backend/gb_backend/brokers/kotak/kotak_readonly.py` → `backend/gb_backend/brokers/kotak/kotak_portfolio_report.py` → `backend/gb_backend/workspace/accounts.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_portfolio_report.py`, `backend/test_kotak_quotes.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_backend_package_layout.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_market.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-11-10 — open
+Real broker evidence and permitted account-specific tests; no real-money test order from development request alone.
+
+Ordered candidate ownership: `backend/broker_profile_probe.py` → `backend/gb_backend/brokers/groww/groww_sdk_probe.py` → `backend/gb_backend/brokers/common/native_execution.py` → `backend/gb_backend/execution/execution_safety.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/test_broker_profile.py`, `backend/test_execution_safety.py`, `backend/test_groww_readonly.py`, `backend/test_groww_sdk_probe.py`, `backend/test_native_execution.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_sdk_probe.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-02 — open
+Profile sharing toggle, searchable recipient and category selection with revoke controls.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk_identity_api.py` → `builder/ui/js/88_profile.js` → `builder/ui/js/92_profilepage.js`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_desk_auth.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-04 — open
+Admin Control Centre for community, user permissions, data and broker administration.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/pg_admin_panel.py` → `backend/gb_backend/web/desk_identity_api.py` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_desk_auth.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-05 — open
+Central Data Centre only in admin; ordinary Profile for authorized accounts and user settings.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/database/market_inspector.py` → `backend/gb_backend/web/desk/market_inspector_view.py` → `builder/src_py/84g_data_center.py` → `builder/ui/js/47b_data_center.js`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_broker_profile.py`, `backend/test_data_center.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-06 — open
+Full Blind Market Research admin controls and research evidence audit.
+
+Ordered candidate ownership: `backend/gb_backend/ai/gb_ai_validation.py` → `backend/gb_backend/ai/gb_ai_walkforward.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk_gb_ai.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_validation.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_bootstrap.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_validation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_gb_ai_walkforward.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-07 — open
+System health, storage, sync status, execution monitoring and audit logs.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/heartbeat.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/database/market_inspector.py` → `backend/pg_admin_panel.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_derivative_archive.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_reference_coverage.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-12-08 — open
+Security review, trusted local/TLS deployment, secrets protection, backups and restore rehearsal.
+
+Ordered candidate ownership: `backend/gb_backend/security/desk_auth.py` → `backend/gb_backend/security/credential_vault.py` → `backend/gb_backend/database/pg_runtime.py` → `backend/gb_backend/database/pg_provision.py` → `backend/sqlite_snapshot.py` → `backend/migration_preflight.py` → `backend/deploy_check.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_credential_vault.py`, `backend/test_deploy_check.py`, `backend/test_desk_auth.py`, `backend/test_groww_readonly.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_credential_vault.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_deploy_check.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_desk_auth.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-01 — open
+Canonical navigation: Market Home, Instrument Home, Screener, Derivatives Analytics, Workspace, GB AI, Research Library, Strategy Studio, Strategy Vault, Backtest Analytics, Trading Terminal, Portfolio, Profile, Admin Control Centre. Consistent top contextual quick navigation: 4–5 relevant destination shortcuts per page, not a fixed global list; direct Backtest ↔ Builder roundtrip retains draft and result; Chart ↔ Workspace/GB AI retains authorized instrument context; responsive touch/desktop, no hidden or unauthorized destinations, no implicit execution.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk/quick_nav.py` → `backend/gb_backend/web/desk/client.py` → `backend/gb_backend/web/desk/routes.py` → `builder/ui/js/75_tabs.js` → `builder/ui/js/76_shell.js`.
+Existing test references: `backend/dashboard_browser.py`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-02 — open
+Reuse existing authenticated desk and Builder components; no duplicate engines, obsolete visible pages or dummy production features.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk/client.py` → `backend/gb_backend/web/desk/routes.py` → `builder/ui/js/75_tabs.js` → `builder/ui/js/76_shell.js` → `builder/src_py/90h_ai_core.py` → `builder/ui/js/80_livechart.js`.
+Existing test references: `backend/dashboard_browser.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_reconciliation.py`, `backend/test_live_tick_cache.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_broker_profile.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_chart_sessions.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_data_center.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_dedicated_feed_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-03 — open
+Institutional dark/emerald visual system, responsive mobile/desktop, purposeful animation, accessible charts and states.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk/styles.py` → `backend/gb_backend/web/desk/client.py` → `builder/ui/css/96_art.css` → `builder/ui/js/76_shell.js` → `flutter_app/lib/main.dart`.
+Existing test references: none resolved statically.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-04 — open
+Loading, empty, stale, unauthorized, partial and error states; source and evidence labels.
+
+Ordered candidate ownership: `backend/gb_backend/web/desk/client.py` → `backend/gb_backend/web/desk/styles.py` → `backend/gb_backend/web/desk_instrument_view.py` → `builder/ui/js/00_core.js` → `builder/ui/js/76_shell.js`.
+Existing test references: `backend/test_broker_settings_ui.js`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-05 — open
+Measured performance, bounded data reads/cache, resource use on Termux and durable service recovery. System-wide master pre-processing across all authorized domains, shared prepared snapshots, incremental dependency updates, bounded priority scheduling, revision/permission-aware caching and measured cold/warm parity and resource budgets; see system-wide contract below. Login-stage shell warm-up, authorized dashboard/menu/visible-action predictive preloading, persistent route state and measured next-frame warm navigation/60 FPS target under bounded resources; see viewport-aware contract.
+
+Ordered candidate ownership: `backend/gb_backend/ai/prepared_math.py` → `backend/gb_backend/web/desk/client.py` → `backend/gb_backend/web/desk/quick_nav.py` → `builder/ui/js/99_init.js` → `builder/ui/js/75_tabs.js` → `backend/gb_backend/market_data/market_data_engine.py` → `backend/local_start.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/test_groww_callback.py`, `backend/test_local_start.py`, `backend/test_market_data_engine.py`, `backend/test_prepared_math.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_callback.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_market_data_engine.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_prepared_math.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-07 — open
+Physical Android/Termux test, authorized data/broker market-hour validation, signed final APK and release provenance.
+
+Ordered candidate ownership: `flutter_app/lib/main.dart` → `flutter_app/lib/local_api.dart` → `flutter_app/lib/builder_launcher.dart` → `flutter_app/build.sh` → `backend/deploy_check.py`.
+Existing test references: `backend/test_deploy_check.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_deploy_check.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-13-08 — open
+README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
+
+Ordered candidate ownership: `README.md` → `builder/ARCHITECTURE.md` → `DEVELOPMENT_STATUS.md` → `MASTER_BLUEPRINT.md`.
+Existing test references: none resolved statically.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-14-03 — open
+Deliver owner-scoped order/fill/rejection, strategy start/stop, SL/TP, risk, broker/session, data freshness, market, system and admin notices from verified events; distinguish Paper, Live and informational events.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/workspace/trading.py` → `builder/src_py/84d_alerts_engine.py` → `builder/ui/js/89_alerts.js` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_alert_evidence.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_alert_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-14-04 — open
+Support in-app alerts and Android notification delivery when app is closed where permissions and transport permit; optional approved external channels, without sensitive credentials or private trading data on lock screen.
+
+Ordered candidate ownership: `flutter_app/lib/main.dart` → `flutter_app/android_src/MainActivity.kt` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`.
+Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-14-05 — open
+Persist durable event IDs, deduplicate, rate-limit noncritical messages, retry delivery with bounded backoff, record delivery/acknowledgement and escalate unacknowledged critical events; do not silently suppress critical risk alerts.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/reliability/guardian.py` → `builder/src_py/84d_alerts_engine.py` → `builder/src_py/97d_store_alerts.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_alert_evidence.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_alert_evidence.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-14-06 — open
+User notification preferences and quiet hours for noncritical categories, admin announcement controls, owner/recipient isolation, retention and delivery/device tests; disclose unavailable channels.
+
+Ordered candidate ownership: `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk_identity_api.py` → `backend/gb_backend/web/desk/client.py` → `builder/ui/js/89_alerts.js` → `builder/src_py/97d_store_alerts.py`.
+Existing test references: `backend/dashboard_browser.py`, `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_desk_auth.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-01 — open
+Central market crash/stress detector consumes verified benchmark, sector, instrument and authorized derivatives feeds; evaluate fast decline, gaps, abnormal volatility, breadth, liquidity/spread deterioration and exchange halt evidence using configurable windows and thresholds. No invented values or certainty of prediction.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/market_data/live_tick_cache.py` → `backend/gb_backend/market_data/market_data_engine.py` → `backend/gb_backend/database/pg_identity.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_groww_callback.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_callback.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_kotak_index_stream.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_tick_cache.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-02 — open
+Detect both sudden falls and adverse upside spikes relevant to short exposure; distinguish market-wide, sector, instrument and account-specific risks; label data gaps/staleness separately from genuine market events.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/workspace/trading.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_execution_safety.py`, `backend/test_guardian_stress.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_priority_order_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-03 — open
+Multi-level warning / critical alerts with affected instruments/runs, observed change, source/time, threshold, evidence, uncertainty and protective status; alert users and authorized admin through the unified notification centre.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/database/pg_identity.py` → `builder/ui/js/89_alerts.js` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-04 — open
+Connect verified stress state to existing unified execution risk gate, per-account exposure and basket risk, with explicit operator-configured policies; default alert-only until policy and provider/account authorization are verified.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/execution/live_dispatch.py` → `backend/gb_backend/workspace/execution.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/test_execution_safety.py`, `backend/test_guardian_stress.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-05 — open
+Authorized protection may block new/increasing-risk entries and use the existing durable cancel/exit/reconciliation path only according to approved policies. Never blindly flatten, resend unknown orders, switch broker, promise fills or bypass existing gates. Preserve emergency and manual recovery paths.
+
+Ordered candidate ownership: `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/execution/live_dispatch.py` → `backend/gb_backend/execution/live_reconciliation.py` → `backend/gb_backend/execution/priority_order_worker.py` → `backend/gb_backend/reliability/stress.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_execution_safety.py`, `backend/test_guardian_stress.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_native_execution.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-15-06 — open
+Replay and stress-test historical crash, flash move, gap, illiquidity, false alarm, stale feed, exchange halt and broker outage; measure detection latency, false positives and delivery, verify Paper/Live policy parity and recovery before real deployment.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/reliability/guardian.py` → `backend/test_guardian_stress.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_execution_safety.py`, `backend/test_guardian_stress.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_priority_order_worker.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-01 — open
+One server-owned independent supervisory service, intended to observe the whole running system 24x7, across app close/logout and trading/non-trading hours; register service heartbeat, liveness/readiness, schedule and dependencies. Detect absent supervisor via independent watchdog and external heartbeat where configured; no promise of uptime when device/network/power is unavailable.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/heartbeat.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/local_start.py`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`, `backend/test_local_start.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-02 — open
+Observe APIs, worker/task loops, market feed, data ingestion, database, cache, storage, memory/CPU, network, authentication/session, broker adapters, execution ledger, strategy runners, backtest, chart, notification and GB AI/LLM dependencies through existing domain health hooks.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/heartbeat.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/gb_backend/database/market_inspector.py` → `backend/database_inventory.py` → `backend/local_start.py`.
+Existing test references: `backend/pg_reference_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_database_inventory.py`, `backend/test_derivative_archive.py`, `backend/test_guardian_stress.py`, `backend/test_local_start.py`, `backend/test_reference_coverage.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_database_inventory.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_derivative_archive.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-03 — open
+Detect exceptions, timeouts, failed/stuck jobs, deadlocks/heartbeat loss, stale or missing data, inconsistent state, duplicate work, reconciliation discrepancies, performance degradation, configuration drift and invariant breaches; distinguish scheduled inactivity and upstream/provider outages from faults.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/heartbeat.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/central_archive_sync.py` → `backend/gb_backend/market_data/live_tick_cache.py` → `backend/gb_backend/execution/live_reconciliation.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_guardian_stress.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_reconciliation.py`, `backend/test_live_tick_cache.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_kotak_index_stream.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-04 — open
+Use structured redacted logs, metrics, trace/correlation IDs and durable incident journal in PostgreSQL; restrict private run/account details by permission; never collect secrets, tokens, TOTP, passwords or unredacted broker payloads.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/reliability/heartbeat.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-05 — open
+Classify severity, affected scope, first/last seen, frequency and likely cause with evidence; correlate repeated events into one incident and avoid notification storms; show diagnosis confidence and unresolved root causes.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/reliability/heartbeat.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-06 — open
+Apply only approved bounded deterministic self-healing playbooks: restart isolated failed workers, reconnect approved feeds, retry idempotent jobs, resume missing-data fetch, invalidate safe caches and recover from confirmed checkpoints with locks, backoff, retry budgets and circuit breakers.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/central_archive_sync.py` → `backend/local_start.py` → `backend/gb_backend/legacy/strategy_recovery.py`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_guardian_stress.py`, `backend/test_local_start.py`, `backend/test_strategy_recovery.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_central_archive_sync.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_recovery.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-07 — open
+Before and after recovery check dependencies, data integrity, ownership, leases, run/checkpoint version and relevant invariants; validate actual health and reconciliation, record outcome, roll back safe reversible changes when supported; otherwise isolate or escalate.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/gb_backend/legacy/strategy_recovery.py` → `backend/gb_backend/strategy/pg_paper_checkpoints.py` → `backend/gb_backend/execution/live_reconciliation.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_strategy_model_orders.py`, `backend/test_strategy_recovery.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_pg_paper_checkpoint_chart.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_strategy_model_orders.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-08 — open
+Trading safety: on unknown order/fill state, stale or inconsistent feed, or ownership/risk mismatch, fence unsafe actions and reconcile using exact account/run and broker evidence. Never retry uncertain mutations, fabricate fills, auto-enable Live, change strategy parameters, force exits or bypass risk controls.
+
+Ordered candidate ownership: `backend/gb_backend/execution/execution_safety.py` → `backend/gb_backend/execution/live_reconciliation.py` → `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/stress.py` → `backend/gb_backend/execution/order_intents.py`.
+Existing test references: `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_execution_safety.py`, `backend/test_groww_readonly.py`, `backend/test_guardian_stress.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py`, `backend/test_priority_order_worker.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_execution_safety.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_groww_readonly.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_live_reconciliation.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-09 — open
+Never automatically rewrite production source, deploy unreviewed patches, alter security permissions, delete data, reset ledgers or run destructive migrations. Code defects and uncertain repairs produce an admin incident with proposed patch/evidence for reviewed tests and deployment.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/deploy_check.py`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_deploy_check.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_deploy_check.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-10 — open
+Admin Reliability Centre: live service topology/status, uptime and heartbeat age, incidents, severity, root-cause evidence, recovery attempts, unresolved issues, resource graphs, logs and action history; authorized acknowledge/assign/resolve and disable individual recovery playbooks.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/database/pg_identity.py` → `backend/pg_admin_panel.py` → `backend/gb_backend/web/desk/client.py`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-11 — open
+Report each significant incident and recovery result to authorized admin through notification centre, with critical immediate escalation, recurrence and unresolved incident reminders, plus daily system health/reliability summary and audit trail.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/database/pg_identity.py` → `backend/gb_backend/web/desk/client.py` → `builder/ui/js/89_alerts.js`.
+Existing test references: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-12 — open
+Retain observation and incident state across process restarts; use resource-bounded sampling, retention and independent watchdog; test Termux/Android background, Doze, reboot, power/network loss, and external monitor if needed for genuine continuous observation.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/heartbeat.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/local_start.py` → `flutter_app/lib/main.dart`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`, `backend/test_local_start.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`; `PYTHONPATH=backend python -m unittest discover -s backend -p test_local_start.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+### GB-16-13 — open
+Fault-injection and integration acceptance: crashed worker, blocked scheduler, database outage, stale feed, disk pressure, token expiry, broker timeout/unknown order, duplicate event, supervisor death and failed recovery; verify safe actions, bounded retries, no order duplication, permissions and admin delivery.
+
+Ordered candidate ownership: `backend/gb_backend/reliability/guardian.py` → `backend/gb_backend/reliability/watchdog.py` → `backend/gb_backend/reliability/stress.py` → `backend/test_guardian_stress.py` → `backend/test_deploy_check.py` → `backend/pg_runtime_ci.py`.
+Existing test references: `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py`.
+Local test candidates: `PYTHONPATH=backend python -m unittest discover -s backend -p test_guardian_stress.py -v`.
+Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
+
+## Dependency-ordered candidate batches (at most 10 paths; no duplicate path allocation)
+
+Only A01 above has approved executable contracts in this draft. Remaining groups are inspection order, not permission to blindly edit. Cross-batch integration dependencies require review.
+
+- P02: `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/reference_plans.py`, `backend/gb_backend/database/reference_store.py`, `backend/reference_ingest.py`, `backend/gb_backend/database/pg_identity.py`, `backend/equity_ingest.py`, `backend/gb_backend/database/market_inspector.py`, `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/market_data/chart_sessions.py`
+- P03: `backend/gb_backend/market_data/observation_gaps.py`, `backend/futures.py`, `backend/gb_backend/database/derivative_identity.py`, `backend/gb_backend/database/derivative_store.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/derivative_plans.py`, `backend/gb_backend/brokers/dhan/dhan_ingest.py`, `backend/gb_backend/brokers/dhan/dhan_manifest.py`, `backend/normalize_data.py`, `backend/gb_backend/database/financial_facts.py`
+- P04: `backend/shareholding_ingest.py`, `backend/gb_backend/market_data/live_tick_cache.py`, `backend/gb_backend/legacy/tick_journal.py`, `backend/gb_backend/legacy/async_tick_writer.py`, `backend/gb_backend/market_data/feed_failover.py`, `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/gb_backend/workspace/groww.py`, `backend/central_sync.py`, `backend/gap_recovery.py`, `backend/gb_backend/reliability/guardian.py`
+- P05: `backend/database_inventory.py`, `backend/legacy_import.py`, `backend/migration_preflight.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/security/broker_vault.py`, `builder/ui/js/88_profile.js`, `builder/ui/js/88a_broker_fields.js`, `builder/ui/js/91a_broker_data_settings.js`, `backend/gb_backend/brokers/common/routing_preferences.py`, `backend/gb_backend/brokers/common/broker_router.py`
+- P06: `backend/gb_backend/workspace/trading.py`, `backend/gb_backend/security/credential_vault.py`, `backend/gb_backend/brokers/groww/groww_auth.py`, `backend/gb_backend/brokers/kotak/kotak_sessions.py`, `builder/src_py/96_vault.py`, `backend/gb_backend/brokers/common/broker_session_policy.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/upstox/upstox.py`, `backend/gb_backend/brokers/kotak/kotak_readonly.py`
+- P07: `backend/gb_backend/brokers/kotak/kotak_instruments.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/brokers/kotak/kotak_reconcile.py`, `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/brokers/groww/groww_instruments.py`, `backend/gb_backend/brokers/groww/groww_stream.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/workspace/portfolio.py`, `backend/gb_backend/ai/portfolio_positions.py`, `backend/gb_backend/brokers/kotak/kotak_portfolio_report.py`
+- P08: `backend/broker_profile_probe.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/execution/execution_safety.py`, `backend/gb_backend/web/desk_identity_api.py`, `builder/ui/js/92_profilepage.js`, `backend/pg_admin_panel.py`, `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/market_inspector_view.py`, `builder/src_py/84g_data_center.py`, `builder/ui/js/47b_data_center.js`
+- P09: `backend/gb_backend/ai/gb_ai_validation.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/web/desk_gb_ai.py`, `backend/gb_backend/reliability/heartbeat.py`, `backend/gb_backend/reliability/watchdog.py`, `backend/gb_backend/security/desk_auth.py`, `backend/sqlite_snapshot.py`, `backend/deploy_check.py`, `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/ai/derivative_research.py`
+- P10: `backend/gb_backend/web/desk_chart_view.py`, `backend/gb_backend/web/desk/lab_tools.py`, `builder/ui/js/56_mchart.js`, `backend/gb_backend/web/desk/lab_market_workbench.py`, `backend/gb_backend/web/desk_instrument_view.py`, `backend/gb_backend/database/derivative_quality.py`, `backend/gb_backend/ai/market_workbench.py`, `builder/ui/js/50_sell_lab.js`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/market_data/observation_candles.py`
+- P11: `builder/src_py/97_livechart.py`, `builder/ui/js/80_livechart.js`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/ai/lab_layout.py`, `builder/ui/css/96_art.css`, `builder/ui/js/34_tradechart.js`, `builder/src_py/90z_db_first.py`, `builder/ui/js/72_paper_page.js`, `backend/gb_backend/ai/research_evidence.py`, `builder/ui/js/65_ai_inline.js`
+- P12: `builder/src_py/98b_live_feed.py`, `builder/src_py/20_indicators.py`, `backend/gb_backend/ai/prepared_math.py`, `builder/src_py/84a_mdata_core.py`, `builder/src_py/84c_mkt_api.py`, `builder/ui/js/85_home.js`, `backend/gb_backend/ai/instrument_research.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/gb_backend/web/desk/research.py`, `backend/gb_backend/strategy/setup_scan.py`
+- P13: `backend/gb_backend/strategy/setup_sources.py`, `backend/gb_backend/strategy/setup_evidence.py`, `backend/gb_backend/strategy/pg_strategy_library.py`, `backend/gb_backend/web/desk/setup_scan_view.py`, `backend/gb_backend/ai/advanced_scan.py`, `backend/gb_backend/ai/scan_receipts.py`, `builder/src_py/84d_alerts_engine.py`, `backend/gb_backend/web/desk/lab_dock.py`, `backend/gb_backend/ai/portfolio_book.py`, `backend/gb_backend/ai/portfolio_benchmark.py`
+- P14: `backend/gb_backend/web/desk/portfolio_book_view.py`, `backend/gb_backend/web/desk/lab_artifacts.py`, `backend/gb_backend/web/desk/lab_engine_views.py`, `backend/gb_backend/web/desk/styles.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/ai/research_sheet.py`, `backend/gb_backend/ai/research_workbook.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/pg_workspace_browser.py`, `builder/src_py/40_settings.py`
+- P15: `builder/src_py/60_engine.py`, `builder/src_py/70_selling.py`, `builder/ui/js/10_build.js`, `builder/src_py/98c_paper_run.py`, `builder/src_py/30_conditions.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/gb_backend/execution/basket_close_coordination.py`, `builder/src_py/10_data.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/50_stats.py`
+- P16: `builder/ui/js/30_results.js`, `builder/ui/js/32_analytics.js`, `backend/gb_backend/execution/transaction_cost.py`, `builder/src_py/84e1_txn_cost.py`, `backend/gb_backend/ai/gb_ai_regime.py`, `builder/ui/js/31_results_tabs.js`, `backend/gb_backend/strategy/strategy_dispatch.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `builder/src_py/98a_paper_core.py`, `backend/gb_backend/strategy/pg_paper_start.py`
+- P17: `backend/gb_backend/execution/order_intents.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/legacy/strategy_recovery.py`, `builder/src_py/98aa_replay_recovery.py`, `backend/local_start.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/priority_order_worker.py`, `backend/gb_backend/execution/confirmed_run_review.py`, `backend/gb_backend/reliability/stress.py`
+- P18: `backend/gb_backend/workspace/run_diagnostics.py`, `builder/ui/js/89_alerts.js`, `flutter_app/lib/main.dart`, `flutter_app/android_src/MainActivity.kt`, `builder/src_py/97d_store_alerts.py`, `backend/gb_backend/workspace/execution.py`, `backend/test_guardian_stress.py`, `backend/test_deploy_check.py`, `backend/gb_backend/ai/gb_ai_bootstrap.py`, `builder/src_py/90h_ai_core.py`
+- P19: `builder/src_py/90d_ai_advisor.py`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/60_ai.js`, `backend/gb_backend/ai/research_engine_views.py`, `builder/ui/js/64_screenai.js`, `backend/gb_backend/ai/gb_ai_structure.py`, `backend/gb_backend/ai/gb_ai_quant.py`, `builder/src_py/90a_ai_exec_plan.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `builder/src_py/97a_store_core.py`
+- P20: `backend/gb_backend/web/desk/quick_nav.py`, `backend/gb_backend/web/desk/routes.py`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/00_core.js`, `builder/ui/js/99_init.js`, `flutter_app/lib/local_api.dart`, `flutter_app/lib/builder_launcher.dart`, `flutter_app/build.sh`, `README.md`
+- P21: `builder/ARCHITECTURE.md`, `DEVELOPMENT_STATUS.md`, `MASTER_BLUEPRINT.md`, `backend/pg_market_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py`, `backend/test_gap_recovery.py`, `backend/test_reference_ingest.py`
+- P22: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_central_archive_sync.py`, `backend/pg_index_minutes_ci.py`, `backend/test_chart_sessions.py`, `backend/test_observation_gaps.py`, `backend/test_dhan_ingest.py`, `backend/test_dhan_manifest.py`
+- P23: `backend/test_normalize_data.py`, `backend/test_shareholding_ingest.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py`, `backend/test_async_tick_writer.py`, `backend/test_tick_journal.py`, `backend/test_feed_failover.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`
+- P24: `backend/test_strategy_dispatch.py`, `backend/test_groww_readonly.py`, `backend/test_central_pause.py`, `backend/test_central_sync.py`, `backend/test_reference_integration.py`, `backend/test_database_inventory.py`, `backend/test_migration_preflight.py`, `backend/test_broker_settings_ui.js`, `backend/test_routing_preferences.py`, `backend/test_multi_provider.py`
+- P25: `backend/test_credential_vault.py`, `backend/test_groww_auth.py`, `backend/test_kotak_sessions.py`, `backend/test_broker_session_policy.py`, `backend/test_groww_session_cache.py`, `backend/test_native_execution.py`, `backend/test_groww_market.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`
+- P26: `backend/test_kotak_reconcile.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_observation_feed.py`, `backend/test_portfolio_positions.py`, `backend/test_backend_package_layout.py`, `backend/test_kotak_portfolio_report.py`, `backend/test_broker_profile.py`, `backend/test_groww_sdk_probe.py`, `backend/test_execution_safety.py`, `backend/test_priority_order_worker.py`
+- P27: `backend/test_desk_auth.py`, `backend/test_data_center.py`, `backend/test_data_center_ui.js`, `backend/test_gb_ai_validation.py`, `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_walkforward.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_private_builder.py`, `backend/test_sqlite_snapshot.py`
+- P28: `backend/lab_market_workbench_browser.py`, `backend/test_market_workbench.py`, `backend/test_payoff_workspace_ui.js`, `backend/dashboard_browser.py`, `builder/tests/test_master_key.py`, `backend/test_run_basket_valuation.py`, `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py`
+- P29: `backend/payoff_browser.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`, `backend/test_db_first.py`, `backend/test_setup_scan.py`, `backend/test_advanced_scan.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py`, `builder/tests/test_feed_diagnostic.py`
+- P30: `builder/tests/test_paper_owner.py`, `builder/tests/test_replay_restart.py`, `backend/test_prepared_math.py`, `backend/test_alert_evidence.py`, `backend/test_instrument_research.py`, `backend/test_setup_evidence.py`, `backend/test_setup_sources.py`, `backend/test_portfolio_benchmark.py`, `backend/test_research_workbook.py`, `backend/test_gb_ai.py`
+- P31: `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_target_replay.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_payoff_workspace.py`, `backend/test_strategy_model_orders.py`, `backend/test_basket_close_coordination.py`, `builder/tests/test_option_liquidity.py`, `backend/test_gb_ai_regime.py`, `backend/test_paper_cost_wiring.py`, `backend/test_transaction_cost.py`
+- P32: `backend/test_paper_integrity.py`, `builder/tests/test_confirmed_condition_review.py`, `backend/test_order_intents.py`, `backend/test_strategy_recovery.py`, `backend/test_local_start.py`, `backend/test_confirmed_run_review.py`, `backend/test_gb_ai_structure.py`, `backend/test_gb_ai_quant.py`, `backend/test_gb_ai_journal.py`, `builder/tests/test_auth_foundation.py`
+
+## Tracked file inventory (584 baseline paths)
+
+Ownership lists explicitly assigned open IDs; a dash means no exact open-item assignment established, not complete. Status is a conservative static classification. Wrapper points at a canonical file and is not a duplicate engine. Tests can be indirect; lexical call graphs do not establish runtime authorization.
+
+| File | Open-item owners | Status / disposition | Import / lexical callers | Test references |
+|---|---|---|---|---|
+| `.github/workflows/data-tests.yml` | — | existing; acceptance not independently audited | — | — |
+| `.github/workflows/flutter-apk.yml` | — | existing; acceptance not independently audited | — | — |
+| `.gitignore` | — | existing; acceptance not independently audited | — | — |
+| `AGENTS.md` | — | existing; acceptance not independently audited | — | — |
+| `DEVELOPMENT_STATUS.md` | GB-13-08 | partial / audit | — | — |
+| `EXECUTION_TREE.md` | — | existing; acceptance not independently audited | — | — |
+| `MASTER_BLUEPRINT.md` | GB-13-08 | partial / audit | — | — |
+| `README.md` | GB-13-08 | partial / audit | — | — |
+| `backend/BACKEND_TREE.md` | — | existing; acceptance not independently audited | — | — |
+| `backend/ai_v4_smoke.py` | — | existing; acceptance not independently audited | — | — |
+| `backend/app.py` | — | existing; acceptance not independently audited | `backend/test_local_market_api.py` | `backend/test_local_market_api.py` |
+| `backend/async_tick_writer.py` | GB-01-09 | compatibility alias → backend/gb_backend/legacy/async_tick_writer.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py` | `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py` |
+| `backend/broker_profile_probe.py` | GB-11-10 | partial / audit | `backend/test_broker_profile.py` | `backend/test_broker_profile.py` |
+| `backend/broker_router.py` | GB-11-02, GB-11-04 | compatibility alias → backend/gb_backend/brokers/common/broker_router.py; retain one owner | `backend/exchange_eod.py`, `backend/test_multi_provider.py` | `backend/test_multi_provider.py` |
+| `backend/broker_session_policy.py` | GB-11-04 | compatibility alias → backend/gb_backend/brokers/common/broker_session_policy.py; retain one owner | `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/test_broker_session_policy.py` | `backend/test_broker_session_policy.py` |
+| `backend/broker_vault.py` | GB-11-01, GB-11-03 | compatibility alias → backend/gb_backend/security/broker_vault.py; retain one owner | `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` | `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` |
+| `backend/central_archive_sync.py` | GB-01-02, GB-01-04, GB-01-05, GB-01-10, GB-16-03, GB-16-06 | partial / audit | `backend/test_central_archive_sync.py` | `backend/test_central_archive_sync.py` |
+| `backend/central_sync.py` | GB-01-10 | partial / audit | `backend/gb_backend/database/market_inspector.py`, `backend/test_central_archive_sync.py`, `backend/test_central_pause.py`, `backend/test_central_sync.py`, `backend/test_reference_integration.py` | `backend/test_central_archive_sync.py`, `backend/test_central_pause.py`, `backend/test_central_sync.py`, `backend/test_reference_integration.py` |
+| `backend/chart_sessions.py` | GB-01-03, GB-06-01, GB-06-09 | compatibility alias → backend/gb_backend/market_data/chart_sessions.py; retain one owner | `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_chart_sessions.py` | `backend/test_chart_sessions.py` |
+| `backend/config.py` | — | existing; acceptance not independently audited | `backend/app.py`, `backend/downloader.py`, `backend/futures.py`, `backend/gb_backend/brokers/upstox/upstox.py`, `backend/options.py`, `backend/probe_options.py`, `backend/store.py` | — |
+| `backend/credential_vault.py` | GB-11-03, GB-12-08 | compatibility alias → backend/gb_backend/security/credential_vault.py; retain one owner | `backend/central_archive_sync.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_history_batch.py`, `backend/pg_runtime_ci.py`, `backend/test_credential_vault.py` | `backend/pg_runtime_ci.py`, `backend/test_credential_vault.py` |
+| `backend/dashboard_browser.py` | GB-02-01, GB-02-13, GB-06-01, GB-06-02, GB-06-04, GB-06-05, GB-06-08, GB-06-09, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-07-05, GB-07-06, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-09-07, GB-09-09, GB-10-07, GB-13-01, GB-13-02, GB-13-05, GB-14-03, GB-14-05, GB-14-06 | test / evidence; not implementation | — | — |
+| `backend/database_inventory.py` | GB-01-11, GB-16-02 | partial / audit | `backend/test_database_inventory.py` | `backend/test_database_inventory.py` |
+| `backend/dedicated_feed_worker.py` | GB-01-09, GB-06-11, GB-06-13 | compatibility alias → backend/gb_backend/market_data/dedicated_feed_worker.py; retain one owner | `backend/gb_backend/market_data/feed_failover.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`, `backend/test_strategy_dispatch.py` | `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`, `backend/test_strategy_dispatch.py` |
+| `backend/deploy_check.py` | GB-10-11, GB-12-08, GB-13-07, GB-16-09 | partial / audit | `backend/broker_profile_probe.py`, `backend/test_deploy_check.py` | `backend/test_deploy_check.py` |
+| `backend/desk_auth.py` | GB-12-08 | compatibility alias → backend/gb_backend/security/desk_auth.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_sessions.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/strategy/pg_strategy_library.py`, `backend/gb_backend/strategy/revision_review.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/shared.py`, `backend/legacy_history.py`, `backend/legacy_history_ci.py`, `backend/legacy_import.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/private_builder.py`, `backend/test_desk_auth.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_sessions.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_private_builder.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_sessions.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_private_builder.py` |
+| `backend/desk_chart_view.py` | GB-03-26, GB-04-05, GB-05-09, GB-06-01, GB-06-02, GB-06-03, GB-06-04, GB-06-05, GB-06-06, GB-06-07, GB-06-08, GB-06-10, GB-06-12, GB-06-13, GB-09-07, GB-10-10 | compatibility alias → backend/gb_backend/web/desk_chart_view.py; retain one owner | `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/desk_gb_ai.py` | GB-03-11, GB-03-27, GB-05-09, GB-06-07, GB-07-01, GB-07-03, GB-07-05, GB-07-06, GB-07-07, GB-07-08, GB-07-09, GB-12-06 | compatibility alias → backend/gb_backend/web/desk_gb_ai.py; retain one owner | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/desk_identity_api.py` | GB-03-11, GB-12-02, GB-12-04, GB-14-06 | compatibility alias → backend/gb_backend/web/desk_identity_api.py; retain one owner | `backend/gb_backend/web/pg_identity_api.py`, `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py` |
+| `backend/desk_instrument_view.py` | GB-02-01, GB-02-03, GB-02-08, GB-05-01, GB-05-09, GB-07-03, GB-13-04 | compatibility alias → backend/gb_backend/web/desk_instrument_view.py; retain one owner | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/dhan_ingest.py` | GB-01-05, GB-11-05 | compatibility alias → backend/gb_backend/brokers/dhan/dhan_ingest.py; retain one owner | `backend/deploy_check.py`, `backend/test_dhan_ingest.py` | `backend/test_dhan_ingest.py` |
+| `backend/dhan_manifest.py` | GB-01-05, GB-11-05 | compatibility alias → backend/gb_backend/brokers/dhan/dhan_manifest.py; retain one owner | `backend/test_dhan_manifest.py` | `backend/test_dhan_manifest.py` |
+| `backend/downloader.py` | — | existing; acceptance not independently audited | `backend/app.py`, `backend/futures.py`, `backend/options.py` | — |
+| `backend/equity_batch.py` | — | existing; acceptance not independently audited | `backend/test_equity_batch.py` | `backend/test_equity_batch.py` |
+| `backend/equity_ingest.py` | GB-01-02, GB-01-10 | partial / audit | `backend/equity_batch.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_reference_coverage.py` | `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/test_central_archive_sync.py`, `backend/test_reference_coverage.py` |
+| `backend/exchange_eod.py` | — | existing; acceptance not independently audited | `backend/exchange_sync.py`, `backend/test_multi_provider.py` | `backend/test_multi_provider.py` |
+| `backend/exchange_sync.py` | — | existing; acceptance not independently audited | `backend/test_exchange_sync.py` | `backend/test_exchange_sync.py` |
+| `backend/execution_safety.py` | GB-10-08, GB-10-11, GB-11-10, GB-15-02, GB-15-04, GB-15-05, GB-15-06, GB-16-08 | compatibility alias → backend/gb_backend/execution/execution_safety.py; retain one owner | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/priority_order_worker.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_execution_safety.py`, `backend/test_priority_order_worker.py` | `backend/test_execution_safety.py`, `backend/test_priority_order_worker.py` |
+| `backend/feed_failover.py` | GB-01-09 | compatibility alias → backend/gb_backend/market_data/feed_failover.py; retain one owner | `backend/test_feed_failover.py` | `backend/test_feed_failover.py` |
+| `backend/futures.py` | GB-01-04 | partial / audit | — | — |
+| `backend/gap_recovery.py` | GB-01-10 | partial / audit | `backend/gb_backend/database/derivative_quality.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/market_inspector.py`, `backend/pg_reference_ci.py`, `backend/reference_ingest.py`, `backend/test_gap_recovery.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py` | `backend/pg_reference_ci.py`, `backend/test_gap_recovery.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py` |
+| `backend/gb_ai.py` | GB-03-27, GB-07-01, GB-07-04, GB-07-09 | compatibility alias → backend/gb_backend/ai/gb_ai.py; retain one owner | `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai.py` | `backend/test_gb_ai.py` |
+| `backend/gb_ai_bootstrap.py` | GB-07-01 | compatibility alias → backend/gb_backend/ai/gb_ai_bootstrap.py; retain one owner | `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/test_gb_ai_bootstrap.py` | `backend/test_gb_ai_bootstrap.py` |
+| `backend/gb_ai_journal.py` | GB-07-08 | compatibility alias → backend/gb_backend/ai/gb_ai_journal.py; retain one owner | `backend/gb_backend/database/pg_market.py`, `backend/pg_market_ci.py`, `backend/test_gb_ai_journal.py` | `backend/pg_market_ci.py`, `backend/test_gb_ai_journal.py` |
+| `backend/gb_ai_quant.py` | GB-07-06, GB-07-07 | compatibility alias → backend/gb_backend/ai/gb_ai_quant.py; retain one owner | `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_validation.py`, `backend/test_gb_ai_quant.py` | `backend/test_gb_ai_quant.py` |
+| `backend/gb_ai_regime.py` | GB-07-07, GB-09-08 | compatibility alias → backend/gb_backend/ai/gb_ai_regime.py; retain one owner | `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_structure.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_regime.py` | `backend/test_gb_ai_regime.py` |
+| `backend/gb_ai_scorecard.py` | — | compatibility alias → backend/gb_backend/ai/gb_ai_scorecard.py; retain one owner | `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_scorecard.py` | `backend/test_gb_ai_scorecard.py` |
+| `backend/gb_ai_structure.py` | GB-07-06 | compatibility alias → backend/gb_backend/ai/gb_ai_structure.py; retain one owner | `backend/gb_backend/ai/gb_ai.py`, `backend/test_gb_ai_structure.py` | `backend/test_gb_ai_structure.py` |
+| `backend/gb_ai_validation.py` | GB-03-11, GB-07-07, GB-09-08, GB-12-06 | compatibility alias → backend/gb_backend/ai/gb_ai_validation.py; retain one owner | `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_validation.py` | `backend/test_gb_ai_validation.py` |
+| `backend/gb_ai_walkforward.py` | GB-03-11, GB-09-08, GB-12-06 | compatibility alias → backend/gb_backend/ai/gb_ai_walkforward.py; retain one owner | `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_walkforward.py` | `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_walkforward.py` |
+| `backend/gb_backend/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/ai/__init__.py` | — | package marker | `backend/gb_backend/ai/workspace_research.py` | — |
+| `backend/gb_backend/ai/advanced_scan.py` | GB-02-12, GB-02-13 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/test_advanced_scan.py` | `backend/test_advanced_scan.py` |
+| `backend/gb_backend/ai/derivative_research.py` | GB-04-05, GB-04-08, GB-05-03, GB-05-04, GB-05-07, GB-05-09, GB-06-03 | partial / audit | `backend/gb_backend/database/derivative_quality.py`, `backend/gb_backend/workspace/groww.py`, `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_market_workbench.py` | `backend/lab_market_workbench_browser.py`, `backend/pg_derivative_ci.py`, `backend/test_market_workbench.py` |
+| `backend/gb_backend/ai/gb_ai.py` | GB-03-27, GB-07-01, GB-07-04, GB-07-09 | partial / audit | `backend/gb_ai.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai.py` | `backend/test_gb_ai.py` |
+| `backend/gb_backend/ai/gb_ai_bootstrap.py` | GB-07-01 | partial / audit | `backend/gb_ai_bootstrap.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/test_gb_ai_bootstrap.py` | `backend/test_gb_ai_bootstrap.py` |
+| `backend/gb_backend/ai/gb_ai_journal.py` | GB-07-08 | partial / audit | `backend/gb_ai_journal.py`, `backend/gb_backend/database/pg_market.py`, `backend/pg_market_ci.py`, `backend/test_gb_ai_journal.py` | `backend/pg_market_ci.py`, `backend/test_gb_ai_journal.py` |
+| `backend/gb_backend/ai/gb_ai_quant.py` | GB-07-06, GB-07-07 | partial / audit | `backend/gb_ai_quant.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_validation.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/test_gb_ai_quant.py` | `backend/test_gb_ai_quant.py` |
+| `backend/gb_backend/ai/gb_ai_regime.py` | GB-07-07, GB-09-08 | partial / audit | `backend/gb_ai_regime.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_structure.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_regime.py` | `backend/test_gb_ai_regime.py` |
+| `backend/gb_backend/ai/gb_ai_scorecard.py` | — | existing; acceptance not independently audited | `backend/gb_ai_scorecard.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_scorecard.py` | `backend/test_gb_ai_scorecard.py` |
+| `backend/gb_backend/ai/gb_ai_structure.py` | GB-07-06 | partial / audit | `backend/gb_ai_structure.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/test_gb_ai_structure.py` | `backend/test_gb_ai_structure.py` |
+| `backend/gb_backend/ai/gb_ai_validation.py` | GB-03-11, GB-07-07, GB-09-08, GB-12-06 | partial / audit | `backend/gb_ai_validation.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_validation.py` | `backend/test_gb_ai_validation.py` |
+| `backend/gb_backend/ai/gb_ai_walkforward.py` | GB-03-11, GB-09-08, GB-12-06 | partial / audit | `backend/gb_ai_walkforward.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_walkforward.py` | `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_walkforward.py` |
+| `backend/gb_backend/ai/instrument_research.py` | GB-02-03 | partial / audit | `backend/gb_backend/ai/advanced_scan.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `backend/gb_backend/ai/gb_ai_quant.py`, `backend/gb_backend/ai/gb_ai_validation.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/ai/prepared_math.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/instrument_research.py`, `backend/test_instrument_research.py` | `backend/test_instrument_research.py` |
+| `backend/gb_backend/ai/lab_analytics.py` | GB-03-16, GB-03-22, GB-04-05, GB-04-08, GB-06-03, GB-06-04, GB-07-04 | partial / audit | `backend/gb_backend/ai/lab_layout.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/brokers/groww/groww_historical_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/workspace/groww.py`, `backend/test_lab_analytics_sheet.py` | `backend/test_lab_analytics_sheet.py` |
+| `backend/gb_backend/ai/lab_layout.py` | GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-23, GB-03-24, GB-03-28, GB-03-30, GB-06-02, GB-06-08, GB-06-12 | partial / audit | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/ai/portfolio_benchmark.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/web/desk/lab_dock.py`, `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py` | `backend/lab_artifacts_browser.py`, `backend/test_lab_layout.py`, `backend/test_portfolio_book.py`, `backend/test_research_artifacts.py` |
+| `backend/gb_backend/ai/market_workbench.py` | GB-02-03, GB-05-09, GB-07-04 | partial / audit | `backend/gb_backend/ai/derivative_research.py`, `backend/gb_backend/brokers/groww/groww_historical_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/trading.py`, `backend/lab_market_workbench_browser.py`, `backend/test_market_workbench.py` | `backend/lab_market_workbench_browser.py`, `backend/test_market_workbench.py` |
+| `backend/gb_backend/ai/portfolio_benchmark.py` | GB-03-17 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/test_portfolio_benchmark.py` | `backend/test_portfolio_benchmark.py` |
+| `backend/gb_backend/ai/portfolio_book.py` | GB-03-17 | partial / audit | `backend/gb_backend/ai/lab_layout.py`, `backend/gb_backend/ai/portfolio_positions.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_portfolio_book.py` | `backend/test_portfolio_book.py` |
+| `backend/gb_backend/ai/portfolio_positions.py` | GB-03-17, GB-03-22, GB-11-09 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/test_portfolio_positions.py` | `backend/test_portfolio_positions.py` |
+| `backend/gb_backend/ai/prepared_math.py` | GB-03-21, GB-03-29, GB-06-13, GB-13-05 | partial / audit | `backend/gb_backend/ai/advanced_scan.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_prepared_math.py` | `backend/test_prepared_math.py` |
+| `backend/gb_backend/ai/research_artifacts.py` | GB-03-22, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-03-30 | partial / audit | `backend/gb_backend/ai/lab_layout.py`, `backend/gb_backend/database/pg_market.py`, `backend/lab_artifacts_browser.py`, `backend/test_research_artifacts.py` | `backend/lab_artifacts_browser.py`, `backend/test_research_artifacts.py` |
+| `backend/gb_backend/ai/research_engine_views.py` | GB-07-04 | partial / audit | `backend/gb_backend/ai/lab_layout.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_workspace_research.py` | `backend/test_workspace_research.py` |
+| `backend/gb_backend/ai/research_evidence.py` | GB-02-08, GB-03-26, GB-06-07, GB-07-04 | partial / audit | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/ai/market_workbench.py`, `backend/gb_backend/ai/portfolio_benchmark.py`, `backend/gb_backend/ai/portfolio_positions.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/ai/research_engine_views.py`, `backend/gb_backend/ai/scan_receipts.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/strategy/setup_scan.py`, `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py` | `backend/lab_artifacts_browser.py`, `backend/pg_market_ci.py`, `backend/test_advanced_scan.py`, `backend/test_research_evidence.py`, `backend/test_scan_receipts.py`, `backend/test_workspace_research.py` |
+| `backend/gb_backend/ai/research_risk.py` | — | existing; acceptance not independently audited | `backend/gb_backend/ai/advanced_scan.py`, `backend/gb_backend/ai/prepared_math.py`, `backend/gb_backend/ai/workspace_research.py`, `backend/gb_backend/database/pg_market.py`, `backend/research_risk.py`, `backend/test_research_risk.py` | `backend/test_research_risk.py` |
+| `backend/gb_backend/ai/research_sheet.py` | GB-03-24, GB-03-25, GB-03-30 | partial / audit | `backend/gb_backend/ai/lab_layout.py`, `backend/gb_backend/ai/research_artifacts.py`, `backend/gb_backend/ai/research_workbook.py`, `backend/gb_backend/database/pg_market.py`, `backend/lab_artifacts_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_research_artifacts.py`, `backend/test_research_workbook.py` | `backend/lab_artifacts_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_research_artifacts.py`, `backend/test_research_workbook.py` |
+| `backend/gb_backend/ai/research_workbook.py` | GB-03-24, GB-03-25 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/pg_market_ci.py`, `backend/test_research_workbook.py` | `backend/pg_market_ci.py`, `backend/test_research_workbook.py` |
+| `backend/gb_backend/ai/scan_receipts.py` | GB-02-12, GB-02-13 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/strategy/setup_scan.py`, `backend/pg_market_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_portfolio_benchmark.py`, `backend/test_portfolio_positions.py`, `backend/test_scan_receipts.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py` | `backend/pg_market_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_portfolio_benchmark.py`, `backend/test_portfolio_positions.py`, `backend/test_scan_receipts.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py` |
+| `backend/gb_backend/ai/workspace_research.py` | GB-02-08 | partial / audit | `backend/gb_backend/ai/research_engine_views.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_workspace_research.py` | `backend/test_workspace_research.py` |
+| `backend/gb_backend/brokers/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/brokers/common/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/brokers/common/broker_router.py` | GB-11-02, GB-11-04 | partial / audit | `backend/broker_router.py`, `backend/exchange_eod.py`, `backend/test_multi_provider.py` | `backend/test_multi_provider.py` |
+| `backend/gb_backend/brokers/common/broker_session_policy.py` | GB-11-04 | partial / audit | `backend/broker_session_policy.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/test_broker_session_policy.py` | `backend/test_broker_session_policy.py` |
+| `backend/gb_backend/brokers/common/native_execution.py` | GB-10-06, GB-10-08, GB-10-11, GB-11-05, GB-11-06, GB-11-07, GB-11-08, GB-11-10 | partial / audit | `backend/gb_backend/workspace/accounts.py`, `backend/test_native_execution.py` | `backend/test_native_execution.py` |
+| `backend/gb_backend/brokers/common/routing_preferences.py` | GB-10-03, GB-11-02 | partial / audit | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_runtime_ci.py`, `backend/routing_preferences.py`, `backend/test_routing_preferences.py` | `backend/pg_runtime_ci.py`, `backend/test_routing_preferences.py` |
+| `backend/gb_backend/brokers/dhan/__init__.py` | — | package marker | `backend/test_derivative_archive.py` | `backend/test_derivative_archive.py` |
+| `backend/gb_backend/brokers/dhan/dhan_ingest.py` | GB-01-05, GB-11-05 | partial / audit | `backend/deploy_check.py`, `backend/dhan_ingest.py`, `backend/test_derivative_archive.py`, `backend/test_dhan_ingest.py` | `backend/test_derivative_archive.py`, `backend/test_dhan_ingest.py` |
+| `backend/gb_backend/brokers/dhan/dhan_manifest.py` | GB-01-05, GB-11-05 | partial / audit | `backend/dhan_manifest.py`, `backend/test_dhan_manifest.py` | `backend/test_dhan_manifest.py` |
+| `backend/gb_backend/brokers/groww/__init__.py` | — | package marker | `backend/test_market_workbench.py` | `backend/test_market_workbench.py` |
+| `backend/gb_backend/brokers/groww/groww_auth.py` | GB-11-03, GB-11-04, GB-11-08 | partial / audit | `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_auth.py`, `backend/test_groww_auth.py` | `backend/test_groww_auth.py` |
+| `backend/gb_backend/brokers/groww/groww_builder_feed.py` | — | existing; acceptance not independently audited | `backend/gb_backend/workspace/shared.py`, `backend/groww_builder_feed.py`, `backend/test_groww_builder_feed.py`, `backend/test_shared_paper_minutes.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py`, `builder/tests/test_groww_paper_runtime.py` | `backend/test_groww_builder_feed.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_groww_paper_runtime.py` |
+| `backend/gb_backend/brokers/groww/groww_callback.py` | — | existing; acceptance not independently audited | `backend/gb_backend/market_data/market_data_engine.py`, `backend/groww_callback.py`, `backend/test_chart_reconnect.py`, `backend/test_groww_callback.py` | `backend/test_chart_reconnect.py`, `backend/test_groww_callback.py` |
+| `backend/gb_backend/brokers/groww/groww_chart_transport.py` | — | existing; acceptance not independently audited | `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_chart_transport.py`, `backend/test_chart_reconnect.py`, `backend/test_groww_chart_transport.py` | `backend/test_chart_reconnect.py`, `backend/test_groww_chart_transport.py` |
+| `backend/gb_backend/brokers/groww/groww_historical_research.py` | — | existing; acceptance not independently audited | `backend/gb_backend/workspace/groww.py`, `backend/test_market_workbench.py` | `backend/test_market_workbench.py` |
+| `backend/gb_backend/brokers/groww/groww_instruments.py` | GB-11-08 | partial / audit | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_instruments.py`, `backend/test_groww_market.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py` | `backend/test_groww_market.py` |
+| `backend/gb_backend/brokers/groww/groww_market_window.py` | — | existing; acceptance not independently audited | `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_market_window.py`, `backend/test_groww_market_window.py` | `backend/test_groww_market_window.py` |
+| `backend/gb_backend/brokers/groww/groww_paper_candles.py` | — | existing; acceptance not independently audited | `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_historical_research.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/confirmed_run_review.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_paper_candles.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_groww_builder_feed.py`, `backend/test_groww_paper_candles.py`, `backend/test_market_workbench.py`, `backend/test_run_basket_valuation.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` | `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_groww_builder_feed.py`, `backend/test_groww_paper_candles.py`, `backend/test_market_workbench.py`, `backend/test_run_basket_valuation.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `backend/gb_backend/brokers/groww/groww_paper_mapping.py` | — | existing; acceptance not independently audited | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_paper_mapping.py`, `backend/test_groww_paper_mapping.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py` | `backend/test_groww_paper_mapping.py` |
+| `backend/gb_backend/brokers/groww/groww_quotes.py` | GB-11-08 | partial / audit | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_quotes.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py` | `backend/test_groww_market.py`, `backend/test_groww_readonly.py` |
+| `backend/gb_backend/brokers/groww/groww_readonly.py` | GB-11-08, GB-11-09 | partial / audit | `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_historical_research.py`, `backend/gb_backend/brokers/groww/groww_paper_candles.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_readonly.py`, `backend/pg_runtime_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_readonly.py` | `backend/pg_runtime_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_readonly.py` |
+| `backend/gb_backend/brokers/groww/groww_sdk_probe.py` | GB-11-10 | partial / audit | `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_paper_candles.py`, `backend/gb_backend/workspace/groww.py`, `backend/groww_sdk_probe.py`, `backend/test_groww_readonly.py`, `backend/test_groww_sdk_probe.py` | `backend/test_groww_readonly.py`, `backend/test_groww_sdk_probe.py` |
+| `backend/gb_backend/brokers/groww/groww_session_cache.py` | GB-11-04 | partial / audit | `backend/gb_backend/database/pg_identity.py`, `backend/groww_session_cache.py`, `backend/test_groww_session_cache.py` | `backend/test_groww_session_cache.py` |
+| `backend/gb_backend/brokers/groww/groww_stream.py` | GB-11-08 | partial / audit | `backend/gb_backend/brokers/groww/groww_callback.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_stream.py`, `backend/test_groww_readonly.py`, `backend/test_observation_feed.py` | `backend/test_groww_readonly.py`, `backend/test_observation_feed.py` |
+| `backend/gb_backend/brokers/kotak/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/brokers/kotak/kotak_index_stream.py` | GB-11-07 | partial / audit | `backend/kotak_index_stream.py`, `backend/test_kotak_index_stream.py` | `backend/test_kotak_index_stream.py` |
+| `backend/gb_backend/brokers/kotak/kotak_instruments.py` | GB-11-07 | partial / audit | `backend/kotak_instruments.py`, `backend/test_kotak_instruments.py` | `backend/test_kotak_instruments.py` |
+| `backend/gb_backend/brokers/kotak/kotak_portfolio_report.py` | GB-11-09 | partial / audit | `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_portfolio_report.py`, `backend/test_backend_package_layout.py`, `backend/test_kotak_portfolio_report.py` | `backend/test_backend_package_layout.py`, `backend/test_kotak_portfolio_report.py` |
+| `backend/gb_backend/brokers/kotak/kotak_quotes.py` | — | existing; acceptance not independently audited | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_quotes.py`, `backend/test_kotak_quotes.py` | `backend/test_kotak_quotes.py` |
+| `backend/gb_backend/brokers/kotak/kotak_readonly.py` | GB-11-07, GB-11-09 | partial / audit | `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_auth.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_instruments.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/brokers/kotak/kotak_instruments.py`, `backend/gb_backend/brokers/kotak/kotak_quotes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_readonly.py`, `backend/pg_workspace_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`, `backend/test_kotak_reconcile.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_native_execution.py` | `backend/pg_workspace_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`, `backend/test_kotak_reconcile.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_native_execution.py` |
+| `backend/gb_backend/brokers/kotak/kotak_reconcile.py` | GB-11-07 | partial / audit | `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/kotak_reconcile.py`, `backend/test_kotak_reconcile.py` | `backend/test_kotak_reconcile.py` |
+| `backend/gb_backend/brokers/kotak/kotak_scrip_packets.py` | — | existing; acceptance not independently audited | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/kotak_scrip_packets.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_scrip_packets.py` | `backend/test_kotak_index_stream.py`, `backend/test_kotak_scrip_packets.py` |
+| `backend/gb_backend/brokers/kotak/kotak_sessions.py` | GB-11-03, GB-11-04, GB-11-07 | partial / audit | `backend/gb_backend/database/pg_identity.py`, `backend/kotak_sessions.py`, `backend/test_kotak_sessions.py` | `backend/test_kotak_sessions.py` |
+| `backend/gb_backend/brokers/upstox/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/brokers/upstox/upstox.py` | GB-11-06 | partial / audit | `backend/downloader.py`, `backend/futures.py`, `backend/options.py`, `backend/probe_options.py`, `backend/upstox.py` | — |
+| `backend/gb_backend/database/__init__.py` | — | package marker | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_market.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` | `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` |
+| `backend/gb_backend/database/derivative_identity.py` | GB-01-04, GB-01-05, GB-05-01 | partial / audit | `backend/gb_backend/database/derivative_plans.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` | `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` |
+| `backend/gb_backend/database/derivative_plans.py` | GB-01-04, GB-05-01, GB-05-04 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/derivative_store.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` | `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` |
+| `backend/gb_backend/database/derivative_quality.py` | GB-05-03, GB-05-04, GB-05-07 | partial / audit | `backend/gb_backend/database/derivative_reader.py`, `backend/test_derivative_archive.py` | `backend/test_derivative_archive.py` |
+| `backend/gb_backend/database/derivative_reader.py` | GB-01-04, GB-02-03, GB-03-16, GB-04-08, GB-05-01, GB-05-03, GB-05-04, GB-05-07, GB-06-04 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/workspace/groww.py`, `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` | `backend/pg_derivative_ci.py`, `backend/test_derivative_archive.py` |
+| `backend/gb_backend/database/derivative_store.py` | GB-01-04, GB-01-05, GB-05-01, GB-05-04 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/pg_derivative_ci.py` | `backend/pg_derivative_ci.py` |
+| `backend/gb_backend/database/financial_facts.py` | GB-01-06, GB-01-07, GB-02-03 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_market.py` | — |
+| `backend/gb_backend/database/market_inspector.py` | GB-01-02, GB-12-05, GB-12-07, GB-16-02 | partial / audit | `backend/gb_backend/database/derivative_quality.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` | `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` |
+| `backend/gb_backend/database/pg_identity.py` | GB-01-01, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | partial / audit | `backend/gb_backend/web/pg_identity_api.py`, `backend/legacy_history.py`, `backend/legacy_history_ci.py`, `backend/legacy_import.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` |
+| `backend/gb_backend/database/pg_index_minutes.py` | GB-01-03 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/market_inspector.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/pg_index_minutes.py`, `backend/pg_index_minutes_ci.py` | `backend/pg_index_minutes_ci.py` |
+| `backend/gb_backend/database/pg_market.py` | GB-01-01, GB-01-02, GB-01-06, GB-01-07, GB-01-08, GB-02-01, GB-02-03, GB-02-11, GB-02-12, GB-03-18, GB-03-23, GB-03-27, GB-03-28 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/financial_facts.py`, `backend/gb_backend/database/market_inspector.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/reference_plans.py`, `backend/gb_backend/database/reference_store.py`, `backend/gb_history_batch.py`, `backend/pg_market.py`, `backend/pg_market_ci.py` | `backend/pg_market_ci.py` |
+| `backend/gb_backend/database/pg_provision.py` | GB-01-11, GB-12-08 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/reliability/watchdog.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_history_batch.py`, `backend/legacy_history.py`, `backend/legacy_import.py`, `backend/pg_provision.py`, `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/gb_backend/database/pg_runtime.py` | GB-01-11, GB-12-08 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_history_batch.py`, `backend/pg_runtime.py`, `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/gb_backend/database/reference_plans.py` | GB-01-01, GB-01-08 | partial / audit | `backend/central_archive_sync.py`, `backend/gb_backend/database/derivative_identity.py`, `backend/gb_backend/database/derivative_plans.py`, `backend/gb_backend/database/derivative_reader.py`, `backend/gb_backend/database/derivative_store.py`, `backend/gb_backend/database/market_inspector.py`, `backend/gb_backend/database/reference_store.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` | `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py` |
+| `backend/gb_backend/database/reference_store.py` | GB-01-01, GB-01-03, GB-01-06, GB-01-07, GB-01-08 | partial / audit | `backend/central_archive_sync.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_reference_coverage.py` | `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_reference_coverage.py` |
+| `backend/gb_backend/execution/__init__.py` | — | package marker | `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_paper_cost_wiring.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_initial_live_entry_review.py` | `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_paper_cost_wiring.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `backend/gb_backend/execution/basket_close_coordination.py` | GB-08-07, GB-10-07 | partial / audit | `backend/gb_backend/execution/confirmed_run_review.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/pg_runtime_ci.py`, `backend/test_basket_close_coordination.py`, `builder/tests/test_confirmed_basket_review.py` | `backend/pg_runtime_ci.py`, `backend/test_basket_close_coordination.py`, `builder/tests/test_confirmed_basket_review.py` |
+| `backend/gb_backend/execution/confirmed_run_review.py` | GB-10-07, GB-10-09 | partial / audit | `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/workspace/charts.py`, `backend/pg_runtime_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py` | `backend/pg_runtime_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py` |
+| `backend/gb_backend/execution/execution_safety.py` | GB-10-08, GB-10-11, GB-11-10, GB-15-02, GB-15-04, GB-15-05, GB-15-06, GB-16-08 | partial / audit | `backend/execution_safety.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/priority_order_worker.py`, `backend/gb_backend/workspace/execution.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_runtime_ci.py`, `backend/test_execution_safety.py`, `backend/test_priority_order_worker.py` | `backend/pg_runtime_ci.py`, `backend/test_execution_safety.py`, `backend/test_priority_order_worker.py` |
+| `backend/gb_backend/execution/live_dispatch.py` | GB-10-06, GB-10-08, GB-10-11, GB-15-04, GB-15-05 | partial / audit | `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_runtime_ci.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py` | `backend/pg_runtime_ci.py`, `backend/test_live_reconciliation.py`, `backend/test_native_execution.py` |
+| `backend/gb_backend/execution/live_reconciliation.py` | GB-10-06, GB-10-11, GB-15-05, GB-16-03, GB-16-07, GB-16-08 | partial / audit | `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_live_reconciliation.py` | `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_live_reconciliation.py` |
+| `backend/gb_backend/execution/order_intents.py` | GB-10-03, GB-10-06, GB-10-08, GB-16-08 | partial / audit | `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/priority_order_worker.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/gb_backend/workspace/shared.py`, `backend/order_intents.py`, `backend/test_groww_readonly.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py` | `backend/test_groww_readonly.py`, `backend/test_native_execution.py`, `backend/test_order_intents.py` |
+| `backend/gb_backend/execution/order_latency.py` | — | existing; acceptance not independently audited | `backend/order_latency.py`, `backend/test_order_latency.py` | `backend/test_order_latency.py` |
+| `backend/gb_backend/execution/pg_order_lifecycle.py` | GB-10-02, GB-10-05, GB-10-06, GB-10-09 | partial / audit | `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/confirmed_run_review.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/strategy/revision_review.py`, `backend/gb_backend/strategy/setup_scan.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_order_lifecycle.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_run_basket_valuation.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`, `builder/tests/test_initial_live_entry_review.py` | `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_run_basket_valuation.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_confirmed_condition_review.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `backend/gb_backend/execution/priority_order_worker.py` | GB-10-06, GB-15-05 | partial / audit | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/pg_workspace_ci.py`, `backend/priority_order_worker.py`, `backend/test_priority_order_worker.py` | `backend/pg_workspace_ci.py`, `backend/test_priority_order_worker.py` |
+| `backend/gb_backend/execution/strategy_model_orders.py` | GB-08-07, GB-10-02, GB-10-05, GB-10-07 | partial / audit | `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/pg_runtime_ci.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` | `backend/pg_runtime_ci.py`, `backend/test_strategy_model_orders.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `backend/gb_backend/execution/transaction_cost.py` | GB-09-03 | partial / audit | `backend/gb_backend/ai/market_workbench.py`, `backend/test_market_workbench.py`, `backend/test_paper_cost_wiring.py`, `backend/test_transaction_cost.py` | `backend/test_market_workbench.py`, `backend/test_paper_cost_wiring.py`, `backend/test_transaction_cost.py` |
+| `backend/gb_backend/legacy/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/legacy/async_tick_writer.py` | GB-01-09 | partial / audit | `backend/async_tick_writer.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py` | `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py` |
+| `backend/gb_backend/legacy/strategy_recovery.py` | GB-10-04, GB-16-06, GB-16-07 | partial / audit | `backend/strategy_recovery.py`, `backend/test_strategy_recovery.py` | `backend/test_strategy_recovery.py` |
+| `backend/gb_backend/legacy/tick_journal.py` | GB-01-09 | partial / audit | `backend/gb_backend/legacy/async_tick_writer.py`, `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py`, `backend/test_tick_journal.py`, `backend/tick_journal.py` | `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py`, `backend/test_tick_journal.py` |
+| `backend/gb_backend/market_data/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/market_data/chart_sessions.py` | GB-01-03, GB-06-01, GB-06-09 | partial / audit | `backend/chart_sessions.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_chart_sessions.py` | `backend/test_chart_sessions.py` |
+| `backend/gb_backend/market_data/dedicated_feed_worker.py` | GB-01-09, GB-06-11, GB-06-13 | partial / audit | `backend/dedicated_feed_worker.py`, `backend/gb_backend/market_data/feed_failover.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`, `backend/test_strategy_dispatch.py` | `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`, `backend/test_strategy_dispatch.py` |
+| `backend/gb_backend/market_data/feed_failover.py` | GB-01-09 | partial / audit | `backend/feed_failover.py`, `backend/test_feed_failover.py` | `backend/test_feed_failover.py` |
+| `backend/gb_backend/market_data/live_tick_cache.py` | GB-01-09, GB-06-11, GB-15-01, GB-16-03 | partial / audit | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/live_tick_cache.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py` | `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py` |
+| `backend/gb_backend/market_data/market_data_engine.py` | GB-06-01, GB-06-09, GB-06-11, GB-06-13, GB-13-05, GB-15-01 | partial / audit | `backend/gb_backend/market_data/chart_sessions.py`, `backend/market_data_engine.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py` | `backend/test_groww_callback.py`, `backend/test_market_data_engine.py` |
+| `backend/gb_backend/market_data/observation_candles.py` | GB-06-01, GB-06-09 | partial / audit | `backend/gb_backend/market_data/market_data_engine.py`, `backend/observation_candles.py`, `backend/pg_workspace_ci.py`, `backend/test_market_data_engine.py`, `backend/test_observation_feed.py` | `backend/pg_workspace_ci.py`, `backend/test_market_data_engine.py`, `backend/test_observation_feed.py` |
+| `backend/gb_backend/market_data/observation_gaps.py` | GB-01-03, GB-01-10, GB-06-09 | partial / audit | `backend/gb_backend/market_data/market_data_engine.py`, `backend/observation_gaps.py`, `backend/test_observation_gaps.py` | `backend/test_observation_gaps.py` |
+| `backend/gb_backend/market_data/paper_feed_probe.py` | — | existing; acceptance not independently audited | `backend/gb_backend/workspace/shared.py`, `backend/paper_feed_probe.py`, `backend/test_paper_feed_probe.py` | `backend/test_paper_feed_probe.py` |
+| `backend/gb_backend/reliability/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/reliability/guardian.py` | GB-01-10, GB-12-07, GB-14-03, GB-14-05, GB-15-03, GB-15-06, GB-16-01, GB-16-02, GB-16-03, GB-16-04, GB-16-05, GB-16-06, GB-16-07, GB-16-08, GB-16-09, GB-16-10, GB-16-11, GB-16-12, GB-16-13 | partial / audit | `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py` | `backend/pg_workspace_ci.py`, `backend/test_guardian_stress.py` |
+| `backend/gb_backend/reliability/heartbeat.py` | GB-12-07, GB-16-01, GB-16-02, GB-16-03, GB-16-04, GB-16-05, GB-16-12 | partial / audit | `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/reliability/watchdog.py`, `backend/test_guardian_stress.py` | `backend/test_guardian_stress.py` |
+| `backend/gb_backend/reliability/stress.py` | GB-10-08, GB-15-01, GB-15-02, GB-15-03, GB-15-04, GB-15-05, GB-15-06, GB-16-08, GB-16-13 | partial / audit | `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/test_guardian_stress.py` | `backend/test_guardian_stress.py` |
+| `backend/gb_backend/reliability/watchdog.py` | GB-12-07, GB-16-01, GB-16-02, GB-16-03, GB-16-06, GB-16-07, GB-16-09, GB-16-12, GB-16-13 | partial / audit | `backend/test_guardian_stress.py` | `backend/test_guardian_stress.py` |
+| `backend/gb_backend/security/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/security/broker_vault.py` | GB-11-01, GB-11-03 | partial / audit | `backend/broker_vault.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` | `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` |
+| `backend/gb_backend/security/credential_vault.py` | GB-11-03, GB-12-08 | partial / audit | `backend/central_archive_sync.py`, `backend/credential_vault.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_history_batch.py`, `backend/pg_runtime_ci.py`, `backend/test_credential_vault.py` | `backend/pg_runtime_ci.py`, `backend/test_credential_vault.py` |
+| `backend/gb_backend/security/desk_auth.py` | GB-12-08 | partial / audit | `backend/desk_auth.py`, `backend/gb_backend/brokers/kotak/kotak_sessions.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/strategy/pg_strategy_library.py`, `backend/gb_backend/strategy/revision_review.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/shared.py`, `backend/legacy_history.py`, `backend/legacy_history_ci.py`, `backend/legacy_import.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/private_builder.py`, `backend/test_desk_auth.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_sessions.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_private_builder.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_sessions.py`, `backend/test_live_reconciliation.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_private_builder.py` |
+| `backend/gb_backend/strategy/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/strategy/pg_paper_checkpoints.py` | GB-10-04, GB-16-07 | partial / audit | `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_paper_checkpoints.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_strategy_model_orders.py` | `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_pg_paper_checkpoint_chart.py`, `backend/test_strategy_model_orders.py` |
+| `backend/gb_backend/strategy/pg_paper_start.py` | GB-10-03 | partial / audit | `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_paper_start.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py` | `backend/pg_index_minutes_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py` |
+| `backend/gb_backend/strategy/pg_strategy_library.py` | GB-02-11, GB-08-01, GB-10-03 | partial / audit | `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/strategy/revision_review.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py` | `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py` |
+| `backend/gb_backend/strategy/revision_review.py` | — | existing; acceptance not independently audited | `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_market.py` | — |
+| `backend/gb_backend/strategy/setup_evidence.py` | GB-02-11, GB-02-12 | partial / audit | `backend/gb_backend/strategy/setup_scan.py`, `backend/test_setup_evidence.py` | `backend/test_setup_evidence.py` |
+| `backend/gb_backend/strategy/setup_scan.py` | GB-02-11, GB-02-12 | partial / audit | `backend/gb_backend/database/pg_market.py`, `backend/pg_index_minutes_ci.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `backend/test_setup_sources.py` | `backend/pg_index_minutes_ci.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `backend/test_setup_sources.py` |
+| `backend/gb_backend/strategy/setup_sources.py` | GB-02-11, GB-09-01 | partial / audit | `backend/gb_backend/strategy/setup_scan.py`, `backend/test_setup_sources.py` | `backend/test_setup_sources.py` |
+| `backend/gb_backend/strategy/strategy_dispatch.py` | GB-10-02 | partial / audit | `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/strategy_dispatch.py`, `backend/test_strategy_dispatch.py` | `backend/test_strategy_dispatch.py` |
+| `backend/gb_backend/web/__init__.py` | — | package marker | — | — |
+| `backend/gb_backend/web/desk/__init__.py` | — | package marker | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/lab_dock.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/research.py`, `backend/lab_artifacts_browser.py` | `backend/lab_artifacts_browser.py` |
+| `backend/gb_backend/web/desk/client.py` | GB-03-20, GB-03-29, GB-06-13, GB-12-04, GB-13-01, GB-13-02, GB-13-03, GB-13-04, GB-13-05, GB-14-03, GB-14-04, GB-14-06, GB-15-03, GB-16-10, GB-16-11 | partial / audit | `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/desk/derivative_archive_view.py` | — | existing; acceptance not independently audited | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/styles.py` | — |
+| `backend/gb_backend/web/desk/lab_artifacts.py` | GB-03-18, GB-03-20, GB-03-22, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-28 | partial / audit | `backend/gb_backend/web/desk/lab_dock.py` | — |
+| `backend/gb_backend/web/desk/lab_dock.py` | GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-22, GB-03-26, GB-03-27, GB-03-28, GB-03-29, GB-03-30, GB-07-03 | partial / audit | `backend/gb_backend/web/desk/research.py`, `backend/lab_artifacts_browser.py` | `backend/lab_artifacts_browser.py` |
+| `backend/gb_backend/web/desk/lab_engine_views.py` | GB-03-19 | partial / audit | `backend/gb_backend/web/desk/lab_dock.py` | — |
+| `backend/gb_backend/web/desk/lab_market_workbench.py` | GB-03-16, GB-03-19, GB-03-21, GB-03-25, GB-04-08, GB-05-07, GB-05-09 | partial / audit | `backend/gb_backend/web/desk/lab_dock.py` | — |
+| `backend/gb_backend/web/desk/lab_tools.py` | GB-03-16, GB-03-19, GB-03-21, GB-03-29, GB-03-30, GB-04-05, GB-04-08, GB-05-03 | partial / audit | `backend/gb_backend/web/desk/lab_dock.py` | — |
+| `backend/gb_backend/web/desk/market_inspector_view.py` | GB-12-05 | partial / audit | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/styles.py` | — |
+| `backend/gb_backend/web/desk/markup.py` | — | existing; acceptance not independently audited | `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/desk/portfolio_book_view.py` | GB-03-17 | partial / audit | `backend/gb_backend/web/desk/lab_dock.py` | — |
+| `backend/gb_backend/web/desk/quick_nav.py` | GB-13-01, GB-13-05 | partial / audit | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/styles.py` | — |
+| `backend/gb_backend/web/desk/research.py` | GB-02-08, GB-02-12, GB-02-13 | partial / audit | `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/styles.py` | — |
+| `backend/gb_backend/web/desk/routes.py` | GB-13-01, GB-13-02 | partial / audit | `backend/gb_backend/web/desk_identity_api.py`, `backend/pg_admin_panel.py` | — |
+| `backend/gb_backend/web/desk/setup_scan_view.py` | GB-02-11, GB-02-12, GB-02-13 | partial / audit | `backend/gb_backend/web/desk/research.py` | — |
+| `backend/gb_backend/web/desk/styles.py` | GB-03-20, GB-03-29, GB-13-03, GB-13-04 | partial / audit | `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/desk_chart_view.py` | GB-03-26, GB-04-05, GB-05-09, GB-06-01, GB-06-02, GB-06-03, GB-06-04, GB-06-05, GB-06-06, GB-06-07, GB-06-08, GB-06-10, GB-06-12, GB-06-13, GB-09-07, GB-10-10 | partial / audit | `backend/desk_chart_view.py`, `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/desk_gb_ai.py` | GB-03-11, GB-03-27, GB-05-09, GB-06-07, GB-07-01, GB-07-03, GB-07-05, GB-07-06, GB-07-07, GB-07-08, GB-07-09, GB-12-06 | partial / audit | `backend/desk_gb_ai.py`, `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/desk_identity_api.py` | GB-03-11, GB-12-02, GB-12-04, GB-14-06 | partial / audit | `backend/desk_identity_api.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py`, `backend/test_desk_auth.py` |
+| `backend/gb_backend/web/desk_instrument_view.py` | GB-02-01, GB-02-03, GB-02-08, GB-05-01, GB-05-09, GB-07-03, GB-13-04 | partial / audit | `backend/desk_instrument_view.py`, `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py` | — |
+| `backend/gb_backend/web/pg_identity_api.py` | — | existing; acceptance not independently audited | `backend/pg_identity_api.py` | — |
+| `backend/gb_backend/workspace/__init__.py` | — | package marker | `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/execution.py`, `backend/gb_backend/workspace/facade.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/kotak.py`, `backend/gb_backend/workspace/portfolio.py`, `backend/gb_backend/workspace/trading.py`, `backend/test_backend_package_layout.py` | `backend/test_backend_package_layout.py` |
+| `backend/gb_backend/workspace/accounts.py` | GB-11-01, GB-11-02, GB-11-05, GB-11-06, GB-11-09 | partial / audit | `backend/gb_backend/workspace/facade.py` | — |
+| `backend/gb_backend/workspace/charts.py` | GB-06-02, GB-06-06, GB-06-08, GB-06-12, GB-10-10 | partial / audit | `backend/gb_backend/workspace/facade.py`, `backend/pg_runtime_ci.py`, `backend/test_run_basket_valuation.py` | `backend/pg_runtime_ci.py`, `backend/test_run_basket_valuation.py` |
+| `backend/gb_backend/workspace/execution.py` | GB-15-04 | partial / audit | `backend/gb_backend/workspace/facade.py` | — |
+| `backend/gb_backend/workspace/facade.py` | — | existing; acceptance not independently audited | `backend/pg_workspace.py` | — |
+| `backend/gb_backend/workspace/groww.py` | GB-01-09 | partial / audit | `backend/gb_backend/workspace/facade.py`, `backend/pg_runtime_ci.py`, `backend/test_groww_readonly.py` | `backend/pg_runtime_ci.py`, `backend/test_groww_readonly.py` |
+| `backend/gb_backend/workspace/kotak.py` | — | existing; acceptance not independently audited | `backend/gb_backend/workspace/facade.py` | — |
+| `backend/gb_backend/workspace/portfolio.py` | GB-11-09 | partial / audit | `backend/gb_backend/workspace/facade.py` | — |
+| `backend/gb_backend/workspace/run_diagnostics.py` | GB-10-09 | partial / audit | `backend/gb_backend/workspace/facade.py` | — |
+| `backend/gb_backend/workspace/shared.py` | — | existing; acceptance not independently audited | `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/execution.py`, `backend/gb_backend/workspace/facade.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/kotak.py`, `backend/gb_backend/workspace/portfolio.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/trading.py`, `backend/test_backend_package_layout.py` | `backend/test_backend_package_layout.py` |
+| `backend/gb_backend/workspace/trading.py` | GB-06-06, GB-10-03, GB-10-04, GB-10-09, GB-10-10, GB-11-02, GB-14-03, GB-15-02 | partial / audit | `backend/gb_backend/workspace/facade.py`, `backend/pg_workspace_ci.py` | `backend/pg_workspace_ci.py` |
+| `backend/gb_history_batch.py` | — | existing; acceptance not independently audited | `backend/pg_market_ci.py`, `backend/test_gb_history_batch.py` | `backend/pg_market_ci.py`, `backend/test_gb_history_batch.py` |
+| `backend/groww_auth.py` | GB-11-03, GB-11-04, GB-11-08 | compatibility alias → backend/gb_backend/brokers/groww/groww_auth.py; retain one owner | `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_auth.py` | `backend/test_groww_auth.py` |
+| `backend/groww_builder_feed.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_builder_feed.py; retain one owner | `backend/gb_backend/workspace/shared.py`, `backend/test_groww_builder_feed.py`, `backend/test_shared_paper_minutes.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py`, `builder/tests/test_groww_paper_runtime.py` | `backend/test_groww_builder_feed.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_groww_paper_runtime.py` |
+| `backend/groww_callback.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_callback.py; retain one owner | `backend/gb_backend/market_data/market_data_engine.py`, `backend/test_chart_reconnect.py`, `backend/test_groww_callback.py` | `backend/test_chart_reconnect.py`, `backend/test_groww_callback.py` |
+| `backend/groww_chart_transport.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_chart_transport.py; retain one owner | `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_chart_reconnect.py`, `backend/test_groww_chart_transport.py` | `backend/test_chart_reconnect.py`, `backend/test_groww_chart_transport.py` |
+| `backend/groww_instruments.py` | GB-11-08 | compatibility alias → backend/gb_backend/brokers/groww/groww_instruments.py; retain one owner | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_market.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py` | `backend/test_groww_market.py` |
+| `backend/groww_market_window.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_market_window.py; retain one owner | `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_market_window.py` | `backend/test_groww_market_window.py` |
+| `backend/groww_paper_candles.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_paper_candles.py; retain one owner | `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/execution/basket_close_coordination.py`, `backend/gb_backend/execution/confirmed_run_review.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/strategy_model_orders.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_groww_builder_feed.py`, `backend/test_groww_paper_candles.py`, `backend/test_run_basket_valuation.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` | `backend/pg_index_minutes_ci.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_basket_close_coordination.py`, `backend/test_confirmed_run_review.py`, `backend/test_groww_builder_feed.py`, `backend/test_groww_paper_candles.py`, `backend/test_run_basket_valuation.py`, `backend/test_shared_paper_minutes.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `backend/groww_paper_mapping.py` | — | compatibility alias → backend/gb_backend/brokers/groww/groww_paper_mapping.py; retain one owner | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_paper_mapping.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py` | `backend/test_groww_paper_mapping.py` |
+| `backend/groww_quotes.py` | GB-11-08 | compatibility alias → backend/gb_backend/brokers/groww/groww_quotes.py; retain one owner | `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py` | `backend/test_groww_market.py`, `backend/test_groww_readonly.py` |
+| `backend/groww_readonly.py` | GB-11-08, GB-11-09 | compatibility alias → backend/gb_backend/brokers/groww/groww_readonly.py; retain one owner | `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_paper_candles.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_runtime_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_readonly.py` | `backend/pg_runtime_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_readonly.py` |
+| `backend/groww_sdk_probe.py` | GB-11-10 | compatibility alias → backend/gb_backend/brokers/groww/groww_sdk_probe.py; retain one owner | `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_paper_candles.py`, `backend/gb_backend/workspace/groww.py`, `backend/test_groww_readonly.py`, `backend/test_groww_sdk_probe.py` | `backend/test_groww_readonly.py`, `backend/test_groww_sdk_probe.py` |
+| `backend/groww_session_cache.py` | GB-11-04 | compatibility alias → backend/gb_backend/brokers/groww/groww_session_cache.py; retain one owner | `backend/gb_backend/database/pg_identity.py`, `backend/test_groww_session_cache.py` | `backend/test_groww_session_cache.py` |
+| `backend/groww_stream.py` | GB-11-08 | compatibility alias → backend/gb_backend/brokers/groww/groww_stream.py; retain one owner | `backend/gb_backend/brokers/groww/groww_callback.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_groww_readonly.py`, `backend/test_observation_feed.py` | `backend/test_groww_readonly.py`, `backend/test_observation_feed.py` |
+| `backend/instrument_research.py` | GB-02-03 | compatibility alias → backend/gb_backend/ai/instrument_research.py; retain one owner | `backend/gb_backend/ai/gb_ai_journal.py`, `backend/gb_backend/ai/gb_ai_quant.py`, `backend/gb_backend/ai/gb_ai_validation.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/database/pg_market.py`, `backend/test_instrument_research.py` | `backend/test_instrument_research.py` |
+| `backend/kotak_index_stream.py` | GB-11-07 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_index_stream.py; retain one owner | `backend/test_kotak_index_stream.py` | `backend/test_kotak_index_stream.py` |
+| `backend/kotak_instruments.py` | GB-11-07 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_instruments.py; retain one owner | `backend/test_kotak_instruments.py` | `backend/test_kotak_instruments.py` |
+| `backend/kotak_portfolio_report.py` | GB-11-09 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_portfolio_report.py; retain one owner | `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_backend_package_layout.py`, `backend/test_kotak_portfolio_report.py` | `backend/test_backend_package_layout.py`, `backend/test_kotak_portfolio_report.py` |
+| `backend/kotak_quotes.py` | — | compatibility alias → backend/gb_backend/brokers/kotak/kotak_quotes.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_kotak_quotes.py` | `backend/test_kotak_quotes.py` |
+| `backend/kotak_readonly.py` | GB-11-07, GB-11-09 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_readonly.py; retain one owner | `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_auth.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_instruments.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/brokers/kotak/kotak_instruments.py`, `backend/gb_backend/brokers/kotak/kotak_quotes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_workspace_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`, `backend/test_kotak_reconcile.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_native_execution.py` | `backend/pg_workspace_ci.py`, `backend/test_groww_auth.py`, `backend/test_groww_market.py`, `backend/test_groww_readonly.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_instruments.py`, `backend/test_kotak_quotes.py`, `backend/test_kotak_readonly.py`, `backend/test_kotak_reconcile.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_native_execution.py` |
+| `backend/kotak_reconcile.py` | GB-11-07 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_reconcile.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/test_kotak_reconcile.py` | `backend/test_kotak_reconcile.py` |
+| `backend/kotak_scrip_packets.py` | — | compatibility alias → backend/gb_backend/brokers/kotak/kotak_scrip_packets.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/test_kotak_index_stream.py`, `backend/test_kotak_scrip_packets.py` | `backend/test_kotak_index_stream.py`, `backend/test_kotak_scrip_packets.py` |
+| `backend/kotak_sessions.py` | GB-11-03, GB-11-04, GB-11-07 | compatibility alias → backend/gb_backend/brokers/kotak/kotak_sessions.py; retain one owner | `backend/gb_backend/database/pg_identity.py`, `backend/test_kotak_sessions.py` | `backend/test_kotak_sessions.py` |
+| `backend/lab_artifacts_browser.py` | GB-02-08, GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-22, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-03-29, GB-03-30, GB-06-02, GB-06-07, GB-06-08, GB-06-12, GB-07-03, GB-07-04 | test / evidence; not implementation | `backend/lab_market_workbench_browser.py` | `backend/lab_market_workbench_browser.py` |
+| `backend/lab_market_workbench_browser.py` | GB-02-03, GB-02-08, GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-22, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-03-29, GB-03-30, GB-04-05, GB-04-08, GB-05-03, GB-05-04, GB-05-07, GB-05-09, GB-06-02, GB-06-03, GB-06-07, GB-06-08, GB-06-12, GB-07-03, GB-07-04, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07 | test / evidence; not implementation | — | — |
+| `backend/legacy_history.py` | — | existing; acceptance not independently audited | `backend/legacy_history_ci.py`, `backend/migration_preflight.py` | `backend/legacy_history_ci.py` |
+| `backend/legacy_history_ci.py` | GB-01-01, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-12-08, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/legacy_import_ci.py` | `backend/legacy_import_ci.py` |
+| `backend/legacy_import.py` | GB-01-11 | partial / audit | `backend/legacy_history.py`, `backend/legacy_import_ci.py`, `backend/migration_preflight.py` | `backend/legacy_import_ci.py` |
+| `backend/legacy_import_ci.py` | GB-01-01, GB-01-11, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-12-08, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/live_tick_cache.py` | GB-01-09, GB-06-11, GB-15-01, GB-16-03 | compatibility alias → backend/gb_backend/market_data/live_tick_cache.py; retain one owner | `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py` | `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py` |
+| `backend/local_start.py` | GB-10-04, GB-13-05, GB-16-01, GB-16-02, GB-16-06, GB-16-12 | partial / audit | `backend/test_local_start.py` | `backend/test_local_start.py` |
+| `backend/market_data_engine.py` | GB-06-01, GB-06-09, GB-06-11, GB-06-13, GB-13-05, GB-15-01 | compatibility alias → backend/gb_backend/market_data/market_data_engine.py; retain one owner | `backend/gb_backend/market_data/chart_sessions.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py` | `backend/test_groww_callback.py`, `backend/test_market_data_engine.py` |
+| `backend/market_sync.py` | — | existing; acceptance not independently audited | `backend/test_market_sync.py` | `backend/test_market_sync.py` |
+| `backend/migration_preflight.py` | GB-01-11, GB-12-08 | partial / audit | `backend/test_migration_preflight.py` | `backend/test_migration_preflight.py` |
+| `backend/normalize_data.py` | GB-01-06, GB-01-07 | partial / audit | `backend/gb_backend/database/financial_facts.py`, `backend/pg_market_ci.py`, `backend/test_normalize_data.py` | `backend/pg_market_ci.py`, `backend/test_normalize_data.py` |
+| `backend/observation_candles.py` | GB-06-01, GB-06-09 | compatibility alias → backend/gb_backend/market_data/observation_candles.py; retain one owner | `backend/gb_backend/market_data/market_data_engine.py`, `backend/test_market_data_engine.py`, `backend/test_observation_feed.py` | `backend/test_market_data_engine.py`, `backend/test_observation_feed.py` |
+| `backend/observation_gaps.py` | GB-01-03, GB-01-10, GB-06-09 | compatibility alias → backend/gb_backend/market_data/observation_gaps.py; retain one owner | `backend/gb_backend/market_data/market_data_engine.py`, `backend/test_observation_gaps.py` | `backend/test_observation_gaps.py` |
+| `backend/options.py` | — | existing; acceptance not independently audited | — | — |
+| `backend/order_intents.py` | GB-10-03, GB-10-06, GB-10-08, GB-16-08 | compatibility alias → backend/gb_backend/execution/order_intents.py; retain one owner | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/execution/priority_order_worker.py`, `backend/gb_backend/workspace/shared.py`, `backend/test_order_intents.py` | `backend/test_order_intents.py` |
+| `backend/order_latency.py` | — | compatibility alias → backend/gb_backend/execution/order_latency.py; retain one owner | `backend/test_order_latency.py` | `backend/test_order_latency.py` |
+| `backend/paper_feed_probe.py` | — | compatibility alias → backend/gb_backend/market_data/paper_feed_probe.py; retain one owner | `backend/gb_backend/workspace/shared.py`, `backend/test_paper_feed_probe.py` | `backend/test_paper_feed_probe.py` |
+| `backend/payoff_browser.py` | GB-06-05, GB-06-06, GB-06-10, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-07 | test / evidence; not implementation | — | — |
+| `backend/pg_admin_panel.py` | GB-12-04, GB-12-07, GB-13-01, GB-13-02, GB-16-10 | compatibility alias → backend/gb_backend/web/desk/routes.py; retain one owner | `backend/gb_backend/web/desk_identity_api.py` | — |
+| `backend/pg_derivative_ci.py` | GB-01-01, GB-01-03, GB-01-04, GB-01-05, GB-01-06, GB-01-07, GB-01-08, GB-02-03, GB-03-11, GB-03-16, GB-04-05, GB-04-08, GB-05-01, GB-05-03, GB-05-04, GB-05-07, GB-05-09, GB-06-03, GB-06-04, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_identity.py` | GB-01-01, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | compatibility alias → backend/gb_backend/database/pg_identity.py; retain one owner | `backend/gb_backend/web/pg_identity_api.py`, `backend/legacy_history.py`, `backend/legacy_history_ci.py`, `backend/legacy_import.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` | `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_market_ci.py`, `backend/pg_reference_ci.py`, `backend/pg_workspace_browser.py`, `backend/pg_workspace_ci.py` |
+| `backend/pg_identity_api.py` | — | compatibility alias → backend/gb_backend/web/pg_identity_api.py; retain one owner | — | — |
+| `backend/pg_identity_ci.py` | GB-01-01, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-12-08, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_index_minutes.py` | GB-01-03 | compatibility alias → backend/gb_backend/database/pg_index_minutes.py; retain one owner | `backend/gb_backend/strategy/pg_paper_start.py`, `backend/pg_index_minutes_ci.py` | `backend/pg_index_minutes_ci.py` |
+| `backend/pg_index_minutes_ci.py` | GB-01-03, GB-02-11, GB-02-12, GB-06-05, GB-06-09, GB-10-03, GB-12-08 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_market.py` | GB-01-01, GB-01-02, GB-01-06, GB-01-07, GB-01-08, GB-02-01, GB-02-03, GB-02-11, GB-02-12, GB-03-18, GB-03-23, GB-03-27, GB-03-28 | compatibility alias → backend/gb_backend/database/pg_market.py; retain one owner | `backend/gb_backend/database/financial_facts.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_history_batch.py`, `backend/pg_market_ci.py` | `backend/pg_market_ci.py` |
+| `backend/pg_market_ci.py` | GB-01-01, GB-01-02, GB-01-06, GB-01-07, GB-01-08, GB-01-10, GB-02-01, GB-02-03, GB-02-08, GB-02-11, GB-02-12, GB-02-13, GB-03-11, GB-03-18, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-06-07, GB-07-04, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_migrate.py` | GB-01-11 | partial / audit | `backend/gb_backend/database/pg_provision.py`, `backend/pg_runtime_ci.py`, `backend/test_pg_migrate.py` | `backend/pg_runtime_ci.py`, `backend/test_pg_migrate.py` |
+| `backend/pg_migrations/core/env.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/001_initial.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/002_identity.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/003_import_admin.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/004_history.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/005_workspace.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/006_execution_safety.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/007_order_intents.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/008_groww_provider.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/009_routing_preferences.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/010_central_data_sharing.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/011_gb_ai_journal.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/012_groww_session.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/013_strategy_runs.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/014_order_execution_events.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/015_strategy_intent_identity.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/016_broker_observations.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/017_run_order_attempts.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/018_dispatch_claims.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/019_exit_target_attribution.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/020_strategy_library.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/021_run_diagnostic_shares.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/022_concurrent_paper_runs.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/023_strategy_archive.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/024_active_live_supervisor.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/025_native_broker_observations.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/026_chart_drawings.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/027_notifications.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/028_guardian.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/029_guardian_history.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/030_research_library.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/031_saved_scans.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/032_lab_layout.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/033_lab_projects.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/034_lab_project_revisions.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/core/versions/035_research_shares.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/env.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/001_initial.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/002_import.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/003_index_minutes.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/004_financial_facts.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/005_reference_coverage.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/006_derivative_archive.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_migrations/market/versions/007_daily_source_and_minutes.py` | — | existing migration; immutable history | `backend/pg_migrate.py` | — |
+| `backend/pg_order_lifecycle.py` | GB-10-02, GB-10-05, GB-10-06, GB-10-09 | compatibility alias → backend/gb_backend/execution/pg_order_lifecycle.py; retain one owner | `backend/pg_workspace_ci.py` | `backend/pg_workspace_ci.py` |
+| `backend/pg_paper_checkpoints.py` | GB-10-04, GB-16-07 | compatibility alias → backend/gb_backend/strategy/pg_paper_checkpoints.py; retain one owner | `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_runtime_ci.py`, `backend/test_pg_paper_checkpoint_chart.py` | `backend/pg_runtime_ci.py`, `backend/test_pg_paper_checkpoint_chart.py` |
+| `backend/pg_paper_start.py` | GB-10-03 | compatibility alias → backend/gb_backend/strategy/pg_paper_start.py; retain one owner | `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_backend/workspace/trading.py`, `backend/pg_index_minutes_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py` | `backend/pg_index_minutes_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_backend_package_layout.py` |
+| `backend/pg_provision.py` | GB-01-11, GB-12-08 | compatibility alias → backend/gb_backend/database/pg_provision.py; retain one owner | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/reliability/watchdog.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_history_batch.py`, `backend/legacy_history.py`, `backend/legacy_import.py`, `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_reference_ci.py` | GB-01-01, GB-01-02, GB-01-03, GB-01-06, GB-01-07, GB-01-08, GB-01-10, GB-03-11, GB-07-08, GB-10-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-02, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_runtime.py` | GB-01-11, GB-12-08 | compatibility alias → backend/gb_backend/database/pg_runtime.py; retain one owner | `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_history_batch.py`, `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_runtime_ci.py` | GB-01-01, GB-01-02, GB-01-03, GB-01-04, GB-01-05, GB-01-06, GB-01-07, GB-01-08, GB-01-09, GB-01-10, GB-01-11, GB-02-01, GB-02-03, GB-02-08, GB-02-11, GB-02-12, GB-02-13, GB-03-11, GB-03-16, GB-03-18, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-03-30, GB-04-05, GB-04-08, GB-05-01, GB-05-03, GB-05-04, GB-05-07, GB-05-09, GB-06-01, GB-06-02, GB-06-03, GB-06-04, GB-06-05, GB-06-06, GB-06-07, GB-06-08, GB-06-09, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-07-04, GB-07-08, GB-08-01, GB-08-07, GB-09-01, GB-09-07, GB-10-02, GB-10-03, GB-10-04, GB-10-05, GB-10-06, GB-10-07, GB-10-08, GB-10-09, GB-10-10, GB-10-11, GB-11-02, GB-11-03, GB-11-08, GB-11-09, GB-11-10, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-12-08, GB-13-02, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-02, GB-15-03, GB-15-04, GB-15-05, GB-15-06, GB-16-02, GB-16-03, GB-16-04, GB-16-05, GB-16-07, GB-16-08, GB-16-10, GB-16-11, GB-16-13 | test / evidence; not implementation | — | — |
+| `backend/pg_workspace.py` | — | existing; acceptance not independently audited | `backend/gb_backend/database/pg_identity.py`, `backend/test_backend_package_layout.py` | `backend/test_backend_package_layout.py` |
+| `backend/pg_workspace_browser.py` | GB-01-01, GB-01-08, GB-02-12, GB-02-13, GB-03-11, GB-03-30, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-07-08, GB-10-10, GB-11-01, GB-11-03, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-13-02, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-03, GB-16-04, GB-16-05, GB-16-10, GB-16-11 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/pg_workspace_ci.py` | GB-01-01, GB-01-10, GB-02-11, GB-03-11, GB-06-01, GB-06-05, GB-06-06, GB-06-09, GB-06-11, GB-07-08, GB-08-01, GB-08-03, GB-09-01, GB-09-07, GB-10-02, GB-10-03, GB-10-04, GB-10-05, GB-10-06, GB-10-07, GB-10-09, GB-10-10, GB-10-11, GB-11-01, GB-11-02, GB-11-03, GB-11-07, GB-11-09, GB-12-02, GB-12-04, GB-12-05, GB-12-06, GB-12-07, GB-12-08, GB-14-03, GB-14-04, GB-14-05, GB-14-06, GB-15-01, GB-15-02, GB-15-03, GB-15-05, GB-15-06, GB-16-01, GB-16-02, GB-16-03, GB-16-04, GB-16-05, GB-16-06, GB-16-07, GB-16-08, GB-16-09, GB-16-10, GB-16-11, GB-16-12, GB-16-13 | test / evidence; not implementation | `backend/pg_runtime_ci.py` | `backend/pg_runtime_ci.py` |
+| `backend/priority_order_worker.py` | GB-10-06, GB-15-05 | compatibility alias → backend/gb_backend/execution/priority_order_worker.py; retain one owner | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/pg_workspace_ci.py`, `backend/test_priority_order_worker.py` | `backend/pg_workspace_ci.py`, `backend/test_priority_order_worker.py` |
+| `backend/private_builder.py` | — | existing; acceptance not independently audited | — | — |
+| `backend/private_desk_start.py` | — | existing; acceptance not independently audited | `backend/local_start.py`, `backend/test_private_desk_start.py` | `backend/test_private_desk_start.py` |
+| `backend/probe_options.py` | — | existing; acceptance not independently audited | — | — |
+| `backend/reference_ingest.py` | GB-01-01, GB-01-06, GB-01-08 | partial / audit | `backend/gap_recovery.py`, `backend/gb_backend/database/reference_plans.py`, `backend/pg_reference_ci.py`, `backend/test_gap_recovery.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py` | `backend/pg_reference_ci.py`, `backend/test_gap_recovery.py`, `backend/test_reference_coverage.py`, `backend/test_reference_ingest.py` |
+| `backend/requirements-data.txt` | — | existing; acceptance not independently audited | — | — |
+| `backend/requirements-pg.txt` | — | existing; acceptance not independently audited | — | — |
+| `backend/requirements.txt` | — | existing; acceptance not independently audited | — | — |
+| `backend/research_risk.py` | — | compatibility alias → backend/gb_backend/ai/research_risk.py; retain one owner | `backend/gb_backend/database/pg_market.py`, `backend/test_research_risk.py` | `backend/test_research_risk.py` |
+| `backend/routing_preferences.py` | GB-10-03, GB-11-02 | compatibility alias → backend/gb_backend/brokers/common/routing_preferences.py; retain one owner | `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_runtime_ci.py`, `backend/test_routing_preferences.py` | `backend/pg_runtime_ci.py`, `backend/test_routing_preferences.py` |
+| `backend/run_equity_sync.sh` | — | existing; acceptance not independently audited | — | — |
+| `backend/shareholding_ingest.py` | GB-01-07 | partial / audit | `backend/test_shareholding_ingest.py` | `backend/test_shareholding_ingest.py` |
+| `backend/sqlite_snapshot.py` | GB-12-08 | partial / audit | `backend/migration_preflight.py`, `backend/test_migration_preflight.py`, `backend/test_sqlite_snapshot.py` | `backend/test_migration_preflight.py`, `backend/test_sqlite_snapshot.py` |
+| `backend/store.py` | — | existing; acceptance not independently audited | `backend/app.py`, `backend/downloader.py`, `backend/futures.py`, `backend/options.py`, `backend/test_derivative_archive.py`, `backend/test_market_summary.py` | `backend/test_derivative_archive.py`, `backend/test_market_summary.py` |
+| `backend/strategy_dispatch.py` | GB-10-02 | compatibility alias → backend/gb_backend/strategy/strategy_dispatch.py; retain one owner | `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/test_strategy_dispatch.py` | `backend/test_strategy_dispatch.py` |
+| `backend/strategy_recovery.py` | GB-10-04, GB-16-06, GB-16-07 | compatibility alias → backend/gb_backend/legacy/strategy_recovery.py; retain one owner | `backend/test_strategy_recovery.py` | `backend/test_strategy_recovery.py` |
+| `backend/termux_setup.sh` | — | existing; acceptance not independently audited | — | — |
+| `backend/test_advanced_scan.py` | GB-02-08, GB-02-12, GB-02-13, GB-03-26, GB-06-07, GB-06-10, GB-07-04, GB-07-06, GB-08-05 | test / evidence; not implementation | — | — |
+| `backend/test_alert_evidence.py` | GB-02-01, GB-02-13, GB-14-03, GB-14-05 | test / evidence; not implementation | — | — |
+| `backend/test_async_tick_writer.py` | GB-01-09 | test / evidence; not implementation | — | — |
+| `backend/test_backend_package_layout.py` | GB-10-03, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_basket_close_coordination.py` | GB-08-07, GB-10-07, GB-10-09 | test / evidence; not implementation | — | — |
+| `backend/test_broker_profile.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-07-08, GB-11-10, GB-12-05, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_broker_session_policy.py` | GB-11-04 | test / evidence; not implementation | — | — |
+| `backend/test_broker_settings_ui.js` | GB-11-01, GB-13-04 | test / evidence; not implementation | — | — |
+| `backend/test_central_archive_sync.py` | GB-01-02, GB-01-04, GB-01-05, GB-01-10, GB-16-03, GB-16-06 | test / evidence; not implementation | — | — |
+| `backend/test_central_pause.py` | GB-01-10 | test / evidence; not implementation | — | — |
+| `backend/test_central_sync.py` | GB-01-10 | test / evidence; not implementation | — | — |
+| `backend/test_chart_reconnect.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_chart_sessions.py` | GB-01-03, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-09, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_confirmed_run_review.py` | GB-10-07, GB-10-09 | test / evidence; not implementation | — | — |
+| `backend/test_credential_vault.py` | GB-11-03, GB-12-08 | test / evidence; not implementation | — | — |
+| `backend/test_data_center.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-12-05, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_data_center_ui.js` | GB-12-05 | test / evidence; not implementation | — | — |
+| `backend/test_database_inventory.py` | GB-01-11, GB-16-02 | test / evidence; not implementation | — | — |
+| `backend/test_db_first.py` | GB-06-05, GB-06-09 | test / evidence; not implementation | — | — |
+| `backend/test_dedicated_feed_worker.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_deploy_check.py` | GB-10-11, GB-12-08, GB-13-07, GB-16-09, GB-16-13 | test / evidence; not implementation | — | — |
+| `backend/test_derivative_archive.py` | GB-01-01, GB-01-02, GB-01-04, GB-01-05, GB-01-08, GB-02-03, GB-03-16, GB-04-08, GB-05-01, GB-05-03, GB-05-04, GB-05-07, GB-06-04, GB-11-05, GB-12-05, GB-12-07, GB-16-02 | test / evidence; not implementation | `backend/pg_derivative_ci.py`, `backend/test_central_archive_sync.py` | `backend/pg_derivative_ci.py`, `backend/test_central_archive_sync.py` |
+| `backend/test_desk_auth.py` | GB-03-11, GB-12-02, GB-12-04, GB-12-08, GB-14-06 | test / evidence; not implementation | — | — |
+| `backend/test_dhan_ingest.py` | GB-01-05, GB-11-05 | test / evidence; not implementation | — | — |
+| `backend/test_dhan_manifest.py` | GB-01-05, GB-06-05, GB-06-06, GB-06-10, GB-08-08, GB-09-07, GB-11-05 | test / evidence; not implementation | — | — |
+| `backend/test_equity_batch.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_exchange_sync.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_execution_safety.py` | GB-10-08, GB-10-11, GB-11-10, GB-15-02, GB-15-04, GB-15-05, GB-15-06, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_feed_failover.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_gap_recovery.py` | GB-01-01, GB-01-06, GB-01-08, GB-01-10 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai.py` | GB-03-27, GB-07-01, GB-07-04, GB-07-09 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_bootstrap.py` | GB-03-11, GB-07-01, GB-09-08, GB-12-06 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_journal.py` | GB-07-08 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_quant.py` | GB-07-06, GB-07-07 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_regime.py` | GB-07-07, GB-09-02, GB-09-03, GB-09-08, GB-09-09 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_scorecard.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_structure.py` | GB-07-06 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_validation.py` | GB-03-11, GB-07-07, GB-09-08, GB-12-06 | test / evidence; not implementation | — | — |
+| `backend/test_gb_ai_walkforward.py` | GB-03-11, GB-09-08, GB-12-06 | test / evidence; not implementation | `backend/test_gb_ai_bootstrap.py` | `backend/test_gb_ai_bootstrap.py` |
+| `backend/test_gb_history_batch.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_groww_auth.py` | GB-11-03, GB-11-04, GB-11-07, GB-11-08, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_groww_builder_feed.py` | — | test / evidence; not implementation | `backend/pg_workspace_ci.py`, `builder/tests/test_groww_paper_runtime.py` | `backend/pg_workspace_ci.py`, `builder/tests/test_groww_paper_runtime.py` |
+| `backend/test_groww_callback.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-09, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02, GB-13-05, GB-15-01 | test / evidence; not implementation | — | — |
+| `backend/test_groww_chart_transport.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_groww_market.py` | GB-11-07, GB-11-08, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_groww_market_window.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_groww_paper_candles.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_groww_paper_mapping.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_groww_readonly.py` | GB-01-09, GB-10-03, GB-10-06, GB-10-08, GB-11-07, GB-11-08, GB-11-09, GB-11-10, GB-12-08, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_groww_sdk_probe.py` | GB-11-10 | test / evidence; not implementation | — | — |
+| `backend/test_groww_session_cache.py` | GB-11-04 | test / evidence; not implementation | — | — |
+| `backend/test_guardian_stress.py` | GB-01-10, GB-10-08, GB-12-07, GB-14-03, GB-14-05, GB-15-01, GB-15-02, GB-15-03, GB-15-04, GB-15-05, GB-15-06, GB-16-01, GB-16-02, GB-16-03, GB-16-04, GB-16-05, GB-16-06, GB-16-07, GB-16-08, GB-16-09, GB-16-10, GB-16-11, GB-16-12, GB-16-13 | test / evidence; not implementation | — | — |
+| `backend/test_instrument_research.py` | GB-02-03 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_index_stream.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-11-07, GB-11-09, GB-13-02, GB-15-01, GB-16-03 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_instruments.py` | GB-11-07, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_portfolio_report.py` | GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_quotes.py` | GB-11-07, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_readonly.py` | GB-11-07, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_reconcile.py` | GB-11-07, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_kotak_scrip_packets.py` | — | test / evidence; not implementation | `backend/test_kotak_index_stream.py` | `backend/test_kotak_index_stream.py` |
+| `backend/test_kotak_sessions.py` | GB-11-03, GB-11-04, GB-11-07, GB-12-08 | test / evidence; not implementation | — | — |
+| `backend/test_lab_analytics_sheet.py` | GB-03-16, GB-03-22, GB-03-24, GB-03-25, GB-03-30, GB-04-05, GB-04-08, GB-06-03, GB-06-04, GB-07-04, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07, GB-11-07, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_lab_layout.py` | GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-23, GB-03-24, GB-03-28, GB-03-30, GB-06-02, GB-06-08, GB-06-12 | test / evidence; not implementation | — | — |
+| `backend/test_live_reconciliation.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-10-06, GB-10-08, GB-10-11, GB-12-08, GB-13-02, GB-15-04, GB-15-05, GB-16-03, GB-16-07, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_live_tick_cache.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02, GB-15-01, GB-16-03 | test / evidence; not implementation | — | — |
+| `backend/test_local_market_api.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_local_start.py` | GB-10-04, GB-13-05, GB-16-01, GB-16-02, GB-16-06, GB-16-12 | test / evidence; not implementation | — | — |
+| `backend/test_market_data_engine.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-09, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02, GB-13-05, GB-15-01 | test / evidence; not implementation | `backend/test_groww_callback.py` | `backend/test_groww_callback.py` |
+| `backend/test_market_summary.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_market_sync.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_market_workbench.py` | GB-02-03, GB-04-05, GB-04-08, GB-05-03, GB-05-04, GB-05-07, GB-05-09, GB-06-03, GB-07-04, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07 | test / evidence; not implementation | `backend/lab_market_workbench_browser.py` | `backend/lab_market_workbench_browser.py` |
+| `backend/test_migration_preflight.py` | GB-01-11, GB-12-08 | test / evidence; not implementation | — | — |
+| `backend/test_multi_provider.py` | GB-11-02, GB-11-04 | test / evidence; not implementation | `backend/test_exchange_sync.py` | `backend/test_exchange_sync.py` |
+| `backend/test_native_execution.py` | GB-10-03, GB-10-06, GB-10-08, GB-10-11, GB-11-05, GB-11-06, GB-11-07, GB-11-08, GB-11-09, GB-11-10, GB-15-04, GB-15-05, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_normalize_data.py` | GB-01-06, GB-01-07 | test / evidence; not implementation | — | — |
+| `backend/test_observation_feed.py` | GB-06-01, GB-06-09, GB-11-08 | test / evidence; not implementation | — | — |
+| `backend/test_observation_gaps.py` | GB-01-03, GB-01-10, GB-06-09 | test / evidence; not implementation | — | — |
+| `backend/test_order_intents.py` | GB-10-03, GB-10-06, GB-10-08, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_order_latency.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_paper_cost_wiring.py` | GB-09-03 | test / evidence; not implementation | — | — |
+| `backend/test_paper_feed_probe.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_paper_integrity.py` | GB-09-03 | test / evidence; not implementation | `backend/test_paper_cost_wiring.py` | `backend/test_paper_cost_wiring.py` |
+| `backend/test_payoff_workspace_ui.js` | GB-05-09, GB-06-05, GB-06-06, GB-06-10, GB-08-02, GB-08-08, GB-09-07 | test / evidence; not implementation | — | — |
+| `backend/test_pg_migrate.py` | GB-01-02, GB-01-06, GB-01-11 | test / evidence; not implementation | — | — |
+| `backend/test_pg_paper_checkpoint_chart.py` | GB-10-04, GB-12-08, GB-16-07 | test / evidence; not implementation | — | — |
+| `backend/test_portfolio_benchmark.py` | GB-02-12, GB-02-13, GB-03-17 | test / evidence; not implementation | — | — |
+| `backend/test_portfolio_book.py` | GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-23, GB-03-24, GB-03-28, GB-03-30, GB-06-02, GB-06-08, GB-06-12 | test / evidence; not implementation | `backend/test_portfolio_positions.py` | `backend/test_portfolio_positions.py` |
+| `backend/test_portfolio_positions.py` | GB-02-12, GB-02-13, GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-22, GB-03-23, GB-03-24, GB-03-28, GB-03-30, GB-06-02, GB-06-08, GB-06-12, GB-09-02, GB-09-03, GB-09-08, GB-09-09, GB-11-09 | test / evidence; not implementation | — | — |
+| `backend/test_prepared_math.py` | GB-03-21, GB-03-29, GB-06-13, GB-13-05 | test / evidence; not implementation | — | — |
+| `backend/test_priority_order_worker.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-10-06, GB-10-08, GB-10-11, GB-11-10, GB-13-02, GB-15-02, GB-15-04, GB-15-05, GB-15-06, GB-16-08 | test / evidence; not implementation | — | — |
+| `backend/test_private_builder.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-12-08, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_private_desk_start.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_reference_coverage.py` | GB-01-01, GB-01-02, GB-01-03, GB-01-06, GB-01-07, GB-01-08, GB-01-10, GB-12-05, GB-12-07, GB-16-02 | test / evidence; not implementation | — | — |
+| `backend/test_reference_ingest.py` | GB-01-01, GB-01-06, GB-01-08, GB-01-10 | test / evidence; not implementation | — | — |
+| `backend/test_reference_integration.py` | GB-01-10, GB-12-05 | test / evidence; not implementation | — | — |
+| `backend/test_research_artifacts.py` | GB-03-16, GB-03-17, GB-03-18, GB-03-19, GB-03-20, GB-03-21, GB-03-22, GB-03-23, GB-03-24, GB-03-25, GB-03-26, GB-03-27, GB-03-28, GB-03-30, GB-06-02, GB-06-08, GB-06-12 | test / evidence; not implementation | — | — |
+| `backend/test_research_evidence.py` | GB-02-08, GB-03-26, GB-06-07, GB-07-04 | test / evidence; not implementation | — | — |
+| `backend/test_research_risk.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_research_workbook.py` | GB-03-24, GB-03-25, GB-03-30 | test / evidence; not implementation | — | — |
+| `backend/test_routing_preferences.py` | GB-10-03, GB-11-02 | test / evidence; not implementation | — | — |
+| `backend/test_run_basket_valuation.py` | GB-06-02, GB-06-06, GB-06-08, GB-06-12, GB-10-02, GB-10-05, GB-10-06, GB-10-09, GB-10-10 | test / evidence; not implementation | — | — |
+| `backend/test_scan_receipts.py` | GB-02-08, GB-02-12, GB-02-13, GB-03-26, GB-06-07, GB-07-04 | test / evidence; not implementation | — | — |
+| `backend/test_setup_evidence.py` | GB-02-11, GB-02-12, GB-02-13, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07 | test / evidence; not implementation | — | — |
+| `backend/test_setup_scan.py` | GB-02-11, GB-02-12, GB-02-13, GB-06-05, GB-06-09, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07 | test / evidence; not implementation | — | — |
+| `backend/test_setup_sources.py` | GB-02-11, GB-02-12, GB-09-01 | test / evidence; not implementation | — | — |
+| `backend/test_shared_paper_minutes.py` | — | test / evidence; not implementation | — | — |
+| `backend/test_shareholding_ingest.py` | GB-01-07 | test / evidence; not implementation | — | — |
+| `backend/test_sqlite_snapshot.py` | GB-12-08 | test / evidence; not implementation | — | — |
+| `backend/test_strategy_dispatch.py` | GB-01-09, GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-10-02, GB-13-02 | test / evidence; not implementation | — | — |
+| `backend/test_strategy_model_orders.py` | GB-08-07, GB-10-02, GB-10-04, GB-10-05, GB-10-07, GB-16-07 | test / evidence; not implementation | — | — |
+| `backend/test_strategy_recovery.py` | GB-10-04, GB-16-06, GB-16-07 | test / evidence; not implementation | — | — |
+| `backend/test_tick_journal.py` | GB-01-09 | test / evidence; not implementation | `backend/test_async_tick_writer.py` | `backend/test_async_tick_writer.py` |
+| `backend/test_transaction_cost.py` | GB-09-03 | test / evidence; not implementation | — | — |
+| `backend/test_workspace_research.py` | GB-02-08, GB-03-26, GB-06-07, GB-07-04, GB-09-02, GB-09-03, GB-09-08, GB-09-09 | test / evidence; not implementation | — | — |
+| `backend/tick_journal.py` | GB-01-09 | compatibility alias → backend/gb_backend/legacy/tick_journal.py; retain one owner | `backend/gb_backend/legacy/async_tick_writer.py`, `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py`, `backend/test_tick_journal.py` | `backend/test_async_tick_writer.py`, `backend/test_kotak_index_stream.py`, `backend/test_tick_journal.py` |
+| `backend/upstox.py` | GB-11-06 | compatibility alias → backend/gb_backend/brokers/upstox/upstox.py; retain one owner | `backend/downloader.py`, `backend/futures.py`, `backend/options.py`, `backend/probe_options.py` | — |
+| `builder/ARCHITECTURE.md` | GB-13-08 | partial / audit | — | — |
+| `builder/algo_builder.py` | — | generated; rebuild only | — | — |
+| `builder/assets/hero.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/assets/logo.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/assets/robot.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/gen_assets.py` | — | existing; acceptance not independently audited | — | — |
+| `builder/make.py` | — | existing; acceptance not independently audited | — | — |
+| `builder/src_py/00_head.py` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/src_py/10_data.py` | GB-09-01 | partial / audit | `builder/make.py`, `builder/src_py/40_settings.py`, `builder/src_py/50_stats.py`, `builder/src_py/60_engine.py`, `builder/src_py/70_selling.py`, `builder/src_py/80_copilot.py`, `builder/src_py/84f_datamgr.py`, `builder/src_py/90b_ai_fno_quant.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/94_charts.py`, `builder/src_py/96_server.py`, `builder/src_py/97_livechart.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98b_live_feed.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98e_main.py` | `backend/dashboard_browser.py`, `backend/pg_runtime_ci.py`, `backend/pg_workspace_ci.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`, `builder/tests/test_option_liquidity.py`, `builder/tests/test_payoff_workspace.py`, `builder/tests/test_replay_restart.py` |
+| `builder/src_py/20_indicators.py` | GB-06-10, GB-07-06, GB-08-05 | partial / audit | `builder/make.py`, `builder/src_py/30_conditions.py`, `builder/src_py/60_engine.py`, `builder/src_py/84b_scanner.py`, `builder/src_py/84d_alerts_engine.py`, `builder/src_py/90a_ai_exec_plan.py`, `builder/src_py/90b_ai_fno_quant.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/94_charts.py`, `builder/src_py/97_livechart.py` | `backend/test_advanced_scan.py` |
+| `builder/src_py/30_conditions.py` | GB-08-05 | partial / audit | `builder/make.py`, `builder/src_py/60_engine.py` | — |
+| `builder/src_py/40_settings.py` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07 | partial / audit | `builder/make.py`, `builder/src_py/60_engine.py`, `builder/src_py/70_selling.py`, `builder/src_py/80_copilot.py`, `builder/src_py/85_tuning.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/90g_ai_manual.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/94_charts.py`, `builder/src_py/95_presets.py`, `builder/src_py/96_vault.py`, `builder/src_py/97_livechart.py`, `builder/src_py/97a_store_core.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98aa_replay_recovery.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py` | `backend/dashboard_browser.py`, `backend/test_setup_evidence.py`, `backend/test_setup_scan.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_groww_paper_runtime.py` |
+| `builder/src_py/50_stats.py` | GB-09-02, GB-09-03, GB-09-08, GB-09-09 | partial / audit | `builder/make.py`, `builder/src_py/60_engine.py`, `builder/src_py/70_selling.py`, `builder/src_py/82_portfolio.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/98c_paper_run.py` | `backend/test_gb_ai_regime.py`, `backend/test_portfolio_positions.py`, `backend/test_workspace_research.py` |
+| `builder/src_py/60_engine.py` | GB-08-01, GB-08-05, GB-08-06, GB-08-07, GB-09-01 | partial / audit | `builder/make.py`, `builder/src_py/70_selling.py`, `builder/src_py/82_portfolio.py`, `builder/src_py/85_tuning.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/94_charts.py`, `builder/src_py/96_server.py`, `builder/src_py/97_livechart.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98d_jobs_server.py` | `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_target_replay.py`, `builder/tests/test_groww_paper_runtime.py` |
+| `builder/src_py/70_selling.py` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07 | partial / audit | `builder/make.py`, `builder/src_py/40_settings.py`, `builder/src_py/60_engine.py`, `builder/src_py/82_portfolio.py`, `builder/src_py/90a_ai_exec_plan.py`, `builder/src_py/90b_ai_fno_quant.py`, `builder/src_py/98b_live_feed.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py` | `backend/dashboard_browser.py`, `backend/test_lab_analytics_sheet.py`, `backend/test_market_workbench.py`, `builder/tests/test_case_entry_window.py`, `builder/tests/test_confirmed_basket_review.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_payoff_workspace.py` |
+| `builder/src_py/80_copilot.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/84c_mkt_api.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/82_portfolio.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/84a_mdata_core.py` | GB-02-01 | partial / audit | `builder/make.py`, `builder/src_py/84b_scanner.py`, `builder/src_py/84c_mkt_api.py`, `builder/src_py/84d_alerts_engine.py`, `builder/src_py/84e_paper_manual.py`, `builder/src_py/84f_datamgr.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90z_db_first.py` | `backend/test_alert_evidence.py` |
+| `builder/src_py/84b_scanner.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/84c_mkt_api.py`, `builder/src_py/84d_alerts_engine.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90z_db_first.py` | `backend/test_advanced_scan.py`, `backend/test_alert_evidence.py` |
+| `builder/src_py/84c_mkt_api.py` | GB-02-01 | partial / audit | `builder/make.py`, `builder/src_py/90z_db_first.py` | — |
+| `builder/src_py/84d_alerts_engine.py` | GB-02-13, GB-14-03, GB-14-05 | partial / audit | `builder/make.py`, `builder/src_py/84e_paper_manual.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/97d_store_alerts.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98e_main.py` | `backend/dashboard_browser.py`, `backend/test_alert_evidence.py` |
+| `builder/src_py/84e1_txn_cost.py` | GB-09-03 | partial / audit | `builder/make.py`, `builder/src_py/84e_paper_manual.py` | `backend/test_paper_integrity.py` |
+| `builder/src_py/84e_paper_manual.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98e_main.py` | `backend/dashboard_browser.py`, `backend/legacy_history_ci.py`, `backend/test_migration_preflight.py`, `backend/test_paper_integrity.py` |
+| `builder/src_py/84f_datamgr.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/84g_data_center.py` | GB-12-05 | partial / audit | `builder/make.py`, `builder/src_py/97e_broker_settings.py`, `builder/src_py/98dd_data_center_handler.py`, `builder/src_py/98de_broker_handler.py`, `builder/src_py/98df_app_handler.py` | `backend/test_broker_profile.py`, `backend/test_data_center.py`, `backend/test_reference_integration.py` |
+| `builder/src_py/85_tuning.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/90a_ai_exec_plan.py` | GB-07-07 | partial / audit | `builder/make.py`, `builder/src_py/90b_ai_fno_quant.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90h_ai_core.py` | — |
+| `builder/src_py/90b_ai_fno_quant.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/20_indicators.py`, `builder/src_py/90a_ai_exec_plan.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90d_ai_advisor.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/90h_ai_core.py` | — |
+| `builder/src_py/90c_ai_equity_quant.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90z_db_first.py` | — |
+| `builder/src_py/90d_ai_advisor.py` | GB-07-01 | partial / audit | `builder/make.py`, `builder/src_py/80_copilot.py`, `builder/src_py/90f_ai_psychology.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/90e_ai_portfolio.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90z_db_first.py` | — |
+| `builder/src_py/90f_ai_psychology.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90h_ai_core.py` | — |
+| `builder/src_py/90g_ai_manual.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/60_engine.py`, `builder/src_py/90h_ai_core.py` | — |
+| `builder/src_py/90h_ai_core.py` | GB-07-01, GB-07-05, GB-07-08, GB-07-09, GB-13-02 | partial / audit | `builder/make.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/90z_db_first.py` | GB-06-05, GB-06-09 | partial / audit | `builder/make.py`, `builder/src_py/84a_mdata_core.py`, `builder/src_py/84c_mkt_api.py`, `builder/src_py/84d_alerts_engine.py`, `builder/src_py/90c_ai_equity_quant.py`, `builder/src_py/90e_ai_portfolio.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/98d_jobs_server.py` | `backend/dashboard_browser.py`, `backend/pg_index_minutes_ci.py`, `backend/test_db_first.py`, `backend/test_setup_scan.py` |
+| `builder/src_py/94_charts.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/95_presets.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/96_vault.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/96_server.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/97_livechart.py`, `builder/src_py/97a_store_core.py`, `builder/src_py/97b_store_sqlite.py`, `builder/src_py/97c_store_mongo.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98aa_replay_recovery.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py` | `builder/tests/test_initial_live_entry_review.py` |
+| `builder/src_py/96_vault.py` | GB-11-03 | partial / audit | `builder/make.py`, `builder/src_py/82_portfolio.py`, `builder/src_py/98d_jobs_server.py` | — |
+| `builder/src_py/97_livechart.py` | GB-06-01, GB-06-05, GB-06-11, GB-09-07 | partial / audit | `builder/make.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98df_app_handler.py` | `backend/dashboard_browser.py`, `backend/pg_workspace_ci.py` |
+| `builder/src_py/97a_store_core.py` | GB-07-08 | partial / audit | `builder/make.py`, `builder/src_py/90g_ai_manual.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/97b_store_sqlite.py`, `builder/src_py/97c_store_mongo.py` | `backend/test_broker_profile.py`, `builder/tests/test_auth_foundation.py`, `builder/tests/test_master_key.py` |
+| `builder/src_py/97b_store_sqlite.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/97c_store_mongo.py`, `builder/src_py/97d_store_alerts.py` | `backend/legacy_history_ci.py`, `backend/test_migration_preflight.py`, `builder/tests/test_master_key.py`, `builder/tests/test_replay_restart.py` |
+| `builder/src_py/97c_store_mongo.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/97d_store_alerts.py`, `builder/src_py/98e_main.py` | `builder/tests/test_replay_restart.py` |
+| `builder/src_py/97d_store_alerts.py` | GB-14-05, GB-14-06 | partial / audit | `builder/make.py`, `builder/src_py/80_copilot.py`, `builder/src_py/84d_alerts_engine.py`, `builder/src_py/84f_datamgr.py`, `builder/src_py/90h_ai_core.py`, `builder/src_py/96_vault.py`, `builder/src_py/97_livechart.py`, `builder/src_py/97e_broker_settings.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98b_live_feed.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98de_broker_handler.py`, `builder/src_py/98df_app_handler.py`, `builder/src_py/98e_main.py` | `backend/dashboard_browser.py` |
+| `builder/src_py/97e_broker_settings.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98d_jobs_server.py`, `builder/src_py/98de_broker_handler.py` | `backend/test_broker_profile.py` |
+| `builder/src_py/98a_paper_core.py` | GB-10-02, GB-10-05 | partial / audit | `builder/make.py`, `builder/src_py/98aa_replay_recovery.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py` | `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py`, `builder/tests/test_option_liquidity.py` |
+| `builder/src_py/98aa_replay_recovery.py` | GB-10-04 | partial / audit | `builder/make.py`, `builder/src_py/98a_paper_core.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98e_main.py` | `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_option_liquidity.py`, `builder/tests/test_replay_restart.py` |
+| `builder/src_py/98b_live_feed.py` | GB-06-09, GB-06-11, GB-08-04 | partial / audit | `builder/make.py`, `builder/src_py/97_livechart.py`, `builder/src_py/97e_broker_settings.py`, `builder/src_py/98c_paper_run.py`, `builder/src_py/98d_jobs_server.py` | `builder/tests/test_feed_diagnostic.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_paper_owner.py`, `builder/tests/test_replay_restart.py` |
+| `builder/src_py/98c_paper_run.py` | GB-08-03, GB-10-02, GB-10-05, GB-10-07 | partial / audit | `builder/make.py`, `builder/src_py/98aa_replay_recovery.py`, `builder/src_py/98d_jobs_server.py` | `backend/pg_workspace_ci.py`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_paper_owner.py`, `builder/tests/test_replay_restart.py` |
+| `builder/src_py/98d_jobs_server.py` | GB-09-01, GB-09-09 | partial / audit | `builder/make.py`, `builder/src_py/98dd_data_center_handler.py` | `backend/dashboard_browser.py` |
+| `builder/src_py/98dd_data_center_handler.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98de_broker_handler.py` | `backend/test_data_center.py` |
+| `builder/src_py/98de_broker_handler.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98df_app_handler.py` | `backend/test_broker_profile.py` |
+| `builder/src_py/98df_app_handler.py` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/src_py/98e_main.py` | — |
+| `builder/src_py/98e_main.py` | — | existing; acceptance not independently audited | `builder/make.py` | `backend/dashboard_browser.py`, `backend/pg_runtime_ci.py`, `backend/test_alert_evidence.py`, `backend/test_broker_profile.py`, `backend/test_central_sync.py`, `backend/test_chart_reconnect.py`, `backend/test_chart_sessions.py`, `backend/test_credential_vault.py`, `backend/test_data_center.py`, `backend/test_database_inventory.py`, `backend/test_db_first.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_deploy_check.py`, `backend/test_desk_auth.py`, `backend/test_dhan_ingest.py`, `backend/test_dhan_manifest.py`, `backend/test_equity_batch.py`, `backend/test_exchange_sync.py`, `backend/test_gap_recovery.py`, `backend/test_gb_ai.py`, `backend/test_gb_ai_bootstrap.py`, `backend/test_gb_ai_journal.py`, `backend/test_gb_ai_quant.py`, `backend/test_gb_ai_regime.py`, `backend/test_gb_ai_scorecard.py`, `backend/test_gb_ai_structure.py`, `backend/test_gb_ai_validation.py`, `backend/test_gb_ai_walkforward.py`, `backend/test_gb_history_batch.py`, `backend/test_groww_auth.py`, `backend/test_groww_callback.py`, `backend/test_groww_chart_transport.py`, `backend/test_groww_paper_candles.py`, `backend/test_groww_sdk_probe.py`, `backend/test_instrument_research.py`, `backend/test_kotak_scrip_packets.py`, `backend/test_local_start.py`, `backend/test_market_sync.py`, `backend/test_market_workbench.py`, `backend/test_multi_provider.py`, `backend/test_normalize_data.py`, `backend/test_observation_gaps.py`, `backend/test_paper_cost_wiring.py`, `backend/test_paper_integrity.py`, `backend/test_pg_migrate.py`, `backend/test_priority_order_worker.py`, `backend/test_private_desk_start.py`, `backend/test_reference_ingest.py`, `backend/test_reference_integration.py`, `backend/test_research_risk.py`, `backend/test_routing_preferences.py`, `backend/test_shareholding_ingest.py`, `backend/test_strategy_recovery.py`, `backend/test_tick_journal.py`, `backend/test_transaction_cost.py`, `builder/tests/test_auth_foundation.py`, `builder/tests/test_option_liquidity.py`, `builder/tests/test_payoff_workspace.py` |
+| `builder/tests/test_auth_foundation.py` | GB-07-08 | test / evidence; not implementation | — | — |
+| `builder/tests/test_case_entry_window.py` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07 | test / evidence; not implementation | — | — |
+| `builder/tests/test_confirmed_basket_review.py` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-02, GB-10-05, GB-10-06, GB-10-07, GB-10-09 | test / evidence; not implementation | — | — |
+| `builder/tests/test_confirmed_condition_review.py` | GB-10-02, GB-10-05, GB-10-06, GB-10-07, GB-10-09 | test / evidence; not implementation | — | — |
+| `builder/tests/test_confirmed_target_replay.py` | GB-08-01, GB-08-05, GB-08-06, GB-08-07, GB-09-01 | test / evidence; not implementation | — | — |
+| `builder/tests/test_feed_diagnostic.py` | GB-06-09, GB-06-11, GB-08-04 | test / evidence; not implementation | — | — |
+| `builder/tests/test_groww_paper_runtime.py` | GB-06-05, GB-06-06, GB-06-09, GB-06-10, GB-06-11, GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-09-07, GB-10-02, GB-10-04, GB-10-05, GB-10-07 | test / evidence; not implementation | — | — |
+| `builder/tests/test_initial_live_entry_review.py` | GB-06-05, GB-06-06, GB-06-10, GB-08-07, GB-08-08, GB-09-01, GB-09-07, GB-10-02, GB-10-05, GB-10-06, GB-10-07, GB-10-09 | test / evidence; not implementation | — | — |
+| `builder/tests/test_master_key.py` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-07-08, GB-13-02 | test / evidence; not implementation | — | — |
+| `builder/tests/test_option_liquidity.py` | GB-09-01, GB-10-02, GB-10-04, GB-10-05 | test / evidence; not implementation | — | — |
+| `builder/tests/test_paper_owner.py` | GB-06-09, GB-06-11, GB-08-03, GB-08-04, GB-10-02, GB-10-05, GB-10-07 | test / evidence; not implementation | — | — |
+| `builder/tests/test_payoff_workspace.py` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08, GB-09-01, GB-09-02, GB-09-03, GB-10-07 | test / evidence; not implementation | — | — |
+| `builder/tests/test_replay_restart.py` | GB-06-09, GB-06-11, GB-08-03, GB-08-04, GB-09-01, GB-10-02, GB-10-04, GB-10-05, GB-10-07 | test / evidence; not implementation | — | — |
+| `builder/ui.html` | — | generated; rebuild only | — | — |
+| `builder/ui/assets/ai_head.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/ui/assets/bull_head.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/ui/assets/hero.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/ui/assets/hero_bull.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/ui/assets/logo_full.webp` | — | existing; acceptance not independently audited | — | — |
+| `builder/ui/css/10_base.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/css/90_theme.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/css/92_market.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/css/95_system.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/css/96_art.css` | GB-06-02, GB-06-08, GB-13-03 | partial / audit | `builder/make.py` | — |
+| `builder/ui/css/97_art_img.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/css/98_pro.css` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/index.html` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/00_core.js` | GB-13-04 | partial / audit | `builder/make.py`, `builder/ui/js/10_build.js`, `builder/ui/js/20_jobs.js`, `builder/ui/js/30_results.js`, `builder/ui/js/31_results_tabs.js`, `builder/ui/js/32_analytics.js`, `builder/ui/js/34_tradechart.js`, `builder/ui/js/40_tune.js`, `builder/ui/js/45_library.js`, `builder/ui/js/47_data.js`, `builder/ui/js/47a_data_manager.js`, `builder/ui/js/47b_data_center.js`, `builder/ui/js/48_tune_viz.js`, `builder/ui/js/50_sell_lab.js`, `builder/ui/js/52_mkt_common.js`, `builder/ui/js/54_scanner.js`, `builder/ui/js/56_mchart.js`, `builder/ui/js/58_intel.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/60_fund.js`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/70_paper.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/80_livechart.js`, `builder/ui/js/85_home.js`, `builder/ui/js/88_profile.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/91_settings.js`, `builder/ui/js/91a_broker_data_settings.js`, `builder/ui/js/92_profilepage.js`, `builder/ui/js/93_stock.js`, `builder/ui/js/98_app.js`, `builder/ui/js/99_init.js` | `backend/test_broker_settings_ui.js` |
+| `builder/ui/js/01_icons.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/10_build.js` | GB-08-01, GB-08-02, GB-08-03, GB-08-04, GB-08-05, GB-08-06, GB-08-07, GB-08-08 | partial / audit | `builder/make.py`, `builder/ui/js/20_jobs.js`, `builder/ui/js/45_library.js`, `builder/ui/js/48_tune_viz.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/75_tabs.js` | `backend/payoff_browser.py` |
+| `builder/ui/js/20_jobs.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/10_build.js`, `builder/ui/js/30_results.js`, `builder/ui/js/32_analytics.js`, `builder/ui/js/34_tradechart.js`, `builder/ui/js/40_tune.js`, `builder/ui/js/45_library.js`, `builder/ui/js/47_data.js`, `builder/ui/js/47a_data_manager.js`, `builder/ui/js/50_sell_lab.js`, `builder/ui/js/52_mkt_common.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/70_paper.js`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/80_livechart.js`, `builder/ui/js/88_profile.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/91_settings.js`, `builder/ui/js/91a_broker_data_settings.js`, `builder/ui/js/92_profilepage.js`, `builder/ui/js/99_init.js` | `backend/lab_artifacts_browser.py`, `backend/lab_market_workbench_browser.py`, `backend/pg_workspace_browser.py`, `backend/test_alert_evidence.py` |
+| `builder/ui/js/30_results.js` | GB-09-02, GB-09-07, GB-09-09 | partial / audit | `builder/make.py`, `builder/ui/js/34_tradechart.js`, `builder/ui/js/75_tabs.js` | `backend/dashboard_browser.py` |
+| `builder/ui/js/31_results_tabs.js` | GB-09-09 | partial / audit | `builder/make.py`, `builder/ui/js/30_results.js` | — |
+| `builder/ui/js/32_analytics.js` | GB-09-02, GB-09-03, GB-09-08 | partial / audit | `builder/make.py`, `builder/ui/js/30_results.js` | — |
+| `builder/ui/js/34_tradechart.js` | GB-06-05, GB-06-06, GB-06-10, GB-08-08, GB-09-07 | partial / audit | `builder/make.py`, `builder/ui/js/30_results.js`, `builder/ui/js/32_analytics.js`, `builder/ui/js/45_library.js`, `builder/ui/js/50_sell_lab.js`, `builder/ui/js/52_mkt_common.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/75_tabs.js`, `builder/ui/js/80_livechart.js` | `backend/payoff_browser.py`, `backend/test_dhan_manifest.py`, `backend/test_payoff_workspace_ui.js`, `builder/tests/test_groww_paper_runtime.py`, `builder/tests/test_initial_live_entry_review.py` |
+| `builder/ui/js/40_tune.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/75_tabs.js` | — |
+| `builder/ui/js/45_library.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/10_build.js`, `builder/ui/js/20_jobs.js`, `builder/ui/js/75_tabs.js` | — |
+| `builder/ui/js/47_data.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/47a_data_manager.js` | — |
+| `builder/ui/js/47a_data_manager.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/20_jobs.js` | `backend/test_data_center_ui.js` |
+| `builder/ui/js/47b_data_center.js` | GB-12-05 | partial / audit | `builder/make.py`, `builder/ui/js/47a_data_manager.js` | `backend/test_data_center_ui.js` |
+| `builder/ui/js/48_tune_viz.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/58_intel.js`, `builder/ui/js/60_fund.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/88_profile.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/93_stock.js` | — |
+| `builder/ui/js/50_sell_lab.js` | GB-05-09, GB-08-02, GB-08-08 | partial / audit | `builder/make.py`, `builder/ui/js/10_build.js`, `builder/ui/js/34_tradechart.js` | `backend/test_payoff_workspace_ui.js` |
+| `builder/ui/js/52_mkt_common.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/47a_data_manager.js`, `builder/ui/js/54_scanner.js`, `builder/ui/js/56_mchart.js`, `builder/ui/js/58_intel.js`, `builder/ui/js/60_fund.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/85_home.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/93_stock.js` | — |
+| `builder/ui/js/54_scanner.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/56_mchart.js` | GB-04-05, GB-06-03, GB-06-04, GB-06-10 | partial / audit | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/60_fund.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/85_home.js`, `builder/ui/js/93_stock.js` | — |
+| `builder/ui/js/58_intel.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/60_ai.js` | GB-07-03, GB-07-09 | partial / audit | `builder/make.py`, `builder/ui/js/64_screenai.js` | — |
+| `builder/ui/js/60_fund.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/61_ai_v4.js` | GB-07-01, GB-07-09 | partial / audit | `builder/make.py`, `builder/ui/js/60_ai.js`, `builder/ui/js/64_screenai.js` | — |
+| `builder/ui/js/62_portana.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/64_screenai.js` | GB-07-05, GB-07-06 | partial / audit | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/85_home.js` | `backend/dashboard_browser.py` |
+| `builder/ui/js/65_ai_inline.js` | GB-06-07, GB-07-03, GB-07-05 | partial / audit | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/60_fund.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/93_stock.js` | — |
+| `builder/ui/js/70_paper.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/72_paper_page.js` | — |
+| `builder/ui/js/72_paper_page.js` | GB-06-06, GB-10-09, GB-10-10 | partial / audit | `builder/make.py`, `builder/ui/js/47a_data_manager.js`, `builder/ui/js/64_screenai.js` | — |
+| `builder/ui/js/75_tabs.js` | GB-13-01, GB-13-02, GB-13-05 | partial / audit | `builder/make.py`, `builder/ui/js/20_jobs.js`, `builder/ui/js/45_library.js`, `builder/ui/js/48_tune_viz.js`, `builder/ui/js/56_mchart.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/65_ai_inline.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/85_home.js`, `builder/ui/js/88_profile.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/92_profilepage.js`, `builder/ui/js/93_stock.js`, `builder/ui/js/98_app.js`, `builder/ui/js/99_init.js` | `backend/dashboard_browser.py` |
+| `builder/ui/js/76_shell.js` | GB-13-01, GB-13-02, GB-13-03, GB-13-04 | partial / audit | `builder/make.py`, `builder/ui/js/75_tabs.js`, `builder/ui/js/99_init.js` | — |
+| `builder/ui/js/80_livechart.js` | GB-06-01, GB-06-02, GB-06-04, GB-06-08, GB-06-10, GB-06-11, GB-06-12, GB-06-13, GB-13-02 | partial / audit | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/56_mchart.js`, `builder/ui/js/58_intel.js`, `builder/ui/js/60_ai.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/70_paper.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/85_home.js`, `builder/ui/js/93_stock.js` | `backend/dashboard_browser.py`, `backend/pg_workspace_browser.py`, `backend/test_broker_profile.py`, `backend/test_chart_sessions.py`, `backend/test_data_center.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_feed_failover.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_reconciliation.py`, `backend/test_live_tick_cache.py`, `backend/test_market_data_engine.py`, `backend/test_priority_order_worker.py`, `backend/test_private_builder.py`, `backend/test_strategy_dispatch.py`, `builder/tests/test_master_key.py` |
+| `builder/ui/js/85_home.js` | GB-02-01 | partial / audit | `builder/make.py`, `builder/ui/js/54_scanner.js`, `builder/ui/js/56_mchart.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/93_stock.js`, `builder/ui/js/98_app.js`, `builder/ui/js/99_init.js` | `backend/dashboard_browser.py` |
+| `builder/ui/js/88_profile.js` | GB-11-01, GB-12-02 | partial / audit | `builder/make.py`, `builder/ui/js/60_ai.js`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/62_portana.js`, `builder/ui/js/64_screenai.js`, `builder/ui/js/70_paper.js`, `builder/ui/js/72_paper_page.js`, `builder/ui/js/89_alerts.js`, `builder/ui/js/91_settings.js`, `builder/ui/js/91a_broker_data_settings.js`, `builder/ui/js/92_profilepage.js`, `builder/ui/js/99_init.js` | — |
+| `builder/ui/js/88a_broker_fields.js` | GB-11-01 | partial / audit | `builder/make.py` | `backend/test_broker_settings_ui.js` |
+| `builder/ui/js/89_alerts.js` | GB-14-03, GB-14-06, GB-15-03, GB-16-11 | partial / audit | `builder/make.py` | — |
+| `builder/ui/js/91_settings.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/91a_broker_data_settings.js` | `backend/test_broker_settings_ui.js` |
+| `builder/ui/js/91a_broker_data_settings.js` | GB-11-01 | partial / audit | `builder/make.py`, `builder/ui/js/91_settings.js` | `backend/test_broker_settings_ui.js` |
+| `builder/ui/js/92_profilepage.js` | GB-12-02 | partial / audit | `builder/make.py` | — |
+| `builder/ui/js/93_stock.js` | — | existing; acceptance not independently audited | `builder/make.py` | — |
+| `builder/ui/js/98_app.js` | — | existing; acceptance not independently audited | `builder/make.py`, `builder/ui/js/76_shell.js` | `backend/dashboard_browser.py` |
+| `builder/ui/js/99_init.js` | GB-13-05 | partial / audit | `builder/make.py` | — |
+| `docs/INTEGRATION_V4.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/001-postgresql.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/002-runtime-vault.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/003-pg-identity.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/004-legacy-import-admin.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/005-history-migration.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/006-operational-workspace.md` | — | existing; acceptance not independently audited | — | — |
+| `docs/adr/007-central-market.md` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/README.md` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/android_src/BuilderActivity.kt` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/android_src/MainActivity.kt` | GB-14-04 | partial / audit | — | — |
+| `flutter_app/android_src/SecureDeskActivity.kt` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/build.sh` | GB-13-07 | partial / audit | — | — |
+| `flutter_app/lib/builder_launcher.dart` | GB-13-07 | partial / audit | — | — |
+| `flutter_app/lib/local_api.dart` | GB-13-07 | partial / audit | — | — |
+| `flutter_app/lib/main.dart` | GB-13-03, GB-13-07, GB-14-04, GB-16-12 | partial / audit | — | — |
+| `flutter_app/network_security_config.xml` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/test/widget_test.dart` | — | existing; acceptance not independently audited | — | — |
+| `flutter_app/tool/check_api.dart` | — | existing; acceptance not independently audited | — | — |
+
+## Orphan and duplicate disposition review
+
+An import count of zero from the supplied FILE_MAP is not proof of an orphan. Flat compatibility imports are resolved to their canonical module above. Preserve these paths until dynamic entry points, generated Builder imports, tests and API route binding are reviewed.
+
+- `backend/gb_backend/ai/gb_ai.py` — canonical survivor; static callers: `backend/gb_ai.py`, `backend/gb_backend/database/pg_market.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/ai/gb_ai_bootstrap.py` — canonical survivor; static callers: `backend/gb_ai_bootstrap.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/ai/gb_ai_journal.py` — canonical survivor; static callers: `backend/gb_ai_journal.py`, `backend/gb_backend/database/pg_market.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/ai/gb_ai_scorecard.py` — canonical survivor; static callers: `backend/gb_ai_scorecard.py`, `backend/gb_backend/database/pg_market.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/ai/gb_ai_validation.py` — canonical survivor; static callers: `backend/gb_ai_validation.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `backend/gb_backend/ai/gb_ai_walkforward.py`, `backend/gb_backend/database/pg_market.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/ai/gb_ai_walkforward.py` — canonical survivor; static callers: `backend/gb_ai_walkforward.py`, `backend/gb_backend/ai/gb_ai.py`, `backend/gb_backend/database/pg_market.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/common/broker_router.py` — canonical survivor; static callers: `backend/broker_router.py`, `backend/exchange_eod.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/common/broker_session_policy.py` — canonical survivor; static callers: `backend/broker_session_policy.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/common/routing_preferences.py` — canonical survivor; static callers: `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/shared.py`, `backend/routing_preferences.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/dhan/dhan_manifest.py` — canonical survivor; static callers: `backend/dhan_manifest.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_auth.py` — canonical survivor; static callers: `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_auth.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_builder_feed.py` — canonical survivor; static callers: `backend/gb_backend/workspace/shared.py`, `backend/groww_builder_feed.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_callback.py` — canonical survivor; static callers: `backend/gb_backend/market_data/market_data_engine.py`, `backend/groww_callback.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_chart_transport.py` — canonical survivor; static callers: `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_chart_transport.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_instruments.py` — canonical survivor; static callers: `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_instruments.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_market_window.py` — canonical survivor; static callers: `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_market_window.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_paper_mapping.py` — canonical survivor; static callers: `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_paper_mapping.py`, `builder/algo_builder.py`, `builder/src_py/98b_live_feed.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_quotes.py` — canonical survivor; static callers: `backend/gb_backend/ai/lab_analytics.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/workspace/groww.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_quotes.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_sdk_probe.py` — canonical survivor; static callers: `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_paper_candles.py`, `backend/gb_backend/workspace/groww.py`, `backend/groww_sdk_probe.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_session_cache.py` — canonical survivor; static callers: `backend/gb_backend/database/pg_identity.py`, `backend/groww_session_cache.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/groww/groww_stream.py` — canonical survivor; static callers: `backend/gb_backend/brokers/groww/groww_callback.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`, `backend/groww_stream.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_index_stream.py` — canonical survivor; static callers: `backend/kotak_index_stream.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_instruments.py` — canonical survivor; static callers: `backend/kotak_instruments.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_portfolio_report.py` — canonical survivor; static callers: `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_portfolio_report.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_quotes.py` — canonical survivor; static callers: `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_quotes.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_readonly.py` — canonical survivor; static callers: `backend/gb_backend/brokers/common/native_execution.py`, `backend/gb_backend/brokers/groww/groww_auth.py`, `backend/gb_backend/brokers/groww/groww_builder_feed.py`, `backend/gb_backend/brokers/groww/groww_chart_transport.py`, `backend/gb_backend/brokers/groww/groww_instruments.py`, `backend/gb_backend/brokers/groww/groww_quotes.py`, `backend/gb_backend/brokers/groww/groww_readonly.py`, `backend/gb_backend/brokers/groww/groww_sdk_probe.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/brokers/kotak/kotak_instruments.py`, `backend/gb_backend/brokers/kotak/kotak_quotes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/workspace/charts.py`, `backend/gb_backend/workspace/shared.py`, `backend/kotak_readonly.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_reconcile.py` — canonical survivor; static callers: `backend/gb_backend/brokers/kotak/kotak_readonly.py`, `backend/kotak_reconcile.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_scrip_packets.py` — canonical survivor; static callers: `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/kotak_scrip_packets.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/kotak/kotak_sessions.py` — canonical survivor; static callers: `backend/gb_backend/database/pg_identity.py`, `backend/kotak_sessions.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/brokers/upstox/upstox.py` — canonical survivor; static callers: `backend/downloader.py`, `backend/futures.py`, `backend/options.py`, `backend/probe_options.py`, `backend/upstox.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/database/pg_identity.py` — canonical survivor; static callers: `backend/gb_backend/web/pg_identity_api.py`, `backend/legacy_history.py`, `backend/legacy_import.py`, `backend/pg_identity.py`, `backend/pg_workspace_browser.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/database/pg_provision.py` — canonical survivor; static callers: `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/reliability/watchdog.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/gb_history_batch.py`, `backend/legacy_history.py`, `backend/legacy_import.py`, `backend/pg_provision.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/database/pg_runtime.py` — canonical survivor; static callers: `backend/central_archive_sync.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_history_batch.py`, `backend/pg_runtime.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/execution/order_latency.py` — canonical survivor; static callers: `backend/order_latency.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/legacy/async_tick_writer.py` — canonical survivor; static callers: `backend/async_tick_writer.py`, `backend/gb_backend/brokers/kotak/kotak_index_stream.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/legacy/strategy_recovery.py` — canonical survivor; static callers: `backend/strategy_recovery.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/legacy/tick_journal.py` — canonical survivor; static callers: `backend/gb_backend/legacy/async_tick_writer.py`, `backend/tick_journal.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/chart_sessions.py` — canonical survivor; static callers: `backend/chart_sessions.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/shared.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/dedicated_feed_worker.py` — canonical survivor; static callers: `backend/dedicated_feed_worker.py`, `backend/gb_backend/market_data/feed_failover.py`, `backend/gb_backend/market_data/market_data_engine.py`, `backend/gb_backend/workspace/shared.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/feed_failover.py` — canonical survivor; static callers: `backend/feed_failover.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/live_tick_cache.py` — canonical survivor; static callers: `backend/gb_backend/brokers/kotak/kotak_index_stream.py`, `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/live_tick_cache.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/market_data_engine.py` — canonical survivor; static callers: `backend/gb_backend/market_data/chart_sessions.py`, `backend/market_data_engine.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/observation_gaps.py` — canonical survivor; static callers: `backend/gb_backend/market_data/market_data_engine.py`, `backend/observation_gaps.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/market_data/paper_feed_probe.py` — canonical survivor; static callers: `backend/gb_backend/workspace/shared.py`, `backend/paper_feed_probe.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/security/broker_vault.py` — canonical survivor; static callers: `backend/broker_vault.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/workspace/accounts.py`, `backend/gb_backend/workspace/shared.py`, `backend/pg_workspace_browser.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/security/credential_vault.py` — canonical survivor; static callers: `backend/central_archive_sync.py`, `backend/credential_vault.py`, `backend/gb_backend/brokers/groww/groww_session_cache.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/database/pg_provision.py`, `backend/gb_backend/reliability/guardian.py`, `backend/gb_backend/security/broker_vault.py`, `backend/gb_history_batch.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/security/desk_auth.py` — canonical survivor; static callers: `backend/desk_auth.py`, `backend/gb_backend/brokers/kotak/kotak_sessions.py`, `backend/gb_backend/database/pg_identity.py`, `backend/gb_backend/database/pg_index_minutes.py`, `backend/gb_backend/database/pg_market.py`, `backend/gb_backend/execution/live_dispatch.py`, `backend/gb_backend/execution/live_reconciliation.py`, `backend/gb_backend/execution/pg_order_lifecycle.py`, `backend/gb_backend/strategy/pg_paper_checkpoints.py`, `backend/gb_backend/strategy/pg_paper_start.py`, `backend/gb_backend/strategy/pg_strategy_library.py`, `backend/gb_backend/strategy/revision_review.py`, `backend/gb_backend/web/desk_identity_api.py`, `backend/gb_backend/workspace/run_diagnostics.py`, `backend/gb_backend/workspace/shared.py`, `backend/legacy_history.py`, `backend/legacy_import.py`, `backend/private_builder.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/strategy/strategy_dispatch.py` — canonical survivor; static callers: `backend/gb_backend/market_data/dedicated_feed_worker.py`, `backend/strategy_dispatch.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/desk/routes.py` — canonical survivor; static callers: `backend/gb_backend/web/desk_identity_api.py`, `backend/pg_admin_panel.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/desk_chart_view.py` — canonical survivor; static callers: `backend/desk_chart_view.py`, `backend/gb_backend/web/desk/routes.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/desk_gb_ai.py` — canonical survivor; static callers: `backend/desk_gb_ai.py`, `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/desk_identity_api.py` — canonical survivor; static callers: `backend/desk_identity_api.py`, `backend/gb_backend/web/pg_identity_api.py`, `backend/pg_workspace_browser.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/desk_instrument_view.py` — canonical survivor; static callers: `backend/desk_instrument_view.py`, `backend/gb_backend/web/desk/client.py`, `backend/gb_backend/web/desk/markup.py`, `backend/gb_backend/web/desk/routes.py`. Verify real invocation before deciding wire/delete.
+- `backend/gb_backend/web/pg_identity_api.py` — canonical survivor; static callers: `backend/pg_identity_api.py`. Verify real invocation before deciding wire/delete.
+
+Duplicate names: same-name functions are not automatically same semantics. Review actual signature, side effects, scope and parity before merge. The candidates from supplied FILE_MAP are preserved below; no unsafe deletion was performed.
+
+| function | backend | builder |
+|--|--|--|
+| analyze | ai/gb_ai_regime.py | 50_stats.py |
+| analyze | ai/portfolio_positions.py | 50_stats.py |
+| analyze | ai/workspace_research.py | 50_stats.py |
+| archived | strategy/pg_paper_checkpoints.py | 98aa_replay_recovery.py |
+| authenticate | brokers/kotak/kotak_readonly.py | 97a_store_core.py |
+| checkpoint | legacy/strategy_recovery.py | 98b_live_feed.py |
+| contracts | brokers/groww/groww_builder_feed.py | 98b_live_feed.py |
+| has_token | brokers/groww/groww_builder_feed.py | 98b_live_feed.py |
+| history | ai/portfolio_benchmark.py | 97_livechart.py |
+| option_today | brokers/groww/groww_builder_feed.py | 98b_live_feed.py |
+| provision | database/pg_provision.py | 97a_store_core.py |
+| recover_bound_paper_run | workspace/trading.py | 98c_paper_run.py |
+| restore | execution/priority_order_worker.py | 96_vault.py |
+| save_holding | workspace/portfolio.py | 97b_store_sqlite.py |
+| save_new | security/credential_vault.py | 96_vault.py |
+| spot_today | brokers/groww/groww_builder_feed.py | 98b_live_feed.py |
+| start_bound_paper_run | workspace/trading.py | 98c_paper_run.py |
+
+(17 total)
+
+## Remaining blockers
+
+- Complete exact semantic contracts for candidate paths outside A01 and verify prior branch reuse before freezing the full roadmap.
+- PostgreSQL local driver/server unavailable; exact candidate-head CI must run.
+- Actual provider data coverage and owner broker/device evidence remain separate from code tests.

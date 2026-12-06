@@ -4,7 +4,7 @@ import secrets
 import uuid
 import tempfile
 from pathlib import Path
-from pg_provision import provision,verify,credentials,DATABASES as required_revisions
+from pg_provision import provision,verify,credentials,reconcile,DATABASES as required_revisions
 from credential_vault import LocalVault
 import psycopg
 from psycopg import sql
@@ -1612,6 +1612,56 @@ def exercise_observed_orders(pools,u,v):
     print("BROKER OBSERVATION LEDGER PASS: immutable binding, monotonic fills, terminal state, RLS, no Paper mutation",flush=True)
 
 
+def exercise_schema_evidence(pools):
+    """Real disposable DB: schema metadata ACLs and immutable source basis."""
+    for service, (db, _, _) in SERVICES.items():
+        pool = pools[service]
+        ctx = pool.workspace(uuid.uuid4()) if service == 'workspace' else pool.transaction()
+        with ctx as c:
+            assert c.execute(text('SELECT version_num FROM public.alembic_version')).scalar_one() == required_revisions[db]
+            for privilege in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'):
+                assert not c.execute(text("SELECT has_table_privilege(current_user,'public.alembic_version',:p)"), {'p': privilege}).scalar_one()
+        ctx = pool.workspace(uuid.uuid4()) if service == 'workspace' else pool.transaction()
+        try:
+            with ctx as c:
+                c.execute(text('UPDATE public.alembic_version SET version_num=version_num'))
+        except DBAPIError as exc:
+            assert exc.orig.sqlstate in ('42501', '25006'), exc.orig.sqlstate
+        else:
+            raise AssertionError('Runtime schema metadata mutation accepted')
+    with pools['ingest'].transaction() as c:
+        # Existing synthetic market fixture from exercise_market, not production evidence.
+        row = c.execute(text("SELECT instrument_id,trade_day,provider,observed_at FROM gb_market.daily_observations WHERE provider='yahoo' ORDER BY trade_day LIMIT 1")).mappings().one()
+        binding = dict(row)
+        c.execute(text("INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis) VALUES(:instrument_id,:trade_day,:provider,:observed_at,'auto_adjust_false')"), binding)
+        try:
+            with c.begin_nested():
+                c.execute(text("INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis) VALUES(:instrument_id,:trade_day,:provider,:observed_at+interval '1 second','auto_adjust_false')"), binding)
+        except DBAPIError as exc:
+            assert exc.orig.sqlstate == '23503', exc.orig.sqlstate
+        else:
+            raise AssertionError('Orphan daily price basis accepted')
+        try:
+            with c.begin_nested():
+                c.execute(text("""INSERT INTO gb_market.financial_facts(instrument_id,source,dataset,metric,period,observed_at,published_day,version,value)
+                    VALUES(:instrument_id,'yahoo','info','schema_fixture',CURRENT_DATE,now(),CURRENT_DATE-1,repeat('0',64),1)"""), binding)
+        except DBAPIError as exc:
+            assert exc.orig.sqlstate == '23514', exc.orig.sqlstate
+        else:
+            raise AssertionError('Impossible filing chronology accepted')
+    with pools['reader'].transaction() as c:
+        assert c.execute(text('SELECT basis FROM gb_market.daily_price_basis')).scalars().all() == ['auto_adjust_false']
+    for service in ('reader', 'ingest'):
+        try:
+            with pools[service].transaction() as c:
+                c.execute(text('DELETE FROM gb_market.daily_price_basis'))
+        except DBAPIError as exc:
+            assert exc.orig.sqlstate in ('42501', '25006'), exc.orig.sqlstate
+        else:
+            raise AssertionError('Immutable price basis deletion accepted')
+    print('SCHEMA EVIDENCE PASS: exact head, read-only revision, source basis FK, filing chronology, append-only ACLs', flush=True)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GB_PG_DISPOSABLE")!="yes":
         raise SystemExit("Disposable CI cluster required")
@@ -1688,6 +1738,10 @@ def main():
             c.execute(text("DELETE FROM gb_identity.attempts"))
         from pg_market_ci import exercise_market
         exercise_market(pools,Path(tmp.name))
+        exercise_schema_evidence(pools)
+        audit = reconcile(directory, port)
+        assert audit['schema'] == required_revisions and audit['roles_verified']
+        assert audit['read_only'] and not audit['coverage_verified'] and audit['import_receipts'], audit
         from pg_index_minutes_ci import exercise_minutes
         exercise_minutes(pools,Path(tmp.name))
         with pools["identity"].transaction() as c:
