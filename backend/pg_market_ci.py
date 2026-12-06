@@ -727,3 +727,41 @@ def exercise_market(pools,root):
         print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
+
+
+def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, digests):
+    """Assert point-in-time reads and retained prices from the real market fixture."""
+    from gb_backend.database.pg_market import instrument_catalog,instrument_history
+    def catalog(day,include=False):
+        return {r['instrument_id']:r for r in instrument_catalog(pool,day,include)}
+    assert identity not in catalog((date.fromisoformat(first)-timedelta(days=1)).isoformat(),True)
+    old=catalog(first)[identity];new=catalog(renamed)[identity]
+    assert old['symbol']=='FIXTUREA' and new['symbol']=='FIXTUREA-NEW'
+    assert old['active'] and old['absent_from'] is None and old['symbol_valid_to'] is None
+    assert old['symbol_source_digest']==digests[0] and new['symbol_source_digest']==digests[1]
+    assert old['snapshot_digest']==digests[0] and new['snapshot_digest']==digests[1]
+    assert old['metadata_source_digest']==new['metadata_source_digest']==digests[0]
+    assert old['paid_up_value']=='5' and old['market_lot']==1 and old['face_value'] is None
+    assert identity not in catalog(absent)
+    gone=catalog(absent,True)[identity]
+    assert not gone['active'] and gone['listing_state']=='inactive_snapshot'
+    assert gone['symbol']=='FIXTUREA-NEW' and gone['absent_from']==absent
+    assert gone['evidence_digest_from']==digests[0] and gone['evidence_digest_to']==digests[2]
+    assert gone['snapshot_digest']==digests[2] and gone['symbol_valid_to']==absent
+    current=catalog(relisted)[identity]
+    assert current['active'] and current['listed_from']==relisted and current['evidence_digest_from']==digests[3]
+    assert current['symbol']=='FIXTUREA-NEW' and current['market_lot']==2
+    assert current['metadata_source_digest']==digests[3] and current['face_value'] is None
+    history=instrument_history(pool,identity)
+    assert history['instrument']['isin']=='INE000A01001'
+    intervals=history['listing_intervals'];symbols=history['symbol_history'];metadata=history['exchange_metadata']
+    assert [(r['listed_from'],r['absent_from']) for r in intervals]==[(first,absent),(relisted,None)]
+    assert [(r['symbol'],r['valid_from'],r['valid_to']) for r in symbols]==[
+        ('FIXTUREA',first,renamed),('FIXTUREA-NEW',renamed,absent),('FIXTUREA-NEW',relisted,None)]
+    assert [r['source_digest'] for r in metadata]==[digests[0],digests[3]]
+    assert [r['trade_day'] for r in history['daily_observations']]==['2026-01-05','2026-01-06']
+    assert history['daily_next'] is None
+    page=instrument_history(pool,identity,daily_limit=1)
+    assert page['daily_next'] is not None
+    next_page=instrument_history(pool,identity,daily_limit=1,daily_after=page['daily_next'])
+    assert next_page['daily_observations']==history['daily_observations'][1:] and next_page['daily_next'] is None
