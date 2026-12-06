@@ -208,6 +208,67 @@ class ReferencePlanTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):plans.actions_plan(self.root/"absent.db")
 
 
+class UniverseIdentityTests(unittest.TestCase):
+    def row(self,isin=ISIN,symbol="OLD",active=1,day=DAY,**metadata):
+        return plans.universe_row(isin,symbol,"Fixture company","EQ",None,active,day,now=NOW,**metadata)
+
+    def test_universe_new_listing(self):
+        row=self.row()
+        self.assertEqual(plans.universe_diff([], [row]),[dict(type="listed",instrument_id=row["instrument_id"])])
+
+    def test_universe_rename_preserves_isin(self):
+        old,new=self.row(),self.row(symbol="NEW",day=NEXT)
+        self.assertEqual(old["instrument_id"],new["instrument_id"])
+        self.assertEqual(plans.universe_diff([old],[new]),[dict(type="symbol_changed",instrument_id=old["instrument_id"],old="OLD",new="NEW")])
+        other=self.row(isin="INE000A01002",symbol="OLD",day=NEXT)
+        self.assertNotEqual(old["instrument_id"],other["instrument_id"])
+        self.assertEqual({e["type"] for e in plans.universe_diff([old],[other])},{"delisted","listed"})
+
+    def test_universe_delisting_after_absence(self):
+        row=self.row()
+        expected=[dict(type="delisted",instrument_id=row["instrument_id"])]
+        self.assertEqual(plans.universe_diff([row],[]),expected)
+        self.assertEqual(plans.universe_diff([row],[self.row(active=0,day=NEXT)]),expected)
+        self.assertEqual(plans.universe_diff([self.row(active=0)],[]),[])
+
+    def test_universe_relisting_same_id(self):
+        old,new=self.row(active=0),self.row(day=NEXT)
+        self.assertEqual(old["instrument_id"],new["instrument_id"])
+        self.assertEqual(plans.universe_diff([old],[new]),[dict(type="relisted",instrument_id=old["instrument_id"])])
+        self.assertEqual([e["type"] for e in plans.universe_diff([old],[self.row(symbol="NEW",day=NEXT)])],["relisted","symbol_changed"])
+
+    def test_universe_metadata_change_and_canonical_values(self):
+        old=self.row(paid_up_value="5.00",market_lot="1",face_value="10.0")
+        new=self.row(day=NEXT,paid_up_value="5",market_lot=2,face_value="10")
+        self.assertEqual((old["paid_up_value"],old["market_lot"],old["face_value"]),("5",1,"10"))
+        events=plans.universe_diff([old],[new]);self.assertEqual(len(events),1)
+        self.assertEqual(events[0]["type"],"metadata_changed")
+        self.assertEqual((events[0]["old"]["market_lot"],events[0]["new"]["market_lot"]),(1,2))
+        self.assertNotEqual(old["evidence_digest"],self.row(paid_up_value="6",market_lot=1,face_value="10")["evidence_digest"])
+        self.assertEqual(plans.universe_diff([old],[self.row(day=NEXT,paid_up_value=5,market_lot=1,face_value="10")]),[])
+
+    def test_universe_blank_metadata_and_legacy_digest(self):
+        row=self.row(paid_up_value=" ",market_lot="",face_value=None)
+        self.assertEqual([row[k] for k in ("paid_up_value","market_lot","face_value")],[None,None,None])
+        self.assertEqual(row,self.row())
+        self.assertEqual(row["evidence_digest"],plans.digest({k:v for k,v in row.items() if k not in ("paid_up_value","market_lot","face_value","evidence_digest")}))
+        self.assertEqual(self.row(paid_up_value=0,face_value=0)["face_value"],"0")
+
+    def test_universe_identical_replay_and_order(self):
+        rows=[self.row(),self.row(isin="INE000A01002",symbol="SECOND",active=0)]
+        self.assertEqual(plans.universe_diff(rows,list(reversed(rows))),[])
+        current=[self.row(symbol="NEW"),self.row(isin="INE000A01002",symbol="SECOND")]
+        self.assertEqual(plans.universe_diff(rows,current),plans.universe_diff(list(reversed(rows)),list(reversed(current))))
+        with self.assertRaises(ValueError):plans.universe_diff(rows,[current[0],current[0]])
+
+    def test_universe_invalid_metadata_rejected(self):
+        for field in ("paid_up_value","face_value","market_lot"):
+            for value in (-1,"NaN",float("nan"),"Infinity","not numeric",True,"1_000"):
+                with self.subTest(field=field,value=value),self.assertRaises(ValueError):self.row(**{field:value})
+        for value in (0,"1.5",2147483648):
+            with self.subTest(value=value),self.assertRaises(ValueError):self.row(market_lot=value)
+
+
 class InspectionMathTests(unittest.TestCase):
     def setUp(self):
         self.open=plans.session_row("NSE_EQ",DAY,"open",URL,[("09:15","09:18",URL),("09:20","09:22",URL)])

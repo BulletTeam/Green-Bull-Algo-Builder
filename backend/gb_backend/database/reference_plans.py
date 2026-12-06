@@ -5,6 +5,7 @@ hostname or archived row is not proof of independently verified exchange data.
 """
 from contextlib import contextmanager
 from datetime import date,datetime,timezone,timedelta
+from decimal import Decimal,InvalidOperation
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -196,7 +197,31 @@ def actions_plan(path,after=None,limit=500,*,now=None):
                 observations=out,next=list(rows[-1][:2]) if next_page else None)
 
 
-def universe_row(isin,symbol,name,series,listed,active,stamp,*,now=None):
+def _universe_number(value,*,lot=False):
+    """Canonical JSON-safe exchange metadata; absent values are not zero."""
+    if value is None or isinstance(value,str) and not value.strip():return None
+    if isinstance(value,bool) or not isinstance(value,(str,int,float,Decimal)):
+        raise ValueError("invalid exchange metadata")
+    raw=str(value).strip()
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",raw):
+        raise ValueError("invalid exchange metadata")
+    try:number=Decimal(raw)
+    except InvalidOperation as exc:raise ValueError("invalid exchange metadata") from exc
+    if not number.is_finite() or number<0:raise ValueError("invalid exchange metadata")
+    if lot:
+        if not 1<=number<=2147483647 or number!=number.to_integral_value():
+            raise ValueError("invalid market lot")
+        return int(number)
+    if not number:return "0"
+    # PostgreSQL's unconstrained numeric storage bounds, not a default value.
+    if number.adjusted()>131071 or number.as_tuple().exponent < -16383:
+        raise ValueError("exchange metadata exceeds numeric storage bounds")
+    result=format(number,"f")
+    return result.rstrip("0").rstrip(".") if "." in result else result
+
+
+def universe_row(isin,symbol,name,series,listed,active,stamp,*,now=None,
+                 paid_up_value=None,market_lot=None,face_value=None):
     ins=instrument(isin,symbol)
     if not SERIES.fullmatch(series or "") or type(active) is not int or active not in (0,1):
         raise ValueError("invalid universe metadata")
@@ -212,7 +237,53 @@ def universe_row(isin,symbol,name,series,listed,active,stamp,*,now=None):
         raise ValueError("future universe observation")
     row=dict(instrument_id=ins["instrument_id"],symbol=symbol,series=series,name=name,listed_on=listed,
              active=bool(active),observed_day=observed.isoformat())
-    return dict(row,evidence_digest=digest(row))
+    metadata=dict(paid_up_value=_universe_number(paid_up_value),
+                  market_lot=_universe_number(market_lot,lot=True),
+                  face_value=_universe_number(face_value))
+    # Preserve immutable evidence digests of legacy rows that carried no
+    # exchange metadata. Newly observed values participate in the digest.
+    evidence=digest(dict(row,**metadata)) if any(v is not None for v in metadata.values()) else digest(row)
+    return dict(row,**metadata,evidence_digest=evidence)
+
+
+UNIVERSE_METADATA=("name","series","listed_on","paid_up_value","market_lot","face_value")
+
+
+def universe_diff(previous_rows,current_rows):
+    """Compare complete normalized snapshots by the ISIN-derived instrument ID.
+
+    The previous state must retain inactive rows for all previously seen ISINs
+    to distinguish a relisting from a first listing. Current absence closes
+    only a previously active interval. A caller must reject incomplete source
+    snapshots before invoking this function. Observation dates and digests are
+    intentionally not compared as business changes; the caller stores them.
+    """
+    def indexed(rows):
+        result={}
+        for row in rows:
+            key=row["instrument_id"]
+            if not isinstance(key,str) or not key or key in result or type(row["active"]) is not bool:
+                raise ValueError("invalid or duplicate universe identity")
+            result[key]=row
+        return result
+    previous,current=indexed(previous_rows),indexed(current_rows)
+    events=[]
+    for key in sorted(previous.keys()|current.keys()):
+        before,after=previous.get(key),current.get(key)
+        was_active=before is not None and before["active"]
+        is_active=after is not None and after["active"]
+        def event(kind,**fields):
+            events.append(dict(type=kind,instrument_id=key,**fields))
+        if was_active and not is_active:event("delisted")
+        if not is_active:continue
+        if not was_active:event("relisted" if before is not None else "listed")
+        if before is None:continue
+        if before["symbol"]!=after["symbol"]:
+            event("symbol_changed",old=before["symbol"],new=after["symbol"])
+        old={field:before.get(field) for field in UNIVERSE_METADATA}
+        new={field:after.get(field) for field in UNIVERSE_METADATA}
+        if old!=new:event("metadata_changed",old=old,new=new)
+    return events
 
 
 def universe_cursor(value):
