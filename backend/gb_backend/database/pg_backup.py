@@ -66,7 +66,7 @@ def connection_flags(port, database):
             "--no-password", f"--dbname={database}"]
 
 
-def schema_fingerprint(connection, target):
+def schema_sections(connection, target):
     """Fingerprint catalog definitions, not database contents or secrets.
 
     Stable across restored database OIDs/names. Include column defaults,
@@ -84,7 +84,7 @@ def schema_fingerprint(connection, target):
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname=ANY(%s) AND c.relkind IN ('r','p','v','m','S','f')
             ORDER BY n.nspname,c.relname""",
-        """SELECT n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),
+        """SELECT n.nspname,c.relname,row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum),a.attname,format_type(a.atttypid,a.atttypmod),
               a.attnotnull,a.attidentity::text,a.attgenerated::text,
               coalesce(pg_get_expr(d.adbin,d.adrelid),''),
               ARRAY(SELECT x::text FROM unnest(a.attacl) x ORDER BY x::text)
@@ -97,7 +97,7 @@ def schema_fingerprint(connection, target):
         """SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid),k.convalidated
             FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
             JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=ANY(%s)
-            ORDER BY n.nspname,c.relname,k.conname""",
+            ORDER BY n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid),k.convalidated""",
         """SELECT n.nspname,c.relname,i.relname,pg_get_indexdef(i.oid),x.indisvalid,x.indisready
             FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid
             JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -121,8 +121,18 @@ def schema_fingerprint(connection, target):
             ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)""",
     )
     connection.execute("SET LOCAL search_path=pg_catalog")
-    sections = [connection.execute(query, (schemas,)).fetchall() for query in queries]
-    return hashlib.sha256(canonical(sections).encode()).hexdigest()
+    names=("schemas","relations","columns","constraints","indexes","policies","triggers","functions")
+    return {name:connection.execute(query,(schemas,)).fetchall() for name,query in zip(names,queries)}
+
+
+def schema_fingerprint(connection,target):
+    sections=schema_sections(connection,target)
+    return hashlib.sha256(canonical(list(sections.values())).encode()).hexdigest()
+
+
+def schema_section_hashes(connection,target):
+    return {name:hashlib.sha256(canonical(rows).encode()).hexdigest()
+            for name,rows in schema_sections(connection,target).items()}
 
 
 def inspect_schema(c, target, database, revision=None):
@@ -154,12 +164,18 @@ def read_manifest(destination):
     if stamp.utcoffset() is None or stamp > datetime.now(timezone.utc):
         raise ValueError("Invalid backup timestamp")
     for target, record in value["databases"].items():
-        if (not isinstance(record, dict) or set(record) != {"revision","schema_sha256","bytes","sha256"}
+        if (not isinstance(record, dict) or set(record) not in ({"revision","schema_sha256","bytes","sha256"},
+                   {"revision","schema_sha256","schema_sections","bytes","sha256"})
                 or not isinstance(record["revision"],str) or not re.fullmatch(target+r"_[0-9]{3}",record["revision"])
                 or type(record["bytes"]) is not int or record["bytes"] <= 0
                 or any(not isinstance(record[k],str) or not re.fullmatch("[0-9a-f]{64}",record[k])
                        for k in ("schema_sha256","sha256"))):
             raise ValueError("Invalid backup database entry")
+        sections=record.get("schema_sections")
+        if "schema_sections" in record and (not isinstance(sections,dict)
+                or set(sections)!={"schemas","relations","columns","constraints","indexes","policies","triggers","functions"}
+                or any(not isinstance(h,str) or not re.fullmatch("[0-9a-f]{64}",h) for h in sections.values())):
+            raise ValueError("Invalid backup schema section hashes")
         # A prior known schema remains a valid backup after an upgrade.
         # Never execute or resolve an arbitrary manifest-supplied revision.
         revisions={x.revision for x in ScriptDirectory.from_config(config_for(target)).walk_revisions()}
@@ -198,6 +214,7 @@ def create(destination, password, *, port=5433, timeout=1800, confirm_quiesced=F
             c.execute("SET LOCAL lock_timeout='5s'")
             c.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK,))
             fingerprint = inspect_schema(c,target,database)
+            section_hashes = schema_section_hashes(c,target)
             snapshot = c.execute("SELECT pg_export_snapshot()").fetchone()[0]
             fd = os.open(path, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
             with os.fdopen(fd,"wb") as out:
@@ -208,7 +225,7 @@ def create(destination, password, *, port=5433, timeout=1800, confirm_quiesced=F
                 os.fsync(out.fileno())
         with path.open("rb") as source:
             run_tool("pg_restore", ["--list"], stdin=source, timeout=timeout)
-        manifest["databases"][target]=dict(revision=HEADS[target],schema_sha256=fingerprint,**archive_info(path))
+        manifest["databases"][target]=dict(revision=HEADS[target],schema_sha256=fingerprint,schema_sections=section_hashes,**archive_info(path))
     # Publish completion only after both databases have been dumped and checked.
     pending = destination / ".manifest-pending"
     fd = os.open(pending, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -253,7 +270,10 @@ def rehearse(destination,password,*,port=5433,timeout=1800,confirm_scratch=False
             with psycopg.connect(dbname=name,**admin_args(password,port)) as c:
                 c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 if inspect_schema(c,target,name,record["revision"])!=record["schema_sha256"]:
-                    raise ValueError("Restored schema fingerprint mismatch")
+                    sections=record.get("schema_sections",{})
+                    actual=schema_section_hashes(c,target) if sections else {}
+                    changed=",".join(k for k,v in sections.items() if actual[k]!=v)
+                    raise ValueError("Restored schema fingerprint mismatch: "+target+(" ("+changed+")" if changed else ""))
     if verify(destination,timeout=timeout)!=expected:
         raise ValueError("Backup changed during rehearsal")
     return dict(expected,restore_rehearsal="passed",restored_to_production=False)
