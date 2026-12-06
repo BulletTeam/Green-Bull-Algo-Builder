@@ -256,9 +256,19 @@ def main():
     path = HOME / 'dhan_manifest.json'
     if path.exists():
         new = preserve_starts(new, json.loads(path.read_text()))
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(new, indent=2))
-    os.replace(tmp, path)
+    # Persist metadata before replacing the current manifest. The same lock
+    # protects the downloader and prevents an expiring contract from losing
+    # its only observed master row when the next CSV no longer contains it.
+    import fcntl
+    from . import dhan_ingest
+    with open(HOME/'.dhan_sync.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        c=dhan_ingest.connect(HOME/'gb_dhan.db')
+        try:dhan_ingest.persist_manifest_evidence(c,new)
+        finally:c.close()
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(new, indent=2))
+        os.replace(tmp, path)
     print(json.dumps(dict(stats, series=len(new))))
 
 
