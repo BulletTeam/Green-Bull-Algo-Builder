@@ -209,3 +209,32 @@ class SyncTests(unittest.TestCase):
         cursor=sync.first_cursor("dhan_history_recent",settings,TODAY)
         with self.assertRaises(FileNotFoundError):
             sync.step_plan(self.home,"dhan_history_recent",cursor,settings,TODAY)
+
+
+    def test_universe_archive_replays_refresh_rename_and_absence(self):
+        from test_reference_coverage import fixture_rows,fixture_csv,refresh_fixture
+        from gb_backend.database import reference_plans as plans
+        rows=fixture_rows()
+        isin=rows[1][6]
+        old=rows[1][0]
+        path=self.home/"gb_equity.db"
+        with sqlite3.connect(path) as c:
+            c.executescript(SCHEMA)
+            self.assertEqual(refresh_fixture(c,fixture_csv(rows),"2025-12-01"),150)
+            rows[1][0]="GBFIXTURENEW"
+            self.assertEqual(refresh_fixture(c,fixture_csv(rows),"2025-12-02"),150)
+            self.assertEqual(refresh_fixture(c,fixture_csv(rows[:1]+rows[2:]),"2025-12-03"),149)
+        settings=sync.config(dict(self.settings,datasets=["universe"]),TODAY)
+        cursor=sync.first_cursor("universe",settings,TODAY)
+        all_rows=[]
+        while cursor is not None:
+            plan,_,cursor=sync.step_plan(self.home,"universe",cursor,settings,TODAY)
+            self.assertEqual(sync.reference_store._verify_plan(plan),plans.report(plan))
+            all_rows.extend(plan["observations"])
+        key=plans.universe_row(isin,old,None,rows[1][2],None,1,"2025-12-01")["instrument_id"]
+        evidence=[r for r in all_rows if r["instrument_id"]==key]
+        self.assertEqual([(r["symbol"],r["active"]) for r in evidence],
+                         [(old,True),("GBFIXTURENEW",True),("GBFIXTURENEW",False)])
+        # Historical archive replay may not retroactively attach latest metadata.
+        self.assertTrue(all(r["paid_up_value"] is None and r["market_lot"] is None
+                            and r["face_value"] is None for r in evidence))
