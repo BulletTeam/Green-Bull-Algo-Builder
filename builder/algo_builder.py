@@ -17109,6 +17109,67 @@ function dtl(key, def, ...kids) {
   e.addEventListener('toggle', () => { OPEN[key] = e.open; try { sessionStorage.setItem('ab_open', JSON.stringify(OPEN)); } catch (_) {} });
   return e;
 }
+// The historical subject is independent of the active options workspace.
+const mappedDraft = {asset:'EQUITY', segment:'NSE_EQ', security_id:'', interval:'15', day:''};
+function mappedSessionPanel() {
+  const segments = {EQUITY:['NSE_EQ','BSE_EQ'], INDEX:['IDX_I'], FUTIDX:['NSE_FNO','BSE_FNO'],
+    FUTSTK:['NSE_FNO','BSE_FNO'], OPTIDX:['NSE_FNO','BSE_FNO'], OPTSTK:['NSE_FNO','BSE_FNO']};
+  const labels = {EQUITY:'Equity', INDEX:'Index', FUTIDX:'Index future', FUTSTK:'Stock future',
+    OPTIDX:'Index option', OPTSTK:'Stock option'};
+  const output = h('div',{class:'note',role:'status',style:'flex:1 1 100%'});
+  const subject = h('select',{}, ...Object.entries(labels).map(([k,v]) =>
+    h('option',{value:k,selected:mappedDraft.asset===k},v)));
+  const exchange = h('select',{});
+  function exchanges() {
+    exchange.replaceChildren(...segments[subject.value].map(k =>
+      h('option',{value:k,selected:k===mappedDraft.segment},k)));
+    mappedDraft.segment = exchange.value;
+  }
+  exchanges();
+  const security = h('input',{type:'text',inputmode:'numeric',maxlength:20,value:mappedDraft.security_id});
+  const date = h('input',{type:'date',value:mappedDraft.day});
+  const interval = h('select',{}, ...[1,5,15,25].map(n =>
+    h('option',{value:n,selected:String(n)===mappedDraft.interval},n+' min')));
+  subject.onchange = () => { mappedDraft.asset=subject.value; exchanges(); };
+  let revision = 0;
+  const button = h('button',{class:'btn g',type:'button'},'Review draft conditions');
+  const body = h('div',{class:'body'},F('Instrument',subject),F('Segment',exchange),
+    F('Dhan security ID',security),F('Source candle interval',interval),F('Historical date (IST)',date),
+    button,output,h('div',{class:'note'},'Uses the selected instrument’s historical candles for entry and exit conditions. Counts are signal observations. Position sizing and simulated fills are outside this review.'));
+  body.addEventListener('input', () => {
+    Object.assign(mappedDraft,{security_id:security.value,day:date.value,interval:interval.value,segment:exchange.value});
+    revision++; output.replaceChildren(); button.disabled=false;
+  });
+  button.onclick = async () => {
+    if (!/^[0-9]{1,20}$/.test(security.value) || !date.value) {
+      output.textContent='Enter a security ID and historical date.'; return;
+    }
+    const version=++revision, snapshot=JSON.stringify(S);
+    button.disabled=true; output.textContent='Reading historical session…';
+    try {
+      const r=await api('/api/strategy/mapped-session',{instrument:subject.value,segment:exchange.value,
+        security_id:security.value,interval:Number(interval.value),day:date.value,settings:JSON.parse(snapshot)});
+      if (version!==revision) return;
+      if (snapshot!==JSON.stringify(S)) { output.textContent='Draft changed. Review again.'; return; }
+      if (r.error) throw new Error(r.error);
+      if (r.state!=='reviewed') { output.textContent=r.state.replaceAll('_',' '); return; }
+      output.replaceChildren(h('b',{},r.instrument+' · '+r.segment+' '+r.security_id+' · '+r.day+' IST'),
+        h('div',{},r.bars+' historical candles · Dhan · '+r.interval+' min'));
+      if (!r.cases.length) output.append(h('div',{},'No enabled cases.'));
+      for (const c of r.cases) {
+        output.append(h('b',{},c.name));
+        for (const part of ['entry','exit']) {
+          const state=c[part+'_state'];
+          output.append(h('div',{},part+' · '+(state==='evaluated' ?
+            c[part+'_matches']+' matches / '+c[part+'_unknown']+' unknown' : state.replaceAll('_',' '))));
+          if (c[part+'_times']?.length) output.append(h('div',{},c[part+'_times'].join(', ')));
+        }
+      }
+    } catch (err) { if (version===revision) output.textContent=err.message; }
+    finally { if (version===revision) button.disabled=false; }
+  };
+  return dtl('mapped-session', false, h('summary',{},'Historical instrument rule review'), body);
+}
 function renderBuild() {
   SW = [];
   const root = $('#t-build');
@@ -17120,6 +17181,7 @@ function renderBuild() {
     h('button',{class:'btn p',on:{click:()=>sendToSecureLibrary()}},'Save to Secure Library'),
     h('button', {id:'strategy_payoff', class:'btn g', disabled:!S.cases.length, on:{click:()=>openPayoff(Math.max(0,S.cases.findIndex(c=>c.on)))}}, 'Payoff & Risk'),
     h('div', {class:'note', style:'flex:1 1 100%'}, 'Single BUY/SELL বা multi-leg case বেছে hypothetical payoff দেখুন। Historical preview; live expiry/quote নয়।'))));
+  if (document.body.dataset.privateBuilder) root.append(mappedSessionPanel());
   root.append(dtl('gen', true, h('summary', {}, '① সাধারণ সেটিংস'),
     h('div', {class: 'body'},
       META.datasets ? F('ইনডেক্স (কোন ডেটায় ব্যাকটেস্ট)', h('select', {on: {change: async ev => { ev.target.disabled = true; const ok = await loadDS(ev.target.value); if (!ok) renderBuild(); }}}, ...META.datasets.map(d => h('option', {value: d.inst, selected: d.inst === META.info.inst}, d.name + (d.contracts ? '' : ' (অপশন নেই)'))))) : null,
