@@ -66,3 +66,54 @@ def exercise_history(pools,root,old_path,source,a,b,o):
     with pools["workspace"]._engine.begin() as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.legacy_history")).scalar_one()==0
     print("HISTORY MIGRATION PASS: strategies, sessions, private AI archives, paper reconciliation, immutable retry, RLS HTTP",flush=True)
+
+
+def exercise_coordinated_import(pools,root):
+    """Commit all three verified SQLite archives together; fail atomically."""
+    import uuid
+    from unittest.mock import patch
+    from sqlite_snapshot import create,verify
+    import migration_preflight as migration
+    from legacy_history import write_history
+    app=root/"history-app.db";paper=root/"history-paper.db"
+    app_backup=root/"coordinated-app";paper_backup=root/"coordinated-paper"
+    create(app,app_backup);create(paper,paper_backup)
+    before=(verify(app_backup),verify(paper_backup))
+    source=uuid.uuid4()
+    inputs=(app_backup,paper_backup,"old_a",source,"alice")
+    auth=PgIdentity(pools["identity"],pools["workspace"])
+    report=migration.preflight(*inputs)
+    checksum=report["sha256"]
+    with pools["identity"].transaction() as c:
+        owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE username='alice'")).scalar_one()
+    def counts():
+        with pools["workspace"].workspace(owner) as c:
+            return tuple(c.execute(text("SELECT count(*) FROM gb_private."+table+" WHERE source_id=:s"),
+                         {"s":source}).scalar_one() for table in ("legacy_imports","legacy_history"))
+    assert counts()==(0,0)
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,ValueError):return
+        raise AssertionError("Invalid coordinated import accepted")
+    reject(lambda:migration.apply(auth,*inputs,checksum))
+    reject(lambda:migration.apply(auth,*inputs,"wrong",confirm_dev=True))
+    assert counts()==(0,0)
+    def fail_last(c,uid,snapshot,expected):
+        if snapshot["category"]=="paper_history":
+            raise RuntimeError("fixture rollback")
+        return write_history(c,uid,snapshot,expected)
+    with patch.object(migration,"write_history",side_effect=fail_last):
+        reject(lambda:migration.apply(auth,*inputs,checksum,confirm_dev=True))
+    assert counts()==(0,0)
+    first=migration.apply(auth,*inputs,checksum,confirm_dev=True)
+    assert first["applied"] and first["postgres_target_checked"] and not first["live_orders_enabled"]
+    assert counts()==(1,2)
+    assert first["results"]["portfolio_watchlist"]["state"]=="imported"
+    retry=migration.apply(auth,*inputs,checksum,confirm_dev=True)
+    assert retry["results"]["portfolio_watchlist"]["state"]=="already_imported"
+    assert counts()==(1,2)
+    other=(*inputs[:-1],"bob")
+    reject(lambda:migration.apply(auth,*other,migration.preflight(*other)["sha256"],confirm_dev=True))
+    assert counts()==(1,2)
+    assert before==(verify(app_backup),verify(paper_backup))
+    print("COORDINATED LEGACY IMPORT PASS: review digest, all-or-nothing archives, retry and no remapping",flush=True)
