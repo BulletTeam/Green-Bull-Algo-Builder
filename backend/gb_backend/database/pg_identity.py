@@ -19,6 +19,7 @@ from pg_provision import DEFAULT_DIR,credentials
 from credential_vault import LocalVault
 from pg_workspace import WorkspaceMixin
 from pg_market import MarketMixin
+from .lab_attachments import AttachmentMixin
 from broker_vault import load_key
 from kotak_sessions import KotakSessions
 from groww_session_cache import GrowwSessionCache
@@ -32,7 +33,7 @@ def token_digest(token):return bytes.fromhex(digest(token))
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
 
-class PgIdentity(WorkspaceMixin,MarketMixin):
+class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
     def __init__(self,identity,workspace,accounts=None,broker_key=None,market_reader=None):
         if identity.service!="identity" or workspace.service!="workspace":
             raise ValueError("Incorrect identity pools")
