@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import uuid
 
-from migration_preflight import preflight
+from migration_preflight import preflight, apply
 from sqlite_snapshot import create, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +63,20 @@ class MigrationPreflightTests(unittest.TestCase):
             self.run_plan("missing")
         with self.assertRaises(ValueError):
             preflight(self.ab, self.ab, "old_a", self.sid, "alice")
+
+    def test_reviewed_digest_binds_exact_owner_and_source(self):
+        inputs=(self.ab,self.pb,"old_a",self.sid,"alice")
+        report=self.run_plan()
+        self.assertEqual(len(report["sha256"]),64)
+        different=preflight(self.ab,self.pb,"old_a",self.sid,"bob")
+        self.assertNotEqual(report["sha256"],different["sha256"])
+        from unittest.mock import MagicMock
+        auth=MagicMock()
+        with self.assertRaisesRegex(ValueError,"Explicit development confirmation"):
+            apply(auth,*inputs,report["sha256"])
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            apply(auth,*inputs,different["sha256"],confirm_dev=True)
+        auth.identity.transaction.assert_not_called()
 
     def test_tampered_snapshot_refused(self):
         with (self.pb / "snapshot.db").open("ab") as f:
