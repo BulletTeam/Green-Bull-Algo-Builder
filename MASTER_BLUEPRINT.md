@@ -6,13 +6,15 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 
 ## Completion rules
 
+**Owner directive (2026-12-06): file-wise development only.** Follow [AGENTS.md](AGENTS.md) and the ordered file ledger in [EXECUTION_TREE.md](EXECUTION_TREE.md). This feature checklist is an output of completed files, not a work queue. Audit all responsibilities per file, finish the entire file in one pass, validate, commit and push before touching the next file. No section-wise switching, scattered patches or routine revisits. Stop at blocked files. Report complete files X/N after each task; count only verified files. Tick features only after every mapped file and end-to-end acceptance check is verified, and sections only when every required item is checked. Merge the assigned file queue only at the end after exact-head CI. This supersedes earlier priority/batch instructions.
+
 - `[ ]` = pending, partial, not independently audited, or blocked. `[x]` = every acceptance condition for that item is verified; append a link to the implementing merged commit/PR, exact CI run, and real/device evidence where necessary.
 - `[~]` = code complete with green exact-head CI, awaiting owner live/device certification; not counted as checked.
 - Do not tick an item merely because its file, UI, API, test fixture or merged PR exists. Distinguish real data, simulations, unavailable sources and prospective analysis.
-- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One coherent vertical slice, no duplicated engines, no fake data, no unapproved live order or production migration.
+- Recheck current main, source, tests and exact-head CI before coding; reuse existing modules. One complete file at a time, no duplicated engines, no fake data, no unapproved live order or production migration.
 - For each completion, update this file, README, architecture and development status in the same change. Update the count from checked feature items. Reopen any item on regression.
 - PostgreSQL is the final database. One GB AI + LLM, one shared chart, one Paper/Live engine. Standalone Strategy Optimizer is excluded. Do not interpret this blueprint as authorization to bypass existing risk or provider gates.
-- Work priority after the blueprint request: audit existing Workspace/Instrument Home research and consolidate its five independent engines with evidence; continue other sections by dependency. Preserve existing trading safety gates and the outstanding real-market certification work.
+- Historical feature priority is not an implementation order; derive the assigned dependency-ordered file queue from the Project Tree. Preserve existing trading safety gates and the outstanding real-market certification work.
 
 ## Scope amendment — 2026-12-05
 
