@@ -184,6 +184,116 @@ def apply_reference(pool,plan,expected,*,check=lambda:None):
     return dict(info,state="imported")
 
 
+
+def publish_universe_snapshot(pool, rows, observed_at, source_digest):
+    """Publish one validated complete EQUITY_L snapshot and its interval changes.
+
+    Legacy archive membership stays compatible with universe_plan; richer
+    point-in-time evidence is stored separately. Absence is measured only
+    against previously accepted complete snapshots, not arbitrary price rows.
+    """
+    from .reference_plans import universe_diff, observation_stamp, IST
+    if pool.service != "ingest":
+        raise ValueError("ingest service required")
+    hash_text(source_digest)
+    observed_at = datetime.fromisoformat(observation_stamp(observed_at))
+    day = observed_at.astimezone(IST).date().isoformat()
+    current = {}
+    identities = []
+    for isin, symbol, name, series, listed, metadata in rows:
+        ins = instrument(isin, symbol)
+        row = universe_row(isin, symbol, name, series, listed, 1,
+                           observed_at.isoformat(), **metadata)
+        if row["instrument_id"] in current:
+            raise ValueError("duplicate snapshot identity")
+        current[row["instrument_id"]] = row
+        identities.append(ins)
+    if not 100 <= len(current) <= 10000:
+        raise ValueError("NSE universe suspiciously small or oversized")
+    batch = digest(dict(source="nse_equity_l", day=day, source_digest=source_digest))
+    with pool.transaction() as c:
+        q(c, "SELECT pg_advisory_xact_lock(573418684)")
+        if q(c, "SELECT 1 FROM gb_market.reference_batches WHERE digest=:d", d=batch).scalar():
+            return {"state": "already_imported", "events": []}
+        latest = q(c, "SELECT max(observed_at) FROM gb_market.instrument_exchange_metadata").scalar()
+        if latest is not None and day <= latest.astimezone(IST).date().isoformat():
+            raise ValueError("conflicting or out-of-order complete universe snapshot")
+        prior = q(c, """SELECT i.instrument_id,i.isin,s.symbol,
+                 (l.absent_from IS NULL) AS active,m.series,m.listing_date,
+                 m.paid_up_value,m.market_lot,m.face_value
+            FROM gb_market.instruments i
+            JOIN LATERAL (SELECT symbol FROM gb_market.instrument_symbol_history
+                WHERE instrument_id=i.instrument_id ORDER BY valid_from DESC LIMIT 1) s ON true
+            JOIN LATERAL (SELECT absent_from FROM gb_market.instrument_listing_intervals
+                WHERE instrument_id=i.instrument_id ORDER BY listed_from DESC LIMIT 1) l ON true
+            JOIN LATERAL (SELECT series,listing_date,paid_up_value,market_lot,face_value
+                FROM gb_market.instrument_exchange_metadata WHERE instrument_id=i.instrument_id
+                ORDER BY observed_at DESC LIMIT 1) m ON true
+            WHERE i.exchange='NSE'""").mappings().all()
+        previous = {}
+        for p in prior:
+            row = universe_row(p["isin"], p["symbol"], None, p["series"],
+                p["listing_date"].isoformat() if p["listing_date"] is not None else None,
+                int(p["active"]), day, paid_up_value=p["paid_up_value"],
+                market_lot=p["market_lot"], face_value=p["face_value"])
+            previous[row["instrument_id"]] = row
+        active = sum(r["active"] for r in previous.values())
+        if active and len(current) < active * .8:
+            raise ValueError("NSE universe suspiciously small; central universe preserved")
+        # Name is not available in the interval tables; do not invent a
+        # historical name to manufacture a metadata-change event.
+        diff_rows = [dict(r, name=None) for r in current.values()]
+        events = universe_diff(previous.values(), diff_rows)
+        _universe_instruments(c, identities)
+        # The archive's daily observations deliberately contain no historical
+        # metadata. Keep that representation identical for exact replay.
+        by_id = {i["instrument_id"]: i["isin"] for i in identities}
+        by_id.update({str(p["instrument_id"]): p["isin"] for p in prior})
+        membership = [universe_row(by_id[k], r["symbol"], None, r["series"],
+                    None, 1, day) for k, r in current.items()]
+        membership += [universe_row(by_id[k], r["symbol"], None, r["series"],
+                    None, 0, day) for k, r in previous.items()
+                    if r["active"] and k not in current]
+        q(c, """INSERT INTO gb_market.reference_batches(digest,kind,source,observation_count)
+            VALUES(:d,'universe','nse_equity_l',:n)""", d=batch, n=len(membership))
+        for offset in range(0, len(membership), 250):
+            chunk = membership[offset:offset+250]
+            payload = canonical(chunk)
+            q(c, UNIVERSE_INSERT, rows=payload, digest=batch)
+            if q(c, UNIVERSE_VERIFY, rows=payload, digest=batch).scalar_one() != len(chunk):
+                raise ValueError("conflicting daily membership evidence")
+        for event in events:
+            key, kind = event["instrument_id"], event["type"]
+            params = dict(i=key, day=day, d=source_digest)
+            if kind in ("delisted", "symbol_changed") and previous[key]["active"]:
+                q(c, """UPDATE gb_market.instrument_symbol_history SET valid_to=CAST(:day AS date)
+                    WHERE instrument_id=CAST(:i AS uuid) AND valid_to IS NULL""", **params)
+            if kind == "delisted":
+                q(c, """UPDATE gb_market.instrument_listing_intervals
+                    SET absent_from=CAST(:day AS date),evidence_digest_to=:d
+                    WHERE instrument_id=CAST(:i AS uuid) AND absent_from IS NULL""", **params)
+            if kind in ("listed", "relisted"):
+                q(c, """INSERT INTO gb_market.instrument_listing_intervals
+                    (instrument_id,listed_from,evidence_digest_from)
+                    VALUES(CAST(:i AS uuid),CAST(:day AS date),:d)""", **params)
+            if kind in ("listed", "relisted") or (kind == "symbol_changed" and previous[key]["active"]):
+                q(c, """INSERT INTO gb_market.instrument_symbol_history
+                    (instrument_id,symbol,valid_from,source_digest)
+                    VALUES(CAST(:i AS uuid),:symbol,CAST(:day AS date),:d)""",
+                    symbol=current[key]["symbol"], **params)
+        metadata = [dict(instrument_id=k, series=r["series"], listing_date=r["listed_on"],
+                         paid_up_value=r["paid_up_value"], market_lot=r["market_lot"],
+                         face_value=r["face_value"]) for k,r in current.items()]
+        for offset in range(0,len(metadata),250):
+            q(c, """INSERT INTO gb_market.instrument_exchange_metadata
+                (instrument_id,observed_at,series,paid_up_value,market_lot,face_value,listing_date,source_digest)
+                SELECT b.instrument_id,:stamp,b.series,b.paid_up_value,b.market_lot,b.face_value,b.listing_date,:d
+                FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS b(instrument_id uuid,series text,
+                paid_up_value numeric,market_lot integer,face_value numeric,listing_date date)""",
+                stamp=observed_at,d=source_digest,rows=canonical(metadata[offset:offset+250]))
+    return {"state":"imported","events":events}
+
+
 def write_receipt(pool,receipt):
     if pool.service!="ingest":raise ValueError("ingest service required")
     params=dict(receipt)
