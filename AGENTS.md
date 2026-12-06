@@ -38,13 +38,27 @@ Keep new implementation in the existing domain packages listed in `backend/BACKE
 
 ## Autonomous long-run mode (Codex cloud/CLI or any agent that reads this file)
 
-Applies when the task prompt says "lane X" or "autonomous run". This section adds to, and never weakens, the rules above.
+Applies when the task prompt says "lane N" or "autonomous run". Up to 10 agents run in parallel, one per lane. This section adds to, and never weakens, the rules above.
 
-1. **Lane = the only scope.** Work only on open items of your lane, in this order, finishing the first open item before touching the next (never skip to an easier item):
-   - Lane A: 01, 04, 05 · Lane B: 06, 02 · Lane C: 03 · Lane D: 08, 09, 10 · Lane E: 11, 12, 07 · Lane F: 13, 14, 15, 16.
-   Lanes use disjoint branches (`feat/lane-<x>-<item>`) so several agents can run at once. Do not edit a file another lane owns; if it is unavoidable, record it as a blocker and continue with your lane's next independent step.
-2. **Loop until the budget ends:** read item acceptance text and affected files/callers/tests -> write complete files in one touch with their tests -> run targeted tests -> `git commit` and `git push` after every finished file (unpushed work is lost) -> open a PR with auto-merge enabled -> poll the exact-head check runs (`GET /repos/BulletTeam/Green-Bull-Algo-Builder/commits/<sha>/check-runs`; pg-runtime-integration, offline-tests 3.11 and 3.13, mongo-paper-recovery, android) -> fix failures at the owning file and push again -> after merge, update MASTER_BLUEPRINT.md/DEVELOPMENT_STATUS.md -> continue with the next item. Do not stop to report between items; one final report when the budget ends or the lane is exhausted.
-3. **Done means** every clause of the item's acceptance text has a test that fails on the previous main and passes on the new head, the path is connected end to end, missing/stale/failed data are explicit states, no stubs or invented values, and exact-head CI is green. Otherwise leave `[ ]` with one line why.
-4. **Broker and live items** are completed in code with recorded-fixture tests behind the existing fail-closed gates and marked `[~]` ("code-complete, CI green, awaiting owner live certification"); `[x]` only after the owner records live evidence in DEVELOPMENT_STATUS.md "Owner evidence". Never loosen a live-execution gate. Owner evidence so far: Kotak Neo login and read-only reports (2026-12-06); Groww denied (token), Upstox unrun; nothing else live-verified.
-5. **Reference data** (calendars, lot sizes, holidays) comes from the official source with its URL stored as data; otherwise it stays "unknown".
-6. **Final report (max 10 lines):** items ticked with PR number and CI run id, `[~]` items with the owner check, open items with one reason, files finished, lane status.
+1. **Lane = the only scope.** Work only on open items of your lane, in this order, finishing the first open item before touching the next (never skip to an easier item). Branch name `feat/lane-<n>-<item>`; one PR per item or coherent item group.
+
+   | Lane | Sections | Migration number block |
+   |---|---|---|
+   | 1 | 01 Database | market 011-019 |
+   | 2 | 05 Derivatives, 04 Math tools | market 020-029 |
+   | 3 | 06 Advanced Chart | market 030-039 |
+   | 4 | 02 Market intelligence | market 040-049 |
+   | 5 | 03 Research Workspace | core 037-046 |
+   | 6 | 08 Strategy Studio, 09 Backtest | core 047-056 |
+   | 7 | 10 Paper/Live engine | core 057-066 |
+   | 8 | 11 Broker accounts, 12 Identity/Admin | core 067-076 |
+   | 9 | 07 GB AI | core 077-086 |
+   | 10 | 13 Notifications, 14, 15 Crash protection, 16 24x7 monitoring | core 087-096 |
+
+   If the lane table disagrees with files that already exist, keep existing numbers and use the next free number in your block. Do not edit a file another lane owns; if unavoidable, record a blocker and continue with the next independent step of your lane.
+2. **Shared files (conflict hotspots).** Do NOT edit MASTER_BLUEPRINT.md, DEVELOPMENT_STATUS.md, README.md, ARCHITECTURE.md, builder/ARCHITECTURE.md or EXECUTION_TREE.md in lane PRs. Put the evidence (acceptance clause -> test, PR, CI run id, `[~]` owner step) in the PR description; the maintainer applies ticks and doc updates from merged PRs in one docs PR. Generated builder/algo_builder.py and builder/ui.html: if they conflict on rebase, discard both and regenerate with `python builder/make.py`. backend/pg_migrate.py head and test_pg_migrate.py: on conflict keep both lanes' entries and the highest head, then rerun the migration test. Rebase on main (`git fetch && git rebase origin/main`) before opening the PR and again if auto-merge is blocked by a conflict.
+3. **Loop until the budget ends:** read item acceptance text and affected files/callers/tests -> write complete files in one touch with their tests -> run targeted tests -> `git commit` and `git push` after every finished file (unpushed work is lost) -> open a PR with auto-merge enabled -> poll the exact-head check runs (`GET /repos/BulletTeam/Green-Bull-Algo-Builder/commits/<sha>/check-runs`; pg-runtime-integration, offline-tests 3.11 and 3.13, mongo-paper-recovery, android) -> fix failures at the owning file and push again -> after merge continue with the next item. Do not stop to report between items; one final report when the budget ends or the lane is exhausted.
+4. **Done means** every clause of the item's acceptance text has a test that fails on the previous main and passes on the new head, the path is connected end to end, missing/stale/failed data are explicit states, no stubs or invented values, and exact-head CI is green. Otherwise leave the item open and say why in the PR description.
+5. **Broker and live items** are completed in code with recorded-fixture tests behind the existing fail-closed gates and reported as `[~]` ("code-complete, CI green, awaiting owner live certification"); `[x]` only after the owner records live evidence. Never loosen a live-execution gate. Owner evidence so far: Kotak Neo login and read-only reports (2026-12-06); Groww denied (token), Upstox unrun; nothing else live-verified.
+6. **Reference data** (calendars, lot sizes, holidays) comes from the official source with its URL stored as data; otherwise it stays "unknown".
+7. **Final report (max 10 lines):** items done with PR number and CI run id, `[~]` items with the owner check, open items with one reason, files finished, lane status.
