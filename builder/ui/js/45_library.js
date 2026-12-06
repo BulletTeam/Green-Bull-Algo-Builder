@@ -3,6 +3,7 @@
 // Explicit one-way transfer. No Desk cookies, credentials or private data ever
 // cross back to this unauthenticated local Builder origin.
 function builderLibraryDraft(name=''){
+  if(S?.general?.mapped_series) throw Error('Save this instrument-bound strategy in the private Builder Vault.');
   if(!S||!META?.info||!['N50','BN','SEN','FIN'].includes(META.info.inst))
     throw Error('Select an instrument and load the Builder first.');
   const active=(META.vault?.items||[]).find(x=>x.id===VLT.active);
@@ -101,7 +102,7 @@ function renderPresets() {
   if (act) sb.append(h('div', {class: 'note', style: 'flex:1 1 100%;margin:0'}, '📌 লোড করা আছে: ', h('b', {}, act.name)), h('button', {class: 'btn p', on: {click: updateActive}}, '🔄 আপডেট করুন'));
   sb.append(F(act ? 'নতুন কপি হিসেবে সেভ (নাম)' : 'বর্তমান সেটিং সেভ করুন', nm), F('নোট', nt), F('ফোল্ডার', fsel),
     h('button', {class: 'btn ' + (act ? 's' : 'p'), style: 'align-self:flex-end', on: {click: () => saveStrategy(nm.value, nt.value, fsel.value)}}, act ? '💾 নতুন কপি সেভ' : '💾 সেভ'));
-  sb.append(h('button',{class:'btn g',on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
+  sb.append(h('button',{class:'btn g',disabled:!!S.general.mapped_series,on:{click:()=>sendToSecureLibrary(nm.value)}},'Save to Secure Library'));
   root.append(h('div', {class: 'card'}, sb));
   /* --- পোর্টফোলিও --- */
   renderPortfolio(root);
