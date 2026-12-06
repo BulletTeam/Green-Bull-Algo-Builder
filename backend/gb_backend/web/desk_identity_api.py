@@ -88,6 +88,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/charts/drawings/read']=('chart_drawings',{'instrument_id'})
         post_ops['/api/workspace/charts/drawings/save']=('save_chart_drawings',{'instrument_id','revision','drawings'})
 
+    if operational and hasattr(auth,'adopt_legacy_portfolio'):
+        post_ops['/api/workspace/imports/adopt']=('adopt_legacy_portfolio',{'source_id','snapshot_hash','holding_ids','watchlist_ids'})
+
     if operational and hasattr(auth,'lab_layout'):
         get_ops['/api/workspace/labs/layout']='lab_layout'
         get_ops['/api/workspace/labs/projects']='lab_projects'
