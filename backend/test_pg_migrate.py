@@ -69,6 +69,8 @@ class Tests(unittest.TestCase):
                     self.assertIn('GRANT UPDATE(absent_from,evidence_digest_to) ON gb_market.instrument_listing_intervals TO gb_market_ingest', sql)
                 else:
                     self.assertIn('CREATE TABLE gb_private.lab_attachments',sql)
+                    self.assertIn("CHECK(char_length(filename)>=1 AND char_length(filename)<=120",sql)
+                    self.assertNotIn("CHECK(char_length(filename) BETWEEN 1 AND 120",sql)
                     self.assertIn('FOREIGN KEY(owner_id,project_id) REFERENCES gb_private.lab_projects(owner_id,project_id)',sql)
                     self.assertIn('FOREIGN KEY(default_layout_owner) REFERENCES gb_private.lab_layout(owner_id)',sql)
                     self.assertIn("encode(sha256(content),'hex')",sql)
