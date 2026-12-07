@@ -29,7 +29,7 @@ def app_factory():
         auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
-        worker=None;stress=None
+        worker=None;stress=None;research=None
         try:
             # Fail before accepting traffic or starting workers if any required
             # canonical DB login or migration head is unavailable. No SQLite fallback.
@@ -56,15 +56,28 @@ def app_factory():
                                       critical=os.environ.get("GB_STRESS_CRITICAL_PCT",DEFAULT_CRITICAL))
                 auth.stress_thresholds=(stress.warning,stress.critical)
                 stress.start()
+            # Public stored-market research is server-owned, independent of
+            # the browser and logout. An operator can explicitly pause it.
+            mode=os.environ.get("GB_RESEARCH_MONITOR","stored")
+            if mode not in ("stored","off"):raise ValueError("invalid research monitor mode")
+            if mode=="stored":
+                research=auth.make_research_monitor(
+                    interval=int(os.environ.get("GB_RESEARCH_INTERVAL","5")),
+                    batch=int(os.environ.get("GB_RESEARCH_BATCH","4")))
+                auth.research_monitor=research
+                research.start()
             yield
         finally:
             # Drain a bounded provider read before disposing its pools.
             try:
                 import asyncio
                 try:
-                    if stress is not None:await asyncio.to_thread(stress.close)
+                    if research is not None:await asyncio.to_thread(research.close)
                 finally:
-                    if worker is not None:await asyncio.to_thread(worker.close)
+                    try:
+                        if stress is not None:await asyncio.to_thread(stress.close)
+                    finally:
+                        if worker is not None:await asyncio.to_thread(worker.close)
             finally:
                 import asyncio
                 from pg_paper_checkpoints import shutdown_bound_paper_workers
