@@ -314,7 +314,78 @@ def exercise_a02_acquisition(pools,root):
                 closed=c.post(route,json=dict(first='2026-01-15',last='2026-01-16',isins=[],indices=['N50'])).json()['items'][0]['days']
                 assert closed[0]['expected_minutes']==0 and closed[1]['expected_minutes'] is None
             assert c.post('/api/auth/logout',json={}).status_code==200
+    exercise_yahoo_history(pools)
     print('A02 ACQUISITION PASS: canonical ingestion, exact calendar, central watermark, guard and authenticated inspector',flush=True)
+
+
+def exercise_yahoo_history(pools):
+    """Replay a recorded maximum Yahoo response against the full recorded NSE membership."""
+    import gzip
+    from contextlib import contextmanager
+    from pathlib import Path
+    from test_reference_coverage import refresh_fixture
+    from test_yahoo_history_archive import recording
+    from gb_backend.database import pg_market as pg
+
+    data=recording()
+    isin,symbol=data["isin"],data["symbol"]
+    raw=gzip.decompress((Path(__file__).parent/"fixtures/gb_01_02/EQUITY_L_2026-12-07.csv.gz").read_bytes())
+    acquired=dt.datetime.fromisoformat(data["rows"][0][-1])
+    day=acquired.astimezone(pg.IST).date()
+    with pools["ingest"].transaction() as conn:
+        outer=conn.begin_nested()
+        try:
+            class ArchiveTransaction:
+                service="ingest"
+                @contextmanager
+                def transaction(self):
+                    with conn.begin_nested():
+                        yield conn
+            pool=ArchiveTransaction()
+            with sqlite3.connect(":memory:") as cache:
+                cache.executescript(SCHEMA)
+                assert refresh_fixture(cache,raw,"2026-12-07",pool)==2651
+            def publish():
+                return pg.publish_yahoo_rows(pool,isin,symbol,data["rows"],json.dumps(data["request"]),lambda:None)
+            def status():
+                return pg.yahoo_history_coverage(conn,day)
+            assert status()["instruments"]==2651
+            initial=status()["counts"]["missing_max"]
+            interrupted=publish()
+            assert next(interrupted)==248
+            interrupted.close()
+            assert not pg.yahoo_acquisition_state(pool,isin,symbol,day)["full"]
+            assert status()["counts"]["missing_max"]==initial
+            assert sum(publish())==sum(publish())==len(data["rows"])
+            receipts=conn.execute(text("""SELECT scope FROM gb_market.sync_run_receipts
+                WHERE scope->>'kind'='yahoo_response' AND scope->>'isin'=:isin"""),dict(isin=isin)).scalars().all()
+            assert len(receipts)==1
+            manifest=receipts[0]
+            batches=conn.execute(text("""SELECT sum(observation_count) FROM gb_market.import_batches
+                WHERE digest=ANY(:ids) AND kind='daily'"""),dict(ids=manifest["batch_digests"])).scalar_one()
+            assert batches==manifest["rows"]==634 and len(manifest["batch_digests"])==3
+            assert (manifest["first"],manifest["last"])==("2024-05-15","2026-12-04")
+            assert pg.yahoo_acquisition_state(pool,isin,symbol,day)["last"]=="2026-12-04"
+            assert not pg.yahoo_acquisition_state(pool,isin,symbol+"-OTHER",day)["full"]
+            assert status()["counts"]["missing_max"]==initial-1 and status()["with_max_response"]>=1
+            assert pg.yahoo_history_coverage(conn,day+dt.timedelta(days=1))["counts"]["stale_acquisition"]>=1
+            identity=pg.instrument(isin,symbol)["instrument_id"]
+            page=pg.instrument_history(pool,identity,daily_limit=250)
+            items=page["daily_observations"]
+            while page["daily_next"]:
+                page=pg.instrument_history(pool,identity,daily_after=page["daily_next"],daily_limit=250)
+                items.extend(page["daily_observations"])
+            assert len(items)==634
+            for item,source in zip(items,data["rows"]):
+                assert (item["trade_day"],item["price_basis"])==(source[1],"auto_adjust_false")
+                assert item["close"]==str(pg.price(source[6])) and item["volume"]==source[7]
+                assert item["adjusted_close"]==str(pg.price(source[8]))
+            pg.record_yahoo_attempt(pool,isin,symbol,data["request"],None,dt.datetime.now(dt.timezone.utc),
+                                    "failed",0,"TimeoutError")
+            assert status()["counts"]["failed"]>=1 and status()["with_max_response"]>=1
+        finally:
+            outer.rollback()
+    print("YAHOO ARCHIVE PASS: 634 recorded days, 3 durable batches, 2651 NSE members",flush=True)
 
 
 def exercise_spot_acquisition(pools,root):
