@@ -67,6 +67,26 @@ class MarketWorkbenchTests(unittest.TestCase):
         r=execution_quality(chart,{'b:f':'100'});self.assertEqual(Decimal(r['signed_slippage']),10);self.assertIsNone(r['actual_fees']);self.assertEqual(r['benchmarked_fills'],1)
         with self.assertRaises(ValueError):execution_quality(chart,{'other':'100'})
         chart['marker_source']='unavailable';self.assertEqual(execution_quality(chart,{})['rows'],[])
+    def test_exact_matched_close_iv_repricing_and_missing(self):
+        from gb_backend.ai.derivative_research import _engine
+        engine=_engine()
+        b=bundle()
+        years=(datetime.fromisoformat(EXP+"T15:30:00+05:30")-
+               datetime.fromisoformat(DAY+"T09:16:00+05:30")).total_seconds()/(365*86400)
+        price=float(engine.bs_price(100,100,years,.3,"CE",r=.05))
+        b["items"]=b["items"][:1]
+        b["items"][0]["sample"]=sample([(BASE,price,price,price,price,0,100),
+            (BASE+1,200,200,200,200,10,120),(BASE+3,price,price,price,price,10,None)])
+        r=historical_research(b,dict(iv_pct="20",rate_pct="5"),engine=engine)
+        points=r["series"][0]["points"]
+        self.assertAlmostEqual(float(points[0]["implied_volatility_pct"]),30,places=4)
+        self.assertEqual(points[0]["iv_state"],"model_implied_from_matched_close")
+        self.assertIsNone(points[1]["implied_volatility_pct"])
+        self.assertEqual(points[2]["iv_state"],"spot_unavailable")
+        self.assertEqual(r["volatility_evidence"]["contracts"][0]["known"],1)
+        self.assertFalse(r["volatility_evidence"]["provider_reported"])
+        self.assertFalse(r["volatility_evidence"]["execution_eligible"])
+
     def test_historical_exact_pairs_oi_and_model_accuracy(self):
         r=historical_research(bundle(),dict(iv_pct='20',rate_pct='5'))
         s=r['series'][0];self.assertEqual(s['accuracy']['paired'],2);self.assertEqual(s['points'][1]['oi_delta'],20);self.assertIsNone(s['points'][2]['oi_delta']);self.assertIsNone(s['points'][2]['model_close']);self.assertEqual(r['straddles'][0]['matched'],3);self.assertEqual(Decimal(r['straddles'][0]['points'][0]['observed_straddle']),10);self.assertEqual(r['levels'][0]['support_candidates'][0]['strike'],'100');self.assertFalse(r['observed_tick_ltp_available']);self.assertTrue(r['reversals']);self.assertEqual(r['oi_coverage'][0]['known'],2);self.assertEqual(r['oi_coverage'][0]['consecutive_net_change'],20);self.assertEqual(r['parity_summary'][0]['matched'],2);self.assertFalse(r['parity_summary'][0]['simultaneous_executable_quotes'])
