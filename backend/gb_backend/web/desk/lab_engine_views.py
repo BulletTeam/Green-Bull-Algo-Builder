@@ -93,11 +93,24 @@ function renderFusionEvidence(host,f){
  labTable(host,['Independent engine','Evidence state'],Object.entries(f.engine_states||{}));
  if(f.historical_outcomes)labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
 }
+function renderResearchMonitor(host,monitor,r){
+ if(!monitor)return;
+ const item=(monitor.items||[]).find(x=>x.id===r.instrument?.id);
+ const part=engineDetails(host,'Continuous stored-market research',body=>{
+  body.append(node('p','Server-owned stored-data sweep · '+monitor.state+' · no live tick certification · '+monitor.completed_sweeps+' completed sweep(s).'));
+  labTable(body,['Measure','Value'],[['Last sweep',monitor.last_sweep],['Last cycle',monitor.last_cycle],['Retained instruments',monitor.retained],['Checked',monitor.counters?.checked],['Recomputed',monitor.counters?.recomputed],['Unchanged',monitor.counters?.unchanged],['Failed',monitor.counters?.failed]]);
+  if(!item){body.append(node('p','This instrument has not yet been checked in the current process.'));return;}
+  labTable(body,['Measure','Value'],[['State',item.state],['Last checked',item.checked_at],['Source day',item.result?.source_day],['Canonical daily report digest',item.result?.report_sha256],['Genesis state',item.result?.genesis_status],['Nearest historical distance',item.result?.nearest_match?.distance],['Nearest observed outcome',item.result?.nearest_match?.outcome],['Financial status',item.result?.financial_status],['Relative volume',item.result?.participation],['Cycle samples',item.result?.cycle_samples],['Regime',item.result?.regime]]);
+  if(item.result?.engine_states)labTable(body,['Engine','State'],Object.entries(item.result.engine_states));
+  body.append(node('p','The monitor uses a fixed daily 120-observation report and bounded Genesis history; it does not replace this panel’s selected timeframe or source. Receipts are process-local and may age until the next sweep.'));
+ });
+}
 function dockEngineView(host,tool,receipt){
  const items=receipt?.items||[];if(!items.length){host.append(node('p','Select an instrument in this research context.'));return;}
  const [label,pick]=dockChoice('Research instrument',items.map((r,i)=>[String(i),r.exchange+':'+r.symbol]),'0'),out=node('div','');host.append(label,out);
  const render=()=>{const r=items[Number(pick.value)];if(!r)return;out.replaceChildren();
  out.append(node('p',r.timeframe+' · '+r.observations+' observations · as of '+(r.as_of||'Unavailable')+' · acquired '+(r.acquired_at||'Unavailable')),node('p','Source '+r.source+' · '+r.status+' · '+r.source_evidence_sha256));
+ renderResearchMonitor(out,receipt.monitor,r);
  if(tool==='trend_engine'){engineScalars(out,r.trend);renderTrendGenesis(out,r.trend.genesis);}
  if(tool==='fundamental_engine'){
   out.append(node('p',r.financial.method));for(const [dataset,facts] of Object.entries(r.financial.groups)){out.append(node('h4',dataset));labTable(out,['Metric','Reported value','Unit','Period','Published','Acquired','Source'],facts.map(f=>[f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source]));}

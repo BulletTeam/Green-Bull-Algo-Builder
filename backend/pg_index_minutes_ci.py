@@ -53,6 +53,13 @@ def exercise_minutes(pools,root):
     except Denied:pass
     from pg_index_minutes import research_minutes
     r=research_minutes(pools["reader"],"N50",5,today)
+    cycles=r["cycle_evidence"]
+    assert cycles["observed_minutes"]+cycles["excluded_minutes"]==r["observations"]
+    assert sum(x["count"] for x in cycles["buckets"])==cycles["observed_minutes"]
+    assert sum(x["count"] for x in cycles["horizons"] if x["lag_minutes"]==1)<cycles["observed_minutes"]
+    assert not cycles["live"] and not cycles["execution_eligible"]
+    assert len(cycles["horizons"])==10
+    print("INTRADAY RESEARCH PASS: full archive buckets, contiguous horizons and reviewed/unknown calendar coverage",flush=True)
     stress=r["stress_replay"]
     assert stress["samples"]==480 and stress["counts"]["normal"]==480
     assert not stress["live"] and not stress["execution_eligible"] and not stress["events"]

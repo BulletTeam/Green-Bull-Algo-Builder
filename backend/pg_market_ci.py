@@ -302,6 +302,39 @@ def exercise_market(pools,root):
         assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
         assert projected["fusion"]==lab_data["fusion"]
         print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
+        # Same canonical reader, no login/token or user-private records needed
+        # for the server's public stored-market sweep.
+        monitor=auth.make_research_monitor(batch=8)
+        auth.research_monitor=monitor
+        target=lab_data["instrument"]["id"]
+        try:
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]:break
+            first=monitor.snapshot([target])
+            assert first["completed_sweeps"]==1 and len(first["items"])==1,first
+            item=first["items"][0]
+            assert item["state"]=="checked" and item["result"]["report_sha256"]==lab_data["evidence_sha256"],item
+            assert item["result"]["history_count"]==266
+            assert item["result"]["engine_states"]==lab_data["fusion"]["engine_states"]
+            monitored=c.post('/api/workspace/labs/engines',json=dict(kind='stock',
+                members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+            assert monitored.status_code==200,monitored.text
+            receipt=monitored.json()
+            assert receipt["monitor"]["items"]==first["items"]
+            assert receipt["items"][0]["source_evidence_sha256"]==lab_data["evidence_sha256"]
+            assert not receipt["monitor"]["execution_eligible"] and not receipt["monitor"]["live"]
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]==2:break
+            repeat=monitor.snapshot([target])
+            assert repeat["completed_sweeps"]==2 and repeat["counters"]["unchanged"]>=1,repeat
+            assert repeat["items"][0]["source_sha256"]==item["source_sha256"]
+            print("CONTINUOUS RESEARCH PASS: canonical five-engine receipt, keyset sweep, unchanged evidence and authorized monitor projection",flush=True)
+        finally:
+            monitor.close()
+            del auth.research_monitor
+
         assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
         eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
         assert eq.status_code==200,eq.text

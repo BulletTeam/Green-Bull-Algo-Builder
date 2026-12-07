@@ -689,7 +689,7 @@ class MarketMixin:
         return dict(instrument_id=str(instrument),revision=new,drawings=drawings)
 
     def workspace_research(self,token,body):
-        from gb_backend.ai.workspace_research import analyze, selection
+        from gb_backend.ai.workspace_research import selection
         timeframe, window = body["timeframe"], body["window"]
         if body["exchange"]=="INDEX" and timeframe=="intraday":
             from .pg_index_minutes import research_minutes
@@ -703,14 +703,45 @@ class MarketMixin:
         limit = MAX_HISTORY
         data = self.instrument_research(token, body, history_limit=limit, include_facts=True,
                                         include_financial_history=True)
+        return self._prepare_workspace_report(data,timeframe,window,dt.datetime.now(IST).date())
+
+    @staticmethod
+    def _prepare_workspace_report(data,timeframe,window,today):
+        from gb_backend.ai.workspace_research import analyze
         from gb_backend.ai.prepared_math import PUBLIC_MATH
         from gb_backend.ai.research_evidence import canonical
-        today=dt.datetime.now(IST).date()
         def prepare():
-            report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==limit)
+            report=analyze(data,timeframe,window,today=today,history_capped=len(data["bars"])==MAX_HISTORY)
             report["evidence_sha256"]=canonical(report)[1]
             return report
-        return PUBLIC_MATH.get("workspace-daily-weekly-v5",[data,timeframe,window,limit,today.isoformat()],prepare)
+        return PUBLIC_MATH.get("workspace-daily-weekly-v5",[data,timeframe,window,MAX_HISTORY,today.isoformat()],prepare)
+
+    def _research_monitor_page(self,after,limit,today):
+        """Bounded public catalog scan, excluding explicitly inactive listings."""
+        if self.market_reader is None or self.market_reader.service!="reader":
+            raise RuntimeError("Market reader unavailable")
+        if type(limit) is not int or not 1<=limit<=8:raise ValueError("invalid monitor page")
+        cursor=uuid.UUID(after) if after is not None else None
+        with self.market_reader.transaction() as c:
+            rows=q(c,"""SELECT i.instrument_id, i.exchange, coalesce(u.symbol,i.symbol) AS symbol
+                FROM gb_market.instruments i
+                LEFT JOIN LATERAL (SELECT symbol,active FROM gb_market.universe_observations
+                    WHERE instrument_id=i.instrument_id AND observed_day<=:today
+                    ORDER BY observed_day DESC LIMIT 1) u ON true
+                WHERE i.exchange IN ('NSE','BSE') AND i.isin IS NOT NULL AND u.active IS DISTINCT FROM false
+                AND (CAST(:after AS uuid) IS NULL OR i.instrument_id>CAST(:after AS uuid))
+                ORDER BY i.instrument_id LIMIT :lim""",today=today,after=cursor,lim=limit).mappings().all()
+        return [dict(id=str(x["instrument_id"]),exchange=x["exchange"],symbol=x["symbol"]) for x in rows]
+
+    def _research_monitor_load(self,item,today):
+        return self._stored_instrument_research(item,history_limit=MAX_HISTORY,include_facts=True,
+                    include_financial_history=True,today=today)
+
+    def make_research_monitor(self,*,interval=5,batch=4):
+        from gb_backend.ai.research_monitor import ResearchMonitor
+        return ResearchMonitor(self._research_monitor_page,self._research_monitor_load,
+            lambda data,today:self._prepare_workspace_report(data,"daily",MAX_BARS,today),
+            interval=interval,batch=batch)
 
     def lab_catalog(self,token,body):
         symbol,exchange=body["prefix"],body["exchange"]
@@ -782,6 +813,10 @@ class MarketMixin:
             items.append(project(report))
         with self.identity.transaction() as c:self.principal(c,token)
         receipt=dict(kind=body["kind"],scope=scope,items=items,live=False,execution_eligible=False,snapshot_atomic=False)
+        monitor=getattr(self,"research_monitor",None)
+        if monitor is not None:
+            ids=list(dict.fromkeys(x["instrument"]["id"] for x in items if x["instrument"]))
+            receipt["monitor"]=monitor.snapshot(ids)
         return dict(receipt,evidence_sha256=canonical(receipt)[1])
 
     def lab_equation(self,token,body):
@@ -1333,9 +1368,16 @@ class MarketMixin:
 
     def instrument_research(self,token,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
                             include_financial_history=False):
-        if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
         with self.identity.transaction() as c:
             self.principal(c,token)
+        return self._stored_instrument_research(body,history_limit=history_limit,through_day=through_day,
+                    include_facts=include_facts,include_financial_history=include_financial_history)
+
+    def _stored_instrument_research(self,body,*,history_limit=MAX_BARS,through_day=None,include_facts=False,
+                                    include_financial_history=False,today=None):
+        """Server-only public market reader; no owner/private data access."""
+        if history_limit not in (MAX_BARS,MAX_HISTORY,MAX_REGIME_BARS):raise ValueError('invalid history limit')
+        today=today or dt.datetime.now(IST).date()
         symbol,exchange=body["symbol"],body["exchange"]
         if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,39}",symbol) or exchange not in ("NSE","BSE"):
             raise Denied("invalid_instrument")
@@ -1355,7 +1397,7 @@ class MarketMixin:
                     WHERE instrument_id=i.instrument_id AND observed_day<=:catalog_day
                     ORDER BY observed_day DESC LIMIT 1) u ON true
                 WHERE i.exchange=:e AND coalesce(u.symbol,i.symbol)=:s LIMIT 2""",
-                e=exchange,s=symbol,catalog_day=through_day or dt.datetime.now(IST).date()).mappings().all()
+                e=exchange,s=symbol,catalog_day=through_day or today).mappings().all()
             if len(matches)!=1 or matches[0]["isin"] is None:
                 result["status"]="ambiguous_catalog" if len(matches)>1 else "catalog_unavailable"
                 return result
@@ -1367,7 +1409,7 @@ class MarketMixin:
                 result["financial_history"]=financial_facts.research_history(c,match["instrument_id"],through_day=through_day)
             # A historical query uses both the trading day and the recorded
             # observation timestamp, so a later correction cannot enter the sample.
-            day_limit=dt.datetime.now(IST).date() if through_day is None else through_day+dt.timedelta(days=1)
+            day_limit=today if through_day is None else through_day+dt.timedelta(days=1)
             cutoff=dt.datetime.combine(day_limit,dt.time.min,tzinfo=IST)
             rows=q(c,"""SELECT DISTINCT ON (d.trade_day) d.trade_day,d.observed_at,d.open,d.high,d.low,d.close,d.volume,
                   f.adjusted_close,f.dividends,f.stock_splits,b.basis

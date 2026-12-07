@@ -520,6 +520,17 @@ function renderLab(r){
   const time=labPanel('Time & Cycle','Observed one-minute open-to-close returns grouped into half-hour IST buckets. Each observed minute counts once. The candle chart uses up to 480 stored minutes, with local timeframe switching. Calendar completeness and original provider identity are unverified. Multiple comparisons and uneven samples limit inference.');
   time.open=true;
   labTable(time,['Bucket (IST)','Sample','Mean (%)','Minimum (%)','Maximum (%)'],r.buckets.map(b=>[b.start,b.count,b.mean_pct,b.min_pct,b.max_pct]));
+  const cycle=r.cycle_evidence;
+  if(cycle){
+   time.append(node('p',cycle.method));
+   labTable(time,['Calendar basis','Bucket IST','Sessions','Sample','Mean %','Median %','Std dev %','Known volume','Missing volume','Reported volume'],
+    cycle.buckets.map(x=>[x.calendar,x.start,x.sessions,x.count,x.mean_pct,x.median_pct,x.std_pct,x.known_volume,x.missing_volume,x.observed_volume]));
+   labTable(time,['Calendar basis','Contiguous minutes','Pairs','Mean %','Median %','Std dev %','Positive','Negative'],
+    cycle.horizons.map(x=>[x.calendar,x.lag_minutes,x.count,x.mean_pct,x.median_pct,x.std_pct,x.positive,x.negative]));
+   labTable(time,['Observed day','Calendar basis','Observed minutes','Reviewed expected','Missing'],
+    cycle.coverage.map(x=>[x.day,x.calendar,x.observations,x.expected_minutes,x.missing_minutes]));
+   time.append(node('p',cycle.excluded_minutes+' observations outside reviewed or nominal spans; not used in cycle calculations.'));
+  }
   const replay=r.stress_replay;
   if(replay){
    const stress=labPanel('Historical price stress replay','Archive only · observed 1/5 minute bucket returns, nominal session, warning 0.75%, critical 1.50%. Gaps are unavailable for the affected window; source coverage unverified. Not a live alert or protection action.');

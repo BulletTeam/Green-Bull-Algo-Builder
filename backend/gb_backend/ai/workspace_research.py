@@ -294,3 +294,84 @@ def intraday_cycles(rows):
     return [dict(start=f'{minute//60:02}:{minute%60:02}', count=len(values),
                  mean_pct=fmt(mean(values)), min_pct=fmt(min(values)), max_pct=fmt(max(values)))
             for minute,values in sorted(buckets.items())]
+
+
+def intraday_cycle_evidence(rows,calendar,segment):
+    """Gap-aware intraday cycle analysis over the full selected archive window.
+
+    Reviewed session boundaries take precedence. Unknown calendars are kept
+    separate and nominal minute labels are not certified exchange sessions.
+    No interpolation, cross-session return or inferred missing-volume zero.
+    """
+    from datetime import date,timedelta
+    epoch=date(1970,1,1)
+    if len(rows)>20*1440:raise ValueError("intraday evidence bound")
+    sessions={};by_bucket=defaultdict(list);pairs=defaultdict(list);excluded=0
+    previous=None
+    with localcontext() as ctx:
+        ctx.prec=48
+        for row in rows:
+            minute=row["minute"]
+            if type(minute) is not int or (previous is not None and minute<=previous):
+                raise ValueError("invalid intraday chronology")
+            previous=minute
+            day=(epoch+timedelta(days=minute//1440)).isoformat()
+            wall=minute%1440
+            o,h,l,c=(D(str(row[k])) for k in ("open","high","low","close"))
+            if any(not x.is_finite() or x<=0 or x>=D("1e12") for x in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h:
+                raise ValueError("invalid intraday OHLC")
+            review=calendar.get((segment,day))
+            spans=review["spans"] if review is not None and review["status"]=="open" else [] if review is not None else [(555,930)]
+            span=next(((a,b) for a,b in spans if a<=wall<b),None)
+            if span is None:
+                excluded+=1;continue
+            basis="reviewed" if review is not None else "nominal_unverified"
+            session=sessions.setdefault(day,dict(day=day,calendar=basis,
+                calendar_digest=review.get("evidence_digest") if review else None,
+                expected=sum(b-a for a,b in spans) if review else None,
+                rows={}))
+            value=100*(c/o-1)
+            v=row.get("volume")
+            if v is not None and (type(v) is not int or v<0):raise ValueError("invalid intraday volume")
+            session["rows"][wall]=(c,span)
+            bucket=wall-(wall-span[0])%30
+            by_bucket[(basis,bucket)].append((value,v,day))
+        # Each close-to-close pair requires every intermediate minute in the
+        # same session span. Missing minutes do not become longer-period returns.
+        for session in sessions.values():
+            points=session["rows"]
+            for m,(close,span) in points.items():
+                for lag in (1,5,15,30,60):
+                    if m-lag<span[0]:continue
+                    if all(x in points and points[x][1]==span for x in range(m-lag,m+1)):
+                        pairs[(session["calendar"],lag)].append(100*(close/points[m-lag][0]-1))
+        def distribution(values):
+            n=len(values)
+            avg=mean(values) if n else None
+            sd=(sum((x-avg)**2 for x in values)/(n-1)).sqrt() if n>=2 else None
+            return dict(count=n,mean_pct=fmt(avg),median_pct=fmt(median(values)) if n else None,
+                        minimum_pct=fmt(min(values)) if n else None,maximum_pct=fmt(max(values)) if n else None,
+                        std_pct=fmt(sd),positive=sum(x>0 for x in values),negative=sum(x<0 for x in values),
+                        zero=sum(x==0 for x in values))
+        buckets=[]
+        for (basis,minute),items in sorted(by_bucket.items()):
+            known=[v for _,v,_ in items if v is not None]
+            buckets.append(dict(calendar=basis,start=f"{minute//60:02}:{minute%60:02}",
+                sessions=len({day for _,_,day in items}),known_volume=len(known),missing_volume=len(items)-len(known),
+                observed_volume=str(sum(known)) if known else None,**distribution([x for x,_,_ in items])))
+        horizons=[dict(calendar=basis,lag_minutes=lag,**distribution(pairs[(basis,lag)]))
+                  for basis in ("reviewed","nominal_unverified") for lag in (1,5,15,30,60)]
+        coverage=[]
+        # Include reviewed open/closed dates even if the source has zero rows.
+        for (seg,day),review in sorted(calendar.items()):
+            if seg!=segment or day in sessions:continue
+            expected=sum(b-a for a,b in review["spans"]) if review["status"]=="open" else 0
+            sessions[day]=dict(day=day,calendar="reviewed",calendar_digest=review.get("evidence_digest"),expected=expected,rows={})
+        for day,session in sorted(sessions.items()):
+            count=len(session["rows"]);expected=session["expected"]
+            coverage.append(dict(day=day,calendar=session["calendar"],calendar_digest=session["calendar_digest"],
+                observations=count,expected_minutes=expected,missing_minutes=expected-count if expected is not None else None))
+    return dict(buckets=buckets,horizons=horizons,coverage=coverage,excluded_minutes=excluded,
+                observed_minutes=sum(x["observations"] for x in coverage),
+                method="Within reviewed session spans or explicitly unverified nominal spans; half-hour open-to-close distributions, exact contiguous same-span close-to-close horizons, source volume coverage. No gap filling or forecast.",
+                live=False,execution_eligible=False)

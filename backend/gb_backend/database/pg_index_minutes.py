@@ -221,7 +221,7 @@ if __name__=="__main__":raise SystemExit(main())
 
 def research_minutes(pool, instrument, days, today):
     """Read one exact index key, anchoring the calendar window at the last stored session."""
-    from gb_backend.ai.workspace_research import intraday_cycles
+    from gb_backend.ai.workspace_research import intraday_cycles, intraday_cycle_evidence
     from gb_backend.reliability.stress import replay
     from gb_backend.database.market_inspector import calendar_rows,INDEX_SEGMENTS
     if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
@@ -261,7 +261,8 @@ def research_minutes(pool, instrument, days, today):
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
                 last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
-                buckets=intraday_cycles(rows),chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
+                buckets=intraday_cycles(rows),cycle_evidence=intraday_cycle_evidence(rows,calendar,INDEX_SEGMENTS[instrument]),
+                chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
 
