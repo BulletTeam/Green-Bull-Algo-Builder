@@ -46,6 +46,14 @@ function dockCost(host){
  host.append(node('h4','Selected run execution quality'),load,runs,dockButton('Read exact run fills',read),fills,price,dockButton('Apply benchmark',()=>{if(fills.value&&price.value){refs={...refs,[fills.value]:price.value};read();}}),status,out);
 }
 function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a.method),node('p',(r.archive_source?'Central read '+r.central_read_at+' · Source acquisition unavailable':'Acquired '+r.acquired_at)+' · '+a.source+' · Spot observations '+a.spot_observations));
+ if(a.volatility_evidence){
+  out.append(node('h4','Historical contract-matched implied volatility'),node('p',a.volatility_evidence.method));
+  labTable(out,['Exact contract','Known IV','Unavailable IV','Min IV %','Median IV %','Max IV %','Last IV %'],a.volatility_evidence.contracts.map(x=>[x.contract.label||x.contract.symbol,x.known,x.unavailable,x.minimum_pct,x.median_pct,x.maximum_pct,x.latest_pct]));
+  for(const s of a.series)engineDetails(out,'Model-implied IV · '+(s.contract.label||s.contract.symbol),part=>{
+   dockNumericChart(part,s.points,[['Model-implied IV %',x=>x.implied_volatility_pct]],'Matched completed candle closes');
+   labTable(part,['Close time','Option close','Spot close','Model-implied IV %','State'],s.points.map(x=>[x.close_time,x.observed_close,x.spot_close,x.implied_volatility_pct,x.iv_state]));
+  });
+ }
  if(tool==='oi_timeflow')labTable(out,['Exact contract','Known OI minutes','Missing OI minutes','First OI','Last OI','Consecutive pairs','Sum of consecutive changes'],(a.oi_coverage||[]).map(x=>[x.contract,x.known,x.missing,x.first_oi,x.last_oi,x.consecutive_pairs,x.consecutive_net_change]));
  if(tool==='option_levels'){out.append(node('p','Retrospective selected-strike outcomes; not a reversal probability forecast.'));labTable(out,['Level kind','Observed outcomes','Reversed','Observed fraction (%)'],(a.outcome_summary||[]).map(x=>[x.kind,x.samples,x.reversed,x.observed_fraction_pct]));}
  if(tool==='parity')labTable(out,['Strike','Spot-matched closes','Option pairs without spot','Mean residual','Mean absolute residual','Simultaneous executable quotes'],(a.parity_summary||[]).map(x=>[x.strike,x.matched,x.missing_spot,x.mean_residual,x.mean_absolute_residual,String(x.simultaneous_executable_quotes)]));
