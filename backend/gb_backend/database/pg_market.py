@@ -140,11 +140,15 @@ def yahoo_acquisition_state(pool,isin,symbol,today):
     """Only durable central evidence advances the Yahoo watermark or repair queue."""
     identity=uuid.UUID(instrument(isin,symbol)["instrument_id"])
     with pool.transaction() as c:
-        last=q(c,"""SELECT max(trade_day) FROM gb_market.daily_observations
-            WHERE instrument_id=:i AND provider='yahoo' AND trade_day<:today AND observed_at<=now()""",i=identity,today=today).scalar_one()
-        full=q(c,"""SELECT EXISTS(SELECT 1 FROM gb_market.sync_run_receipts
-            WHERE dataset='daily' AND scope->>'kind'='yahoo_acquisition' AND scope->>'isin'=:isin
-            AND scope->>'symbol'=:symbol AND scope->'request'->>'period'='max' AND state='imported')""",isin=isin,symbol=symbol).scalar_one()
+        # Legacy candle imports and earlier ticker names cannot advance this
+        # ticker's watermark. Re-establish max once for an unlinked archive.
+        last,full=q(c,"""SELECT max(CAST(scope->>'last' AS date)),
+            coalesce(bool_or(scope->'request'->>'period'='max'),false)
+            FROM gb_market.sync_run_receipts
+            WHERE dataset='daily' AND scope->>'kind'='yahoo_response' AND state='imported'
+              AND scope->>'isin'=:isin AND scope->>'symbol'=:symbol
+              AND scope->>'last'<:today AND observations>0""",
+            isin=isin,symbol=symbol,today=today.isoformat()).one()
         repair=q(c,"""SELECT u.observed_day FROM gb_market.universe_observations u
             JOIN gb_market.reviewed_session_days s ON s.segment='NSE_EQ' AND s.trade_day=u.observed_day AND s.status='open'
             WHERE u.instrument_id=:i AND u.active AND u.symbol=:symbol AND u.observed_day<:today
@@ -194,6 +198,13 @@ def publish_yahoo_rows(pool,isin,symbol,rows,request,check):
     """Reuse the immutable importer; each committed window is bounded to 366 days."""
     ins=instrument(isin,symbol)
     rows=sorted(rows,key=lambda r:r[1]);offset=0
+    if not rows:
+        raise ValueError("empty Yahoo response")
+    if any(a[1]==b[1] for a,b in zip(rows,rows[1:])):
+        raise ValueError("duplicate Yahoo provider day")
+    if any(r[11]!=rows[0][11] for r in rows):
+        raise ValueError("mixed Yahoo acquisition timestamps")
+    prior_batches=[]
     while offset<len(rows):
         first=iso_day(rows[offset][1]);end=first+dt.timedelta(days=MAX_DAYS-1)
         stop=offset
@@ -204,9 +215,17 @@ def publish_yahoo_rows(pool,isin,symbol,rows,request,check):
             if r[0]!=isin or provider!="yahoo":raise ValueError("daily source identity mismatch")
             observations.append(daily_observation(ins,day,o,h,l,cl,v,t,adjusted,dividends,splits,"auto_adjust_false",request))
         plan=dict(version=1,kind="daily",instruments=[ins],start=rows[offset][1],end=rows[stop-1][1],observations=observations)
+        if stop==len(rows):
+            plan["yahoo_response"]=dict(isin=isin,symbol=symbol,ticker=symbol+".NS",
+                first=rows[0][1],last=rows[-1][1],rows=len(rows),observed_at=observations[-1]["observed_at"],
+                request=json.loads(request),prior_batches=prior_batches.copy(),
+                volume_unknown=sum(r[7] is None for r in rows),
+                adjusted_close_unknown=sum(r[8] is None for r in rows))
         check()
-        result=apply_plan(pool,plan,report(plan)["sha256"])
+        digest=report(plan)["sha256"]
+        result=apply_plan(pool,plan,digest)
         if result["state"] not in ("imported","already_imported"):raise ValueError("daily import not committed")
+        prior_batches.append(digest)
         offset=stop
         yield len(observations)
 
@@ -278,6 +297,17 @@ def apply_plan(pool,plan,expected):
             _insert_market_observations(c,plan)
             if plan["kind"]=="daily":write_daily_request_evidence(c,plan,expected)
         q(c,"INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count) VALUES(:d,:k,:i,:n)",d=expected,k=plan["kind"],i=r["instruments"],n=r["observations"])
+        if "yahoo_response" in plan:
+            response=plan["yahoo_response"]
+            # Commit the response and its final page atomically. A stopped
+            # publisher can leave earlier pages, never a completed response.
+            scope=dict(response,kind="yahoo_response",batch_digests=[*response["prior_batches"],expected])
+            del scope["prior_batches"]
+            q(c,"""INSERT INTO gb_market.sync_run_receipts
+                (run_id,sequence,dataset,scope,state,observations,source_digest,started_at,finished_at)
+                VALUES(:id,0,'daily',CAST(:scope AS jsonb),'imported',:n,:digest,:started,clock_timestamp())""",
+                id=uuid.uuid5(NAMESPACE,"yahoo-response:"+expected),scope=json.dumps(scope),
+                n=response["rows"],digest=expected,started=dt.datetime.fromisoformat(response["observed_at"]))
     return dict(r,state="imported")
 
 def _insert_market_observations(c,plan):
@@ -435,11 +465,70 @@ def instrument_history(pool,instrument_id,*,daily_after=None,daily_limit=MAX_ROW
             history[key]=serialize(q(c,"SELECT * FROM gb_market."+table+" WHERE instrument_id=:i ORDER BY "+order,i=identity).mappings().all())
         for row in history["exchange_metadata"]:
             for key in ("paid_up_value","face_value"):row[key]=_universe_number(row[key])
-        daily=serialize(q(c,"""SELECT * FROM gb_market.daily_observations WHERE instrument_id=:i"""+predicate+
+        daily=serialize(q(c,"""SELECT d.*,coalesce(b.basis,'unknown') AS price_basis,
+            f.adjusted_close,f.dividends,f.stock_splits FROM gb_market.daily_observations d
+            LEFT JOIN gb_market.daily_price_basis b USING(instrument_id,trade_day,provider,observed_at)
+            LEFT JOIN gb_market.daily_source_fields f USING(instrument_id,trade_day,provider,observed_at)
+            WHERE instrument_id=:i"""+predicate+
             " ORDER BY trade_day,provider,observed_at LIMIT :n",**params).mappings().all())
         history["daily_observations"]=daily[:daily_limit]
         history["daily_next"]=[daily[daily_limit-1][k] for k in ("trade_day","provider","observed_at")] if len(daily)>daily_limit else None
         return history
+
+
+def yahoo_history_coverage(c, today):
+    """Count current snapshot members even when they have no linked Yahoo response."""
+    from .reference_store import _latest_snapshot
+    snapshot=_latest_snapshot(c)
+    if snapshot is None:
+        return dict(state="universe_unknown",instruments=None,counts={},snapshot_day=None)
+    day=snapshot["scope"]["snapshot_day"]
+    rows=q(c,"""WITH responses AS (
+            SELECT scope->>'isin' AS isin,scope->>'symbol' AS symbol,
+                bool_or(scope->'request'->>'period'='max') AS has_max,
+                max(started_at) FILTER (WHERE scope->'request'->>'period'='max') AS max_acquired
+            FROM gb_market.sync_run_receipts WHERE dataset='daily' AND state='imported'
+                AND scope->>'kind'='yahoo_response' AND observations>0
+            GROUP BY 1,2
+        ), attempts AS (
+            SELECT DISTINCT ON(scope->>'isin',scope->>'symbol') scope->>'isin' AS isin,
+                scope->>'symbol' AS symbol,state,started_at,finished_at
+            FROM gb_market.sync_run_receipts WHERE dataset='daily' AND scope->>'kind'='yahoo_acquisition'
+                AND scope->>'repair_day' IS NULL
+            ORDER BY scope->>'isin',scope->>'symbol',started_at DESC,finished_at DESC,run_id DESC
+        )
+        SELECT i.isin,h.symbol,r.has_max,r.max_acquired,a.state,a.started_at,a.finished_at
+        FROM gb_market.instrument_listing_intervals l
+        JOIN gb_market.instruments i USING(instrument_id)
+        JOIN gb_market.instrument_symbol_history h USING(instrument_id)
+        LEFT JOIN responses r ON r.isin=i.isin AND r.symbol=h.symbol
+        LEFT JOIN attempts a ON a.isin=i.isin AND a.symbol=h.symbol
+        WHERE l.listed_from<=:day AND (l.absent_from IS NULL OR l.absent_from>:day)
+          AND h.valid_from<=:day AND (h.valid_to IS NULL OR h.valid_to>:day)
+        ORDER BY i.isin""",day=iso_day(day)).mappings()
+    counts=dict.fromkeys(("missing_max","stale_acquisition","failed","source_empty","paused",
+                          "low_storage","source_unavailable","max_archived"),0)
+    with_max=0
+    for r in rows:
+        with_max+=bool(r["has_max"])
+        state=r["state"]
+        # Keep baseline coverage independent of the last non-repair attempt.
+        if state in ("failed","source_empty","paused","low_storage","source_unavailable") and (
+                r["max_acquired"] is None or r["finished_at"]>=r["max_acquired"]):
+            counts[state]+=1
+        elif not r["has_max"]:
+            counts["missing_max"]+=1
+        else:
+            latest=r["max_acquired"]
+            if state=="imported":
+                latest=max(latest,r["started_at"])
+            counts["stale_acquisition" if latest.astimezone(IST).date()<today else "max_archived"]+=1
+    total=sum(counts.values())
+    return dict(state="max_responses_archived" if total and counts["max_archived"]==total else "partial",
+                snapshot_day=day,snapshot_digest=snapshot["source_digest"],acquisition_day=today.isoformat(),
+                instruments=total,with_max_response=with_max,counts=counts,
+                scope="Symbols in the indicated NSE snapshot. Stale means no successful refresh today IST. "
+                      "Max covers returned Yahoo rows; exchange-session completeness is unverified.")
 
 
 def coverage(pool):
@@ -452,7 +541,8 @@ def coverage(pool):
         last=q(c,"SELECT count(DISTINCT instrument_id) FROM gb_market.daily_observations WHERE provider='yahoo' AND trade_day=:d",d=row["last_day"]).scalar_one() if row["last_day"] else 0
         basis=q(c,"SELECT count(*) FROM gb_market.daily_price_basis").scalar_one()
         batches=q(c,"SELECT kind,instrument_count,observation_count,created_at FROM gb_market.import_batches ORDER BY created_at DESC LIMIT 10").mappings().all()
-        return {"registered_instruments":total,"history_instruments":row["covered"],"observations":row["observations"],"explicit_price_basis_observations":basis,
+        return {"yahoo_history_coverage":yahoo_history_coverage(c,dt.datetime.now(IST).date()),
+            "registered_instruments":total,"history_instruments":row["covered"],"observations":row["observations"],"explicit_price_basis_observations":basis,
             "first_day":str(row["first_day"]) if row["first_day"] else None,"last_day":str(row["last_day"]) if row["last_day"] else None,
             "latest_fetch":row["latest_fetch"].isoformat() if row["latest_fetch"] else None,"instruments_on_last_day":last,
             "batches":[{**dict(b),"created_at":b["created_at"].isoformat()} for b in batches],"live":False,
