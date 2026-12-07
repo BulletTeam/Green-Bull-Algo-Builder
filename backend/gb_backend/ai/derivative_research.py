@@ -4,6 +4,8 @@ A completed candle close is not a tick LTP or executable quote. OI is a reported
 contract-level observation, not the direction of either side of an open trade.
 """
 from datetime import date,datetime,time,timedelta
+import math
+from statistics import median
 from decimal import Decimal as D,localcontext
 from pathlib import Path
 import sys
@@ -71,6 +73,7 @@ def historical_research(bundle,assumptions,engine=None):
                 raise ValueError('ambiguous historical contract scope')
             contracts.add(name);rows=validate_rows(item['sample']['rows'],True)
             previous=None;points=[];errors=[]
+            iv_inputs=[]
             for minute,r in rows.items():
                 close=D(str(r[4]));oi=r[6];s=spot.get(minute);mark=None;error=None;delta=None;change=None
                 if previous is not None:
@@ -84,15 +87,41 @@ def historical_research(bundle,assumptions,engine=None):
                     value=max(D(0),price-strike if side=='CE' else strike-price) if not years else D(str(engine.bs_price(float(price),float(strike),years,float(iv/100),side,r=float(rate/100))))
                     if not value.is_finite() or value<0:raise ValueError('nonfinite canonical pricing result')
                     mark=value;error=value-close;errors.append(error)
+                    if years>0 and close>0:
+                        # Invert the observed premium using the same explicit
+                        # rate, expiry cutoff and matched spot. Enforce the
+                        # discounted European bounds before inversion.
+                        discounted=strike*(-rate/100*D(str(years))).exp()
+                        lower=max(D(0),price-discounted if side=="CE" else discounted-price)
+                        upper=price if side=="CE" else discounted
+                        if lower<close<upper:iv_inputs.append((len(points),float(close),float(price),years))
                 points.append(dict(minute=minute,close_time=timestamp(minute).isoformat(),observed_close=str(close),spot_close=str(s[4]) if s else None,
-                    volume=r[5],oi=oi,oi_delta=delta,oi_change_pct=change,model_close=fmt(mark),model_minus_observed=fmt(error)))
+                    volume=r[5],oi=oi,oi_delta=delta,oi_change_pct=change,model_close=fmt(mark),model_minus_observed=fmt(error),
+                    implied_volatility_pct=None,iv_state="spot_unavailable" if s is None else "unavailable_model_bounds_or_expiry"))
                 previous=r
+            if iv_inputs:
+                # Existing vectorized Builder inverter; verify repricing so
+                # clipped/saturated solutions cannot become observed IV.
+                indices,premiums,spots,years=zip(*iv_inputs)
+                solved=engine.bs_iv(premiums,spots,float(strike),years,side,r=float(rate/100))
+                for idx,premium,price,years_,sigma in zip(indices,premiums,spots,years,solved):
+                    if not math.isfinite(float(sigma)) or not 0.005<float(sigma)<4:continue
+                    reconstructed=float(engine.bs_price(price,float(strike),years_,float(sigma),side,r=float(rate/100)))
+                    if math.isfinite(reconstructed) and abs(reconstructed-premium)<=max(1e-6,premium*1e-6):
+                        points[idx]["implied_volatility_pct"]=fmt(D(str(float(sigma)))*100)
+                        points[idx]["iv_state"]="model_implied_from_matched_close"
+            ivs=[D(p["implied_volatility_pct"]) for p in points if p["implied_volatility_pct"] is not None]
+            iv_summary=dict(known=len(ivs),unavailable=len(points)-len(ivs),
+                minimum_pct=fmt(min(ivs)) if ivs else None,median_pct=fmt(median(ivs)) if ivs else None,
+                maximum_pct=fmt(max(ivs)) if ivs else None,latest_pct=points[-1]["implied_volatility_pct"] if points else None,
+                source="model_inversion_of_matched_completed_closes",provider_reported=False,
+                live=False,execution_eligible=False)
             stats=dict(paired=len(errors),mean_error=fmt(sum(errors)/len(errors)) if errors else None,
                        mae=fmt(sum(abs(x) for x in errors)/len(errors)) if errors else None,
                        rmse=fmt((sum(x*x for x in errors)/len(errors)).sqrt()) if errors else None)
             sample=item['sample']
             result=dict(contract=contract,points=points,observations=len(points),oi_observations=sum(p['oi'] is not None for p in points),
-                expected_minutes=sample['expected_minutes'],missing_minutes=sample['missing_minutes'],accuracy=stats)
+                expected_minutes=sample['expected_minutes'],missing_minutes=sample['missing_minutes'],accuracy=stats,implied_volatility=iv_summary)
             if archived:
                 result.update(calendar=sample['calendar'],
                               excluded_outside_reviewed_grid=sample['excluded_outside_reviewed_grid'])
@@ -180,6 +209,9 @@ def historical_research(bundle,assumptions,engine=None):
             assumptions={'rate_pct':str(rate),'iv_pct':str(iv)},calendar_verified=False,observed_tick_ltp_available=False,
             spot_observations=len(spot),series=series,straddles=straddles,levels=levels,reversals=reversals,
             oi_coverage=oi_coverage,outcome_summary=outcome_summary,parity_summary=parity_summary,
+            volatility_evidence=dict(contracts=[dict(contract=s["contract"],**s["implied_volatility"]) for s in series],
+                method="Annualized model-implied IV from matched completed spot and option closes, explicit rate, zero-dividend European model and stated expiry cutoff. Repricing verified; unavailable outside model bounds, at expiry or without matched spot. Not provider IV, contemporaneous tick IV or a trading signal.",
+                provider_reported=False,live=False,execution_eligible=False),
             exposure_map=dict(strikes=exposure,market_wide=False,signed_positions_available=False),
             method='Exact provider-listed contracts; completed minute closes, not ticks. Model uses canonical European zero-dividend pricing, fixed user IV/rate and nominal expiry time. Same-minute close parity is descriptive, not simultaneous executable quotes. OI changes require consecutive minutes; OI maxima over selected strikes are candidate levels, not market-wide exposure or buyer/seller direction. Prior-level touch and next-close outcomes are retrospective, not a calibrated reversal forecast. Missing inputs remain unavailable.')
         if archived:
