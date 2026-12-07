@@ -89,3 +89,87 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertEqual(view["evidence_sha256"],canonical({k:v for k,v in view.items() if k!="evidence_sha256"})[1])
         self.assertEqual(engine_scope(dict(timeframe="weekly",window=20)),dict(timeframe="weekly",window=20))
         with self.assertRaises(ValueError):engine_scope(dict(timeframe="daily",window=999))
+
+
+    def test_extended_genesis_scope_and_lossless_source(self):
+        from gb_backend.ai.research_evidence import canonical
+        from gb_backend.ai.research_engine_views import project
+        source=history(300)
+        source["bars"][0]["price_basis"]=None
+        source["bars"][1]["price_basis"]="unknown"
+        source["bars"][2]["volume"]=None
+        r=analyze(source,"daily",20,today=TODAY,history_capped=True)
+        self.assertEqual(len(r["bars"]),20)
+        g=r["trend_genesis"]
+        self.assertEqual(g["history_count"],300)
+        self.assertTrue(g["history_capped"])
+        compact=g["source_history"]
+        restored=[{key:value for j,(key,value) in enumerate(zip(compact["columns"],row))
+                   if j not in compact["absent_columns"].get(str(i),[])}
+                  for i,row in enumerate(compact["rows"])]
+        self.assertEqual(restored,source["bars"])
+        self.assertEqual(canonical(restored)[1],g["source_history_sha256"])
+        r["evidence_sha256"]=canonical(r)[1]
+        view=project(r)
+        self.assertEqual(view["trend"]["genesis"]["history_count"],300)
+        self.assertNotIn("source_history",view["trend"]["genesis"])
+        self.assertTrue(view["trend"]["genesis"]["source_history_in_canonical_report"])
+        self.assertLess(len(canonical(r)[0].encode()),524288)
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            project(dict(r,window=60))
+
+    def test_financial_period_comparison_uses_reported_units_and_dates(self):
+        source=history(120)
+        def fact(metric,value,period,observed,unit):
+            return dict(dataset="income_stmt",metric=metric,value=value,period=period,
+                        observed_at=observed+"T18:00:00+05:30",published_day=None,
+                        source="yahoo",unit=unit,version="a"*64)
+        rev0=fact("Total Revenue","100","2024-03-31","2025-01-01","INR")
+        rev1=fact("Total Revenue","120","2025-03-31","2025-04-01","INR")
+        old=fact("Total Revenue","90","2024-03-31","2024-12-01","INR")
+        inc0=fact("Net Income","-5","2024-03-31","2025-01-01","INR")
+        inc1=fact("Net Income","10","2025-03-31","2025-04-01","INR")
+        eps0=fact("Basic EPS","2","2024-03-31","2025-01-01",None)
+        eps1=fact("Basic EPS","3","2025-03-31","2025-04-01","INR")
+        source["facts"]=[rev1,inc1,eps1]
+        source["financial_history"]=dict(facts=[rev0,rev1,old,inc0,inc1,eps0,eps1],truncated=[])
+        report=analyze(source,"daily",120,today=TODAY)
+        a=report["fundamental_evidence"]
+        self.assertEqual(a["status"],"historical_facts")
+        self.assertEqual(a["history_fact_count"],6)
+        changes={x["metric"]:x for x in a["period_changes"]}
+        self.assertEqual(changes["Total Revenue"]["prior"],rev0)
+        self.assertEqual(changes["Total Revenue"]["change_pct"],"20.0000")
+        self.assertEqual(changes["Net Income"]["absolute_change"],"15.0000")
+        self.assertIsNone(changes["Net Income"]["change_pct"])
+        self.assertIsNone(changes["Basic EPS"]["absolute_change"])
+        self.assertEqual(a["coverage"]["income_stmt"]["missing_publication"],3)
+        self.assertTrue(all(e["kind"]=="acquisition" for e in a["recent_events"]))
+        self.assertEqual(report["fusion"]["engine_states"]["financial"],"historical_facts")
+
+    def test_participation_cycle_volatility_and_fusion_keep_independent_evidence(self):
+        source=history(120)
+        source["bars"][1]["volume"]=None
+        source["bars"][2]["volume"]="0"
+        source["bars"][3].update(open="95",high="97",low="94",close="96")
+        report=analyze(source,"daily",120,today=TODAY)
+        volume=report["volume"]
+        groups={x["direction"]:x for x in volume["direction_groups"]}
+        self.assertEqual(groups["no_prior"]["observations"],1)
+        self.assertEqual(groups["down"]["observations"],1)
+        self.assertEqual(sum(x["known"] for x in groups.values()),119)
+        self.assertEqual(sum(x["missing"] for x in groups.values()),1)
+        self.assertEqual(sum(int(x["volume"] or "0") for x in groups.values()),
+                         sum(int(x["volume"] or "0") for x in source["bars"]))
+        self.assertIsNone(volume["depth"])
+        self.assertIsNone(volume["order_flow"])
+        for b in report["time"]["seasonality"]:
+            self.assertEqual(b["count"],b["positive"]+b["zero"]+b["negative"])
+            self.assertLessEqual(Decimal(b["minimum_pct"]),Decimal(b["median_pct"]))
+            self.assertLessEqual(Decimal(b["median_pct"]),Decimal(b["maximum_pct"]))
+        self.assertEqual([x["lag"] for x in report["time"]["periodicity"]],[1,5,10,20])
+        self.assertIsNotNone(report["volatility"]["risk"]["atr14"])
+        self.assertIsNone(report["volatility"]["implied_volatility"])
+        self.assertEqual(report["fusion"]["engine_states"]["participation"],"reported_volume")
+        self.assertEqual(report["fusion"]["engine_states"]["financial"],"unavailable")
+        self.assertFalse(report["execution_eligible"])

@@ -541,21 +541,24 @@ function renderLab(r){
   ['Prior support',t.prior20_low],['Prior resistance',t.prior20_high],['Closing breakout',t.breakout],
   ['5-observation momentum (%)',t.change_5_observations_pct],['SMA 20',t.sma20],['SMA 50',t.sma50],['RSI 14',t.rsi14],
   ['Log trend slope (% per observation)',t.trend90_log_slope_pct],['Log trend R²',t.trend90_r2]]);
+ renderTrendGenesis(trend,r.trend_genesis);
  const financial=labPanel('Fundamental & Financial','Latest stored value for each metric and reporting frequency. Period end, acquisition and publication can differ. Provider-native statement units are shown only when known.');
  if(!r.financial.length)financial.append(node('p','No stored financial or ownership facts for this instrument.'));
  labTable(financial,['Dataset','Metric','Value','Unit','Period','Published','Observed','Source','Revision'],r.financial.map(f=>[f.dataset,f.metric,f.value,f.unit,f.period,f.published_day,f.observed_at,f.source,f.version]));
+ renderFundamentalEvidence(financial,r.fundamental_evidence);
  const v=r.volume,liquidity=labPanel('Volume & Liquidity','Relative volume divides the latest 5-observation mean by the 50-observation mean. The profile assigns each bar’s reported volume to its closing-price bin. Trade-level volume at price, order flow and market depth are unavailable.');
  labTable(liquidity,['Measure','Value'],[['5/50 relative volume',v.volume_ratio5_50],['Mean close × volume (60)',v.mean_turnover_proxy60],
   ['Amihud proxy × 10⁹ (60)',v.amihud60_scaled],['Missing volume',v.missing],['Observed zero volume',v.zero]]);
  labTable(liquidity,['Lower price','Upper price','Known bars','Unknown bars','Observed volume'],v.profile.map(b=>[b.lower,b.upper,b.known,b.missing,b.volume]));
+ renderParticipationEvidence(liquidity,v);
  const time=labPanel('Time & Cycle','Buckets summarize observed open-to-close changes by weekday (daily) or month of the last observation (weekly). Return autocorrelation uses paired observation lags with at least 10 pairs. Gaps, short samples and multiple comparisons limit interpretation. For minute distributions, select the index-minute archive and its exact index key.');
- labTable(time,['Bucket','Sample','Mean change (%)'],r.time.seasonality.map(b=>[b.bucket,b.count,b.mean_pct]));
- labTable(time,['Lag','Pairs','Correlation'],r.time.periodicity.map(b=>[b.lag,b.pairs,b.correlation]));
+ renderCycleEvidence(time,r.time);
  const vol=r.volatility,dist=vol.distribution;
  const regime=labPanel('Volatility & Regime','Realized volatility uses the sample deviation of 20 observed returns. Expansion uses the mean true-range ratio over 10 and 50 observations. Regime and rolling log-volatility percentiles require 120 observations. Contract-matched implied volatility is unavailable.');
  labTable(regime,['Measure','Value'],[['Realized volatility per observation (%)',vol.realized20_pct],
   ['Range expansion / contraction (10/50)',vol.range_ratio10_50],['Regime',vol.regime],
   ['Rolling log-volatility median (%)',dist?.log_vol_median_pct],['Rolling log-volatility P70 (%)',dist?.log_vol_p70_pct]]);
+ renderRegimeEvidence(regime,vol);
  const fusion=labPanel('Master Research Fusion','Independent readings from the selected observations and the latest available financial facts. Sample windows and filing dates differ. Session coverage and corporate actions are unverified.');
  fusion.open=true;
  const e=r.fusion.evidence;
@@ -565,6 +568,7 @@ function renderLab(r){
  fusion.append(node('p',r.fusion.available+' of 5 readings available · '+r.fusion.seasonal_samples+' seasonality observations.'));
  if(r.fusion.regime)fusion.append(node('p','Historical regime: '+r.fusion.regime));
  if(r.fusion.financial_datasets.length)fusion.append(node('p','Financial coverage: '+r.fusion.financial_datasets.join(', ')));
+ renderFusionEvidence(fusion,r.fusion);
  renderEvidence(r);
 }
 $('labForm').oninput=()=>clearLab();

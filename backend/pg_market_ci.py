@@ -273,10 +273,35 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        from gb_backend.ai.research_evidence import canonical as evidence_canonical
+        genesis=lab_data["trend_genesis"]
+        assert genesis["history_count"]==266 and len(genesis["channels"])==30
+        raw=genesis["source_history"]
+        restored=[{k:v for j,(k,v) in enumerate(zip(raw["columns"],values))
+                    if j not in raw["absent_columns"].get(str(i),[])} for i,values in enumerate(raw["rows"])]
+        assert evidence_canonical(restored)[1]==genesis["source_history_sha256"]
+        assert restored[-120:]==lab_data["bars"]
+        assert lab_data["fundamental_evidence"]["status"]=="historical_facts"
+        assert any(x["metric"]=="pe" and Decimal(x["value"])==Decimal("12.5")
+                   for x in lab_data["fundamental_evidence"]["valuations"])
+        assert sum(x["observations"] for x in lab_data["volume"]["direction_groups"])==120
+        assert sum(x["count"] for x in lab_data["time"]["seasonality"])==120
+        assert lab_data["volatility"]["risk"]["atr14"] is not None
+        assert lab_data["volatility"]["implied_volatility"] is None
+        assert len(lab_data["fusion"]["engine_states"])==5
+        assert len(evidence_canonical(lab_data)[0].encode())<524288
         engines=c.post('/api/workspace/labs/engines',json=dict(kind='stock',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
         assert engines.status_code==200,engines.text
         er=engines.json();assert er['items'][0]['source_evidence_sha256']==lab_data['evidence_sha256']
         assert er['items'][0]['financial']['groups']['info'] and not er['execution_eligible']
+        projected=er["items"][0]
+        assert projected["trend"]["genesis"]["source_history_sha256"]==genesis["source_history_sha256"]
+        assert projected["trend"]["genesis"]["source_history_in_canonical_report"]
+        assert "source_history" not in projected["trend"]["genesis"]
+        assert projected["financial"]["analysis"]==lab_data["fundamental_evidence"]
+        assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
+        assert projected["fusion"]==lab_data["fusion"]
+        print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
         assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
         eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
         assert eq.status_code==200,eq.text
