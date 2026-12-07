@@ -53,3 +53,55 @@ class AccountRiskTests(unittest.TestCase):
                          (orders,[dict(positions[0],net_carry_forward_quantity=1)])):
             with self.assertRaises(ValueError):account_risk_basis([dict(terms=t,observation=o)],book,pos)
         with self.assertRaises(ValueError):evaluate_account_risk(policy,basis,{},candidate,dict(bid="90",ask="91",limit_price="91"))
+
+    def test_invalid_policy_and_order_inputs_fail_closed(self):
+        from execution_safety import policy_blockers
+        p={"max_quantity":50,"max_gross":"10000","emergency_latched":False}
+        for q,g in ((True,1),(0,1),(-1,1),(1.5,1),(1,"NaN"),(1,-1),(1,"Infinity")):
+            with self.subTest(q=q,g=g):
+                self.assertIn("invalid_order_risk_input",policy_blockers(p,q,g))
+        for bad in (dict(p,max_quantity=-1),dict(p,max_gross="NaN"),
+                    dict(p,max_quantity=True),dict(p,emergency_latched="false")):
+            self.assertIn("risk_policy_invalid",policy_blockers(bad,1,1))
+        self.assertEqual(policy_blockers(p,1,Decimal("0")),[])
+
+    def test_reduce_reverse_and_new_short_liquidation_projection(self):
+        from execution_safety import evaluate_account_risk
+        policy=dict(max_account_gross="100000",max_daily_loss="10000",
+                    daily_cost_reserve="100",max_spread_bps="1000")
+        key=("NSE","TESTCE")
+        quote=dict(bid="90",ask="92",limit_price="90")
+        order=dict(contract=dict(exchange="NSE",trading_symbol="TESTCE"),side="sell",quantity=20)
+        basis=({key:50},Decimal("-5000"))
+        marks={key:dict(bid="90",ask="92")}
+        partial=evaluate_account_risk(policy,basis,marks,order,quote)
+        self.assertTrue(partial["risk_reducing"])
+        self.assertEqual(partial["new_exposure_quantity"],0)
+        self.assertEqual(partial["projected_gross_pnl"],"-500")
+        self.assertEqual(partial["projected_gross"],"2760")
+        reverse=evaluate_account_risk(policy,basis,marks,dict(order,quantity=70),quote)
+        self.assertFalse(reverse["risk_reducing"])
+        self.assertEqual(reverse["new_exposure_quantity"],20)
+        self.assertEqual(reverse["projected_gross_pnl"],"-540")
+        fresh=evaluate_account_risk(policy,({},Decimal("0")),{},order,quote)
+        self.assertEqual(fresh["new_exposure_quantity"],20)
+        self.assertEqual(fresh["projected_gross_pnl"],"-40")
+        for n in (0,1.5,True):
+            with self.assertRaises(ValueError):
+                evaluate_account_risk(policy,({key:n},Decimal("0")),marks,order,quote)
+
+    def test_terminal_state_and_fill_identity_are_consistent(self):
+        from execution_safety import account_risk_basis
+        t=dict(order_id="O1",symbol="TESTCE",product="MIS",segment="FNO",exchange="NSE",
+               side="buy",quantity=50)
+        o=dict(order_binding=t,state="filled",filled_quantity=50,filled_notional="5000",
+               broker_status="EXECUTED",fills=[dict(exchange_trade_id="T1",quantity=50,price="100")])
+        orders=[dict(order_id="O1",symbol="TESTCE",segment="FNO",status="EXECUTED",quantity=50,filled_quantity=50)]
+        pos=[dict(exchange="NSE",trading_symbol="TESTCE",product="MIS",quantity=50,
+            net_carry_forward_quantity=0,carry_forward_credit_quantity=0,carry_forward_debit_quantity=0)]
+        for bad in (dict(o,state="rejected"),dict(o,filled_quantity=49),
+                    dict(o,fills=[dict(o["fills"][0],exchange_trade_id="")]),
+                    dict(o,fills=[dict(o["fills"][0],exchange_trade_id=None)])):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                account_risk_basis([dict(terms=t,observation=bad)],orders,pos)
+
