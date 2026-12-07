@@ -1,0 +1,140 @@
+"""Continuously refresh the canonical public stored-market research report.
+
+One bounded, read-only worker; no broker session, order, strategy, notification
+or private user data. A monitor result is a process-local calculation receipt,
+not a durable historical report or a live market quote.
+"""
+from collections import OrderedDict
+from datetime import datetime, timezone
+import logging
+from threading import Event, Lock, Thread
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from .research_evidence import canonical
+
+LOG=logging.getLogger(__name__)
+IST=ZoneInfo("Asia/Kolkata")
+MAX_CATALOG=10000
+SCOPE={"timeframe":"daily","window":120}
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def summarize_report(report):
+    """Keep a bounded index of independent research, not a second engine."""
+    if report.get("live") is not False or report.get("execution_eligible") is not False:
+        raise ValueError("unexpected research authorization")
+    g=report["trend_genesis"]
+    nearest=g["matches"][0] if g["matches"] else None
+    return dict(report_sha256=report["evidence_sha256"],source_day=report["as_of"],
+                source_status=report["status"],history_count=g["history_count"],
+                history_sha256=g["source_history_sha256"],genesis_status=g["status"],
+                candidate_count=g["candidate_count"],
+                nearest_match={k:nearest[k] for k in ("phase","start_day","end_day","outcome","distance","common_channels")} if nearest else None,
+                outcome_counts=dict(g["event_counts"]),
+                financial_status=report["fundamental_evidence"]["status"],
+                financial_facts=report["fundamental_evidence"]["history_fact_count"],
+                participation=report["volume"]["volume_ratio5_50"],
+                cycle_samples=report["fusion"]["seasonal_samples"],
+                regime=report["volatility"]["regime"],
+                engine_states=dict(report["fusion"]["engine_states"]))
+
+
+class ResearchMonitor:
+    """Keyset sweep, bounded memory, source-digest invalidation, failure isolation.
+
+    The callbacks accept only public canonical market data. Authentication
+    remains at every web entrypoint. One failed instrument must not stop the
+    next. A failed page leaves the cursor unchanged for retry.
+    """
+    def __init__(self,page,load,prepare,*,interval=5,batch=4,capacity=MAX_CATALOG,clock=None):
+        if not callable(page) or not callable(load) or not callable(prepare):
+            raise ValueError("research monitor requires canonical callbacks")
+        if type(interval) is not int or not 2<=interval<=300 or type(batch) is not int or not 1<=batch<=8 or type(capacity) is not int or not 1<=capacity<=MAX_CATALOG:
+            raise ValueError("invalid research monitor bounds")
+        self.page=page;self.load=load;self.prepare=prepare
+        self.interval=interval;self.batch=batch;self.capacity=capacity
+        self.clock=clock or (lambda:datetime.now(IST).date())
+        self.lock=Lock();self.stop=Event();self.thread=None
+        self.entries=OrderedDict();self.cursor=None;self.generation=0
+        self.last_sweep=None;self.last_cycle=None;self.page_error=False
+        self.counts=dict(checked=0,recomputed=0,unchanged=0,failed=0,evicted=0)
+    def _record(self,key,record):
+        with self.lock:
+            self.entries[key]=record
+            self.entries.move_to_end(key)
+            while len(self.entries)>self.capacity:
+                self.entries.popitem(last=False);self.counts["evicted"]+=1
+    def cycle(self):
+        # Only the single worker invokes cycle in production.
+        today=self.clock()
+        try:
+            items=self.page(self.cursor,self.batch,today)
+            if not isinstance(items,list) or len(items)>self.batch:raise ValueError("catalog page bound")
+            keys=[str(UUID(row["id"])) for row in items]
+            if keys!=sorted(set(keys)) or (keys and self.cursor is not None and keys[0]<=self.cursor):
+                raise ValueError("invalid research catalog cursor")
+        except Exception:
+            with self.lock:
+                self.page_error=True;self.last_cycle=stamp()
+            LOG.warning("Research catalog page unavailable")
+            return
+        with self.lock:self.page_error=False
+        for item,key in zip(items,keys):
+            if self.stop.is_set():return
+            try:
+                data=self.load(item,today)
+                if not data.get("instrument") or data["instrument"]["id"]!=key:
+                    raise ValueError("research instrument identity changed")
+                source=canonical([today.isoformat(),data,SCOPE])[1]
+                with self.lock:old=self.entries.get(key)
+                unchanged=old is not None and old["state"]=="checked" and old["source_sha256"]==source
+                result=old["result"] if unchanged else summarize_report(self.prepare(data,today))
+                record=dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="checked",
+                            source_sha256=source,checked_at=stamp(),generation=self.generation,
+                            result=result)
+                self._record(key,record)
+                with self.lock:self.counts["unchanged" if unchanged else "recomputed"]+=1
+            except Exception:
+                self._record(key,dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="unavailable",
+                                    source_sha256=None,checked_at=stamp(),generation=self.generation,result=None))
+                with self.lock:self.counts["failed"]+=1
+                LOG.warning("Stored research calculation unavailable")
+            with self.lock:
+                self.counts["checked"]+=1;self.cursor=key
+        with self.lock:
+            self.last_cycle=stamp()
+            if len(items)<self.batch:
+                # Remove delisted/disappeared identities only after a full sweep.
+                for key in list(self.entries):
+                    if self.entries[key]["generation"]!=self.generation:del self.entries[key]
+                self.generation+=1;self.cursor=None;self.last_sweep=self.last_cycle
+    def snapshot(self,ids):
+        """Authenticated caller supplies only already-resolved public IDs."""
+        if not isinstance(ids,list) or len(ids)>8:raise ValueError("research monitor selection bound")
+        keys=[str(UUID(v)) for v in ids]
+        with self.lock:
+            selected=[self.entries[k] for k in keys if k in self.entries]
+            result=dict(state="stopped" if self.stop.is_set() else "degraded" if self.page_error else
+                        "running" if self.thread is not None else "not_started",
+                        scope=dict(SCOPE),last_sweep=self.last_sweep,last_cycle=self.last_cycle,
+                        completed_sweeps=self.generation,retained=len(self.entries),counters=dict(self.counts),
+                        items=selected,live=False,execution_eligible=False,
+                        durable=False,source="canonical_stored_market",interval_seconds=self.interval)
+            # Return independent objects, never mutable references to worker state.
+            import json
+            return json.loads(canonical(result)[0])
+    def _loop(self):
+        while not self.stop.is_set():
+            self.cycle()
+            self.stop.wait(self.interval)
+    def start(self):
+        if self.thread is not None or self.stop.is_set():raise ValueError("research monitor already used")
+        self.thread=Thread(target=self._loop,name="gb-stored-research-monitor",daemon=True)
+        self.thread.start()
+    def close(self):
+        self.stop.set()
+        if self.thread is not None:self.thread.join()
