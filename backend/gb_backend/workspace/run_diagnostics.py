@@ -38,7 +38,7 @@ def _candle(row,interval):
     """Validate existing Decimal-string OHLC without exposing feed IDs."""
     if not isinstance(row,dict):return None
     start=row.get("start_ms")
-    if type(start) is not int or start<946684800000 or start%interval:return None
+    if interval not in (1000,60000) or type(start) is not int or not 946684800000<=start<4102444800000 or start%interval:return None
     values={}
     for key in ("open","high","low","close"):
         raw=row.get(key)
@@ -59,6 +59,46 @@ def _bars(chart):
         if bar is not None and (not result or bar["start_ms"]>result[-1]["start_ms"]):
             result.append(bar)
     return result
+
+
+def _shared_feed(snapshot,authorized):
+    """Bounded, entitlement-gated projection. Never return provider identifiers."""
+    allowed=authorized is True
+    feed=dict(state="unavailable",bars=[],current=None,last_observed_second=None,
+              market_data_authorized=allowed,coverage=None)
+    if not isinstance(snapshot,dict):return feed
+    # State is a bounded operational label, not a broker payload.
+    state=snapshot.get("state")
+    if isinstance(state,str) and 0<len(state)<=40 and state.isascii() and all(c.islower() or c=="_" for c in state):
+        feed["state"]=state
+    if not allowed:return feed
+    chart=snapshot.get("chart")
+    if not isinstance(chart,dict):return feed
+    raw=chart.get("closed")
+    bars=_bars(chart)
+    feed["bars"]=bars
+    count=len(raw) if isinstance(raw,list) else 0
+    feed["coverage"]=dict(retained=len(bars),discarded=max(0,min(count,400)-len(bars)),
+                          truncated=count>400,continuity_verified=False)
+    partial=_candle(chart.get("current"),60000)
+    if partial is not None and (not bars or partial["start_ms"]>bars[-1]["start_ms"]):
+        feed["current"]=partial
+    second=_candle(chart.get("last_observed_second"),1000)
+    if second is not None and (not bars or second["start_ms"]>=bars[-1]["start_ms"]):
+        feed["last_observed_second"]=second
+    return feed
+
+
+def _public_strategy(row,revision):
+    """Only an exact active public revision's configuration may cross the grant."""
+    if row is None:return None
+    from gb_backend.strategy.pg_strategy_library import _validate
+    try:
+        _,_,digest=_validate(row["name"],row["instrument"],row["settings"])
+        if digest!=revision:return None
+    except (Denied,TypeError,KeyError,ValueError,RecursionError):
+        return None
+    return _fields(row,("name","code","settings"))
 
 class RunDiagnosticsMixin:
     def create_run_share(self,token,b):
@@ -143,26 +183,16 @@ class RunDiagnosticsMixin:
                     "target_tag","target_quantity")) for a in leg.get("exit_attempts",[])]
                 item["contract"]=_fields(leg["contract_identity"],("exchange","trading_symbol","expiry","lot_size","strike","option_type"))
                 legs.append(item)
-            strategy=q(c,"""SELECT name,code,settings FROM gb_private.strategy_library
-                WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h AND is_public""",
+            strategy=q(c,"""SELECT name,code,instrument,settings FROM gb_private.strategy_library
+                WHERE owner_id=:u AND strategy_id=:s AND revision_hash=:h AND is_public AND archived_at IS NULL""",
                 u=owner,s=row["strategy_id"],h=row["strategy_revision"]).mappings().first()
             allowed=getattr(self,"diagnostic_feed_sharing_authorized",False) is True
-            feed={"state":"unavailable","bars":[],"current":None,"last_observed_second":None,
-                  "market_data_authorized":allowed}
+            feed=_shared_feed(None,allowed)
             try:
                 key,rev,*_=self._run_observation_scope(c,owner,run)
                 current=self.chart_sessions.snapshot(key,rev)
-                # No viewer-initiated broker I/O, and no redistribution of private
-                # market data unless the deployment has separately authorized it.
-                cached=current.get("chart")
-                feed["state"]=current["state"]
-                if allowed and isinstance(cached,dict):
-                    feed["bars"]=_bars(cached)
-                    partial=_candle(cached.get("current"),60000)
-                    if partial is not None and (not feed["bars"] or partial["start_ms"]>feed["bars"][-1]["start_ms"]):
-                        feed["current"]=partial
-                    feed["last_observed_second"]=_candle(cached.get("last_observed_second"),1000)
-            except (Denied,ValueError,KeyError):
+                feed=_shared_feed(current,allowed)
+            except (Denied,ValueError,KeyError,TypeError,AttributeError):
                 pass
             result={**_metadata(grant),"execution_mode":"live","instrument":row["instrument"],
                     "status":row["status"],"checkpoint_version":row["version"],
@@ -173,7 +203,7 @@ class RunDiagnosticsMixin:
                                  "dispatch_states":list(evidence["dispatch_states"].values())},
                     "markers":markers,"markers_truncated":chart["markers_truncated"],
                     "signals":{"state":"unavailable","items":[]},
-                    "feed":feed,"strategy":dict(strategy) if strategy is not None else None,
+                    "feed":feed,"strategy":_public_strategy(strategy,row["strategy_revision"]),
                     "execution_eligible":False,"live_orders_enabled":False}
         # Revalidate after reading; revocation, expiry, logout or recipient changes
         # cannot return new evidence on a stale authorization.
