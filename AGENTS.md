@@ -1,6 +1,14 @@
 # Green Bull Algo Builder — development instructions
 
-Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) before modifying this repository. GitHub, not chat history, is the project handover. Read [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md) as the canonical feature checklist. Before implementation, identify its feature ID; tick only verified end-to-end completion, attach exact merged commit/CI and applicable runtime evidence, and keep the checklist synchronized with the other development documents.
+## FAST-RUN OVERRIDE (owner, 2026-12-07) — highest priority, beats every rule below
+
+Runs were spending their whole budget reading and rewriting documents. For any "lane N" / "autonomous run" task:
+1. **Never edit any .md file** (README, ARCHITECTURE, DEVELOPMENT_STATUS, MASTER_BLUEPRINT, EXECUTION_TREE, AGENTS, docs/*). The reviewer updates documents afterwards. Ignore every "update README/ARCHITECTURE/DEVELOPMENT_STATUS" instruction below.
+2. **Do not read the status/architecture documents first.** Read only: this section, the lane's blueprint item text (grep it by ID in MASTER_BLUEPRINT.md), and the source/test files the item touches. Use grep, not full-document reads.
+3. Put evidence only in the PR description (tests added, exact commands run, CI head SHA, what remains). Max 10 lines.
+4. Spend the budget on code and tests: write a file completely, `git push`, next file.
+
+(Lane/autonomous runs: skip this paragraph, see FAST-RUN OVERRIDE.) Read [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [README.md](README.md), and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) before modifying this repository. GitHub, not chat history, is the project handover. Read [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md) as the canonical feature checklist. Before implementation, identify its feature ID; tick only verified end-to-end completion, attach exact merged commit/CI and applicable runtime evidence, and keep the checklist synchronized with the other development documents.
 
 ## Owner-mandated file-first execution (2026-12-06) — controlling policy
 
@@ -34,7 +42,7 @@ This is the owner's explicit final instruction. It supersedes every earlier sect
 1. Fetch current main SHA, recent and open PRs, and CI for their exact head SHAs. Read relevant source and tests. Do not assume a tracker item remains missing or duplicate existing modules. Use the dependency-ordered file queue in [EXECUTION_TREE.md](EXECUTION_TREE.md) and existing abstractions; inspect the owning graph read-only before completing the active file.
 2. Select the first unfinished file in the assigned Project Tree queue. Complete that file before advancing. Record blockers instead of guessing credentials, data, or provider capabilities.
 3. Add or update unit, regression and integration tests. For generated Builder changes, edit builder/src_py and builder/ui then rebuild using python builder/make.py; do not hand-edit generated output. Check UI changes in relevant viewports.
-4. Update README.md, builder/ARCHITECTURE.md and DEVELOPMENT_STATUS.md for each meaningful change. Record exact branch/PR, actual test evidence and remaining steps. Never label a pending CI run as passed or an unmerged PR as delivered. Do not put secrets in docs, commits or logs.
+4. (Not for lane/autonomous runs — see FAST-RUN OVERRIDE.) Update README.md, builder/ARCHITECTURE.md and DEVELOPMENT_STATUS.md for each meaningful change. Record exact branch/PR, actual test evidence and remaining steps. Never label a pending CI run as passed or an unmerged PR as delivered. Do not put secrets in docs, commits or logs.
 5. Push development changes for CI; merge only after required checks on the exact head pass and the diff is reviewed. If CI fails, investigate and retest. Keep production changes separately authorized.
 6. On every handover, include the latest verified main/PR status and the next specific task. A new chat should resume from these files and current GitHub evidence without asking the user to repeat established requirements.
 
