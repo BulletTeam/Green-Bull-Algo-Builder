@@ -97,14 +97,17 @@ function derivativeLabel(i){
  return i.instrument_kind+' '+i.segment+' security '+i.metadata.security_id;
 }
 function derivativeScopeMatches(a,b){
- return a&&b&&Object.keys(b).every(k=>a[k]===b[k]);
+ return !!(a&&b&&Object.keys(b).every(k=>Object.hasOwn(a,k)&&a[k]===b[k]));
 }
 function derivativeReadMatches(r,scope){
- return r.scope.series_id===scope.series_id&&r.scope.first===scope.first&&r.scope.last===scope.last&&
-   (scope.as_of===null?r.scope.as_of===null:new Date(r.scope.as_of).getTime()===new Date(scope.as_of).getTime());
+ if(!r?.scope||!scope||r.scope.series_id!==scope.series_id||r.scope.first!==scope.first||r.scope.last!==scope.last)return false;
+ if(scope.as_of===null)return r.scope.as_of===null;
+ if(typeof scope.as_of!=='string'||typeof r.scope.as_of!=='string')return false;
+ const a=Date.parse(scope.as_of),b=Date.parse(r.scope.as_of);
+ return Number.isFinite(a)&&Number.isFinite(b)&&a===b;
 }
 function derivativeSafe(r){
- if(r.live!==false||r.execution_eligible!==false)throw Error('Unexpected archive authority');
+ if(!r||r.live!==false||r.execution_eligible!==false||! /^[a-f0-9]{64}$/.test(r.evidence_sha256||''))throw Error('Unexpected archive authority or missing evidence digest');
 }
 async function derivativeOverview(){
  if($('admin').hidden)return;
@@ -162,7 +165,7 @@ async function derivativeSearch(next=false){
   host.replaceChildren(node('p',r.note));
   for(const item of r.items){
    const i=item.identity,row=node('div','');row.className='derivative-series-row';
-   const b=node('button','Inspect '+derivativeLabel(i));b.type='button';b.onclick=()=>derivativeSelect(item);
+   const b=node('button','Inspect '+derivativeLabel(i));b.type='button';b.onclick=()=>{if(gen===epoch&&rev===derivativeCatalogRev&&!$('admin').hidden)derivativeSelect(item);};
    row.append(b,node('span',i.archive+' · '+i.identity_kind+' · '+(derivativeDate(item.last_ts)||'No observations')));
    host.append(row);
   }
@@ -246,13 +249,13 @@ function derivativeBarsWorkbook(r){
   {name:'Stored bars',rows:[fields,...r.items.map(x=>fields.map(k=>x[k]))]}]);
 }
 async function derivativeReceipt(digest){
- if(!derivativeSelection||$('admin').hidden)return;
+ if(!derivativeSelection||$('admin').hidden||! /^[a-f0-9]{64}$/.test(digest))return;
  const gen=epoch,rev=++derivativeReceiptRev,host=$('derivativeReceipt'),selected=derivativeSelection.identity.series_id;
  host.textContent='Reading original import receipt…';
  try{
   const r=await api(DERIVATIVE_API+'/receipt',{digest});
   if(gen!==epoch||rev!==derivativeReceiptRev||$('admin').hidden||derivativeSelection?.identity.series_id!==selected)return;
-  if(r.digest!==digest||r.series_id!==selected||r.live!==false)throw Error('Receipt scope mismatch');
+  derivativeSafe(r);if(r.digest!==digest||r.series_id!==selected)throw Error('Receipt scope mismatch');
   host.replaceChildren(node('p',r.archive+' · '+r.first_day+' → '+r.last_day+' · '+r.observation_count+' row attempts'),
    node('p','Imported '+r.imported_at),node('pre',JSON.stringify(r.source_scope,null,2)));
   marketExport(host,'greenbull-derivative-import-receipt.json',r);
@@ -292,6 +295,7 @@ async function derivativeLoad(next=false){
   }
   const page=await api(DERIVATIVE_API+'/bars',{...scope,after});if(!valid())return;
   derivativeSafe(page);if(!derivativeReadMatches(page,scope)||page.scope.after!==after||page.identity.series_id!==scope.series_id)throw Error('Bar page scope changed');
+  if(!Array.isArray(page.items)||page.next!==null&&(!Number.isSafeInteger(page.next)||page.next<=0||(after!==null&&page.next<=after)))throw Error('Invalid bar page cursor');
   derivativeBarsRender($('derivativeBars'),page);derivativeBarCursor=page.next;
   $('derivativeBarsNext').hidden=page.next===null;$('derivativeReadStatus').textContent='Loaded '+page.items.length+' stored bar observations';
  }catch(e){if(valid())$('derivativeReadStatus').textContent=e.message;}
