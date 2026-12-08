@@ -5,10 +5,12 @@ from gb_ai_quant import features
 from gb_ai_walkforward import walkforward
 from gb_ai_regime import analyze as regime_analysis
 from gb_ai_structure import structure
+from .gb_ai_swing_levels import levels as swing_levels
+from .gb_ai_gap_stats import gap_fill_stats
 
 HELP = ('Hey GB', 'Hey GB help', 'Hey GB research', 'Hey GB risk',
-        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE', 'Hey GB walkforward', 'Hey GB walkforward NSE:RELIANCE', 'Hey GB regime', 'Hey GB regime NSE:RELIANCE', 'Hey GB structure', 'Hey GB structure NSE:RELIANCE')
-PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk|backtest|walkforward|regime|structure)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
+        'Hey GB research NSE:RELIANCE', 'Hey GB risk NSE:RELIANCE', 'Hey GB backtest', 'Hey GB backtest NSE:RELIANCE', 'Hey GB walkforward', 'Hey GB walkforward NSE:RELIANCE', 'Hey GB regime', 'Hey GB regime NSE:RELIANCE', 'Hey GB structure', 'Hey GB levels', 'Hey GB levels NSE:RELIANCE', 'Hey GB gaps', 'Hey GB gaps NSE:RELIANCE', 'Hey GB structure NSE:RELIANCE')
+PATTERN = re.compile(r'(?i:hey gb)(?: (?P<task>help|research|risk|backtest|walkforward|regime|structure|levels|gaps)(?: (?P<exchange>NSE|BSE):(?P<symbol>[A-Z0-9][A-Z0-9&._-]{0,39}))?)?', re.ASCII | re.IGNORECASE)
 
 
 def parse_command(command, context):
@@ -35,7 +37,8 @@ def reply(task, selection, research=None):
                   voice_enabled=False, live=False, execution_eligible=False, commands=list(HELP),
                   task=task, instrument=selection, evidence=[], source=None, as_of=None,
                   research_version='v5_foundation', rule_analysis=None, validation=None,
-                  quant_features=None, walkforward=None, regime_analysis=None, structure_analysis=None)
+                  quant_features=None, walkforward=None, regime_analysis=None, structure_analysis=None,
+                  levels_analysis=None, gap_analysis=None)
     if task == 'unsupported':
         result['message'] = 'Unsupported command. GB AI cannot place orders or change settings.'
     elif task == 'help':
@@ -51,6 +54,10 @@ def reply(task, selection, research=None):
         bars = research['bars']
         if task == 'structure':
             result['structure_analysis'] = structure(bars)
+        if task == 'levels':
+            result['levels_analysis'] = swing_levels([(float(b['high']),float(b['low']),float(b['close'])) for b in bars]) if bars else None
+        if task == 'gaps':
+            result['gap_analysis'] = gap_fill_stats([(float(a['close']),float(b['open']),float(b['high']),float(b['low']),float(b['close'])) for a,b in zip(bars,bars[1:])]) if len(bars) > 1 else None
         if task == 'regime':
             result['regime_analysis'] = regime_analysis(bars)
         if task == 'walkforward':

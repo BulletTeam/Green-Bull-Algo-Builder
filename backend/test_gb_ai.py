@@ -36,4 +36,20 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):reply('risk',S,{**data,**change})
         self.assertEqual(reply('risk',S,{**data,'bars':[],'status':'no_history'})['evidence'],[])
 
+    def _bars(self):
+        rows=[(100,95,98),(102,97,101),(105,99,104),(110,103,108),(106,100,101),(103,96,97),(99,92,93),(96,90,95),(100,93,99),(103,96,102),(104,98,103)]
+        return [{'day':'2026-01-%02d'%(i+1),'fetched_at':'2026-01-12T18:00:00+05:30','open':str(c),'high':str(h),'low':str(l),'close':str(c)} for i,(h,l,c) in enumerate(rows)]
+
+    def test_levels_and_gaps_tasks_are_read_only(self):
+        self.assertEqual(parse_command('Hey GB levels NSE:TEST',None)[0],'levels')
+        self.assertEqual(parse_command('Hey GB gaps',S)[0],'gaps')
+        data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',status='stored_history',bars=self._bars(),metrics={})
+        r=reply('levels',S,data)
+        self.assertEqual(r['levels_analysis']['state'],'ok')
+        self.assertIn(110.0,[x['price'] for x in r['levels_analysis']['levels']])
+        self.assertFalse(r['execution_eligible']);self.assertFalse(r['live'])
+        g=reply('gaps',S,data)
+        self.assertEqual(g['gap_analysis']['up']['state'],'insufficient_sample')
+        self.assertIsNone(reply('levels',S,{**data,'bars':[],'status':'no_history'})['levels_analysis'])
+
 if __name__=='__main__':unittest.main()
