@@ -175,3 +175,74 @@ def load_builder_dataset(pool,body,*,today=None,engine=None):
         if builder not in sys.path:sys.path.insert(0,builder)
         import algo_builder as engine
     return engine,builder_input(data,engine),receipt
+
+
+def run_saved_backtest(pool, saved, scope, *, today=None):
+    """Run the actual Builder engine against an exact, bounded central dataset.
+
+    The caller resolves the active owner-owned revision. This function never
+    starts trading, modifies settings or substitutes missing lot sizes.
+    """
+    import json
+    from copy import deepcopy
+    from desk_auth import Denied
+
+    validated,first,last=request_scope(scope,today=today)
+    if saved["instrument"]!=validated["instrument"]:
+        raise ValueError("saved strategy instrument differs from historical scope")
+    if validated["option_archive"]!="upstox_option":
+        raise ValueError("exact archived option history required")
+    raw=deepcopy(saved["settings"])
+    if not raw["cases"]:
+        raise ValueError("saved strategy has no cases")
+    for field,chosen in (("from",first),("to",last)):
+        value=raw["general"].get(field)
+        if value:
+            bound=date.fromisoformat(value)
+            if (field=="from" and chosen<bound) or (field=="to" and chosen>bound):
+                raise ValueError("requested history outside saved strategy date bounds")
+
+    builder=str(Path(__file__).resolve().parents[3]/"builder")
+    if builder not in sys.path:sys.path.insert(0,builder)
+    import algo_builder as engine
+    if not engine.RUN_LOCK.acquire(blocking=False):
+        raise Denied("rate_limited")
+    previous=engine.BASE_TF
+    old_src=dict(engine.SRC_CACHE)
+    old_adv=dict(engine.ADV_CACHE)
+    try:
+        engine.BASE_TF=1
+        normalized=engine.norm_settings(raw)
+        enabled=[c for c in normalized["cases"] if c["on"]]
+        if not enabled:
+            raise ValueError("saved strategy has no enabled cases")
+        if not 1<=normalized["general"]["max_trades"]<=100:
+            raise ValueError("historical run trade limit must be 1 to 100 per day")
+        for case in enabled:
+            if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
+                raise ValueError("enabled conditional case has no entry conditions")
+        _,D,receipt=load_builder_dataset(pool,validated,today=today,engine=engine)
+        if receipt["state"]!="stored_history" or not D.opt:
+            raise ValueError("exact historical option data unavailable")
+        # The legacy single-leg evaluator uses an expiry-wide lot. Refuse
+        # unknown or inconsistent lots rather than accepting its fallback of 1.
+        if any(ex not in D.exp_lot for ex in D.expiries) or any(
+                key not in D.opt_contract_lot or D.opt_contract_lot[key]!=D.exp_lot[key[0]]
+                for key in D.opt):
+            raise ValueError("exact consistent archived contract lots required")
+        result=engine.clean(engine.backtest(D,raw))
+        if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
+            raise ValueError("backtest result exceeds response budget; narrow the date range")
+        return dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    instrument=saved["instrument"],dataset=receipt,result=result,
+                    backtest_performed=True,coverage_verified=False,
+                    execution_eligible=False,live_orders_enabled=False,
+                    limitations=["Historical simulation only; archived coverage and execution liquidity are not certified.",
+                                 "No broker orders, permissions or live readiness are inferred."])
+    finally:
+        engine.BASE_TF=previous
+        engine.SRC_CACHE.clear()
+        engine.SRC_CACHE.update(old_src)
+        engine.ADV_CACHE.clear()
+        engine.ADV_CACHE.update(old_adv)
+        engine.RUN_LOCK.release()
