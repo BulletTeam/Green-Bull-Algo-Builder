@@ -50,14 +50,31 @@ function dockSheetArtifacts(host,p,l,invalidate,inputs){
  host.append(csv,imp,aLabel,bLabel,dockButton('Fill literal range',()=>{const x=a.value.toUpperCase(),y=b.value.toUpperCase(),v=p.cells[x];if(!inputs[x]||!inputs[y]||!v||v.startsWith('=')){status.textContent='Choose a literal source and valid rectangle';return;}if(!confirm('Replace the selected rectangle?'))return;
   for(let row=Math.min(Number(x.slice(1)),Number(y.slice(1)));row<=Math.max(Number(x.slice(1)),Number(y.slice(1)));row++)for(let col=Math.min(x.charCodeAt(0),y.charCodeAt(0));col<=Math.max(x.charCodeAt(0),y.charCodeAt(0));col++){const k=String.fromCharCode(col)+row;p.cells[k]=v;inputs[k].value=v;}invalidate();dockTouch();}),status);
 }
+function dockDatasetMatches(receipt,id,start,end){
+ if(!receipt||receipt.report_id!==id||receipt.live!==false||receipt.execution_eligible!==false||
+    typeof receipt.evidence_sha256!=='string'||!/^[a-f0-9]{64}$/.test(receipt.evidence_sha256)||
+    !Array.isArray(receipt.rows)||receipt.rows.length<1||receipt.rows.length>12||
+    !receipt.cells||typeof receipt.cells!=='object'||Array.isArray(receipt.cells))return false;
+ let previous=null,symbol=null;
+ for(const [i,row] of receipt.rows.entries()){
+  const n=i+1,day=row?.day,key=receipt.cells['A'+n];
+  if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day<start||day>end||(previous!==null&&day<=previous)||
+     typeof key!=='string'||!/^(NSE|BSE):[A-Z0-9][A-Z0-9&._-]{0,39}$/.test(key)||(symbol!==null&&key!==symbol)||
+     receipt.cells['B'+n]!==day||receipt.cells['C'+n]!=='=GB.CLOSEAT(A'+n+',B'+n+')'||
+     receipt.cells['D'+n]!=='=GB.VOLUMEAT(A'+n+',B'+n+')')return false;
+  previous=day;symbol=key;
+ }
+ return Object.keys(receipt.cells).length===receipt.rows.length*4;
+}
 function dockTransfer(host,l){
  const [startLabel,start]=dockField('Dataset first observation','date',''),[endLabel,end]=dockField('Dataset last observation','date','');
  const target=node('select','');target.setAttribute('aria-label','Destination research sheet');for(const p of l.panels.filter(p=>p.tool==='sheet'))target.append(new Option(p.sheet_name||('Sheet '+p.id.slice(0,8)),p.id));
- let data=null,rev=0;const preview=node('div','');
- const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:start.value,end:end.value});if(gen!==epoch||rq!==rev||!host.isConnected)return;data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
- start.oninput=end.oninput=picker.select.onchange=()=>{rev++;data=null;preview.replaceChildren();};
- host.append(startLabel,endLabel,target,dockButton('Preview saved dataset',picker.choose),preview,dockButton('Map dataset to sheet',async()=>{const p=l.panels.find(x=>x.id===target.value&&x.tool==='sheet'),r=data;if(!p||!r){picker.status.textContent='Choose sheet and preview data';return;}if(!confirm('Replace destination sheet and pin exact saved report?'))return;const gen=epoch,old=JSON.stringify(p.cells||{}),context=dockPanelContext(p,l);
-  try{await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||!host.isConnected||r!==data||JSON.stringify(p.cells||{})!==old)return;p.cells=r.cells;p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&host.isConnected)picker.status.textContent=e.message;}}));
+ let data=null,rev=0,mapRev=0;const preview=node('div','');
+ const picker=dockReportPicker(host,async(id,status)=>{const gen=epoch,rq=++rev,first=start.value,last=end.value;mapRev++;data=null;preview.replaceChildren();try{const r=await api('/api/workspace/labs/dataset',{report_id:id,start:first,end:last});if(gen!==epoch||rq!==rev||!host.isConnected)return;if(!dockDatasetMatches(r,id,first,last))throw Error('Dataset evidence scope mismatch');data=r;labTable(preview,['Date','Close','Volume','Acquired'],r.rows.map(x=>[x.day,x.close,x.volume,x.fetched_at]));status.textContent='Saved evidence '+r.evidence_sha256;}catch(e){if(gen===epoch&&rq===rev&&host.isConnected)status.textContent=e.message;}},x=>x.timeframe==='daily'&&l.members.some(m=>m.exchange===x.exchange&&m.symbol===x.symbol));
+ start.oninput=end.oninput=picker.select.onchange=()=>{rev++;mapRev++;data=null;preview.replaceChildren();};
+ target.onchange=()=>{mapRev++;};
+ host.append(startLabel,endLabel,target,dockButton('Preview saved dataset',picker.choose),preview,dockButton('Map dataset to sheet',async()=>{const p=l.panels.find(x=>x.id===target.value&&x.tool==='sheet'),r=data;if(!p||!r){picker.status.textContent='Choose sheet and preview data';return;}if(!confirm('Replace destination sheet and pin exact saved report?'))return;const gen=epoch,rq=++mapRev,old=JSON.stringify([p.cells||{},p.sheet_pins||[]]),context=dockPanelContext(p,l),contextKey=JSON.stringify(context);
+  try{const result=await api('/api/workspace/labs/sheet/snapshot',{kind:l.kind,members:context.members,cells:r.cells,report_ids:[r.report_id]});if(gen!==epoch||rq!==mapRev||!host.isConnected||r!==data||target.value!==p.id||!l.panels.includes(p)||JSON.stringify([p.cells||{},p.sheet_pins||[]])!==old||JSON.stringify(dockPanelContext(p,l))!==contextKey)return;if(result.execution_eligible!==false||result.live!==false||result.snapshot_mode!==true)throw Error('Invalid snapshot validation response');p.cells={...r.cells};p.sheet_pins=[r.report_id];dockChange();}catch(e){if(gen===epoch&&rq===mapRev&&host.isConnected)picker.status.textContent=e.message;}}));
 }
 function dockBranchBoard(host,l,p,controls){
  const [nameLabel,name]=dockField('Scenario branch name','text','',{maxlength:'60'}),status=node('p',''),list=node('div',''),result=node('div','');const shocks={};let rev=0;
