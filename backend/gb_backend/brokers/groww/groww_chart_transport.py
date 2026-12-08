@@ -157,6 +157,9 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
             with cleanup_lock:
                 if cleaned:return
                 stop.set()
+                # Revoke queued observation delivery before stopping the child.
+                # A normal caller-initiated close is terminal, not a retry.
+                inbox.close()
                 if started:
                     if process.is_alive():process.terminate()
                     process.join(1)
