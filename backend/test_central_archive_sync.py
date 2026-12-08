@@ -160,6 +160,45 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(r["observations"],0)
         self.assertIsNone(r["sha256"])
 
+    def test_checkpoint_rejects_duplicate_keys_and_invalid_state(self):
+        self.path.write_text('{"version":1,"version":2}')
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            sync.read_private(self.path)
+        self.path.write_text('{"version":NaN}')
+        with self.assertRaisesRegex(ValueError,"non-finite"):
+            sync.read_private(self.path)
+        with self.assertRaises(ValueError):
+            sync.config(dict(self.settings,version=True),TODAY)
+        with self.assertRaises(ValueError):
+            sync.validate_state(dict(self.state,version=1.0),self.settings)
+        state=dict(self.state,lanes={"catalog":dict(cursor={},next_at=0,failures=0,last_state="unknown")})
+        with self.assertRaisesRegex(ValueError,"checkpoint state"):
+            sync.validate_state(state,self.settings)
+
+    def test_non_successful_import_receipt_cannot_advance_cursor(self):
+        from unittest.mock import patch
+        for result in (dict(state="paused",observations=0,sha256=None),
+                       dict(state="failed",observations=0,sha256=None),
+                       dict(state="imported",observations=True,sha256="a"*64),
+                       dict(state="imported",observations=1,sha256=None),
+                       dict(state="source_empty",observations=1,sha256=None)):
+            self.state=sync.initial_state(self.settings)
+            self.receipts.clear()
+            self.apply.return_value=result
+            with patch.object(sync,"ingestion_guard",return_value=None):
+                out=self.cycle(lambda *args:({}, {},None))
+            self.assertEqual(self.state["lanes"]["catalog"]["cursor"],{})
+            self.assertIn(out[0]["state"],("failed","paused"))
+            self.assertEqual(out[0]["observations"],0)
+
+    def test_importer_receipt_must_match_plan_count(self):
+        from unittest.mock import patch
+        with patch.object(sync.pg_index_minutes,"report",return_value=dict(sha256="a"*64,observations=2)),patch.object(
+            sync.pg_index_minutes,"apply_plan",return_value=dict(state="imported",sha256="a"*64,observations=1)):
+            with self.assertRaisesRegex(ValueError,"receipt mismatch"):
+                sync.apply(self.pool,"index_minute",{})
+
     def test_derivative_opt_in_preserves_existing_checkpoints(self):
         old=sync.initial_state(self.settings)
         old["lanes"]["catalog"]=dict(cursor=None,next_at=123,failures=0,last_state="imported")
