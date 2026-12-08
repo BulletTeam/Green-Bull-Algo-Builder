@@ -12,6 +12,9 @@ import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.webkit.JsResult
+import android.webkit.JsPromptResult
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -64,6 +67,34 @@ class BuilderActivity : Activity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        // Without a Chrome client WebView silently rejects confirm()/prompt().
+        // Use Android's real user dialogs, never auto-approve a mutation.
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                if (isFinishing || isDestroyed || !allowed(Uri.parse(url))) {
+                    result.cancel()
+                    return true
+                }
+                return false
+            }
+
+            override fun onJsPrompt(view: WebView, url: String, message: String,
+                                    defaultValue: String, result: JsPromptResult): Boolean {
+                if (isFinishing || isDestroyed || !allowed(Uri.parse(url))) {
+                    result.cancel()
+                    return true
+                }
+                return false
+            }
+
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                if (isFinishing || isDestroyed || !allowed(Uri.parse(url))) {
+                    result.cancel()
+                    return true
+                }
+                return false
+            }
         }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
