@@ -129,13 +129,23 @@ def live_runtime_available(auth):
 def validate_certified_limit(report,account,candidate,now):
     """Exact execution-account proof; readonly depth is not a send permit."""
     if not isinstance(report,dict):raise Denied("execution_preflight_unavailable")
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise Denied("execution_preflight_stale")
+    if (not isinstance(account,UUID) or not isinstance(candidate,dict)
+            or not isinstance(candidate.get("contract"),dict)
+            or not candidate["contract"] or candidate.get("side") not in ("buy","sell")
+            or type(candidate.get("quantity")) is not int
+            or not 1<=candidate["quantity"]<=999999999):
+        raise Denied("execution_preflight_not_certified")
     contract={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
     if (report.get("account_id")!=str(account) or report.get("contract")!=contract
-            or report.get("side")!=candidate["side"] or report.get("quantity")!=candidate["quantity"]
+            or report.get("side")!=candidate["side"] or type(report.get("quantity")) is not int
+            or report.get("quantity")!=candidate["quantity"]
             or report.get("margin_pass") is not True or report.get("account_identity_matched") is not True
             or report.get("depth_timestamp_verified") is not True
             or report.get("account_risk_verified") is not True
-            or not isinstance(report.get("credential_binding"),str)):
+            or not isinstance(report.get("credential_binding"),str)
+            or not report["credential_binding"].strip()):
         raise Denied("execution_preflight_not_certified")
     try:stamp=datetime.fromisoformat(report["observed_at"])
     except (KeyError,TypeError,ValueError):raise Denied("execution_preflight_stale") from None
@@ -144,12 +154,15 @@ def validate_certified_limit(report,account,candidate,now):
     if report.get("depth_source") is not None:
         broker=report.get("depth_broker_time_ms");receipt=report.get("depth_received_time_ms")
         if (report["depth_source"]!="groww_sdk_market_depth" or type(broker) is not int or type(receipt) is not int
-                or not 0<=receipt-broker<=2000 or not 0<=int(now.timestamp()*1000)-broker<=2000):
+                or not 0<=receipt-broker<=2000 or not 0<=int(now.timestamp()*1000)-receipt
+                or not 0<=int(now.timestamp()*1000)-broker<=2000):
             raise Denied("execution_depth_stale")
     from decimal import InvalidOperation
-    try:price=Decimal(report["limit_price"])
+    try:
+        if isinstance(report["limit_price"],bool):raise ValueError("invalid price")
+        price=Decimal(report["limit_price"])
     except (KeyError,TypeError,ValueError,InvalidOperation):raise Denied("execution_limit_invalid") from None
-    if not price.is_finite() or price<=0:raise Denied("execution_limit_invalid")
+    if not price.is_finite() or not 0<price<=Decimal("1e20"):raise Denied("execution_limit_invalid")
     return dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
         quantity=candidate["quantity"],limit_price=format(price,"f"),observed_at=stamp,
         **({"product":candidate["product"]} if "product" in candidate else {}))
