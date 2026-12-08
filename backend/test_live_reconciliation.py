@@ -379,20 +379,21 @@ class LiveContractBoundaryTests(unittest.TestCase):
             tick_size_raw="0.05",strike_price_raw="25000")
 
     def test_contract_identity_is_mapped_and_gb_enforces_terms(self):
-        from gb_backend.execution.pg_order_lifecycle import _run_contract
+        from gb_backend.execution.pg_order_lifecycle import _run_contract,_run_provider_contract
 
         catalog={"spot":self.spot,"option":self.option}
-        proof=_run_contract("N50",self.terms,catalog,provider="groww")
+        proof=_run_provider_contract("N50",self.terms,catalog,provider="groww")
+        self.assertEqual(_run_contract("N50",self.terms,catalog),proof)
         self.assertEqual((proof["underlying_token"],proof["exchange_token"],proof["lot_size"],
                           proof["tick_size"]),("100","200",75,"0.05"))
         for changes,reason in ((dict(quantity=1),"invalid run contract lot"),
                                (dict(limit_price="100.04"),"invalid run contract tick"),
                                (dict(session_day="2026-12-18"),"expired contract")):
             with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,reason):
-                _run_contract("N50",dict(self.terms,**changes),catalog,provider="groww")
+                _run_provider_contract("N50",dict(self.terms,**changes),catalog,provider="groww")
         other_catalog=dict(catalog,option=dict(self.option,underlying_exchange_token_raw="101"))
         with self.assertRaisesRegex(ValueError,"run contract underlying mismatch"):
-            _run_contract("N50",self.terms,other_catalog,provider="groww")
+            _run_provider_contract("N50",self.terms,other_catalog,provider="groww")
 
     def test_staging_never_uses_the_data_broker_or_an_unbound_account(self):
         from gb_backend.execution import pg_order_lifecycle as ledger
