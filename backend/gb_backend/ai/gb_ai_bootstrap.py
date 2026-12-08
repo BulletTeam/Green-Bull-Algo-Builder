@@ -1,6 +1,8 @@
 """Paired circular block resampling of completed walk-forward test periods."""
 from decimal import Decimal as D, localcontext
 from random import Random
+from hashlib import sha256
+import json
 
 MIN_PERIODS = 30
 MAX_PERIODS = 190
@@ -11,11 +13,18 @@ SEED = 2026
 
 def simulate(pairs):
     """Pairs are exact net rule/benchmark growth factors, not rounded returns."""
-    n = len(pairs)
-    if n > MAX_PERIODS or any(not isinstance(v,D) or not v.is_finite() or v<=0 for p in pairs for v in p):
+    if not isinstance(pairs,(list,tuple)) or len(pairs)>MAX_PERIODS:
         raise ValueError('invalid bootstrap sample')
+    if any(not isinstance(p,(tuple,list)) or len(p)!=2 or
+           any(not isinstance(v,D) or not v.is_finite() or not D('1e-21')<=v<=D('1e21') for v in p)
+           for p in pairs):
+        raise ValueError('invalid bootstrap sample')
+    pairs=tuple(tuple(p) for p in pairs)
+    n=len(pairs)
+    digest=sha256(json.dumps([[str(a),str(b)] for a,b in pairs],separators=(',',':')).encode()).hexdigest()
     result = dict(status='insufficient_sample', sample_periods=n, minimum_periods=MIN_PERIODS,
                   paths=PATHS, block_periods=BLOCK, seed=SEED, metrics=None,
+                  sample_sha256=digest,live=False,execution_eligible=False,
                   limitations=['Paired circular block resampling of historical test factors only.',
                                'Empirical scenario percentiles, not calibrated confidence intervals or future probabilities.',
                                'Regime changes, parameter selection uncertainty and trading frictions are not modeled.',
@@ -35,6 +44,11 @@ def simulate(pairs):
                 for j in range(min(BLOCK,n-i)):
                     a,b = pairs[(start+j)%n]
                     rule *= a; benchmark *= b
+                    # Any unrepresentable endpoint means the full scenario
+                    # receipt is unavailable. Do not truncate the population.
+                    if max(rule,benchmark)>D('1e16'):
+                        result['status']='magnitude_unavailable'
+                        return result
                     peak = max(peak,rule)
                     dd = max(dd,1-rule/peak)
             returns.append((rule-1)*100)
