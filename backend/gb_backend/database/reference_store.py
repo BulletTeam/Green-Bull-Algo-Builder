@@ -1,10 +1,11 @@
 """Append-only PostgreSQL reference import and exact replay receipts."""
+from copy import deepcopy
 from datetime import datetime,timezone
 import json
 import uuid
 from sqlalchemy import text
 from .reference_plans import (report,digest,canonical,hash_text,session_row,action_row,universe_row,
-    universe_diff,observation_stamp,MAX_ROWS,IST,SEGMENTS)
+    universe_diff,observation_stamp,MAX_ROWS,IST,SEGMENTS,validate_page_scope,action_cursor,universe_cursor)
 from .pg_market import instrument,iso_day
 
 
@@ -81,16 +82,17 @@ def _verify_plan(plan):
             if official:
                 from .reference_plans import calendar_source_review
                 base['source_review']=calendar_source_review(key[1],row.get('source_review'))
-            if base!=row:raise ValueError('invalid calendar row')
+            if canonical(base)!=canonical(row):raise ValueError('invalid calendar row')
     elif kind=="actions":
         if plan["source"]!="reviewed_sqlite_actions":raise ValueError("unexpected action source")
+        validate_page_scope(plan,[(r["report_digest"],r["event_digest"]) for r in rows],action_cursor)
         keys=set()
         for row in rows:
             key=(row["report_digest"],row["event_digest"])
             if key in keys:raise ValueError("duplicate action receipt")
             keys.add(key)
             args=[row[x] for x in ("report_digest","event_digest","source_url","observed_at","symbol","series","ex_day","record_day","purpose")]
-            if action_row(*args,json.dumps(row["categories"]),row["raw_payload"])!=row:
+            if canonical(action_row(*args,json.dumps(row["categories"]),row["raw_payload"]))!=canonical(row):
                 raise ValueError("invalid action row")
     elif kind=="universe":
         snapshot=plan["source"]==SNAPSHOT_SOURCE
@@ -98,7 +100,7 @@ def _verify_plan(plan):
         if snapshot:_snapshot_scope(plan)
         identities={}
         for ins in plan["instruments"]:
-            if instrument(ins["isin"],ins["symbol"])!=ins or ins["instrument_id"] in identities:
+            if canonical(instrument(ins["isin"],ins["symbol"]))!=canonical(ins) or ins["instrument_id"] in identities:
                 raise ValueError("invalid universe identity")
             identities[ins["instrument_id"]]=ins
         keys=set()
@@ -110,11 +112,13 @@ def _verify_plan(plan):
             metadata={k:row.get(k) for k in METADATA_FIELDS[1:4]}
             if not snapshot and any(v is not None for v in metadata.values()):
                 raise ValueError("exchange metadata requires a complete timestamped snapshot")
-            if type(row["active"]) is not bool or universe_row(ins["isin"],row["symbol"],row["name"],
-                    row["series"],row["listed_on"],int(row["active"]),row["observed_day"],**metadata)!=dict(row,**metadata):
+            if type(row["active"]) is not bool or canonical(universe_row(ins["isin"],row["symbol"],row["name"],
+                    row["series"],row["listed_on"],int(row["active"]),row["observed_day"],**metadata))!=canonical(dict(row,**metadata)):
                 raise ValueError("invalid universe evidence")
             if snapshot and ins["symbol"]!=row["symbol"]:raise ValueError("snapshot symbol mismatch")
         if set(identities)!={r["instrument_id"] for r in rows}:raise ValueError("unused universe identity")
+        if not snapshot:
+            validate_page_scope(plan,[(identities[r["instrument_id"]]["isin"],r["observed_day"]) for r in rows],universe_cursor)
     else:raise ValueError("invalid reference kind")
     return info
 
@@ -286,8 +290,12 @@ def _persist_universe_snapshot(c,plan,batch_digest,previous,check):
 
 
 def apply_reference(pool,plan,expected,*,check=lambda:None):
+    if pool.service!="ingest":raise ValueError("reference import scope or digest mismatch")
+    hash_text(expected)
+    # Validate and persist the same isolated plan even if a caller mutates its input.
+    plan=deepcopy(plan)
     info=_verify_plan(plan)
-    if pool.service!="ingest" or expected!=info["sha256"]:
+    if expected!=info["sha256"]:
         raise ValueError("reference import scope or digest mismatch")
     kind=plan["kind"]
     insert,verify=STATEMENTS[kind]
