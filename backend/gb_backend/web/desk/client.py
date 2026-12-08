@@ -210,6 +210,64 @@ async function libraryMutation(path,payload,button){
  }catch(e){if(gen===epoch)$('libraryStatus').textContent=e.message;}
  finally{if(gen===epoch){libraryBusy=false;if(button&&button.isConnected)button.disabled=false;}}
 }
+function savedBacktestPanel(s,row){
+ const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
+ const form=node('form',''),output=node('div','');output.setAttribute('role','status');
+ const input=(label,type,name)=>{const l=node('label',label),v=node('input','');v.type=type;v.name=name;v.required=true;l.append(v);form.append(l);return v;};
+ const first=input('First historical date','date','first'),last=input('Last historical date','date','last');
+ const l=node('label','Stored spot source'),source=node('select','');source.required=true;
+ source.append(new Option('Select source',''),new Option('Legacy GB spot','legacy_gb_spot'),new Option('Upstox spot','upstox_spot'));l.append(source);form.append(l);
+ const run=node('button','Run historical backtest');run.type='submit';
+ form.append(node('p','Exact Upstox archived option contracts · up to 31 calendar days · no order authority'),run);
+ panel.append(form,output);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(run.disabled||!row.isConnected)return;
+  const span=(Date.parse(last.value)-Date.parse(first.value))/86400000;
+  if(!source.value||!Number.isInteger(span)||span<0||span>=31){output.textContent='Select an explicit source and a date window of 1 to 31 days.';return;}
+  const gen=epoch;run.disabled=true;output.textContent='Running saved historical revision…';
+  try{
+   const r=await api('/api/workspace/backtest/saved',{strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash,
+     first:first.value,last:last.value,spot_source:source.value,option_archive:'upstox_option'});
+   if(gen!==epoch||!row.isConnected)return;
+   if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
+      r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
+      !r.result||!r.dataset||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   const a=r.result.stats?.all||{},d=r.dataset,meta=r.result.meta||{};
+   const shown=v=>v==null?'Unavailable':String(v);
+   output.replaceChildren(node('h4','Historical simulation · not a live certification'),
+    node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
+    node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
+    node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
+   if(meta.skipped&&Object.keys(meta.skipped).length)output.append(node('p','Skipped observations: '+JSON.stringify(meta.skipped)));
+   const tradeHost=node('div',''),pager=node('div','');let offset=0;
+   const paint=()=>{
+    tradeHost.replaceChildren();pager.replaceChildren();
+    const rows=r.result.trades.slice(offset,offset+25);
+    if(!rows.length){tradeHost.append(node('p','No simulated trades in this window.'));return;}
+    labTable(tradeHost,['Date','Entry','Exit','Contract','Qty','Net ₹','Liquidity'],rows.map(t=>[
+      shown(t.date),shown(t.in),shown(t.out),shown(t.side),shown(t.qty),shown(t.net),
+      t.basket?'Per-leg evidence':shown(t.liquidity?.state)]));
+    for(const t of rows){if(!t.basket||!Array.isArray(t.legs))continue;
+     const legs=node('details','');legs.append(node('summary','Basket '+shown(t.date)+' '+shown(t.in)));
+     labTable(legs,['Leg','Strike','Expiry','Entry','Exit','Qty','Liquidity'],t.legs.map(k=>[
+       [k.act,k.opt].join(' '),shown(k.strike),shown(k.expiry),shown(k.entry),shown(k.exit),shown(k.qty),shown(k.liquidity?.state)]));tradeHost.append(legs);}
+    pager.append(node('span',(offset+1)+'–'+(offset+rows.length)+' / '+r.result.trades.length));
+    for(const [label,delta] of [['Previous trades',-25],['Next trades',25]]){const btn=node('button',label);btn.type='button';btn.disabled=offset+delta<0||offset+delta>=r.result.trades.length;btn.onclick=()=>{offset+=delta;paint();};pager.append(btn);}
+   };
+   paint();output.append(tradeHost,pager);
+   for(const note of r.limitations||[])output.append(node('p',String(note)));
+  }catch(error){if(gen===epoch&&row.isConnected)output.textContent='Backtest unavailable: '+error.message;}
+  finally{if(gen===epoch&&row.isConnected)run.disabled=false;}
+ };
+ return panel;
+}
+function selectSavedTradingRevision(s){
+ const index=tradingTemplates.findIndex(t=>t.strategy_id===s.strategy_id&&t.snapshot_hash===s.snapshot_hash);
+ if(index<0){$('libraryStatus').textContent='This revision is not an eligible trading template.';return;}
+ $('tradingTemplate').value=String(index+1);updateTradingStart();
+ const link=document.querySelector('#deskNavigation a[href="#deskPaper"]');if(link)link.click();
+ $('tradingTemplate').focus();
+}
 function renderStrategyLibrary(result,templates){
  const items=$('libraryItems'),archive=$('libraryArchived');items.replaceChildren();archive.replaceChildren();
  if(!result.items.length)items.append(node('p','No saved strategies. Save exported settings or import a public code.'));
@@ -255,7 +313,12 @@ function renderStrategyLibrary(result,templates){
    }catch(e){if(gen===epoch&&row.isConnected)detail.textContent=e.message;}
    finally{if(gen===epoch&&row.isConnected)review.disabled=false;}
   };
-  row.append(copy,toggle,load,review,remove,detail);items.append(row);
+  const choose=node('button','Select for Paper / Live');choose.type='button';
+  choose.onclick=()=>{if(row.isConnected)selectSavedTradingRevision(s);};
+  row.append(copy,toggle,load,review,remove,choose,detail);
+  if(['N50','BN','SEN','FIN'].includes(s.instrument))row.append(savedBacktestPanel(s,row));
+  else row.append(node('p','Central index-option backtest unavailable for this instrument.'));
+  items.append(row);
  }
  if(result.truncated)items.append(node('p','Showing the latest 100 saved strategies.'));
  const legacy=templates;
