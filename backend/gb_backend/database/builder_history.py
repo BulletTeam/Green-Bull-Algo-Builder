@@ -10,7 +10,8 @@ from pathlib import Path
 import sys
 
 from sqlalchemy import text
-from .pg_index_minutes import INSTRUMENTS, SOURCES, EPOCH
+from .pg_index_minutes import INSTRUMENTS, SOURCES, EPOCH, checked_archive_rows
+from .derivative_quality import actual_count
 from .derivative_plans import IST, WALL_EPOCH, completed_range, wall_bounds, epoch_bounds
 from .derivative_identity import verify_identity
 from .derivative_reader import series_row
@@ -46,6 +47,7 @@ def _spot_rows(c,scope,first,last):
         FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
         AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT :cap""",
         instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,cap=cap+1).mappings().all()
+    rows=checked_archive_rows(rows,lo,hi)
     if len(rows)>cap or any(not 555<=r["minute"]%1440<930 for r in rows):
         raise ValueError("historical window includes unsupported non-nominal session minutes")
     return [dict(r) for r in rows]
@@ -81,12 +83,16 @@ def _option_rows(c,scope,first,last):
         ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,cap=MAX_OPTION_ROWS+1).mappings().all()
     if len(rows)>MAX_OPTION_ROWS:raise ValueError("historical option candle budget exceeded")
     previous=None
+    identities={r["series_id"] for r in contracts}
     for r in rows:
+        if r["series_id"] not in identities or type(r["ts"]) is not int or not lo<=r["ts"]<hi:
+            raise ValueError("option observation outside requested archive scope")
         local=datetime.fromtimestamp(r["ts"],IST)
         identity=(r["series_id"],r["ts"])
-        if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
+        if (r["revision_epoch"]!=0 or (previous is not None and identity<=previous) or local.second or local.microsecond
                 or local.date()!=r["trade_day"] or not 555<=local.hour*60+local.minute<930):
             raise ValueError("unsupported exact archived option observation")
+        actual_count(r,"volume");actual_count(r,"oi")
         previous=identity
     return contracts,[dict(r) for r in rows]
 
@@ -110,6 +116,7 @@ def read_dataset(pool,body,*,today=None):
     receipt=dict(scope=scope,spot_rows=len(spot),option_contracts=len(contracts),option_rows=len(options),
                  state="no_spot_history" if not spot else "no_option_history" if scope["option_archive"] and not options else "stored_history",
                  dataset_sha256=digest(data),spot_volume_unknown=sum(r["volume"] is None for r in spot),
+                 spot_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in spot),
                  option_volume_unknown=sum(r["volume"] is None or r["volume_zero_ambiguous"] for r in options),
                  option_oi_unknown=sum(r["oi"] is None or r["oi_zero_ambiguous"] for r in options),
                  option_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in options),
@@ -120,8 +127,9 @@ def read_dataset(pool,body,*,today=None):
 
 def engine_count(value,ambiguous=False):
     # Do not round bigint volume/OI or encode unknown as observed zero.
-    if value is None or ambiguous or value>MAX_EXACT_FLOAT_INT:return float("nan")
-    return float(value)
+    count=actual_count({"volume":value,"volume_zero_ambiguous":ambiguous},"volume")
+    if count is None or count>MAX_EXACT_FLOAT_INT:return float("nan")
+    return float(count)
 
 
 def builder_input(data,engine):
