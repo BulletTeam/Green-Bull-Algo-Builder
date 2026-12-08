@@ -5,6 +5,8 @@ import datetime as dt
 import hashlib
 import io
 import os
+import re
+from decimal import Decimal, InvalidOperation
 import sqlite3
 import zipfile
 from contextlib import closing
@@ -17,29 +19,43 @@ FIELDS={'TradDt','Src','ISIN','TckrSymb','SctySrs','OpnPric','HghPric','LwPric',
 
 
 def read_report(path):
-    if path.stat().st_size>MAX_BYTES: raise ValueError('report too large')
+    path=Path(path)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX_BYTES: raise ValueError('unsafe or oversized report')
     if path.suffix.lower()=='.zip':
         with zipfile.ZipFile(path) as z:
             files=[x for x in z.infolist() if not x.is_dir()]
             if len(files)!=1 or not files[0].filename.lower().endswith('.csv') or files[0].file_size>MAX_BYTES: raise ValueError('invalid report archive')
-            return z.read(files[0])
-    return path.read_bytes()
+            with z.open(files[0]) as source:raw=source.read(MAX_BYTES+1)
+    else:
+        with path.open('rb') as source:raw=source.read(MAX_BYTES+1)
+    if len(raw)>MAX_BYTES:raise ValueError('report too large')
+    return raw
 
 
 def parse(raw, exchange, day):
     if exchange not in ('NSE','BSE'): raise ValueError('invalid exchange')
-    hi=(dt.date.fromisoformat(day)+dt.timedelta(days=1)).isoformat()
+    if not isinstance(raw,bytes) or not 0<len(raw)<=MAX_BYTES:raise ValueError('invalid report size')
+    first=dt.date.fromisoformat(day)
+    if first.isoformat()!=day:raise ValueError('invalid report date')
+    hi=(first+dt.timedelta(days=1)).isoformat()
     reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig')))
-    if not FIELDS<=set(reader.fieldnames or []): raise ValueError('UDiFF headers missing')
+    if not FIELDS<=set(reader.fieldnames or []) or len(reader.fieldnames)!=len(set(reader.fieldnames)):
+        raise ValueError('UDiFF headers missing or duplicated')
     result=[]; seen=set(); skipped=0
     for r in reader:
+        if None in r or any(r.get(k) is None for k in FIELDS):raise ValueError('invalid report row shape')
         if r['TradDt'].strip()!=day or r['Src'].strip()!=exchange: raise ValueError('report identity mismatch')
         isin=r['ISIN'].strip(); series=r['SctySrs'].strip(); sym=r['TckrSymb'].strip()
-        if len(isin)!=12 or not isin.isalnum() or not sym or not series: skipped+=1; continue
+        if not re.fullmatch(r'[A-Z0-9]{12}',isin) or not sym or len(sym)>80 or not series or len(series)>16: skipped+=1; continue
         try:
-            values=[float(r[k]) for k in ('OpnPric','HghPric','LwPric','ClsPric','TtlTradgVol')]
-            _,o,h,l,c,v,_=candle((day,*values,None),day,hi)
-        except (ValueError,TypeError): skipped+=1; continue
+            values=[float(r[k]) for k in ('OpnPric','HghPric','LwPric','ClsPric')]
+            raw_volume=r['TtlTradgVol'].strip()
+            volume=Decimal(raw_volume) if 0<len(raw_volume)<=64 else Decimal('NaN')
+            # This legacy REAL column must never round an exact exchange count.
+            if not volume.is_finite() or not 0<=volume<=2**53-1 or volume!=volume.to_integral_value():
+                raise ValueError('invalid or precision-limited exchange volume')
+            _,o,h,l,c,v,_=candle((day,*values,int(volume),None),day,hi)
+        except (ValueError,TypeError,InvalidOperation): skipped+=1; continue
         key=(isin,sym,series)
         if key in seen: raise ValueError('duplicate security series')
         seen.add(key); result.append((exchange,day,isin,sym,series,o,h,l,c,v))
