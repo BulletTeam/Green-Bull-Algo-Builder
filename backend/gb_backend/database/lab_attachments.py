@@ -78,8 +78,17 @@ def validate_upload(body):
                 size_bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
 
 
+def verified_content(row):
+    raw=bytes(row["content"])
+    if not 1<=len(raw)<=MAX_BYTES or len(raw)!=row["size_bytes"] or hashlib.sha256(raw).hexdigest()!=row["sha256"]:
+        raise RuntimeError("attachment integrity mismatch")
+    return raw
+
+
 def public(row):
-    result=dict(row)
+    # Explicit metadata projection prevents a query change from exposing bytes
+    # or adding internal owner identifiers to a downloadable receipt.
+    result={key:row[key] for key in (part.strip() for part in COLUMNS.split(","))}
     for key in ("attachment_id","project_id","lab_id","panel_id"):
         result[key]=str(result[key]) if result[key] is not None else None
     result["created_at"]=result["created_at"].isoformat()
@@ -101,10 +110,12 @@ class AttachmentMixin:
         data=validate_upload(body)
         with self.workspace(token) as (c,owner):
             q(c,"SELECT pg_advisory_xact_lock(hashtextextended(:u,:lock))",u=str(owner),lock=LOCK)
-            old=q(c,"SELECT "+COLUMNS+" FROM gb_private.lab_attachments WHERE owner_id=:u AND attachment_id=:a",
+            old=q(c,"SELECT "+COLUMNS+",content FROM gb_private.lab_attachments WHERE owner_id=:u AND attachment_id=:a",
                   u=owner,a=data["attachment_id"]).mappings().first()
             if old:
                 if any(old[key]!=data[key] for key in data if key!="content"):
+                    raise Denied("stale_or_missing")
+                if verified_content(old)!=data["content"]:
                     raise Denied("stale_or_missing")
                 return public(old)
             if data["project_id"] is None:
@@ -138,8 +149,8 @@ class AttachmentMixin:
             rows=q(c,"SELECT "+COLUMNS+""" FROM gb_private.lab_attachments
                 WHERE owner_id=:u AND project_id IS NOT DISTINCT FROM CAST(:project_id AS uuid)
                     AND lab_id=:lab_id AND panel_id=:panel_id
-                ORDER BY created_at DESC,attachment_id LIMIT 65""",u=owner,**selected).mappings().all()
-            if len(rows)>MAX_OWNER_FILES:raise RuntimeError("attachment quota invariant violated")
+                ORDER BY created_at DESC,attachment_id LIMIT 9""",u=owner,**selected).mappings().all()
+            if len(rows)>MAX_PANEL_FILES:raise RuntimeError("attachment panel quota invariant violated")
         return dict(items=[public(row) for row in rows])
 
     def read_lab_attachment(self,token,body):
@@ -149,10 +160,8 @@ class AttachmentMixin:
             row=q(c,"SELECT "+COLUMNS+""",content FROM gb_private.lab_attachments
                 WHERE owner_id=:u AND attachment_id=:a""",u=owner,a=attachment).mappings().first()
             if row is None:raise Denied("not_found")
-            raw=bytes(row["content"])
-            if len(raw)!=row["size_bytes"] or hashlib.sha256(raw).hexdigest()!=row["sha256"]:
-                raise RuntimeError("attachment integrity mismatch")
-            meta=public({k:v for k,v in row.items() if k!="content"})
+            raw=verified_content(row)
+            meta=public(row)
             return dict(meta,data=base64.b64encode(raw).decode("ascii"),download_only=True)
 
     def delete_lab_attachment(self,token,body):
