@@ -557,6 +557,8 @@ class LiveReconciliation:
             raise ValueError("invalid reconciliation interval")
         self.auth=auth
         self.interval=interval
+        if clock is not None and not callable(clock):raise ValueError("invalid recovery clock")
+        if owner_page is not None and not callable(owner_page):raise ValueError("invalid owner page loader")
         self.clock=clock or (lambda:datetime.now(timezone.utc))
         self.owner_page=owner_page or self._active_page
         if (any(type(v) is not bool for v in (reconcile_live,recover_paper,review_live))
@@ -588,15 +590,26 @@ class LiveReconciliation:
                 WHERE active AND (CAST(:after AS uuid) IS NULL OR uid>CAST(:after AS uuid))
                 ORDER BY uid LIMIT 16"""),dict(after=after)).scalars())
 
+    def _now(self):
+        now=self.clock()
+        if not isinstance(now,datetime) or now.utcoffset() is None:
+            raise ValueError("timezone-aware recovery clock required")
+        return now
+
+    def _validate_owners(self,owners):
+        if (not isinstance(owners,(list,tuple)) or len(owners)>16
+                or any(not isinstance(u,UUID) for u in owners)
+                or len(set(owners))!=len(owners)):
+            raise ValueError("invalid recovery owner page")
+        return owners
+
     def cycle(self):
         """At most 16 scoped owner reads and one provider observation.
 
         Rotate owners and attempts, including failures; no immediate retry of
         the same reference, no locks or identity transactions during I/O.
         """
-        now=self.clock()
-        if not isinstance(now,datetime) or now.tzinfo is None:
-            raise ValueError("timezone-aware reconciliation clock required")
+        now=self._now()
         day=now.astimezone(IST).date()
         if day!=self.day:
             self.day=day;self.attempt_cursors.clear();self.owner_cursor=None
@@ -604,8 +617,7 @@ class LiveReconciliation:
         if not owners and self.owner_cursor is not None:
             self.owner_cursor=None
             owners=self.owner_page(None)
-        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):
-            raise ValueError("invalid reconciliation owner page")
+        owners=self._validate_owners(owners)
         for owner in owners:
             if self.stop.is_set():return "stopped"
             self.owner_cursor=owner
@@ -615,6 +627,8 @@ class LiveReconciliation:
             except Denied:
                 continue
             if item is None:continue
+            if not isinstance(item,dict) or any(not isinstance(item.get(k),UUID) for k in ("run_id","attempt_id")):
+                raise ValueError("invalid pending live attempt identity")
             # Bound process-only cursors; database stays authoritative.
             if len(self.attempt_cursors)>=1024 and owner not in self.attempt_cursors:
                 self.attempt_cursors.pop(next(iter(self.attempt_cursors)))
@@ -631,9 +645,7 @@ class LiveReconciliation:
         """At most one expired Paper run per cycle. Existing evaluator performs
         all same-day, dataset digest, exact route, gap and CAS checks."""
         from gb_backend.strategy.pg_paper_checkpoints import next_expired_paper_run
-        now=self.clock()
-        if not isinstance(now,datetime) or now.utcoffset() is None:
-            raise ValueError("timezone-aware recovery clock required")
+        now=self._now()
         day=now.astimezone(IST).date()
         if day!=self.paper_day:
             self.paper_day=day;self.paper_run_cursors.clear();self.paper_cursor=None
@@ -641,8 +653,7 @@ class LiveReconciliation:
         if not owners and self.paper_cursor is not None:
             self.paper_cursor=None
             owners=self.owner_page(None)
-        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):
-            raise ValueError("invalid recovery owner page")
+        owners=self._validate_owners(owners)
         for owner in owners:
             if self.stop.is_set():return "stopped"
             self.paper_cursor=owner
@@ -652,6 +663,9 @@ class LiveReconciliation:
             except Denied:
                 continue
             if item is None:continue
+            if (not isinstance(item,dict) or not isinstance(item.get("run_id"),UUID)
+                    or type(item.get("version")) is not int or item["version"]<0):
+                raise ValueError("invalid expired paper run identity")
             # Advance even on failure: one unavailable pinned broker or
             # dataset must not starve the owner's other expired workers.
             if len(self.paper_run_cursors)>=1024 and owner not in self.paper_run_cursors:
@@ -665,9 +679,7 @@ class LiveReconciliation:
 
     def review_cycle(self):
         """At most one same-day settled run review; no order staging/dispatch."""
-        now=self.clock()
-        if not isinstance(now,datetime) or now.utcoffset() is None:
-            raise ValueError("timezone-aware review clock required")
+        now=self._now()
         local=now.astimezone(IST);day=local.date()
         if not 555<local.hour*60+local.minute<=930:return "outside_regular_session"
         if day!=self.review_day:
@@ -675,8 +687,7 @@ class LiveReconciliation:
         owners=self.owner_page(self.review_cursor)
         if not owners and self.review_cursor is not None:
             self.review_cursor=None;owners=self.owner_page(None)
-        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):
-            raise ValueError("invalid review owner page")
+        owners=self._validate_owners(owners)
         for owner in owners:
             if self.stop.is_set():return "stopped"
             self.review_cursor=owner
@@ -703,14 +714,14 @@ class LiveReconciliation:
     def active_cycle(self):
         from .live_dispatch import live_runtime_available
         if not self.active_execution or not live_runtime_available(self.auth):return "disabled"
-        now=self.clock();local=now.astimezone(IST);day=local.date()
+        now=self._now();local=now.astimezone(IST);day=local.date()
         if day!=self.active_day:
             self.active_day=day;self.active_cursor=None;self.active_run_cursors.clear()
         if not 555<local.hour*60+local.minute<930:return "outside_regular_session"
         owners=self.owner_page(self.active_cursor)
         if not owners and self.active_cursor is not None:
             self.active_cursor=None;owners=self.owner_page(None)
-        if len(owners)>16 or any(not isinstance(u,UUID) for u in owners):raise ValueError("invalid active owner page")
+        owners=self._validate_owners(owners)
         for owner in owners:
             if self.stop.is_set():return "stopped"
             self.active_cursor=owner

@@ -109,12 +109,41 @@ def exercise_browser(pools,directory,root):
             page.locator("#libraryRefresh").click()
             strategy=page.locator("#libraryItems article").filter(has_text="BROWSER STRATEGY")
             expect(strategy).to_contain_text("Private")
-            code=strategy.locator("p").inner_text().split(": ")[1]
+            code=strategy.locator("p").first.inner_text().split(": ")[1]
             assert len(code)==24 and code.isdigit()
             page.once("dialog",lambda d:d.accept())
             strategy.get_by_role("button",name="Make public").click()
             expect(strategy).to_contain_text("Public")
             expect(page.locator("#tradingTemplate")).to_contain_text("BROWSER STRATEGY")
+            # Browser-only result fixture; actual owner/RLS and engine tests are
+            # in pg_workspace_ci and test_builder_history. Never contact a broker.
+            saved=page.evaluate("async()=> (await api('/api/workspace/strategies')).items.find(s=>s.name==='BROWSER STRATEGY')")
+            requests_backtest=[]
+            def historical_fixture(route):
+                body=route.request.post_data_json
+                requests_backtest.append(body)
+                route.fulfill(json=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                    instrument="N50",backtest_performed=True,execution_eligible=False,live_orders_enabled=False,
+                    dataset=dict(spot_rows=375,option_rows=750),
+                    result=dict(stats=dict(all=dict(n=1,net=40,win=100,dd=0)),meta=dict(days=1,skipped={}),
+                        trades=[dict(date="2026-11-26",**{"in":"09:30","out":"10:00"},side="BUY CE",qty=65,net=40,
+                                     liquidity=dict(state="unknown"))]),limitations=["Historical only"]))
+            page.route("**/api/workspace/backtest/saved",historical_fixture)
+            strategy.get_by_text("Backtest saved revision",exact=True).click()
+            strategy.get_by_label("First historical date").fill("2026-11-26")
+            strategy.get_by_label("Last historical date").fill("2026-11-27")
+            strategy.get_by_label("Stored spot source").select_option("legacy_gb_spot")
+            strategy.get_by_role("button",name="Run historical backtest").click()
+            expect(strategy).to_contain_text("Historical simulation · not a live certification")
+            expect(strategy).to_contain_text("Trades 1 · Net ₹40")
+            expect(strategy).to_contain_text("unknown")
+            assert requests_backtest==[dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                first="2026-11-26",last="2026-11-27",spot_source="legacy_gb_spot",option_archive="upstox_option")]
+            page.unroute("**/api/workspace/backtest/saved")
+            strategy.get_by_role("button",name="Select for Paper / Live").click()
+            assert page.evaluate("location.hash")=="#deskPaper"
+            expect(page.locator("#tradingTemplate option:checked")).to_contain_text("BROWSER STRATEGY")
+            expect(page.locator("#tradingMode")).to_have_value("paper")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_role("link",name="Data routing",exact=True).click()
             assert page.evaluate("location.hash")=="#deskRouting"

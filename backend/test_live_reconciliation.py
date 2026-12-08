@@ -334,3 +334,34 @@ class TestLiveReconciliation(unittest.TestCase):
             self.assertTrue(live_runtime_available(self.auth))
             self.assertEqual(worker.active_cycle(),"processed")
             drive.assert_called_once_with(self.auth,self.a,self.run)
+
+    def test_invalid_recovery_clock_and_owner_page_fail_before_io(self):
+        self.worker.clock=lambda:datetime(2026,12,4,5)
+        with self.assertRaises(ValueError):self.worker.cycle()
+        with self.assertRaises(ValueError):self.worker.paper_cycle()
+        with self.assertRaises(ValueError):self.worker.review_cycle()
+        self.worker.clock=lambda:datetime(2026,12,4,5,tzinfo=timezone.utc)
+        for owners in ([self.a,self.a],["bad"],[uuid4() for _ in range(17)],42):
+            self.worker.owner_page=lambda after,owners=owners:owners
+            with self.subTest(owners=owners),self.assertRaises(ValueError):self.worker.cycle()
+        self.auth.reconcile_saved_live_attempt.assert_not_called()
+
+    def test_malformed_pending_attempt_and_paper_version_never_reach_worker(self):
+        with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",
+                   return_value=dict(run_id=self.run,attempt_id="not-uuid")):
+            with self.assertRaises(ValueError):self.worker.cycle()
+        self.auth.reconcile_saved_live_attempt.assert_not_called()
+        self.auth.recover_saved_paper_run=Mock()
+        with patch("gb_backend.strategy.pg_paper_checkpoints.next_expired_paper_run",
+                   return_value=dict(run_id=self.run,version=True)):
+            with self.assertRaises(ValueError):self.worker.paper_cycle()
+        self.auth.recover_saved_paper_run.assert_not_called()
+
+    def test_active_cycle_rejects_naive_clock_without_broker_call(self):
+        worker=LiveReconciliation(self.auth,clock=lambda:datetime(2026,12,4,5),
+            owner_page=lambda after:[self.a],review_live=True,full_review=True,active_execution=True)
+        with patch("gb_backend.execution.live_dispatch.live_runtime_available",return_value=True), \
+                patch("gb_backend.execution.live_reconciliation.drive_active_live_run") as drive:
+            with self.assertRaises(ValueError):worker.active_cycle()
+            drive.assert_not_called()
+

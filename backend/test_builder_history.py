@@ -59,5 +59,55 @@ class BuilderHistoryTests(unittest.TestCase):
             h.builder_input(dict(raw,spot=[]),gb)
 
 
+class SavedBacktestTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.patch=patch
+        self.pool=object()
+        self.saved=dict(strategy_id="saved",snapshot_hash="a"*64,instrument="N50",
+                        settings=dict(general=dict(tf=1,win_from="09:20",win_to="09:30",sqoff="09:35"),
+                                      ind={},cases=[dict(trigger="time",entry_time="09:20",entry=[],exit=[])]))
+        self.minute=(date.fromisoformat(FIRST)-EPOCH).days*1440+555
+        ts,_=wall_timestamp(self.minute)
+        self.contract=dict(series_id="a"*64,expiry=LAST,option_type="CE",strike="24000",lot_size=65)
+        self.raw=dict(scope=BASE,
+            spot=[dict(minute=self.minute+i,open="24000",high="24002",low="23998",close="24001",volume=100)
+                  for i in range(375)],
+            contracts=[self.contract],
+            options=[dict(series_id="a"*64,ts=ts+i*60,open="100",high="101",low="99",close="100",
+                          volume=1000,oi=1000,volume_zero_ambiguous=False,oi_zero_ambiguous=False)
+                     for i in range(375)])
+        self.receipt=dict(state="stored_history",dataset_sha256="b"*64)
+
+    def run_fixture(self):
+        with self.patch.object(h,"read_dataset",return_value=(self.raw,self.receipt)):
+            return h.run_saved_backtest(self.pool,self.saved,BASE,today=TODAY)
+
+    def test_actual_builder_backtest_and_restored_engine_state(self):
+        previous=gb.BASE_TF
+        old_src=dict(gb.SRC_CACHE)
+        old_adv=dict(gb.ADV_CACHE)
+        result=self.run_fixture()
+        self.assertTrue(result["backtest_performed"])
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["coverage_verified"])
+        self.assertEqual(result["dataset"]["dataset_sha256"],"b"*64)
+        self.assertEqual(result["snapshot_hash"],"a"*64)
+        self.assertGreater(len(result["result"]["trades"]),0)
+        self.assertEqual(result["result"]["trades"][0]["lot_size"],65)
+        self.assertEqual(gb.BASE_TF,previous)
+        self.assertEqual(gb.SRC_CACHE.keys(),old_src.keys())
+        self.assertEqual(gb.ADV_CACHE.keys(),old_adv.keys())
+
+    def test_missing_lot_and_mismatched_revision_scope_rejected(self):
+        self.contract["lot_size"]=None
+        with self.assertRaisesRegex(ValueError,"contract lots"):
+            self.run_fixture()
+        with self.assertRaisesRegex(ValueError,"instrument differs"):
+            h.run_saved_backtest(self.pool,dict(self.saved,instrument="BN"),BASE,today=TODAY)
+        with self.assertRaisesRegex(ValueError,"exact archived"):
+            h.run_saved_backtest(self.pool,self.saved,dict(BASE,option_archive=None),today=TODAY)
+
+
 if __name__=="__main__":
     unittest.main()
