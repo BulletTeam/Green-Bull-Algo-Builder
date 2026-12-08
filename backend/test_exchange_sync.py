@@ -61,4 +61,35 @@ class Tests(unittest.TestCase):
         with patch.object(m.eod,'MAX_BYTES',5):
             with self.assertRaisesRegex(ValueError,'too large'): m.download(s,'nse_eod',DAY)
 
+    def test_delivery_exact_counts_and_zero_volume_ratio(self):
+        for raw in (DELIVERY.replace(b'100, 40, 40',b'9223372036854775808, 40, 40'),
+                    DELIVERY.replace(b'100, 40, 40',b'0, 0, 1'),
+                    DELIVERY.replace(b'DELIV_PER\n',b'DELIV_PER, DELIV_PER\n'),
+                    DELIVERY.replace(b'100, 40, 40',b'100, 40, 40, extra')):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                m.import_delivery(self.c,raw,DAY)
+        self.assertEqual(self.c.execute('select count(*) from delivery').fetchone()[0],0)
+        exact=DELIVERY.replace(b'100, 40, 40',b'9007199254740993, -, -')
+        m.import_delivery(self.c,exact,DAY)
+        self.assertEqual(self.c.execute("select volume from delivery where symbol='ABC'").fetchone()[0],9007199254740993)
+
+    def test_reserve_rechecked_after_download_without_state_change(self):
+        self.plan(('nse_eod',))
+        fetch=MagicMock(return_value=report())
+        space=MagicMock(side_effect=[True,False])
+        m.run(self.c,fetch,space,clock=lambda:1000,delay=0)
+        fetch.assert_called_once()
+        self.assertEqual(self.c.execute('select status,attempts from report_jobs').fetchone(),('pending',0))
+        self.assertEqual(self.c.execute('select count(*) from reports').fetchone()[0],0)
+
+    def test_invalid_report_budget_never_calls_fetch(self):
+        self.plan(('nse_eod',));fetch=MagicMock()
+        for kwargs in (dict(limit=True),dict(limit=101),dict(delay=float('nan')),dict(delay=-1)):
+            with self.subTest(kwargs=kwargs),self.assertRaises(ValueError):
+                m.run(self.c,fetch,lambda:True,**kwargs)
+        fetch.assert_not_called()
+        for kinds,lo,hi in (([],DAY,'2026-12-01'),(('nse_eod','nse_eod'),DAY,'2026-12-01'),
+                            (('nse_eod',),'2024-01-01','2026-12-01')):
+            with self.assertRaises(ValueError):m.plan(self.c,kinds,lo,hi)
+
 if __name__=='__main__': unittest.main()
