@@ -1,10 +1,11 @@
 """Set-based immutable PostgreSQL import for bounded derivative archive plans."""
+from copy import deepcopy
 from sqlalchemy import text
 
 from .derivative_plans import verify_plan,verify_future_contract_evidence
 from gb_backend.brokers.dhan.dhan_manifest import future_terms
 from datetime import datetime,timezone
-from .reference_plans import canonical
+from .reference_plans import canonical,hash_text
 
 LOCK=573418684
 CHUNK=250
@@ -104,8 +105,13 @@ def _verify_retained_future_contract(c,identity,entries):
 
 
 def apply_plan(pool,plan,expected):
+    if pool.service!="ingest":raise ValueError("derivative import role mismatch")
+    hash_text(expected)
+    # The verified digest must describe the exact values subsequently written,
+    # even when the caller still owns a mutable import-plan object.
+    plan=deepcopy(plan)
     info=verify_plan(plan)
-    if pool.service!="ingest" or expected!=info["sha256"]:
+    if expected!=info["sha256"]:
         raise ValueError("derivative import digest or role mismatch")
     identity=plan["identity"];sid=identity["series_id"]
     with pool.transaction() as c:
@@ -129,7 +135,6 @@ def apply_plan(pool,plan,expected):
 
 def batch_receipt(pool,digest):
     """Read the original stored receipt, never the mutable SQLite archive."""
-    from .reference_plans import hash_text
     hash_text(digest)
     if pool.service!="reader":raise ValueError("reader service required")
     with pool.transaction() as c:
@@ -137,4 +142,4 @@ def batch_receipt(pool,digest):
                   source_scope,imported_at FROM gb_market.derivative_batches WHERE digest=:d""",d=digest).mappings().one_or_none()
     if r is None:raise ValueError("unknown derivative batch")
     return dict(r,first_day=r["first_day"].isoformat(),last_day=r["last_day"].isoformat(),
-                imported_at=r["imported_at"].isoformat(),live=False,coverage_verified=False)
+                imported_at=r["imported_at"].isoformat(),live=False,execution_eligible=False,coverage_verified=False)
