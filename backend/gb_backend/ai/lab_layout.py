@@ -249,7 +249,7 @@ def _portfolio_histories(members,results):
             raise ValueError("invalid portfolio evidence")
         # Internally filtered benchmark histories contain bars only; when
         # identity metadata is supplied, it must match the selected member.
-        if any(k in result for k in ("exchange","symbol")) and (result.get("exchange"),result.get("symbol"))!=(member["exchange"],member["symbol"]):
+        if any(k in result and result[k]!=member[k] for k in ("exchange","symbol")):
             raise ValueError("portfolio evidence identity mismatch")
         if any(k in result and result[k] is not None and result[k] is not False for k in ("live","execution_eligible")):
             raise ValueError("invalid portfolio evidence scope")
