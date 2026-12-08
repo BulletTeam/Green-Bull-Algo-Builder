@@ -115,3 +115,112 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.e.close())
         with self.assertRaises(FeedError):
             self.e.start_groww(self.key,REV,INSTR,lambda _:None)
+
+    def reconnect(self,hook,**options):
+        opened=[]; dispatched=[]
+        def factory(_):
+            opened.append(1)
+            feed=Feed([(T,100),ConnectionError()]) if len(opened)==1 else Feed([(T+3000,200)])
+            return feed,lambda:None
+        settings=dict(poll_ms=50,retry_ms=100,wall_clock=lambda:T+3000,max_age_ms=10000,
+                      strategy_handlers={'read_only':lambda rows:dispatched.extend(rows)},
+                      backfill=hook,backfill_max_buckets=2)
+        settings.update(options)
+        self.assertTrue(self.e.start_groww(self.key,REV,INSTR,factory,**settings))
+        def recovered_chart():
+            chart=self.chart()
+            return chart if chart and chart['generation']==2 and chart['gaps']['items'] else None
+        self.assertTrue(until(recovered_chart))
+        return recovered_chart(),dispatched
+
+    @staticmethod
+    def historical_rows(request):
+        return [dict(start_ms=t,interval_ms=request['interval_ms'],segment=request['segment'],
+                     token=request['token'],source='authorized_history_fixture',evidence_id=str(t),
+                     open='101',high='104',low='99',close='103')
+                for t in range(request['start_ms'],request['end_ms'],request['interval_ms'])]
+
+    def test_backfill_exact_chart_only(self):
+        requests=[]
+        def hook(**request):
+            requests.append(request)
+            return self.historical_rows(request)
+        chart,dispatched=self.reconnect(hook)
+        self.assertEqual(len(requests),1)
+        self.assertEqual((requests[0]['start_ms'],requests[0]['end_ms'],requests[0]['limit']),
+                         (T+1000,T+3000,2))
+        self.assertEqual([b['start_ms'] for b in chart['closed']],[T+1000,T+2000])
+        self.assertTrue(all(b['backfilled'] and not b['execution_eligible'] for b in chart['closed']))
+        self.assertTrue(chart['gaps']['backfill_applied'])
+        self.assertFalse(chart['gaps']['continuity_verified'])
+        self.assertEqual(chart['gaps']['items'][0]['backfill_status'],'filled')
+        self.assertEqual(self.e.latest(self.key,REV,'nse_cm','2885',60000)['ltp'],'200')
+        self.assertTrue(until(lambda:any(r['ltp']=='200' for r in dispatched)))
+        self.assertTrue(all(r['ltp'] in ('100','200') for r in dispatched))
+
+    def test_backfill_limits_skip_provider(self):
+        calls=[]
+        chart,_=self.reconnect(lambda **r:calls.append(r),backfill_max_buckets=1)
+        self.assertEqual(calls,[])
+        self.assertEqual(chart['closed'],[])
+        self.assertEqual(chart['gaps']['items'][0]['backfill_reason'],'limit_exceeded')
+        self.assertFalse(chart['gaps']['backfill_applied'])
+
+    def test_backfill_time_span_limit(self):
+        calls=[]
+        chart,_=self.reconnect(lambda **r:calls.append(r),backfill_max_span_ms=1000)
+        self.assertEqual(calls,[])
+        self.assertEqual(chart['gaps']['items'][0]['backfill_reason'],'limit_exceeded')
+
+    def test_backfill_empty_and_failure(self):
+        def fail(**_):raise ConnectionError('private provider detail')
+        for hook,reason in ((lambda **_:[],'provider_empty'),(fail,'provider_failed')):
+            with self.subTest(reason=reason):
+                chart,_=self.reconnect(hook)
+                self.assertEqual(chart['closed'],[])
+                self.assertEqual(chart['gaps']['items'][0]['backfill_reason'],reason)
+                self.assertFalse(chart['gaps']['backfill_applied'])
+                self.assertTrue(self.e.stop(self.key,REV))
+
+    def test_backfill_timeout_disregards_late_results(self):
+        release=Event(); returned=Event()
+        self.addCleanup(release.set)
+        def hook(**request):
+            release.wait(3)
+            try:return self.historical_rows(request)
+            finally:returned.set()
+        chart,_=self.reconnect(hook,backfill_timeout_ms=25)
+        self.assertEqual(chart['gaps']['items'][0]['backfill_reason'],'timeout')
+        self.assertEqual(chart['closed'],[])
+        release.set()
+        self.assertTrue(returned.wait(1))
+        self.assertFalse(self.chart()['gaps']['backfill_applied'])
+        self.assertEqual(self.chart()['closed'],[])
+
+    def test_attempts_one_and_five_exhaust_to_failed(self):
+        for attempts in (1,5):
+            with self.subTest(attempts=attempts):
+                opened=[];closed=[]
+                def factory(_):
+                    opened.append(monotonic())
+                    return Feed([ConnectionError()]),lambda:closed.append(1)
+                self.assertTrue(self.e.start_groww(self.key,REV,INSTR,factory,
+                                                   attempts=attempts,retry_ms=100,poll_ms=50))
+                self.assertTrue(until(lambda:self.e.status(self.key,REV)['state']=='failed'))
+                self.assertEqual(len(opened),attempts)
+                self.assertEqual(len(closed),attempts)
+                self.assertTrue(all(b-a>=.095 for a,b in zip(opened,opened[1:])))
+                self.assertIsNone(self.chart())
+                self.assertTrue(self.e.stop(self.key,REV))
+
+    def test_retry_policy_bounds(self):
+        for options in (dict(attempts=0),dict(attempts=6),dict(attempts=True),
+                        dict(retry_ms=99),dict(retry_ms=30001),dict(retry_ms=True),
+                        dict(backfill_max_buckets=0),dict(backfill_timeout_ms=5001)):
+            with self.subTest(options=options):
+                with self.assertRaises(ValueError):
+                    self.e.start_groww(self.key,REV,INSTR,lambda _:None,**options)
+        for retry in (100,30000):
+            self.start(Feed([(T,100)]),attempts=1,retry_ms=retry)
+            self.assertTrue(until(self.chart))
+            self.assertTrue(self.e.stop(self.key,REV))
