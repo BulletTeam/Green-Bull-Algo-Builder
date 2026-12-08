@@ -9,13 +9,13 @@ class ObservationCandles:
         if any(not isinstance(x,str) or not 1<=len(x)<=128 for x in (source,segment,token)):
             raise ValueError('invalid identity')
         self.identity=(source,segment,token);self.interval=interval_seconds*1000
-        self.current=None;self.last_time=None
+        self.current=None;self.last_time=None;self.last_price=None
 
     def push(self,row):
-        if (row.get('source'),row.get('segment'),row.get('token'))!=self.identity or row.get('execution_eligible') is not False:
+        if not isinstance(row,dict) or (row.get('source'),row.get('segment'),row.get('token'))!=self.identity or row.get('execution_eligible') is not False:
             raise ValueError('invalid observation scope')
         stamp=row.get('broker_time_ms');price=row.get('ltp')
-        if type(stamp) is not int or stamp<946684800000 or not isinstance(price,str) or len(price)>40:
+        if type(stamp) is not int or not 946684800000<=stamp<=8640000000000000 or not isinstance(price,str) or len(price)>40:
             raise ValueError('invalid observation')
         try:
             px=Decimal(price)
@@ -24,14 +24,19 @@ class ObservationCandles:
         except InvalidOperation:raise ValueError('invalid price') from None
         if self.last_time is not None and stamp<self.last_time:
             raise ValueError('out of order observation')
+        # An identical consecutive quote is a retransmission, not another
+        # observed update. Equal timestamps with changed prices remain valid.
+        if stamp==self.last_time and px==self.last_price:return None
         bucket=stamp//self.interval*self.interval
         closed=None
         if self.current is None or bucket!=self.current['start_ms']:
             if self.current is not None:closed=self.snapshot()
-            self.current=dict(start_ms=bucket,open=px,high=px,low=px,close=px,observations=1)
+            self.current=dict(start_ms=bucket,open=px,high=px,low=px,close=px,observations=1,
+                              first_observed_ms=stamp,last_observed_ms=stamp)
         else:
             c=self.current;c['high']=max(c['high'],px);c['low']=min(c['low'],px);c['close']=px;c['observations']+=1
-        self.last_time=stamp
+            c['last_observed_ms']=stamp
+        self.last_time=stamp;self.last_price=px
         return closed
 
     def snapshot(self):
