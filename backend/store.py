@@ -77,12 +77,36 @@ def fut_is_done(c, instr, expiry):
     return bool(row and row[0])
 
 
+def _archive_rows(rows, fields, done):
+    """Validate the complete write set before mutating either data or state."""
+    if type(done) is not bool or not isinstance(rows, list):
+        raise ValueError("invalid archive write scope")
+    previous = -1
+    for row in rows:
+        if not isinstance(row, tuple) or len(row) != fields:
+            raise ValueError("invalid archive row shape")
+        t = row[0]
+        if type(t) is not int or not previous < t <= 2**63 - 1:
+            raise ValueError("unordered or duplicate archive minute")
+        previous = t
+        for value in row[1:]:
+            if value is not None and (type(value) is not int or not 0 <= value <= 2**63 - 1):
+                raise ValueError("invalid exact archive value")
+        if fields == 7:
+            o, h, l, close = row[1:5]
+            if None in (o, h, l, close) or not l <= min(o, close) <= max(o, close) <= h:
+                raise ValueError("invalid option OHLC")
+    if done and not rows:
+        raise ValueError("empty archive cannot be marked complete")
+
+
 def fut_save(c, instr, expiry, rows, done):
-    """rows: (t, v, oi)। ফিউচারের ভলিউম সেভ + অবস্থা লেখা।"""
-    c.executemany("INSERT OR REPLACE INTO fvol(instr, t, v, oi) VALUES (?,?,?,?)", [(instr,) + r for r in rows])
-    c.execute("INSERT OR REPLACE INTO fstate(instr, expiry, done, rows, updated_at) VALUES (?,?,?,?,?)",
-              (instr, expiry, int(done), len(rows), dt.datetime.now().isoformat(timespec="seconds")))
-    c.commit()
+    """Commit validated futures proxy observations and acquisition state together."""
+    _archive_rows(rows, 3, done)
+    with c:
+        c.executemany("INSERT OR REPLACE INTO fvol(instr, t, v, oi) VALUES (?,?,?,?)", [(instr,) + r for r in rows])
+        c.execute("INSERT OR REPLACE INTO fstate(instr, expiry, done, rows, updated_at) VALUES (?,?,?,?,?)",
+                  (instr, expiry, int(done), len(rows), dt.datetime.now().isoformat(timespec="seconds")))
 
 
 def log(c, instr, action, ok, detail):
@@ -131,13 +155,17 @@ def opt_conn():
 
 def opt_contract(c, instr, ct):
     """কন্ট্র্যাক্ট না থাকলে যোগ করে; cid ফেরত দেয়।"""
-    row = c.execute("SELECT cid FROM contracts WHERE ikey=?", (ct["instrument_key"],)).fetchone()
+    identity = (instr, ct["expiry"], float(ct["strike_price"]), ct["instrument_type"],
+                int(ct["weekly"]), ct.get("lot_size"), ct.get("trading_symbol"))
+    row = c.execute("SELECT cid, instr, expiry, strike, otype, weekly, lot, symbol FROM contracts WHERE ikey=?",
+                    (ct["instrument_key"],)).fetchone()
     if row:
+        if row[1:] != identity:
+            raise ValueError("stored option contract identity conflicts with listed catalog")
         return row[0]
     cur = c.execute(
         "INSERT INTO contracts(ikey, instr, expiry, strike, otype, weekly, lot, symbol) VALUES (?,?,?,?,?,?,?,?)",
-        (ct["instrument_key"], instr, str(ct.get("expiry"))[:10], float(ct["strike_price"]),
-         ct.get("instrument_type"), int(bool(ct.get("weekly"))), ct.get("lot_size"), ct.get("trading_symbol")),
+        (ct["instrument_key"],) + identity,
     )
     return cur.lastrowid
 
@@ -157,12 +185,15 @@ def opt_is_done(c, cid):
 
 def opt_save(c, cid, rows, done):
     """rows: (t, o, h, l, c, v, oi)। একসাথে সেভ + অবস্থা লেখা।"""
-    c.executemany(
-        "INSERT OR REPLACE INTO obars(cid, t, o, h, l, c, v, oi) VALUES (?,?,?,?,?,?,?,?)",
-        [(cid,) + r for r in rows],
-    )
-    c.execute(
-        "INSERT OR REPLACE INTO ostate(cid, done, rows, updated_at) VALUES (?,?,?,?)",
-        (cid, int(done), len(rows), dt.datetime.now().isoformat(timespec="seconds")),
-    )
-    c.commit()
+    _archive_rows(rows, 7, done)
+    with c:
+        if c.execute("SELECT 1 FROM contracts WHERE cid=?", (cid,)).fetchone() is None:
+            raise ValueError("unknown option contract")
+        c.executemany(
+            "INSERT OR REPLACE INTO obars(cid, t, o, h, l, c, v, oi) VALUES (?,?,?,?,?,?,?,?)",
+            [(cid,) + r for r in rows],
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO ostate(cid, done, rows, updated_at) VALUES (?,?,?,?)",
+            (cid, int(done), len(rows), dt.datetime.now().isoformat(timespec="seconds")),
+        )
