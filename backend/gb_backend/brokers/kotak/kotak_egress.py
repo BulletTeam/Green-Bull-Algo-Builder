@@ -24,6 +24,13 @@ class ExecutorSession:
     _registered: ipaddress.IPv4Address
     _day: dt.date
     _consumer_digest: bytes
+    _account_digest: bytes
+
+
+def _account_fingerprint(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9]{1,64}",value):
+        raise NeoError("kotak_executor_account_unverified")
+    return sha256(value.encode("ascii")).digest()
 
 
 def _public_ip(value):
@@ -84,6 +91,7 @@ def open_executor_session(session,consumer,mobile,ucc,totp,mpin,registered_ip,*,
     _direct_session(session)
     expected=_public_ip(registered_ip)
     consumer_hash=sha256(secret(consumer).encode('ascii')).digest()
+    account_hash=_account_fingerprint(ucc)
     started=_aware(clock)
     base,headers,account_verified=authenticate(session,consumer,mobile,ucc,totp,mpin,with_account_proof=True)
     if account_verified is not True:raise NeoError("kotak_executor_account_unverified")
@@ -91,7 +99,7 @@ def open_executor_session(session,consumer,mobile,ucc,totp,mpin,registered_ip,*,
     if (day!=started.astimezone(IST).date() or
             not 0<=(_aware(clock)-started).total_seconds()<=30):
         raise NeoError("kotak_executor_session_open_stale")
-    return ExecutorSession(base_url(base),MappingProxyType(dict(headers)),session,expected,day,consumer_hash)
+    return ExecutorSession(base_url(base),MappingProxyType(dict(headers)),session,expected,day,consumer_hash,account_hash)
 
 
 def recheck_executor_egress(lease,session,consumer,registered_ip,*,clock):
@@ -105,3 +113,13 @@ def recheck_executor_egress(lease,session,consumer,registered_ip,*,clock):
         raise NeoError("kotak_executor_session_reopen_required")
     return {"configured_ip_matches":True,"session_opened_by_this_executor":True,
             "broker_whitelist_verified":False,"execution_eligible":False,"live_orders_enabled":False}
+
+
+def recheck_bound_account_egress(lease,session,consumer,registered_ip,ucc,*,clock):
+    """Compare the selected account before probing its exact executor session."""
+    if (not isinstance(lease,ExecutorSession)
+            or not compare_digest(lease._account_digest,_account_fingerprint(ucc))):
+        raise NeoError("kotak_executor_account_changed")
+    # Matching egress alone still never proves a saved allowlist entry or a
+    # permission to send. The caller must establish those independently.
+    return recheck_executor_egress(lease,session,consumer,registered_ip,clock=clock)
