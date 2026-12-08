@@ -1140,7 +1140,7 @@ def live_account_risk_scope(c,owner,account,run_id,session_day,*,ignore_attempt=
         daily_cost_reserve,max_spread_bps FROM gb_private.execution_safety
         WHERE owner_id=:u AND account_id=:a FOR SHARE""",u=owner,a=account).mappings().first()
     policy={**describe(policy),**live_policy(policy)}
-    rows=q(c,"""SELECT a.attempt_id,a.run_id,a.terms AS original,b.terms,o.observation
+    rows=q(c,"""SELECT a.attempt_id,a.run_id,a.terms AS original,a.contract AS canonical_contract,b.terms,o.observation
         FROM gb_private.broker_run_attempts a
         LEFT JOIN gb_private.broker_order_bindings b ON b.owner_id=a.owner_id AND b.binding_id=a.attempt_id
         LEFT JOIN LATERAL (SELECT observation FROM gb_private.broker_order_observations
@@ -1148,6 +1148,8 @@ def live_account_risk_scope(c,owner,account,run_id,session_day,*,ignore_attempt=
         WHERE a.owner_id=:u AND a.account_id=:a AND a.session_day=CAST(:d AS date)
         ORDER BY a.attempt_id LIMIT 513""",u=owner,a=account,d=session_day).mappings().all()
     if len(rows)>512:raise Denied("account_risk_capacity")
+    provider=run["route_binding"].get("providers",{}).get("execution_account_id")
+    positions={}
     observations=[];ignored=False
     for row in rows:
         if row["attempt_id"]==ignore_attempt:
@@ -1159,7 +1161,18 @@ def live_account_risk_scope(c,owner,account,run_id,session_day,*,ignore_attempt=
         if {k:v for k,v in row["terms"].items() if k!="order_id"}!=row["original"]:
             raise Denied("account_order_scope_changed")
         observations.append(dict(terms=row["terms"],observation=row["observation"]))
+        if provider=="kotak":
+            terms=row["terms"];contract=row["canonical_contract"]
+            key=(terms["exchange"],terms["symbol"])
+            if (not isinstance(contract,dict) or contract.get("exchange")!=key[0]
+                    or contract.get("trading_symbol")!=key[1] or contract.get("segment")!="FNO"
+                    or (key in positions and positions[key]!=contract)):
+                raise Denied("kotak_account_contract_evidence_changed")
+            positions[key]=dict(contract)
     if ignore_attempt is not None and not ignored:raise Denied("account_risk_evidence_changed")
-    digest=sha256(json.dumps(dict(policy=policy,observations=observations),sort_keys=True,
-        separators=(",",":"),allow_nan=False).encode()).hexdigest()
-    return dict(policy=policy,observations=observations,digest=digest)
+    bundle=dict(policy=policy,observations=observations)
+    if provider=="kotak":
+        if len(positions)>8:raise Denied("kotak_account_contract_evidence_capacity")
+        bundle["canonical_contracts"]=[positions[k] for k in sorted(positions)]
+    digest=sha256(json.dumps(bundle,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    return dict(bundle,digest=digest)
