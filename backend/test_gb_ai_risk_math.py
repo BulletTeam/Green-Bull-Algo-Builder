@@ -64,5 +64,22 @@ class RiskMath(unittest.TestCase):
         self.assertEqual(risk_reward(1.0, 0.9999999999999999, 1e308)["state"], "invalid_input")
 
 
+    def test_tiny_nonzero_risk_is_not_rounded_to_zero(self):
+        result=risk_reward(1.000001,1,1.000003)
+        self.assertEqual(result["state"],"ok")
+        self.assertEqual(result["rr"],2)
+        self.assertGreater(result["risk_per_unit"],0)
+        self.assertGreater(result["reward_per_unit"],0)
+        self.assertGreater(breakeven_win_rate_pct(1e10),0)
+        result=position_size(1,0.001,1.000001,1)
+        self.assertEqual(result["quantity"],10)
+        self.assertGreater(result["risk_amount"],0)
+
+    def test_browser_unsafe_quantities_are_rejected(self):
+        self.assertEqual(position_size(1e18,100,100,99)["state"],"invalid_input")
+        self.assertEqual(position_size(1e18,100,100,99,lot_size=2**53)["state"],"invalid_input")
+        self.assertEqual(position_size(1000,1,100,99)["quantity"],10)
+
+
 if __name__ == "__main__":
     unittest.main()
