@@ -1,7 +1,7 @@
 from copy import deepcopy
 from unittest import TestCase
 from uuid import uuid4
-from gb_backend.ai.portfolio_book import validate_book,imported_book,decimal_text
+from gb_backend.ai.portfolio_book import validate_book,imported_book,decimal_text,validated_close_history
 from gb_backend.ai.lab_layout import validate
 from decimal import Decimal
 
@@ -89,3 +89,24 @@ class PositionBookValidationTests(TestCase):
         with self.assertRaises(ValueError):validate(broken)
         broken=deepcopy(layout);broken["labs"][0]["panels"][1]["context"]["book"]["positions"][0]["instrument"]="NSE:B"
         with self.assertRaises(ValueError):validate(broken)
+
+    def test_import_exact_without_decimal_context_rounding(self):
+        from decimal import localcontext
+        raw=[dict(exchange="NSE",symbol="A",quantity="123456789.123456",average_price="100.100000")]
+        with localcontext() as ctx:
+            ctx.prec=6
+            self.assertEqual(imported_book(raw)["positions"][0]["quantity"],"123456789.123456")
+        for bad in ([raw[0],raw[0]],[dict(raw[0],quantity="1e10000")],
+                    [dict(raw[0],average_price="NaN")],[dict(raw[0],symbol="bad symbol")]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):imported_book(bad)
+
+    def test_selected_history_rejects_wrong_identity_dates_and_prices(self):
+        m=member("A")
+        row=dict(day="2025-01-01",close="100")
+        evidence=dict(exchange="NSE",symbol="A",bars=[row])
+        self.assertEqual(validated_close_history(evidence,m),{"2025-01-01":Decimal("100")})
+        for bad in (dict(evidence,symbol="B"),dict(evidence,live=True),dict(evidence,bars=[row,row]),
+                    dict(evidence,bars=[dict(row,day="20250101")]),dict(evidence,bars=[dict(row,close="0")]),
+                    dict(evidence,bars=[dict(row,close="NaN")])):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):validated_close_history(bad,m)
+        with self.assertRaises(ValueError):validate_book("portfolio",[m,m],book(position("A")))
