@@ -156,12 +156,26 @@ function renderStoredHistory(){
  $('storedChartStatus').textContent=r.bars.length+' cached daily observations · '+r.source.replaceAll('_',' ')+' · Not live';
  storedDrawingControls();
 }
+function storedDrawingReceipt(layout,identity,revision=null){
+ if(!layout||layout.instrument_id!==identity||!Number.isSafeInteger(layout.revision)||layout.revision<0||
+    (revision!==null&&layout.revision!==revision)||!Array.isArray(layout.drawings)||layout.drawings.length>32)return false;
+ return layout.drawings.every(d=>{
+  if(!d||!['horizontal','trendline'].includes(d.kind)||!Array.isArray(d.anchors)||
+     d.anchors.length!==(d.kind==='horizontal'?1:2))return false;
+  return d.anchors.every(a=>a&&Number.isSafeInteger(a.time_ms)&&a.time_ms>=946684800000&&a.time_ms<=4102444800000&&
+    typeof a.price==='number'&&Number.isFinite(a.price)&&a.price>0&&a.price<1e12)&&
+    (d.anchors.length===1||d.anchors[0].time_ms!==d.anchors[1].time_ms);
+ });
+}
+function storedDrawingFingerprint(drawings){
+ return JSON.stringify(drawings.map(d=>[d.kind,d.anchors.map(a=>[a.time_ms,a.price])]));
+}
 async function preloadStoredDrawings(r,gen,rev){
  if(!r.instrument?.id||!r.bars.length)return;
  try{
   const layout=await api('/api/workspace/charts/drawings/read',{instrument_id:r.instrument.id});
   if(gen!==epoch||rev!==researchRevision||researchData!==r)return;
-  if(layout.instrument_id!==r.instrument.id||!Array.isArray(layout.drawings))throw Error('Invalid chart layout scope');
+  if(!storedDrawingReceipt(layout,r.instrument.id))throw Error('Invalid chart layout scope');
   storedLayout=layout;
   $('storedDrawingStatus').textContent='Saved drawings loaded';renderStoredHistory();
  }catch(e){if(gen===epoch&&rev===researchRevision){$('storedDrawingStatus').textContent=e.message;storedDrawingControls();}}
@@ -173,12 +187,15 @@ $('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU()
 $('storedSave').onclick=async()=>{
  if(!storedRenderer||!storedLayout||storedSaveBusy)return;
  const gen=epoch,rev=researchRevision,renderer=storedRenderer,layout=storedLayout;
+ const drawings=structuredClone(renderer.drawings),sent=storedDrawingFingerprint(drawings);
  storedSaveBusy=true;renderer.drawMode=null;renderer.anchor=null;storedDrawingControls();
  try{
-  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings:renderer.drawings});
+  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings});
   if(gen!==epoch||rev!==researchRevision||renderer!==storedRenderer)return;
-  if(saved.instrument_id!==layout.instrument_id||saved.revision!==layout.revision+1)throw Error('Invalid saved drawing revision');
-  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision;
+  if(!storedDrawingReceipt(saved,layout.instrument_id,layout.revision+1)||storedDrawingFingerprint(saved.drawings)!==sent)
+   throw Error('Invalid saved drawing revision or content');
+  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision+
+   (storedDrawingFingerprint(renderer.drawings)!==sent?' · Further local edits are unsaved':'');
  }catch(e){if(gen===epoch&&rev===researchRevision)$('storedDrawingStatus').textContent=e.message+' · Refresh instrument before retrying';}
  finally{if(gen===epoch&&rev===researchRevision){storedSaveBusy=false;storedDrawingControls();}}
 };
@@ -353,7 +370,7 @@ function openTicket(side,origin){
  $('ticketPreview').disabled=!instrumentAccounts.length;
  showInstrumentPage('orderTicket');
 }
-let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runChartTimer=null;
+let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runHistoryRenderer=null,runChartTimer=null;
 let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null,runChartRoute=null;
 function clearRunStream(){
  runStreamRevision++;clearTimeout(runStreamTimer);runStreamTimer=null;runStreamRenderer?.dispose();runStreamRenderer=null;
@@ -410,7 +427,7 @@ async function runStream(action,expected=null){
 $('runStreamStart').onclick=()=>runStream('start');
 $('runStreamStop').onclick=()=>runStream('stop');
 function clearRunChart(){
- runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer?.dispose();runChartRenderer=null;runChartRoute=null;
+ runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer?.dispose();runChartRenderer=null;runHistoryRenderer?.dispose();runHistoryRenderer=null;runChartRoute=null;
  $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
  $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
  $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;$('storedAdvancedPanel').hidden=true;
@@ -633,6 +650,7 @@ async function readRunChart(){
     {data:account,execution:e.account_id,instrument:[spot.exchange,spot.segment,spot.exchange_token]}:null;
    $('runStreamPanel').hidden=!runChartRoute;
    const historyHost=$('advancedRunChart');
+   runHistoryRenderer?.dispose();runHistoryRenderer=null;
    historyHost.replaceChildren(node('p',runChartRoute?
     'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
     'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
@@ -640,7 +658,6 @@ async function readRunChart(){
     const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div',''),payoff=node('div','');
     historyButton.type='button';historyStatus.setAttribute('role','status');
     historyHost.append(historyButton,historyStatus,plot,payoff);
-    let historyRenderer=null;
     historyButton.onclick=async()=>{
      if(gen!==epoch||rev!==runChartRevision||runChartSelection!==item)return;
      historyButton.disabled=true;historyStatus.textContent='Reading original data account…';
@@ -659,8 +676,8 @@ async function readRunChart(){
          h.expected_minutes<1||h.expected_minutes>375||h.missing_minutes<0||
          h.chart.closed.length+h.missing_minutes!==h.expected_minutes)
        throw Error('Unexpected actual run history scope');
-      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
-      historyRenderer.update(h);
+      if(!runHistoryRenderer)runHistoryRenderer=new DeskCandleChart(plot);
+      runHistoryRenderer.update(h);
       appendActualRunPayoff(payoff,h);
       appendConfirmedRunReview(payoff,h);
       historyStatus.textContent=h.session_day+' IST · '+h.chart.closed.length+'/'+h.expected_minutes+
@@ -668,7 +685,7 @@ async function readRunChart(){
        '/'+h.markers.length+' displayed fills match candles · Historical observations, no verified continuity';
      }catch(error){
       if(gen===epoch&&rev===runChartRevision&&runChartSelection===item){
-       historyRenderer?.dispose();historyRenderer=null;plot.replaceChildren();payoff.replaceChildren();
+       runHistoryRenderer?.dispose();runHistoryRenderer=null;plot.replaceChildren();payoff.replaceChildren();
        historyStatus.textContent='History unavailable: '+error.message+' · Actual fill details retained';
       }
      }finally{if(gen===epoch&&rev===runChartRevision&&runChartSelection===item)historyButton.disabled=false;}
@@ -736,7 +753,7 @@ async function readRunChart(){
   }
   out.append(node('p','Only exact candle timestamps are marked on the underlying chart. Option premiums are not plotted on the spot price axis.'+(r.markers_truncated?' · Marker list limited.':'')));
   if(r.checkpoint_status==='running')runChartTimer=setTimeout(()=>{if(gen===epoch&&rev===runChartRevision)readRunChart();},5000);
- }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer?.dispose();runChartRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
+ }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer?.dispose();runChartRenderer=null;runHistoryRenderer?.dispose();runHistoryRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===runChartRevision)btn.disabled=false;}
 }
 function openRunChart(item){
