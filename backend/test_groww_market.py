@@ -87,3 +87,23 @@ class Tests(unittest.TestCase):
             r=self.holding_report();r["reports"]["holdings"]["complete"]=False
             self.assertIsNone(attach_holding_quotes(MagicMock(),"fixture-token",r,"NSE")["holdings_valuation"]["market_value"])
             d.assert_not_called()
+
+    def test_quote_snapshot_rechecks_age_after_all_requests(self):
+        times=iter([NOW,NOW,NOW,NOW+dt.timedelta(seconds=1,microseconds=1)])
+        with patch("groww_quotes.payload",return_value={"last_price":10,"last_trade_time":MS-59000}):
+            r=attach(MagicMock(),"fixture",{"reports":{}},lambda:next(times))["market_quotes"]
+        self.assertTrue(r["complete"])
+        self.assertFalse(r["all_recent_at_snapshot"])
+        self.assertEqual(r["recent_quotes"],0)
+        self.assertTrue(all(x["snapshot_freshness"]=="stale_at_snapshot" for x in r["items"]))
+        self.assertFalse(r["atomic_snapshot"])
+
+    def test_holding_catalog_consumes_quote_budget(self):
+        times=iter([0,61,61])
+        with patch("groww_quotes.download",return_value=b"fixture"),patch("groww_quotes.parse",
+             return_value=(self.quote_catalog(),0)),patch("groww_quotes.payload") as provider:
+            r=attach_holding_quotes(MagicMock(),"fixture",self.holding_report(),"NSE",
+                clock=lambda:NOW,pause=lambda _:None,monotonic=lambda:next(times))["holdings_valuation"]
+        provider.assert_not_called()
+        self.assertTrue(r["quote_budget_exhausted"])
+        self.assertIsNone(r["market_value"])
