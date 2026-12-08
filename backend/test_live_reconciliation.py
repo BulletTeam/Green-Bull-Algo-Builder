@@ -414,3 +414,104 @@ class LiveContractBoundaryTests(unittest.TestCase):
                     ledger.stage_live_order_attempt("db",uuid4(),uuid4(),uuid4(),uuid4(),0,self.terms,{})
                 db.assert_not_called()
                 lookup.assert_not_called()
+
+
+class SavedExecutionAdapterTests(unittest.TestCase):
+    def setUp(self):
+        from gb_backend.execution import live_dispatch as dispatch,live_reconciliation as worker
+        from gb_backend.execution import pg_order_lifecycle as ledger
+        self.dispatch,self.worker,self.ledger=dispatch,worker,ledger
+        self.owner,self.run,self.account,self.attempt=(uuid4() for _ in range(4))
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        self.route=dict(execution_account_id=str(self.account),
+            providers=dict(data_account_id="groww",execution_account_id="kotak"))
+        self.row=dict(execution_account_id=self.account,route_binding=self.route,stop_requested=False)
+        self.state=dict(account_id=str(self.account),session_day="2026-12-09",pending_bindings=[])
+        self.auth=SimpleNamespace(paper_worker_workspace=self.workspace)
+
+    @contextmanager
+    def workspace(self,owner):
+        self.assertEqual(owner,self.owner)
+        yield "db"
+
+    def query(self,c,sql,**params):
+        self.assertEqual(params["u"],self.owner)
+        value="kotak" if "SELECT provider" in sql else False
+        return SimpleNamespace(scalar=lambda:value)
+
+    def test_uncertified_kotak_strategy_does_not_fall_back_to_its_groww_data_feed(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.dispatch,"live_runtime_available",return_value=True))
+            stack.enter_context(patch.object(self.ledger,"require_active_live_run",return_value=self.row))
+            lookup=stack.enter_context(patch.object(self.ledger,"q",side_effect=self.query))
+            drive=stack.enter_context(patch.object(self.worker,"_drive_certification_cycle"))
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            self.assertEqual(lookup.call_args.kwargs,{"u":self.owner,"a":self.account})
+            drive.assert_not_called()
+            lookup.return_value=SimpleNamespace(scalar=lambda:"groww")
+            lookup.side_effect=None
+            with self.assertRaisesRegex(Denied,"execution_route_changed"):
+                self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            drive.assert_not_called()
+
+    def test_saved_strategy_uses_shared_dispatch_and_kotak_wire_in_simulation(self):
+        from contextlib import ExitStack
+        import json
+        from gb_backend.brokers.common import native_execution
+        terms=dict(reference="GB0123456789ABCDEF12",symbol="NIFTYTESTCE",
+            exchange="NSE",segment="FNO",product="MIS",side="buy",
+            quantity=50,limit_price="100.05",session_day="2026-12-09")
+        identity=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",
+            expiry="2026-12-10",strike="25000",option_type="CE",lot_size=50,tick_size="0.05")
+        contract=native_execution.native_contract("kotak",identity,dict(identity,provider="kotak",
+            instrument_key="321",trading_symbol=terms["symbol"],freeze_quantity=1000))
+        fixture=native_execution.NativeExecution("kotak",Mock(),"FIXTURE",
+            kotak_base="https://neo.example.kotaksecurities.com",
+            kotak_headers={"Auth":"fixture","Sid":"fixture"},kotak_account_proof=lambda *_:True,
+            clock=lambda:self.now,authorize=lambda *_:True)
+        calls=[]
+        candidate=dict(contract=identity,side="buy",quantity=50)
+        def run_candidate(_scope,owner,run,**ports):
+            self.assertEqual(ports["read_limit"](owner,self.account,candidate),{"validated":True})
+            return ports["dispatch_reserved"](self.attempt)
+        def send(u,a,t,report):
+            self.assertEqual((u,a,t),(self.owner,self.account,terms))
+            self.assertIs(report["account_risk_verified"],True)
+            return fixture.submit(t,contract)
+        def claim(_c,_u,a,*_rest):
+            if a in calls:raise Denied("dispatch_already_claimed")
+            calls.append(a)
+            return dict(account_id=self.account,terms=terms)
+        def persist(_c,_u,_a,_id,ack):
+            projected.update(acknowledgement=ack)
+        projected={}
+        provider=SimpleNamespace(clock=lambda:self.now,read_preflight=lambda *_:{"observed":True},
+            prove_account_risk=lambda *_:True,validate_limit=lambda *_:{"validated":True},
+            reconcile=Mock(),submit=send,permit_submit=Mock())
+        with ExitStack() as stack:
+            for module,name,settings in (
+                (self.dispatch,"live_runtime_available",dict(return_value=True)),
+                (self.dispatch,"_ACTIVE_EXECUTION_ADAPTERS",dict(new={"kotak":Mock(return_value=provider)})),
+                (self.ledger,"require_active_live_run",dict(return_value=self.row)),
+                (self.ledger,"read_live_run_state",dict(return_value=self.state)),
+                (self.ledger,"q",dict(side_effect=self.query)),
+                (self.worker,"prepare_saved_live_bundle",dict(return_value=({},None,60))),
+                (self.worker,"_drive_certification_cycle",dict(side_effect=run_candidate)),
+                (self.dispatch,"_saved_execution_route",dict(return_value=(self.account,"kotak"))),
+                (self.dispatch,"claim_dispatch",dict(side_effect=claim)),
+                (self.dispatch,"record_dispatch_outcome",dict(side_effect=persist)),
+                (self.dispatch,"dispatch_state",dict(side_effect=lambda *_:dict(projected))),
+            ):
+                stack.enter_context(patch.object(module,name,**settings))
+            wire=stack.enter_context(patch.object(native_execution,"request",return_value={"stat":"Ok","nOrdNo":"TEST-ACK"}))
+            result=self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            self.assertEqual(result["acknowledgement"]["order_id"],"TEST-ACK")
+            self.assertFalse(result["acknowledgement"]["confirmed_fill"])
+            with self.assertRaisesRegex(Denied,"dispatch_already_claimed"):
+                self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            wire.assert_called_once()
+            self.assertEqual(wire.call_args.args[1],"POST")
+            self.assertTrue(wire.call_args.args[2].endswith("/quick/order/rule/ms/place"))
+            self.assertEqual(json.loads(wire.call_args.kwargs["data"]["jData"])["ig"],terms["reference"])
