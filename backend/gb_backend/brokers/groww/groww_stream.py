@@ -15,11 +15,12 @@ class GrowwLtpSnapshots:
         self.keys=set()
         self.max_age_ms=max_age_ms
         self.seen={}
+        self.last_receipt_ms=None
         for row in instruments:
             if not isinstance(row,dict) or set(row)!={'exchange','segment','exchange_token'}:
                 raise ValueError('invalid subscription')
             ex,seg,token=(row[k] for k in ('exchange','segment','exchange_token'))
-            if (ex,seg) not in SEGMENTS or not isinstance(token,str) or not re.fullmatch('[0-9]{1,20}',token):
+            if not isinstance(ex,str) or not isinstance(seg,str) or (ex,seg) not in SEGMENTS or not isinstance(token,str) or not re.fullmatch('[0-9]{1,20}',token):
                 raise ValueError('invalid instrument')
             key=(ex,seg,token)
             if key in self.keys:raise ValueError('duplicate instrument')
@@ -29,8 +30,10 @@ class GrowwLtpSnapshots:
         return [dict(exchange=e,segment=s,exchange_token=t) for e,s,t in sorted(self.keys)]
 
     def normalize(self,snapshot,now_ms):
-        if type(now_ms) is not int or now_ms<946684800000:
+        if type(now_ms) is not int or now_ms<946684800000 or now_ms>9007199254740991:
             raise ValueError('invalid receipt time')
+        if self.last_receipt_ms is not None and now_ms<self.last_receipt_ms:
+            raise ValueError('receipt clock regressed')
         if not isinstance(snapshot,dict) or not isinstance(snapshot.get('ltp'),dict):
             raise ValueError('invalid snapshot')
         result=[]; next_seen=dict(self.seen)
@@ -60,6 +63,7 @@ class GrowwLtpSnapshots:
                                ltp=str(px),broker_time_ms=stamp,received_time_ms=now_ms,
                                freshness='recent_broker_snapshot',continuity_verified=False,execution_eligible=False))
         self.seen=next_seen
+        self.last_receipt_ms=now_ms
         return result
 
     def read(self,feed,now_ms):
