@@ -105,6 +105,7 @@ class DeskCandleChart {
   this.masterMinutes=null;this.masterIdentity=null;this.displayInterval=null;this.minuteMode=false;
   this.timeframeCache=new Map();this.masterSignature=null;this.fullBars=null;
   this.replayAt=null;this.replayTimer=null;this.replaySource=null;this.disposed=false;
+  this.inputSignature=null;
   this.undoStack=[];this.redoStack=[];this.viewFrame=null;this.resizeObserver=null;
   this.renderSamples=[];this.lastSourceRevision=null;
   this.stored=false;this.sma=[];this.drawings=[];this.drawMode=null;this.anchor=null;this.projectAnchor=null;
@@ -316,25 +317,32 @@ class DeskCandleChart {
   if(immediate||signature!==this.signature){this.signature=signature;this.scheduleRender(immediate||changed);}
  }
  dispose(){
+  if(this.disposed)return;
   this.clearData();this.disposed=true;this.resizeObserver?.disconnect();this.resizeObserver=null;
   this.host.classList.remove('gb-chart-expanded');
   if(this.viewFrame!==null){cancelAnimationFrame(this.viewFrame);this.viewFrame=null;}
   if(this.gpu){const {gl,canvas}=this.gpu;this.gpu=null;canvas.remove();gl.getExtension('WEBGL_lose_context')?.loseContext();}
+  for(const el of [this.toolbar,this.info,this.plot,this.measurements])el.remove();
  }
  clearData(){
   this.endReplay({restore:false});this.bars=[];this.markers=[];this.projectAnchor=null;
   this.masterMinutes=null;this.masterIdentity=null;this.masterSignature=null;this.timeframeCache.clear();this.fullBars=null;
-  this.signature=null;this.identity='';this.render();
+  this.signature=null;this.inputSignature=null;this.identity='';this.render();
  }
  update(result){
+  if(this.disposed)return;
   const data=result.chart,step=Number(result.interval_seconds)*1000;
-  this.markers=[];
   if(!data||!Array.isArray(data.closed)||(!data.current&&result.run_checkpoint!==true&&result.stored_history!==true)||!([60000,300000,900000,3600000].includes(step)||(result.stored_history===true&&step===86400000))){this.clearData();return;}
   const id=JSON.stringify([result.instrument,result.interval_seconds,data.generation]);
   const oldLast=this.bars.at(-1)?.t;
   const bars=deskDecodeBars([...data.closed,...(data.current?[data.current]:[])],step);
   if(!bars?.length){this.clearData();return;}
-  this.endReplay({restore:false});
+  // A redraw of an identical stored dataset is not a new replay source.
+  // Changed evidence exits replay rather than silently mixing revisions.
+  const inputSignature=JSON.stringify([id,bars,result.stored_history===true,this.sma]);
+  if(result.stored_history===true&&this.replaySource&&inputSignature===this.inputSignature)return;
+  this.inputSignature=inputSignature;
+  this.markers=[];this.endReplay({restore:false});
   if(this.minuteMode&&step===60000&&result.run_checkpoint!==true){
    const signature=JSON.stringify([id,bars]);
    if(signature!==this.masterSignature){
