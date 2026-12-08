@@ -19663,14 +19663,16 @@ function drawAdvisorEvidence(root, A) {
     ]));
 }
 function advV4Card(root) {
-  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; }, change: () => renderScreenAI()}}); ta.value = AIV4.req;
+  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); }}}); ta.value = AIV4.req;
   const cs = h('select', {on: {change: e => { AIOPT.case = parseInt(e.target.value); renderScreenAI(); }}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
   root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Strategy Intelligence'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
     h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', disabled: AIV4.busy, on: {click: runAdviseV4}}, AIV4.busy ? 'বিশ্লেষণ চলছে…' : 'বিশ্লেষণ চালান'))));
   if (AIV4.error) root.append(h('p', {class:'note', role:'status'}, AIV4.error));
   if (AIV4.res && advisorCurrent()) {
-    drawAdviseV4(root, AIV4.res);
-    drawAdvisorEvidence(root, AIV4.res);
+    const evidence = h('div', {id:'advisorEvidence'});
+    root.append(evidence);
+    drawAdviseV4(evidence, AIV4.res);
+    drawAdvisorEvidence(evidence, AIV4.res);
   } else if (AIV4.res) root.append(h('p',{class:'note'},'Settings changed. Run again to see current evidence.'));
 }
 /* ---------- Portfolio + Analytics (হোল্ডিং আসে Profile Hub-এর Portfolio থেকে) ---------- */
