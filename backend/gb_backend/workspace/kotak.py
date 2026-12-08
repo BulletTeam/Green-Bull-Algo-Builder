@@ -14,7 +14,8 @@ from .shared import (
 
 
 class KotakMixin:
-    def review_bound_kotak_candidate(self,owner,account_id,*,observations,terms,policy,catalog=None,canonical_contract=None,clock=None):
+    def review_bound_kotak_candidate(self,owner,account_id,*,observations,terms,policy,catalog=None,
+                                     canonical_contract=None,canonical_contracts=None,allow_position_risk=False,clock=None):
         """Trusted worker only: read-only review for an exact saved Kotak account.
 
         No browser credentials, no silent login or renewal, and no order
@@ -25,12 +26,18 @@ class KotakMixin:
         from uuid import UUID
         import requests
         from gb_backend.execution.kotak_readiness import IST,review_flat_limit_candidate
-        from gb_backend.brokers.kotak.kotak_instruments import read_strategy_contract_mapping
+        from gb_backend.brokers.kotak.kotak_instruments import (
+            read_strategy_contract_mapping,read_strategy_contract_mappings,
+        )
         if not isinstance(owner,UUID) or not isinstance(account_id,UUID):
             raise ValueError("trusted Kotak execution account required")
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
         if (catalog is None)==(canonical_contract is None):
             raise ValueError("select exactly one Kotak contract evidence source")
+        if (type(allow_position_risk) is not bool
+                or (canonical_contracts is not None and (canonical_contract is None
+                    or not isinstance(canonical_contracts,list) or len(canonical_contracts)>8))):
+            raise Denied("invalid_kotak_position_evidence")
         current=clock or (lambda:datetime.now(timezone.utc))
         if canonical_contract is not None:
             if (not isinstance(canonical_contract,dict) or not isinstance(terms,dict)
@@ -71,15 +78,31 @@ class KotakMixin:
                         raise Denied("kotak_strategy_session_changed")
                     if not verify(session,lease.base,lease.headers,ucc):
                         raise Denied("stale_or_missing")
-                    native=read_strategy_contract_mapping(session,lease.base,consumer,canonical_contract,
-                        today=stamp.astimezone(IST).date())
+                    today=stamp.astimezone(IST).date()
+                    if canonical_contracts:
+                        candidate_key=(terms["exchange"],terms["symbol"])
+                        contracts={candidate_key:canonical_contract}
+                        for item in canonical_contracts:
+                            if not isinstance(item,dict):
+                                raise Denied("invalid_kotak_position_evidence")
+                            key=(item.get("exchange"),item.get("trading_symbol"))
+                            if any(not isinstance(part,str) for part in key) or (key in contracts and contracts[key]!=item):
+                                raise Denied("invalid_kotak_position_evidence")
+                            contracts[key]=item
+                        catalog=read_strategy_contract_mappings(session,lease.base,consumer,
+                            list(contracts.values()),today=today)
+                        if set(catalog)!=set(contracts):
+                            raise Denied("invalid_kotak_position_evidence")
+                    else:
+                        native=read_strategy_contract_mapping(session,lease.base,consumer,canonical_contract,today=today)
+                        catalog={(terms["exchange"],terms["symbol"]):native}
                     if not verify(session,lease.base,lease.headers,ucc):
                         raise Denied("stale_or_missing")
-                    catalog={(terms["exchange"],terms["symbol"]):native}
                 result=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
                     account_id=account_id,account_ucc=ucc,observations=observations,catalog=catalog,
                     terms=terms,policy=policy,verify_account=verify,clock=current,
-                    **({"select_bounded_limit":True} if canonical_contract is not None else {}))
+                    **({"select_bounded_limit":True} if canonical_contract is not None else {}),
+                    **({"allow_position_risk":True} if allow_position_risk else {}))
                 if not verify(session,lease.base,lease.headers,ucc):raise Denied("stale_or_missing")
             return dict(result,broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
         except NeoError as exc:
@@ -245,7 +268,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     from gb_backend.execution.kotak_readiness import IST
 
     certify=getattr(auth,"certify_kotak_live_attempt",None)
-    if (not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True
+    if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
             or not callable(certify)):
         raise Denied("kotak_live_mutations_disabled")
     if not all(isinstance(v,UUID) for v in (owner,run_id,attempt_id,account,claim_id)):
@@ -320,7 +343,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
         nonlocal used
         if (used or provider!="kotak" or identity!=ucc or action!="submit" or order_id is not None
                 or requested!=terms or option!=contract or not fresh(now)
-                or not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True):
+                or not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True):
             return False
         egress=recheck_bound_account_egress(lease,session,consumer,registered_ip,ucc,clock=clock)
         if binding()!=(ucc,envelope,canonical):
@@ -370,7 +393,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
     from gb_backend.execution.kotak_readiness import IST
 
     certify=getattr(auth,"certify_kotak_live_attempt",None)
-    if (not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True
+    if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
             or not callable(certify)):
         raise Denied("kotak_live_mutations_disabled")
     if not all(isinstance(v,UUID) for v in (owner,run_id,attempt_id,account,claim_id)):
@@ -429,7 +452,7 @@ def cancel_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,claim_
     def permit(provider,identity,action,requested,option,oid,now):
         nonlocal used
         if (used or provider!="kotak" or identity!=ucc or action!="cancel" or oid!=order_id
-                or requested!=bound_terms or option!=contract or not live_runtime_available(auth)
+                or requested!=bound_terms or option!=contract or not live_runtime_available(auth,provider="kotak")
                 or getattr(auth,"kotak_live_execution_enabled",False) is not True or binding()!=original):
             return False
         egress=recheck_bound_account_egress(lease,session,consumer,registered_ip,ucc,clock=clock)
