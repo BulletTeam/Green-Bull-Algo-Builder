@@ -58,6 +58,23 @@ class Tests(unittest.TestCase):
                 self.assertEqual((excess > 0) - (excess < 0),
                                  {'ahead': 1, 'tied': 0, 'behind': -1}[expected])
 
+    def test_fold_source_receipts_and_embargo(self):
+        a=rows(206);b=[dict(r) for r in a]
+        b[120]["fetched_at"]="2025-01-01T18:00:00+05:30"
+        x,y=walkforward(a),walkforward(b)
+        first,changed=x["folds"][0],y["folds"][0]
+        self.assertEqual(first["train_observation_sha256"],changed["train_observation_sha256"])
+        self.assertNotEqual(first["test_observation_sha256"],changed["test_observation_sha256"])
+        self.assertLessEqual(first["train_end"],first["embargo_entry_day"])
+        self.assertEqual(first["embargo_exit_day"],first["test_entry_start"])
+        self.assertNotEqual(x["observation_sha256"],y["observation_sha256"])
+        self.assertEqual(x["metrics"]["available_periods"],31)
+        self.assertEqual(x["metrics"]["untested_periods"],13)
+
+    def test_invalid_numeric_history_and_container(self):
+        for invalid in (None,{},[dict(rows(1)[0],open="1e-21",high="1e-21",low="1e-21",close="1e-21")]):
+            with self.assertRaises(ValueError):walkforward(invalid)
+
     def test_bad_history(self):
         a=rows(146);a[120]['day']=a[119]['day']
         with self.assertRaises(ValueError):walkforward(a)
