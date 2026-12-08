@@ -2,6 +2,19 @@
 const inr = x => (x < 0 ? '−' : '') + '₹' + Math.abs(Math.round(x)).toLocaleString('en-IN');
 const cls = x => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
 const f1 = x => (x == null ? '–' : Number(x).toFixed(1)), f2 = x => (x == null ? '–' : Number(x).toFixed(2));
+// Preserve the numerical fields for legacy result consumers, but never display
+// a capped sentinel or empty sample as an observed ratio.
+const statsRatio = (r, kind) => {
+  const state=kind==='pf'?r.profit_factor_state:r.payoff_ratio_state;
+  if(state==='unbounded')return '∞ (no losses)';
+  if(state==='capped')return '99+ (display cap)';
+  if(['undefined','no_trades','unavailable'].includes(state))return '–';
+  if(!state&&r.n===0)return '–';
+  return f2(r[kind]);
+};
+const statsSample = (values, count) => count>0?values.map(v=>Number.isFinite(v)?v.toFixed(1)+'%':'–'):values.map(()=> '–');
+const ddPeakLabel=I=>I.peak_at_initial_capital?'Initial capital':I.peak_date||'–';
+const ddRecoveryLabel=I=>I.state==='no_drawdown'?'No drawdown':I.recovered?(I.rec_date||'Recovered'):'Not yet recovered';
 const tbl = (head, rows, mh) => h('div', {class: 'scroll', style: 'max-height:' + (mh || 'none'), html: '<table><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>'});
 const legTxt = t => (t.legs && !t.basket) ? t.legs.map(l => l.why.replace('Target', 'TP') + '×' + l.q).join('→') : t.reason;
 const liqNum = v => Number.isFinite(v) ? Number(v).toLocaleString('en-IN') : '–';
@@ -75,7 +88,7 @@ function grpTable(root, title, arr, note) {
   if (!arr || !arr.length) return;
   root.append(h('h3', {}, title));
   root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'গড় ₹', 'RR', 'DD ₹'],
-    arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), f2(r.pf), pn(r.exp), f2(r.rr), inr(r.dd)])));
+    arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp), statsRatio(r,'rr'), inr(r.dd)])));
   if (note) root.append(h('div', {class: 'note'}, note));
 }
 function renderResults(res) {
@@ -99,11 +112,12 @@ function renderResultContent(res) {
     h('button', {class: 'btn p', style: 'align-self:flex-end', on: {click: () => saveStrategy(sn.value, sno.value)}}, 'সেভ'),
     h('div', {class: 'note', style: 'flex:1 1 100%'}, 'সব সেটিং আর এই ফলাফলের সারাংশ সেভ হবে। পরে "প্রিসেট" ট্যাব থেকে লোড করবেন।'))));
   const hero = h('div', {class: 'kpi hero ' + (A.net >= 0 ? 'up' : 'dn')}, h('small', {}, 'নেট P&L'), h('b', {class: cls(A.net)}, inr(A.net)),
-    h('div', {class: 'hsub'}, [['ট্রেড', A.n], ['Win', A.win.toFixed(1) + '%'], ['PF', f2(A.pf)], ['Max DD', A.dd_pct.toFixed(1) + '%']].map(([k, v]) => h('span', {}, k + ' ', h('i', {}, String(v))))));
+    h('div', {class: 'hsub'}, [['ট্রেড', A.n], ['Win', A.win.toFixed(1) + '%'], ['PF', statsRatio(A,'pf')], ['Max DD', A.dd_pct.toFixed(1) + '%']].map(([k, v]) => h('span', {}, k + ' ', h('i', {}, String(v))))));
   root.append(h('div', {class: 'kpis'},
-    hero, kp('Profit Factor', f2(A.pf)),
+    hero, kp('Profit Factor', statsRatio(A,'pf')),
     kp('Win %', A.win.toFixed(1) + '%'), kp('ট্রেড', A.n),
-    kp('Max Drawdown', inr(A.dd) + ' (' + A.dd_pct.toFixed(1) + '%)', 'neg'), kp('RR (গড় লাভ ÷ গড় লস)', f2(A.rr)),
+    ...(Number.isInteger(A.flat)?[kp('Win / Loss / Flat', A.wins+' / '+A.losses+' / '+A.flat)]:[]),
+    kp('Max Drawdown', inr(A.dd) + ' (' + A.dd_pct.toFixed(1) + '%)', 'neg'), kp('RR (গড় লাভ ÷ গড় লস)', statsRatio(A,'rr')),
     kp('গড় ট্রেড (Expectancy)', inr(A.exp), cls(A.exp)), kp('Recovery (নেট ÷ DD)', f2(A.rec)),
     kp('লাভজনক মাস', A.pm.toFixed(0) + '% (' + A.nm + ' মাসে)'), kp('মোট খরচ', inr(A.costs))));
   if (A.n < 100) root.append(h('div', {class: 'warn'}, 'ট্রেড মাত্র ' + A.n + 'টি। ১০০-র কম ট্রেডের ফলে ভরসা কম, ভাগ্যের প্রভাব বেশি থাকে।'));
@@ -111,14 +125,15 @@ function renderResultContent(res) {
   root.append(h('h3', {}, 'ইকুইটি কার্ভ'));
   root.append(h('canvas', {id: 'eq'}));
   root.append(h('h3', {}, 'ড্রডাউন কার্ভ'));
+  root.append(h('div',{class:'note'},'Cumulative trade-list P&L drawdown, starting at initial capital. Not an intraday mark-to-market drawdown; concurrent basket positions and within-trade movements can differ.'));
   root.append(h('canvas', {id: 'ddc'}));
   const row = (n, v) => [n, v];
   root.append(h('h3', {}, 'পুরো পরিসংখ্যান'));
   root.append(tbl(['মেট্রিক', 'মান'], [
     row('মোট ট্রেড / দিনে গড়', A.n + ' / ' + f2((N.days || {}).tpd)),
     row('Gross P&L (খরচের আগে)', pn(A.gross)), row('মোট খরচ', inr(A.costs)), row('নেট P&L', pn(A.net)),
-    row('Profit Factor', f2(A.pf)), row('Win %', A.win.toFixed(1) + '%'),
-    row('গড় লাভ', inr(A.avg_w)), row('গড় লস', inr(A.avg_l)), row('RR (লাভ ÷ লস)', f2(A.rr)),
+    row('Profit Factor', statsRatio(A,'pf')), row('Win %', A.win.toFixed(1) + '%'),
+    row('গড় লাভ', A.wins===0?'–':inr(A.avg_w)), row('গড় লস', A.losses===0?'–':inr(A.avg_l)), row('RR (লাভ ÷ লস)', statsRatio(A,'rr')),
     row('গড় R (SL ঝুঁকির গুণিতক)', A.avg_r == null ? 'SL নেই' : f2(A.avg_r) + 'R'),
     row('Expectancy প্রতি ট্রেড', pn(A.exp)), row('সেরা / খারাপ ট্রেড', inr(A.best) + ' / ' + inr(A.worst)),
     row('টানা জয় / টানা হার (সর্বোচ্চ)', A.mcw + ' / ' + A.mcl),
@@ -128,43 +143,45 @@ function renderResultContent(res) {
   const D = N.days, I = N.dd_info;
   if (I) root.append(tbl(['ড্রডাউন ও দিন', ''], [
     ['সবচেয়ে বড় DD', pn(I.max) + ' (' + I.pct.toFixed(1) + '%)'],
-    ['শিখর → তলা', (I.peak_date || '–') + ' → ' + I.trough_date],
-    ['ঘুরে দাঁড়ানো', I.recovered ? I.rec_date : 'এখনও পুরোপুরি হয়নি'],
+    ['শিখর → তলা', ddPeakLabel(I) + ' → ' + (I.trough_date || '–')],
+    ['ঘুরে দাঁড়ানো', ddRecoveryLabel(I)],
     ['ওই DD-তে ট্রেড', I.trades_in_dd],
     ['ট্রেড হওয়া দিন / লাভজনক দিন %', D.n + ' / ' + D.win.toFixed(0) + '%'],
     ['সেরা / খারাপ দিন', inr(D.best) + ' / ' + inr(D.worst)],
     ['টানা লস দিন (সর্বোচ্চ)', D.mcl]]));
   if (M.split_date) {
     root.append(h('h3', {}, 'Train / Test যাচাই (ঐচ্ছিক)'));
-    root.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', f2(T.pf), f2(E.pf)], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
+    root.append(tbl(['', 'Train', 'Test'], [['ট্রেড', T.n, E.n], ['নেট', pn(T.net), pn(E.net)], ['PF', statsRatio(T,'pf'), statsRatio(E,'pf')], ['Win%', T.win.toFixed(0) + '%', E.win.toFixed(0) + '%'], ['DD', inr(T.dd), inr(E.dd)]]));
     root.append(h('div', {class: 'note'}, 'এটা শুধু যাচাইয়ের জন্য। বিভাজন তারিখ: ' + M.split_date + '। বন্ধ করতে সেটিংসে "Train/Test ভাগ" বন্ধ করুন।'));
   }
-  grpTable(root, '⏰ টাইমিং: এন্ট্রির সময় (৩০ মিনিটের স্লট)', N.by_slot, 'কোন সময়ে এন্ট্রি লাভ/লস দিচ্ছে। খারাপ স্লট বাদ দিতে "এন্ট্রি শুরু/শেষ" বদলান।');
+  grpTable(root, '⏰ টাইমিং: এন্ট্রির সময় (৩০ মিনিটের স্লট)', N.by_slot, 'Observed entry-time distribution only; test any changed entry window separately on unseen data.');
   grpTable(root, 'সপ্তাহের দিন', N.by_dow);
-  grpTable(root, 'এক্সিটের কারণ', N.by_reason, 'SL-এ যাওয়া ট্রেড বেশি খারাপ হলে SL ঢিলে বা এন্ট্রি আরও বাছাই করুন।');
+  grpTable(root, 'এক্সিটের কারণ', N.by_reason, 'Observed exits under the selected settings; a different stop must be tested separately.');
   grpTable(root, 'Case অনুযায়ী', N.by_case);
-  grpTable(root, 'CE / PE', N.by_type);
+  grpTable(root, 'CE / PE / Basket', N.by_type);
   grpTable(root, 'এক্সপায়ারি থেকে দূরত্ব (DTE)', N.by_dte);
   grpTable(root, 'হোল্ডিং সময়', N.by_hold);
   grpTable(root, 'এন্ট্রির প্রিমিয়াম (₹)', N.by_prem);
   const X = N.exc;
   if (X) {
-    root.append(h('h3', {}, '🎯 SL / টার্গেট / ট্রেইল ঠিক করার প্যানেল'));
-    root.append(h('div', {class: 'note'}, 'MAE = ট্রেডে এন্ট্রির তুলনায় সবচেয়ে বেশি উল্টো যাওয়া, MFE = সবচেয়ে বেশি অনুকূলে যাওয়া (প্রিমিয়ামের %)।'));
-    const q = a => a.map(v => v.toFixed(1) + '%');
+    root.append(h('h3', {}, 'MAE / MFE · Historical excursion evidence'));
+    root.append(h('div', {class: 'note'}, 'MAE/MFE describe modeled adverse/favorable excursion: premium % for single legs, margin-relative % for baskets where available. Mixed bases are not directly comparable; flat trades are separate.'));
+    const q = (a,n) => statsSample(a,n);
     root.append(tbl(['', 'মধ্যম', '৭৫%', '৯০%', 'সর্বোচ্চ'], [
-      ['জেতা ট্রেডের MAE (' + X.nw + 'টি)'].concat(q(X.mae_w)), ['হারা ট্রেডের MAE (' + X.nl + 'টি)'].concat(q(X.mae_l))]));
-    root.append(h('div', {class: 'note'}, 'SL-এর নিয়ম: জেতা ট্রেডের ৯০% MAE-র একটু বাইরে SL রাখলে বেশিরভাগ জেতা ট্রেড টিকে থাকে।'));
+      ['জেতা ট্রেডের MAE (' + X.nw + 'টি)'].concat(q(X.mae_w,X.nw)), ['হারা ট্রেডের MAE (' + X.nl + 'টি)'].concat(q(X.mae_l,X.nl))]));
+    root.append(h('div', {class: 'note'}, 'These historical percentiles do not establish a safe stop-loss level or predict future results.'));
     root.append(tbl(['', '২৫%', 'মধ্যম', '৭৫%', '৯০%'], [
-      ['জেতা ট্রেডের MFE'].concat(q(X.mfe_w)), ['হারা ট্রেডের MFE'].concat(q(X.mfe_l))]));
-    root.append(h('div', {class: 'note'}, 'লাভ ফেরত যাওয়া (জেতা ট্রেডে শিখর থেকে নামা): মধ্যম ' + X.give_med.toFixed(1) + '%, গড় ' + X.give_avg.toFixed(1) + '% → ট্রেইলিং SL এর আশেপাশে রাখা যায়। হারা ট্রেডের ' + X.l_touch['10'].toFixed(0) + '% একসময় +১০% ছুঁয়েছিল, ' + X.l_touch['20'].toFixed(0) + '% +২০% ছুঁয়েছিল (ব্রেকইভেন/ট্রেইল কাজে লাগতে পারে)।'));
-    root.append(h('div', {class: 'note'}, 'এই প্যানেল শুধু বর্ণনামূলক (MAE/MFE-র বণ্টন)। "SL/টার্গেট বদলালে কী হতো" এখানে আনুমানিক হিসাব দেওয়া হয় না — সেটার সঠিক উত্তরের জন্য 🧠 AI Advisor ট্যাব ব্যবহার করুন, যা প্রতিটি মান আসল ইঞ্জিনে চালিয়ে মাপে।'));
+      ['জেতা ট্রেডের MFE'].concat(q(X.mfe_w,X.nw)), ['হারা ট্রেডের MFE'].concat(q(X.mfe_l,X.nl))]));
+    const give=X.nw>0?'Median '+f1(X.give_med)+'%, mean '+f1(X.give_avg)+'%':'No winning-trade sample';
+    const touch=X.nl>0?f1(X.l_touch['10'])+'% reached +10%; '+f1(X.l_touch['20'])+'% reached +20%':'No losing-trade sample';
+    root.append(h('div',{class:'note'},'Modeled giveback: '+give+'. Losing-trade excursion: '+touch+'.'+(Number.isInteger(X.flat)?' Flat trades excluded: '+X.flat+'.':'')));
+    root.append(h('div', {class: 'note'}, 'Descriptive evidence only. Counterfactual SL, target and trailing changes require independent user-directed engine runs and out-of-sample evaluation; no guarantee of execution or profitability.'));
   }
   const sk = Object.entries(M.skipped).filter(([, v]) => v > 0);
   if (sk.length) root.append(h('div', {class: 'note'}, 'বাদ পড়া সিগন্যাল: ' + sk.map(([k, v]) => k + ' ' + v).join(', ')));
   const per = (arr, ttl) => {
     root.append(h('h3', {}, ttl));
-    root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'DD ₹'], arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), f2(r.pf), inr(r.dd)]), '360px'));
+    root.append(tbl(['', 'ট্রেড', 'Win%', 'নেট ₹', 'PF', 'DD ₹'], arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), inr(r.dd)]), '360px'));
   };
   if (N.adv && !N.adv.err) drawAdv(root, N.adv);
   per(res.yearly, 'বছর অনুযায়ী'); per(res.monthly, 'মাস অনুযায়ী');
