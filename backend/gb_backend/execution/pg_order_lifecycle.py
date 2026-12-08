@@ -9,7 +9,7 @@ from decimal import Decimal,localcontext
 from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
-from execution_safety import describe,policy_blockers
+from execution_safety import describe,policy_blockers,valid_contract_size,valid_contract_price
 from order_intents import apply_order_transition,execution_binding
 from priority_order_worker import Intent,SimulationEvent
 
@@ -360,11 +360,9 @@ def _run_provider_contract(instrument,terms,catalog,*,provider):
         if n<=0:raise ValueError("invalid run contract number")
         return n
     lot=number("lot_size");tick=number("tick_size");strike=number("strike_price")
-    if lot!=lot.to_integral_value() or lot>10**7 or terms["quantity"]%int(lot):
+    if lot!=lot.to_integral_value() or lot>10**7 or not valid_contract_size(terms["quantity"],int(lot)):
         raise ValueError("invalid run contract lot")
-    with localcontext() as ctx:
-        ctx.prec=40
-        if Decimal(terms["limit_price"])%tick:raise ValueError("invalid run contract tick")
+    if not valid_contract_price(Decimal(terms["limit_price"]),tick):raise ValueError("invalid run contract tick")
     return dict(exchange=exchange,segment="FNO",trading_symbol=identity["trading_symbol"],
                 groww_symbol=identity["groww_symbol"],exchange_token=identity["exchange_token"],
                 underlying_symbol=underlying,underlying_token=identity["underlying_token"],
