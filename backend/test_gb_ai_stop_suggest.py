@@ -38,5 +38,23 @@ class Stop(unittest.TestCase):
             atr([(95, 100, 98)], 1)
 
 
+    def test_nonfinite_and_malformed_assumptions_rejected_before_warmup(self):
+        for kwargs in (dict(atr_mult=True),dict(atr_mult=float("inf")),dict(rr_target=float("nan")),
+                       dict(rr_target="2"),dict(swing_n=0),dict(swing_n=251)):
+            with self.subTest(kwargs=kwargs),self.assertRaises(ValueError):
+                suggest(FLAT[:2],"BUY",100,**kwargs)
+
+    def test_unusable_levels_are_not_reported_as_valid_stops(self):
+        self.assertIsNone(suggest([(100,100,100)]*20,"BUY",100)["atr_stop"])
+        self.assertIsNone(suggest(FLAT,"SELL",5,atr_mult=2,rr_target=2)["atr_stop"])
+        self.assertIsNone(suggest(FLAT,"BUY",5,atr_mult=2)["atr_stop"])
+        self.assertIsNone(suggest(FLAT,"SELL",100,atr_mult=1e308)["atr_stop"])
+        tiny=[(1.000001,0.999999,1.0)]*20
+        result=suggest(tiny,"BUY",1)["atr_stop"]
+        self.assertLess(result["stop"],1)
+        self.assertGreater(result["target"],1)
+        self.assertGreater(result["rr"],0)
+
+
 if __name__ == "__main__":
     unittest.main()
