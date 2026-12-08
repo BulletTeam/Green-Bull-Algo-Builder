@@ -61,4 +61,26 @@ class Tests(unittest.TestCase):
             with zipfile.ZipFile(p,'a') as z: z.writestr('other.csv',report())
             with self.assertRaises(ValueError): e.read_report(p)
 
+    def test_exchange_volume_does_not_round_or_accept_fractional_counts(self):
+        for v in (b'9007199254740993',b'1.5',b'NaN',b'-1'):
+            raw=report().replace(b',100\n',b','+v+b'\n')
+            with self.subTest(volume=v),self.assertRaises(ValueError):
+                e.store(self.e,raw,'NSE',DAY)
+        self.assertEqual(self.e.execute('select count(*) from reports').fetchone()[0],0)
+        raw=report().replace(b',100\n',b',9007199254740991\n')
+        self.assertEqual(e.store(self.e,raw,'NSE',DAY),1)
+        self.assertEqual(int(self.e.execute('select volume from eod').fetchone()[0]),9007199254740991)
+
+    def test_exchange_rejects_ambiguous_headers_and_ragged_rows(self):
+        for raw in (report().replace(b'TtlTradgVol\n',b'TtlTradgVol,TtlTradgVol\n').replace(b',100\n',b',100,100\n'),
+                    report().replace(b',100\n',b'\n'),
+                    report().replace(b',100\n',b',100,extra\n')):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):e.parse(raw,'NSE',DAY)
+
+    def test_exchange_report_path_symlink_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'source.csv';p.write_bytes(report())
+            link=Path(d)/'link.csv';link.symlink_to(p)
+            with self.assertRaises(ValueError):e.read_report(link)
+
 if __name__=='__main__': unittest.main()
