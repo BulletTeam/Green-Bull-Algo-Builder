@@ -23,7 +23,7 @@ FILENAME="kotak-live-approval.json"
 MAX_APPROVAL_BYTES=16*1024
 MAX_WINDOW_SECONDS=900
 FIELDS={"owner_id","account_id","strategy_id","strategy_revision","registered_ip","approval_source",
-        "broker_whitelist_verified","operator_approved","approved_at","expires_at","option","terms"}
+        "broker_whitelist_verified","operator_approved","approved_at","expires_at","orders"}
 OPTION_FIELDS={"exchange","segment","underlying_symbol","expiry","strike","option_type","lot_size",
                "tick_size","trading_symbol"}
 
@@ -60,6 +60,33 @@ def _read_private(path):
     return raw
 
 
+def _quote_reference(run_id,terms):
+    # Handoff reference for estimates only; broker mutation uses ledger ID.
+    identity=(str(run_id),terms["exchange"],terms["symbol"],terms["side"],terms["quantity"],terms["session_day"])
+    return "GBQ"+sha256(json.dumps(identity,separators=(",",":")).encode()).hexdigest()[:17].upper()
+
+
+def _checked_operator_order(option,original,now):
+    if (not isinstance(option,dict) or set(option)!=OPTION_FIELDS or option["exchange"]!="NSE"
+            or option["segment"]!="FNO" or option["underlying_symbol"] not in ("NIFTY","BANKNIFTY")
+            or option["option_type"] not in ("CE","PE") or option["tick_size"]!="0.05"
+            or type(option["lot_size"]) is not int or option["lot_size"]<=0
+            or dt.date.fromisoformat(option["expiry"])<now.astimezone(IST).date()
+            or not isinstance(original,dict) or "order_id" in original):
+        raise ValueError()
+    from decimal import Decimal
+    from .execution_safety import valid_contract_price,valid_contract_size
+    strike=Decimal(option["strike"])
+    if not strike.is_finite() or strike<=0:raise ValueError()
+    terms=execution_binding(dict(original,order_id="UNRESOLVED"));terms.pop("order_id")
+    if (terms["exchange"]!=option["exchange"] or terms["segment"]!=option["segment"]
+            or terms["symbol"]!=option["trading_symbol"] or terms["product"]!="MIS"
+            or terms["session_day"]!=now.astimezone(IST).date().isoformat()
+            or not valid_contract_size(terms["quantity"],option["lot_size"])
+            or not valid_contract_price(Decimal(terms["limit_price"]),Decimal(option["tick_size"]))):
+        raise ValueError()
+    return dict(option=dict(option),terms=terms)
+
 def read_operator_approval(runtime_dir,now):
     """Read one immutable, time-bounded operator approval for a saved strategy."""
     from gb_backend.brokers.kotak.kotak_egress import _public_ip
@@ -87,26 +114,20 @@ def read_operator_approval(runtime_dir,now):
                 or start.astimezone(IST).date()!=now.astimezone(IST).date()
                 or end.astimezone(IST).date()!=now.astimezone(IST).date()):
             raise ValueError()
-        option=value["option"];original=value["terms"]
-        if (not isinstance(option,dict) or set(option)!=OPTION_FIELDS or option["exchange"]!="NSE"
-                or option["segment"]!="FNO" or option["underlying_symbol"] not in ("NIFTY","BANKNIFTY")
-                or option["option_type"] not in ("CE","PE") or option["tick_size"]!="0.05"
-                or type(option["lot_size"]) is not int or option["lot_size"]<=0
-                or dt.date.fromisoformat(option["expiry"])<now.astimezone(IST).date()
-                or not isinstance(original,dict) or "order_id" in original):
-            raise ValueError()
-        from decimal import Decimal
-        from .execution_safety import valid_contract_price,valid_contract_size
-        strike=Decimal(option["strike"])
-        if not strike.is_finite() or strike<=0:raise ValueError()
-        terms=execution_binding(dict(original,order_id="UNRESOLVED"));terms.pop("order_id")
-        if (terms["exchange"]!=option["exchange"] or terms["segment"]!=option["segment"]
-                or terms["symbol"]!=option["trading_symbol"] or terms["product"]!="MIS"
-                or terms["session_day"]!=now.astimezone(IST).date().isoformat()
-                or not valid_contract_size(terms["quantity"],option["lot_size"])
-                or not valid_contract_price(Decimal(terms["limit_price"]),Decimal(option["tick_size"]))):
-            raise ValueError()
-        value["terms"]=terms
+        orders=value["orders"]
+        if not isinstance(orders,list) or not 1<=len(orders)<=16:raise ValueError()
+        checked=[]
+        for order in orders:
+            if not isinstance(order,dict) or set(order)!={"option","terms"}:raise ValueError()
+            checked.append(_checked_operator_order(order["option"],order["terms"],now))
+        keys=[(o["terms"]["exchange"],o["terms"]["symbol"],o["terms"]["side"],o["terms"]["quantity"]) for o in checked]
+        names={}
+        for o in checked:
+            option=o["option"];key=(option["exchange"],option["trading_symbol"])
+            if key in names and names[key]!=option:raise ValueError()
+            names[key]=option
+        if len(set(keys))!=len(keys) or len(names)>8:raise ValueError()
+        value["orders"]=checked
     except (TypeError,ValueError,KeyError,ArithmeticError,NeoError,UnicodeError):
         raise Denied("kotak_operator_approval_invalid") from None
     return value,sha256(raw).digest()
@@ -136,7 +157,7 @@ class KotakExecutorRuntime:
         from broker_vault import decrypt_profile
         from gb_backend.brokers.groww.groww_auth import totp_code
         from gb_backend.brokers.kotak.kotak_egress import open_executor_session
-        from gb_backend.brokers.kotak.kotak_instruments import read_strategy_contract_mapping
+        from gb_backend.brokers.kotak.kotak_instruments import read_strategy_contract_mappings
         if self._session is not None:raise Denied("kotak_executor_already_primed")
         if self.auth.broker_key is None:raise Denied("broker_vault_unavailable")
         approval,digest=read_operator_approval(self.runtime_dir,self.clock())
@@ -156,8 +177,13 @@ class KotakExecutorRuntime:
         session=factory();session.trust_env=False
         try:
             lease=open_executor_session(session,*auth_args,approval["registered_ip"],clock=self.clock)
-            mapping=read_strategy_contract_mapping(session,lease.base,auth_args[0],approval["option"],
+            canonicals={}
+            for order in approval["orders"]:
+                opt=order["option"]
+                canonicals[(opt["exchange"],opt["trading_symbol"])]=opt
+            mapping=read_strategy_contract_mappings(session,lease.base,auth_args[0],list(canonicals.values()),
                 today=self.clock().astimezone(IST).date())
+            if set(mapping)!=set(canonicals):raise Denied("kotak_executor_contract_coverage_invalid")
             if (self._account(owner,account)!=(ucc,envelope)
                     or read_operator_approval(self.runtime_dir,self.clock())[1]!=digest):
                 raise Denied("kotak_executor_approval_changed")
@@ -181,7 +207,7 @@ class KotakExecutorRuntime:
         if sha256(envelope).digest()!=self._credential_digest:
             raise Denied("kotak_executor_approval_changed")
         return dict(owner_id=owner,account_id=account,session=self._session,lease=self._lease,
-            registered_ip=approval["registered_ip"],contract_mapping=dict(self._mapping),
+            registered_ip=approval["registered_ip"],contract_mappings={key:dict(value) for key,value in self._mapping.items()},
             broker_whitelist_verified=True,operator_approved=True)
 
     def _strategy_approval(self,owner,account,run_id):
@@ -201,13 +227,17 @@ class KotakExecutorRuntime:
     def approved_terms(self,owner,account,run_id,candidate):
         approval=self._strategy_approval(owner,account,run_id)
         current=candidate.get("contract") if isinstance(candidate,dict) else None
-        terms=approval["terms"]
-        if (not isinstance(current,dict)
-                or any(current.get(key)!=approval["option"][key] for key in OPTION_FIELDS)
-                or candidate.get("side")!=terms["side"] or type(candidate.get("quantity")) is not int
-                or candidate["quantity"]!=terms["quantity"]):
+        if not isinstance(current,dict) or type(candidate.get("quantity")) is not int:
             raise Denied("kotak_candidate_not_operator_approved")
-        return dict(terms)
+        matches=[order for order in approval["orders"]
+            if all(current.get(key)==order["option"][key] for key in OPTION_FIELDS)
+            and order["terms"]["side"]==candidate.get("side") and order["terms"]["quantity"]==candidate["quantity"]]
+        if len(matches)!=1:raise Denied("kotak_candidate_not_operator_approved")
+        terms=dict(matches[0]["terms"])
+        # Estimate/orderbook correlation is deliberately not the live broker
+        # reference. The shared ledger assigns the immutable live reference.
+        terms["reference"]=_quote_reference(run_id,terms)
+        return terms
 
     def certify(self,*,owner,account,run_id,attempt_id,claim_id,action,terms,contract,evidence,egress,now):
         from decimal import Decimal
@@ -217,14 +247,22 @@ class KotakExecutorRuntime:
             return None
         approval=self._strategy_approval(owner,account,run_id)
         self.context(owner,account)
-        approved=approval["terms"]
-        if (action not in ("submit","cancel") or not isinstance(terms,dict)
-                or any(terms.get(k)!=v for k,v in approved.items() if k!="limit_price")
-                or not isinstance(contract,dict) or any(contract.get(k)!=self._mapping.get(k)
-                    for k in ("provider","instrument_key","trading_symbol"))
+        if (action not in ("submit","cancel") or not isinstance(terms,dict) or not isinstance(contract,dict)
                 or not isinstance(egress,dict) or egress.get("configured_ip_matches") is not True
                 or egress.get("session_opened_by_this_executor") is not True):
             return None
+        options=[order["terms"] for order in approval["orders"]
+            if all(terms.get(k)==v for k,v in order["terms"].items() if k not in ("reference","limit_price"))]
+        if len(options)!=1:return None
+        approved=options[0]
+        mapping=self._mapping.get((approved["exchange"],approved["symbol"]))
+        if mapping is None or any(contract.get(k)!=mapping.get(k) for k in ("provider","instrument_key","trading_symbol")):
+            return None
+        if action=="submit":
+            preflight=evidence.get("preflight") if isinstance(evidence,dict) else None
+            if (not isinstance(preflight,dict) or preflight.get("reference") not in
+                    (terms["reference"],_quote_reference(run_id,approved))):
+                return None
         try:
             limit=Decimal(terms["limit_price"]);bound=Decimal(approved["limit_price"])
             if (not limit.is_finite() or limit<=0 or (approved["side"]=="buy" and limit>bound)
