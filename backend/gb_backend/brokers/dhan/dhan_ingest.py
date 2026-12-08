@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .dhan_manifest import (MAX_FUTURE_REVISIONS,valid_security_id,validate_future_evidence,
-                            future_terms,evidence_digest)
+                            future_terms,evidence_digest,validate_option_contract)
 
 IST = ZoneInfo('Asia/Kolkata')
 FIELDS = ('open','high','low','close','volume','iv','oi','strike','spot')
@@ -38,7 +38,14 @@ def connect(path):
     CREATE INDEX IF NOT EXISTS future_contract_lookup
         ON future_contract_evidence(segment,security_id,observed_at);
     CREATE INDEX IF NOT EXISTS future_contract_series
-        ON future_contract_evidence(series_id,observed_at);''')
+        ON future_contract_evidence(series_id,observed_at);
+    CREATE TABLE IF NOT EXISTS option_master_terms (
+        session_day TEXT NOT NULL,segment TEXT NOT NULL,underlying_id TEXT NOT NULL,
+        instrument TEXT NOT NULL,expiry_flag TEXT NOT NULL,expiry_code INTEGER NOT NULL,
+        option_type TEXT NOT NULL,strike TEXT NOT NULL,evidence_digest TEXT PRIMARY KEY,
+        payload TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS option_master_match ON option_master_terms
+        (session_day,segment,underlying_id,instrument,expiry_flag,expiry_code,option_type,strike);''')
     return c
 
 
@@ -97,10 +104,40 @@ def retain_future(c,key,spec,item):
               (key,segment,str(int(sid)),evidence['source']['observed_at'],checksum,payload))
 
 
+def retain_option_book(c,spec,contracts):
+    """Persist the listed contracts for one complete master selection, independently of API bars."""
+    if not contracts:return
+    if not isinstance(contracts,list) or len(contracts)>100000:
+        raise ValueError('invalid option master book')
+    values=[validate_option_contract(value) for value in contracts]
+    first=values[0]
+    observed=dt.datetime.fromisoformat(first['source']['observed_at']).astimezone(IST).date().isoformat()
+    terms=(spec['exchangeSegment'],str(spec['securityId']),spec['instrument'],spec['expiryFlag'])
+    seen={}
+    for value in values:
+        if tuple(value[k] for k in ('exchange_segment','request_underlying_id','instrument','expiry_flag'))!=terms or value['source']!=first['source']:
+            raise ValueError('mixed option master scope')
+        if value['security_id'] in seen and seen[value['security_id']]!=value:
+            raise ValueError('conflicting option master contract')
+        seen[value['security_id']]=value
+    expiries=sorted({v['expiry'] for v in values if v['expiry']>=observed})
+    ranks={expiry:index for index,expiry in enumerate(expiries,1)}
+    for v in seen.values():
+        # Expired rows remain in the local catalog. Rank zero cannot resolve a
+        # historical selector against a master acquired after that session.
+        rank=ranks.get(v['expiry'],0)
+        payload=json.dumps(v,sort_keys=True,separators=(',',':'))
+        c.execute("INSERT OR IGNORE INTO option_master_terms VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (observed,*terms,rank,v['option_type'],v['strike'],evidence_digest(v),payload))
+
+
 def persist_manifest_evidence(c,manifest):
     """Persist selected master rows even if a downloader run is delayed."""
     with c:
         for item in manifest:
+            if 'option_contracts' in item:
+                if item['endpoint']!='rollingoption':raise ValueError('invalid option master endpoint')
+                retain_option_book(c,item['spec'],item['option_contracts'])
             if item.get('future_contract_evidence') is None:continue
             endpoint,spec=item['endpoint'],item['spec']
             if endpoint!='intraday':raise ValueError('unsupported future metadata endpoint')
@@ -133,6 +170,9 @@ def plan(c, manifest, end):
         with c:
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
             retain_future(c,key,spec,item)
+            if 'option_contracts' in item:
+                if endpoint!='rollingoption':raise ValueError('invalid option master endpoint')
+                retain_option_book(c,spec,item['option_contracts'])
             cursor, finish = start.isoformat(), stop.isoformat()
             existing = c.execute('SELECT start,end FROM jobs WHERE series_id=? AND end>? AND start<? ORDER BY start,end',
                                  (key,cursor,finish)).fetchall()
