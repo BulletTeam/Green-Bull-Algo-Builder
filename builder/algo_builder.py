@@ -1583,6 +1583,59 @@ def partial_target_plan(tg,L,raw_e,side,sl0,tp):
     return books
 
 
+def single_leg_size(G, prior_realized, raw_entry, side, stop_mode, stop_value, lot):
+    """Whole-lot model size. Risk mode uses exact nominal stop distance.
+
+    Excludes gap risk, fees, slippage and broker margin; not a live risk
+    authorization. Invalid or insufficient budget produces no model entry.
+    Fixed mode preserves explicitly configured quantity.
+    """
+    from fractions import Fraction
+
+    def number(v):
+        if isinstance(v, bool):
+            raise ValueError("Boolean sizing input")
+        return Fraction(str(v))
+
+    try:
+        lots = number(G["lots"])
+        units = number(lot)
+        entry = number(raw_entry)
+        if lots <= 0 or lots.denominator != 1 or units <= 0 or units.denominator != 1 or entry <= 0:
+            return 0, "invalid_sizing_input"
+        mode = G["size_mode"]
+        if mode == "fixed":
+            return int(lots), None
+        capital = number(G["capital"])
+        maximum = number(G["max_lots"])
+        equity = capital + number(prior_realized)
+        if capital <= 0 or maximum <= 0 or maximum.denominator != 1:
+            return 0, "invalid_sizing_input"
+        if equity <= 0:
+            return 0, "capital_exhausted"
+        if mode == "compound":
+            result = min(int(maximum), (lots * equity) // capital)
+        elif mode == "risk":
+            if stop_mode not in ("pct", "pts"):
+                return 0, "risk_stop_required"
+            risk_pct, stop = number(G["risk_pct"]), number(stop_value)
+            if not 0 < risk_pct <= 100 or stop <= 0 or side not in (1, -1):
+                return 0, "invalid_sizing_input"
+            distance = entry * stop / 100 if stop_mode == "pct" else stop
+            stop_price = entry - side * distance
+            if side == 1:
+                stop_price = max(Fraction(1, 20), stop_price)
+            distance = (entry - stop_price) * side
+            if distance <= 0 or stop_price <= 0:
+                return 0, "risk_stop_required"
+            result = min(int(maximum), (equity * risk_pct / 100) // (distance * units))
+        else:
+            return 0, "invalid_sizing_input"
+        return (result, None) if result > 0 else (0, "risk_budget_below_one_lot" if mode == "risk" else "equity_below_one_lot")
+    except (ValueError, TypeError, ZeroDivisionError, KeyError, OverflowError):
+        return 0, "invalid_sizing_input"
+
+
 def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, slip, sl_first,
                        *, confirmed_entry=None, confirmed_targets=None):
     """Shared single-leg exit evaluator. Normal path is the existing model.
@@ -1624,12 +1677,9 @@ def evaluate_leg_trade(cs, xs, ct, j, te, day_end, lot, G, size_state, now, sq, 
     if review:
         L=confirmed_entry[1]//lot
     else:
-        L = G["lots"]
-        _cur = max(G["capital"] + size_state["cum"], 0.2 * G["capital"])
-        if G["size_mode"] == "compound":
-            L = max(1, min(G["max_lots"], int(G["lots"] * _cur / G["capital"])))
-        elif G["size_mode"] == "risk" and sl0 is not None and abs(raw_e - sl0) * lot > 0:
-            L = max(1, min(G["max_lots"], int(_cur * G["risk_pct"] / 100.0 // (abs(raw_e - sl0) * lot))))
+        L, sizing_reason = single_leg_size(G, size_state["cum"], raw_e, side, sm, sv, lot)
+        if sizing_reason:
+            return dict(state=sizing_reason, quantity=0)
     tg = cs.get("tg", {})
     books = partial_target_plan(tg,L,raw_e,side,sl0,tp)
     # The model path is unchanged. Review replays only actual attributed fills;
@@ -2071,6 +2121,11 @@ def backtest(D, raw, light=False, progress=None, now=None, *, prior_basket_pnl=N
                 if not exact_lot:raise ValueError("Exact single-leg contract lot unavailable")
                 lot=int(exact_lot)
             r = evaluate_leg_trade(cs,xs,ct,j,te,day_end,lot,G,size_state,now,sq,slip,sl_first)
+            if "state" in r:
+                reason = r["state"]
+                skipped[reason] = skipped.get(reason, 0) + 1
+                cursor = te
+                continue
             entry_evidence=option_liquidity(D,key,min(te,int(ct[0][j])),r["qty"],lot,slip)
             exit_details=[]
             for event in r["exit_events"]:
