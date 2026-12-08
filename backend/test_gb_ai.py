@@ -52,4 +52,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(g['gap_analysis']['up']['state'],'insufficient_sample')
         self.assertIsNone(reply('levels',S,{**data,'bars':[],'status':'no_history'})['levels_analysis'])
 
+
+    def test_every_registered_command_has_help_and_parse_parity(self):
+        from gb_ai import RESEARCH_TASKS,HELP
+        for task in RESEARCH_TASKS:
+            self.assertIn('Hey GB '+task,HELP)
+            self.assertEqual(parse_command('Hey GB '+task,S),(task,S))
+            self.assertEqual(parse_command('Hey GB '+task+' NSE:TEST',None),(task,S))
+        self.assertEqual(reply('unknown',S)['task'],'unsupported')
+        self.assertIsNone(reply('unknown',S)['instrument'])
+
+    def test_levels_and_gaps_reject_nonchronological_and_invalid_ohlc(self):
+        bars=self._bars()
+        data=dict(**S,live=False,execution_eligible=False,source='stored_yahoo_daily',
+                  status='stored_history',bars=bars,metrics={})
+        for task in ('levels','gaps'):
+            for bad in (list(reversed(bars)),bars+[bars[-1]],[dict(bars[0],high='0'),*bars[1:]]):
+                with self.subTest(task=task),self.assertRaises(ValueError):
+                    reply(task,S,dict(data,bars=bad))
+            with self.assertRaises(ValueError):
+                reply(task,S,dict(data,source='unverified'))
+
 if __name__=='__main__':unittest.main()
