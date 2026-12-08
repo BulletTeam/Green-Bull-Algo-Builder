@@ -1,14 +1,39 @@
 """Descriptive risk metrics on bounded, validated daily observations."""
-from decimal import Decimal as D, localcontext
+from decimal import Decimal as D, DecimalException, localcontext
+from .instrument_research import MAX_BARS, _validated_ohlc
+
+
+def _validated_hlc(rows):
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError("invalid risk history bound")
+    if any(not isinstance(row,dict) for row in rows):
+        raise ValueError("invalid risk observation")
+    # Actual stored-market observations share the canonical OHLC/date
+    # validator. HLC-only callers supply ordered observations without dates.
+    if any("day" in row or "open" in row for row in rows):
+        return _validated_ohlc(rows)
+    close=[];high=[];low=[]
+    for row in rows:
+        try:c,h,l=(D(str(row[k])) for k in ("close","high","low"))
+        except (DecimalException,KeyError,TypeError) as exc:
+            raise ValueError("invalid risk observation") from exc
+        if not all(v.is_finite() and 0<v<D("1e12") for v in (c,h,l)) or not l<=c<=h:
+            raise ValueError("invalid risk observation")
+        close.append(c);high.append(h);low.append(l)
+    return close,high,low
 
 
 def risk_metrics(rows):
-    # Caller validates ordering, OHLC and bounds with instrument_research.summarize.
+    """Observed HLC risk; reject invalid inputs rather than emit risk numbers."""
+    close,high,low=_validated_hlc(rows)
+    try:return _calculate(close,high,low)
+    except DecimalException as exc:
+        raise ValueError("risk calculation outside numeric bounds") from exc
+
+
+def _calculate(close,high,low):
     with localcontext() as ctx:
         ctx.prec = 40
-        close = [D(r['close']) for r in rows]
-        high = [D(r['high']) for r in rows]
-        low = [D(r['low']) for r in rows]
         def fmt(v):
             return None if v is None else format(v.quantize(D('0.0001')), 'f')
         def mean(v):
