@@ -59,6 +59,17 @@ class BuilderHistoryTests(unittest.TestCase):
             h.builder_input(dict(raw,spot=[]),gb)
 
 
+    def test_engine_count_never_truncates_or_converts_invalid_evidence(self):
+        self.assertEqual(h.engine_count("12"),12)
+        self.assertEqual(h.engine_count(2**53),float(2**53))
+        self.assertTrue(gb.np.isnan(h.engine_count(2**53+1)))
+        self.assertTrue(gb.np.isnan(h.engine_count(None)))
+        for value,ambiguous in ((True,False),(-1,False),(2**63,False),
+                                ("1.5",False),(1,True),(None,True),(0,1)):
+            with self.subTest(value=value,ambiguous=ambiguous),self.assertRaises(ValueError):
+                h.engine_count(value,ambiguous)
+
+
 class SavedBacktestTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
