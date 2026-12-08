@@ -17,7 +17,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.s.normalize(snap(T,101),T)[0]['ltp'],'101')
     def test_old_and_stale(self):
         self.assertEqual(self.s.normalize(snap(),T+2001),[])
-        self.s.normalize(snap(T+1),T+1);self.assertEqual(self.s.normalize(snap(),T+1),[])
+        # Use monotonic receipt time while testing older broker timestamps.
+        self.assertEqual(len(self.s.normalize(snap(T+2002),T+2002)),1)
+        self.assertEqual(self.s.normalize(snap(T+2001),T+2002),[])
     def test_invalid(self):
         for payload in (snap(T+1),snap(T,True),snap(T,'NaN'),snap(T,'1e-999')):
             with self.assertRaises(ValueError):self.s.normalize(payload,T)
