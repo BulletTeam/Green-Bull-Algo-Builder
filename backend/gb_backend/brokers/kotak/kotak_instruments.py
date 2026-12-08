@@ -154,6 +154,45 @@ def resolve_index_option(rows,source,canonical,today):
                 master_day=source["master_day"],master_sha256=source["sha256"],
                 execution_eligible=False,live_orders_enabled=False)
 
+
+# Reviewed against the exchange's index-option Price Steps sections. The
+# local review window is not an NSE effective-date or expiry assertion.
+_NSE_TICK_REVIEW=dt.date(2026,12,8)
+_NSE_INDEX_OPTION_TICK_SOURCES={
+    "NIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-nifty50",
+    "BANKNIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-banknifty",
+}
+
+
+def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
+    """Verify an exact same-day NSE NIFTY/BANKNIFTY option grid, never round a price."""
+    if type(today) is not dt.date or not 0<=(today-_NSE_TICK_REVIEW).days<=3:
+        raise NeoError("nse_option_tick_review_stale")
+    if (not isinstance(mapping,dict) or mapping.get("provider")!="kotak"
+            or mapping.get("exchange")!="NSE" or mapping.get("segment")!="FNO"
+            or mapping.get("option_type") not in ("CE","PE")
+            or mapping.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
+            or mapping.get("master_day")!=today.isoformat()
+            or mapping.get("execution_eligible") is not False):
+        raise NeoError("nse_option_tick_scope_unverified")
+    try:
+        expiry=dt.date.fromisoformat(mapping["expiry"])
+        if expiry.isoformat()!=mapping["expiry"] or expiry<today:raise ValueError()
+    except (KeyError,TypeError,ValueError):
+        raise NeoError("nse_option_tick_scope_unverified") from None
+    exchange_tick=Decimal("0.05")
+    # Compare, don't infer: only the two-decimal raw broker representation
+    # agreeing exactly with the independent exchange price step is accepted.
+    if (type(mapping.get("broker_price_precision")) is not int or mapping["broker_price_precision"]!=2
+            or _positive_master_decimal(mapping.get("broker_tick_raw"))!=exchange_tick*100):
+        raise NeoError("kotak_tick_broker_exchange_mismatch")
+    if limit_price is not None and _positive_master_decimal(limit_price)%exchange_tick:
+        raise NeoError("kotak_limit_off_tick")
+    return dict(mapping,tick_size="0.05",tick_size_verified=True,
+                tick_source=_NSE_INDEX_OPTION_TICK_SOURCES[mapping["underlying_symbol"]],
+                tick_reviewed=_NSE_TICK_REVIEW.isoformat(),
+                execution_eligible=False,live_orders_enabled=False)
+
 def download(session,url):
     # No API token, broker session headers, or redirects to the file host.
     try:
