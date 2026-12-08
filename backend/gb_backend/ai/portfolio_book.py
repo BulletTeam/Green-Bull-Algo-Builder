@@ -3,7 +3,9 @@
 Research positions are explicit assumptions. Nothing in this module can change
 manual holdings, resolve broker orders or provide live account exposure.
 """
+from datetime import date
 from decimal import Decimal, InvalidOperation
+from .instrument_research import MAX_BARS
 import re
 
 MAX_POSITIONS=8
@@ -37,6 +39,8 @@ def validate_book(kind,members,value):
     if value is None:return None
     if kind!="portfolio" or not isinstance(value,dict) or set(value)!={"cash","positions","scenarios"}:
         raise ValueError("invalid position book")
+    from .lab_layout import selection
+    members,_=selection("portfolio",members,None)
     cash=decimal_text(value["cash"],Decimal(0),MAX_CASH,2)
     allowed={key(m) for m in members}
     raw=value["positions"]
@@ -85,9 +89,48 @@ def validate_book(kind,members,value):
                 scenarios=scenarios)
 
 
+def validated_close_history(result,member):
+    """Exact selected identity and strictly ordered stored price observations."""
+    if (not isinstance(result,dict) or result.get("exchange")!=member["exchange"]
+            or result.get("symbol")!=member["symbol"]
+            or result.get("live") not in (None,False)
+            or result.get("execution_eligible") not in (None,False)):
+        raise ValueError("portfolio price evidence scope mismatch")
+    bars=result.get("bars")
+    if not isinstance(bars,list) or len(bars)>MAX_BARS:
+        raise ValueError("invalid portfolio observation bound")
+    out={};last=None
+    for bar in bars:
+        try:
+            day=bar["day"];parsed=date.fromisoformat(day)
+            value=Decimal(str(bar["close"]))
+        except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
+            raise ValueError("invalid stored price evidence") from exc
+        if (parsed.isoformat()!=day or (last is not None and day<=last)
+                or not value.is_finite() or not Decimal("0.00000001")<=value<Decimal("1e12")):
+            raise ValueError("invalid stored price evidence")
+        out[day]=value;last=day
+    return out
+
+
 def imported_book(evidence):
-    """Copy exact recorded quantities and cost basis, not account identifiers."""
-    return dict(cash="0",positions=[
-        dict(instrument=key(r),quantity=format(Decimal(r["quantity"]).normalize(),"f"),
-             entry_price=format(Decimal(r["average_price"]).normalize(),"f"),sector=None)
-        for r in evidence],scenarios=[])
+    """Copy exact bounded recorded quantities and cost basis, not identifiers."""
+    if not isinstance(evidence,list) or len(evidence)>MAX_POSITIONS:
+        raise ValueError("invalid imported positions")
+    def exact(value,bound):
+        # Database fixed-point strings may contain insignificant trailing
+        # zeros. Strip those without Decimal.normalize() context rounding.
+        if not isinstance(value,str) or len(value)>32 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",value):
+            raise ValueError("invalid recorded holding decimal")
+        value=value.rstrip("0").rstrip(".") if "." in value else value
+        return decimal_text(value,Decimal("0.000001"),bound,6)
+    members=[];positions=[]
+    for row in evidence:
+        if not isinstance(row,dict):raise ValueError("invalid recorded holding")
+        try:
+            members.append(dict(exchange=row["exchange"],symbol=row["symbol"],weight="1"))
+            positions.append(dict(instrument=key(row),quantity=exact(row["quantity"],MAX_QUANTITY),
+                entry_price=exact(row["average_price"],MAX_PRICE),sector=None))
+        except (KeyError,TypeError) as exc:
+            raise ValueError("invalid recorded holding") from exc
+    return validate_book("portfolio",members,dict(cash="0",positions=positions,scenarios=[]))
