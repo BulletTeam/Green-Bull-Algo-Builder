@@ -237,9 +237,9 @@ const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SC
 const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
 const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
 let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
-let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null;
+let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
 function clearScanHistory(){
- scanHistoryRev++;scanHistoryRequest=null;$('scanHistoryEvidence').disabled=true;
+ scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
  if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
  scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
 }
@@ -344,8 +344,44 @@ function renderScanResults(){
  if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
  const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
 }
+function scanPageMatches(r,request,after=null,cutoff=null){
+ if(!r||r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items)||!r.criteria||
+    !/^[a-f0-9]{64}$/.test(r.evidence_sha256||'')||!/^[a-f0-9]{64}$/.test(r.criteria_sha256||''))return false;
+ const criteria=request.criteria;
+ if(criteria){
+  if(r.criteria.exchange!==criteria.exchange||r.criteria.as_of!==(cutoff??criteria.as_of)||
+    (r.criteria.timeframe||'daily')!==(criteria.timeframe||'daily'))return false;
+  const symbols=a=>JSON.stringify([...(a||[])].sort());
+  if(symbols(r.criteria.symbols)!==symbols(criteria.symbols))return false;
+ }
+ if(cutoff!==null&&(r.cutoff_day!==cutoff||r.criteria.as_of!==cutoff))return false;
+ if(r.items.length>50||r.scanned!==r.items.length||!r.counts||!Array.isArray(r.missing_catalog_symbols))return false;
+ const counts={match:0,no_match:0,unknown:0},ids=new Set();
+ let previous=after;
+ for(const item of r.items){
+  if(!item||typeof item.instrument_id!=='string'||!item.instrument_id||ids.has(item.instrument_id)||
+     (previous!==null&&item.instrument_id<=previous)||item.exchange!==r.criteria.exchange||
+     !Object.hasOwn(counts,item.state)||!Array.isArray(item.conditions)||!/^[a-f0-9]{64}$/.test(item.observation_sha256||''))return false;
+  if(cutoff!==null&&item.day!==null&&item.day>cutoff)return false;
+  counts[item.state]++;ids.add(item.instrument_id);previous=item.instrument_id;
+ }
+ if(Object.keys(counts).some(k=>r.counts[k]!==counts[k]))return false;
+ return r.next===null||(r.items.length===50&&r.next===previous);
+}
+function scanHistoryMatches(r,request,after,start,end){
+ if(!r||r.live!==false||r.execution_eligible!==false||r.window_start!==start||r.range_end!==end||
+    !/^[a-f0-9]{64}$/.test(r.evidence_sha256||'')||!/^[a-f0-9]{64}$/.test(r.criteria_sha256||'')||
+    !Array.isArray(r.days)||!r.days.length||r.days.length>7)return false;
+ let expected=start;
+ for(const day of r.days){
+  if(!scanPageMatches(day,request,after,expected)||day.next!==r.next||!day.coverage||!day.transition_counts)return false;
+  const t=Date.parse(expected+'T00:00:00Z');if(!Number.isFinite(t))return false;
+  expected=new Date(t+86400000).toISOString().slice(0,10);
+ }
+ return r.window_end===r.days.at(-1).cutoff_day&&r.window_end<=end&&r.next_start===(r.window_end===end?null:expected);
+}
 async function runScan(after=null){
- if(scanBusy||$('workspace').hidden)return;
+ if(scanBusy||scanHistoryBusy||$('workspace').hidden)return;
  const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
  const previousHash=after?scanPage?.criteria_sha256:null;
  clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
@@ -354,7 +390,7 @@ async function runScan(after=null){
  try{
   const r=await api('/api/workspace/scans/run',{...request,after});
   if(gen!==epoch||rev!==scanRevision)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
+  if(!scanPageMatches(r,request,after))throw Error('Invalid scan response scope or evidence');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
   scanPage=r;scanPageRequest=request;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
   $('scanNext').disabled=!r.next;renderScanResults();
@@ -376,17 +412,17 @@ function showScanHistoryDay(){
  $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
 }
 async function runScanHistory(after=null,windowStart=null){
- if($('workspace').hidden||scanBusy)return;
+ if($('workspace').hidden||scanBusy||scanHistoryBusy)return;
  const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
- if(!start||!end){$('scanHistoryStatus').textContent='Select both historical cutoff dates.';return;}
+ if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
  const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
  const previousHash=continuing?scanHistory?.criteria_sha256:null;
- const gen=epoch,rev=++scanHistoryRev;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
  $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
  try{
   const r=await api('/api/workspace/scans/history',{...request,after,start,end});
   if(gen!==epoch||rev!==scanHistoryRev)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
+  if(!scanHistoryMatches(r,request,after,start,end))throw Error('Invalid scan history scope or evidence');
   if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
   scanHistory=r;scanHistoryRequest=request;$('scanHistoryEvidence').disabled=false;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
   labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
@@ -395,7 +431,7 @@ async function runScanHistory(after=null,windowStart=null){
   $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
   $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
  }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryRun').disabled=false;}
+ finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;}}
 }
 $('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next,scanHistory.window_start);};$('scanHistoryNextDates').onclick=()=>{if(scanHistory?.next_start)runScanHistory(null,scanHistory.next_start);};$('scanHistoryDay').onchange=showScanHistoryDay;
 $('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
