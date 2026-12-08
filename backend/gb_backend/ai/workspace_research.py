@@ -28,6 +28,9 @@ def week(day):
 
 def weekly_bars(rows, today, capped):
     """Group only observed rows, omit the open and any left-truncated week."""
+    trend_genesis.validate(rows)
+    if type(today) is not date or any(date.fromisoformat(row["day"])>=today for row in rows):
+        raise ValueError("weekly history requires completed observations before research day")
     current = week(today.isoformat())
     first = week(rows[0]['day']) if rows and capped else None
     result = []
@@ -245,6 +248,13 @@ def analyze(data, timeframe, window, *, today=None, history_capped=False):
     selection(timeframe, window)
     today = today or datetime.now(ZoneInfo('Asia/Kolkata')).date()
     daily = data['bars']
+    if type(today) is not date:raise ValueError('invalid research day')
+    # Validate the complete source before weekly reduction or window slicing;
+    # invalid omitted observations must not disappear inside an aggregate.
+    if timeframe=='daily':
+        trend_genesis.validate(daily)
+        if any(date.fromisoformat(row['day'])>=today for row in daily):
+            raise ValueError('daily history requires completed observations before research day')
     facts = data.get('facts', [])
     with localcontext() as ctx:
         ctx.prec = 48
