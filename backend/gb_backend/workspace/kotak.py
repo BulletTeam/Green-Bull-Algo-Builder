@@ -266,6 +266,7 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
     from gb_backend.execution.pg_order_lifecycle import (live_account_risk_scope,read_live_attempt,
         require_active_live_run,read_live_run_state)
     from gb_backend.execution.kotak_readiness import IST
+    from gb_backend.execution.kotak_runtime import _quote_reference
 
     certify=getattr(auth,"certify_kotak_live_attempt",None)
     if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
@@ -278,12 +279,15 @@ def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report
         raise Denied("kotak_execution_evidence_required")
     terms=deepcopy(terms);report=deepcopy(report)
     evidence=report.get("preflight");mapping=report.get("contract");risk=report.get("risk")
+    try:valid_references=(terms["reference"],_quote_reference(run_id,terms))
+    except (TypeError,KeyError,ValueError):
+        raise Denied("kotak_execution_evidence_mismatch") from None
     if (report.get("run_id")!=str(run_id) or report.get("account_id")!=str(account)
             or report.get("session_day")!=terms.get("session_day") or report.get("state")!="review_passed"
             or report.get("execution_eligible") is not False or not isinstance(risk,dict)
             or risk.get("blockers")!=[] or not isinstance(mapping,dict)
             or mapping.get("tick_size_verified") is not True or mapping.get("master_day")!=terms.get("session_day")
-            or not isinstance(evidence,dict) or evidence.get("reference")!=terms.get("reference")
+            or not isinstance(evidence,dict) or evidence.get("reference") not in valid_references
             or evidence.get("side")!=terms.get("side") or type(evidence.get("quantity")) is not int
             or evidence.get("quantity")!=terms.get("quantity")
             or evidence.get("instrument_key")!=mapping.get("instrument_key")):
