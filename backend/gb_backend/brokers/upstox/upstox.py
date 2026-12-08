@@ -37,7 +37,7 @@ def get(url):
     s = _session_obj()
     for attempt in range(5):
         try:
-            r = s.get(url, timeout=40)
+            r = s.get(url, timeout=40, allow_redirects=False)
         except requests.RequestException:
             time.sleep(3)
             continue
@@ -78,8 +78,16 @@ def fetch_spot_1m(key, d0, d1, *, check=lambda:None):
 
 
 def _list(body):
-    d = body.get("data") if isinstance(body, dict) else None
-    return d if isinstance(d, list) else []
+    if not isinstance(body,dict) or body.get('status')!='success':return None
+    data=body.get('data')
+    return data if isinstance(data,list) else None
+
+
+def _contract_result(status,body):
+    if status!=200:return status,[]
+    rows=_list(body)
+    if rows is None or any(not isinstance(r,dict) for r in rows):return 0,[]
+    return status,rows
 
 
 def get_expiries(key):
@@ -89,12 +97,16 @@ def get_expiries(key):
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
     if st != 200:
         return None
-    out = set()
-    for x in _list(body):
+    rows=_list(body)
+    if rows is None:return None
+    out=set()
+    for x in rows:
+        if not isinstance(x,str):return None
         try:
-            out.add(dt.date.fromisoformat(str(x)[:10]))
-        except ValueError:
-            pass
+            day=dt.date.fromisoformat(x)
+        except ValueError:return None
+        if day.isoformat()!=x:return None
+        out.add(day)
     return sorted(out)
 
 
@@ -104,7 +116,7 @@ def get_contracts(key, expiry):
     st, body = get(url)
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-    return st, _list(body)
+    return _contract_result(st,body)
 
 
 def fetch_option_1m(ikey, d0, d1):
@@ -119,11 +131,15 @@ def fetch_option_1m(ikey, d0, d1):
         st, body = get(url)
         if st == 401:
             raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-        if st != 200:
-            ok = False
-        data = body.get("data") if isinstance(body, dict) else None
-        if isinstance(data, dict):
-            rows += data.get("candles", []) or []
+        data=body.get('data') if isinstance(body,dict) else None
+        candles=data.get('candles') if isinstance(data,dict) else None
+        if (st!=200 or not isinstance(body,dict) or body.get('status')!='success'
+                or not isinstance(candles,list) or any(not isinstance(row,list) or len(row)<6 for row in candles)):
+            ok=False
+        else:
+            # Retain only successful windows. Failed or malformed responses
+            # must not certify an empty archive or contaminate partial data.
+            rows.extend(candles)
         cur = nxt + dt.timedelta(days=1)
     return ok, rows
 
@@ -134,4 +150,4 @@ def get_futures(key, expiry):
     st, body = get(url)
     if st == 401:
         raise TokenError("401: টোকেন কাজ করছে না বা মেয়াদ শেষ")
-    return st, _list(body)
+    return _contract_result(st,body)
