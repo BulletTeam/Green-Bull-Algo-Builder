@@ -13,7 +13,7 @@ from types import MappingProxyType,SimpleNamespace
 from uuid import UUID,uuid4
 from desk_auth import Denied
 from groww_paper_candles import IST
-from groww_readonly import execution_binding
+from .order_intents import execution_binding
 from .execution_safety import describe,policy_blockers
 from .pg_order_lifecycle import q,read_live_attempt
 
