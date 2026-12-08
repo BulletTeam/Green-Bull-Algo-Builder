@@ -29,18 +29,32 @@ class BuilderActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.setBackgroundColor(android.graphics.Color.rgb(7, 20, 14))
         val controls = LinearLayout(this)
-        val close = Button(this).apply { text = "ফিরুন"; setOnClickListener { finish() } }
-        val retry = Button(this).apply { text = "আবার লোড"; setOnClickListener {
-            notice.text = ""
-            web.loadUrl(home)
-        } }
-        controls.addView(close)
+        val retry = Button(this).apply {
+            text = "Retry"
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                notice.visibility = android.view.View.GONE
+                visibility = android.view.View.GONE
+                web.loadUrl(home)
+            }
+        }
+        notice = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            visibility = android.view.View.GONE
+        }
         controls.addView(retry)
-        controls.addView(Button(this).apply { text = "Secure Library"; setOnClickListener { transferDraft() } })
-        root.addView(controls)
-        notice = TextView(this)
-        root.addView(notice)
+        controls.addView(Button(this).apply {
+            text = "Secure Library"
+            setOnClickListener { transferDraft() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        controls.addView(Button(this).apply {
+            text = "Trading · Paper / Live"
+            setOnClickListener {
+                startActivity(Intent(this@BuilderActivity, SecureDeskActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         web = WebView(this)
         web.settings.apply {
             javaScriptEnabled = true
@@ -69,13 +83,21 @@ class BuilderActivity : Activity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
-                    notice.text = "Termux-এ Builder (8001) চালিয়ে আবার লোড করুন।"
+                    showNotice("Termux-এ Builder (8001) চালিয়ে আবার লোড করুন।")
+                    retry.visibility = android.view.View.VISIBLE
                 }
             }
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(notice)
+        root.addView(controls)
         setContentView(root)
         web.loadUrl(home)
+    }
+
+    private fun showNotice(message: String) {
+        notice.text = message
+        notice.visibility = android.view.View.VISIBLE
     }
 
     private fun transferDraft() {
@@ -86,7 +108,7 @@ class BuilderActivity : Activity() {
             if (isFinishing || isDestroyed || !allowed(Uri.parse(web.url ?: ""))) return@evaluateJavascript
             val raw = try { JSONTokener(encoded ?: "null").nextValue() as? String } catch (_: Exception) { null }
             if (raw == null || raw.toByteArray(Charsets.UTF_8).size > 132000) {
-                notice.text = "Builder strategy unavailable or too large."
+                showNotice("Builder strategy unavailable or too large.")
                 return@evaluateJavascript
             }
             android.app.AlertDialog.Builder(this)
