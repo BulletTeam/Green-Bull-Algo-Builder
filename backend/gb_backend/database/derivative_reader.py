@@ -278,13 +278,13 @@ def overview(pool):
             FROM gb_market.derivative_batches GROUP BY archive ORDER BY archive""").mappings().all()
         recent=q(c,"""SELECT digest,archive,series_id,first_day,last_day,observation_count,imported_at
             FROM gb_market.derivative_batches ORDER BY imported_at DESC,digest LIMIT 20""").mappings().all()
-    return dict(series=[dict(r) for r in rows],
+    return seal(dict(series=[dict(r) for r in rows],
                 batches=[dict(r,first_requested=r["first_requested"].isoformat(),last_requested=r["last_requested"].isoformat(),
                               latest_import=r["latest_import"].isoformat(),row_attempts=str(r["row_attempts"])) for r in receipts],
                 recent=[dict(r,first_day=r["first_day"].isoformat(),last_day=r["last_day"].isoformat(),
                              imported_at=r["imported_at"].isoformat()) for r in recent],
                 live=False,execution_eligible=False,coverage_verified=False,
-                note="Row attempts include exact repeated keys and acquisition revisions; requested dates are import scopes, not observed coverage.")
+                note="Row attempts include exact repeated keys and acquisition revisions; requested dates are import scopes, not observed coverage."))
 
 
 def receipt(pool,body):
