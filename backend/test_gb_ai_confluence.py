@@ -30,6 +30,23 @@ class Confluence(unittest.TestCase):
         self.assertEqual(confluence([dict(timeframe="1d", bias="bull"), dict(timeframe="1d", bias="bear")])["state"], "invalid_input")
         self.assertEqual(confluence([dict(bias="bull")])["state"], "invalid_input")
 
+    def test_mixed_is_not_directional_consensus(self):
+        r=confluence(R(**{"5m":"bear","15m":"bear","1d":"bull"}))
+        self.assertEqual(r["direction"],"mixed")
+        self.assertIsNone(r["agreement_pct"])
+        self.assertEqual(r["weighted_bias"],{"bull":4,"bear":3,"neutral":0})
+        self.assertEqual(r["total_weight"],7)
+        self.assertFalse(r["execution_eligible"])
+
+    def test_invalid_scopes_and_non_scalar_bias(self):
+        for bad in (None,{},[dict(timeframe="garbage",bias="bull")]):
+            self.assertEqual(confluence(bad)["state"],"invalid_input")
+        for bound in (0,True,7,1.5):
+            self.assertEqual(confluence([],min_valid=bound)["state"],"invalid_input")
+        r=confluence(R(**{"1d":"bull","1h":"bull","1w":[]}))
+        self.assertEqual(r["missing_timeframes"],["1w"])
+        self.assertEqual(r["agreement_pct"],100.0)
+
     def test_bear(self):
         self.assertEqual(confluence(R(**{"1h": "bear", "1d": "bear"}))["direction"], "bear")
 
