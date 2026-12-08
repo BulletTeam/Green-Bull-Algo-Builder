@@ -2,8 +2,8 @@ from unittest import TestCase
 from gb_backend.ai.portfolio_benchmark import comparison
 from gb_backend.ai.scan_receipts import seal_page
 
-def result(values):
-    return dict(status="stored_history" if values else "no_history",
+def result(values,symbol="A"):
+    return dict(exchange="NSE",symbol=symbol,status="stored_history" if values else "no_history",
                 bars=[dict(day=d,close=str(v)) for d,v in values])
 
 class PortfolioBenchmarkTests(TestCase):
@@ -11,8 +11,8 @@ class PortfolioBenchmarkTests(TestCase):
         members=[dict(exchange="NSE",symbol="A",weight="1"),dict(exchange="NSE",symbol="B",weight="3")]
         ref=dict(exchange="NSE",symbol="C")
         a=result([("2025-01-01",100),("2025-01-02",120),("2025-01-03",120),("2025-01-06",132)])
-        b=result([("2025-01-01",100),("2025-01-03",80),("2025-01-06",80)])
-        c=result([("2025-01-01",100),("2025-01-03",100),("2025-01-06",105)])
+        b=result([("2025-01-01",100),("2025-01-03",80),("2025-01-06",80)],"B")
+        c=result([("2025-01-01",100),("2025-01-03",100),("2025-01-06",105)],"C")
         r=comparison(members,[a,b],ref,c)
         self.assertEqual(r["common_days"],3)
         self.assertEqual(r["return_pct"],"-7.0000")
@@ -22,7 +22,7 @@ class PortfolioBenchmarkTests(TestCase):
         self.assertIsNotNone(r["tracking_error_per_interval_pct"])
         self.assertFalse(r["execution_eligible"])
         self.assertEqual(r,seal_page(r))
-        missing=comparison(members,[a,b],ref,result([]))
+        missing=comparison(members,[a,b],ref,result([],"C"))
         self.assertEqual(missing["state"],"insufficient_common_observations")
         self.assertIsNone(missing["return_pct"])
         self.assertIsNone(missing["benchmark_return_pct"])
@@ -37,3 +37,25 @@ class PortfolioBenchmarkTests(TestCase):
         r=comparison([m],[a],dict(exchange="NSE",symbol="A"),a)
         self.assertEqual(r["excess_return_pp"],"0.0000")
         self.assertEqual(r["tracking_error_per_interval_pct"],"0.0000")
+
+    def test_missing_benchmark_distinct_from_available_portfolio(self):
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110)])
+        ref=dict(exchange="NSE",symbol="C")
+        r=comparison([m],[a],ref,None)
+        self.assertEqual(r["return_pct"],"10.0000")
+        self.assertEqual(r["benchmark_state"],"unavailable")
+        self.assertIsNone(r["benchmark_return_pct"])
+        self.assertEqual(r["coverage"][-1]["status"],"unavailable")
+        self.assertEqual(comparison([m],[a],None,None)["benchmark_state"],"not_selected")
+
+    def test_wrong_evidence_identity_and_invalid_chronology(self):
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110)])
+        ref=dict(exchange="NSE",symbol="C")
+        for evidence in (dict(a,symbol="B"),dict(a,bars=a["bars"][::-1]),
+                         dict(a,bars=a["bars"]+[a["bars"][-1]]),dict(a,live=True)):
+            with self.subTest(evidence=evidence),self.assertRaises(ValueError):
+                comparison([m],[evidence],None,None)
+        with self.assertRaises(ValueError):comparison([m],[a],ref,a)
+        with self.assertRaises(ValueError):comparison([m],[a],None,a)
