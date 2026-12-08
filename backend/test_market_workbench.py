@@ -38,6 +38,30 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertEqual(Decimal(r['bands'][0]['median']),25);self.assertEqual(Decimal(r['bands'][0]['low']),Decimal('17.5'))
         self.assertTrue(all(e['kind']=='acquisition' for e in r['events']));event=r['events'][1];self.assertEqual(event['pre_event']['day'],'2025-01-01');self.assertEqual(event['after'][0]['day'],'2025-01-03');self.assertEqual(Decimal(event['after'][0]['relative_pct']),50)
         self.assertIsNone(r['bands'][1]['median'])
+    def test_price_equation_checks_all_observations_not_only_common_days(self):
+        a=equity("A",[("2025-01-01",10),(DAY,20)])
+        b=equity("B",[(DAY,5)])
+        assumptions=dict(mode="ratio",coefficients={"NSE:A":"1","NSE:B":"1"},offset="0",solve_for=None,target=None)
+        self.assertEqual(Decimal(price_equation([a,b],assumptions)["rows"][0]["value"]),4)
+        for row in (dict(a["bars"][0],close="0"),dict(a["bars"][0],close="NaN"),
+                    dict(a["bars"][0],fetched_at="2025-01-01T18:00:00")):
+            with self.assertRaises(ValueError):
+                price_equation([dict(a,bars=[row,a["bars"][1]]),b],assumptions)
+        with self.assertRaises(ValueError):price_equation([dict(a,live=True),b],assumptions)
+
+    def test_financial_ratio_bands_require_one_explicit_source_and_unit(self):
+        facts=[dict(dataset="info",metric="pe",value=str(v),source="yahoo",
+                    observed_at=f"2025-01-0{i+1}T12:00:00+05:30",published_day=None,
+                    period="2024-12-31",version="a"*64,unit="ratio") for i,v in enumerate([10,20,30,40])]
+        self.assertEqual(financial_history([],facts)["bands"][0]["median"],"25.00000000")
+        for bad in (facts[:-1]+[dict(facts[-1],unit=None)],
+                    facts[:-1]+[dict(facts[-1],source="other")],
+                    facts+[dict(facts[-1],value="99")]):
+            out=financial_history([],bad)["bands"][0]
+            self.assertIsNone(out["median"])
+            self.assertIsNotNone(out["reason"])
+        with self.assertRaises(ValueError):financial_history([bar(DAY,100),bar(DAY,101)],facts)
+
     def test_financial_asof_cutoff(self):
         from gb_backend.database.financial_facts import financial_cutoff,latest_facts,research_history
         from unittest.mock import MagicMock
