@@ -8406,6 +8406,15 @@ def _fmt_leg_val(v):
     return "%g" % v if isinstance(v, (int, float)) else str(v)
 
 
+def advisor_trial(settings, cache, seen, evaluate):
+    """Count distinct attempted settings independently of cache warmth."""
+    key = _ck(settings)
+    seen.add(key)
+    if key not in cache:
+        cache[key] = evaluate(settings)
+    return cache[key]
+
+
 def _advise_core(D, raw, opts, progress=None, v4=False):
     t0 = time.time()
     opts = opts or {}
@@ -8427,7 +8436,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     c0 = base["cases"][ci]
     multi = len(c0["legs"]) > 1
     sell_side = (c0["legs"][0]["action"] == "SELL") if not multi else any(l["action"] == "SELL" and l["role"] == "main" for l in c0["legs"])
-    runs = [0]
+    seen_trials = set()
+    computed_runs = [0]
     if ADV_CACHE.get("D") is not D:
         ADV_CACHE.clear()
         ADV_CACHE["D"] = D
@@ -8438,13 +8448,13 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     EST = 150 if lite else 300
 
     def run(s):
-        k = _ck(s)
-        if k not in cache:
-            cache[k] = backtest(D, s, light="trades")
-            runs[0] += 1
-            if progress:
-                progress(min(0.97, runs[0] / EST))
-        return cache[k]
+        def evaluate(settings):
+            computed_runs[0] += 1
+            return backtest(D, settings, light="trades")
+        result = advisor_trial(s, cache, seen_trials, evaluate)
+        if progress:
+            progress(min(0.97, len(seen_trials) / EST))
+        return result
 
     b = run(base)
     bt = b["trades"]
@@ -8483,12 +8493,20 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     cap_eff = _cap_eff(bt_tr, cap)
     base_dd_tr = abs(calc_stats(bt_tr, cap)["dd"])
 
+    score_cache = {}
+
     def tscore(trs):
-        """শুধু TRAIN-ভিত্তিক Q-স্কোর: Net ÷ (CVaR95·√Nd + 0.5|DD| + 0.02·Cap_eff) × (0.5+0.5·SegPos) × Φ_skew; লক্ষ্য/DD-সীমা অনুযায়ী ওজনযুক্ত"""
+        """Memoize each immutable backtest trade-list's TRAIN score for this analysis."""
+        key = id(trs)
+        if key in score_cache:
+            return score_cache[key][1]
         tr = TR(trs)
-        if len(tr) < max(10, int(0.55 * len(bt_tr))):
-            return None
-        return _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        value = None
+        if len(tr) >= max(10, int(0.55 * len(bt_tr))):
+            value = _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        # Keep the list alive to prevent id reuse. Scope is one advisor run.
+        score_cache[key] = (trs, value)
+        return value
 
     st_b = lambda trs: calc_stats(trs, cap)
     base_ts = tscore(bt)
@@ -8671,7 +8689,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                         ni = dict(ix)
                         ni[k] = j
                         ev(ni)
-        if runs[0] > (80 if lite else 190):
+        if len(seen_trials) > (80 if lite else 190):
             break
 
     # ============ ৩) এন্ট্রি + এক্সিট রুল অ্যাব্লেশন (সিদ্ধান্ত TRAIN-এ, TEST শুধু দেখানো) ============
@@ -8706,9 +8724,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     # ============ ৪) ফিল্টার মাইনিং (বৈচিত্র্য: ফিচার-প্রতি শীর্ষ ২; শুধু TRAIN) ============
     Sx = None
     try:
-        if SRC_CACHE.get("D") is not D:
-            backtest(D, base, light="trades")
-        Sx = SRC_CACHE["v"][0]
+        Sx, _ = compute_sources(D, G["tf"], base["ind"])
     except Exception:
         Sx = None
     filt = []
@@ -9101,6 +9117,8 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     if cf.get("time_stop"):
         num_paths.append(cp + "time_stop")
     pr_rows, rng2 = [], np.random.default_rng(23)
+    perturb_attempts = 0
+    perturb_failures = 0
     fin_net = float(sum(t["net"] for t in P_bal["_tr"]))
     if num_paths:
         for _ in range(((16 if lite else 30) if v4 else (8 if lite else 14))):
@@ -9117,18 +9135,26 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                 v1 = v0 * (1 + f)
                 v1 = int(max(1, round(v1))) if isinstance(v0, int) else round(v1, 2)
                 set_path(s, pth, v1)
+            perturb_attempts += 1
             try:
                 tr_ = run(s)["trades"]
+                value = float(sum(t["net"] for t in tr_))
+                if not math.isfinite(value):
+                    raise ValueError("Nonfinite perturbation P&L")
             except Exception:
+                perturb_failures += 1
                 continue
-            pr_rows.append(float(sum(t["net"] for t in tr_)))
+            pr_rows.append(value)
     if pr_rows:
-        prof = 100.0 * sum(1 for x in pr_rows if x > 0) / len(pr_rows)
-        keep50 = 100.0 * sum(1 for x in pr_rows if x >= 0.5 * fin_net > 0) / len(pr_rows)
+        prof = 100.0 * sum(1 for x in pr_rows if x > 0) / perturb_attempts
+        keep50 = 100.0 * sum(1 for x in pr_rows if x >= 0.5 * fin_net > 0) / perturb_attempts
         out["perturb"] = {"runs": len(pr_rows), "profitable_pct": prof, "keep50_pct": keep50, "median": float(np.median(pr_rows)), "worst": float(min(pr_rows)),
                           "verdict": "rock" if prof >= 85 and keep50 >= 60 else ("ok" if prof >= 65 else "fragile"), "params": len(num_paths)}
     else:
         out["perturb"] = {"runs": 0, "profitable_pct": 0.0, "keep50_pct": 0.0, "median": 0.0, "worst": 0.0, "verdict": "na", "params": 0}
+
+    out["perturb"].update(attempted=perturb_attempts, failed=perturb_failures,
+                          state="incomplete" if perturb_failures else "observed" if perturb_attempts else "not_applicable")
 
     # ============ ১০) হেলথ স্কোরকার্ড (০–১০০) ============
     fin = P_bal["pack"]
@@ -9154,17 +9180,16 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     c_out = cl(100.0 * float(nf[kf:].sum()) / fin_net) if fin_net > 0 else 0.0
     out["slip2x_net"] = n2f
     tail = tail_risk_stats(dpa, cap)
-    dsr_ = deflated_sharpe_ratio(dpa, max(1, runs[0]), capital=cap)
+    dsr_ = deflated_sharpe_ratio(dpa, max(1, len(seen_trials)), capital=cap)
     st_fin_all = calc_stats(P_bal["_tr"], cap)
-    out["quant"] = {"tail": tail, "dsr": dsr_, "n_trials": int(runs[0]), "skew": float(st_fin_all.get("skew", 0.0)), "cvar95_trade": float(st_fin_all.get("cvar95_trade", 0.0)),
+    out["quant"] = {"tail": tail, "dsr": dsr_, "n_trials": int(len(seen_trials)), "skew": float(st_fin_all.get("skew", 0.0)), "cvar95_trade": float(st_fin_all.get("cvar95_trade", 0.0)),
                     "kelly_q": float(st_fin_all.get("kelly_q", 0.0))}
     comps = [("নমুনার আকার", c_sample, 15), ("OOS / Walk-Forward টিকে থাকা", c_oos, 25), ("ঝুঁকি-সমন্বিত রিটার্ন (Sharpe)", c_risk, 20),
              ("প্যারামিটার স্থিতিশীলতা", c_pert, 20), ("খরচ-সহনশীলতা (২× স্লিপেজ)", c_cost, 10), ("আউটলায়ার-মুক্ততা", c_out, 10)]
     score = sum(v * w for _, v, w in comps) / 100.0
     dsr_warn = None
     if dsr_.get("dsr") is not None and dsr_["dsr"] < 0.90:
-        dsr_warn = "Deflated Sharpe %.2f < 0.90: %d বার সেটিং চেষ্টা ধরলে এই Sharpe ভাগ্যের ফলও হতে পারে; স্কোর সর্বোচ্চ ৬৫-তে সীমিত।" % (dsr_["dsr"], int(runs[0]))
-        score = min(score, 65.0)
+        dsr_warn = "Deflated Sharpe %.2f < 0.90: %d বার সেটিং চেষ্টা ধরলে এই Sharpe ভাগ্যের ফলও হতে পারে; DSR gate আলাদাভাবে ব্যর্থ।" % (dsr_["dsr"], int(len(seen_trials)))
     out["health"] = {"score": round(score, 1), "grade": "A" if score >= 75 else "B" if score >= 60 else "C" if score >= 45 else "D",
                      "parts": [{"k": k, "v": round(v, 0), "w": w} for k, v, w in comps], "dsr_warning": dsr_warn}
 
@@ -9199,7 +9224,14 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
                           "disabled": sorted(REQ["disable"]), "notes": cnotes, "understood": REQ["understood"], "ignored": REQ["ignored"]}
     out["_bal_tr"], out["_base_tr"] = P_bal["_tr"], bt
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
-    out["runs"] = runs[0]
+    out["runs"] = len(seen_trials)
+    out["computed_runs"] = computed_runs[0]
+    out["unique_train_scores"] = len(score_cache)
+    out["analysis_scope"] = {"kind": "single_case", "case_index": ci,
+                             "active_case_count": len(on_cases),
+                             "observed_session_count": len(all_days),
+                             "exchange_calendar_certified": False}
+    out["_observed_days"] = all_days
     out["secs"] = time.time() - t0
     out["pool"] = len(pool)
     out["leakage_note"] = "সব বাছাই (সার্চ, ফিল্টার, থ্রেশহোল্ড, প্রোফাইল) কেবল TRAIN (%s-এর আগে) ডেটায়; TEST শুধু শেষে রিপোর্টে।" % split_date
@@ -9305,16 +9337,26 @@ def _qscore_train(tr, cap, cap_eff, days, segpos, R, base_dd):
     return float(q)
 
 
-def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
+def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7, *, observed_days=None):
     """দিন-ব্লক বুটস্ট্র্যাপ MC: দৈনিক P&L-কে ৫-দিনের ব্লকে পুনর্নমুনা (ক্রমিক-সম্পর্ক বজায় থাকে)।
     ফেরত: P5/25/50/75/95 ইক্যুইটি-পথ, dd_p50, dd_p95, p_profit, p_ruin (মূলধনের ৫০% ক্ষয়), cap20"""
     dp = {}
     for t in trades:
         dp[t["date"]] = dp.get(t["date"], 0.0) + t["net"]
-    days = sorted(dp)
-    if len(days) < 2 * block_days + 2:
+    if observed_days is None:
+        days = sorted(dp)
+        basis = "trade_days_only"
+    else:
+        days = sorted(set(observed_days))
+        if not set(dp).issubset(days):
+            raise ValueError("Trade dates outside observed session ledger")
+        basis = "observed_dataset_days_including_no_trade"
+    if (not math.isfinite(float(cap)) or cap <= 0 or type(block_days) is not int
+            or block_days < 1 or len(days) < 2 * block_days + 2):
         return None
-    x = np.array([dp[d] for d in days], float)
+    x = np.array([dp.get(d, 0.0) for d in days], float)
+    if not np.all(np.isfinite(x)):
+        raise ValueError("Nonfinite bootstrap P&L")
     nd = len(x)
     nb = int(math.ceil(nd / float(block_days)))
     rng = np.random.default_rng(seed)
@@ -9331,7 +9373,10 @@ def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
     sel = list(range(0, nd, step))
     if sel[-1] != nd - 1:
         sel.append(nd - 1)
-    return {"N": N, "block_days": block_days, "n_days": nd, "dates": [days[i] for i in sel],
+    return {"N": N, "block_days": block_days, "n_days": nd, "sample_basis": basis,
+            "no_trade_days": sum(d not in dp for d in days),
+            "probability_basis": "historical_bootstrap_frequency_not_forecast",
+            "capital_basis": "fixed_observed_pnl_drawdown_not_margin_requirement", "dates": [days[i] for i in sel],
             "paths": {"p5": [float(q[0][i]) for i in sel], "p25": [float(q[1][i]) for i in sel], "p50": [float(q[2][i]) for i in sel],
                       "p75": [float(q[3][i]) for i in sel], "p95": [float(q[4][i]) for i in sel]},
             "final": {"p5": float(q[0][-1]), "p50": float(q[2][-1]), "p95": float(q[4][-1])},
@@ -9342,7 +9387,9 @@ def block_mc_fan(trades, cap, n=1000, block_days=5, seed=7):
 
 def promotion_gate(A):
     """VERIFIED / SANDBOX / REJECTED। VERIFIED শর্ত: health≥70, DSR≥0.90, WFO-OOS নেট>0, ২×স্লিপেজ নেট>0, পারটারবেশন লাভজনক≥৭৫%, ট্রেড≥১০০ (সুইং ৫০)"""
-    n_tr = int(A.get("n_base", 0))
+    final = A.get("final") or {}
+    n_tr = int((final.get("all") or {}).get("n", 0))
+    test = final.get("test") or {}
     need_n = 50 if A.get("swing") else 100
     q = A.get("quant", {})
     dsr = (q.get("dsr") or {}).get("dsr")
@@ -9352,7 +9399,11 @@ def promotion_gate(A):
         ("wfo", "Walk-Forward OOS নেট > 0", A["wfo"]["oos"]["net"] > 0, "₹%s" % "{:,.0f}".format(A["wfo"]["oos"]["net"])),
         ("slip2x", "২× স্লিপেজে নেট > 0", A.get("slip2x_net", 0.0) > 0, "₹%s" % "{:,.0f}".format(A.get("slip2x_net", 0.0))),
         ("perturb", "প্যারামিটার ±১০–১৫% এ লাভজনক ≥ ৭৫%", A["perturb"]["runs"] > 0 and A["perturb"]["profitable_pct"] >= 75, "%.0f%%" % A["perturb"]["profitable_pct"]),
-        ("trades", "ট্রেড সংখ্যা ≥ %d" % need_n, n_tr >= need_n, str(n_tr)),
+        ("trades", "সাজেশনের ট্রেড সংখ্যা ≥ %d" % need_n, n_tr >= need_n, str(n_tr)),
+        ("heldout", "Held-out TEST net > 0", test.get("n", 0) > 0 and test.get("net", 0) > 0,
+         "₹%s" % "{:,.0f}".format(test["net"]) if test.get("n", 0) > 0 else "Unavailable"),
+        ("perturb_complete", "Perturbation evidence complete", A["perturb"].get("state") == "observed",
+         A["perturb"].get("state", "Unavailable")),
     ]
     failed = [{"id": c[0], "rule": c[1], "value": c[3]} for c in checks if not c[2]]
     hard = {"wfo", "slip2x", "dsr"}
@@ -9362,7 +9413,7 @@ def promotion_gate(A):
         status = "REJECTED"
     else:
         status = "SANDBOX"
-    msg = {"VERIFIED": "সব গেট পাস: পেপার-ট্রেডিং ও সীমিত মূলধনে প্রয়োগযোগ্য।",
+    msg = {"VERIFIED": "ঐতিহাসিক গেট পাস: শুধু পেপার যাচাইয়ের প্রার্থী। লাইভ অনুমোদন নয়।",
            "SANDBOX": "কিছু গেট ব্যর্থ: শুধু পেপার-ট্রেডিংয়ে যাচাই করুন, আসল মূলধন নয়।",
            "REJECTED": "মূল গেট (OOS বা খরচ-সহনশীলতা) ব্যর্থ: এই সেটিং ব্যবহারযোগ্য নয়।"}[status]
     return {"status": status, "message": msg, "checks": [{"id": c[0], "rule": c[1], "ok": bool(c[2]), "value": c[3]} for c in checks], "failed": failed}
@@ -9380,13 +9431,13 @@ def recommended_plan(A, mc, cap):
         plan["p_ruin_pct"] = _f(mc["p_ruin"], 2)
         plan["p_profit_pct"] = _f(mc["p_profit"], 1)
     if g == "VERIFIED":
-        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "আসল মূলধন ব্যবহারে ১ লট দিয়ে শুরু; Quarter-Kelly সীমার বেশি নয়"]
+        plan["steps"] = ["Balanced প্রোফাইল প্রয়োগ করুন", "২–৪ সপ্তাহ পেপার-ট্রেডিংয়ে ফলাফল ব্যাকটেস্টের সাথে মিলিয়ে দেখুন", "স্বাধীন execution, margin ও broker risk যাচাই ছাড়া লাইভ চালাবেন না"]
     elif g == "SANDBOX":
         plan["steps"] = ["ব্যর্থ গেটগুলো ঠিক করার চেষ্টা করুন (ডেটা-পরিসর বাড়ান বা শর্ত সরল করুন)", "শুধু পেপার-ট্রেডিংয়ে চালান", "পুনরায় যাচাই না করে আসল মূলধনে যাবেন না"]
     else:
         plan["steps"] = ["এই সেটিং ব্যবহার করবেন না", "বর্তমান স্ট্র্যাটেজির এন্ট্রি-এজ পুনর্বিবেচনা করুন (Quant Doctor দেখুন)", "ভিন্ন সময়-পরিসর বা ইন্ডিকেটরে নতুন করে যাচাই করুন"]
     if mc and cap and mc["cap20"] > cap:
-        plan["steps"].append("মূলধন ₹%s হলে P95 ড্রডাউন ২০%%-এর মধ্যে থাকবে; বর্তমান ₹%s-এ লট কমান" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(cap)))
+        plan["steps"].append("স্থির ঐতিহাসিক P&L ধরে ২০%% drawdown-এর সমতুল্য মূলধন ₹%s; বর্তমান ₹%s। এটি margin বা live loss guarantee নয়" % ("{:,.0f}".format(mc["cap20"]), "{:,.0f}".format(cap)))
     return plan
 
 
@@ -9402,8 +9453,8 @@ def advise_v4(D, raw, opts, progress=None):
     o["acid_n"] = 30
     A = _advise_core(D, raw, o, progress, v4=True)
     cap = float(norm_settings(raw)["general"]["capital"])
-    mc = block_mc_fan(A["_bal_tr"], cap)
-    A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap)}
+    mc = block_mc_fan(A["_bal_tr"], cap, observed_days=A["_observed_days"])
+    A["block_mc"] = {"final": mc, "base": block_mc_fan(A["_base_tr"], cap, observed_days=A["_observed_days"])}
     A["promotion_gate"] = promotion_gate(A)
     A["recommended_plan"] = recommended_plan(A, mc, cap)
     A["engine"] = "GB-QAI v4"
@@ -19512,16 +19563,34 @@ async function renderFund() {
   draw();
 }
 /* ---------- AI Advisor v4: Promotion Gate, ঝুঁকি-পরিসংখ্যান, ব্লক-বুটস্ট্র্যাপ MC, অ্যাসিড টেস্ট ---------- */
-const AIV4 = {res: null, req: '', busy: false};
+const AIV4 = {res: null, req: '', busy: false, signature: null, dataset: null, error: ''};
+function advisorSignature() { return JSON.stringify([S, AIOPT.case, AIV4.req]); }
+function advisorCurrent() { return AIV4.signature === advisorSignature() && AIV4.dataset === META; }
 const GATE_UI = {VERIFIED: ['যাচাইকৃত', 'up'], SANDBOX: ['স্যান্ডবক্স — শুধু পেপার-ট্রেডিং', 'warn'], REJECTED: ['প্রত্যাখ্যাত', 'dn']};
 async function runAdviseV4() {
+  if (AIV4.busy || BUSY) return;
   const on = (S.cases || []).map((c, i) => [i, c]).filter(x => x[1].on);
   if (!on.length) { toastMsg('কোনো Case চালু নেই'); return; }
   if (!on.some(x => x[0] === AIOPT.case)) AIOPT.case = on[0][0];
-  let cons = null;
-  try { const p = await api('/api/copilot', {mode: 'constraints', text: AIV4.req}); cons = p.constraints || null; } catch (e) {}
-  const r = await runJob({kind: 'advise_v4', settings: S, opts: {case: AIOPT.case, req: AIV4.req, constraints: cons}}, 'GB AI Advisor');
-  if (r) { AIV4.res = r; if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI(); }
+  const signature = advisorSignature(), dataset = META;
+  const settings = JSON.parse(JSON.stringify(S)), caseIndex = AIOPT.case, request = AIV4.req;
+  AIV4.busy = true; AIV4.error = ''; AIV4.res = null;
+  if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI();
+  try {
+    // The engine already parses the request; no duplicate network/LLM call
+    // is required to start the offline quantitative analysis.
+    const r = await runJob({kind: 'advise_v4', settings, opts: {case: caseIndex, req: request}}, 'GB AI Advisor');
+    if (!r) { AIV4.error = 'Analysis unavailable. Check job status and dataset.'; return; }
+    if (signature !== advisorSignature() || dataset !== META) {
+      AIV4.error = 'Settings or dataset changed during analysis. Run again.';
+      return;
+    }
+    AIV4.signature = signature; AIV4.dataset = dataset; AIV4.res = r;
+  } catch (e) { AIV4.error = String(e.message || e); }
+  finally {
+    AIV4.busy = false;
+    if (CUR_TAB === 'sai' && GBAI.sub === 'advisor') renderScreenAI();
+  }
 }
 function mcFan(mc) {
   if (!mc || !mc.paths) return h('div', {class: 'note'}, 'Monte-Carlo ফ্যান: ট্রেডিং-দিন অপর্যাপ্ত।');
@@ -19531,7 +19600,7 @@ function mcFan(mc) {
   const band = (a, b, op) => '<polygon fill="#19e56f" fill-opacity="' + op + '" points="' + pl(a) + ' ' + P[b].map((v, i) => [X(n - 1 - i), Y(P[b][n - 1 - i])]).map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ') + '"/>';
   const svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto" role="img" aria-label="Monte-Carlo ইক্যুইটি-পরিসর">' + band('p5', 'p95', .10) + band('p25', 'p75', .18) +
     '<line x1="8" x2="' + (W - 8) + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="#6d8678" stroke-dasharray="3 4"/><polyline fill="none" stroke="#39ff8a" stroke-width="2" points="' + pl('p50') + '"/></svg>';
-  return h('div', {}, h('div', {html: svg}), h('div', {class: 'note'}, 'ব্লক-বুটস্ট্র্যাপ (' + mc.N + ' পথ, ' + mc.block_days + '-দিনের ব্লক): ছায়া = P5–P95 ও P25–P75, রেখা = মধ্যক। P50 ড্রডাউন ' + inr(mc.dd_p50) + ', P95 ড্রডাউন ' + inr(mc.dd_p95) + ', লাভের সম্ভাবনা ' + mc.p_profit.toFixed(1) + '%, মূলধনের ৫০% ক্ষয়ের সম্ভাবনা ' + mc.p_ruin.toFixed(2) + '%।'));
+  return h('div', {}, h('div', {html: svg}), h('div', {class: 'note'}, 'ব্লক-বুটস্ট্র্যাপ (' + mc.N + ' পথ, ' + mc.block_days + '-দিনের ব্লক): ছায়া = P5–P95 ও P25–P75, রেখা = মধ্যক। P50 ড্রডাউন ' + inr(mc.dd_p50) + ', P95 ড্রডাউন ' + inr(mc.dd_p95) + ', লাভে শেষ হওয়া simulated পথ ' + mc.p_profit.toFixed(1) + '%, ৫০% capital-এর সমান বা বেশি peak-to-trough drawdown হওয়া পথ ' + mc.p_ruin.toFixed(2) + '%। এটি historical resampling, ভবিষ্যতের probability নয়।'));
 }
 function drawAdviseV4(root, A) {
   const g = A.promotion_gate || {}, gu = GATE_UI[g.status] || [g.status, 'neu'], q = A.quant || {}, rp = A.recommended_plan || {}, pt = A.perturb || {}, mc = (A.block_mc || {}).final;
@@ -19541,20 +19610,70 @@ function drawAdviseV4(root, A) {
     h('div', {class: 'ohead'}, h('span', {class: 'vpill ' + gu[1]}, 'Promotion Gate: ' + gu[0]), h('span', {class: 'olens'}, 'GB AI')),
     h('p', {class: 'osum'}, g.message || ''),
     h('table', {class: 'xray'}, h('tbody', {}, (g.checks || []).map(c => h('tr', {}, h('td', {}, c.rule), h('td', {style: 'width:80px;text-align:right'}, c.value), h('td', {style: 'width:70px;text-align:right;color:var(' + (c.ok ? '--up' : '--dn') + ')'}, c.ok ? 'পাস' : 'ব্যর্থ'))))),
-    h('div', {class: 'plangrid'}, kv('Deflated Sharpe', dsr != null ? dsr.toFixed(2) : null, 'কতগুলো সেটিং চেষ্টা হয়েছে তা বাদ দিয়ে Sharpe-এর সম্ভাব্যতা'), kv('চেষ্টা-সংখ্যা', q.n_trials), kv('Skew (ট্রেড)', q.skew != null ? Number(q.skew).toFixed(2) : null),
-      kv('CVaR 95% / ট্রেড', q.cvar95_trade != null ? inr(q.cvar95_trade) : null), kv('Quarter-Kelly', q.kelly_q != null ? (q.kelly_q * 100).toFixed(1) + '%' : null), kv('২০% DD-র জন্য ন্যূনতম মূলধন', rp.min_capital_for_20pct_dd != null ? inr(rp.min_capital_for_20pct_dd) : null),
+    h('div', {class: 'plangrid'}, kv('Deflated Sharpe', dsr != null ? dsr.toFixed(2) : null, 'কতগুলো সেটিং চেষ্টা হয়েছে তা বাদ দিয়ে Sharpe-এর সম্ভাব্যতা'), kv('স্বতন্ত্র settings পরীক্ষা', q.n_trials), kv('নতুন backtest গণনা', A.computed_runs), kv('সময় (সেকেন্ড)', A.secs == null ? null : Number(A.secs).toFixed(1)), kv('Skew (ট্রেড)', q.skew != null ? Number(q.skew).toFixed(2) : null),
+      kv('CVaR 95% / ট্রেড', q.cvar95_trade != null ? inr(q.cvar95_trade) : null), kv('Quarter-Kelly', q.kelly_q != null ? (q.kelly_q * 100).toFixed(1) + '%' : null), kv('২০% DD-র সমতুল্য মূলধন (simulation)', rp.min_capital_for_20pct_dd != null ? inr(rp.min_capital_for_20pct_dd) : null),
       kv('Excess Kurtosis', tail.kurt != null ? Number(tail.kurt).toFixed(2) : null), kv('২× স্লিপেজে নেট', A.slip2x_net != null ? inr(A.slip2x_net) : null)),
     h('h4', {}, 'ঝুঁকির পরিসর (Monte-Carlo)'), mcFan(mc),
     h('h4', {}, 'অ্যাসিড টেস্ট (প্যারামিটার ±১০–১৫%)'),
-    pt.runs ? h('div', {class: 'plangrid'}, kv('রান', pt.runs), kv('লাভজনক', pt.profitable_pct.toFixed(0) + '%'), kv('মধ্যক নেট', inr(pt.median)), kv('সবচেয়ে খারাপ', inr(pt.worst)), kv('রায়', {rock: 'স্থিতিশীল', ok: 'গ্রহণযোগ্য', fragile: 'ভঙ্গুর'}[pt.verdict] || '—')) : h('div', {class: 'note'}, 'সংখ্যাসূচক প্যারামিটার না থাকায় অ্যাসিড টেস্ট প্রযোজ্য নয়।'),
+    pt.runs ? h('div', {class: 'plangrid'}, kv('সম্পন্ন রান', pt.runs), kv('চেষ্টা', pt.attempted), kv('ব্যর্থ রান', pt.failed), kv('লাভজনক', pt.profitable_pct.toFixed(0) + '%'), kv('মধ্যক নেট', inr(pt.median)), kv('সবচেয়ে খারাপ', inr(pt.worst)), kv('রায়', {rock: 'স্থিতিশীল', ok: 'গ্রহণযোগ্য', fragile: 'ভঙ্গুর'}[pt.verdict] || '—')) : h('div', {class: 'note'}, 'সংখ্যাসূচক প্যারামিটার না থাকায় অ্যাসিড টেস্ট প্রযোজ্য নয়।'),
     h('h4', {}, 'সুপারিশকৃত পদক্ষেপ'), h('ul', {class: 'plist'}, (rp.steps || []).map(s => h('li', {}, s))))));
 }
+// Render detailed analysis from the SAME V4 response. No second engine/job.
+function drawAdvisorEvidence(root, A) {
+  const cell = v => v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '—' : String(v);
+  const money = v => typeof v === 'number' && Number.isFinite(v) ? inr(v) : '—';
+  const table = (headers, rows) => h('div', {style:'overflow-x:auto'}, h('table', {class:'xray'},
+    h('thead', {}, h('tr', {}, headers.map(x => h('th', {}, x)))),
+    h('tbody', {}, rows.map(row => h('tr', {}, row.map(x => h('td', {}, cell(x))))))));
+  const panel = (name, children, open=false) => h('details', {class:'card', open},
+    h('summary', {style:'padding:14px;font-weight:700;cursor:pointer'}, name),
+    h('div', {style:'padding:12px;min-width:0'}, children));
+  const unavailable = () => h('p', {class:'note'}, 'এই analysis-এর পর্যাপ্ত evidence নেই।');
+  const scope = A.analysis_scope || {};
+  root.append(h('h3', {}, 'Strategy Intelligence — ' + cell(A.case)),
+    h('p', {class:'note'}, 'একটি নির্বাচিত Case-এর বিশ্লেষণ; পুরো portfolio নয়। Active cases: ' + cell(scope.active_case_count) +
+      ' · TRAIN/TEST split: ' + cell(A.split_date) + ' · Historical sessions: ' + cell(scope.observed_session_count) + ' (exchange coverage not certified).'));
+  const H = A.health || {}, V = A.validation || {};
+  root.append(panel('01 · Quant Health & Diagnosis', [
+    h('p', {}, 'Health score: ' + cell(H.score) + ' / 100 · Grade ' + cell(H.grade)),
+    table(['Component','Score','Weight %'], (H.parts || []).map(p => [p.k,p.v,p.w])),
+    H.dsr_warning ? h('p', {class:'note'}, H.dsr_warning) : null,
+    (V.msgs || []).map(m => h('p', {class:'note'}, m)),
+    (A.diagnosis || []).length ? (A.diagnosis || []).map(d => h('article', {style:'margin:12px 0'},
+      h('b', {}, '[' + d.flag + '] ' + d.k + ' · ' + cell(d.val)), h('p', {}, d.txt))) : unavailable()
+  ], true));
+  const pack = (name,p) => [name,p?.all?.n,money(p?.all?.net),money(p?.all?.dd),money(p?.train?.net),money(p?.test?.net)];
+  root.append(panel('02 · Current vs Suggested Strategy', [
+    table(['Profile','Trades','Net','Drawdown','TRAIN','TEST'], [pack('Current',A.base), ...(A.profiles || []).map(p => pack(p.label,p.pack))]),
+    ...(A.profiles || []).map(p => h('section', {}, h('h4', {}, p.label),
+      p.changes?.length ? table(['Parameter','Current','Suggested'],p.changes.map(c => [c.label,JSON.stringify(c.from),JSON.stringify(c.to)])) : h('p',{},'No changes reported.'))),
+    h('p',{class:'note'},'Suggestions are for manual review; no automatic strategy modification or live approval.')
+  ]));
+  const ablation = rows => rows?.length ? table(['Rule','Trades','TRAIN Δ','TEST Δ','All Δ','TRAIN pick'], rows.map(r => [r.rule,r.n,money(r.d_train),money(r.d_test),money(r.d_net),r.pick?'Candidate':'Keep / inconclusive'])) : unavailable();
+  root.append(panel('03 · Entry Rule Contribution', ablation(A.ablation)),
+    panel('04 · Exit Rule Contribution', ablation(A.ablation_exit)),
+    panel('05 · Indicator & Threshold Research', [
+      A.ind_search?.length ? table(['Parameter','Current','Tested','TRAIN Δ','TEST Δ','Selected'],A.ind_search.map(r => [r.param,r.from,r.to,money(r.d_train),money(r.d_test),r.chosen?'Yes':'No'])) : unavailable(),
+      A.filters?.length ? table(['Filter','Trades','TRAIN Δ','TEST Δ','Selected'],A.filters.map(r => [r.rule,r.n,money(r.d_train),money(r.d_test),r.chosen?'Yes':'No'])) : unavailable()
+    ]),
+    panel('06 · Walk-Forward & Out-of-Sample Evidence', [
+      h('p',{},'OOS net ' + money(A.wfo?.oos?.net) + ' · Baseline ' + money(A.wfo?.base?.net)),
+      A.wfo?.windows?.length ? table(['TRAIN','OOS','OOS net','Baseline','Trades'],A.wfo.windows.map(w => [w.train,w.test,money(w.net_oos),money(w.net_base),w.n_oos])) : unavailable(),
+      ...(A.warnings || []).map(w => h('p',{class:'note'},w))
+    ]));
+}
 function advV4Card(root) {
-  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => AIV4.req = ta.value}}); ta.value = AIV4.req;
-  const cs = h('select', {on: {change: e => AIOPT.case = parseInt(e.target.value)}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
-  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Promotion Gate'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
-    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', on: {click: runAdviseV4}}, 'বিশ্লেষণ চালান'))));
-  if (AIV4.res) drawAdviseV4(root, AIV4.res);
+  const ta = h('textarea', {rows: 2, placeholder: 'শর্ত (ঐচ্ছিক): যেমন ড্রডাউন ৮% এর মধ্যে, ব্রেকইভেন অপরিবর্তিত, SL সর্বোচ্চ ২৫%', style: 'width:100%', on: {input: () => { AIV4.req = ta.value; AIV4.res = null; const old = $('#advisorEvidence', root); if (old) old.remove(); }}}); ta.value = AIV4.req;
+  const cs = h('select', {on: {change: e => { AIOPT.case = parseInt(e.target.value); renderScreenAI(); }}}); (S.cases || []).forEach((c, i) => { if (c.on) cs.append(h('option', {value: i, selected: i === AIOPT.case}, c.name)); });
+  root.append(h('div', {class: 'h2'}, 'GB AI Advisor — Strategy Intelligence'), h('div', {class: 'note'}, 'নির্বাচন শুধু TRAIN-ডেটায়; TEST-ডেটা, ২× স্লিপেজ, Deflated Sharpe ও প্যারামিটার-পারটারবেশনে যাচাই। ফল VERIFIED, SANDBOX বা REJECTED। এই বিশ্লেষণ কোনো অর্ডার পাঠায় না।'),
+    h('div', {class: 'card'}, h('div', {class: 'body', style: 'flex-direction:column;align-items:stretch'}, F('Case', cs), F('শর্ত', ta), h('button', {class: 'btn p', disabled: AIV4.busy, on: {click: runAdviseV4}}, AIV4.busy ? 'বিশ্লেষণ চলছে…' : 'বিশ্লেষণ চালান'))));
+  if (AIV4.error) root.append(h('p', {class:'note', role:'status'}, AIV4.error));
+  if (AIV4.res && advisorCurrent()) {
+    const evidence = h('div', {id:'advisorEvidence'});
+    root.append(evidence);
+    drawAdviseV4(evidence, AIV4.res);
+    drawAdvisorEvidence(evidence, AIV4.res);
+  } else if (AIV4.res) root.append(h('p',{class:'note'},'Settings changed. Run again to see current evidence.'));
 }
 /* ---------- Portfolio + Analytics (হোল্ডিং আসে Profile Hub-এর Portfolio থেকে) ---------- */
 const PF = {tab: 'ov'};
