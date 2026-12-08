@@ -64,4 +64,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(verify.call_count,2)
 
 
+    def test_invalid_window_never_reports_negative_or_fabricated_coverage(self):
+        body={'candles':[],'interval_in_minutes':1}
+        for start,end in ((self.end,self.start),(self.start,self.start),
+                          (self.start,self.end+timedelta(days=1)),
+                          (self.start.replace(hour=8),self.end),
+                          (self.start,self.end.replace(hour=16)),
+                          (self.start.replace(second=1),self.end),
+                          (self.start.replace(tzinfo=IST),self.end.replace(tzinfo=IST)),
+                          (self.start+timedelta(days=2),self.end+timedelta(days=2))):
+            with self.subTest(start=start,end=end),self.assertRaisesRegex(ValueError,"invalid_completed_candle_window"):
+                normalize(body,start,end,segment="CASH")
+        with self.assertRaises(ValueError):
+            normalize(body,self.start,self.end,segment="CASH",include_oi=1)
+
+
 if __name__=='__main__':unittest.main()
