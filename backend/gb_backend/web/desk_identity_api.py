@@ -30,6 +30,48 @@ def reject_json_constant(value):
     raise ValueError('Invalid JSON constant')
 
 
+async def chart_updates(reader,first,deadline):
+    """Bounded read-only NDJSON; deltas can never cross a snapshot identity."""
+    from copy import deepcopy
+    prior=None
+    result=first
+    while monotonic()<deadline:
+        try:
+            if (not isinstance(result,dict) or result.get("execution_eligible") is not False or
+                    result.get("state") not in ("connecting","receiving","stopping","stopped","failed","inactive")):
+                raise ValueError("invalid chart snapshot")
+            result=deepcopy(result)
+            chart=result.get("chart")
+            if chart is not None and (not isinstance(chart,dict) or chart.get("execution_eligible") is not False or
+                    chart.get("generation") is None or not isinstance(chart.get("closed"),list)):
+                raise ValueError("invalid chart evidence")
+            frame=None
+            if result!=prior:
+                if (prior is not None and chart and prior.get("chart") and
+                    {k:v for k,v in result.items() if k!="chart"}=={k:v for k,v in prior.items() if k!="chart"} and
+                    chart.get("generation")==prior["chart"].get("generation") and
+                    chart.get("closed")==prior["chart"].get("closed")):
+                    frame={"kind":"current","chart":{k:v for k,v in chart.items() if k!="closed"}}
+                else:frame={"kind":"snapshot","result":result}
+            payload=json.dumps(frame,allow_nan=False,separators=(",",":"))+"\n" if frame is not None else None
+        except (TypeError,ValueError,RecursionError):
+            yield '{"kind":"error"}\n'
+            return
+        if monotonic()>=deadline:break
+        if payload is not None:
+            yield payload
+            prior=result
+        if result["state"] not in ("connecting","receiving") or monotonic()+.1>=deadline:
+            break
+        await asyncio.sleep(.1)
+        if monotonic()>=deadline:break
+        try:result=await run_in_threadpool(reader)
+        except Exception:
+            yield '{"kind":"error"}\n'
+            return
+    yield '{"kind":"end"}\n'
+
+
 def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -246,37 +288,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/kotak/stop']=('kotak_session_stop',{'id'})
 
     # Each HTTP window is independently authorized, bounded in duration and
-    # concurrency. Its inner reads access only the existing process-local feed.
+    # concurrency. Each snapshot reauthorizes access to the pinned feed lease.
     chart_stream_path='/api/workspace/charts/groww/updates'
     chart_stream_enabled=operational and hasattr(auth,'groww_chart_stream_reader')
     stream_slots=asyncio.Semaphore(8)
-
-    async def chart_updates(reader,first,deadline):
-        prior=None
-        result=first
-        while True:
-            chart=result.get('chart')
-            frame=None
-            if result!=prior:
-                # A current-candle change needs no retransmission of history.
-                if (prior is not None and chart and prior.get('chart') and
-                    {k:v for k,v in result.items() if k!='chart'}=={k:v for k,v in prior.items() if k!='chart'} and
-                    chart.get('generation')==prior['chart'].get('generation') and
-                    chart.get('closed')==prior['chart'].get('closed')):
-                    frame={'kind':'current','chart':{k:v for k,v in chart.items() if k!='closed'}}
-                else:frame={'kind':'snapshot','result':result}
-            if frame is not None:
-                yield json.dumps(frame,allow_nan=False,separators=(',',':'))+'\n'
-                prior=result
-            if result.get('state') not in ('connecting','receiving') or monotonic()+.1>=deadline:
-                break
-            await asyncio.sleep(.1)
-            if monotonic()>=deadline:break
-            try:result=await run_in_threadpool(reader)
-            except Exception:
-                yield '{"kind":"error"}\n'
-                return
-        yield '{"kind":"end"}\n'
 
     def response(body, status=200):
         return JSONResponse(body, status, headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
