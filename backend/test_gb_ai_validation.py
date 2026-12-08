@@ -52,6 +52,27 @@ class Tests(unittest.TestCase):
         self.assertEqual((c['signal'],c['as_of'],c['efficiency_ratio14']),
                          (p['signal'],p['signal_day'],p['efficiency_ratio14']))
 
+    def test_signal_receipt_binds_prefix_and_source_revision(self):
+        a=rows(81);b=[dict(r) for r in a]
+        b[-1]["close"]="100"
+        b[-1]["low"]="100"
+        first=replay(a);second=replay(b)
+        self.assertNotEqual(first["observation_sha256"],second["observation_sha256"])
+        self.assertEqual(first["periods"][0]["signal_observation_sha256"],
+                         second["periods"][0]["signal_observation_sha256"])
+        self.assertEqual(current_rule(a[:50])["observation_sha256"],
+                         first["periods"][0]["signal_observation_sha256"])
+        a[0]["fetched_at"]="2025-01-01T18:00:00+05:30"
+        self.assertNotEqual(replay(a)["periods"][0]["signal_observation_sha256"],
+                            first["periods"][0]["signal_observation_sha256"])
+
+    def test_replay_precision_and_malformed_scope(self):
+        a=rows(81)
+        a[0].update(open="1e-20",high="1e-20",low="1e-20",close="1e-20")
+        for data in (a,None,{}):
+            with self.assertRaises(ValueError):replay(data)
+            with self.assertRaises(ValueError):current_rule(data)
+
     def test_reject_bad_history(self):
         a=rows(81);a[3]['day']=a[2]['day']
         with self.assertRaises(ValueError):replay(a)
