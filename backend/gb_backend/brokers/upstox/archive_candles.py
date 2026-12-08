@@ -5,7 +5,7 @@ This module only converts provider JSON rows to the historical IST wall-minute
 format. Unknown counts are retained as None; a missing row is never created.
 """
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 IST = timezone(timedelta(hours=5, minutes=30))
 EPOCH = date(1970, 1, 1)
@@ -21,6 +21,8 @@ def wall_minute(value):
         if stamp.utcoffset() is None or stamp.second or stamp.microsecond:
             raise ValueError("timestamp must be an aware exact minute")
         local = stamp.astimezone(IST)
+        if local.second or local.microsecond:
+            raise ValueError("timestamp not aligned to IST minute")
     except (ValueError, OverflowError) as exc:
         raise ValueError("invalid archive timestamp") from exc
     if not date(1990, 1, 1) <= local.date() < date(2100, 1, 1):
@@ -55,7 +57,9 @@ def exact_paise(value):
     number = _decimal(value)
     if number >= Decimal("1000000000000"):
         raise ValueError("archive price outside bounds")
-    paise = number * 100
+    with localcontext() as ctx:
+        ctx.prec = 80
+        paise = number * 100
     if paise != paise.to_integral_value():
         raise ValueError("archive price not representable in paise")
     return int(paise)
