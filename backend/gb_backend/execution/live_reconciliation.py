@@ -209,7 +209,7 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     """
     from gb_backend.strategy.pg_paper_start import selected_template
     from .pg_order_lifecycle import register_live_observation_run,_normalized_review_settings
-    from .live_dispatch import live_runtime_available
+    from .live_dispatch import active_execution_adapter,live_runtime_available
     from gb_backend.strategy.pg_strategy_library import lock_active_revision
     if type(active) is not bool:raise ValueError("invalid live run mode")
     if active and (session_token is None or not live_runtime_available(auth)):raise Denied("live_mutations_disabled")
@@ -248,10 +248,24 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
         after=auth.groww_sessions.clock()
         if after<now or after.astimezone(IST).date()!=session_day or _minute(after)%1440>=930:
             raise Denied("session_changed")
+        authority={}
+        if active and route.get("providers",{}).get("execution_account_id")=="kotak":
+            def verify_executor(connection,actor,account,provider):
+                if actor!=owner or provider!="kotak":
+                    return False
+                supplied={"execution_account_id":account,"route_binding":route}
+                if _active_execution_provider(connection,actor,supplied)!="kotak":
+                    return False
+                adapter=active_execution_adapter(auth,actor,provider)
+                check=getattr(adapter,"require_saved_session",None)
+                if not callable(check):return False
+                check(connection,account)
+                return True
+            authority["verify_active_execution"]=verify_executor
         return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
             strategy_revision=strategy_revision,dataset_digest=digest,
             instrument=template["instrument"],name=template["name"],route=route,
-            session_day=session_day.isoformat(),active=active)
+            session_day=session_day.isoformat(),active=active,**authority)
 
 
 def prepare_saved_live_bundle(auth,owner,run_id,now):
@@ -338,12 +352,20 @@ def supervise_saved_live_run(auth,owner,run_id):
     with auth.paper_worker_workspace(owner) as c:
         row,settings,state,fence=_saved_market_scope(c,owner,run_id)
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    # Registration validates this immutable route against the saved accounts.
+    # A Kotak observation must never call the Groww-only read/recovery methods.
+    is_kotak=(row["route_binding"].get("providers",{}).get("execution_account_id")=="kotak")
     if state["session_day"]!=now.astimezone(IST).date().isoformat():
         return dict(base,state="session_changed")
     if state["pending_bindings"]:
         # Poll only a retained reference, never POST again.
         attempt=UUID(state["pending_bindings"][0])
-        auth.reconcile_saved_live_attempt(owner,run_id,attempt)
+        if is_kotak:
+            from gb_backend.workspace.kotak import recover_kotak_saved_strategy_attempt
+            try:recover_kotak_saved_strategy_attempt(auth,owner,run_id,attempt,clock=clock)
+            except (Denied,ValueError):return dict(base,state="kotak_read_only_pending_reconciliation")
+        else:
+            auth.reconcile_saved_live_attempt(owner,run_id,attempt)
         return dict(base,state="pending_reconciliation_observed")
     try:
         bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now)
@@ -373,26 +395,42 @@ def supervise_saved_live_run(auth,owner,run_id):
             if action["state"]=="reserved_for_review":
                 raise ValueError("read-only supervisor cannot reserve an order")
             count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
-            decision="candidate_ready" if count else action["state"]
+            decision=("kotak_candidate_needs_execution_preflight" if is_kotak else "candidate_ready") if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
         # Optional actual execution-account preflight runs outside owner lock.
         # Never persist quote prices, margins, or a reservation in this cycle.
         candidate=action.get("candidate") if bundle is not None and count else None
-        diagnostic=getattr(auth,"live_execution_preflight",False) is True and candidate is not None
+        bound_reader=getattr(auth,"read_approved_kotak_strategy_terms",None) if is_kotak else None
+        diagnostic=(getattr(auth,"live_execution_preflight",False) is True and candidate is not None
+                    and (not is_kotak or callable(bound_reader)))
         if not diagnostic:
             if not record_live_review_checkpoint(c,owner,run_id,current,review):
                 return dict(base,state="execution_evidence_changed")
             return dict(base,state=decision,candidate_count=count)
     try:
-        evidence=auth.read_saved_execution_preflight(owner,run_id,candidate)
-        expected={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
-        if (evidence.get("account_id")!=current["account_id"] or evidence.get("contract")!=expected
-                or evidence.get("side")!=candidate["side"] or evidence.get("quantity")!=candidate["quantity"]
-                or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
-                or evidence.get("margin_pass") is not True):
-            raise ValueError("preflight scope mismatch")
-        risk=evidence.get("account_risk")
+        if is_kotak:
+            from .kotak_readiness import review_saved_kotak_strategy_candidate
+            account=UUID(current["account_id"])
+            terms=bound_reader(owner,account,run_id,candidate)
+            if (not isinstance(terms,dict) or terms.get("side")!=candidate["side"]
+                    or type(terms.get("quantity")) is not int or terms["quantity"]!=candidate["quantity"]):
+                raise ValueError("unexpected Kotak strategy terms")
+            evidence=review_saved_kotak_strategy_candidate(auth,owner,run_id,
+                canonical_contract=candidate["contract"],terms=terms,clock=clock)
+            if (evidence.get("account_id")!=str(account) or evidence.get("execution_eligible") is not False
+                    or evidence.get("live_orders_enabled") is not False or not isinstance(evidence.get("risk"),dict)):
+                raise ValueError("Kotak preflight scope mismatch")
+            risk=evidence["risk"]
+        else:
+            evidence=auth.read_saved_execution_preflight(owner,run_id,candidate)
+            expected={k:v for k,v in candidate["contract"].items() if k!="data_provider"}
+            if (evidence.get("account_id")!=current["account_id"] or evidence.get("contract")!=expected
+                    or evidence.get("side")!=candidate["side"] or evidence.get("quantity")!=candidate["quantity"]
+                    or evidence.get("execution_eligible") is not False or evidence.get("live_orders_enabled") is not False
+                    or evidence.get("margin_pass") is not True):
+                raise ValueError("preflight scope mismatch")
+            risk=evidence.get("account_risk")
         decision=("account_risk_observed" if risk.get("blockers")==[] else "account_risk_blocked") if isinstance(risk,dict) else "quote_margin_observed"
     except (Denied,ValueError,KeyError,TypeError):
         decision="execution_preflight_unavailable"
@@ -568,6 +606,20 @@ def drive_active_live_run(auth,owner,run_id):
         expected_fence=fence,expected_minute=minute)
 
 
+
+def _observe_saved_execution_attempt(auth,owner,run_id,attempt_id,*,clock):
+    """Read the already-claimed order only from its persisted execution venue."""
+    from .pg_order_lifecycle import _live_run
+    with auth.paper_worker_workspace(owner) as c:
+        provider=_active_execution_provider(c,owner,_live_run(c,owner,run_id))
+    if provider=="kotak":
+        from gb_backend.workspace.kotak import recover_kotak_saved_strategy_attempt
+        return recover_kotak_saved_strategy_attempt(auth,owner,run_id,attempt_id,clock=clock)
+    if provider=="groww":
+        return auth.reconcile_saved_live_attempt(owner,run_id,attempt_id)
+    raise Denied("live_provider_not_certified")
+
+
 class LiveReconciliation:
     def __init__(self,auth,*,interval=60,clock=None,owner_page=None,reconcile_live=True,recover_paper=False,review_live=False,full_review=False,active_execution=False):
         if type(interval) is not int or not 30<=interval<=3600:
@@ -652,7 +704,7 @@ class LiveReconciliation:
             self.attempt_cursors[owner]=item["attempt_id"]
             if self.stop.is_set():return "stopped"
             try:
-                self.auth.reconcile_saved_live_attempt(owner,item["run_id"],item["attempt_id"])
+                _observe_saved_execution_attempt(self.auth,owner,item["run_id"],item["attempt_id"],clock=self.clock)
             except (Denied,ValueError):
                 return "unavailable"
             return "observed"

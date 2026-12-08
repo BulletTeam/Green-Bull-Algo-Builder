@@ -84,3 +84,38 @@ class KotakEgressTests(unittest.TestCase):
             lease=self.connect()
             current=Mock(side_effect=[self.time,self.time,self.time+dt.timedelta(seconds=6)])
             with self.assertRaisesRegex(NeoError,"kotak_executor_probe_stale"):self.probe(lease,clock=current)
+
+
+    def test_wrong_selected_account_blocks_before_the_second_ip_request(self):
+        from gb_backend.brokers.kotak.kotak_egress import recheck_bound_account_egress
+
+        with patch(AUTH,return_value=self.login),patch(REQUEST,return_value=self.raw) as req:
+            lease=self.connect()
+            with self.assertRaisesRegex(NeoError,"kotak_executor_account_changed"):
+                recheck_bound_account_egress(lease,self.session,"fixture-consumer",REGISTERED,"ACCOUNT2",
+                    clock=lambda:self.time)
+        req.assert_called_once()
+
+    def test_executor_candidate_evidence_uses_same_client_before_and_after_review(self):
+        from uuid import uuid4
+        from gb_backend.execution.kotak_readiness import review_executor_bound_candidate
+
+        result=dict(observed_at=self.time.isoformat(),session_day="2026-12-09",state="review_passed")
+        review_path="gb_backend.execution.kotak_readiness.review_flat_limit_candidate"
+        def verify(lease):
+            return review_executor_bound_candidate(lease,self.session,"fixture-consumer",REGISTERED,
+                account_id=uuid4(),account_ucc="ACCOUNT1",observations=[],catalog={},terms={},policy={},
+                verify_account=lambda *_:True,clock=lambda:self.time)
+        with patch(AUTH,return_value=self.login),patch(REQUEST,return_value=self.raw) as req,patch(
+                review_path,return_value=result) as review:
+            lease=self.connect()
+            checked=verify(lease)
+            self.assertEqual([c.args[1:3] for c in req.call_args_list],[("GET",CLIENT_IP_URL)]*3)
+            self.assertTrue(all(c.args[0] is self.session for c in req.call_args_list))
+            self.assertIs(review.call_args.args[0],self.session)
+            self.assertFalse(checked["broker_whitelist_verified"])
+            self.assertFalse(checked["execution_eligible"])
+            self.assertFalse(checked["live_orders_enabled"])
+            result["observed_at"]=(self.time-dt.timedelta(seconds=6)).isoformat()
+            with self.assertRaisesRegex(NeoError,"kotak_executor_candidate_stale"):
+                verify(lease)

@@ -6,6 +6,45 @@ from desk_identity_api import create_app
 from pg_identity import from_vault
 from pg_provision import DEFAULT_DIR
 
+def _prepare_kotak_runtime(auth,runtime_dir,environment):
+    """Install the local executor only when the operator opts in explicitly.
+
+    Verify-only runs never enable trading. The real release still needs the
+    position-aware risk capability; a startup flag cannot substitute for it.
+    """
+    auth.kotak_live_execution_enabled=False
+    auth.kotak_execution_certified=False
+    mode=environment.get("GB_KOTAK_EXECUTOR_MODE","off")
+    if mode=="off":return None
+    if mode not in ("verify_only","authorized"):
+        raise RuntimeError("invalid Kotak executor mode")
+    if environment.get("GB_KOTAK_MUTATION_CERTIFICATION")!="operator_verified":
+        raise RuntimeError("Kotak executor requires independent operator broker confirmation")
+    build_revision=environment.get("GB_EXECUTOR_BUILD_REVISION")
+    if mode=="authorized" and auth.live_execution_enabled is not True:
+        raise RuntimeError("Kotak Live requires an explicit Live setting")
+    from gb_backend.execution.kotak_runtime import KotakExecutorRuntime
+    runtime=KotakExecutorRuntime(auth,runtime_dir)
+    try:
+        if mode=="authorized":
+            runtime.require_position_release_proof(build_revision)
+        runtime.prime()
+        if mode=="authorized":
+            runtime.require_position_release_proof(build_revision,primed=True)
+    except BaseException:
+        from contextlib import suppress
+        with suppress(Exception):runtime.close()
+        raise
+    auth.certified_kotak_executor_context=runtime.context
+    auth.read_approved_kotak_strategy_terms=runtime.approved_terms
+    auth.read_certified_kotak_exit_catalog=runtime.canonical_exit_catalog
+    auth.certify_kotak_live_attempt=runtime.certify
+    if mode=="authorized":
+        auth.kotak_execution_certified=True
+        auth.kotak_live_execution_enabled=True
+    return runtime
+
+
 def app_factory():
     origin=os.environ["GB_AUTH_ORIGIN"]
     auth=from_vault(Path(os.environ.get("GB_RUNTIME_DIR",DEFAULT_DIR)),int(os.environ.get("GB_PG_PORT","5433")))
@@ -29,12 +68,13 @@ def app_factory():
         auth.paper_warmup=PostgresWarmup(auth.market_reader)
     @asynccontextmanager
     async def lifespan(app):
-        worker=None;stress=None;research=None
+        worker=None;stress=None;research=None;kotak_runtime=None
         try:
             # Fail before accepting traffic or starting workers if any required
             # canonical DB login or migration head is unavailable. No SQLite fallback.
             import asyncio
             await asyncio.to_thread(auth.check_database_ready)
+            kotak_runtime=await asyncio.to_thread(_prepare_kotak_runtime,auth,auth.guardian_runtime_dir,os.environ)
             review_mode=os.environ.get("GB_LIVE_STRATEGY_REVIEW")
             from gb_backend.execution.live_dispatch import live_runtime_available
             active=live_runtime_available(auth)
@@ -81,6 +121,11 @@ def app_factory():
             finally:
                 import asyncio
                 from pg_paper_checkpoints import shutdown_bound_paper_workers
-                try:await asyncio.to_thread(shutdown_bound_paper_workers,auth)
+                try:
+                    try:await asyncio.to_thread(shutdown_bound_paper_workers,auth)
+                    finally:
+                        auth.kotak_live_execution_enabled=False
+                        auth.kotak_execution_certified=False
+                        if kotak_runtime is not None:await asyncio.to_thread(kotak_runtime.close)
                 finally:auth.dispose()
     return create_app(None,origin,auth=auth,lifespan=lifespan)
