@@ -26,6 +26,7 @@ FIELDS={"owner_id","account_id","strategy_id","strategy_revision","registered_ip
         "broker_whitelist_verified","operator_approved","approved_at","expires_at","orders"}
 OPTION_FIELDS={"exchange","segment","underlying_symbol","expiry","strike","option_type","lot_size",
                "tick_size","trading_symbol"}
+RELEASE_PROOFS=frozenset(("entry","partial_fill","risk_reducing_exit","timeout_no_resend","emergency_stop"))
 
 
 def _json_object(pairs):
@@ -97,7 +98,7 @@ def read_operator_approval(runtime_dir,now):
     raw=_read_private(path)
     try:
         value=json.loads(raw,object_pairs_hook=_json_object,parse_constant=_reject_json_constant)
-        if (not isinstance(value,dict) or set(value)!=FIELDS
+        if (not isinstance(value,dict) or set(value) not in (FIELDS,FIELDS|{"position_lifecycle"})
                 or value["approval_source"]!="operator_verified_broker_allowlist"
                 or value["broker_whitelist_verified"] is not True or value["operator_approved"] is not True):
             raise ValueError()
@@ -114,6 +115,17 @@ def read_operator_approval(runtime_dir,now):
                 or start.astimezone(IST).date()!=now.astimezone(IST).date()
                 or end.astimezone(IST).date()!=now.astimezone(IST).date()):
             raise ValueError()
+        if "position_lifecycle" in value:
+            cert=value["position_lifecycle"]
+            if (not isinstance(cert,dict) or set(cert)!={"source","build_revision","verified_at","proofs"}
+                    or cert["source"]!="operator_verified_same_release"
+                    or not isinstance(cert["build_revision"],str) or not re.fullmatch(r"[0-9a-f]{40}",cert["build_revision"])
+                    or not isinstance(cert["proofs"],list) or len(cert["proofs"])!=len(RELEASE_PROOFS)
+                    or set(cert["proofs"])!=RELEASE_PROOFS):
+                raise ValueError()
+            stamp=dt.datetime.fromisoformat(cert["verified_at"])
+            if (stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=86400):
+                raise ValueError()
         orders=value["orders"]
         if not isinstance(orders,list) or not 1<=len(orders)<=16:raise ValueError()
         checked=[]
@@ -146,6 +158,18 @@ class KotakExecutorRuntime:
         self._approval_digest=None
         self._credential_digest=None
         self._mapping=None
+
+    def require_position_release_proof(self,build_revision,*,primed=False):
+        """Require real operator review of this deployed build, not a flag."""
+        if not isinstance(build_revision,str) or not re.fullmatch(r"[0-9a-f]{40}",build_revision):
+            raise Denied("kotak_position_release_build_unverified")
+        approval,digest=read_operator_approval(self.runtime_dir,self.clock())
+        entry=approval.get("position_lifecycle")
+        if not isinstance(entry,dict) or entry.get("build_revision")!=build_revision:
+            raise Denied("kotak_position_release_evidence_required")
+        if primed and (self._session is None or digest!=self._approval_digest):
+            raise Denied("kotak_executor_approval_changed")
+        return True
 
     def _account(self,owner,account):
         from gb_backend.workspace.kotak import _saved_execution_identity
