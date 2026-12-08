@@ -98,6 +98,39 @@ function marketExport(host,name,r){
  b.onclick=()=>scanDownloadBlob(name,new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
  host.append(node('p','Evidence SHA-256 '+r.evidence_sha256),b);
 }
+function marketEvidenceSafe(r){
+ return !!(r&&r.live===false&&r.execution_eligible===false&&typeof r.evidence_sha256==='string'&&/^[a-f0-9]{64}$/.test(r.evidence_sha256));
+}
+function marketInspectMatches(r,body){
+ if(!marketEvidenceSafe(r)||!r.scope||!Array.isArray(r.items))return false;
+ const scope=r.scope;
+ if(scope.first!==body.first||scope.last!==body.last||scope.index_source!==body.index_source)return false;
+ const same=(a,b)=>Array.isArray(a)&&JSON.stringify([...a].sort())===JSON.stringify([...b].sort());
+ if(!same(scope.isins,body.isins)||!same(scope.indices,body.indices))return false;
+ const expected=new Set([...body.isins.map(x=>'equity:'+x),...body.indices.map(x=>'index:'+x)]);
+ if(r.items.length!==expected.size)return false;
+ for(const x of r.items){
+  if(!x?.identity)return false;
+  let key;
+  if(x.kind==='equity'&&x.identity.exchange==='NSE')key='equity:'+x.identity.isin;
+  else if(x.kind==='index_minute'&&x.identity.source===body.index_source)key='index:'+x.identity.instrument;
+  else return false;
+  if(!expected.delete(key))return false;
+ }
+ return expected.size===0;
+}
+function marketActionMatches(r,body){
+ if(!marketEvidenceSafe(r)||r.identity_verified!==false||r.symbol!==body.symbol||r.first!==body.first||r.last!==body.last||JSON.stringify(r.after)!==JSON.stringify(body.after)||!Array.isArray(r.items)||r.items.length>50)return false;
+ const validCursor=c=>Array.isArray(c)&&c.length===2&&c.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x));
+ let prior=body.after;
+ for(const x of r.items){
+  if(!x||x.symbol!==body.symbol||typeof x.ex_day!=='string'||x.ex_day<body.first||x.ex_day>body.last)return false;
+  const cursor=[x.report_digest,x.event_digest];
+  if(!validCursor(cursor)||(prior!==null&&cursor.join(':')<=prior.join(':')))return false;
+  prior=cursor;
+ }
+ return r.next===null||(r.items.length===50&&validCursor(r.next)&&JSON.stringify(r.next)===JSON.stringify(prior));
+}
 function marketInspectRender(host,r){
  host.append(node('p',r.method),node('p','Read at '+r.read_at+' · stored only'));
  for(const x of r.items){
@@ -145,9 +178,9 @@ $('marketInspectForm').onsubmit=async e=>{
  try{
   const r=await api('/api/admin/data-center/inspect',body);
   if(gen!==epoch||rev!==marketInspectRevision||$('admin').hidden)return;
-  if(r.live!==false||r.execution_eligible!==false)throw Error('Invalid inspection response');
+  if(!marketInspectMatches(r,body))throw Error('Invalid inspection scope or evidence');
   marketInspectRender($('marketInspectResult'),r);$('marketInspectStatus').textContent='Inspection loaded · no repair or trade action';
- }catch(err){if(gen===epoch&&rev===marketInspectRevision&&!$('admin').hidden)$('marketInspectStatus').textContent=err.message;}
+ }catch(err){if(gen===epoch&&rev===marketInspectRevision&&!$('admin').hidden){$('marketInspectResult').replaceChildren();$('marketInspectStatus').textContent=err.message;}}
  finally{if(gen===epoch&&rev===marketInspectRevision)button.disabled=false;}
 };
 function marketActionReset(){
@@ -166,7 +199,7 @@ async function marketActionSearch(next=false){
  try{
   const r=await api('/api/admin/data-center/actions',body);
   if(gen!==epoch||rev!==marketActionRevision||$('admin').hidden)return;
-  if(r.live!==false||r.execution_eligible!==false||r.symbol!==body.symbol||r.first!==body.first||r.last!==body.last||JSON.stringify(r.after)!==JSON.stringify(body.after))throw Error('Action scope mismatch');
+  if(!marketActionMatches(r,body))throw Error('Action scope mismatch');
   const host=$('marketActionResult');host.replaceChildren(node('p',r.method));
   for(const item of r.items){
    const d=node('details','');d.className='market-inspector-details';
