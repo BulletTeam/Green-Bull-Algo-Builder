@@ -8,6 +8,7 @@ import io
 import hashlib
 import json
 import re
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 import os
 import sqlite3
@@ -92,6 +93,36 @@ def observed_lot(value):
     return int(n)
 
 
+def validate_option_contract(contract):
+    """Validate the exact provider row independently of a rolling API request."""
+    c=contract
+    if not isinstance(c,dict) or set(c)!={'exchange_segment','security_id','instrument','expiry',
+            'strike','option_type','lot_size','expiry_flag','underlying_security_id',
+            'request_underlying_id','underlying_symbol','symbol','source'}:
+        raise ValueError('invalid option master evidence')
+    if c['instrument'] not in ('OPTIDX','OPTSTK') or c['option_type'] not in ('CE','PE') or c['expiry_flag'] not in ('MONTH','WEEK'):
+        raise ValueError('invalid option master terms')
+    source=c['source']
+    if not isinstance(source,dict) or set(source)!={'kind','url','sha256','observed_at'} or (
+            source['kind'],source['url']) not in (('provider_csv',URL),('local_csv',None)):
+        raise ValueError('invalid option source')
+    acquired=dt.datetime.fromisoformat(source['observed_at'])
+    if acquired.utcoffset()!=dt.timedelta(0) or acquired>dt.datetime.now(dt.timezone.utc) or not re.fullmatch('[a-f0-9]{64}',source['sha256']):
+        raise ValueError('invalid option acquisition')
+    if not all(valid_security_id(c[k]) for k in ('security_id','underlying_security_id','request_underlying_id')):
+        raise ValueError('invalid option security id')
+    if c['exchange_segment'] not in ('NSE_FNO','BSE_FNO') or dt.date.fromisoformat(c['expiry']).isoformat()!=c['expiry']:
+        raise ValueError('invalid option identity')
+    if any(not isinstance(c[k],str) or not 1<=len(c[k])<=160 or any(ord(ch)<32 for ch in c[k]) for k in ('symbol','underlying_symbol')):
+        raise ValueError('invalid option symbol')
+    strike=Decimal(c['strike'])
+    if not strike.is_finite() or not 0<strike<10**12 or strike.as_tuple().exponent < -8:
+        raise ValueError('invalid option strike')
+    if c['lot_size'] is not None and (type(c['lot_size']) is not int or observed_lot(c['lot_size'])!=c['lot_size']):
+        raise ValueError('invalid option lot')
+    return c
+
+
 def parse(text):
     reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
     if not REQUIRED <= set(reader.fieldnames or []):
@@ -124,9 +155,15 @@ def build(rows, equities, today, start, stock_options=False, band=3, *, source=N
         ex,sid,kind = (row[k] for k in ('EXCH_ID','SECURITY_ID','INSTRUMENT'))
         if ex in ('NSE','BSE') and kind in ('OPTIDX','OPTSTK','FUTIDX','FUTSTK') and valid_security_id(sid):
             signature = (sid,kind,row['UNDERLYING_SECURITY_ID'],norm(row['UNDERLYING_SYMBOL']),
-                         row['SM_EXPIRY_DATE'][:10],row['SYMBOL_NAME'],row.get('LOT_SIZE') or '')
+                         row['SM_EXPIRY_DATE'][:10],row['SYMBOL_NAME'],row.get('LOT_SIZE') or '',
+                         row.get('STRIKE_PRICE'),row.get('OPTION_TYPE'),row.get('EXPIRY_FLAG'))
             contracts.setdefault((ex,int(sid)),set()).add(signature)
     manifest, eligible, option_flags, rejected = [], set(), set(), 0
+    option_contracts=defaultdict(dict)
+    index_names=defaultdict(list)
+    for base_key,base in bases.items():
+        if base['INSTRUMENT']=='INDEX':
+            index_names[(base_key[0],norm(base['SYMBOL_NAME']))].append(base_key)
     def add(endpoint, spec, first=start, end=None):
         item = {'endpoint': endpoint, 'spec': spec, 'start': first.isoformat()}
         if end is not None:
@@ -136,10 +173,15 @@ def build(rows, equities, today, start, stock_options=False, band=3, *, source=N
         kind, ex, sid = (row[k] for k in ('INSTRUMENT', 'EXCH_ID', 'SECURITY_ID'))
         if kind not in ('OPTIDX', 'OPTSTK', 'FUTIDX', 'FUTSTK') or ex not in ('NSE', 'BSE'):
             continue
-        if kind.startswith('FUT') and (not valid_security_id(sid) or len(contracts[(ex,int(sid))])!=1):
+        if not valid_security_id(sid) or len(contracts[(ex,int(sid))])!=1:
             rejected += 1
             continue
         key = (ex, row['UNDERLYING_SECURITY_ID'])
+        if key not in bases and kind.endswith('IDX') and valid_security_id(key[1]):
+            # Dhan derivatives may carry an exchange token (e.g. NIFTY 26000)
+            # while the index request requires its master security ID (13).
+            matches=index_names[(ex,norm(row['UNDERLYING_SYMBOL']))]
+            if len(matches)==1:key=matches[0]
         base = bases.get(key)
         if base is None:
             continue
@@ -154,15 +196,28 @@ def build(rows, equities, today, start, stock_options=False, band=3, *, source=N
             flag = {'M': 'MONTH', 'W': 'WEEK'}.get(row['EXPIRY_FLAG'])
             if flag:
                 option_flags.add((key, flag))
+                if source is not None and (kind=='OPTIDX' or stock_options):
+                    try:
+                        strike=Decimal(row['STRIKE_PRICE'])
+                        if not strike.is_finite() or not 0<strike<10**12:raise ValueError('invalid strike')
+                        side=row['OPTION_TYPE']
+                        contract=validate_option_contract(dict(exchange_segment=ex+'_FNO',security_id=sid,
+                            instrument=kind,expiry=row['SM_EXPIRY_DATE'][:10],strike=format(strike.normalize(),'f'),
+                            option_type=side,lot_size=observed_lot(row.get('LOT_SIZE')),expiry_flag=flag,
+                            underlying_security_id=row['UNDERLYING_SECURITY_ID'],request_underlying_id=key[1],
+                            underlying_symbol=row['UNDERLYING_SYMBOL'],symbol=row['SYMBOL_NAME'],source=dict(source)))
+                        option_contracts[(key,flag)][sid]=contract
+                    except (InvalidOperation,ValueError,KeyError,TypeError,OverflowError):
+                        rejected+=1
         else:
             try:
                 expiry = dt.date.fromisoformat(row['SM_EXPIRY_DATE'][:10])
             except ValueError:
                 rejected += 1
                 continue
-            if expiry >= today:
+            if expiry >= today or (source is not None and expiry>=start):
                 # Start with recent history; actual contract inception may be later.
-                first = max(start, today - dt.timedelta(days=90))
+                first = start if source is not None else max(start, today - dt.timedelta(days=90))
                 spec={'securityId':sid,'exchangeSegment':ex+'_FNO',
                       'instrument':kind,'interval':'1','oi':True}
                 evidence=None
@@ -170,7 +225,7 @@ def build(rows, equities, today, start, stock_options=False, band=3, *, source=N
                     try:
                         evidence=validate_future_evidence(dict(
                             exchange_segment=spec['exchangeSegment'],security_id=sid,instrument=kind,
-                            underlying_security_id=key[1],underlying_symbol=base['SYMBOL_NAME'],
+                            underlying_security_id=row['UNDERLYING_SECURITY_ID'],underlying_symbol=base['SYMBOL_NAME'],
                             symbol=row['SYMBOL_NAME'],expiry=expiry.isoformat(),
                             lot_size=observed_lot(row.get('LOT_SIZE')),source=dict(source)),spec)
                     except (ValueError,TypeError,OverflowError):
@@ -195,6 +250,9 @@ def build(rows, equities, today, start, stock_options=False, band=3, *, source=N
                     'instrument': 'OPTIDX' if index else 'OPTSTK', 'interval': '1' if index else '15',
                     'expiryFlag': flag, 'expiryCode': 1, 'strike': 'ATM' if not strike else f'ATM{strike:+d}',
                     'drvOptionType': side})
+                if strike==0 and side=='CALL' and option_contracts[( (ex,sid),flag)]:
+                    manifest[-1]['option_contracts']=sorted(option_contracts[((ex,sid),flag)].values(),
+                                                            key=lambda x:(x['expiry'],x['security_id']))
     # Unique API spec, independent of CSV row order.
     unique = {json.dumps(x['spec'], sort_keys=True): x for x in manifest}
     return list(unique.values()), {'matched_equities': sum(r['INSTRUMENT']=='EQUITY' for r in bases.values()),
@@ -227,6 +285,8 @@ def preserve_starts(new, old):
         match = previous.get(json.dumps(item['spec'], sort_keys=True))
         if match:
             item['start'] = min(item['start'], match['start'])
+    present={json.dumps(item['spec'],sort_keys=True) for item in new}
+    new.extend(item for key,item in previous.items() if key not in present and item.get('future_contract_evidence'))
     return new
 
 
