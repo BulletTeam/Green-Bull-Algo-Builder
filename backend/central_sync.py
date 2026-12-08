@@ -9,6 +9,7 @@ import signal
 import subprocess
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from gb_backend.reliability.guardian import ingestion_guard
@@ -122,16 +123,41 @@ def eligible(job, state, stamp):
 
 
 def save(path, state):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(state, indent=2))
-    os.replace(tmp, path)
+    path=Path(path)
+    data=json.dumps(state,indent=2,allow_nan=False).encode()
+    if len(data)>65536:raise ValueError("oversized scheduler state")
+    try:
+        old=path.lstat()
+    except FileNotFoundError:pass
+    else:
+        if not stat.S_ISREG(old.st_mode) or old.st_uid!=os.getuid() or old.st_mode&0o022 or old.st_nlink!=1:
+            raise PermissionError("unsafe scheduler state")
+    fd,tmp=tempfile.mkstemp(prefix=".central-sync-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data);stream.flush();os.fsync(stream.fileno())
+        os.replace(tmp,path)
+        dfd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(dfd)
+        finally:os.close(dfd)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 
 def environment(home, environ):
     env = dict(environ, GB_HOME=str(home))
     token = home / 'dhan_access_token.txt'
-    if not env.get('DHAN_ACCESS_TOKEN') and token.is_file() and not token.stat().st_mode & 0o077:
-        env['DHAN_ACCESS_TOKEN'] = token.read_text().strip()
+    if not env.get('DHAN_ACCESS_TOKEN'):
+        try:
+            fd=os.open(token,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as stream:
+                info=os.fstat(stream.fileno())
+                if stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o077 and info.st_nlink==1 and 0<info.st_size<=8192:
+                    value=stream.read(8193)
+                    if len(value)<=8192:
+                        access=value.decode('utf-8').strip()
+                        if access and not any(ch.isspace() for ch in access):env['DHAN_ACCESS_TOKEN']=access
+        except (OSError,UnicodeError):pass
     return env
 
 
@@ -173,8 +199,10 @@ def cycle(jobs, state, path, runner, clock=time.time, paused=lambda: False):
         if not eligible(job, state, clock()): continue
         try: result = runner(args, timeout)
         except OSError: result = 'failed'
-        state[name] = {'at': int(clock()), 'status': result}
-        save(path, state)
+        if result not in ('exited_zero','failed','low_storage','timeout','paused'):result='failed'
+        candidate={**state,name:{'at':int(clock()),'status':result}}
+        save(path,candidate)
+        state.update(candidate)
         print(name, result, flush=True)
         if result in ('low_storage','paused'): break
 
