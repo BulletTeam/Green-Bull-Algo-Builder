@@ -460,7 +460,7 @@ def exercise_a03_calendar(pools,root):
     raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
     first=load_official_calendar(ingest,raw)
     second=load_official_calendar(ingest,raw)
-    assert len(first)==3 and all(x['state']=='imported' for x in first)
+    assert len(first)==6 and all(x['state']=='imported' for x in first)
     assert all(x['state']=='already_imported' for x in second)
     with reader.transaction() as c:
         count=c.execute(text('SELECT count(*) FROM gb_market.reviewed_session_sources')).scalar_one()
@@ -473,6 +473,17 @@ def exercise_a03_calendar(pools,root):
         holiday=reviewed_calendar_day(inspector.calendar_rows(c,'2026-01-15','2026-01-16'),'NSE_EQ','2026-01-15')
         assert holiday['status']=='closed' and holiday['source_review']['valid_through']=='2026-01-15'
         assert reviewed_calendar_day(rows,'NSE_EQ','2024-03-03')['status']=='unknown'
+        for segment in ('NSE_EQ','NSE_FNO'):
+            for day in ('2021-11-04','2022-10-24','2023-11-12'):
+                historical=reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)
+                assert historical['status']=='open' and historical['spans']==[[1095,1155]]
+                assert historical['source_review']['valid_from']==historical['source_review']['valid_through']==day
+                assert historical['source_url'].startswith('https://nsearchives.nseindia.com/content/circulars/')
+            for day in ('2022-03-18','2023-03-07'):
+                historical=reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)
+                assert historical['status']=='closed' and historical['spans']==[]
+            for day in ('2020-01-27','2023-06-28','2023-06-29'):
+                assert reviewed_calendar_day(inspector.calendar_rows(c,day,day),segment,day)['status']=='unknown'
     for pool in (reader,ingest):
         try:
             with pool.transaction() as c:c.execute(text('DELETE FROM gb_market.reviewed_session_sources'))
