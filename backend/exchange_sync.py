@@ -43,19 +43,23 @@ def nullable(s,cast):
 
 
 def delivery_rows(raw,day):
+    if not isinstance(raw,bytes) or not 0<len(raw)<=eod.MAX_BYTES or dt.date.fromisoformat(day).isoformat()!=day:
+        raise ValueError('invalid delivery report scope')
     reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig')),skipinitialspace=True)
-    if not {'SYMBOL','SERIES','DATE1','TTL_TRD_QNTY','DELIV_QTY','DELIV_PER'}<=set(reader.fieldnames or []):
-        raise ValueError('delivery headers missing')
+    fields={'SYMBOL','SERIES','DATE1','TTL_TRD_QNTY','DELIV_QTY','DELIV_PER'}
+    if not fields<=set(reader.fieldnames or []) or len(reader.fieldnames)!=len(set(reader.fieldnames)):
+        raise ValueError('delivery headers missing or duplicated')
     rows=[]; seen=set()
     for r in reader:
+        if None in r or any(r.get(k) is None for k in fields):raise ValueError('invalid delivery row shape')
         if dt.datetime.strptime(r['DATE1'].strip(),'%d-%b-%Y').date().isoformat()!=day: raise ValueError('date mismatch')
         sym,series=r['SYMBOL'].strip(),r['SERIES'].strip()
-        if not sym or not series or (sym,series) in seen: raise ValueError('invalid or duplicate identity')
+        if not sym or len(sym)>80 or not series or len(series)>16 or (sym,series) in seen: raise ValueError('invalid or duplicate identity')
         seen.add((sym,series))
         v=nullable(r['TTL_TRD_QNTY'],int); q=nullable(r['DELIV_QTY'],int); p=nullable(r['DELIV_PER'],float)
-        if v is None or v<0 or (q is not None and not 0<=q<=v) or (p is not None and (not math.isfinite(p) or not 0<=p<=100)):
+        if v is None or not 0<=v<=2**63-1 or (q is not None and not 0<=q<=v) or (p is not None and (not math.isfinite(p) or not 0<=p<=100)):
             raise ValueError('invalid delivery numbers')
-        if q is not None and p is not None and v and abs(100*q/v-p)>.02: raise ValueError('delivery ratio mismatch')
+        if q is not None and p is not None and (abs(100*q/v-p)>.02 if v else p!=0): raise ValueError('delivery ratio mismatch')
         rows.append((day,sym,series,v,q,p))
     if not rows: raise ValueError('empty delivery report')
     return rows
@@ -74,12 +78,14 @@ def import_delivery(c,raw,day):
 
 
 def unpack(raw):
-    if len(raw)>eod.MAX_BYTES: raise ValueError('report too large')
+    if not isinstance(raw,bytes) or len(raw)>eod.MAX_BYTES: raise ValueError('invalid or oversized report')
     if not raw.startswith(b'PK\x03\x04'): return raw
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         files=[x for x in z.infolist() if not x.is_dir()]
         if len(files)!=1 or not files[0].filename.lower().endswith('.csv') or files[0].file_size>eod.MAX_BYTES: raise ValueError('invalid zip')
-        return z.read(files[0])
+        with z.open(files[0]) as stream:result=stream.read(eod.MAX_BYTES+1)
+        if len(result)>eod.MAX_BYTES:raise ValueError('report too large')
+        return result
 
 
 class HTTPError(Exception):
@@ -99,7 +105,7 @@ def download(session,kind,day):
 def plan(c,kinds,lo,hi):
     # Explicit calendar-date range; absent reports are not evidence of holidays.
     d,end=map(dt.date.fromisoformat,(lo,hi))
-    if not d<end or any(k not in KINDS for k in kinds): raise ValueError('invalid plan')
+    if not 0<(end-d).days<=366 or d.isoformat()!=lo or end.isoformat()!=hi or not kinds or any(k not in KINDS for k in kinds) or len(set(kinds))!=len(kinds): raise ValueError('invalid plan')
     with c:
         while d<end:
             for kind in kinds:
@@ -108,6 +114,8 @@ def plan(c,kinds,lo,hi):
 
 
 def run(c,fetch,space,limit=20,clock=time.time,delay=1):
+    if type(limit) is not int or not 1<=limit<=100 or type(delay) not in (int,float) or not math.isfinite(delay) or not 0<=delay<=60:
+        raise ValueError('invalid report acquisition budget')
     jobs=c.execute("SELECT kind,day,attempts FROM report_jobs WHERE status!='stored' AND next_try<=? ORDER BY attempts,day DESC,kind LIMIT ?",(int(clock()),limit)).fetchall()
     blocked=set()
     for kind,day,attempts in jobs:
@@ -117,6 +125,7 @@ def run(c,fetch,space,limit=20,clock=time.time,delay=1):
         stamp=int(clock()); status='stored'; detail=None; retry=0
         try:
             raw=unpack(fetch(kind,day))
+            if not space():break  # no data/state write after the reserve is exhausted
             if kind=='nse_delivery': import_delivery(c,raw,day)
             else: eod.store(c,raw,host,day)
         except HTTPError as exc:
