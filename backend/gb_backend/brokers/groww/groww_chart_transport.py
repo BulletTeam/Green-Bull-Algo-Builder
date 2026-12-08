@@ -2,7 +2,7 @@
 import json
 import multiprocessing as mp
 import os
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 from time import monotonic, time_ns
 
 MAX_MESSAGE = 65536
@@ -120,10 +120,12 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
                 while not stop.is_set() and monotonic()<deadline:
                     if not reader.poll(.05):
                         if not process.is_alive():
-                            retryable = verified.is_set() and process.exitcode == 0
+                            # Only the explicit verified 'ended' frame authorizes
+                            # a reconnect. A clean exit alone is not evidence.
                             break
                         continue
                     msg=json.loads(reader.recv_bytes(MAX_MESSAGE))
+                    if stop.is_set() or monotonic()>=deadline:break
                     if not isinstance(msg,dict):raise ValueError('invalid message')
                     if msg=={'kind':'verified'} and not verified.is_set():
                         verified.set();ready.set()
@@ -137,7 +139,7 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
             except EOFError:
                 # An ambiguous child exit (including a crash) is not retried.
                 pass
-            except (OSError,ValueError,RuntimeError):
+            except (OSError,ValueError,RuntimeError,TypeError):
                 pass
             finally:
                 if not stop.is_set():
@@ -146,22 +148,29 @@ def _relay_factory(token, ucc, seconds, maximum, startup_seconds, child):
                 ready.set()
 
         started=False
+        cleaned=False
+        cleanup_lock=Lock()
         thread=Thread(target=pump,daemon=True)
 
         def cleanup():
-            stop.set()
-            if started:
-                if process.is_alive():process.terminate()
-                process.join(1)
-                if process.is_alive():process.kill();process.join(1)
-                if process.is_alive():raise RuntimeError('transport cleanup failed')
-            if thread.ident is not None:thread.join(1)
-            if thread.is_alive():raise RuntimeError('transport reader cleanup failed')
-            reader.close();writer.close();process.close()
+            nonlocal cleaned
+            with cleanup_lock:
+                if cleaned:return
+                stop.set()
+                if started:
+                    if process.is_alive():process.terminate()
+                    process.join(1)
+                    if process.is_alive():process.kill();process.join(1)
+                    if process.is_alive():raise RuntimeError('transport cleanup failed')
+                if thread.ident is not None:thread.join(1)
+                if thread.is_alive():raise RuntimeError('transport reader cleanup failed')
+                reader.close();writer.close();process.close()
+                cleaned=True
 
         try:
             process.start();started=True;writer.close();thread.start()
-            if not ready.wait(min(remaining,startup_seconds)) or not verified.is_set():
+            budget=max(0,min(deadline-monotonic(),startup_seconds))
+            if not ready.wait(budget) or not verified.is_set() or monotonic()>=deadline:
                 raise RuntimeError('transport verification failed')
             return cleanup
         except BaseException:
