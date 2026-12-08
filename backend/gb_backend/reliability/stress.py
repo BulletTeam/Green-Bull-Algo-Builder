@@ -70,19 +70,35 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     return dict(output,state=row["state"],severity=row["state"],direction=row["direction"],
                 return_pct=row["return_pct"],minutes=row["minutes"],last_ms=t)
 
-def evaluate_snapshot(snapshot,**kwargs):
+def evaluate_snapshot(snapshot,*,now_ms=None,**kwargs):
+    """Only fresh, same-generation minute observations can produce a current alert."""
+    def unavailable(reason):
+        return dict(evaluate([],**kwargs),reason=reason)
     if not isinstance(snapshot,dict) or snapshot.get("state")!="receiving" or snapshot.get("interval_seconds")!=60:
-        return dict(evaluate([],**kwargs),reason="inactive_or_non_minute_feed")
+        return unavailable("inactive_or_non_minute_feed")
     chart=snapshot.get("chart")
-    if not chart or not chart.get("current"):
-        return dict(evaluate([],**kwargs),reason="stale_or_missing_observation")
-    rows=[*chart.get("closed",[])[-4:],chart["current"]]
-    identity=tuple(rows[-1].get(k) for k in ("source","segment","token"))
+    if not isinstance(chart,dict) or not isinstance(chart.get("current"),dict):
+        return unavailable("stale_or_missing_observation")
+    current=chart["current"];closed=chart.get("closed")
+    if chart.get("execution_eligible") is not False or chart.get("generation") is None or not isinstance(closed,list):
+        return unavailable("unverified_observation_scope")
+    rows=[*closed[-4:],current]
+    if any(not isinstance(b,dict) for b in rows):
+        return unavailable("invalid_observations")
+    identity=tuple(current.get(k) for k in ("source","segment","token"))
     if not all(isinstance(v,str) and v for v in identity) or any(tuple(b.get(k) for k in ("source","segment","token"))!=identity for b in rows):
-        return dict(evaluate([],**kwargs),reason="observation_identity_changed")
-    if chart.get("execution_eligible") is not False:
-        return dict(evaluate([],**kwargs),reason="unverified_observation_scope")
-    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart.get("generation"))
+        return unavailable("observation_identity_changed")
+    if any(b.get("execution_eligible") is not False or b.get("interval_ms")!=MINUTE for b in rows):
+        return unavailable("unverified_observation_scope")
+    for row in rows:
+        start,first,last=(row.get(k) for k in ("start_ms","first_observed_ms","last_observed_ms"))
+        if any(type(v) is not int for v in (start,first,last)) or not start<=first<=last<start+MINUTE:
+            return unavailable("invalid_observations")
+    if now_ms is None:now_ms=int(datetime.now(IST).timestamp()*1000)
+    if type(now_ms) is not int or not 0<=now_ms-current["last_observed_ms"]<=2000:
+        return unavailable("stale_or_missing_observation")
+    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart["generation"],
+                latest_observation_ms=current["last_observed_ms"],observation_age_ms=now_ms-current["last_observed_ms"])
 
 def replay(rows,**kwargs):
     """Bounded archive replay. Never use it to announce a current crash."""
