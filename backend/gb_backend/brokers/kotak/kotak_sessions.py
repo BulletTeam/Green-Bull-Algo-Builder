@@ -18,6 +18,7 @@ class Entry:
     headers: dict
     expires: float
     next_fetch: float
+    account_verified: bool = False
 
 class KotakSessions:
     def __init__(self,clock=time.monotonic):
@@ -53,7 +54,7 @@ class KotakSessions:
             marker=self.expired_auto.pop(k,None)
             return marker is not None and marker[0]==sha256(envelope).digest()
 
-    def put(self,token,account,owner,envelope,base,headers,*,auto=False):
+    def put(self,token,account,owner,envelope,base,headers,*,auto=False,account_verified=False):
         with self.lock:
             now=self.clock()
             self.prune(now)
@@ -62,10 +63,15 @@ class KotakSessions:
             self.expired_auto.pop(self.auto_key(owner,account),None)
             if len(self.entries)>=CAPACITY:
                 del self.entries[min(self.entries,key=lambda x:self.entries[x].expires)]
-            self.entries[k]=Entry(owner,sha256(envelope).digest(),base,dict(headers),now+TTL,now+COOLDOWN)
+            self.entries[k]=Entry(owner,sha256(envelope).digest(),base,dict(headers),now+TTL,now+COOLDOWN,
+                                  account_verified is True)
 
     def auto_remaining(self,owner,account,envelope):
-        """Status only, after caller authenticates owner and reads current envelope."""
+        status=self.auto_status(owner,account,envelope)
+        return None if status is None else status[0]
+
+    def auto_status(self,owner,account,envelope):
+        """Only lifetime and identity evidence; never return session material."""
         with self.lock:
             now=self.clock()
             self.prune(now)
@@ -78,7 +84,7 @@ class KotakSessions:
             if v.credential!=sha256(envelope).digest():
                 del self.entries[k]
                 return None
-            return max(0,int(v.expires-now))
+            return max(0,int(v.expires-now)),v.account_verified
 
     def take(self,token,account,owner,envelope):
         with self.lock:
