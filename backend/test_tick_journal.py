@@ -54,4 +54,29 @@ class Tests(unittest.TestCase):
                 for seq,limit in ((-1,1),(0,0),(0,1001),(True,1)):
                     with self.assertRaises(ValueError):j.read_after(seq,limit)
 
+    def test_wrong_exchange_index_is_not_captured(self):
+        with tempfile.TemporaryDirectory() as d, TickJournal(Path(d)/"ticks.db") as j:
+            j.lifecycle(1,"attempt_started");j.lifecycle(1,"authenticated")
+            with self.assertRaisesRegex(ValueError,"index_identity"):
+                j.ticks([tick(index="SENSEX")])
+            self.assertEqual(len(j.read_after()),2)
+            j.ticks([tick(index="Nifty 50")])
+            self.assertEqual(j.read_after(2)[0]["payload"]["index"],"Nifty 50")
+
+    def test_corrupt_persisted_events_are_rejected_not_replayed(self):
+        import json
+        with tempfile.TemporaryDirectory() as d, TickJournal(Path(d)/"ticks.db") as j:
+            j.lifecycle(1,"attempt_started");j.lifecycle(1,"authenticated")
+            j.ticks([tick()])
+            valid=j.read_after(2)[0]["payload"]
+            for changes in (dict(execution_eligible=True),dict(secret="private"),
+                            dict(continuity_verified=True),dict(index="SENSEX")):
+                with j.db:
+                    j.db.execute("UPDATE events SET payload=? WHERE seq=3",(json.dumps(dict(valid,**changes)),))
+                with self.subTest(changes=changes),self.assertRaises(ValueError):j.read_after(2)
+            with j.db:
+                j.db.execute("UPDATE events SET payload=? WHERE seq=3",(json.dumps(valid),))
+                j.db.execute("DELETE FROM events WHERE seq=2")
+            with self.assertRaisesRegex(ValueError,"event_identity"):j.read_after()
+
 if __name__=='__main__':unittest.main()
