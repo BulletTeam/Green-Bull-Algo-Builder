@@ -97,13 +97,14 @@ def dispatch_state(c,owner,attempt_id):
                 execution_eligible=False,live_orders_enabled=False)
 
 
-def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
+def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None,pass_claim=False):
     """Trusted coordinator, caller must independently authorize any transport.
 
     The database transaction commits the claim before the single adapter call.
     Exceptions or process death after claim are ambiguous forever. A subsequent
     read-only reconciliation may resolve actual fills; never retry the POST.
     No callback receives a database transaction or browser-controlled terms.
+    Claim-aware adapters receive only the just-committed claim, not a replay.
     """
     claim_id=uuid4()
     with workspace(owner) as c:
@@ -111,7 +112,9 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
         if authorize is not None:authorize(c,now)
         attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
     try:
-        ack=normalize_ack(attempt["terms"],submit(owner,attempt["account_id"],attempt["terms"]))
+        args=(owner,attempt["account_id"],attempt["terms"])
+        response=submit(*args,claim_id) if pass_claim is True else submit(*args)
+        ack=normalize_ack(attempt["terms"],response)
     except Exception:
         ack=None
     with workspace(owner) as c:
@@ -345,6 +348,13 @@ def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,re
         if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
         return adapter.submit(u,a,t,report)
 
+    send_claimed=getattr(adapter,"submit_after_claim",None)
+    if callable(send_claimed):
+        def submit_claimed(u,a,t,claim_id):
+            if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+            return send_claimed(u,a,t,report,claim_id)
+        return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,submit_claimed,adapter.clock,
+            authorize=authorize,pass_claim=True)
     return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,submit,adapter.clock,authorize=authorize)
 
 
