@@ -117,6 +117,16 @@ def _membership(r):
 
 
 def equity_report(identity,dates,calendar,membership,observations,repairs=None,acquisition=None):
+    if not dates or len(dates)>MAX_DAYS or dates!=days(dates[0],dates[-1]):
+        raise ValueError("invalid equity report dates")
+    if any(not set(mapping)<=set(dates) for mapping in (membership,observations,repairs or {})):
+        raise ValueError("equity evidence outside requested dates")
+    for day,row in membership.items():
+        if row["observed_day"]!=day or type(row["active"]) is not bool:
+            raise ValueError("invalid membership evidence")
+    for day,row in observations.items():
+        if row["day"]!=day or row["provider"]!="yahoo":
+            raise ValueError("invalid daily evidence scope")
     result=[]
     for day in dates:
         cal=_calendar(calendar,"NSE_EQ",day)
@@ -236,8 +246,14 @@ def minute_ranges(minutes):
 
 
 def index_day(instrument,day,calendar,observations,attempt=None):
-    got={r["minute"]:r for r in observations}
-    if len(got)!=len(observations):raise ValueError("duplicate stored minute identity")
+    got={}
+    for row in observations:
+        minute=row["minute"];volume=row["volume"]
+        if type(minute) is not int or not 0<=minute<1440 or minute in got:
+            raise ValueError("invalid or duplicate stored minute identity")
+        if volume is not None and (type(volume) is not int or not 0<=volume<2**63):
+            raise ValueError("invalid stored minute volume")
+        got[minute]=row
     segment=INDEX_SEGMENTS[instrument]
     cal=_calendar(calendar,segment,day)
     state=cal["status"]
