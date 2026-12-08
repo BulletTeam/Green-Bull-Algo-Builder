@@ -327,7 +327,17 @@ def _original_terms(expected):
             if k!="order_id"}
 
 
-def _run_contract(instrument,terms,catalog,*,provider):
+def _run_contract(instrument,terms,catalog):
+    """Existing Groww catalog preview contract; never routes an order.
+
+    Some Groww-specific previews pass their own catalog directly. Keep that
+    pure compatibility interface. Ledger reservations must instead use the
+    persisted execution account and the explicit provider selector below.
+    """
+    return _run_provider_contract(instrument,terms,catalog,provider="groww")
+
+
+def _run_provider_contract(instrument,terms,catalog,*,provider):
     """Validate contract/session/size in GB; the selected adapter maps native IDs."""
     from datetime import date
     import re
@@ -380,7 +390,7 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
     providers=route.get("providers") if isinstance(route,dict) else None
     if not isinstance(providers,dict) or route.get("execution_account_id")!=str(account):
         raise Denied("execution_route_changed")
-    contract=_run_contract(run["instrument"],terms,catalog,provider=providers.get("execution_account_id"))
+    contract=_run_provider_contract(run["instrument"],terms,catalog,provider=providers.get("execution_account_id"))
     prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
         u=owner,b=attempt_id).mappings().first()
