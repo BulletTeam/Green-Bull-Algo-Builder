@@ -105,3 +105,31 @@ class ResearchEvidenceTests(TestCase):
         out=relationships(a,b)["relative_strength"][0]
         self.assertEqual(out["relative_pct"],"-100.0000")
         self.assertGreater(Decimal(out["reverse_relative_pct"]),0)
+
+    def test_xray_and_relationships_reject_ambiguous_observations(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        sample=rows(20)
+        for invalid in (sample[::-1],sample+[sample[-1]],
+                        [dict(sample[0],day="20250101")],[dict(sample[0],close="0")],
+                        [dict(sample[0],close="NaN")],rows(121)):
+            with self.subTest(invalid=invalid[:1]),self.assertRaises(ValueError):
+                relationships(invalid,sample)
+            with self.assertRaises(ValueError):chart_xray(invalid)
+        with self.assertRaises(ValueError):chart_xray([dict(sample[0],volume="-1")])
+        with self.assertRaises(ValueError):evidence([dict(sample[0],low="200")],[])
+        close_only=[dict(day=r["day"],close=r["close"]) for r in sample]
+        self.assertEqual(relationships(close_only,sample)["correlation"],"1.0000")
+
+    def test_ambiguous_financial_facts_are_not_silently_selected(self):
+        a=dict(dataset="income_stmt",metric="Net Income",value="25",unit="INR",period="2025-03-31",source="yahoo")
+        b=dict(a,metric="Total Revenue",value="100")
+        for items in ([a,b,dict(b,value="200")],[dict(b,value="200"),b,a]):
+            out=financial_ratios(items)[0]
+            self.assertIsNone(out["value"])
+            self.assertEqual(out["reason"],"ambiguous_reported_facts")
+            self.assertEqual(len(out["evidence"]),3)
+
+    def test_evidence_limitations_are_independent(self):
+        before=evidence(rows(2),[])
+        before["limitations"].append("tampered")
+        self.assertNotIn("tampered",evidence(rows(2),[])["limitations"])
