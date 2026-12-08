@@ -338,9 +338,13 @@ def supervise_saved_live_run(auth,owner,run_id):
     with auth.paper_worker_workspace(owner) as c:
         row,settings,state,fence=_saved_market_scope(c,owner,run_id)
     base=dict(run_id=str(run_id),execution_eligible=False,live_orders_enabled=False)
+    # Registration validates this immutable route against the saved accounts.
+    # A Kotak observation must never call the Groww-only read/recovery methods.
+    is_kotak=(row["route_binding"].get("providers",{}).get("execution_account_id")=="kotak")
     if state["session_day"]!=now.astimezone(IST).date().isoformat():
         return dict(base,state="session_changed")
     if state["pending_bindings"]:
+        if is_kotak:return dict(base,state="kotak_read_only_pending_reconciliation")
         # Poll only a retained reference, never POST again.
         attempt=UUID(state["pending_bindings"][0])
         auth.reconcile_saved_live_attempt(owner,run_id,attempt)
@@ -373,13 +377,13 @@ def supervise_saved_live_run(auth,owner,run_id):
             if action["state"]=="reserved_for_review":
                 raise ValueError("read-only supervisor cannot reserve an order")
             count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
-            decision="candidate_ready" if count else action["state"]
+            decision=("kotak_candidate_needs_execution_preflight" if is_kotak else "candidate_ready") if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
         # Optional actual execution-account preflight runs outside owner lock.
         # Never persist quote prices, margins, or a reservation in this cycle.
         candidate=action.get("candidate") if bundle is not None and count else None
-        diagnostic=getattr(auth,"live_execution_preflight",False) is True and candidate is not None
+        diagnostic=not is_kotak and getattr(auth,"live_execution_preflight",False) is True and candidate is not None
         if not diagnostic:
             if not record_live_review_checkpoint(c,owner,run_id,current,review):
                 return dict(base,state="execution_evidence_changed")
