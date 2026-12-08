@@ -9,17 +9,20 @@ INDICES=(("nse_cm","Nifty 50"),("nse_cm","Nifty Bank"),("bse_cm","SENSEX"))
 RECENT_SECONDS=60
 
 def timestamp(value,now):
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None:
+        raise NeoError("invalid_quote_clock")
     # Official REST contract: Unix seconds. Unknown date formats fail closed.
     if type(value) not in (str,int) or not re.fullmatch(r"[0-9]{10}",str(value)):
         return None,None,"unknown"
     stamp=int(value)
-    age=int(now.timestamp()-stamp)
+    elapsed=now.timestamp()-stamp
     if stamp<946684800 or stamp>now.timestamp():
         return None,None,"unknown"
     observed=dt.datetime.fromtimestamp(stamp,dt.timezone.utc).isoformat()
-    return observed,age,"recent_at_fetch" if age<=RECENT_SECONDS else "stale_at_fetch"
+    return observed,int(elapsed),"recent_at_fetch" if elapsed<=RECENT_SECONDS else "stale_at_fetch"
 
 def normalize(rows,now):
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None:raise NeoError("invalid_quote_clock")
     if isinstance(rows,dict):
         if rows.get("stCode")==1003:raise NeoError("authentication_denied")
         raise NeoError("quote_report_unavailable")
@@ -37,7 +40,9 @@ def normalize(rows,now):
         received[ex,tok]={"segment":ex,"index":tok,"ltp":px,"broker_time":observed,
                           "age_seconds_at_fetch":age,"freshness":state}
     items=[received[k] for k in INDICES if k in received]
+    recent=sum(x["freshness"]=="recent_at_fetch" for x in items)
     return {"ok":True,"complete":len(items)==len(INDICES),"items":items,
+            "recent_quotes":recent,"all_recent_at_fetch":recent==len(INDICES),
             "missing":[k[1] for k in INDICES if k not in received],
             "received_at":now.isoformat(),"source":"kotak_rest","live":False,
             "execution_eligible":False}
