@@ -13,7 +13,8 @@ BASE=int(datetime(2026,12,4,9,15,tzinfo=ZoneInfo("Asia/Kolkata")).timestamp()*10
 def bar(i,opening=100,closing=100):
     return dict(start_ms=BASE+i*60000,open=str(opening),close=str(closing),
                 high=str(max(opening,closing)),low=str(min(opening,closing)),
-                source="fixture",segment="nse_cm",token="1")
+                source="fixture",segment="nse_cm",token="1",interval_ms=60000,execution_eligible=False,
+                first_observed_ms=BASE+i*60000,last_observed_ms=BASE+i*60000+1000)
 
 class StressTests(TestCase):
     def test_directions_threshold_and_gap(self):
@@ -37,15 +38,25 @@ class StressTests(TestCase):
     def test_scope_freshness_and_replay(self):
         s=dict(state="receiving",interval_seconds=60,chart=dict(current=bar(0,100,98),
             closed=[],generation=1,execution_eligible=False))
-        self.assertEqual(evaluate_snapshot(s)["state"],"critical")
+        self.assertEqual(evaluate_snapshot(s,now_ms=BASE+1000)["state"],"critical")
+        self.assertEqual(evaluate_snapshot(s,now_ms=BASE+3001)["reason"],"stale_or_missing_observation")
+        self.assertEqual(evaluate_snapshot(s,now_ms=BASE+999)["reason"],"stale_or_missing_observation")
+        self.assertEqual(evaluate_snapshot(s,now_ms=BASE+1000)["observation_age_ms"],0)
         self.assertEqual(evaluate_snapshot({**s,"state":"connecting"})["state"],"unavailable")
         self.assertEqual(evaluate_snapshot({**s,"chart":None})["state"],"unavailable")
         s["chart"]["closed"]=[{**bar(-1),"token":"2"}]
-        self.assertEqual(evaluate_snapshot(s)["reason"],"observation_identity_changed")
+        self.assertEqual(evaluate_snapshot(s,now_ms=BASE+1000)["reason"],"observation_identity_changed")
         result=replay([bar(0,100,98),bar(1,98,99)])
         self.assertEqual(result["counts"]["critical"],1)
         self.assertFalse(result["live"])
         self.assertFalse(result["execution_eligible"])
+
+    def test_unverified_or_out_of_bucket_evidence_is_unavailable(self):
+        for patch in (dict(interval_ms=1000),dict(execution_eligible=True),
+                      dict(first_observed_ms=BASE-1),dict(last_observed_ms=BASE+60000)):
+            s=dict(state="receiving",interval_seconds=60,chart=dict(current=dict(bar(0,100,98),**patch),
+                closed=[],generation=1,execution_eligible=False))
+            self.assertEqual(evaluate_snapshot(s,now_ms=BASE+1000)["state"],"unavailable")
 
 class HostProbeTests(TestCase):
     def test_memory_read_and_missing(self):
