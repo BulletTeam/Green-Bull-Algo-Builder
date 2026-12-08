@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, Thread
 from unittest import TestCase
 from gb_backend.ai.prepared_math import PreparedMath
 
@@ -35,6 +35,52 @@ class PreparedMathTests(TestCase):
         with self.assertRaises(ValueError):c.get("fail",[],fail)
         self.assertEqual(c.get("fail",[],lambda:{"ok":False}),{"ok":False})
         self.assertEqual(c.stats()["inflight"],0)
+    def test_cache_budget_requires_positive_integers(self):
+        for name in ("max_bytes","max_entries","max_inflight"):
+            for value in (True,1.5,0,-1,float("inf")):
+                with self.subTest(name=name,value=value),self.assertRaises(ValueError):
+                    PreparedMath(**{name:value})
+
+    def test_recursive_calculation_fails_without_blocking_and_can_retry(self):
+        for budget in (64,1024):
+            cache=PreparedMath(max_bytes=budget)
+            for source in ([],["x"*128]):
+                errors=[];done=Event()
+                def run():
+                    try:cache.get("cycle",source,lambda:cache.get("cycle",source,lambda:1))
+                    except Exception as exc:errors.append(exc)
+                    finally:done.set()
+                worker=Thread(target=run,daemon=True);worker.start()
+                self.assertTrue(done.wait(1),"recursive calculation deadlocked")
+                self.assertEqual(len(errors),1)
+                self.assertIsInstance(errors[0],ValueError)
+                self.assertEqual(cache.get("cycle",source,lambda:2),2)
+                self.assertEqual(cache.stats()["inflight"],0)
+
+    def test_nested_uncontended_calculation_and_contended_flight(self):
+        cache=PreparedMath()
+        self.assertEqual(cache.get("outer",[],lambda:cache.get("inner",[],lambda:3)),3)
+        entered=Event();release=Event();done=Event();errors=[]
+        def inner():
+            entered.set()
+            if not release.wait(3):raise RuntimeError("test timeout")
+            return 4
+        leader=Thread(target=lambda:cache.get("busy",[],inner),daemon=True);leader.start()
+        self.assertTrue(entered.wait(1))
+        def nested():
+            try:cache.get("nested",[],lambda:cache.get("busy",[],lambda:9))
+            except Exception as exc:errors.append(exc)
+            finally:done.set()
+        worker=Thread(target=nested,daemon=True);worker.start()
+        try:
+            self.assertTrue(done.wait(1),"nested calculation joined a contended flight")
+            self.assertEqual(len(errors),1)
+            self.assertIsInstance(errors[0],ValueError)
+        finally:
+            release.set();leader.join(3);worker.join(3)
+        self.assertEqual(cache.get("nested",[],lambda:cache.get("busy",[],lambda:9)),4)
+        self.assertEqual(cache.stats()["inflight"],0)
+
     def test_oversize_not_cached(self):
         c=PreparedMath(max_bytes=64)
         c.get("m",[],lambda:{"data":"a"*128})
