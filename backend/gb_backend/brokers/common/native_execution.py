@@ -14,8 +14,21 @@ from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from kotak_readonly import NeoError, request, secret, base_url, documented_empty
-from groww_readonly import execution_binding, _order_id, _exact_qty, _exact_price
+from gb_backend.execution import order_intents as _terms
 from gb_backend.execution.order_intents import reduce_execution_transition
+
+
+def _api_term(parser):
+    def parse(value,**options):
+        try:return parser(value,**options)
+        except _terms.ExecutionTermsError as exc:raise NeoError(str(exc)) from None
+    return parse
+
+
+execution_binding=_api_term(_terms.execution_binding)
+_order_id=_api_term(_terms.execution_order_id)
+_exact_qty=_api_term(_terms.execution_quantity)
+_exact_price=_api_term(_terms.execution_price)
 
 IST=ZoneInfo("Asia/Kolkata")
 DHAN="https://api.dhan.co/v2"
