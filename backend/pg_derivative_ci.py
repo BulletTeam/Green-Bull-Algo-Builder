@@ -86,6 +86,8 @@ def exercise_derivatives(pools,root):
     apply_reference(ingest,calendar,reference_report(calendar)["sha256"])
     summary=reader.overview(read)
     assert sum(x["series"] for x in summary["series"])==6 and not summary["coverage_verified"]
+    verify_receipt(summary)
+    assert summary["live"] is False and summary["execution_eligible"] is False
     catalog=reader.catalog(read,catalog_scope(archive="upstox_option",underlying="N50",expiry=LAST))
     verify_receipt(catalog)
     assert {x["identity"]["series_id"] for x in catalog["items"]}=={oc,op}
@@ -210,6 +212,12 @@ def exercise_derivatives(pools,root):
         history_inspect="/api/workspace/backtest/history/inspect"
         assert c.post(history_inspect,json=dataset_request).status_code==401
         assert c.post("/api/workspace/labs/options/history/read",json=paired_request).status_code==401
+        expiry_request=dict(account_id=None,underlying="NIFTY",year=2026,month=11)
+        contract_request=dict(account_id=None,underlying="NIFTY",expiry=LAST,prefix="26000",after=0)
+        expiry_path="/api/workspace/labs/options/history/expiries"
+        contract_path="/api/workspace/labs/options/history/contracts"
+        assert c.post(expiry_path,json=expiry_request).status_code==401
+        assert c.post(contract_path,json=contract_request).status_code==401
         for name,status in (("alice",403),("owner",200)):
             assert c.post("/api/auth/login",json=dict(username=name,password="ci-fixture-password-123")).status_code==200
             assert c.get(base).status_code==status
