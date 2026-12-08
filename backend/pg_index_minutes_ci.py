@@ -53,6 +53,15 @@ def exercise_minutes(pools,root):
     except Denied:pass
     from pg_index_minutes import research_minutes
     r=research_minutes(pools["reader"],"N50",5,today)
+    # Exact source and completed cutoff: a shorter historical cutoff must
+    # exclude every later observation without changing stored data.
+    prior=research_minutes(pools["reader"],"N50",5,days[-1])
+    assert prior["last"].startswith(days[-2].isoformat())
+    assert prior["last"]<r["last"] and prior["observations"]<r["observations"]
+    assert prior["source"]==r["source"] and not prior["execution_eligible"]
+    for bad_pool in (pools["ingest"],):
+        try:research_minutes(bad_pool,"N50",5,today);raise AssertionError("Research accepted ingest service")
+        except ValueError:pass
     cycles=r["cycle_evidence"]
     assert cycles["observed_minutes"]+cycles["excluded_minutes"]==r["observations"]
     assert sum(x["count"] for x in cycles["buckets"])==cycles["observed_minutes"]
@@ -68,6 +77,11 @@ def exercise_minutes(pools,root):
     saved={"strategy_id":"archive-fixture","snapshot_hash":"a"*64,"instrument":"N50",
            "settings":{"general":{"tf":5,"fresh":False,"win_from":"09:20","win_to":"09:30"},"ind":{},
                        "cases":[{"name":"Observed close","entry":[{"l":"close","op":"above","r":"number","num":23000}]}]}}
+    actual_today=datetime.now(IST).date()
+    try:setup_scan_minutes(pools["reader"],"N50",actual_today,actual_today);raise AssertionError("Incomplete date accepted")
+    except ValueError:pass
+    try:setup_scan_minutes(pools["ingest"],"N50",days[0],days[0]);raise AssertionError("Setup research accepted ingest service")
+    except ValueError:pass
     stored=setup_scan_minutes(pools["reader"],"N50",days[0],days[0])
     assert len(stored)==375 and stored[0]["close"] is not None
     result=scan(saved,stored,days[0],days[0],engine=gb)
