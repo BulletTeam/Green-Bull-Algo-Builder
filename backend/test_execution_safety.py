@@ -1,6 +1,6 @@
 import unittest
 from decimal import Decimal
-from execution_safety import assess,describe,policy_blockers
+from execution_safety import assess,describe,policy_blockers,valid_contract_size,valid_contract_price
 
 class Tests(unittest.TestCase):
     def test_default_fails_closed(self):
@@ -22,6 +22,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(policy_blockers(p,2,Decimal("10.125")),[])
         self.assertEqual(policy_blockers(p,3,Decimal("10.126")),
                          ["quantity_limit_exceeded","gross_limit_exceeded"])
+
+
+class ContractGridTests(unittest.TestCase):
+    def test_size_is_an_exact_lot_multiple_below_independent_freeze(self):
+        for quantity,lot,freeze,expected in (
+            (75,25,None,True),(75,25,75,True),(76,25,100,False),
+            (100,50,75,False),(0,25,100,False),(25,25,True,False),
+            (True,1,None,False),(25,True,None,False),(25,25,"25",False),
+        ):
+            with self.subTest(quantity=quantity,lot=lot,freeze=freeze):
+                self.assertIs(valid_contract_size(quantity,lot,freeze_quantity=freeze),expected)
+
+    def test_limit_price_must_be_on_exact_grid_without_rounding(self):
+        for price,tick,expected in (
+            ("100.050000",".05",True),("100.04",".05",False),
+            ("0",".05",False),("NaN",".05",False),("100","sNaN",False),("100","0",False),
+            ("100",".03",False),("0.000000000001","0.000000000001",True),
+            ("1e99999",".05",False),
+        ):
+            with self.subTest(price=price,tick=tick):
+                self.assertIs(valid_contract_price(Decimal(price),Decimal(tick)),expected)
+        self.assertFalse(valid_contract_price(0.05,Decimal(".05")))
 
 
 class AccountRiskTests(unittest.TestCase):
