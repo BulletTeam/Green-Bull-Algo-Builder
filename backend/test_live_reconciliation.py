@@ -365,3 +365,51 @@ class TestLiveReconciliation(unittest.TestCase):
             with self.assertRaises(ValueError):worker.active_cycle()
             drive.assert_not_called()
 
+
+class LiveContractBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.account=uuid4()
+        self.terms=dict(reference="GB-123456",exchange="NSE",segment="FNO",symbol="NIFTY-25000-CE",
+            session_day="2026-12-08",quantity=75,limit_price="100.05",product="MIS",side="buy")
+        self.spot=dict(exchange="NSE",segment="CASH",trading_symbol="NIFTY",groww_symbol="NSE-NIFTY",
+            exchange_token="100",instrument_type="INDEX")
+        self.option=dict(exchange="NSE",segment="FNO",trading_symbol=self.terms["symbol"],groww_symbol="NSE-OPT",
+            exchange_token="200",instrument_type="CE",underlying_symbol_raw="NIFTY",
+            underlying_exchange_token_raw="100",expiry_date_raw="2026-12-17",lot_size_raw="75",
+            tick_size_raw="0.05",strike_price_raw="25000")
+
+    def test_contract_identity_is_mapped_and_gb_enforces_terms(self):
+        from gb_backend.execution.pg_order_lifecycle import _run_contract
+
+        catalog={"spot":self.spot,"option":self.option}
+        proof=_run_contract("N50",self.terms,catalog,provider="groww")
+        self.assertEqual((proof["underlying_token"],proof["exchange_token"],proof["lot_size"],
+                          proof["tick_size"]),("100","200",75,"0.05"))
+        for changes,reason in ((dict(quantity=1),"invalid run contract lot"),
+                               (dict(limit_price="100.04"),"invalid run contract tick"),
+                               (dict(session_day="2026-12-18"),"expired contract")):
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,reason):
+                _run_contract("N50",dict(self.terms,**changes),catalog,provider="groww")
+        other_catalog=dict(catalog,option=dict(self.option,underlying_exchange_token_raw="101"))
+        with self.assertRaisesRegex(ValueError,"run contract underlying mismatch"):
+            _run_contract("N50",self.terms,other_catalog,provider="groww")
+
+    def test_staging_never_uses_the_data_broker_or_an_unbound_account(self):
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        for route,reason in (
+            (dict(execution_account_id=str(self.account),
+                  providers=dict(data_account_id="groww",execution_account_id="kotak")),
+             "execution_contract_provider_not_supported"),
+            (dict(execution_account_id=str(uuid4()),
+                  providers=dict(data_account_id="groww",execution_account_id="groww")),
+             "execution_route_changed"),
+        ):
+            run=dict(execution_account_id=self.account,instrument="N50",route_binding=route,
+                snapshot=dict(source="live_observation_only",session_day=self.terms["session_day"]))
+            with self.subTest(route=route),patch.object(ledger,"_live_run",return_value=run), \
+                    patch.object(ledger,"q") as db,patch("groww_instruments.resolve_live_option_identity") as lookup:
+                with self.assertRaisesRegex(Denied,reason):
+                    ledger.stage_live_order_attempt("db",uuid4(),uuid4(),uuid4(),uuid4(),0,self.terms,{})
+                db.assert_not_called()
+                lookup.assert_not_called()
