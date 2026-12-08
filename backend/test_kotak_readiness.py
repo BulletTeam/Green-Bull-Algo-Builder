@@ -73,3 +73,77 @@ class KotakReadinessTests(unittest.TestCase):
             with self.assertRaisesRegex(NeoError,"kotak_limit_off_tick"):self.review()
             book.assert_not_called()
             preflight.assert_not_called()
+
+
+class SavedKotakCandidateTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from gb_backend.execution.kotak_readiness import review_saved_kotak_strategy_candidate
+
+        self.review_candidate=review_saved_kotak_strategy_candidate
+        self.owner,self.account,self.run=(UUID(int=n) for n in (1,2,3))
+        self.now=dt.datetime(2026,12,9,5,tzinfo=dt.timezone.utc)
+        self.day=self.now.date().isoformat()
+        self.terms=dict(exchange="NSE",segment="FNO",symbol="CANONICAL",side="buy",quantity=50,
+            limit_price="100.050000",product="MIS",session_day=self.day,reference="GB0123456789ABCDEF12")
+        self.canonical=dict(exchange="NSE",trading_symbol="CANONICAL")
+        self.route=dict(execution_account_id=str(self.account),providers={
+            "execution_account_id":"kotak","data_account_id":"groww"})
+        self.row=dict(execution_account_id=self.account,route_binding=self.route)
+        self.risk=dict(policy={"max_spread_bps":"25"},observations=[],digest="d"*64)
+        self.result=dict(account_id=str(self.account),session_day=self.day,observed_at=self.now.isoformat(),
+            state="review_passed",execution_eligible=False,live_orders_enabled=False)
+
+        @contextmanager
+        def workspace(actor):
+            self.assertEqual(actor,self.owner)
+            yield "workspace"
+        self.auth=SimpleNamespace(paper_worker_workspace=workspace,
+            review_bound_kotak_candidate=Mock(return_value=self.result))
+
+    def call_review(self):
+        return self.review_candidate(self.auth,self.owner,self.run,canonical_contract=self.canonical,
+            terms=self.terms,clock=lambda:self.now)
+
+    def test_saved_owner_account_and_risk_digest_surround_the_review(self):
+        from gb_backend.execution import live_reconciliation,pg_order_lifecycle
+
+        with patch.object(live_reconciliation,"_active_execution_provider",return_value="kotak"),patch.object(
+                pg_order_lifecycle,"_live_run",return_value=self.row),patch.object(
+                pg_order_lifecycle,"live_account_risk_scope",return_value=self.risk) as risk:
+            review=self.call_review()
+        self.assertEqual(risk.call_count,2)
+        self.assertEqual(risk.call_args.args,("workspace",self.owner,self.account,self.run,self.day))
+        call=self.auth.review_bound_kotak_candidate.call_args
+        self.assertEqual(call.args,(self.owner,self.account))
+        self.assertEqual(call.kwargs["terms"]["limit_price"],"100.05")
+        self.assertEqual(call.kwargs["canonical_contract"],self.canonical)
+        self.assertEqual(review["account_risk_digest"],self.risk["digest"])
+        self.assertFalse(review["execution_eligible"])
+
+    def test_wrong_provider_never_calls_the_saved_broker(self):
+        from desk_auth import Denied
+        from gb_backend.execution import live_reconciliation,pg_order_lifecycle
+
+        with patch.object(live_reconciliation,"_active_execution_provider",return_value="groww"),patch.object(
+                pg_order_lifecycle,"_live_run",return_value=self.row):
+            with self.assertRaisesRegex(Denied,"kotak_strategy_execution_account_required"):
+                self.call_review()
+        self.auth.review_bound_kotak_candidate.assert_not_called()
+
+    def test_risk_race_and_stale_candidate_fail_closed(self):
+        from desk_auth import Denied
+        from gb_backend.execution import live_reconciliation,pg_order_lifecycle
+
+        with patch.object(live_reconciliation,"_active_execution_provider",return_value="kotak"),patch.object(
+                pg_order_lifecycle,"_live_run",return_value=self.row),patch.object(
+                pg_order_lifecycle,"live_account_risk_scope",side_effect=[self.risk,dict(self.risk,digest="e"*64)]):
+            with self.assertRaisesRegex(Denied,"kotak_strategy_account_evidence_changed"):
+                self.call_review()
+        self.result["observed_at"]=(self.now-dt.timedelta(seconds=6)).isoformat()
+        with patch.object(live_reconciliation,"_active_execution_provider",return_value="kotak"),patch.object(
+                pg_order_lifecycle,"_live_run",return_value=self.row),patch.object(
+                pg_order_lifecycle,"live_account_risk_scope",return_value=self.risk):
+            with self.assertRaisesRegex(Denied,"kotak_strategy_review_stale"):
+                self.call_review()
