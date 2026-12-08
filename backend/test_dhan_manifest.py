@@ -117,4 +117,25 @@ class ManifestTests(unittest.TestCase):
         result,_=build(self.rows,{'ISIN1':'ABC'},self.today,self.start,source=source)
         self.assertFalse(any(x['spec']['instrument']=='FUTSTK' for x in result))
 
+
+    def test_expired_contracts_from_recorded_dhan_master(self):
+        # Exact selected fields from the Dhan detailed master retrieved 2026-12-08.
+        header = 'EXCH_ID,SECURITY_ID,INSTRUMENT,ISIN,SYMBOL_NAME,UNDERLYING_SECURITY_ID,UNDERLYING_SYMBOL,SM_EXPIRY_DATE,EXPIRY_FLAG,LOT_SIZE,STRIKE_PRICE,OPTION_TYPE'
+        records = """NSE,13,INDEX,NA,NIFTY,13,NIFTY,0001-01-01,N,1.0,,XX
+NSE,58875,FUTIDX,NA,NIFTY-Dec2026-FUT,26000,NIFTY,2026-12-29,M,65.0,-0.01000,XX
+NSE,42714,OPTIDX,NA,NIFTY-Dec2026-25000-CE,26000,NIFTY,2026-12-08,W,65.0,25000.00000,CE"""
+        source = dict(kind='provider_csv', url='https://images.dhan.co/api-data/api-scrip-master-detailed.csv',
+                      sha256='8e99c9a72efbd02d57c77d5502c062ae4ae2433179d7d2fe06e250bc7854b6d9', observed_at='2026-12-08T00:00:00+00:00')
+        rows = parse(header+'\n'+records)
+        snapshot_day = dt.date(2027,1,1)
+        result,_ = build(rows,{},snapshot_day,dt.date(2026,12,1),band=0,source=source)
+        future = next(x for x in result if 'future_contract_evidence' in x)
+        self.assertEqual((future['spec']['securityId'],future['start'],future['end']),
+                         ('58875','2026-12-01','2026-12-30'))
+        evidence = next(x for x in result if 'option_contracts' in x)['option_contracts'][0]
+        self.assertEqual((evidence['security_id'],evidence['expiry'],evidence['strike'],evidence['option_type'],
+                          evidence['lot_size'],evidence['underlying_security_id'],evidence['request_underlying_id']),
+                         ('42714','2026-12-08','25000','CE',65,'26000','13'))
+        self.assertEqual(evidence['source'],source)
+
 if __name__=='__main__': unittest.main()
