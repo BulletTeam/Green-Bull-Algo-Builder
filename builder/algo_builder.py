@@ -816,20 +816,52 @@ def eval_slot(S, sl, n):
     raise ValueError("অজানা অপারেটর: %s" % op)
 
 
-def eval_cond(S, slots, n):
-    acc = None
-    for sl in slots:
-        if not sl.get("on", True):
-            continue
-        v = eval_slot(S, sl, n)
-        if acc is None:
-            acc = v
-        elif sl.get("join", "AND") == "OR":
-            acc = acc | v
-        else:
-            acc = acc & v
-    return acc
+def validate_condition_groups(slots):
+    """Explicit parentheses on existing ordered slots; legacy rows stay flat.
 
+    group_open/group_close are counts before/after a row. Disabled rows
+    may not carry parentheses, since disabling a rule must never silently
+    move a group boundary. The first row in each group has no left operand.
+    """
+    depth=0
+    for sl in slots:
+        if not isinstance(sl,dict):
+            raise ValueError("Invalid condition row")
+        opening=sl.get("group_open",0);closing=sl.get("group_close",0)
+        if type(opening) is not int or type(closing) is not int or not 0<=opening<=8 or not 0<=closing<=8:
+            raise ValueError("Condition parentheses must be integers from 0 to 8")
+        if sl.get("join","AND") not in ("AND","OR"):
+            raise ValueError("Invalid condition join")
+        if not sl.get("on",True):
+            if opening or closing:raise ValueError("Disabled condition cannot carry parentheses")
+            continue
+        depth+=opening
+        if depth>8:raise ValueError("Condition group depth exceeds eight")
+        depth-=closing
+        if depth<0:raise ValueError("Unmatched closing condition parenthesis")
+    if depth:raise ValueError("Unclosed condition group")
+
+
+def eval_cond(S, slots, n):
+    validate_condition_groups(slots)
+    acc=None
+    stack=[]
+    def combine(left,right,join):
+        if left is None:return right
+        return left|right if join=="OR" else left&right
+    for sl in slots:
+        if not sl.get("on",True):
+            continue
+        join=sl.get("join","AND")
+        for _ in range(sl.get("group_open",0)):
+            stack.append((acc,join))
+            acc=None
+            join="AND"
+        acc=combine(acc,eval_slot(S,sl,n),join)
+        for _ in range(sl.get("group_close",0)):
+            previous,join=stack.pop()
+            acc=combine(previous,acc,join)
+    return acc
 
 # =====================================================================
 #  ডিফল্ট সেটিংস
@@ -1008,13 +1040,18 @@ def entry_window_minute(value):
 def case_entry_bounds(G,cs):
     """Inclusive Case cutoff. Unset fields retain the original trigger window."""
     mode=cs["trigger"]
-    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
-    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
-    if mode=="both":start=max(start,hm(cs["entry_time"]))
-    if mode=="cond" and cs.get("entry_start"):
-        start=max(start,entry_window_minute(cs["entry_start"]))
+    start=entry_window_minute(cs["entry_time"]) if mode=="time" else entry_window_minute(G["win_from"])
+    square=entry_window_minute(G["sqoff"])
+    end=square-1 if mode=="time" else min(entry_window_minute(G["win_to"]),square-1)
+    if mode=="both":start=max(start,entry_window_minute(cs["entry_time"]))
+    if cs.get("entry_start"):
+        specified=entry_window_minute(cs["entry_start"])
+        # A time-only trigger cannot be shifted to a different clock time.
+        if mode=="time" and start<specified:
+            return specified,min(end,start-1)
+        start=max(start,specified)
     if cs.get("entry_end"):
-        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+        end=min(end,entry_window_minute(cs["entry_end"]))
     return start,end
 
 
@@ -1035,8 +1072,12 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     for i, c in enumerate(cases):
         dc = default_case(i + 1)
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
-        for part in ("entry", "exit"):
-            m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        for part in ("entry","exit"):
+            supplied=c.get(part,dc[part])
+            if not isinstance(supplied,list) or any(not isinstance(row,dict) for row in supplied):
+                raise ValueError("Invalid condition list")
+            m[part]=[deep_merge(slot(),row) for row in supplied]
+            validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
@@ -1049,10 +1090,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
-        if m.get("trigger") not in ("cond", "time", "both"):
-            m["trigger"] = "cond"
-        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
-            m["entry_time"] = "09:20"
+        if m.get("trigger") not in ("cond","time","both"):
+            raise ValueError("Invalid case trigger")
+        entry_window_minute(m["entry_time"])
         bk = deep_merge(dc["basket"], m.get("basket") or {})
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
@@ -1094,10 +1134,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
-        if c.get("entry_start") or c.get("entry_end"):
-            start,end=case_entry_bounds(G,c)
-            if c["on"] and start>end:
-                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
+        start,end=case_entry_bounds(G,c)
+        if c["on"] and start>end:
+            raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
@@ -1125,10 +1164,17 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
                 if s["r"] not in SRC_IDS:
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
-                for k in ("ls", "rs"):
-                    s[k] = max(int(float(s.get(k, 0))), 0)
-                s["mul"] = float(s["mul"])
-                s["num"] = float(s["num"])
+                if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
+                    raise ValueError("Invalid condition operator")
+                for k in ("ls","rs"):
+                    v=float(s.get(k,0))
+                    if not math.isfinite(v) or v<0 or int(v)!=v:
+                        raise ValueError("Condition shift must be a nonnegative integer")
+                    s[k]=int(v)
+                s["mul"]=float(s["mul"])
+                s["num"]=float(s["num"])
+                if not all(math.isfinite(s[k]) for k in ("mul","num")):
+                    raise ValueError("Condition values must be finite")
     return st
 
 
@@ -1136,24 +1182,43 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
 #  পরিসংখ্যান
 # =====================================================================
 
+def _trade_drawdown(pn):
+    """Trade-list cumulative P&L, including the initial zero P&L peak.
+
+    This is not intraday mark-to-market drawdown. Preserve input ordering
+    so equity and trade-chart indices refer to the same observations.
+    """
+    equity = np.r_[0.0, np.cumsum(np.asarray(pn, float))]
+    peaks = np.maximum.accumulate(equity)
+    dd = equity - peaks
+    trough = int(np.argmin(dd))
+    if dd[trough] >= 0:
+        return dd[1:], None, None, None
+    peak = int(np.flatnonzero(equity[:trough] == peaks[trough])[-1])
+    recovered = np.flatnonzero(equity[trough + 1:] >= peaks[trough])
+    recovery = trough + 1 + int(recovered[0]) if len(recovered) else None
+    return dd[1:], peak, trough, recovery
+
+
 def calc_stats(trs, capital):
     n = len(trs)
     z = dict(n=0, win=0.0, net=0.0, gross=0.0, costs=0.0, pf=0.0, exp=0.0, avg_w=0.0, avg_l=0.0,
              dd=0.0, dd_pct=0.0, mcl=0, mcw=0, best=0.0, worst=0.0, rr=0.0, rec=0.0, hold=0.0,
-             avg_r=None, pm=0.0, nm=0, dd_len=0, skew=0.0, cvar95_trade=0.0, kelly_q=0.0)
+             avg_r=None, pm=0.0, nm=0, dd_len=0, skew=0.0, cvar95_trade=0.0, kelly_q=0.0, wins=0, losses=0, flat=0,
+             profit_factor_state="no_trades", payoff_ratio_state="no_trades", drawdown_basis="trade_list_cumulative_pnl")
     if n == 0:
         return z
     pn = np.array([t["net"] for t in trs], float)
-    wins, loss = pn[pn > 0], pn[pn <= 0]
+    if not np.all(np.isfinite(pn)):
+        raise ValueError("Nonfinite trade P&L")
+    wins, loss = pn[pn > 0], pn[pn < 0]
     lsum = abs(loss.sum())
     pf = (wins.sum() / lsum) if lsum > 0 else (99.0 if wins.sum() > 0 else 0.0)
-    eq = np.cumsum(pn)
-    peaks = np.maximum.accumulate(np.r_[0.0, eq])[1:]
-    ddv = eq - peaks
+    ddv, _, _, _ = _trade_drawdown(pn)
     dd = float(ddv.min())
     mcl = mcw = cur = cw = 0
     for x in pn:
-        cur = cur + 1 if x <= 0 else 0
+        cur = cur + 1 if x < 0 else 0
         cw = cw + 1 if x > 0 else 0
         mcl, mcw = max(mcl, cur), max(mcw, cw)
     dl = best_dl = 0
@@ -1177,7 +1242,11 @@ def calc_stats(trs, capital):
                 hold=float(np.mean([t.get("hold", 0) for t in trs])),
                 avg_r=float(np.mean(rs)) if rs else None, pm=float(pm), nm=len(mon), dd_len=int(best_dl),
                 skew=_skew(pn), cvar95_trade=_cvar_pos(pn, 0.05),
-                kelly_q=quarter_kelly(float(100 * (pn > 0).mean()), aw, al))
+                kelly_q=quarter_kelly(float(100 * (pn > 0).mean()), aw, al),
+                wins=int(len(wins)), losses=int(len(loss)), flat=int(np.sum(pn == 0)),
+                profit_factor_state=("finite" if lsum > 0 and pf <= 99 else "capped" if lsum > 0 else "unbounded" if len(wins) else "undefined"),
+                payoff_ratio_state="finite" if len(loss) and len(wins) else "unavailable",
+                drawdown_basis="trade_list_cumulative_pnl")
 
 
 def _pctl(a, q):
@@ -1218,7 +1287,7 @@ def analyze(trades, cap, base):
     out["by_dow"] = grp(lambda t: t["dow"], DOWN)
     out["by_reason"] = grp(lambda t: t["reason"])
     out["by_case"] = grp(lambda t: t["case"])
-    out["by_type"] = grp(lambda t: t["side"].split()[1])
+    out["by_type"] = grp(lambda t: "BASKET" if t.get("basket") else t["side"].split()[1] if len(t["side"].split()) > 1 else t["side"])
     dl = ["০ দিন (এক্সপায়ারি দিন)", "১ দিন", "২ দিন", "৩-৫ দিন", "৬-১০ দিন", "১১-২০ দিন", "২১+ দিন"]
     out["by_dte"] = grp(lambda t: bucket(t["dte"], [0, 1, 2, 5, 10, 20], dl), dl)
     hl = ["≤৯ মিনিট", "১০-১৯ মিনিট", "২০-৩৯ মিনিট", "৪০-৫৯ মিনিট", "১-২ ঘণ্টা", "২ ঘণ্টার বেশি"]
@@ -1226,23 +1295,21 @@ def analyze(trades, cap, base):
     pl = ["<১০০", "১০০-২৫০", "২৫০-৪০০", "৪০০-৭০০", "৭০০-১০০০", "১০০০+"]
     out["by_prem"] = grp(lambda t: bucket(t["entry"], [100, 250, 400, 700, 1000], pl), pl)
 
-    # ড্রডাউন
+    # Trade-list drawdown: the initial zero P&L peak is not a trade.
     pn = np.array([t["net"] for t in trades], float)
-    eq = np.cumsum(pn)
-    pk = np.maximum.accumulate(np.r_[0.0, eq])[1:]
-    dd = eq - pk
-    k = int(np.argmin(dd))
-    pi = int(np.argmax(eq[:k + 1] == pk[k])) if dd[k] < 0 else 0
-    rec = None
-    for j in range(k + 1, len(eq)):
-        if eq[j] >= pk[k]:
-            rec = j
-            break
+    dd, peak, trough, recovery = _trade_drawdown(pn)
+    def date_at(i):
+        return trades[i - 1]["date"] if i is not None and i > 0 else None
     out["dd"] = [round(float(x), 1) for x in dd]
-    out["dd_info"] = {"max": float(dd[k]), "pct": float(100 * dd[k] / cap) if cap else 0.0,
-                      "peak_date": trades[pi]["date"] if dd[k] < 0 else None, "trough_date": trades[k]["date"],
-                      "rec_date": trades[rec]["date"] if rec is not None else None,
-                      "trades_in_dd": int(k - pi), "recovered": rec is not None}
+    worst = float(dd.min())
+    out["dd_info"] = {"max": worst, "pct": float(100 * worst / cap) if cap else 0.0,
+                      "peak_date": date_at(peak), "trough_date": date_at(trough),
+                      "rec_date": date_at(recovery),
+                      "trades_in_dd": trough - peak if trough is not None else 0,
+                      "recovered": recovery is not None,
+                      "peak_at_initial_capital": peak == 0,
+                      "basis": "trade_list_cumulative_pnl",
+                      "state": "no_drawdown" if trough is None else "recovered" if recovery is not None else "unrecovered"}
     # দিন অনুযায়ী
     dm = {}
     for t in trades:
@@ -1250,7 +1317,7 @@ def analyze(trades, cap, base):
     dv = [dm[d] for d in sorted(dm)]
     cl = mx = 0
     for x in dv:
-        cl = cl + 1 if x <= 0 else 0
+        cl = cl + 1 if x < 0 else 0
         mx = max(mx, cl)
     out["days"] = {"n": len(dv), "win": float(100 * np.mean([x > 0 for x in dv])), "best": float(max(dv)),
                    "worst": float(min(dv)), "avg": float(np.mean(dv)), "mcl": int(mx),
@@ -1260,16 +1327,19 @@ def analyze(trades, cap, base):
     mfe = np.array([t["mfe"] for t in trades], float)
     ret = np.array([t["ret"] for t in trades], float)
     w = pn > 0
+    lost = pn < 0
     rr_ = np.array([t.get("rret", t["ret"]) for t in trades], float)    # স্লিপেজ ছাড়া, MFE-র সাথে একই ভিত্তি
-    gb = (mfe - rr_)[w]
+    gb = np.maximum(mfe - rr_, 0)[w]
     out["exc"] = {
         "mae_w": [_pctl(mae[w], q) for q in (50, 75, 90, 100)],
-        "mae_l": [_pctl(mae[~w], q) for q in (50, 75, 90, 100)],
+        "mae_l": [_pctl(mae[lost], q) for q in (50, 75, 90, 100)],
         "mfe_w": [_pctl(mfe[w], q) for q in (25, 50, 75, 90)],
-        "mfe_l": [_pctl(mfe[~w], q) for q in (25, 50, 75, 90)],
+        "mfe_l": [_pctl(mfe[lost], q) for q in (25, 50, 75, 90)],
         "give_med": _pctl(gb, 50), "give_avg": float(gb.mean()) if len(gb) else 0.0,
-        "l_touch": {str(x): float(100 * np.mean(mfe[~w] >= x)) if (~w).any() else 0.0 for x in (5, 10, 20, 30)},
-        "nw": int(w.sum()), "nl": int((~w).sum())}
+        "l_touch": {str(x): float(100 * np.mean(mfe[lost] >= x)) if lost.any() else 0.0 for x in (5, 10, 20, 30)},
+        "nw": int(w.sum()), "nl": int(lost.sum()), "flat": int(np.sum(pn == 0)),
+        "coverage": {"winning_trades": int(w.sum()), "losing_trades": int(lost.sum()),
+                     "excursions_are_trade_model_observations": True}}
     return out
 
 
@@ -1342,7 +1412,8 @@ def tail_risk_stats(daily_pnl, capital, rf=0.07):
     x = np.asarray(daily_pnl, float)
     x = x[np.isfinite(x)]
     z = dict(n=int(len(x)), sharpe_rf=0.0, skew=0.0, kurt=0.0, kurt_raw=3.0, var95=0.0, cvar95=0.0, ulcer_index=0.0, omega_ratio=0.0)
-    if len(x) < 5 or not capital:
+    z["state"] = "insufficient_sample" if len(x) < 5 else "invalid_capital"
+    if len(x) < 5 or not math.isfinite(float(capital or 0)) or float(capital or 0) <= 0:
         return z
     r = x / float(capital)
     sd = r.std(ddof=1)
@@ -1353,7 +1424,8 @@ def tail_risk_stats(daily_pnl, capital, rf=0.07):
     gain, loss = x[x > 0].sum(), abs(x[x < 0].sum())
     return dict(n=int(len(x)), sharpe_rf=float(sh), skew=_skew(x), kurt=_kurt_raw(x) - 3.0, kurt_raw=_kurt_raw(x),
                 var95=float(max(0.0, -np.percentile(x, 5))), cvar95=_cvar_pos(x, 0.05), ulcer_index=float(np.sqrt((ddp ** 2).mean())),
-                omega_ratio=float(gain / loss) if loss > 1e-12 else (99.0 if gain > 0 else 0.0))
+                omega_ratio=float(gain / loss) if loss > 1e-12 else (99.0 if gain > 0 else 0.0),
+                state="observed", omega_ratio_state="finite" if loss > 1e-12 else "unbounded" if gain > 0 else "undefined")
 
 
 def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
@@ -1363,8 +1435,11 @@ def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
     x = x[np.isfinite(x)]
     n_trials = max(int(n_trials or 1), 1)
     out = {"sr": 0.0, "sr0": 0.0, "dsr": 0.0, "p_value": 1.0, "pass": False, "n_trials": n_trials, "n_days": int(len(x))}
+    out["state"] = "insufficient_sample" if len(x) < 10 else "zero_variance"
     if len(x) < 10 or x.std(ddof=1) < 1e-12:
         return out
+    if sr_var is not None and (not math.isfinite(float(sr_var)) or float(sr_var) < 0):
+        raise ValueError("Invalid Sharpe estimator variance")
     T = len(x)
     sr = float(x.mean() / x.std(ddof=1))                      # দৈনিক শার্প (স্কেল-মুক্ত)
     g3, g4 = _skew(x), _kurt_raw(x)
@@ -1377,7 +1452,7 @@ def deflated_sharpe_ratio(daily_pnl, n_trials, sr_var=None, capital=None):
     else:
         sr0 = 0.0
     dsr = _std_ncdf((sr - sr0) * math.sqrt(T - 1.0) / math.sqrt(den))
-    out.update(sr=float(sr * math.sqrt(252.0)), sr0=float(sr0 * math.sqrt(252.0)), dsr=float(dsr), p_value=float(1.0 - dsr), **{"pass": bool(dsr >= 0.90)})
+    out.update(state="observed", sr=float(sr * math.sqrt(252.0)), sr0=float(sr0 * math.sqrt(252.0)), dsr=float(dsr), p_value=float(1.0 - dsr), **{"pass": bool(dsr >= 0.90)})
     return out
 
 
@@ -1386,7 +1461,7 @@ def quarter_kelly(win_rate_pct, avg_win, avg_loss, cap_frac=0.05):
     try:
         p = min(max(float(win_rate_pct) / 100.0, 0.0), 1.0)
         b = float(avg_win) / abs(float(avg_loss)) if avg_loss and float(avg_loss) != 0 else 0.0
-        if b <= 0 or not math.isfinite(b):
+        if b <= 0 or not math.isfinite(b) or not math.isfinite(p) or not math.isfinite(float(cap_frac)) or cap_frac < 0:
             return 0.0
         k = 0.25 * (p * b - (1.0 - p)) / b
         return float(min(max(k, 0.0), cap_frac))
@@ -2105,8 +2180,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     by = {}
     for t in trades:
         by[t["date"]] = by.get(t["date"], 0.0) + t["net"]
-    days = list(days_list) if days_list else sorted(by)
+    days = sorted(set(days_list or ()) | set(by))
     dp = np.array([by.get(d, 0.0) for d in days], float)
+    # This is the selected dataset's eligible-day ledger, not evidence that
+    # every exchange session or historical contract was acquired.
     nd = len(dp)
     mu, sd = float(dp.mean()), float(dp.std(ddof=1)) if nd > 1 else 0.0
     dn = dp[dp < 0]
@@ -2133,11 +2210,25 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
     mfe = np.array([abs(t["mfe"]) for t in trades], float)
     mae = np.array([abs(t["mae"]) for t in trades], float)
     eratio = float(mfe.mean() / mae.mean()) if mae.mean() > 0 else 0.0
-    dep = np.array([(t.get("deployed") or t["entry"] * t["qty"]) for t in trades], float)
+    # Do not substitute a signed basket credit or an assumed margin for
+    # missing deployment evidence. A zero or unknown denominator is not ROI.
+    deployment = []
+    for t in trades:
+        v = t.get("deployed")
+        if v is None and not t.get("basket") and str(t.get("side","")).startswith("BUY "):
+            v = t["entry"] * t["qty"]
+        deployment.append(float(v) if v is not None and np.isfinite(v) and v > 0 else None)
+    dep = np.array([v for v in deployment if v is not None], float)
+    complete_deployment = len(dep) == len(trades)
     out = {"sharpe": float(sharpe), "sortino": float(sortino), "calmar": float(calmar), "sqn": sqn, "eratio": eratio,
            "ann_net": ann, "ann_pct": 100.0 * ann / cap if cap else 0.0, "uw_max": int(best), "uw_now": int(uw), "days": nd,
-           "avg_deployed": float(dep.mean()), "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if dep.sum() > 0 else 0.0,
-           "daily_win": float(100.0 * (dp > 0).sum() / max(1, (dp != 0).sum()))}
+           "avg_deployed": float(dep.mean()) if len(dep) else None,
+           "roi_deployed": float(100.0 * sum(t["net"] for t in trades) / dep.sum()) if complete_deployment and len(dep) else None,
+           "deployment_coverage":{"observed":len(dep),"total":len(trades)},
+           "daily_win": float(100.0 * sum(v>0 for v in by.values()) / len(by)),
+           "sample_scope":{"eligible_days":nd,"traded_days":len(by),"zero_trade_days":nd-len(by),
+                           "exchange_calendar_certified":False,"annualization_sessions":252,
+                           "equity_basis":"daily_net_model_pnl","regime_basis":"entry_observation"}}
     # রেজিম
     reg = {}
     if Sx is not None:
@@ -2148,7 +2239,10 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             g = {}
             for t in trades:
                 try:
-                    v = float(a[t["ib"]])
+                    idx = int(t["ib"])
+                    if idx < 0 or idx >= len(a):
+                        continue
+                    v = float(a[idx])
                 except Exception:
                     continue
                 if not np.isfinite(v):
@@ -2165,11 +2259,26 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             reg["adx"] = bucket("adx", [20, 30], ["ADX<20 (রেঞ্জ)", "ADX 20-30", "ADX>30 (ট্রেন্ড)"])
             a = Sx.get("atr")
             if a is not None:
-                vv = np.array([a[t["ib"]] for t in trades], float)
-                ok = vv[np.isfinite(vv)]
-                if len(ok) >= 9:
-                    q1, q2 = np.percentile(ok, [33.3, 66.7])
-                    reg["atr"] = bucket("atr", [q1, q2], ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"])
+                # Expanding historical thresholds use only values preceding
+                # the entry index; never fit regimes on future trades.
+                groups = {}
+                labels = ["কম অস্থিরতা (ATR)", "মাঝারি অস্থিরতা", "বেশি অস্থিরতা"]
+                for t in trades:
+                    idx = int(t["ib"])
+                    if idx < 9 or idx >= len(a) or not np.isfinite(a[idx]):
+                        continue
+                    prior = np.asarray(a[max(0,idx-252):idx], float)
+                    prior = prior[np.isfinite(prior)]
+                    if len(prior) < 9:
+                        continue
+                    q1,q2 = np.percentile(prior,[33.3,66.7])
+                    label = labels[int(np.searchsorted([q1,q2],float(a[idx]),side="right"))]
+                    groups.setdefault(label,[]).append(t)
+                reg["atr"] = []
+                for label in labels:
+                    if label in groups:
+                        st = calc_stats(groups[label],cap)
+                        reg["atr"].append({k:st[k] for k in ("n","win","net","pf","exp")} | {"k":label})
             reg["rsi"] = bucket("rsi", [40, 60], ["RSI<40", "RSI 40-60", "RSI>60"])
         except Exception:
             pass
@@ -2179,7 +2288,9 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             gg = {}
             for t in trades:
                 j = int(np.searchsorted(D.du, day_int(t["date"])))
-                if j <= 0 or j >= len(D.du):
+                if j <= 0 or j >= len(D.du) or int(D.du[j]) != day_int(t["date"]):
+                    continue
+                if not np.isfinite(D.dO[j]) or not np.isfinite(D.dC[j-1]) or D.dC[j-1] <= 0:
                     continue
                 gp = (D.dO[j] / D.dC[j - 1] - 1) * 100
                 k = "Gap-Up (>0.3%)" if gp > 0.3 else ("Gap-Down (<-0.3%)" if gp < -0.3 else "Flat গ্যাপ")
@@ -2204,20 +2315,31 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                     j0 = int(np.searchsorted(ct[0], te))
                     if j0 >= len(ct[0]) or ct[0][j0] != te:
                         continue
-                    j1 = int(np.searchsorted(ct[0], te + h_, "right"))
-                    e0 = float(ct[1][j0])
-                    if e0 <= 0 or j1 <= j0:
+                    # Forward excursion is descriptive counterfactual
+                    # research, not actual post-exit strategy P&L. Require a
+                    # complete contiguous observed horizon within the session.
+                    base = int(getattr(D,"base",BASE_TF))
+                    if base <= 0 or h_ % base or te % 1440 + h_ > 930:
                         continue
-                    hh, ll = float(ct[2][j0:j1].max()), float(ct[3][j0:j1].min())
+                    j1 = int(np.searchsorted(ct[0], te + h_, "left"))
+                    expected = np.arange(te,te+h_,base)
+                    if not np.array_equal(ct[0][j0:j1],expected):
+                        continue
+                    e0 = float(ct[1][j0])
+                    high,low = ct[2][j0:j1],ct[3][j0:j1]
+                    if not np.isfinite(e0) or e0 <= 0 or not np.all(np.isfinite(high)) or not np.all(np.isfinite(low)):
+                        continue
+                    hh, ll = float(high.max()), float(low.min())
                     sd = 1 if sp_[0] == "BUY" else -1
                     f_, a_ = ((hh - e0), (e0 - ll)) if sd == 1 else ((e0 - ll), (hh - e0))
                     fav.append(100 * max(f_, 0) / e0)
                     adv.append(100 * max(a_, 0) / e0)
                 if fav:
-                    ed.append({"min": h_, "n": len(fav), "mfe": float(np.mean(fav)), "mae": float(np.mean(adv)), "ratio": float(np.mean(fav) / np.mean(adv)) if np.mean(adv) > 0 else 0.0})
+                    ed.append({"min":h_,"n":len(fav),"total":len(trades),"mfe":float(np.mean(fav)),
+                               "mae":float(np.mean(adv)),"ratio":float(np.mean(fav)/np.mean(adv)) if np.mean(adv)>0 else None})
             out["eratio_decay"] = ed
             # টপ-৫ ড্রডাউন + স্থবিরতা + সিঙ্কড চার্ট
-            dts = list(days_list) if days_list else sorted(by)
+            dts = days
             eqd = np.cumsum(dp)
             pk = np.maximum.accumulate(np.r_[0.0, eqd])[1:]
             ddd = eqd - pk
@@ -2229,7 +2351,7 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
                         j += 1
                     seg = ddd[i:j]
                     k_ = int(np.argmin(seg)) + i
-                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i + 1)})
+                    per.append({"from": dts[i - 1] if i > 0 else dts[0], "trough": dts[k_], "to": dts[j] if j < len(dts) else None, "dd": float(seg.min()), "days": int(j - i)})
                     i = j
                 else:
                     i += 1
@@ -2247,11 +2369,24 @@ def advanced_stats(trades, cap, days_list, Sx=None, D=None):
             spot_b = []
             for dd_ in dts:
                 j = int(np.searchsorted(D.du, day_int(dd_)))
-                v = float(D.dC[min(j, len(D.dC) - 1)])
+                if j >= len(D.du) or int(D.du[j]) != day_int(dd_):
+                    spot_b.append(None)
+                    continue
+                v = float(D.dC[j])
+                if not np.isfinite(v) or v <= 0:
+                    spot_b.append(None)
+                    continue
                 sp0 = v if sp0 is None else sp0
-                spot_b.append(round(cap * (v / sp0 - 1), 0))
-            step = max(1, len(dts) // 400)
-            out["sync"] = {"dates": dts[::step], "eq": [round(float(x), 0) for x in eqd[::step]], "dd": [round(float(x), 0) for x in ddd[::step]], "spot": spot_b[::step]}
+                spot_b.append(round(cap*(v/sp0-1),0))
+            # Retain the final observation and deepest drawdown when sampling.
+            step = max(1,len(dts)//400)
+            selected = sorted(set(range(0,len(dts),step)) | {len(dts)-1,int(np.argmin(ddd))})
+            out["sync"] = {"dates":[dts[i] for i in selected],
+                           "eq":[round(float(eqd[i]),2) for i in selected],
+                           "dd":[round(float(ddd[i]),2) for i in selected],
+                           "spot":[spot_b[i] for i in selected],
+                           "benchmark_observed":sum(v is not None for v in spot_b),
+                           "benchmark_base_date":next((d for d,v in zip(dts,spot_b) if v is not None),None)}
     except Exception as e:
         out["adv_err"] = str(e)
     out["regime"] = {k: v for k, v in reg.items() if v}
@@ -2325,6 +2460,16 @@ def bs_iv(price, S, K, T, typ, r=_RF):
     """ভেক্টরাইজড বাইসেকশন IV (বার্ষিক, দশমিকে, যেমন 0.14). অসম্ভব দাম হলে nan"""
     price, S, K, T = (np.asarray(a, float) for a in (price, S, K, T))
     price, S, K, T = np.broadcast_arrays(price, S, K, T)
+    if typ not in ("CE","PE") or not math.isfinite(float(r)):
+        raise ValueError("Invalid option type or risk-free rate")
+    valid=np.isfinite(price)&np.isfinite(S)&np.isfinite(K)&np.isfinite(T)&(price>0)&(S>0)&(K>0)&(T>0)
+    # Work only on positive finite model inputs. Invalid cells remain NaN.
+    S=np.where(valid,S,1.0);K=np.where(valid,K,1.0);T=np.where(valid,T,1.0)
+    price=np.where(valid,price,0.0)
+    discounted=K*np.exp(-r*T)
+    lower=np.maximum(S-discounted if typ=="CE" else discounted-S,0.0)
+    upper=S if typ=="CE" else discounted
+    valid=valid&(price>lower)&(price<upper)
     lo = np.full(price.shape, 0.005)
     hi = np.full(price.shape, 4.0)
     for _ in range(46):
@@ -2334,8 +2479,7 @@ def bs_iv(price, S, K, T, typ, r=_RF):
         lo = np.where(up, mid, lo)
         hi = np.where(up, hi, mid)
     iv = 0.5 * (lo + hi)
-    intr = np.maximum((S - K) if typ == "CE" else (K - S), 0.0)
-    bad = (price <= 0) | (price < intr * 0.999) | (iv > 3.99) | (iv < 0.0051)
+    bad = (~valid) | (iv > 3.99) | (iv < 0.0051)
     return np.where(bad, np.nan, iv)
 
 
@@ -2405,17 +2549,33 @@ def sell_norm(raw):
     for k in ("name", "template"):
         if raw.get(k):
             d[k] = str(raw[k])
-    if raw.get("legs"):
+    if "legs" in raw:
+        if not isinstance(raw["legs"],list) or not raw["legs"]:
+            raise ValueError("Basket requires explicit nonempty legs")
         d["legs"] = []
         for lg in raw["legs"]:
+            if not isinstance(lg,dict):
+                raise ValueError("Invalid basket leg")
             s = lg.get("strike") or {}
-            d["legs"].append({"act": "SELL" if str(lg.get("act", "SELL")).upper() == "SELL" else "BUY",
-                              "opt": "PE" if str(lg.get("opt", "CE")).upper() == "PE" else "CE",
-                              "strike": {"mode": s.get("mode", "atm") if s.get("mode") in ("atm", "pts", "prem", "delta") else "atm", "val": float(s.get("val", 0) or 0),
-                                         "search_steps": basket_search_steps(s.get("search_steps",45))},
-                              "lots": max(1, int(lg.get("lots", 1) or 1)), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
+            act,opt=str(lg.get("act","SELL")).upper(),str(lg.get("opt","CE")).upper()
+            mode=s.get("mode","atm")
+            value=float(s.get("val",0) or 0)
+            lots,exp=lg.get("lots",1),lg.get("exp",0)
+            if act not in ("BUY","SELL") or opt not in ("CE","PE") or mode not in ("atm","pts","prem","delta"):
+                raise ValueError("Invalid basket action, option type or strike mode")
+            if not math.isfinite(value) or (mode=="atm" and value!=int(value)) or (mode=="prem" and value<=0) or (mode=="delta" and not 0<value<=1):
+                raise ValueError("Invalid basket strike target")
+            if type(lots) not in (int,float) or not math.isfinite(lots) or lots!=int(lots) or lots<1:
+                raise ValueError("Invalid basket leg lots")
+            if type(exp) not in (int,float) or not math.isfinite(exp) or exp!=int(exp) or not 0<=exp<=1:
+                raise ValueError("Unsupported basket expiry offset")
+            if lg.get("role","core") not in ("core","hedge"):
+                raise ValueError("Invalid basket leg role")
+            d["legs"].append({"act":act,"opt":opt,
+                              "strike":{"mode":mode,"val":value,"search_steps":basket_search_steps(s.get("search_steps",45))},
+                              "lots":int(lots), "sl": float(lg.get("sl", 0) or 0), "tp": float(lg.get("tp", 0) or 0),
                               "sl_mode":lg.get("sl_mode","pct"),"tp_mode":lg.get("tp_mode","pct"),
-                              "role": "hedge" if lg.get("role") == "hedge" else "core", "exp": int(lg.get("exp", 0) or 0),
+                              "role":lg.get("role","core"),"exp":int(exp),
                               "be": lg.get("be"), "trail": lg.get("trail"),"tg":normalize_partial_targets(lg.get("tg"))})
     if not d["legs"]:
         raise ValueError("কমপক্ষে একটি লেগ দিন")
@@ -2470,8 +2630,15 @@ def _bar_at(ct, t):
 
 
 def _spot_at(D, t):
-    i = int(np.searchsorted(D.t, t, "right")) - 1
-    return float(D.o[i]) if i >= 0 and D.t[i] == t else (float(D.c[i]) if i >= 0 else None)
+    """Exact open, or bounded same-session preceding close in research only."""
+    i=int(np.searchsorted(D.t,t,"right"))-1
+    if i<0 or int(D.t[i])//1440!=int(t)//1440:
+        return None
+    age=int(t)-int(D.t[i])
+    if age>10 or (age and getattr(D,"_strict_paper",False)):
+        return None
+    price=float(D.o[i] if age==0 else D.c[i])
+    return price if math.isfinite(price) and price>0 else None
 
 
 def _find_ct(D, ex, typ, stk, te):
@@ -2479,7 +2646,12 @@ def _find_ct(D, ex, typ, stk, te):
     if ct is None:
         return None
     j = int(np.searchsorted(ct[0], te))
-    if j >= len(ct[0]) or ct[0][j] - te > 10 or (getattr(D,"_strict_paper",False) and ct[0][j]!=te):
+    # A next available candle is not a fill at the requested timestamp.
+    # Keep historical and bound basket execution on the same exact grid.
+    if j >= len(ct[0]) or int(ct[0][j])!=int(te):
+        return None
+    price=float(ct[1][j])
+    if not math.isfinite(price) or price<=0:
         return None
     return ct, j
 
@@ -2530,7 +2702,7 @@ def _pick_strike(D, ex, typ, spec, te, spot, avoid_beyond=None):
             ct_ = D.opt.get((ex, typ, float(s_)))
             if ct_ is not None:
                 j_ = int(np.searchsorted(ct_[0], te, side="right")) - 1
-                if j_ >= 0 and te - int(ct_[0][j_]) <= 10:
+                if j_ >= 0 and int(ct_[0][j_])//1440==int(te)//1440 and te-int(ct_[0][j_])<=10:
                     r = (ct_, j_)
         if r is None:
             if strict_catalog:
@@ -2646,6 +2818,8 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
         if k >= len(exps):
             return None, "পরের এক্সপায়ারি নেই"
         e2 = exps[k]
+        if e2 < d:
+            return None,"Expiry precedes entry session"
         stk = _pick_strike(D, e2, lg["opt"], lg["strike"], te, spot)
         if stk is None:
             return None, "স্ট্রাইক পাওয়া যায়নি"
@@ -2672,7 +2846,10 @@ def _sell_day_setup(D, cfg, d, ex, te, auto_hedge=True):
                 lot=getattr(D,"opt_contract_lot",{}).get(key)
                 if getattr(D,"_strict_paper",False) and not lot:
                     raise ValueError("Exact auto-hedge contract lot unavailable")
-                return int(lot or D.exp_lot.get(x["ex"],1))
+                if lot is None:lot=D.exp_lot.get(x["ex"])
+                if lot is None or not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+                    raise ValueError("Auto-hedge lot metadata unavailable")
+                return int(lot)
             need=sum(x["lots"]*contract_lot(x) for x in sh)-sum(x["lots"]*contract_lot(x) for x in lo)
             if need<=0:continue
             cand=basket_exact_candidates(D,expiry,typ,te,spot,rules["adjust_search_steps"],protective)
@@ -3044,7 +3221,15 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         if legs0 is None:
             sk(spot)
             continue
-        lot = D.exp_lot.get(ex, 1)
+        lot = D.exp_lot.get(ex)
+        if lot is None:
+            # Margin helpers may use the base expiry lot; don't invent it.
+            sk("Basket expiry lot metadata unavailable")
+            continue
+        if not math.isfinite(lot) or lot<=0 or int(lot)!=lot:
+            sk("Invalid basket expiry lot metadata")
+            continue
+        lot=int(lot)
         # Whole basket ratios are frozen at entry; only prior closed case
         # returns can change the next basket's size.
         mult=basket_size_multiplier(cfg,realized)
@@ -3056,15 +3241,20 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         for i, lg in enumerate(legs0):
             side = -1 if lg["act"] == "SELL" else 1
             raw_e = float(lg["ct"][1][lg["j0"]])
-            leg_lot=lot
-            if later_expiry or R["auto_hedge"] or R["adjust"]:
-                key=(lg["ex"],lg["opt"],float(lg["strike"]))
-                exact=getattr(D,"opt_contract_lot",{}).get(key)
-                if strict and not exact:
-                    raise ValueError("Exact basket contract lot unavailable")
-                leg_lot=exact or D.exp_lot.get(lg["ex"],lot)
-            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*int(leg_lot),leg_lot,
+            key=(lg["ex"],lg["opt"],float(lg["strike"]))
+            exact=getattr(D,"opt_contract_lot",{}).get(key)
+            if strict and (later_expiry or R["auto_hedge"] or R["adjust"]) and exact is None:
+                raise ValueError("Exact basket contract lot unavailable")
+            leg_lot=exact if exact is not None else D.exp_lot.get(lg["ex"])
+            if leg_lot is None or not math.isfinite(leg_lot) or leg_lot<=0 or int(leg_lot)!=leg_lot:
+                legs=[]
+                sk("Basket contract lot metadata unavailable")
+                break
+            leg_lot=int(leg_lot)
+            legs.append(basket_open_leg(lg,raw_e,lg["lots"]*mult*leg_lot,leg_lot,
                                         lg["ct"][0][lg["j0"]],slip,R["reentry_max"]))
+        if len(legs)!=len(legs0):
+            continue
         margin = sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["entry_raw"]) for x in legs], spot, cfg, lot)
         if cfg["margin"].get("flat_naked"):
             has_h = any(x["act"] == "BUY" for x in legs)
@@ -3121,9 +3311,10 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                                     key=(win["ex"],win["opt"],strike)
                                     lot_new=getattr(D,"opt_contract_lot",{}).get(key)
                                     if strict and not lot_new:raise ValueError("Exact rolled contract lot unavailable")
-                                    lot_new=int(lot_new or D.exp_lot.get(win["ex"],win["lot_size"]))
+                                    if lot_new is None:lot_new=D.exp_lot.get(win["ex"])
                                     remaining=win.get("remaining_qty",win["qty"])
-                                    if remaining%lot_new==0:
+                                    if lot_new is not None and math.isfinite(lot_new) and lot_new>0 and int(lot_new)==lot_new and remaining%int(lot_new)==0:
+                                        lot_new=int(lot_new)
                                         close=bars[id(win)][0]
                                         win.update(open=False,exit_raw=close,exit=close-win["side"]*slip,
                                                    t_out=t,why="Adjust (roll)")
@@ -3427,20 +3618,23 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
         leg_lots = int(lg["lots"]) * mult
         T = _T_years(lg["ex"], te)
         iv = float(bs_iv(px, spot, lg["strike"], T, lg["opt"]))
-        g = bs_greeks(spot, lg["strike"], T, iv if np.isfinite(iv) else 0.2, lg["opt"])
+        g = bs_greeks(spot,lg["strike"],T,iv,lg["opt"]) if np.isfinite(iv) else None
+        greek=lambda key,places:round(float(g[key]),places) if g is not None and np.isfinite(g[key]) else None
         res.append({"act": lg["act"], "opt": lg["opt"], "strike": lg["strike"], "lots": leg_lots, "qty": leg_lots * int(leg_lot), "lot_size": int(leg_lot), "lot_source": lot_source, "premium": round(px, 2),
-                    "iv": round(iv * 100, 2) if np.isfinite(iv) else None, "delta": round(float(g["delta"]), 3), "theta": round(float(max(g["theta"], -px)), 2),
-                    "vega": round(float(g["vega"]), 2), "gamma": round(float(g["gamma"]), 5), "T_days": round(T * 365, 6), "role": lg["role"], "ex": day_str(lg["ex"])})
+                    "iv":round(iv*100,2) if np.isfinite(iv) else None,"delta":greek("delta",3),"theta":greek("theta",2),
+                    "vega":greek("vega",2),"gamma":greek("gamma",5),"T_days":round(T*365,6),"role":lg["role"],"ex":day_str(lg["ex"])})
         ivs.append(iv)
-    atm_iv = float(np.nanmean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else 0.2
+    atm_iv = float(np.mean([v for v in ivs if np.isfinite(v)])) if any(np.isfinite(v) for v in ivs) else None
     mixed = any(x["ex"] != day_str(ex) for x in res)
     m = None if mixed else sell_margin([dict(act=x["act"], opt=x["opt"], strike=x["strike"], qty=x["qty"], entry=x["premium"]) for x in res], spot, cfg, lot)
     stk = D.strikes.get((ex, "CE"))
     return {"date": day_str(d), "time": hm_str(te % 1440), "expiry": day_str(ex), "source": "historical_dataset",
             "available_expiries": [day_str(e) for e in eligible], "spot": round(spot, 2), "lot": lot, "legs": res,
             "size_mode":cfg["size"]["mode"],"basket_units":mult,
-            "atm_iv": round(atm_iv * 100, 2), "margin": None if m is None else round(m, 0), "mixed_expiry": mixed,
-            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk) > 1 else 100.0}
+            "atm_iv":round(atm_iv*100,2) if atm_iv is not None else None,
+            "iv_basis":"mean_available_selected_leg_implied_volatility" if atm_iv is not None else None,
+            "margin":None if m is None else round(m,0),"mixed_expiry":mixed,
+            "T_days": round(_T_years(ex, te) * 365, 6), "rf": _RF, "strike_step": float(np.median(np.diff(stk))) if stk is not None and len(stk)>1 else None}
 
 
 
