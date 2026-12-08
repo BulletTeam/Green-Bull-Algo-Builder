@@ -34,6 +34,24 @@ class Tests(unittest.TestCase):
         for p in ([(D(0),D(1))],[(D('NaN'),D(1))],[(D(1),D(1))]*(MAX_PERIODS+1)):
             with self.assertRaises(ValueError):simulate(p)
 
+    def test_exact_pair_shape_and_magnitude(self):
+        for invalid in (None,{},[D(1)],[(D(1),)],[(D(1),D(1),D(1))],
+                        [(1,D(1))],[(D("1e100"),D(1))],[(D("1e-100"),D(1))]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                simulate(invalid)
+        r=simulate([(D("100"),D(1))]*30)
+        self.assertEqual(r["status"],"magnitude_unavailable")
+        self.assertIsNone(r["metrics"])
+
+    def test_sample_hash_covers_order_and_both_factors(self):
+        p=[(D("1.01"),D(1)),(D("0.99"),D(1))]
+        a=simulate(p)
+        self.assertEqual(len(a["sample_sha256"]),64)
+        self.assertEqual(a,simulate(tuple(p)))
+        self.assertNotEqual(a["sample_sha256"],simulate(p[::-1])["sample_sha256"])
+        self.assertNotEqual(a["sample_sha256"],simulate([p[0],(D("0.99"),D("1.01"))])["sample_sha256"])
+        self.assertFalse(a["execution_eligible"])
+
     def test_walkforward_uses_test_only(self):
         self.assertIsNone(walkforward(rows(145))['bootstrap'])
         self.assertEqual(walkforward(rows(206))['bootstrap']['status'],'insufficient_sample')
