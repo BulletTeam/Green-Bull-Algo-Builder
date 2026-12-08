@@ -13,6 +13,12 @@ COLUMNS = {
 }
 LIMIT_FIELDS=("Net","MarginUsed","CollateralValue")
 
+def report_rows_complete(item,rows):
+    return (isinstance(rows,list) and len(rows)<=10000
+            and item.get('complete',True) is True and item.get('truncated',False) is False
+            and type(item.get('count',len(rows))) is int and item.get('count',len(rows))==len(rows))
+
+
 def reported_amount(item, fields, identity, *, nonnegative=False):
     """Exact total of complete normalized report rows, not a live valuation."""
     unavailable={"state":"unavailable","value":None,"rows":None}
@@ -20,8 +26,7 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
     if item.get("applicable") is False:return dict(unavailable,state="not_applicable")
     if item.get("ok") is not True:return unavailable
     rows=item.get("data")
-    if (not isinstance(rows,list) or len(rows)>10000 or item.get("complete") is False
-            or item.get("truncated") is True or item.get("count",len(rows))!=len(rows)):
+    if not report_rows_complete(item,rows):
         return dict(unavailable,state="incomplete")
     def amount(v):
         if type(v) not in (str,int) or len(str(v))>48:raise ValueError
@@ -30,12 +35,15 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
                 not -18<=n.as_tuple().exponent<=18 or (nonnegative and n<0)):
             raise ValueError
         return n
+    if not fields or not identity or len(set(fields))!=len(fields) or len(set(identity))!=len(identity):
+        raise ValueError("invalid report aggregation scope")
     seen=set()
     with localcontext() as ctx:
         ctx.prec=80
         total=Decimal(0)
         try:
             for row in rows:
+                if not isinstance(row,dict):raise ValueError
                 key=tuple(row[k] for k in identity)
                 if any(not isinstance(k,str) or not k for k in key) or key in seen:raise ValueError
                 seen.add(key)
@@ -49,7 +57,7 @@ def reported_amount(item, fields, identity, *, nonnegative=False):
 
 def portfolio_totals(report):
     books=report.get("reports",{})
-    result={"source":"broker_report_rows","live":False,"account_total_pnl":None}
+    result={"source":"broker_report_rows","live":False,"execution_eligible":False,"account_total_pnl":None}
     if report.get("provider")=="groww" and report.get("account_ucc_matched") is True:
         result["holding_cost"]=reported_amount(books.get("holdings"),("quantity","average_price"),("isin",),nonnegative=True)
         for segment in ("cash","fno"):
@@ -85,6 +93,8 @@ def render(report):
         if kind=="limits":
             for key in LIMIT_FIELDS:
                 parts.append("<p>"+esc(key)+": "+("₹"+esc(rows[key]) if key in rows else "Unavailable")+"</p>")
+        elif not report_rows_complete(item,rows):
+            parts.append('<p class="warn">Incomplete report — totals and empty-book status unavailable.</p>')
         elif not rows:
             parts.append("<p>No records returned.</p>")
         else:
