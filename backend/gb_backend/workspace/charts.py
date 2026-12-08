@@ -285,7 +285,18 @@ class ChartsMixin:
             key=FeedKey(owner,mid,"groww")
             rev=self.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))
             reader=self.chart_sessions.stream_reader(key,rev)
-        return reader
+        def authorized_read():
+            # A short stream must not outlive its authenticated principal or
+            # release frames for a changed/deleted credential. Pin the original
+            # session lease and reauthorize each bounded snapshot read.
+            with self.workspace(token) as (c,current_owner):
+                if current_owner!=owner:raise Denied("stale_or_missing")
+                current=self._chart_account(c,current_owner,mid)
+                if current is None:raise Denied("not_found")
+                if self.groww_sessions.revision(bytes(current["groww_session"] or current["envelope"]))!=rev:
+                    raise Denied("stale_or_missing")
+                return reader()
+        return authorized_read
 
 
     def stop_groww_chart(self,token,b):
