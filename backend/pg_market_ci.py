@@ -473,7 +473,11 @@ def exercise_market(pools,root):
         assert c.post(dock+"/options/depth",json=dict(depth_request,quantity=True)).status_code==400
         assert all(x["model_pnl"]==0 and x["expiry_pnl"]==0 for x in model["curve"])
         assert all(x["pnl"]==0 for x in model["iv_scenarios"])
-        mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
+        conflict=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}})
+        assert conflict.status_code==400,conflict.text
+        mixed_response=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL","exchange_token":"3"}]}})
+        assert mixed_response.status_code==200,mixed_response.text
+        mixed=mixed_response.json()
         assert not mixed["same_expiry"] and all(x["expiry_pnl"] is None for x in mixed["curve"])
         assert c.post(dock+"/options/model",json={"draft":{**draft,"spot":"NaN"}}).status_code==400
         ev=c.post(dock+"/evidence",json={"kind":"stock","members":[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]})
