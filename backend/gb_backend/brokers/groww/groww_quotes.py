@@ -35,8 +35,21 @@ def attach(session,token,report,clock=lambda:dt.datetime.now(dt.timezone.utc)):
             items.append(normalize(body,exchange,symbol,clock()))
         except NeoError as e:
             errors[symbol]=str(e);blocked=str(e) in FATAL
+    ended=clock()
+    if not isinstance(ended,dt.datetime) or ended.utcoffset() is None:
+        raise NeoError("invalid_quote_clock")
+    # A sequence of successful REST responses is not an atomic observation.
+    # Recheck exact ages at publication, rather than retaining a stale label.
+    for item in items:
+        stamp=item["broker_time"]
+        elapsed=(ended-dt.datetime.fromisoformat(stamp)).total_seconds() if stamp else None
+        item["age_seconds_at_snapshot"]=int(elapsed) if elapsed is not None and elapsed>=0 else None
+        item["snapshot_freshness"]=("unknown" if elapsed is None or elapsed<0 else
+                                   "recent_at_snapshot" if elapsed<=60 else "stale_at_snapshot")
+    recent=sum(x["snapshot_freshness"]=="recent_at_snapshot" for x in items)
     report["market_quotes"]={"items":items,"errors":errors,"complete":not errors,
-        "received_at":clock().isoformat(),"source":"groww_rest","live":False,"execution_eligible":False}
+        "recent_quotes":recent,"all_recent_at_snapshot":recent==len(INDICES),
+        "atomic_snapshot":False,"received_at":ended.isoformat(),"source":"groww_rest","live":False,"execution_eligible":False}
     return report
 
 
@@ -68,6 +81,7 @@ def attach_holding_quotes(session,token,report,exchange,*,clock=lambda:dt.dateti
             or any(e in FATAL for e in report.get("market_quotes",{}).get("errors",{}).values())):
         result.update(state="broker_failure",broker_failure=True)
         return report
+    deadline=monotonic()+HOLDING_QUOTE_SECONDS
     try:
         catalog,_=parse(download(session))
     except NeoError as exc:
@@ -81,7 +95,6 @@ def attach_holding_quotes(session,token,report,exchange,*,clock=lambda:dt.dateti
         if key in wanted and entry["exchange"]==exchange and entry["segment"]=="CASH":
             matches.setdefault(key,[]).append(entry)
     headers={"Authorization":"Bearer "+secret(token),"Accept":"application/json","X-API-VERSION":"1.0"}
-    deadline=monotonic()+HOLDING_QUOTE_SECONDS
     for row in rows[:MAX_HOLDING_QUOTES]:
         evidence={"isin":row["isin"],"symbol":row.get("symbol"),"state":"unavailable",
                   "ltp":None,"broker_time":None,"market_value":None}
@@ -109,9 +122,13 @@ def attach_holding_quotes(session,token,report,exchange,*,clock=lambda:dt.dateti
     # because each individual response was fresh when it arrived.
     end=clock()
     result["observed_at"]=end.isoformat()
+    exhausted=monotonic()>deadline
+    result["quote_budget_exhausted"]=exhausted
     marks=[]
     for row,evidence in zip(rows,result["items"]):
         if evidence["state"]!="recent_at_fetch":continue
+        if exhausted:
+            evidence["state"]="quote_budget_exhausted";continue
         stamp=dt.datetime.fromisoformat(evidence["broker_time"])
         age=(end-stamp).total_seconds()
         if not 0<=age<=60:
