@@ -178,6 +178,43 @@ def read_bounded_limit_candidate(session,base,consumer,*,contract,terms,maximum_
     raise NeoError("kotak_depth_insufficient_at_limit")
 
 
+def read_verified_liquidation_mark(session,base,consumer,*,contract,net_quantity,maximum_spread_bps,clock):
+    """Fresh, exact and fully quoted liquidation-side mark for one held option.
+
+    Never substitute an LTP/last trade, stale top-of-book, or an incomplete
+    quote for account-wide position evidence.
+    """
+    started=_aware(clock)
+    day=started.astimezone(IST).date().isoformat()
+    if (not isinstance(contract,dict) or contract.get("provider")!="kotak"
+            or contract.get("exchange")!="NSE" or contract.get("segment")!="FNO"
+            or contract.get("master_day")!=day or contract.get("tick_size_verified") is not True
+            or type(net_quantity) is not int or net_quantity==0
+            or not valid_contract_size(abs(net_quantity),contract.get("lot_size"))):
+        raise NeoError("kotak_liquidation_scope_unverified")
+    token,symbol=contract.get("instrument_key"),contract.get("trading_symbol")
+    if (not isinstance(token,str) or not re.fullmatch(r"[0-9]{1,20}",token)
+            or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,127}",symbol)):
+        raise NeoError("kotak_liquidation_scope_unverified")
+    tick=_number(contract.get("tick_size"));cap=_number(maximum_spread_bps)
+    if tick<=0 or not 0<cap<=10000:raise NeoError("kotak_liquidation_scope_unverified")
+    side="sell" if net_quantity>0 else "buy"
+    scope=("nse_fo",token,symbol,side,abs(net_quantity),None,cap,None)
+    quotes=_read_market_depth(session,base_url(base),consumer,scope[0],token)
+    now=_aware(clock)
+    if not 0<=(now-started).total_seconds()<=MAX_PREFLIGHT_AGE or now.astimezone(IST).date().isoformat()!=day:
+        raise NeoError("kotak_liquidation_evidence_stale")
+    bids,asks,broker_time=_depth_book(quotes,scope,now)
+    bid,bid_size=bids[0]
+    ask,ask_size=asks[0]
+    if not valid_contract_price(bid,tick) or not valid_contract_price(ask,tick):
+        raise NeoError("kotak_quote_off_tick")
+    if (bid_size if net_quantity>0 else ask_size)<abs(net_quantity):
+        raise NeoError("kotak_liquidation_depth_insufficient")
+    return dict(bid=format(bid,"f"),ask=format(ask,"f"),broker_observed_at=broker_time.isoformat(),
+                observed_at=now.isoformat(),execution_eligible=False)
+
+
 def read_limit_preflight(session,base,consumer,trade_headers,*,account,contract,terms,
                          maximum_spread_bps,verify_account,clock):
     """Trusted host adapter. Its margin POST only estimates; no order endpoint.
