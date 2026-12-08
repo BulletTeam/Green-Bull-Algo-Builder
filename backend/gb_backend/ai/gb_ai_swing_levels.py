@@ -3,21 +3,30 @@
 A swing at bar i needs n bars on each side, so it is only reported once bar
 i+n exists. Ties are not swings. Levels cluster prices within a % tolerance.
 """
-import math
+MAX_BARS = 10000
+MAX_WIDTH = 250
+MIN_PRICE = 1e-8
+MAX_PRICE = 1e12
+
+
+def _price(x):
+    return type(x) in (int,float) and MIN_PRICE <= x < MAX_PRICE
 
 
 def _ok(bars):
-    for b in bars or []:
-        if (not isinstance(b, (tuple, list)) or len(b) < 3
-                or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x <= 0 for x in b[:3])
-                or b[0] < b[1]):
+    if not isinstance(bars,(list,tuple)) or len(bars)>MAX_BARS:
+        return False
+    for b in bars:
+        if (not isinstance(b,(tuple,list)) or len(b)<3
+                or not all(_price(x) for x in b[:3])
+                or not b[1]<=b[2]<=b[0]):
             return False
     return True
 
 
 def swings(bars, n=2):
     """bars: [(high, low, close)]. Returns [(index, 'high'|'low', price)] confirmed by n later bars."""
-    if not _ok(bars) or not isinstance(n, int) or isinstance(n, bool) or n < 1:
+    if not _ok(bars) or not isinstance(n, int) or isinstance(n, bool) or not 1<=n<=MAX_WIDTH:
         raise ValueError("invalid bars or swing width")
     out = []
     for i in range(n, len(bars) - n):
@@ -32,6 +41,8 @@ def swings(bars, n=2):
 
 def levels(bars, n=2, tol_pct=0.5):
     """Cluster swing prices; return levels sorted by distance from the last close."""
+    if type(tol_pct) not in (int,float) or not 0<=tol_pct<=100:
+        raise ValueError('invalid clustering tolerance')
     sw = swings(bars, n)
     if not sw:
         return {"state": "no_swings", "levels": []}
@@ -46,6 +57,7 @@ def levels(bars, n=2, tol_pct=0.5):
         else:
             clusters.append({"_prices": [price], "_mean": price, "last_index": idx})
     res = [{"price": round(c["_mean"], 4), "touches": len(c["_prices"]), "last_index": c["last_index"],
+            "confirmed_index": c["last_index"] + n,
             "kind": "resistance" if c["_mean"] > last else "support"} for c in clusters]
     res.sort(key=lambda r: abs(r["price"] - last))
     return {"state": "ok", "last_close": last, "levels": res}
