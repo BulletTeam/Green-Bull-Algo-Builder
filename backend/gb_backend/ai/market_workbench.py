@@ -7,7 +7,9 @@ from datetime import date, datetime
 from decimal import Decimal as D, DecimalException, localcontext
 from statistics import median
 from zoneinfo import ZoneInfo
-from .research_evidence import canonical
+from .research_evidence import canonical,_close_history
+from .instrument_research import MAX_BARS
+from .portfolio_book import validated_close_history
 
 IST = ZoneInfo('Asia/Kolkata')
 
@@ -52,9 +54,11 @@ def price_equation(results, assumptions):
     if not isinstance(assumptions, dict) or set(assumptions) != {'mode','coefficients','offset','solve_for','target'}:
         raise ValueError('invalid equation')
     mode = assumptions['mode']
-    if mode not in ('linear','ratio','rebased') or not 1 <= len(results) <= 8:
+    if mode not in ('linear','ratio','rebased') or not isinstance(results,list) or not 1 <= len(results) <= 8:
         raise ValueError('select supported equation and members')
-    keys = [key(r) for r in results]
+    from .lab_layout import member
+    selected=[member(dict(exchange=r['exchange'],symbol=r['symbol'],weight='1')) for r in results]
+    keys = [key(r) for r in selected]
     if len(set(keys)) != len(keys):
         raise ValueError('ambiguous selected instrument')
     cs = assumptions['coefficients']
@@ -71,12 +75,14 @@ def price_equation(results, assumptions):
     if mode=='rebased' and (offset or any(v!=1 for v in weights.values())):
         raise ValueError('rebased comparison uses unit weights and zero offset')
     by = []
-    for r in results:
-        bars = r.get('bars',[])
-        if len(bars)>120:raise ValueError('observation bound exceeded')
-        dates = [iso_day(b['day']) for b in bars]
-        if dates!=sorted(set(dates)):raise ValueError('ambiguous observation dates')
-        by.append(dict(zip(dates,bars)))
+    for r,m in zip(results,selected):
+        history=validated_close_history(r,m)
+        bars=r['bars']
+        for bar in bars:
+            try:stamp=datetime.fromisoformat(bar['fetched_at'])
+            except (KeyError,TypeError,ValueError) as exc:raise ValueError('invalid source acquisition') from exc
+            if stamp.utcoffset() is None:raise ValueError('source acquisition timezone required')
+        by.append(dict(zip(history,bars)))
     days=sorted(set.intersection(*(set(b) for b in by)))
     rows=[];inversion=None
     with localcontext() as ctx:
@@ -108,6 +114,13 @@ def financial_history(rows, facts):
     A period end is not an announcement date. Missing publish dates remain
     unknown; acquisition events are explicitly not earnings-release events.
     """
+    if not isinstance(rows,list) or len(rows)>1000:raise ValueError('financial price history bound')
+    # Full Genesis history can exceed a single selected 120-bar view.
+    previous=None
+    for start in range(0,len(rows),MAX_BARS):
+        history=_close_history(rows[start:start+MAX_BARS])
+        if previous is not None and history[0][0]<=previous:raise ValueError('invalid financial price chronology')
+        previous=history[-1][0]
     with localcontext() as ctx:
         ctx.prec=48
         vals=[];events={};earnings={}
@@ -120,20 +133,34 @@ def financial_history(rows, facts):
             if f['dataset'] in ('income_stmt','quarterly_income_stmt') and f['metric'] in ('Basic EPS','Net Income','Total Revenue','Operating Income'):
                 earnings.setdefault((f['dataset'],f['period']),[]).append(f)
             pub=f['published_day']
+            if pub is not None:iso_day(pub)
             for kind,day in [('acquisition',acquired)]+([('reported_publication',pub)] if pub else []):
                 k=(kind,day,f['dataset'],f['period'])
                 events.setdefault(k,[]).append(f)
         bands=[]
         for metric in ('pe','pb'):
-            sample=[D(v['value']) for v in vals if v['metric']==metric]
+            observations=[v for v in vals if v['metric']==metric]
+            sources={(v['source'],v['unit']) for v in observations}
+            comparable=len(sources)==1 and all(source and unit=='ratio' for source,unit in sources)
+            # Multiple revisions of one acquisition timestamp are ambiguous;
+            # do not count each revision as an independent observation.
+            unique={}
+            for v in observations:unique.setdefault(v['observed_at'],[]).append(v)
+            sample=[]
+            if comparable:
+                for group in unique.values():
+                    if len(group)!=1:continue
+                    try:x=D(str(group[0]['value']))
+                    except DecimalException:continue
+                    if x.is_finite():sample.append(x)
             positive=sorted(x for x in sample if x>0)
             def quantile(p):
                 if not positive:return None
                 pos=D(len(positive)-1)*D(p);i=int(pos);w=pos-i
                 return positive[i]*(1-w)+positive[min(i+1,len(positive)-1)]*w
-            bands.append(dict(metric=metric,observations=len(sample),positive_observations=len(positive),
+            bands.append(dict(metric=metric,observations=len(observations),comparable_observations=len(sample),positive_observations=len(positive),
                 low=fmt(quantile('.25')) if len(positive)>=4 else None,median=fmt(median(positive)) if len(positive)>=4 else None,
-                high=fmt(quantile('.75')) if len(positive)>=4 else None,reason=None if len(positive)>=4 else 'at least four positive reported ratio observations required'))
+                high=fmt(quantile('.75')) if len(positive)>=4 else None,reason=None if len(positive)>=4 else 'incompatible or unknown ratio units/source' if observations and not comparable else 'at least four positive unambiguous reported ratio observations required'))
         observed={r['day']:r for r in rows};days=sorted(observed)
         timeline=[]
         for (kind,day,dataset,period),refs in sorted(events.items()):
