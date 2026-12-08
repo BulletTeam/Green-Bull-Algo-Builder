@@ -19,7 +19,9 @@ import time
 
 from config import (INSTR, OPT_BAND, OPT_DB_FILE, OPT_SESSION_END, OPT_START, SESSION_START,
                     MONTHLY_WINDOW, WEEKLY_WINDOW)
-from downloader import last_complete_day, minute_of
+from downloader import last_complete_day
+from gb_backend.brokers.upstox.archive_candles import normalized_rows, exact_paise
+from gb_backend.database.derivative_identity import upstox_option_identity
 import store
 import upstox
 
@@ -54,33 +56,50 @@ def band_for(strikes, low, high):
     return strikes[max(0, i0 - OPT_BAND)], strikes[min(len(strikes) - 1, i1 + OPT_BAND)]
 
 
-def keep_rows(raw, strike, bands):
+def keep_rows(raw, strike, bands, *, first=None, last=None):
     out = []
-    for r in raw:
-        try:
-            t = minute_of(r[0])
-        except (ValueError, TypeError, IndexError):
+    for t, o, h, l, c, v, oi in normalized_rows(raw, first=first, last=last,
+                                               start_minute=SESSION_START, end_minute=OPT_SESSION_END):
+        band = bands.get(t // 1440)
+        if band is None or not band[0] <= strike <= band[1]:
             continue
-        if not (SESSION_START <= t % 1440 <= OPT_SESSION_END):
-            continue
-        b = bands.get(t // 1440)
-        if b is None or not (b[0] <= strike <= b[1]):
-            continue
-        oi = int(float(r[6])) if len(r) > 6 and r[6] is not None else 0
-        out.append((t, round(float(r[1]) * 100), round(float(r[2]) * 100), round(float(r[3]) * 100),
-                    round(float(r[4]) * 100), int(float(r[5])), oi))
-    out.sort()      # Upstox নতুন-থেকে-পুরনো দেয়; পুরনো-থেকে-নতুন সাজালে ফাইল প্রায় অর্ধেক ছোট হয়
+        out.append((t, exact_paise(o), exact_paise(h), exact_paise(l), exact_paise(c), v, oi))
     return out
+
+
+def validated_contracts(code, expiry, contracts):
+    """No guessed expiry/side/lot; keep only a fully valid listed catalog."""
+    if not isinstance(contracts, list) or not contracts:
+        raise ValueError("empty option catalog")
+    keys = set()
+    result = []
+    for row in contracts:
+        if not isinstance(row, dict) or row.get("expiry") != expiry.isoformat() or type(row.get("weekly")) is not bool:
+            raise ValueError("invalid option catalog scope")
+        key = row.get("instrument_key")
+        upstox_option_identity(key, code, row["expiry"], row.get("strike_price"),
+                               row.get("instrument_type"), int(row["weekly"]),
+                               row.get("lot_size"), row.get("trading_symbol"))
+        if key in keys:
+            raise ValueError("duplicate option catalog identity")
+        keys.add(key)
+        result.append(row)
+    return result
 
 
 def do_expiry(code, ex, spot, oc, last_day):
     """একটি এক্সপায়ারি। ফেরত: (বার্তা, নতুন বার, অসম্পূর্ণ কন্ট্র্যাক্ট)।"""
+    if ex > last_day:
+        return "Expiry not completed", 0, 1
     key = INSTR[code]["key"]
     st, cons = upstox.get_contracts(key, ex)
-    cons = [c for c in cons if c.get("strike_price") is not None and c.get("instrument_key")]
     if st != 200 or not cons:
         return "কন্ট্র্যাক্ট তালিকা পাওয়া যায়নি (status %s)" % st, 0, 1
-    weekly = any(c.get("weekly") for c in cons)
+    cons = validated_contracts(code, ex, cons)
+    weekly_flags = {c["weekly"] for c in cons}
+    if len(weekly_flags) != 1:
+        raise ValueError("inconsistent expiry catalog")
+    weekly = weekly_flags.pop()
     window = WEEKLY_WINDOW if weekly else MONTHLY_WINDOW
     d0 = max(ex - dt.timedelta(days=window), dt.date.fromisoformat(OPT_START))
     d1 = min(ex, last_day)
@@ -94,7 +113,7 @@ def do_expiry(code, ex, spot, oc, last_day):
             bands[di] = band_for(strikes, spot[di][0], spot[di][1])
         d += dt.timedelta(days=1)
     if not bands:
-        return "এই সময়ের স্পট ডেটা নেই", 0, 0
+        return "এই সময়ের স্পট ডেটা নেই", 0, 1
     lo = min(b[0] for b in bands.values())
     hi = max(b[1] for b in bands.values())
     sel = sorted((c for c in cons if lo <= float(c["strike_price"]) <= hi),
@@ -109,7 +128,10 @@ def do_expiry(code, ex, spot, oc, last_day):
             skipped += 1
             continue
         ok, raw = upstox.fetch_option_1m(c["instrument_key"], d0, d1)
-        rows = keep_rows(raw, float(c["strike_price"]), bands)
+        rows = keep_rows(raw, float(c["strike_price"]), bands, first=d0, last=d1)
+        # The local archive is a selected-strike sample, not full chain coverage.
+        # Only mark a contract fetched if at least one selected bar was retained.
+        ok = ok and bool(rows)
         store.opt_save(oc, cid, rows, ok)
         new_rows += len(rows)
         if not ok:
@@ -126,12 +148,12 @@ def run(code, f_from=None, f_to=None):
         print("[%s] এক্সপায়ারি তালিকা আনা যায়নি" % code)
         return
     start = dt.date.fromisoformat(OPT_START)
-    xs = [x for x in xs if x >= start and (f_from is None or x >= f_from) and (f_to is None or x <= f_to)]
+    last_day = last_complete_day()
+    xs = [x for x in xs if start <= x <= last_day and (f_from is None or x >= f_from) and (f_to is None or x <= f_to)]
     spot = spot_days(code)
     if not spot:
         print("[%s] স্পট ডেটা নেই। আগে python downloader.py চালান।" % code)
         return
-    last_day = last_complete_day()
     oc = store.opt_conn()
     t0 = time.time()
     total = 0
@@ -139,9 +161,8 @@ def run(code, f_from=None, f_to=None):
         print("[%s] %d টি এক্সপায়ারি" % (code, len(xs)))
         skipped = 0
         for n, ex in enumerate(xs, 1):
-            if store.opt_expiry_complete(oc, code, ex):
-                skipped += 1
-                continue
+            # Recheck the listed catalog: locally known completed contracts do
+            # not prove that every selected contract has been discovered.
             msg, rows, _ = do_expiry(code, ex, spot, oc, last_day)
             total += rows
             print("[%s] %d/%d %s: %s | %.0f মিনিট" % (code, n, len(xs), ex, msg, (time.time() - t0) / 60))
