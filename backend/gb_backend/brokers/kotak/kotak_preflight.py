@@ -7,6 +7,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from kotak_readonly import NeoError, base_url, request, secret
+from gb_backend.execution.execution_safety import valid_contract_size
 
 IST=ZoneInfo("Asia/Kolkata")
 MAX_QUOTE_AGE=2
@@ -43,8 +44,8 @@ def _scope(contract,terms,maximum_spread_bps,today):
             or not isinstance(contract.get("expiry"),str) or contract["expiry"]<today
             or terms.get("exchange")!=exchange or terms.get("segment")!="FNO"
             or terms.get("session_day")!=today or terms.get("product")!="MIS"
-            or side not in ("buy","sell") or type(qty) is not int or type(lot) is not int
-            or type(freeze) is not int or not 1<=lot<=qty<=freeze<=999999999 or qty%lot
+            or side not in ("buy","sell") or type(freeze) is not int
+            or not valid_contract_size(qty,lot,freeze_quantity=freeze)
             or not isinstance(token,str) or not re.fullmatch(r"[0-9]{1,20}",token)
             or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,127}",symbol)
             or not isinstance(reference,str) or not re.fullmatch(r"GB[A-Z0-9]{8,36}",reference)):

@@ -14,7 +14,7 @@ from .shared import (
 
 
 class KotakMixin:
-    def review_bound_kotak_candidate(self,owner,account_id,*,observations,catalog,terms,policy,clock=None):
+    def review_bound_kotak_candidate(self,owner,account_id,*,observations,terms,policy,catalog=None,canonical_contract=None,clock=None):
         """Trusted worker only: read-only review for an exact saved Kotak account.
 
         No browser credentials, no silent login or renewal, and no order
@@ -24,10 +24,20 @@ class KotakMixin:
         from datetime import datetime,timezone
         from uuid import UUID
         import requests
-        from gb_backend.execution.kotak_readiness import review_flat_limit_candidate
+        from gb_backend.execution.kotak_readiness import IST,review_flat_limit_candidate
+        from gb_backend.brokers.kotak.kotak_instruments import read_strategy_contract_mapping
         if not isinstance(owner,UUID) or not isinstance(account_id,UUID):
             raise ValueError("trusted Kotak execution account required")
         if self.broker_key is None:raise Denied("broker_vault_unavailable")
+        if (catalog is None)==(canonical_contract is None):
+            raise ValueError("select exactly one Kotak contract evidence source")
+        current=clock or (lambda:datetime.now(timezone.utc))
+        if canonical_contract is not None:
+            if (not isinstance(canonical_contract,dict) or not isinstance(terms,dict)
+                    or canonical_contract.get("exchange")!=terms.get("exchange")
+                    or canonical_contract.get("trading_symbol")!=terms.get("symbol")
+                    or not isinstance(terms.get("symbol"),str)):
+                raise Denied("kotak_strategy_contract_mismatch")
 
         def binding():
             with self.paper_worker_workspace(owner) as c:
@@ -54,10 +64,21 @@ class KotakMixin:
                             and binding()==(ucc,envelope)
                             and self.kotak_sessions.verified_worker_valid(owner,account_id,envelope,lease))
 
+                if canonical_contract is not None:
+                    stamp=current()
+                    if (not isinstance(stamp,datetime) or stamp.utcoffset() is None
+                            or stamp.astimezone(IST).date().isoformat()!=terms.get("session_day")):
+                        raise Denied("kotak_strategy_session_changed")
+                    if not verify(session,lease.base,lease.headers,ucc):
+                        raise Denied("stale_or_missing")
+                    native=read_strategy_contract_mapping(session,lease.base,consumer,canonical_contract,
+                        today=stamp.astimezone(IST).date())
+                    if not verify(session,lease.base,lease.headers,ucc):
+                        raise Denied("stale_or_missing")
+                    catalog={(terms["exchange"],terms["symbol"]):native}
                 result=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
                     account_id=account_id,account_ucc=ucc,observations=observations,catalog=catalog,
-                    terms=terms,policy=policy,verify_account=verify,
-                    clock=clock or (lambda:datetime.now(timezone.utc)))
+                    terms=terms,policy=policy,verify_account=verify,clock=current)
                 if not verify(session,lease.base,lease.headers,ucc):raise Denied("stale_or_missing")
             return dict(result,broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
         except NeoError as exc:

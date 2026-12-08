@@ -9,6 +9,7 @@ import time
 from decimal import Decimal
 from urllib.parse import urlsplit
 from kotak_readonly import base_url,request,secret,NeoError
+from gb_backend.execution.execution_safety import valid_contract_price
 
 SEGMENTS=("nse_cm","bse_cm","nse_fo","bse_fo")
 MAX_BYTES=64*1024*1024
@@ -186,7 +187,7 @@ def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
     if (type(mapping.get("broker_price_precision")) is not int or mapping["broker_price_precision"]!=2
             or _positive_master_decimal(mapping.get("broker_tick_raw"))!=exchange_tick*100):
         raise NeoError("kotak_tick_broker_exchange_mismatch")
-    if limit_price is not None and _positive_master_decimal(limit_price)%exchange_tick:
+    if limit_price is not None and not valid_contract_price(_positive_master_decimal(limit_price),exchange_tick):
         raise NeoError("kotak_limit_off_tick")
     return dict(mapping,tick_size="0.05",tick_size_verified=True,
                 tick_source=_NSE_INDEX_OPTION_TICK_SOURCES[mapping["underlying_symbol"]],
@@ -224,6 +225,26 @@ def fetch(session,base,consumer,segment,today):
     return rows,{"segment":segment,"master_day":day.isoformat(),"rows":len(rows),
                  "sha256":hashlib.sha256(raw).hexdigest(),"same_day":day==today,
                  "execution_eligible":False}
+
+def read_strategy_contract_mapping(session,base,consumer,canonical,*,today):
+    """Translate one canonical strategy option to today's Kotak native ID.
+
+    Catalog evidence is read-only. No position, strategy, endpoint credential,
+    or returned native identity is an authorization to place an order.
+    """
+    if type(today) is not dt.date or not isinstance(canonical,dict):
+        raise NeoError("invalid_kotak_option_scope")
+    # Only independently reviewed NSE index-option grids are supported.
+    # Reject unsupported instruments before making even a read-only request.
+    if (canonical.get("exchange")!="NSE" or canonical.get("segment")!="FNO"
+            or canonical.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
+            or canonical.get("option_type") not in ("CE","PE")
+            or not 0<=(today-_NSE_TICK_REVIEW).days<=3):
+        raise NeoError("kotak_strategy_contract_unverified")
+    rows,source=fetch(session,base,consumer,"nse_fo",today)
+    native=resolve_index_option(rows,source,canonical,today)
+    return verify_nse_index_option_tick(native,today)
+
 
 def main(argv=None):
     import argparse

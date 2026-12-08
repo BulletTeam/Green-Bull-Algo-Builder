@@ -467,19 +467,41 @@ def next_active_live_run(c,owner,day,after=None):
             THEN 0 ELSE 1 END,run_id LIMIT 1"""),dict(u=owner,day=day.isoformat(),after=after)).scalar()
 
 
+def _active_execution_provider(c,owner,run):
+    """Bind an active strategy to its saved owner account, never its data feed."""
+    from .pg_order_lifecycle import q
+    account=run["execution_account_id"];route=run["route_binding"]
+    providers=route.get("providers") if isinstance(route,dict) else None
+    if (not isinstance(account,UUID) or not isinstance(providers,dict)
+            or route.get("execution_account_id")!=str(account)):
+        raise Denied("execution_route_changed")
+    claimed=providers.get("execution_account_id")
+    if not isinstance(claimed,str):
+        raise Denied("execution_route_changed")
+    actual=q(c,"""SELECT provider FROM gb_private.broker_accounts
+        WHERE owner_id=:u AND account_id=:a""",u=owner,a=account).scalar()
+    if claimed!=actual:
+        raise Denied("execution_route_changed")
+    return claimed
+
+
 def drive_active_live_run(auth,owner,run_id):
     """Run the shared evaluator/reservation/transport lifecycle once.
     External provider/depth and account-wide risk certification are mandatory.
     """
     from .pg_order_lifecycle import (require_active_live_run,read_live_run_state,
         finish_active_live_stop,read_live_attempt,read_observed_order,request_active_live_stop,q)
-    from .live_dispatch import (live_runtime_available,validate_certified_limit,
+    from .live_dispatch import (active_execution_adapter,live_runtime_available,
         submit_reserved_live_attempt,cancel_reserved_live_attempt,read_cancel_state)
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
-    clock=auth.groww_sessions.clock;now=clock()
     with auth.paper_worker_workspace(owner) as c:
         run=require_active_live_run(c,owner,run_id)
+        provider=_active_execution_provider(c,owner,run)
+        adapter=active_execution_adapter(auth,owner,provider)
+        clock=adapter.clock;now=clock()
         state=read_live_run_state(c,owner,run_id)
+        if state["account_id"]!=str(run["execution_account_id"]):
+            raise Denied("execution_account_changed")
         stopping=run["stop_requested"]
         emergency=q(c,"""SELECT emergency_latched FROM gb_private.execution_safety
             WHERE owner_id=:u AND account_id=:a""",u=owner,a=run["execution_account_id"]).scalar()
@@ -493,7 +515,7 @@ def drive_active_live_run(auth,owner,run_id):
         return dict(run_id=str(run_id),state="session_changed")
     if state["pending_bindings"]:
         attempt=UUID(state["pending_bindings"][0])
-        auth.reconcile_saved_live_attempt(owner,run_id,attempt)
+        adapter.reconcile(owner,run_id,attempt)
         # A DAY order may remain open well beyond the decision minute. Never
         # issue another attempt until terminal fill/cancel evidence arrives.
         # An incomplete entry is aborted; a stale exit is cancelled and can
@@ -506,10 +528,10 @@ def drive_active_live_run(auth,owner,run_id):
             if obs and obs["state"] in ("accepted","partially_filled"):
                 stamp=q(c,"""SELECT recorded_at FROM gb_private.broker_run_attempts
                     WHERE owner_id=:u AND attempt_id=:a""",u=owner,a=attempt).scalar()
-                expired=stamp is not None and _minute(auth.groww_sessions.clock())>_minute(stamp)
+                expired=stamp is not None and _minute(clock())>_minute(stamp)
                 if (stopping or expired) and read_cancel_state(c,owner,attempt)["state"]=="not_requested":
                     if item["event_index"]==0:
-                        request_active_live_stop(c,owner,run_id,auth.groww_sessions.clock())
+                        request_active_live_stop(c,owner,run_id,clock())
                         purpose="cancel"
                     elif expired:purpose="replace_exit"
         if purpose is not None:
@@ -519,16 +541,11 @@ def drive_active_live_run(auth,owner,run_id):
     # even when historical strategy candles are missing. The same serial
     # recovery reservation still uses exact catalog and actual broker fills.
     if stopping:
-        from groww_instruments import download,parse
-        from gb_backend.workspace import shared
-        import requests
         with auth.paper_worker_workspace(owner) as c:
             row,_,_,fence=_saved_market_scope(c,owner,run_id)
-        if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
-        try:
-            with requests.Session() as session:
-                session.trust_env=False;catalog,_=parse(download(session))
-        finally:shared.GROWW_FETCH_LOCK.release()
+            if row["route_binding"]!=run["route_binding"]:
+                raise Denied("execution_route_changed")
+        catalog=adapter.exit_catalog()
         minute=_minute(now)
         bundle=dict(engine=None,route=row["route_binding"],catalog=catalog,samples={})
     else:
@@ -537,16 +554,16 @@ def drive_active_live_run(auth,owner,run_id):
     def read_limit(u,account,candidate):
         nonlocal proof
         if u!=owner or str(account)!=state["account_id"]:raise Denied("execution_account_changed")
-        report=auth.read_saved_execution_preflight(owner,run_id,candidate)
+        report=adapter.read_preflight(run_id,candidate)
         # An independently certified risk authority must verify complete
         # account exposure, daily loss, open orders and configured limits.
-        if auth.certified_live_account_risk(owner,account,run_id,candidate,report) is not True:
+        if adapter.prove_account_risk(account,run_id,candidate,report) is not True:
             raise Denied("account_risk_not_certified")
         proof=dict(report,account_risk_verified=True)
-        return validate_certified_limit(proof,account,candidate,clock())
+        return adapter.validate_limit(proof,account,candidate,clock())
     return _drive_certification_cycle(auth.paper_worker_workspace,owner,run_id,
         clock=clock,bundle=bundle,read_limit=read_limit,submit_fixture=None,
-        reconcile=auth.reconcile_saved_live_attempt,
+        reconcile=adapter.reconcile,
         dispatch_reserved=lambda attempt:submit_reserved_live_attempt(auth,owner,attempt,report=proof),
         expected_fence=fence,expected_minute=minute)
 

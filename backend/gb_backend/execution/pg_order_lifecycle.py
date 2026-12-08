@@ -9,7 +9,7 @@ from decimal import Decimal,localcontext
 from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
-from execution_safety import describe,policy_blockers
+from execution_safety import describe,policy_blockers,valid_contract_size,valid_contract_price
 from order_intents import apply_order_transition,execution_binding
 from priority_order_worker import Intent,SimulationEvent
 
@@ -267,7 +267,7 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
 
 def _live_run(c,owner,run_id):
     _observed_scope(c,owner,run_id)
-    row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot
+    row=q(c,"""SELECT execution_account_id,instrument,execution_mode,status,stop_requested,snapshot,route_binding
          FROM gb_private.strategy_runs WHERE owner_id=:u AND run_id=:r""",
          u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
@@ -328,40 +328,45 @@ def _original_terms(expected):
 
 
 def _run_contract(instrument,terms,catalog):
-    """Exact parsed Groww catalog identity; no symbol-prefix inference."""
-    from groww_instruments import lookup
+    """Existing Groww catalog preview contract; never routes an order.
+
+    Some Groww-specific previews pass their own catalog directly. Keep that
+    pure compatibility interface. Ledger reservations must instead use the
+    persisted execution account and the explicit provider selector below.
+    """
+    return _run_provider_contract(instrument,terms,catalog,provider="groww")
+
+
+def _run_provider_contract(instrument,terms,catalog,*,provider):
+    """Validate contract/session/size in GB; the selected adapter maps native IDs."""
     from datetime import date
     import re
     exchange,underlying={"N50":("NSE","NIFTY"),"BN":("NSE","BANKNIFTY"),
                          "SEN":("BSE","SENSEX")}[instrument]
     if terms["exchange"]!=exchange or terms["segment"]!="FNO":
         raise ValueError("run instrument mismatch")
-    spot=lookup(catalog,exchange,"CASH",underlying)
-    row=lookup(catalog,exchange,"FNO",terms["symbol"])
-    if (spot["instrument_type"]!="INDEX" or row["instrument_type"] not in ("CE","PE")
-            or row.get("underlying_symbol_raw")!=underlying
-            or row.get("underlying_exchange_token_raw")!=spot["exchange_token"]
-            or not re.fullmatch(r"[0-9]{1,20}",row["exchange_token"])):
-        raise ValueError("run contract underlying mismatch")
-    expiry=date.fromisoformat(row["expiry_date_raw"])
+    # This is a closed registry, not a fallback. Only the existing Groww
+    # catalog path is currently registered; it confers no dispatch authority.
+    if provider!="groww":raise Denied("execution_contract_provider_not_supported")
+    from groww_instruments import resolve_live_option_identity
+    identity=resolve_live_option_identity(catalog,exchange,underlying,terms["symbol"])
+    expiry=date.fromisoformat(identity["expiry_raw"])
     if expiry<date.fromisoformat(terms["session_day"]):raise ValueError("expired contract")
     def number(k):
-        raw=row[k+"_raw"]
+        raw=identity[k+"_raw"]
         if not isinstance(raw,str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?",raw):
             raise ValueError("invalid run contract number")
         n=Decimal(raw)
         if n<=0:raise ValueError("invalid run contract number")
         return n
     lot=number("lot_size");tick=number("tick_size");strike=number("strike_price")
-    if lot!=lot.to_integral_value() or lot>10**7 or terms["quantity"]%int(lot):
+    if lot!=lot.to_integral_value() or lot>10**7 or not valid_contract_size(terms["quantity"],int(lot)):
         raise ValueError("invalid run contract lot")
-    with localcontext() as ctx:
-        ctx.prec=40
-        if Decimal(terms["limit_price"])%tick:raise ValueError("invalid run contract tick")
-    return dict(exchange=exchange,segment="FNO",trading_symbol=row["trading_symbol"],
-                groww_symbol=row["groww_symbol"],exchange_token=row["exchange_token"],
-                underlying_symbol=underlying,underlying_token=spot["exchange_token"],
-                expiry=expiry.isoformat(),option_type=row["instrument_type"],
+    if not valid_contract_price(Decimal(terms["limit_price"]),tick):raise ValueError("invalid run contract tick")
+    return dict(exchange=exchange,segment="FNO",trading_symbol=identity["trading_symbol"],
+                groww_symbol=identity["groww_symbol"],exchange_token=identity["exchange_token"],
+                underlying_symbol=underlying,underlying_token=identity["underlying_token"],
+                expiry=expiry.isoformat(),option_type=identity["option_type"],
                 strike=format(strike.normalize(),"f"),lot_size=int(lot),tick_size=format(tick.normalize(),"f"))
 
 
@@ -379,7 +384,11 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
     terms=_original_terms(expected)
     if terms["session_day"]!=run["snapshot"]["session_day"]:
         raise ValueError("run session day mismatch")
-    contract=_run_contract(run["instrument"],terms,catalog)
+    route=run["route_binding"]
+    providers=route.get("providers") if isinstance(route,dict) else None
+    if not isinstance(providers,dict) or route.get("execution_account_id")!=str(account):
+        raise Denied("execution_route_changed")
+    contract=_run_provider_contract(run["instrument"],terms,catalog,provider=providers.get("execution_account_id"))
     prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
         u=owner,b=attempt_id).mappings().first()

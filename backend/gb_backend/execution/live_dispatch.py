@@ -270,6 +270,20 @@ def _saved_execution_route(c,owner,attempt_id):
     return attempt["account_id"],provider
 
 
+def _groww_exit_catalog():
+    from groww_instruments import download,parse
+    from gb_backend.workspace import shared
+    import requests
+
+    if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+    try:
+        with requests.Session() as session:
+            session.trust_env=False
+            catalog,_=parse(download(session))
+            return catalog
+    finally:shared.GROWW_FETCH_LOCK.release()
+
+
 def _groww_active_adapter(auth,owner,attempt_id):
     """Wire operations and existing provider-specific proof checks only."""
     from .pg_order_lifecycle import require_active_live_run
@@ -282,7 +296,11 @@ def _groww_active_adapter(auth,owner,attempt_id):
         submit=lambda u,a,t,report:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
         cancel=lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
         permit_submit=lambda c,n,report:_authorize_reserved_submission(c,owner,attempt_id,report,n),
-        permit_cancel=permit_cancel)
+        permit_cancel=permit_cancel,
+        read_preflight=lambda run,candidate:auth.read_saved_execution_preflight(owner,run,candidate),
+        prove_account_risk=lambda account,run,candidate,report:auth.certified_live_account_risk(owner,account,run,candidate,report),
+        reconcile=lambda u,run,attempt:auth.reconcile_saved_live_attempt(u,run,attempt),
+        validate_limit=validate_certified_limit,exit_catalog=_groww_exit_catalog)
 
 
 # A read-only integration or a transport implementation is not certification.
@@ -291,12 +309,21 @@ def _groww_active_adapter(auth,owner,attempt_id):
 _ACTIVE_EXECUTION_ADAPTERS=MappingProxyType({"groww":_groww_active_adapter})
 
 
+def active_execution_adapter(auth,owner,provider,*,attempt_id=None):
+    """Use the closed registry for both strategy supervision and requests.
+
+    The caller must derive the provider from a validated saved run/attempt,
+    never request parameters. Lookup does not itself grant Live permission.
+    """
+    factory=_ACTIVE_EXECUTION_ADAPTERS.get(provider) if isinstance(provider,str) else None
+    if factory is None:raise Denied("live_provider_not_certified")
+    return factory(auth,owner,attempt_id)
+
+
 def _select_active_execution_adapter(auth,owner,attempt_id):
     with auth.paper_worker_workspace(owner) as c:
         route=_saved_execution_route(c,owner,attempt_id)
-    factory=_ACTIVE_EXECUTION_ADAPTERS.get(route[1])
-    if factory is None:raise Denied("live_provider_not_certified")
-    return route,factory(auth,owner,attempt_id)
+    return route,active_execution_adapter(auth,owner,route[1],attempt_id=attempt_id)
 
 
 def _require_same_execution_route(c,owner,attempt_id,route):
