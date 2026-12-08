@@ -20,7 +20,7 @@ INDEXES={"NIFTY":("NSE","NIFTY"),"BANKNIFTY":("NSE","BANKNIFTY"),"SENSEX":("BSE"
 
 def catalog_groups(underlying,catalog,now):
     from groww_paper_mapping import _resolve_option_groups
-    if underlying not in INDEXES:raise ValueError("unsupported index")
+    if not isinstance(underlying,str) or underlying not in INDEXES:raise ValueError("unsupported index")
     exchange,symbol=INDEXES[underlying]
     spots=[x for x in catalog.values() if (x["exchange"],x["segment"],x["trading_symbol"],x["instrument_type"])==(exchange,"CASH",symbol,"INDEX")]
     if len(spots)!=1:raise ValueError("ambiguous underlying")
@@ -44,7 +44,7 @@ def expiry_intelligence(groups,as_of):
 
 def current_catalog(underlying,expiry=None,prefix="",after=0):
     global _CACHE
-    if underlying not in INDEXES or not isinstance(prefix,str) or len(prefix)>20 or (prefix and not all(c in "0123456789." for c in prefix)):
+    if not isinstance(underlying,str) or underlying not in INDEXES or not isinstance(prefix,str) or len(prefix)>20 or (prefix and not all(c in "0123456789." for c in prefix)):
         raise ValueError("invalid catalog query")
     if type(after) is not int or not 0<=after<=10000:raise ValueError("invalid cursor")
     if expiry is not None and (not isinstance(expiry,str) or date.fromisoformat(expiry).isoformat()!=expiry):raise ValueError("invalid expiry")
@@ -81,25 +81,38 @@ def number(v,lo,hi):
     if not d.is_finite() or not Decimal(str(lo))<=d<=Decimal(str(hi)):raise ValueError("model value outside bounds")
     return float(d)
 
+def _model_day(value):
+    if not isinstance(value,str):raise ValueError("invalid model date")
+    try:day=date.fromisoformat(value)
+    except ValueError:raise ValueError("invalid model date") from None
+    if day.isoformat()!=value:raise ValueError("invalid model date")
+    return day
+
+
 def validate_draft(draft):
     if not isinstance(draft,dict) or set(draft)!={"underlying","spot","valuation_day","rate_pct","legs"}:raise ValueError("invalid option draft")
     underlying=draft["underlying"]
-    if underlying not in INDEXES:raise ValueError("invalid underlying")
-    day=date.fromisoformat(draft["valuation_day"])
-    if day.isoformat()!=draft["valuation_day"]:raise ValueError("invalid valuation day")
+    if not isinstance(underlying,str) or underlying not in INDEXES:raise ValueError("invalid underlying")
+    day=_model_day(draft["valuation_day"])
     spot=number(draft["spot"],.01,10000000);rate=number(draft["rate_pct"],-10,30)
     if not isinstance(draft["legs"],list) or len(draft["legs"])>8:raise ValueError("invalid legs")
-    legs=[]
+    legs=[];tokens={};identities={}
     for r in draft["legs"]:
         if not isinstance(r,dict) or set(r)!={"expiry","option_type","strike","quantity","side","entry","iv_pct","exchange_token"}:
             raise ValueError("invalid leg")
-        expiry=date.fromisoformat(r["expiry"])
+        expiry=_model_day(r["expiry"])
         if not 0<=(expiry-day).days<=730 or r["option_type"] not in ("CE","PE") or r["side"] not in ("BUY","SELL"):raise ValueError("invalid leg scope")
         qty=r["quantity"]
         if type(qty) is not int or not 1<=qty<=1000000:raise ValueError("invalid unit quantity")
         token=r["exchange_token"]
         if token is not None and (not isinstance(token,str) or not token.isascii() or not token.isdigit() or not 1<=len(token)<=20):raise ValueError("invalid catalog reference")
-        legs.append(dict(expiry=expiry.isoformat(),option_type=r["option_type"],strike=number(r["strike"],.01,10000000),
+        strike=number(r["strike"],.01,10000000)
+        if token is not None:
+            identity=(expiry,r["option_type"],strike)
+            if token in tokens and tokens[token]!=identity or identity in identities and identities[identity]!=token:
+                raise ValueError("conflicting catalog identity")
+            tokens[token]=identity;identities[identity]=token
+        legs.append(dict(expiry=expiry.isoformat(),option_type=r["option_type"],strike=strike,
                          quantity=qty,side=r["side"],entry=number(r["entry"],0,10000000),iv_pct=number(r["iv_pct"],.01,500),exchange_token=token))
     return dict(underlying=underlying,spot=spot,valuation_day=day.isoformat(),rate_pct=rate,legs=legs)
 
@@ -250,19 +263,23 @@ def model(draft,engine=None):
         x=float(v)
         if not math.isfinite(x):raise ValueError("nonfinite model result")
         return x
+    def premium(v):
+        x=finite(v)
+        if x<0:raise ValueError("negative model premium")
+        return x
     for l in d["legs"]:
         T=((date.fromisoformat(l["expiry"])-day).days+0.25)/365
         sign=1 if l["side"]=="BUY" else -1
         signed=sign*l["quantity"]
         g=engine.bs_greeks(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate)
-        price=finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
+        price=premium(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
         # Rho: central derivative of the existing pricing function per +1 rate percentage point.
         bump=.0001
-        rho=(finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate+bump))-
-             finite(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate-bump)))/(2*bump*100)
-        greeks={k:finite(g[k])*signed for k in totals if k!="rho"}
-        greeks["rho"]=rho*signed
-        for k in totals:totals[k]+=greeks[k]
+        rho=(premium(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate+bump))-
+             premium(engine.bs_price(S,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate-bump)))/(2*bump*100)
+        greeks={k:finite(finite(g[k])*signed) for k in totals if k!="rho"}
+        greeks["rho"]=finite(rho*signed)
+        for k in totals:totals[k]=finite(totals[k]+greeks[k])
         pnl=signed*(price-l["entry"]);cash-=signed*l["entry"];mtm+=pnl
         intrinsic=max(0,S-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-S)
         args=dict(target=l["entry"],spot=S,strike=l["strike"],years=T,iv=l["iv_pct"]/100,kind=l["option_type"],rate=rate)
@@ -278,24 +295,24 @@ def model(draft,engine=None):
         for l in d["legs"]:
             signed=l["quantity"]*(1 if l["side"]=="BUY" else -1)
             T=((date.fromisoformat(l["expiry"])-day).days+.25)/365
-            p=finite(engine.bs_price(s,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
+            p=premium(engine.bs_price(s,l["strike"],T,l["iv_pct"]/100,l["option_type"],r=rate))
             pnl+=signed*(p-l["entry"])
             intrinsic=max(0,s-l["strike"]) if l["option_type"]=="CE" else max(0,l["strike"]-s)
             expiry_pnl+=signed*(intrinsic-l["entry"])
         curve.append(dict(spot=round(s,4),model_pnl=round(pnl,4),expiry_pnl=round(expiry_pnl,4) if same else None))
     iv_scenarios=[];time_scenarios=[]
     for shift in (-10,-5,0,5,10):
-        if any(l["iv_pct"]+shift<=0 for l in d["legs"]):
-            iv_scenarios.append(dict(shift_pp=shift,pnl=None,reason="nonpositive IV assumption"));continue
+        if any(not .01<=l["iv_pct"]+shift<=500 for l in d["legs"]):
+            iv_scenarios.append(dict(shift_pp=shift,pnl=None,reason="IV assumption outside model bounds"));continue
         pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
-            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days+.25)/365,(l["iv_pct"]+shift)/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+            premium(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days+.25)/365,(l["iv_pct"]+shift)/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
         iv_scenarios.append(dict(shift_pp=shift,pnl=round(pnl,4),reason=None))
     remaining=min((date.fromisoformat(l["expiry"])-day).days for l in d["legs"])
     for elapsed in (0,1,3,7,14,30):
         if elapsed>remaining:
             time_scenarios.append(dict(elapsed_days=elapsed,pnl=None,reason="past first nominal expiry"));continue
         pnl=sum((1 if l["side"]=="BUY" else -1)*l["quantity"]*(
-            finite(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
+            premium(engine.bs_price(S,l["strike"],((date.fromisoformat(l["expiry"])-day).days-elapsed+.25)/365,l["iv_pct"]/100,l["option_type"],r=rate))-l["entry"]) for l in d["legs"])
         time_scenarios.append(dict(elapsed_days=elapsed,pnl=round(pnl,4),reason=None))
     exposure=option_exposure(out,S,day,rate)
     straddle_curves=[]
@@ -306,8 +323,8 @@ def model(draft,engine=None):
         T=((date.fromisoformat(expiry)-day).days+.25)/365
         points=[]
         for row in curve:
-            spot=row['spot'];premium=sum(finite(engine.bs_price(spot,strike,T,l['iv_pct']/100,l['option_type'],r=rate)) for l in (ce[0],pe[0]))
-            points.append(dict(spot=spot,model=round(premium,6),expiry_value=round(abs(spot-strike),6)))
+            spot=row['spot'];combined=sum(premium(engine.bs_price(spot,strike,T,l['iv_pct']/100,l['option_type'],r=rate)) for l in (ce[0],pe[0]))
+            points.append(dict(spot=spot,model=round(combined,6),expiry_value=round(abs(spot-strike),6)))
         straddle_curves.append(dict(expiry=expiry,strike=strike,points=points))
     return dict(**exposure,straddle_curves=straddle_curves,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
@@ -348,12 +365,14 @@ def scenario_compare(kind, members, draft, assumptions, engine=None):
                 live=False,execution_eligible=False)
 
 def portfolio_extras(members,results):
+    from .lab_layout import selection
+    members,_=selection("portfolio",members,None)
     base=portfolio(members,results)
     pairs=[]
     for i,a in enumerate(results):
         for j in range(i+1,len(results)):
             b=results[j];r=relationships(a["bars"],b["bars"])
-            pairs.append(dict(left=a["symbol"],right=b["symbol"],left_exchange=members[i]["exchange"],right_exchange=members[j]["exchange"],pairs=r["pairs"],correlation=r["correlation"],relative_strength=r["relative_strength"],lags=r["lags"]))
+            pairs.append(dict(left=members[i]["symbol"],right=members[j]["symbol"],left_exchange=members[i]["exchange"],right_exchange=members[j]["exchange"],pairs=r["pairs"],correlation=r["correlation"],relative_strength=r["relative_strength"],lags=r["lags"]))
     allocation=base["allocation"]
     total=sum(Decimal(m["weight"]) for m in members)
     weights=[Decimal(m["weight"])/total for m in members] if total else []
