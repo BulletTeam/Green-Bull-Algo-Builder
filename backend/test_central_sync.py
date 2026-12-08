@@ -25,6 +25,32 @@ class Tests(unittest.TestCase):
         p=self.home/'dhan_access_token.txt'; p.write_text('fake'); p.chmod(0o644)
         self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
         p.chmod(0o600); self.assertEqual(m.environment(self.home,{})['DHAN_ACCESS_TOKEN'],'fake')
+    def test_token_symlink_and_oversized_file_not_read(self):
+        target=self.home/'target';target.write_text('fixture');target.chmod(0o600)
+        token=self.home/'dhan_access_token.txt';token.symlink_to(target)
+        self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
+        token.unlink();token.write_text('x'*8193);token.chmod(0o600)
+        self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
+
+    def test_journal_atomic_write_and_symlink_refusal(self):
+        target=self.home/'target';target.write_text('untouched')
+        self.path.symlink_to(target)
+        with self.assertRaises(PermissionError):m.save(self.path,{})
+        self.assertEqual(target.read_text(),'untouched')
+        self.path.unlink()
+        m.save(self.path,{'universe':dict(at=100,status='failed')})
+        self.assertEqual(self.path.stat().st_mode&0o777,0o600)
+        self.assertEqual(json.loads(self.path.read_text())['universe']['status'],'failed')
+
+    def test_journal_failure_keeps_previous_scheduler_state(self):
+        state={}
+        with patch.object(m,'save',side_effect=OSError('fixture')):
+            with self.assertRaises(OSError):
+                m.cycle(self.plan(),state,self.path,lambda *a:'exited_zero',lambda:100000)
+        self.assertEqual(state,{})
+        m.cycle(self.plan(),state,self.path,lambda *a:'unknown',lambda:100000)
+        self.assertEqual(state['universe']['status'],'failed')
+
     def test_dependencies(self):
         state={}; calls=[]
         def run(args,timeout):
