@@ -34,8 +34,11 @@ class SetupSourceTests(TestCase):
         self.assertFalse({"ma1","bbup","orbh"}&available)
         self.rows[0]["volume"]=None
         sources,b=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
-        for key in ("volume","volsma","vwap","rvol"):
-            self.assertTrue(e.np.isnan(sources[key]).all())
+        self.assertTrue(e.np.isnan(sources["volume"][0]))
+        self.assertTrue((sources["volume"][1:]==50).all())
+        self.assertTrue(e.np.isnan(sources["vwap"]).all())
+        self.assertTrue(e.np.isnan(sources["volsma"][0]))
+        self.assertTrue(e.np.isnan(sources["rvol"][0]))
         self.assertEqual(sources["close"][-1],102)
 
     def test_zero_volume_has_no_observed_vwap(self):
@@ -46,3 +49,28 @@ class SetupSourceTests(TestCase):
         sources,b=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
         self.assertTrue((sources["volume"]==0).all())
         self.assertTrue(e.np.isnan(sources["vwap"]).all())
+
+    def test_missing_later_minute_never_invalidates_earlier_volume(self):
+        e=self.engine
+        settings=normalized(e,{"general":{"tf":5},"ind":{"vol":{"len":2}},"cases":[]})
+        params,available=source_plan(e,settings)
+        self.rows[10]["volume"]=None
+        sources,b=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
+        self.assertEqual(sources["volume"][0],50)
+        self.assertEqual(sources["volsma"][1],50)
+        self.assertEqual(sources["rvol"][1],1)
+        self.assertTrue(e.np.isfinite(sources["vwap"][:2]).all())
+        self.assertTrue(e.np.isnan(sources["vwap"][2:]).all())
+        self.assertTrue(e.np.isnan(sources["volume"][2]))
+        self.assertTrue(e.np.isnan(sources["volsma"][2:4]).all())
+        self.assertEqual(sources["volsma"][4],50)
+
+    def test_corrupt_and_unrepresentable_archive_counts(self):
+        for v in ("NaN","1.5","-1",True,"Infinity",2**63):
+            with self.subTest(v=v),self.assertRaises(ValueError):
+                self.rows[0]["volume"]=v
+                complete_data(self.engine,self.rows,self.day)
+        self.rows[0]["volume"]=2**53
+        d=complete_data(self.engine,self.rows,self.day)
+        self.assertTrue(self.engine.np.isnan(d.v[0]))
+        self.assertEqual(d.v[1],10)
