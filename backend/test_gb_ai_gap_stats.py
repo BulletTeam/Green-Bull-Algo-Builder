@@ -32,6 +32,24 @@ class Gap(unittest.TestCase):
         self.assertEqual(gap_fill_stats([(100, 101)])["state"], "invalid_input")
         self.assertEqual(gap_fill_stats([(0, 1, 2, 1, 1)])["state"], "invalid_input")
 
+    def test_zero_gap_never_counted_and_invalid_parameters(self):
+        flat=[(100,100,101,99,100)]*30
+        r=gap_fill_stats(flat,threshold_pct=0)
+        self.assertEqual((r["up"]["n"],r["down"]["n"]),(0,0))
+        for kwargs in (dict(threshold_pct=True),dict(threshold_pct=float("nan")),
+                       dict(threshold_pct=-1),dict(min_sample=0),dict(min_sample=True)):
+            self.assertEqual(gap_fill_stats(flat,**kwargs)["state"],"invalid_input")
+        self.assertEqual(gap_fill_stats(None)["state"],"invalid_input")
+        self.assertEqual(gap_fill_stats([up(True)]*10001)["state"],"invalid_input")
+
+    def test_interval_counts_and_explicit_sample_evidence(self):
+        for counts in ((-1,10),(11,10),(True,10),(1,-1)):
+            with self.assertRaises(ValueError):wilson_low_pct(*counts)
+        with self.assertRaises(ValueError):wilson_low_pct(1,10,float("inf"))
+        r=gap_fill_stats([up(True),up(False)],min_sample=3)
+        self.assertEqual(r["up"],{"state":"insufficient_sample","n":2,"filled":1})
+        self.assertEqual(r["observations"],2)
+
     def test_wilson_bounds(self):
         self.assertIsNone(wilson_low_pct(0, 0))
         self.assertAlmostEqual(wilson_low_pct(50, 100), 40.38, places=1)
