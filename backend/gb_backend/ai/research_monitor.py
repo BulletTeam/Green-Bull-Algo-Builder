@@ -5,7 +5,7 @@ or private user data. A monitor result is a process-local calculation receipt,
 not a durable historical report or a live market quote.
 """
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 from threading import Event, Lock, Thread
 from uuid import UUID
@@ -27,6 +27,8 @@ def summarize_report(report):
     """Keep a bounded index of independent research, not a second engine."""
     if report.get("live") is not False or report.get("execution_eligible") is not False:
         raise ValueError("unexpected research authorization")
+    if canonical({k:v for k,v in report.items() if k!="evidence_sha256"})[1]!=report.get("evidence_sha256"):
+        raise ValueError("research report evidence digest mismatch")
     g=report["trend_genesis"]
     nearest=g["matches"][0] if g["matches"] else None
     return dict(report_sha256=report["evidence_sha256"],source_day=report["as_of"],
@@ -58,8 +60,10 @@ class ResearchMonitor:
         self.page=page;self.load=load;self.prepare=prepare
         self.interval=interval;self.batch=batch;self.capacity=capacity
         self.clock=clock or (lambda:datetime.now(IST).date())
-        self.lock=Lock();self.stop=Event();self.thread=None
+        if clock is not None and not callable(clock):raise ValueError("invalid research monitor clock")
+        self.lock=Lock();self.cycle_lock=Lock();self.stop=Event();self.thread=None
         self.entries=OrderedDict();self.cursor=None;self.generation=0
+        self.sweep_day=None;self.last_sweep_day=None
         self.last_sweep=None;self.last_cycle=None;self.page_error=False
         self.counts=dict(checked=0,recomputed=0,unchanged=0,failed=0,evicted=0)
     def _record(self,key,record):
@@ -68,10 +72,23 @@ class ResearchMonitor:
             self.entries.move_to_end(key)
             while len(self.entries)>self.capacity:
                 self.entries.popitem(last=False);self.counts["evicted"]+=1
-    def cycle(self):
-        # Only the single worker invokes cycle in production.
+    def _today(self):
         today=self.clock()
+        if type(today) is not date:raise ValueError("research monitor requires an IST calendar date")
+        return today
+    def cycle(self):
+        # A second invocation cannot race the worker's cursor or publish a
+        # second result for the same page. Do not queue an overlapping sweep.
+        if self.stop.is_set() or not self.cycle_lock.acquire(blocking=False):return
+        try:self._cycle()
+        finally:self.cycle_lock.release()
+    def _cycle(self):
         try:
+            today=self._today()
+            day=today.isoformat()
+            with self.lock:
+                if self.sweep_day!=day:
+                    self.sweep_day=day;self.cursor=None
             items=self.page(self.cursor,self.batch,today)
             if not isinstance(items,list) or len(items)>self.batch:raise ValueError("catalog page bound")
             keys=[str(UUID(row["id"])) for row in items]
@@ -87,20 +104,30 @@ class ResearchMonitor:
             if self.stop.is_set():return
             try:
                 data=self.load(item,today)
-                if not data.get("instrument") or data["instrument"]["id"]!=key:
+                if (not data.get("instrument") or data["instrument"]["id"]!=key
+                        or data.get("symbol")!=item["symbol"] or data.get("exchange")!=item["exchange"]):
                     raise ValueError("research instrument identity changed")
                 source=canonical([today.isoformat(),data,SCOPE])[1]
                 with self.lock:old=self.entries.get(key)
                 unchanged=old is not None and old["state"]=="checked" and old["source_sha256"]==source
-                result=old["result"] if unchanged else summarize_report(self.prepare(data,today))
+                if unchanged:result=old["result"]
+                else:
+                    report=self.prepare(data,today)
+                    if (report.get("instrument")!=data["instrument"] or report.get("symbol")!=item["symbol"]
+                            or report.get("exchange")!=item["exchange"]
+                            or any(report.get(k)!=v for k,v in SCOPE.items())):
+                        raise ValueError("research report scope mismatch")
+                    result=summarize_report(report)
+                if self.stop.is_set():return
                 record=dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="checked",
-                            source_sha256=source,checked_at=stamp(),generation=self.generation,
+                            source_sha256=source,checked_at=stamp(),checked_day=day,generation=self.generation,
                             result=result)
                 self._record(key,record)
                 with self.lock:self.counts["unchanged" if unchanged else "recomputed"]+=1
             except Exception:
+                if self.stop.is_set():return
                 self._record(key,dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="unavailable",
-                                    source_sha256=None,checked_at=stamp(),generation=self.generation,result=None))
+                                    source_sha256=None,checked_at=stamp(),checked_day=day,generation=self.generation,result=None))
                 with self.lock:self.counts["failed"]+=1
                 LOG.warning("Stored research calculation unavailable")
             with self.lock:
@@ -110,17 +137,28 @@ class ResearchMonitor:
             if len(items)<self.batch:
                 # Remove delisted/disappeared identities only after a full sweep.
                 for key in list(self.entries):
-                    if self.entries[key]["generation"]!=self.generation:del self.entries[key]
-                self.generation+=1;self.cursor=None;self.last_sweep=self.last_cycle
+                    if (self.entries[key]["generation"]!=self.generation or
+                            self.entries[key]["checked_day"]!=day):del self.entries[key]
+                self.generation+=1;self.cursor=None;self.last_sweep=self.last_cycle;self.last_sweep_day=day
     def snapshot(self,ids):
         """Authenticated caller supplies only already-resolved public IDs."""
         if not isinstance(ids,list) or len(ids)>8:raise ValueError("research monitor selection bound")
         keys=[str(UUID(v)) for v in ids]
+        try:day=self._today().isoformat()
+        except Exception:day=None
         with self.lock:
-            selected=[self.entries[k] for k in keys if k in self.entries]
-            result=dict(state="stopped" if self.stop.is_set() else "degraded" if self.page_error else
-                        "running" if self.thread is not None else "not_started",
+            selected=[]
+            for key in keys:
+                if key not in self.entries:continue
+                item=dict(self.entries[key])
+                if day is None or item["checked_day"]!=day:
+                    item["state"]="stale"
+                selected.append(item)
+            result=dict(state="stopped" if self.stop.is_set() else "degraded" if self.page_error or day is None else
+                        "running" if self.thread is not None and self.thread.is_alive() else
+                        "degraded" if self.thread is not None else "not_started",
                         scope=dict(SCOPE),last_sweep=self.last_sweep,last_cycle=self.last_cycle,
+                        current_day=day,sweep_day=self.sweep_day,last_sweep_day=self.last_sweep_day,
                         completed_sweeps=self.generation,retained=len(self.entries),counters=dict(self.counts),
                         items=selected,live=False,execution_eligible=False,
                         durable=False,source="canonical_stored_market",interval_seconds=self.interval)
@@ -132,9 +170,11 @@ class ResearchMonitor:
             self.cycle()
             self.stop.wait(self.interval)
     def start(self):
-        if self.thread is not None or self.stop.is_set():raise ValueError("research monitor already used")
-        self.thread=Thread(target=self._loop,name="gb-stored-research-monitor",daemon=True)
-        self.thread.start()
+        with self.lock:
+            if self.thread is not None or self.stop.is_set():raise ValueError("research monitor already used")
+            self.thread=Thread(target=self._loop,name="gb-stored-research-monitor",daemon=True)
+            self.thread.start()
     def close(self):
         self.stop.set()
-        if self.thread is not None:self.thread.join()
+        with self.lock:thread=self.thread
+        if thread is not None:thread.join()
