@@ -153,3 +153,27 @@ class DepthAndSurfaceTests(TestCase):
         summary=expiry_intelligence({"2026-12-31":[dict(strike="100",option_type="CE"),dict(strike="100",option_type="PE"),dict(strike="105",option_type="CE")]},date(2026,12,1))[0]
         self.assertEqual((summary["nominal_dte"],summary["strikes"],summary["paired_strikes"]),(30,2,1))
         self.assertEqual(summary["strike_gaps"],["5"])
+
+class ModelEvidenceValidationTests(TestCase):
+    def test_canonical_dates_and_exact_catalog_identity(self):
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        for invalid in (dict(draft,underlying=[]),dict(draft,valuation_day=None),
+                        dict(draft,legs=[dict(leg,expiry="20261231")]),
+                        dict(draft,legs=[leg,dict(leg,strike=26100)]),
+                        dict(draft,legs=[leg,dict(leg,exchange_token="3")])):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                validate_draft(invalid)
+        self.assertEqual(len(validate_draft(dict(draft,legs=[leg,dict(leg,side="SELL")]))["legs"]),2)
+
+    def test_invalid_model_outputs_fail_before_reporting(self):
+        class Engine:
+            def bs_price(self,*a,**k):return self.price
+            def bs_greeks(self,*a,**k):return dict(delta=self.delta,gamma=0,vega=0,theta=0)
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        engine=Engine()
+        for price,delta in ((-1,1),(float("nan"),1),(100,1e308)):
+            engine.price,engine.delta=price,delta
+            with self.subTest(price=price,delta=delta),self.assertRaises(ValueError):
+                model(draft,engine)
