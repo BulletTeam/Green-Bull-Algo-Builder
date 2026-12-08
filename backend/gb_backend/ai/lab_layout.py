@@ -1,6 +1,7 @@
 """Bounded typed research layout. No credentials, broker actions or executable formulas."""
 import re
 import uuid
+from datetime import date
 from decimal import Decimal, InvalidOperation, localcontext
 
 TOOLS={
@@ -105,7 +106,10 @@ def tool_registry():
                     max_instances_per_lab=8) for key,kinds in TOOLS.items()}
 
 def ident(value):
-    if not isinstance(value,str) or str(uuid.UUID(value))!=value:raise ValueError("invalid layout id")
+    if not isinstance(value,str):raise ValueError("invalid layout id")
+    try: normalized=str(uuid.UUID(value))
+    except ValueError:raise ValueError("invalid layout id") from None
+    if normalized!=value:raise ValueError("invalid layout id")
     return value
 
 def label(value,limit):
@@ -197,7 +201,7 @@ def validate(layout):
         for p in lab["panels"]:
             if not isinstance(p,dict) or set(p)-{"cells","context","collapsed","notebook","sheet_pins","sheet_name","branches","group_id","height"}!={"id","tool","wide","note"}:raise ValueError("invalid tool")
             pid=ident(p["id"]);tool=p["tool"]
-            if pid in pids or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
+            if pid in pids or not isinstance(tool,str) or tool not in TOOLS or lab["kind"] not in TOOLS[tool] or type(p["wide"]) is not bool or not isinstance(p["note"],str) or len(p["note"])>1000 or (tool!="notes" and p["note"]):raise ValueError("invalid panel state")
             if "cells" in p:
                 from .research_sheet import validate_cells
                 if tool!="sheet":raise ValueError("invalid sheet scope")
@@ -232,17 +236,46 @@ def validate(layout):
             from .lab_analytics import validate_draft
             item["draft"]=validate_draft(lab["draft"])
         result.append(item)
-    if layout["active"] not in seen:raise ValueError("invalid active lab")
+    if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
     return dict(active=layout["active"],labs=result)
+
+def _portfolio_histories(members,results):
+    """Reject ambiguous stored price evidence before aligning a basket."""
+    if not isinstance(results,list) or len(members)!=len(results):
+        raise ValueError("portfolio evidence mismatch")
+    histories=[]
+    for member,result in zip(members,results):
+        if not isinstance(result,dict) or not isinstance(result.get("bars"),list):
+            raise ValueError("invalid portfolio evidence")
+        # Internally filtered benchmark histories contain bars only; when
+        # identity metadata is supplied, it must match the selected member.
+        if any(k in result for k in ("exchange","symbol")) and (result.get("exchange"),result.get("symbol"))!=(member["exchange"],member["symbol"]):
+            raise ValueError("portfolio evidence identity mismatch")
+        if any(k in result and result[k] is not None and result[k] is not False for k in ("live","execution_eligible")):
+            raise ValueError("invalid portfolio evidence scope")
+        history={};last=None
+        for row in result["bars"]:
+            try:
+                day=row["day"];parsed=date.fromisoformat(day)
+                close=Decimal(str(row["close"]))
+            except (KeyError,TypeError,ValueError,InvalidOperation):
+                raise ValueError("invalid stored price evidence") from None
+            if parsed.isoformat()!=day or (last is not None and day<=last) or not close.is_finite() or not Decimal("0.00000001")<=close<Decimal("1e12"):
+                raise ValueError("invalid stored price evidence")
+            history[day]=close;last=day
+        histories.append(history)
+    return histories
+
 
 def portfolio(members,results):
     """Fixed initial research weights, no rebalance; common exact observation dates only."""
+    members,_=selection("portfolio",members,None)
+    histories=_portfolio_histories(members,results)
     with localcontext() as ctx:
         ctx.prec=40
         total=sum(Decimal(m["weight"]) for m in members)
         if not total:return dict(allocation=[],series=[],return_pct=None,drawdown_pct=None,common_days=0)
         allocation=[dict(exchange=m["exchange"],symbol=m["symbol"],weight_pct=format(100*Decimal(m["weight"])/total,".4f")) for m in members]
-        histories=[{r["day"]:Decimal(r["close"]) for r in d["bars"]} for d in results]
         days=sorted(set.intersection(*(set(h) for h in histories))) if histories else []
         if len(days)<2:return dict(allocation=allocation,series=[],return_pct=None,drawdown_pct=None,common_days=len(days))
         first=days[0];peak=Decimal(100);drawdown=Decimal(0);series=[]
