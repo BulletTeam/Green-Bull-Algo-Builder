@@ -50,12 +50,18 @@ def run():
         straddle=add('Options Straddle & Synthetic Chart');read_options(straddle);expect(straddle).to_contain_text('Option pairs 3 · spot-matched 2');expect(straddle).to_contain_text('spot_unavailable');expect(straddle.locator('svg')).to_have_count(2)
         parity=add('Straddle & Model Parity');read_options(parity);expect(parity).to_contain_text('Option pairs without spot');expect(parity).to_contain_text('Descriptive parity residual (not executable)');expect(parity.locator('svg')).to_have_count(2)
         exposure=add('Selected Option Exposure');read_options(exposure);expect(exposure).to_contain_text('Observed contract OI');expect(exposure).to_contain_text('Call volume');expect(exposure.locator('svg')).to_have_count(1)
+        # Adding dock panels re-renders all controls; use the currently loaded
+        # panel rather than the first panel whose local selections were reset.
+        expect(exposure.get_by_label('Authorized Groww account')).to_have_value(ID)
+        expect(exposure.get_by_label('Expiry year')).to_have_value('2025')
+        expect(exposure.get_by_label('Expiry month')).to_have_value('1')
         fixture.bad_catalog=True
-        h.get_by_role('button',name='Load historical expiries').click()
-        expect(h).to_contain_text('Historical expiry scope mismatch')
-        assert h.get_by_label('Listed expiry').locator('option').count()==1
+        exposure.get_by_role('button',name='Load historical expiries').click()
+        expect(exposure).to_contain_text('Historical expiry scope mismatch')
+        expect(exposure.get_by_label('Listed expiry').locator('option')).to_have_count(1)
         fixture.bad_catalog=False
-        h.get_by_role('button',name='Load historical expiries').click()
-        expect(h.get_by_label('Listed expiry').locator('option')).to_have_count(2)
+        exposure.get_by_role('button',name='Load historical expiries').click()
+        expect(exposure.get_by_label('Listed expiry').locator('option')).to_have_count(2)
+        exposure.get_by_label('Listed expiry').select_option(EXP)
         assert not errors,errors;browser.close();print('MARKET WORKBENCH BROWSER PASS (fixture API)')
 if __name__=='__main__':run()
