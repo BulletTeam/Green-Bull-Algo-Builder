@@ -4,6 +4,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from gb_backend.brokers.kotak.kotak_account_risk import reconcile_intraday_basis
+from gb_backend.brokers.kotak.kotak_egress import recheck_bound_account_egress
 from gb_backend.brokers.kotak.kotak_instruments import verify_nse_index_option_tick
 from gb_backend.brokers.kotak.kotak_preflight import read_limit_preflight
 from gb_backend.execution.execution_safety import evaluate_account_risk
@@ -78,3 +79,27 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
                 session_day=day.isoformat(),contract=contract,preflight=evidence,risk=risk,
                 state="blocked" if risk["blockers"] else "review_passed",
                 observed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False)
+
+
+def review_executor_bound_candidate(lease,session,consumer,registered_ip,*,account_id,account_ucc,
+                                    observations,catalog,terms,policy,verify_account,clock):
+    """Review one candidate on the exact executor/account without an order.
+
+    An IP probe proves only what egress Kotak observes. It never proves the
+    broker allowlist or satisfies the separate operator execution gate.
+    """
+    before=recheck_bound_account_egress(lease,session,consumer,registered_ip,account_ucc,clock=clock)
+    review=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
+        account_id=account_id,account_ucc=account_ucc,observations=observations,
+        catalog=catalog,terms=terms,policy=policy,verify_account=verify_account,clock=clock)
+    after=recheck_bound_account_egress(lease,session,consumer,registered_ip,account_ucc,clock=clock)
+    now=_now(clock)
+    try:observed=dt.datetime.fromisoformat(review["observed_at"])
+    except (KeyError,ValueError,TypeError):
+        raise NeoError("kotak_executor_candidate_stale") from None
+    if (before!=after or observed.utcoffset() is None
+            or not 0<=(now-observed).total_seconds()<=5
+            or now.astimezone(IST).date().isoformat()!=review.get("session_day")):
+        raise NeoError("kotak_executor_candidate_stale")
+    return dict(review,configured_ip_matches=True,session_opened_by_this_executor=True,
+                broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
