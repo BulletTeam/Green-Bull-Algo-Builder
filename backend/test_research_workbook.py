@@ -16,6 +16,8 @@ class WorkbookTests(TestCase):
             self.assertIsNone(z.testzip())
             self.assertIn(b"=GB.PRICE(A1)",z.read("xl/worksheets/sheet2.xml"))
             self.assertIn(b"2025-01-02T00:00:00Z",z.read("xl/worksheets/sheet3.xml"))
+            self.assertIn(b"reported_volume",z.read("xl/worksheets/sheet3.xml"))
+            self.assertIn(b"INR",z.read("xl/worksheets/sheet3.xml"))
             self.assertNotIn(b"<f>",z.read("xl/worksheets/sheet2.xml"))
 
     def test_reject_formula_external_and_oversize_archives(self):
@@ -30,9 +32,22 @@ class WorkbookTests(TestCase):
             return base64.b64encode(out.getvalue()).decode()
         for bad in (
             modify("xl/worksheets/sheet1.xml",lambda x:x.replace(b"<is>",b"<f>1+2</f><is>",1)),
+            modify("xl/worksheets/sheet2.xml",lambda x:x.replace(b"<is>",b"<f>1+2</f><is>",1)),
+            modify("xl/worksheets/sheet3.xml",lambda x:x.replace(b"<is>",b"<f>1+2</f><is>",1)),
+            modify("xl/_rels/workbook.xml.rels",lambda x:x.replace(b'Target="worksheets/sheet2.xml"',b'Target="worksheets/sheet1.xml"')),
             modify("xl/_rels/workbook.xml.rels",lambda x:x.replace(b'Target="worksheets/sheet1.xml"',b'Target="https://example.com/a" TargetMode="External"')),
             modify("",lambda x:x,("xl/vbaProject.bin",b"macro")),
             modify("xl/worksheets/sheet1.xml",lambda x:x+b" "*270000),
             "not base64",
         ):
             with self.subTest(bad=bad[:60]),self.assertRaises(ValueError):import_workbook(bad)
+
+    def test_export_rejects_oversized_xml_and_archive(self):
+        from unittest.mock import patch
+        cells={"A1":"1"};result=evaluate_sheet(cells,[])
+        with patch("gb_backend.ai.research_workbook.MAX_XML",100):
+            with self.assertRaisesRegex(ValueError,"XML exceeds export bound"):
+                export_workbook(cells,result)
+        with patch("gb_backend.ai.research_workbook.MAX_ARCHIVE",100):
+            with self.assertRaisesRegex(ValueError,"archive exceeds export bound"):
+                export_workbook(cells,result)
