@@ -7,6 +7,7 @@ listener is not application readiness. Do not log raw exception messages.
 import argparse
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -34,6 +35,14 @@ def tcp_probe(port):
     except OSError:
         return result("critical",kind="tcp_listener",port=port,reason="unreachable")
 
+def _unique_fields(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("duplicate health response field")
+        result[key]=value
+    return result
+
+
 def market_http_probe():
     """Fixed local HTTP liveness, no redirects or arbitrary URL."""
     from http.client import HTTPConnection,HTTPException
@@ -43,7 +52,10 @@ def market_http_probe():
         conn.request("GET","/health",headers={"Connection":"close"})
         response=conn.getresponse()
         body=response.read(1025)
-        if response.status!=200 or len(body)>1024 or json.loads(body)!={"ok":True}:
+        if response.status!=200 or len(body)>1024:
+            return result("critical",kind="http_liveness",reason="unexpected_health_response")
+        health=json.loads(body,object_pairs_hook=_unique_fields)
+        if not isinstance(health,dict) or set(health)!={"ok"} or health["ok"] is not True:
             return result("critical",kind="http_liveness",reason="unexpected_health_response")
         ms=round((time.monotonic()-start)*1000)
         return result("warning" if ms>=1000 else "healthy",kind="http_liveness",latency_ms=ms)
@@ -65,10 +77,11 @@ def db_probe(pool):
 def disk_probe(directory):
     try:
         total,_,free=shutil.disk_usage(directory)
-        if total<=0:raise ValueError()
-        pct=round(100*free/total,2)
+        if type(total) is not int or type(free) is not int or total<=0 or not 0<=free<=total:
+            raise ValueError("invalid disk sample")
+        pct=100*free/total
         state="critical" if free<256*1024**2 or pct<2 else "warning" if free<1024**3 or pct<5 else "healthy"
-        return result(state,free_bytes=free,total_bytes=total,free_pct=pct)
+        return result(state,free_bytes=free,total_bytes=total,free_pct=round(pct,2))
     except (OSError,ValueError):
         return result("unavailable",reason="disk_probe_unavailable")
 
@@ -96,20 +109,25 @@ def memory_probe(path=Path("/proc/meminfo")):
             for line in f:
                 name,sep,value=line.partition(":")
                 if sep and name in ("MemTotal","MemAvailable"):
-                    values[name]=int(value.split()[0])*1024
+                    parts=value.split()
+                    if name in values or len(parts)!=2 or parts[1]!="kB" or not parts[0].isascii() or not parts[0].isdigit():
+                        raise ValueError("invalid memory sample")
+                    values[name]=int(parts[0])*1024
         total,free=values["MemTotal"],values["MemAvailable"]
         if not 0<=free<=total or total<=0:raise ValueError()
-        pct=round(100*free/total,2)
+        pct=100*free/total
         return result("critical" if pct<3 else "warning" if pct<10 else "healthy",
-                      available_bytes=free,total_bytes=total,available_pct=pct,kind="host_memory")
+                      available_bytes=free,total_bytes=total,available_pct=round(pct,2),kind="host_memory")
     except (OSError,ValueError,KeyError,IndexError):
         return result("unavailable",reason="memory_probe_unavailable")
 
 def load_probe():
     try:
-        load=round(os.getloadavg()[0],2);cpus=os.cpu_count() or 1
-        return result("warning" if load>cpus*2 else "healthy",load_1m=load,logical_cpus=cpus,kind="host_load")
-    except (OSError,AttributeError):
+        load=os.getloadavg()[0];cpus=os.cpu_count() or 1
+        if type(load) not in (int,float) or not math.isfinite(load) or load<0 or type(cpus) is not int or cpus<1:
+            raise ValueError("invalid host load sample")
+        return result("warning" if load>cpus*2 else "healthy",load_1m=round(load,2),logical_cpus=cpus,kind="host_load")
+    except (OSError,AttributeError,ValueError,TypeError):
         return result("unavailable",reason="load_probe_unavailable")
 
 def collect(identity,market,directory,desk_port=8443):
@@ -118,18 +136,28 @@ def collect(identity,market,directory,desk_port=8443):
                 memory=memory_probe(),load=load_probe())
 
 def record_cycle(identity,samples):
-    if set(samples)!=set(CHECKS):raise ValueError("invalid health checks")
+    if not isinstance(samples,dict) or set(samples)!=set(CHECKS):raise ValueError("invalid health checks")
+    # Validate every result before opening a transaction. All checks in one
+    # observer cycle use the same database timestamp and history bucket.
+    prepared=[]
+    for name in CHECKS:
+        sample=samples[name]
+        if (not isinstance(sample,dict) or set(sample)!={"state","evidence"} or
+                sample["state"] not in STATES or not isinstance(sample["evidence"],dict)):
+            raise ValueError("invalid health sample")
+        evidence=json.dumps(sample["evidence"],allow_nan=False)
+        if len(evidence.encode("utf-8"))>4096:raise ValueError("health evidence exceeds bound")
+        prepared.append(dict(check=name,state=sample["state"],evidence=evidence))
     with identity.transaction() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(:key)"),dict(key=LOCK))
-        for name in CHECKS:
-            sample=samples[name];state=sample["state"]
-            if state not in STATES:raise ValueError("invalid health state")
-            p=dict(check=name,state=state,evidence=json.dumps(sample["evidence"],allow_nan=False))
-            c.execute(text("""INSERT INTO gb_identity.guardian_health(check_id,state,evidence)
-                VALUES(:check,:state,CAST(:evidence AS jsonb)) ON CONFLICT(check_id)
-                DO UPDATE SET state=EXCLUDED.state,evidence=EXCLUDED.evidence,sampled_at=clock_timestamp()"""),p)
+        sampled=c.execute(text("SELECT clock_timestamp()")).scalar_one()
+        for entry in prepared:
+            p=dict(entry,sampled=sampled);state=p["state"]
+            c.execute(text("""INSERT INTO gb_identity.guardian_health(check_id,state,evidence,sampled_at)
+                VALUES(:check,:state,CAST(:evidence AS jsonb),:sampled) ON CONFLICT(check_id)
+                DO UPDATE SET state=EXCLUDED.state,evidence=EXCLUDED.evidence,sampled_at=EXCLUDED.sampled_at"""),p)
             c.execute(text("""INSERT INTO gb_identity.guardian_samples(check_id,bucket,state,evidence)
-                VALUES(:check,date_bin(interval '5 minutes',clock_timestamp(),TIMESTAMPTZ '2000-01-01 00:00:00+00'),:state,CAST(:evidence AS jsonb))
+                VALUES(:check,date_bin(interval '5 minutes',CAST(:sampled AS timestamptz),TIMESTAMPTZ '2000-01-01 00:00:00+00'),:state,CAST(:evidence AS jsonb))
                 ON CONFLICT(check_id,bucket) DO UPDATE SET state=EXCLUDED.state,evidence=EXCLUDED.evidence"""),p)
             if state=="healthy":
                 c.execute(text("""UPDATE gb_identity.guardian_incidents SET resolved_at=clock_timestamp()
