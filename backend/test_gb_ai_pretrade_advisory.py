@@ -52,5 +52,22 @@ class Pretrade(unittest.TestCase):
             self.assertEqual(advise(bad, CTX)["verdict"], "block")
 
 
+    def test_invalid_quantity_and_stop_never_pass(self):
+        for quantity in (1.5,2**53,10**400):
+            with self.subTest(quantity=quantity):
+                self.assertEqual(advise(dict(ORDER,quantity=quantity),CTX)["verdict"],"block")
+        for side,stop in (("BUY",0),("BUY",-1),("SELL",1000)):
+            self.assertIn("stop_wrong_side",codes(advise(dict(ORDER,side=side,stop=stop),CTX)))
+
+    def test_unknown_policy_and_malformed_market_state_are_warnings(self):
+        r=advise(ORDER,dict(CTX,market_open=1,max_data_age_seconds=None,min_rr=None,daily_loss_limit=None))
+        self.assertEqual(r["verdict"],"warn")
+        self.assertFalse(r["execution_eligible"])
+        self.assertTrue({"unknown_market_state","unknown_data_age_limit","unknown_min_rr","unknown_daily_loss"}<=codes(r))
+        self.assertIn("unknown_data_age",codes(advise(ORDER,dict(CTX,data_age_seconds=-1))))
+        self.assertIn("unknown_recent_orders",codes(advise(ORDER,dict(CTX,recent_orders=[None]))))
+        self.assertEqual(advise([],CTX)["verdict"],"block")
+
+
 if __name__ == "__main__":
     unittest.main()
