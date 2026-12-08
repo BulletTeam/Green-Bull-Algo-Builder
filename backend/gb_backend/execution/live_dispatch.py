@@ -9,10 +9,11 @@ broker certification must precede any future real dispatch.
 """
 from datetime import datetime
 from decimal import Decimal, localcontext
+from types import MappingProxyType,SimpleNamespace
 from uuid import UUID,uuid4
 from desk_auth import Denied
 from groww_paper_candles import IST
-from groww_readonly import execution_binding
+from .order_intents import execution_binding
 from .execution_safety import describe,policy_blockers
 from .pg_order_lifecycle import q,read_live_attempt
 
@@ -249,13 +250,75 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
     finally:shared.GROWW_FETCH_LOCK.release()
 
 
+def _saved_execution_route(c,owner,attempt_id):
+    """Resolve only the reserved execution account, never the market-data account."""
+    attempt=read_live_attempt(c,owner,attempt_id)
+    row=q(c,"""SELECT r.execution_account_id,r.route_binding,a.provider
+        FROM gb_private.strategy_runs r JOIN gb_private.broker_accounts a
+        ON a.owner_id=r.owner_id AND a.account_id=r.execution_account_id
+        WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'
+        """,u=owner,r=attempt["run_id"]).mappings().first()
+    if row is None or row["execution_account_id"]!=attempt["account_id"]:
+        raise Denied("execution_account_changed")
+    binding=row["route_binding"]
+    providers=binding.get("providers") if isinstance(binding,dict) else None
+    provider=row["provider"]
+    if (not isinstance(providers,dict) or not isinstance(provider,str)
+            or providers.get("execution_account_id")!=provider
+            or binding.get("execution_account_id")!=str(attempt["account_id"])):
+        raise Denied("execution_route_changed")
+    return attempt["account_id"],provider
+
+
+def _groww_active_adapter(auth,owner,attempt_id):
+    """Wire operations and existing provider-specific proof checks only."""
+    from .pg_order_lifecycle import require_active_live_run
+
+    def permit_cancel(c,now):
+        attempt=read_live_attempt(c,owner,attempt_id)
+        require_active_live_run(c,owner,attempt["run_id"])
+
+    return SimpleNamespace(clock=auth.groww_sessions.clock,
+        submit=lambda u,a,t,report:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
+        cancel=lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
+        permit_submit=lambda c,n,report:_authorize_reserved_submission(c,owner,attempt_id,report,n),
+        permit_cancel=permit_cancel)
+
+
+# A read-only integration or a transport implementation is not certification.
+# Adding a provider here requires a separately reviewed live adapter; the
+# user-selected route provides identity, never a way to modify this registry.
+_ACTIVE_EXECUTION_ADAPTERS=MappingProxyType({"groww":_groww_active_adapter})
+
+
+def _select_active_execution_adapter(auth,owner,attempt_id):
+    with auth.paper_worker_workspace(owner) as c:
+        route=_saved_execution_route(c,owner,attempt_id)
+    factory=_ACTIVE_EXECUTION_ADAPTERS.get(route[1])
+    if factory is None:raise Denied("live_provider_not_certified")
+    return route,factory(auth,owner,attempt_id)
+
+
+def _require_same_execution_route(c,owner,attempt_id,route):
+    if _saved_execution_route(c,owner,attempt_id)!=route:
+        raise Denied("execution_route_changed")
+
+
 def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,report=None):
-    """Active-run dispatch through the existing one-shot journal."""
+    """One durable submit lifecycle for the selected execution adapter."""
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
-    return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
-        auth.groww_sessions.clock,authorize=lambda c,n:_authorize_reserved_submission(c,owner,attempt_id,report,n))
+    route,adapter=_select_active_execution_adapter(auth,owner,attempt_id)
+
+    def authorize(c,now):
+        _require_same_execution_route(c,owner,attempt_id,route)
+        adapter.permit_submit(c,now,report)
+
+    def submit(u,a,t):
+        if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+        return adapter.submit(u,a,t,report)
+
+    return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,submit,adapter.clock,authorize=authorize)
 
 
 def _write_cancel_journal(c,owner,run_id,prior,updated):
@@ -370,10 +433,15 @@ def cancel_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,pu
     """Cancel only an active run's observed open order."""
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
-    from .pg_order_lifecycle import require_active_live_run
+    route,adapter=_select_active_execution_adapter(auth,owner,attempt_id)
+
     def authorize(c,now):
-        attempt=read_live_attempt(c,owner,attempt_id)
-        require_active_live_run(c,owner,attempt["run_id"])
-    return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
-        auth.groww_sessions.clock,purpose=purpose,authorize=authorize)
+        _require_same_execution_route(c,owner,attempt_id,route)
+        adapter.permit_cancel(c,now)
+
+    def cancel(u,a,t):
+        if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+        return adapter.cancel(u,a,t)
+
+    return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,cancel,adapter.clock,
+        purpose=purpose,authorize=authorize)

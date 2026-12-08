@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
 from execution_safety import describe,policy_blockers
-from order_intents import apply_order_transition
+from order_intents import apply_order_transition,execution_binding
 from priority_order_worker import Intent,SimulationEvent
 
 def q(c,s,/,**p):return c.execute(text(s),p)
@@ -94,7 +94,6 @@ def _observed_scope(c,owner,binding_id):
 
 
 def bind_observed_order(c,owner,account,binding_id,expected,*,expected_provider="groww"):
-    from groww_readonly import execution_binding
     if not isinstance(account,UUID):raise ValueError("invalid observed order account")
     _observed_scope(c,owner,binding_id)
     expected=execution_binding(expected)
@@ -322,7 +321,6 @@ def finish_active_live_stop(c,owner,run_id,now):
 
 
 def _original_terms(expected):
-    from groww_readonly import execution_binding
     if not isinstance(expected,dict) or "order_id" in expected:
         raise ValueError("original reference terms required")
     return {k:x for k,x in execution_binding(dict(expected,order_id="UNRESOLVED")).items()
