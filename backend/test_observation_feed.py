@@ -41,3 +41,14 @@ class Tests(unittest.TestCase):
             c=ObservationCandles('groww_sdk_snapshot','nse_cm','2885',i)
             c.push(self.s.normalize(snap(T+i,100+i),T+i)[0]);self.assertEqual(c.snapshot()['interval_ms'],i*1000)
         with self.assertRaises(ValueError):ObservationCandles('s','e','t',True)
+
+    def test_snapshot_receipt_clock_must_not_regress(self):
+        self.s.normalize(snap(T),T+100)
+        with self.assertRaisesRegex(ValueError,'clock regressed'):
+            self.s.normalize(snap(T+1,101),T+50)
+        self.assertEqual(self.s.normalize(snap(T+1,101),T+101)[0]['ltp'],'101')
+
+    def test_bad_subscription_types_raise_value_error(self):
+        for key in ('exchange','segment','exchange_token'):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                GrowwLtpSnapshots([dict(I,**{key:[]})])
