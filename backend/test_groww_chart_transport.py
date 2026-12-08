@@ -19,6 +19,11 @@ def ended(pipe,*args):
     _send(pipe,'verified');_send(pipe,'ended')
 
 
+def silent_end(pipe,*args):
+    _send(pipe,'verified')
+    pipe.close()
+
+
 def bad_after_verification(pipe,*args):
     _send(pipe,'verified');_send(pipe,'failed')
 
@@ -85,5 +90,17 @@ class Tests(unittest.TestCase):
         for kwargs in ({'seconds':1},{'startup_seconds':0},{'seconds':True}):
             with self.assertRaises(ValueError):chart_factory('fake','FIXTURE',**kwargs)
         with self.assertRaises(ValueError):chart_factory('fake','?')
+
+
+    def test_silent_child_exit_is_not_a_reconnect_signal(self):
+        inbox=Inbox();close=chart_factory('fake','FIXTURE',child=silent_end)(inbox)
+        try:
+            self.assertTrue(inbox.failed.wait(2));self.assertFalse(inbox.retryable)
+        finally:close()
+
+    def test_cleanup_is_idempotent(self):
+        inbox=Inbox();close=chart_factory('fake','FIXTURE',child=good)(inbox)
+        close();close()
+        self.assertFalse(inbox.failed.is_set())
 
 if __name__=='__main__':unittest.main()
