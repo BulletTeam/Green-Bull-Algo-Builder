@@ -515,3 +515,74 @@ class SavedExecutionAdapterTests(unittest.TestCase):
             self.assertEqual(wire.call_args.args[1],"POST")
             self.assertTrue(wire.call_args.args[2].endswith("/quick/order/rule/ms/place"))
             self.assertEqual(json.loads(wire.call_args.kwargs["data"]["jData"])["ig"],terms["reference"])
+
+
+class KotakObservationRunTests(unittest.TestCase):
+    def setUp(self):
+        self.owner,self.run,self.strategy,self.data,self.account=(uuid4() for _ in range(5))
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        self.day="2026-12-09"
+        self.route=dict(data_mode="own",data_account_id=str(self.data),backup_account_id=None,
+            execution_account_id=str(self.account),revision=3,source_role="primary",scope="saved_default",
+            live_orders_enabled=False,providers=dict(data_account_id="groww",execution_account_id="kotak"))
+
+    def test_kotak_registration_is_stopped_and_never_enables_an_order(self):
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        writes=[]
+        actual="kotak"
+        def query(c,sql,/,**p):
+            self.assertEqual(p["u"],self.owner)
+            if "SELECT provider" in sql:
+                return SimpleNamespace(scalar=lambda:"groww" if p["a"]==self.data else actual)
+            if "SELECT strategy_id" in sql:
+                return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:None))
+            self.assertIn("INSERT INTO gb_private.strategy_runs",sql)
+            writes.append(p)
+
+        def register(active):
+            return ledger.register_live_observation_run(None,self.owner,self.run,strategy_id=self.strategy,
+                strategy_revision="a"*64,dataset_digest="b"*64,instrument="N50",name="fixture",
+                route=self.route,session_day=self.day,active=active)
+
+        with patch.object(ledger,"q",side_effect=query),patch.object(ledger,"_observed_scope"):
+            snapshot=register(False)
+            self.assertEqual(snapshot["source"],"live_observation_only")
+            self.assertFalse(snapshot["execution_eligible"])
+            self.assertFalse(snapshot["live_orders_enabled"])
+            self.assertEqual((writes[0]["status"],writes[0]["stop"]),("interrupted",True))
+            with self.assertRaisesRegex(ValueError,"unsupported execution account"):
+                register(True)
+            actual="groww"
+            with self.assertRaisesRegex(ValueError,"unsupported execution account"):
+                register(False)
+            self.assertEqual(len(writes),1)
+
+    def test_kotak_preview_never_reads_or_reconciles_through_groww(self):
+        from gb_backend.execution import live_reconciliation as worker,pg_order_lifecycle as ledger
+        @contextmanager
+        def scope(actor):
+            self.assertEqual(actor,self.owner)
+            yield "workspace"
+        auth=SimpleNamespace(paper_worker_workspace=scope,
+            groww_sessions=SimpleNamespace(clock=lambda:self.now),live_execution_preflight=True,
+            read_saved_execution_preflight=Mock(),reconcile_saved_live_attempt=Mock())
+        row=dict(route_binding=self.route)
+        state=dict(account_id=str(self.account),session_day=self.day,pending_bindings=[])
+        fence=(1,"stable")
+        with patch.object(worker,"_saved_market_scope",return_value=(row,{},state,fence)),patch.object(
+                worker,"prepare_saved_live_bundle",return_value=({},fence,worker._minute(self.now))),patch.object(
+                worker,"reserve_next_saved_live_action",return_value={
+                    "state":"fresh_execution_limit_required","candidate":{"side":"buy"}}) as preview,patch.object(
+                ledger,"record_live_review_checkpoint",return_value=True) as checkpoint:
+            result=worker.supervise_saved_live_run(auth,self.owner,self.run)
+            self.assertEqual(result["state"],"kotak_candidate_needs_execution_preflight")
+            self.assertEqual(result["candidate_count"],1)
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertNotIn("limit_evidence",preview.call_args.kwargs)
+            self.assertEqual(checkpoint.call_args.args[-1]["candidates"],[{}])
+            state["pending_bindings"]=[str(uuid4())]
+            self.assertEqual(worker.supervise_saved_live_run(auth,self.owner,self.run)["state"],
+                "kotak_read_only_pending_reconciliation")
+        auth.read_saved_execution_preflight.assert_not_called()
+        auth.reconcile_saved_live_attempt.assert_not_called()
