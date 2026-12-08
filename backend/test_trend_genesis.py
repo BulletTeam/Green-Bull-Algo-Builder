@@ -87,6 +87,27 @@ class TrendGenesisTests(unittest.TestCase):
         b[:,:7]=np.nan
         self.assertEqual(g._distance(a,b),(None,23))
 
+    def test_indicator_precision_and_acquisition_validation(self):
+        row=history([100])[0]
+        for bad in (dict(row,fetched_at=None),dict(row,fetched_at="invalid"),
+                    {k:v for k,v in row.items() if k!="fetched_at"},
+                    dict(row,volume="9223372036854775808"),
+                    dict(row,open="1e-20",high="1e-20",low="1e-20",close="1e-20")):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                g.validate([bad])
+        g.validate([dict(row,volume="9223372036854775807")])
+
+    def test_invalid_indicator_shape_is_rejected(self):
+        from unittest.mock import patch
+        engine=g._engine()
+        original=engine.ma_calc
+        def invalid(values,typ,n):
+            return original(values,typ,n)[:-1] if typ=="sma" and n==10 else original(values,typ,n)
+        with patch.object(engine,"ma_calc",side_effect=invalid):
+            # Other engine functions retain the exact shared implementation.
+            with self.assertRaises(ValueError):
+                g.channels(history([100+i for i in range(120)]),engine)
+
     def test_validation_and_boundaries(self):
         rows=history([100]*121)
         for bad in (rows[::-1],rows[:120]+[rows[119]],history([100]*1001),
