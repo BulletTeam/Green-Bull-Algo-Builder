@@ -157,22 +157,52 @@ def load_official_calendar(pool,raw,*,today=None,check=lambda:None):
     return results
 
 
-def main():
+def load_equity_events(pool,path,isins,*,check=lambda:None):
+    """Import explicit existing equity-cache instruments, never invent source rows."""
+    from sqlalchemy import text
+    from gb_backend.database.reference_event_store import ingest_equity_events
+    if pool.service!='ingest':raise ValueError('ingest service required')
+    if not isinstance(isins,(list,tuple)) or not 1<=len(isins)<=25:
+        raise ValueError('select 1 to 25 ISINs')
+    if any(not isinstance(i,str) or not re.fullmatch(r'[A-Z0-9]{12}',i) for i in isins) or len(set(isins))!=len(isins):
+        raise ValueError('invalid or duplicate ISIN')
+    check()
+    with pool.transaction() as c:
+        ready=c.execute(text("""SELECT to_regclass('gb_market.equity_event_imports') IS NOT NULL
+            AND to_regclass('gb_market.equity_event_observations') IS NOT NULL""")).scalar_one()
+        if not ready:raise RuntimeError('equity event schema unavailable; apply registered migration')
+    results=[]
+    for isin in isins:
+        check()
+        results.append(dict(ingest_equity_events(pool,path,isin,check=check),isin=isin))
+    return results
+
+
+def main(argv=None):
     p=argparse.ArgumentParser()
-    p.add_argument('command',choices=['actions','calendar'])
+    p.add_argument('command',choices=['actions','calendar','events'])
     p.add_argument('--file',type=Path); p.add_argument('--source')
     p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
     p.add_argument('--central',action='store_true',help='publish official source evidence directly to PostgreSQL')
     p.add_argument('--directory',type=Path);p.add_argument('--port',type=int,default=int(os.environ.get('GB_PG_PORT','5433')))
-    a=p.parse_args()
-    if a.central and a.command!='calendar':p.error('central source loader requires calendar')
+    p.add_argument('--isin',action='append',help='events: exact equity ISIN, repeat up to 25 times')
+    a=p.parse_args(argv)
+    if a.command=='events':
+        if not a.central or not a.isin or a.source or a.bundled_calendar:
+            p.error('events requires --central and --isin; no --source or bundled calendar')
+        if len(a.isin)>25 or len(set(a.isin))!=len(a.isin) or any(not re.fullmatch(r'[A-Z0-9]{12}',i) for i in a.isin):
+            p.error('events requires 1 to 25 distinct valid ISINs')
+        a.file=a.file or HOME/'gb_equity.db'
+    elif a.isin:
+        p.error('--isin is events-only')
+    if a.central and a.command not in ('calendar','events'):p.error('central source loader requires calendar or events')
     if a.bundled_calendar:
         if a.command!='calendar' or a.file or a.source:p.error('bundled calendar is an explicit calendar-only import')
         a.file=Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
     if a.file is None:p.error('--file or --bundled-calendar required')
     HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
-    raw=read_file(a.file)
+    raw=read_file(a.file) if a.command!='events' else None
     if a.central:
         from gb_backend.reliability.guardian import ingestion_guard
         from pg_provision import DEFAULT_DIR,credentials
@@ -185,7 +215,12 @@ def main():
         check()
         pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
         pool=RuntimePool('ingest',pw['ingest'],port=a.port,pool_size=1)
-        try:print(json.dumps(load_official_calendar(pool,raw,check=check),sort_keys=True))
+        try:
+            if a.command=='events':
+                result=load_equity_events(pool,a.file,a.isin,check=check)
+            else:
+                result=load_official_calendar(pool,raw,check=check)
+            print(json.dumps(result,sort_keys=True))
         finally:pool.dispose()
         return
     if a.command=='actions':
