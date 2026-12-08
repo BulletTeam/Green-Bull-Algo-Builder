@@ -7,6 +7,9 @@ risk excludes gaps, execution slippage and fees; no order is routed here.
 import math
 from fractions import Fraction
 
+# Quantities are consumed by JSON/JavaScript; larger integers cannot round-trip.
+MAX_SAFE_QUANTITY = 9007199254740991
+
 
 def _num(v, *, positive=False):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -19,10 +22,13 @@ def _num(v, *, positive=False):
         return None
 
 
-def _rounded(value, digits):
-    """Convert only display values to JSON-compatible finite floats."""
+def _rounded(value, digits, *, preserve_nonzero=False):
+    """Keep exact calculation separate from finite display conversion."""
     try:
         result = float(round(value, digits))
+        if preserve_nonzero and value and not result:
+            result = float(value)
+            if not result:return None
         return result if math.isfinite(result) else None
     except OverflowError:
         return None
@@ -39,7 +45,8 @@ def risk_reward(entry, stop, target):
     if reward <= 0:
         return {"state": "target_on_loss_side", "rr": None, "direction": direction}
     rr, risk_display, reward_display = (
-        _rounded(reward / risk, 4), _rounded(risk, 4), _rounded(reward, 4)
+        _rounded(reward / risk, 4, preserve_nonzero=True),
+        _rounded(risk, 4, preserve_nonzero=True), _rounded(reward, 4, preserve_nonzero=True)
     )
     if None in (rr, risk_display, reward_display):
         return {"state": "invalid_input", "rr": None, "direction": direction}
@@ -50,7 +57,7 @@ def risk_reward(entry, stop, target):
 def breakeven_win_rate_pct(rr):
     """Win rate at which expectancy is zero (ignores costs)."""
     r = _num(rr, positive=True)
-    return None if r is None else _rounded(100 / (1 + r), 2)
+    return None if r is None else _rounded(100 / (1 + r), 2, preserve_nonzero=True)
 
 
 def position_size(capital, risk_pct, entry, stop, lot_size=1, max_exposure_pct=None):
@@ -60,7 +67,7 @@ def position_size(capital, risk_pct, entry, stop, lot_size=1, max_exposure_pct=N
     e, s = _num(entry, positive=True), _num(stop, positive=True)
     if None in (cap, rp, e, s) or e == s or rp > 100:
         return invalid
-    if isinstance(lot_size, bool) or not isinstance(lot_size, int) or lot_size < 1:
+    if isinstance(lot_size, bool) or not isinstance(lot_size, int) or not 1 <= lot_size <= MAX_SAFE_QUANTITY:
         return invalid
     risk_amount = cap * rp / 100
     per_unit = abs(e - s)
@@ -77,9 +84,11 @@ def position_size(capital, risk_pct, entry, stop, lot_size=1, max_exposure_pct=N
         return {"state": "zero_size", "quantity": 0, "lots": 0,
                 "reason": "risk budget or exposure cap is below one lot", "capped_by": capped_by}
     qty = lots * lot_size
-    risk_display = _rounded(qty * per_unit, 2)
-    pct_display = _rounded(qty * per_unit / cap * 100, 4)
-    notional = _rounded(qty * e, 2)
+    if qty > MAX_SAFE_QUANTITY:
+        return invalid
+    risk_display = _rounded(qty * per_unit, 2, preserve_nonzero=True)
+    pct_display = _rounded(qty * per_unit / cap * 100, 4, preserve_nonzero=True)
+    notional = _rounded(qty * e, 2, preserve_nonzero=True)
     if None in (risk_display, pct_display, notional):
         return invalid
     return {"state": "ok", "quantity": qty, "lots": lots, "risk_amount": risk_display,
