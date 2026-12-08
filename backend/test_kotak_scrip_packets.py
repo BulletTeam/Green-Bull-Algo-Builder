@@ -50,4 +50,15 @@ class Tests(unittest.TestCase):
         for items in ([],['nse_cm:1']*2,['nse_cm:0'],['nse_fo:4294967296'],['other:123'],['nse_cm:1,2'],['nse_cm:01']):
             with self.assertRaises(ValueError):parse_subscriptions(items)
 
+    def test_decoder_rejects_invalid_subscription_scope_before_parsing(self):
+        scales={"nse_cm":100}
+        for requested in (None,[],set(),{("nse_cm",True)},{("other",11536)},
+                          {("nse_cm",0)},{("nse_cm",2**32)},{("nse_cm","11536")},
+                          {("nse_cm",i) for i in range(1,102)}):
+            with self.subTest(requested=requested),self.assertRaisesRegex(ValueError,"subscription_scope"):
+                decode_scrips(mini(),scales,requested,"now")
+        with self.assertRaisesRegex(ValueError,"subscription_scope"):
+            decode_scrips(mini(),scales,parse_subscriptions(["nse_cm:11536"]),"now",depth=1)
+        self.assertEqual(len(decode_scrips(mini(),scales,parse_subscriptions(["nse_cm:11536"]),"now")),1)
+
 if __name__=='__main__':unittest.main()
