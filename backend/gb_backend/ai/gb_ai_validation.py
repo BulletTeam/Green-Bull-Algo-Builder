@@ -1,6 +1,7 @@
 """GB AI v5: bounded retrospective replay, never an executable recommendation."""
 from decimal import Decimal as D, localcontext
-from instrument_research import summarize
+from .instrument_research import _validated_ohlc, MAX_BARS
+from .research_evidence import canonical
 from gb_ai_quant import cost_sensitivity
 
 RULE = 'v5_sma20_50_v4_kaufman14_v1'
@@ -21,24 +22,45 @@ def _signal(closes):
     return sum(closes[-20:])/20 > sum(closes[-50:])/50 and er >= D('0.30'), er
 
 
+def validated_replay_history(rows,limit=MAX_BARS):
+    if not isinstance(rows,(list,tuple)) or len(rows)>limit:
+        raise ValueError('invalid replay history bound')
+    closes=[];opens=[]
+    for start in range(0,len(rows),MAX_BARS):
+        chunk=rows[start:start+MAX_BARS]
+        c,h,l=_validated_ohlc(chunk)
+        if start and chunk[0]['day']<=rows[start-1]['day']:
+            raise ValueError('invalid replay chronology')
+        if any(v<D('1e-8') for series in (c,h,l) for v in series):
+            raise ValueError('replay price outside precision bounds')
+        closes.extend(c);opens.extend(D(str(r['open'])) for r in chunk)
+    return closes,opens
+
+
+def history_digest(rows):
+    return canonical([{k:str(row[k]) if row.get(k) is not None else None
+                       for k in ('day','open','high','low','close','fetched_at','price_basis')} for row in rows])[1]
+
+
 def current_rule(rows):
-    summarize(rows)
+    closes,_=validated_replay_history(rows)
     if len(rows) < WARMUP:
         return None
     with localcontext() as ctx:
         ctx.prec = 40
-        bullish, er = _signal([D(str(r['close'])) for r in rows])
+        bullish, er = _signal(closes)
         return dict(rule=RULE, signal='long' if bullish else 'cash', as_of=rows[-1]['day'],
-                    efficiency_ratio14=format(er.quantize(D('0.0001')), 'f'))
+                    efficiency_ratio14=format(er.quantize(D('0.0001')), 'f'),
+                    observation_sha256=history_digest(rows),live=False,execution_eligible=False)
 
 
 def replay(rows):
-    summarize(rows)  # Exact same bounded OHLC/date validation as research.
+    closes,opens=validated_replay_history(rows)
     result = dict(rule=RULE, status='insufficient_history', live=False,
                   execution_eligible=False, point_in_time_verified=False,
                   cost_bps_per_side=10, horizon_observations=HORIZON,
                   warmup_observations=WARMUP, sample_count=0, active_count=0,
-                  metrics=None, periods=[], cost_sensitivity=[], limitations=[
+                  metrics=None, periods=[], cost_sensitivity=[], observation_sha256=history_digest(rows), limitations=[
                       'Retrospective fixed-rule replay, not historical AI model predictions.',
                       'Latest stored revisions; point-in-time data, corporate actions and session coverage unverified.',
                       'Next observed open to open; illustrative costs, no fill or liquidity guarantee.',
@@ -48,13 +70,12 @@ def replay(rows):
         return result
     with localcontext() as ctx:
         ctx.prec = 40
-        closes = [D(str(r['close'])) for r in rows]
-        opens = [D(str(r['open'])) for r in rows]
         strategy = benchmark = peak = D(1)
         maxdd = D(0)
         wins = active = 0
         fills = []
         def fmt(v):
+            if abs(v)>D('1e18'):raise ValueError('replay magnitude outside display bounds')
             return format(v.quantize(D('0.0001')), 'f')
         for entry in range(WARMUP, len(rows)-HORIZON, HORIZON):
             exit_ = entry+HORIZON
@@ -71,6 +92,7 @@ def replay(rows):
             wins += int(bullish and factor>1)
             result['periods'].append(dict(signal_day=rows[entry-1]['day'],entry_day=rows[entry]['day'],
                                           exit_day=rows[exit_]['day'],signal='long' if bullish else 'cash',
+                                          signal_observation_sha256=history_digest(rows[:entry]),
                                           efficiency_ratio14=fmt(er),net_return_pct=fmt((actual-1)*100),
                                           benchmark_return_pct=fmt((factor-1)*100),
                                           strategy_index=fmt(strategy*100),benchmark_index=fmt(benchmark*100)))
