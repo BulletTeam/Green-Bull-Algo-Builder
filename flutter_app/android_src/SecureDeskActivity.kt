@@ -40,18 +40,28 @@ class SecureDeskActivity : Activity() {
         pendingDraft = intent.getStringExtra(DRAFT_EXTRA)?.takeIf { it.toByteArray(Charsets.UTF_8).size <= 132000 }
         setIntent(Intent())
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val controls = LinearLayout(this)
-        controls.addView(Button(this).apply { text = "ফিরুন"; setOnClickListener { finish() } })
-        controls.addView(Button(this).apply { text = "আবার লোড"; setOnClickListener {
-            notice.text = ""; web.loadUrl(home)
-        } })
-        root.addView(controls)
+        root.setBackgroundColor(android.graphics.Color.rgb(7, 20, 14))
+        // The authenticated web UI owns navigation. Native recovery controls
+        // occupy space only on errors, never above a healthy dashboard.
+        notice = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            visibility = android.view.View.GONE
+        }
+        val retry = Button(this).apply {
+            text = "Retry secure connection"
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                notice.visibility = android.view.View.GONE
+                visibility = android.view.View.GONE
+                web.loadUrl(home)
+            }
+        }
+        root.addView(notice)
+        root.addView(retry)
         if (pendingDraft != null) root.addView(Button(this).apply {
             text = "Review Builder draft after sign-in"
             setOnClickListener { reviewDraft(this) }
         })
-        notice = TextView(this)
-        root.addView(notice)
         web = WebView(this)
         web.settings.apply {
             javaScriptEnabled = true
@@ -77,15 +87,24 @@ class SecureDeskActivity : Activity() {
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
-                notice.text = "TLS certificate যাচাই হয়নি। সঠিক certificate ও trusted CA দিয়ে HTTPS Desk চালু করুন।"
+                showNotice("TLS certificate যাচাই হয়নি। সঠিক certificate ও trusted CA দিয়ে HTTPS Desk চালু করুন।")
+                retry.visibility = android.view.View.VISIBLE
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) notice.text = "HTTPS Desk (8443) unavailable. Termux service ও certificate পরীক্ষা করুন।"
+                if (request.isForMainFrame) {
+                    showNotice("HTTPS Desk (8443) unavailable. Termux service ও certificate পরীক্ষা করুন।")
+                    retry.visibility = android.view.View.VISIBLE
+                }
             }
         }
         root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         web.loadUrl(home)
+    }
+
+    private fun showNotice(message: String) {
+        notice.text = message
+        notice.visibility = android.view.View.VISIBLE
     }
 
     private fun reviewDraft(button: Button) {
@@ -100,14 +119,14 @@ class SecureDeskActivity : Activity() {
             if (status == "staged") {
                 pendingDraft = null
                 button.visibility = android.view.View.GONE
-                notice.text = "Review the strategy and save it to your signed-in Library."
+                showNotice("Review the strategy and save it to your signed-in Library.")
             } else {
                 button.isEnabled = true
-                notice.text = when (status) {
+                showNotice(when (status) {
                     "authentication_required" -> "Sign in, then press Review Builder draft."
                     "busy" -> "Review or discard the existing Library draft first."
                     else -> "Draft unavailable. Retry after loading the Secure Desk."
-                }
+                })
             }
         }
     }
