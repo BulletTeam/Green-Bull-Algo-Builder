@@ -1262,12 +1262,20 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     cap_eff = _cap_eff(bt_tr, cap)
     base_dd_tr = abs(calc_stats(bt_tr, cap)["dd"])
 
+    score_cache = {}
+
     def tscore(trs):
-        """শুধু TRAIN-ভিত্তিক Q-স্কোর: Net ÷ (CVaR95·√Nd + 0.5|DD| + 0.02·Cap_eff) × (0.5+0.5·SegPos) × Φ_skew; লক্ষ্য/DD-সীমা অনুযায়ী ওজনযুক্ত"""
+        """Memoize each immutable backtest trade-list's TRAIN score for this analysis."""
+        key = id(trs)
+        if key in score_cache:
+            return score_cache[key][1]
         tr = TR(trs)
-        if len(tr) < max(10, int(0.55 * len(bt_tr))):
-            return None
-        return _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        value = None
+        if len(tr) >= max(10, int(0.55 * len(bt_tr))):
+            value = _qscore_train(tr, cap, cap_eff, train_days, seg_pos_tr(tr), REQ, base_dd_tr)
+        # Keep the list alive to prevent id reuse. Scope is one advisor run.
+        score_cache[key] = (trs, value)
+        return value
 
     st_b = lambda trs: calc_stats(trs, cap)
     base_ts = tscore(bt)
@@ -1987,6 +1995,7 @@ def _advise_core(D, raw, opts, progress=None, v4=False):
     out["profiles"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in profiles]
     out["runs"] = len(seen_trials)
     out["computed_runs"] = computed_runs[0]
+    out["unique_train_scores"] = len(score_cache)
     out["analysis_scope"] = {"kind": "single_case", "case_index": ci,
                              "active_case_count": len(on_cases),
                              "observed_session_count": len(all_days),
