@@ -66,8 +66,11 @@ def scope_days(first,last,today=None):
 
 
 def observation_stamp(value,now=None):
+    if not isinstance(value,str) or not 20<=len(value)<=64:raise ValueError("invalid acquisition timestamp")
+    clock=now if now is not None else datetime.now(timezone.utc)
+    if not isinstance(clock,datetime) or clock.utcoffset() is None:raise ValueError("aware acquisition clock required")
     v=datetime.fromisoformat(value)
-    if v.utcoffset() is None or v>(now or datetime.now(timezone.utc)):
+    if v.utcoffset() is None or v>clock:
         raise ValueError("invalid acquisition timestamp")
     return v.astimezone(timezone.utc).isoformat()
 
@@ -151,6 +154,14 @@ def calendar_plan(path,first,last,*,today=None):
                 observations=observations)
 
 
+def unique_fields(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("duplicate reference field")
+        result[key]=value
+    return result
+
+
 def action_row(report,event,url,observed,symbol,series,ex,record,purpose,tags,raw,*,now=None):
     hash_text(report);hash_text(event)
     url=checked_url(url,"NSE")
@@ -160,7 +171,7 @@ def action_row(report,event,url,observed,symbol,series,ex,record,purpose,tags,ra
     ex,record=checked_day(ex,True),checked_day(record,True)
     strict_text(purpose,4096);strict_text(raw,16384)
     if sha256(raw.encode()).hexdigest()!=event:raise ValueError("action payload digest mismatch")
-    payload=json.loads(raw)
+    payload=json.loads(raw,object_pairs_hook=unique_fields)
     if not isinstance(payload,dict) or not all(isinstance(v,str) for v in payload.values()):
         raise ValueError("invalid raw action payload")
     if (payload.get("SYMBOL"),payload.get("SERIES"),payload.get("PURPOSE"))!=(symbol,series,purpose):
@@ -313,8 +324,28 @@ def universe_plan(path,after=None,limit=250,*,now=None):
                 next=list(rows[-1][:2]) if more else None)
 
 
+def validate_page_scope(plan,keys,cursor_fn):
+    scope=plan["scope"]
+    if not isinstance(scope,dict) or set(scope)!={"after","limit"}:
+        raise ValueError("invalid reference page scope")
+    limit=scope["limit"]
+    if type(limit) is not int or not 1<=limit<=1000 or len(keys)>limit:
+        raise ValueError("invalid reference page size")
+    after=cursor_fn(scope["after"])
+    previous=after
+    for key in keys:
+        if key<=previous:raise ValueError("reference page outside cursor or unordered")
+        previous=key
+    nxt=plan.get("next")
+    if nxt is not None and (len(keys)!=limit or cursor_fn(nxt)!=previous):
+        raise ValueError("invalid reference next cursor")
+
+
 def report(plan):
-    if plan["kind"] not in ("calendar","actions","universe") or len(plan["observations"])>MAX_ROWS:
+    if (not isinstance(plan,dict) or type(plan.get("version")) is not int or plan["version"]!=1
+            or plan.get("kind") not in ("calendar","actions","universe")
+            or not isinstance(plan.get("observations"),list) or len(plan["observations"])>MAX_ROWS
+            or not isinstance(plan.get("scope"),dict)):
         raise ValueError("invalid reference plan")
     return dict(sha256=digest(plan),kind=plan["kind"],source=plan["source"],
                 scope=plan["scope"],observations=len(plan["observations"]),next=plan.get("next"),
