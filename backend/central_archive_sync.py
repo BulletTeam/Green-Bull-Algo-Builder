@@ -48,6 +48,18 @@ def bounded_int(v,lo,hi):
     return v
 
 
+def _unique_fields(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("duplicate worker state field")
+        result[key]=value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite worker state value")
+
+
 def read_private(path,default=None):
     path=Path(path)
     try:fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
@@ -60,7 +72,7 @@ def read_private(path,default=None):
             fd=-1
             raw=f.read(MAX_CHECKPOINT+1)
         if len(raw)>MAX_CHECKPOINT:raise ValueError("oversized worker state")
-        result=json.loads(raw)
+        result=json.loads(raw,object_pairs_hook=_unique_fields,parse_constant=_reject_constant)
         if not isinstance(result,dict):raise ValueError("invalid worker state")
         return result
     finally:
@@ -99,7 +111,7 @@ def worker_lock(path,*,legacy_readable=False):
 
 
 def config(raw,today):
-    if not isinstance(raw,dict) or set(raw)!={"version","first","datasets","reserve_bytes","steps_per_cycle"} or raw["version"]!=1:
+    if not isinstance(raw,dict) or set(raw)!={"version","first","datasets","reserve_bytes","steps_per_cycle"} or type(raw["version"]) is not int or raw["version"]!=1:
         raise ValueError("invalid archive sync configuration")
     first=iso(raw["first"])
     if first>=today or first<date(1990,1,1):
@@ -128,7 +140,7 @@ def previous_settings(settings):
 
 def validate_state(state,settings):
     if state is None:return initial_state(settings)
-    if not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"} or state["version"]!=1:
+    if not isinstance(state,dict) or set(state)!={"version","settings_digest","next_lane","lanes"} or type(state["version"]) is not int or state["version"]!=1:
         raise ValueError("invalid checkpoint")
     if state["settings_digest"]!=reference_plans.digest(settings):
         # The one supported configuration extension retains all old lane
@@ -148,6 +160,8 @@ def validate_state(state,settings):
             raise ValueError("invalid lane checkpoint")
         bounded_int(item["failures"],0,100)
         bounded_int(item["next_at"],0,2**63-1)
+        if item["last_state"] not in (None,"imported","already_imported","source_empty","source_unavailable","failed","paused","low_storage"):
+            raise ValueError("invalid lane checkpoint state")
         if item["cursor"] is not None and not isinstance(item["cursor"],dict):
             raise ValueError("invalid lane cursor")
     return state
@@ -283,7 +297,8 @@ def apply(pool,lane,plan):
     if lane in DERIVATIVE_LANES:
         info=derivative_plans.report(plan)
         result=derivative_store.apply_plan(pool,plan,info["sha256"])
-        if result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]:
+        if (result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]
+                or type(result["observations"]) is not int or result["observations"]!=info["observations"]):
             raise ValueError("derivative receipt mismatch")
         return result
     if lane=="index_minute":adapter=pg_index_minutes
@@ -294,7 +309,8 @@ def apply(pool,lane,plan):
         return dict(state="source_empty",observations=0,sha256=info["sha256"])
     run=reference_store.apply_reference if adapter is reference_plans else adapter.apply_plan
     result=run(pool,plan,info["sha256"])
-    if result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]:
+    if (result["state"] not in ("imported","already_imported") or result["sha256"]!=info["sha256"]
+            or type(result["observations"]) is not int or result["observations"]!=info["observations"]):
         raise ValueError("canonical importer receipt mismatch")
     return result
 
@@ -329,6 +345,20 @@ def restore_checkpoint(pool,settings):
                 if checkpoint is not None:
                     checkpoint=validate_state(checkpoint,previous)
     return validate_state(checkpoint,settings)
+
+
+def checked_result(result):
+    if not isinstance(result,dict) or result.get("state") not in (
+            "imported","already_imported","source_empty","source_unavailable","failed","paused","low_storage"):
+        raise ValueError("invalid archive import state")
+    count=bounded_int(result.get("observations"),0,2**63-1)
+    checksum=result.get("sha256")
+    if checksum is not None:reference_plans.hash_text(checksum)
+    if result["state"] in ("imported","already_imported"):
+        if checksum is None:raise ValueError("import receipt requires digest")
+    elif count!=0:
+        raise ValueError("non-successful receipt cannot certify observations")
+    return result
 
 
 def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
@@ -370,7 +400,9 @@ def cycle(home,pool,settings,state,path,*,clock=now,free=None,paused=None,
                 stop=ingestion_guard(home,settings["reserve_bytes"],free=free,paused=paused)
                 if stop:
                     result=dict(state=stop,observations=0,sha256=None);nxt=cursor
-                else:result=apply_fn(pool,lane,plan)
+                else:result=checked_result(apply_fn(pool,lane,plan))
+                if result["state"] in ("failed","source_unavailable","paused","low_storage"):
+                    nxt=cursor
         except FileNotFoundError:
             result=dict(state="source_unavailable",observations=0,sha256=None);error="source_missing";nxt=cursor
         except Exception as exc:
