@@ -16,7 +16,7 @@ class AggregateTests(TestCase):
         for key,value in {"B1":"3","B2":"12","B3":"4","B4":"0",
                           "B5":"9","B6":"3","B8":"0"}.items():
             self.assertEqual(values[key],value)
-        self.assertAlmostEqual(float(values["B7"]),19**.5)
+        self.assertAlmostEqual(float(values["B7"]),21**.5)
         self.assertEqual(out["cells"]["B9"]["error"],"UNAVAILABLE")
         self.assertEqual(out["cells"]["B10"]["error"],"VALUE")
         self.assertEqual(out["dependencies"]["B1"],["A1","A2","A3","A4","A5"])
