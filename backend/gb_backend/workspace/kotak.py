@@ -14,6 +14,57 @@ from .shared import (
 
 
 class KotakMixin:
+    def review_bound_kotak_candidate(self,owner,account_id,*,observations,catalog,terms,policy,clock=None):
+        """Trusted worker only: read-only review for an exact saved Kotak account.
+
+        No browser credentials, no silent login or renewal, and no order
+        permission. Persisted account ownership and the leased session must
+        remain unchanged throughout the broker reads.
+        """
+        from datetime import datetime,timezone
+        from uuid import UUID
+        import requests
+        from gb_backend.execution.kotak_readiness import review_flat_limit_candidate
+        if not isinstance(owner,UUID) or not isinstance(account_id,UUID):
+            raise ValueError("trusted Kotak execution account required")
+        if self.broker_key is None:raise Denied("broker_vault_unavailable")
+
+        def binding():
+            with self.paper_worker_workspace(owner) as c:
+                row=q(c,"""SELECT a.canonical_account_id,v.envelope
+                    FROM gb_private.broker_accounts a JOIN gb_private.broker_credentials v
+                    ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                    WHERE a.owner_id=:u AND a.account_id=:a AND a.provider='kotak'""",
+                    u=owner,a=account_id).mappings().first()
+                if row is None or row["envelope"] is None:raise Denied("connect_saved_broker_first")
+                return row["canonical_account_id"],bytes(row["envelope"])
+
+        if not shared.KOTAK_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+        try:
+            ucc,envelope=binding()
+            lease=self.kotak_sessions.borrow_verified_worker(owner,account_id,envelope)
+            try:consumer=decrypt_token(self.broker_key,owner,account_id,"kotak",envelope)
+            except (ValueError,KeyError):raise Denied("broker_vault_unavailable") from None
+            with requests.Session() as session:
+                session.trust_env=False
+
+                def verify(client,base,headers,account):
+                    return (client is session and base==lease.base and account==ucc
+                            and all(headers.get(k)==lease.headers.get(k) for k in ("Auth","Sid"))
+                            and binding()==(ucc,envelope)
+                            and self.kotak_sessions.verified_worker_valid(owner,account_id,envelope,lease))
+
+                result=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
+                    account_id=account_id,account_ucc=ucc,observations=observations,catalog=catalog,
+                    terms=terms,policy=policy,verify_account=verify,
+                    clock=clock or (lambda:datetime.now(timezone.utc)))
+                if not verify(session,lease.base,lease.headers,ucc):raise Denied("stale_or_missing")
+            return dict(result,broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
+        except NeoError as exc:
+            raise Denied("kotak_"+str(exc)) from None
+        finally:
+            shared.KOTAK_FETCH_LOCK.release()
+
     def kotak_snapshot(self,token,b):
         return self._kotak_snapshot(token,b,"once")
 
