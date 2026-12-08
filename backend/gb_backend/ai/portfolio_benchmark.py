@@ -3,14 +3,16 @@
 No assumed benchmark membership, filled bars, annualization, or trading authority.
 """
 from decimal import Decimal, localcontext
-from .lab_layout import portfolio
+from .lab_layout import portfolio,selection,benchmark_selection
+from .portfolio_book import validated_close_history
 from .research_evidence import canonical
 
 
 def comparison(members, results, reference, benchmark):
-    if len(members)!=len(results):raise ValueError("portfolio evidence mismatch")
-    def history(r):
-        return {b["day"]:Decimal(b["close"]) for b in r["bars"]}
+    members,_=selection("portfolio",members,None)
+    reference=benchmark_selection("portfolio",reference)
+    if not isinstance(results,list) or len(members)!=len(results) or (benchmark is not None and reference is None):
+        raise ValueError("portfolio evidence mismatch")
     def sd(values):
         if len(values)<2:return None
         mean=sum(values)/len(values)
@@ -18,8 +20,8 @@ def comparison(members, results, reference, benchmark):
     def fmt(x):return format(x,".4f")
     with localcontext() as ctx:
         ctx.prec=40
-        histories=[history(r) for r in results]
-        if benchmark is not None:histories.append(history(benchmark))
+        histories=[validated_close_history(r,m) for m,r in zip(members,results)]
+        if benchmark is not None:histories.append(validated_close_history(benchmark,reference))
         common=sorted(set.intersection(*(set(h) for h in histories))) if members else []
         scope=set(common)
         filtered=[dict(bars=[b for b in r["bars"] if b["day"] in scope]) for r in results]
@@ -49,7 +51,12 @@ def comparison(members, results, reference, benchmark):
             coverage.append(dict(exchange=reference["exchange"],symbol=reference["symbol"],role="benchmark",
                 observations=len(benchmark["bars"]),first_day=benchmark["bars"][0]["day"] if benchmark["bars"] else None,
                 last_day=benchmark["bars"][-1]["day"] if benchmark["bars"] else None,status=benchmark.get("status")))
-        report=dict(reference=reference,state="available" if ready else "insufficient_common_observations",
+        if reference is not None and benchmark is None:
+            coverage.append(dict(exchange=reference["exchange"],symbol=reference["symbol"],role="benchmark",
+                observations=None,first_day=None,last_day=None,status="unavailable"))
+        benchmark_state=("not_selected" if reference is None else "unavailable" if benchmark is None
+                         else "available" if ready else "insufficient_common_observations")
+        report=dict(reference=reference,benchmark_state=benchmark_state,state="available" if ready else "insufficient_common_observations",
             common_days=len(common),return_pct=base["return_pct"],
             benchmark_return_pct=fmt(prior[1]-100) if ready and benchmark is not None else None,
             excess_return_pp=fmt(prior[0]-prior[1]) if ready and benchmark is not None else None,
