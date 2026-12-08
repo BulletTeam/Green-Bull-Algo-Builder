@@ -124,4 +124,66 @@ class LiveAdapterRoutingTests(unittest.TestCase):
         read.assert_not_called()
 
 
+class SharedOrderTermsTests(unittest.TestCase):
+    def setUp(self):
+        self.terms=dict(reference="GB-123456",symbol="NIFTY17DEC25000CE",exchange="NSE",
+            segment="FNO",product="MIS",side="buy",quantity=75,limit_price="100.050000",
+            session_day="2026-12-08")
+        self.ack=dict(reference=self.terms["reference"],order_id="order_123",broker_status="ACCEPTED",
+            state="awaiting_reconciliation",confirmed_fill=False,execution_eligible=False)
+
+    def test_ledger_dispatch_and_adapters_use_one_canonical_term_contract(self):
+        from gb_backend.execution import order_intents,pg_order_lifecycle
+        from gb_backend.brokers.common import native_execution
+        from groww_readonly import execution_binding as groww_binding
+        from kotak_readonly import NeoError
+
+        self.assertIs(dispatch.execution_binding,order_intents.execution_binding)
+        self.assertIs(pg_order_lifecycle.execution_binding,order_intents.execution_binding)
+        bound=dict(self.terms,order_id=self.ack["order_id"])
+        canonical=order_intents.execution_binding(bound)
+        self.assertEqual(canonical["limit_price"],"100.05")
+        for bind in (native_execution.execution_binding,groww_binding):
+            self.assertEqual(bind(bound),canonical)
+            for bad in (dict(bound,quantity=True),dict(bound,limit_price="NaN"),
+                        dict(bound,order_id="unknown / id"),dict(bound,session_day="20261208")):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(order_intents.ExecutionTermsError) as core:
+                        order_intents.execution_binding(bad)
+                    with self.assertRaises(NeoError) as wire:
+                        bind(bad)
+                    self.assertEqual(str(core.exception),str(wire.exception))
+
+    def test_acknowledgement_is_not_a_fill_or_an_execution_permit(self):
+        self.assertEqual(dispatch.normalize_ack(self.terms,self.ack),self.ack)
+        for bad in (dict(self.ack,confirmed_fill=True),dict(self.ack,execution_eligible=True),
+                    dict(self.ack,order_id="different / shape"),dict(self.ack,reference="GB-999999")):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                dispatch.normalize_ack(self.terms,bad)
+
+    def test_timeout_does_not_call_either_transport_twice(self):
+        owner,account,attempt=(uuid4() for _ in range(3))
+        for is_cancel,service,claim,outcome,projection,bound in (
+            (False,dispatch._dispatch_once,"claim_dispatch","record_dispatch_outcome",
+             "dispatch_state",self.terms),
+            (True,dispatch._cancel_once,"claim_cancel","record_cancel_outcome",
+             "read_cancel_state",dict(self.terms,order_id=self.ack["order_id"])),
+        ):
+            @contextmanager
+            def workspace(actual_owner):
+                self.assertEqual(actual_owner,owner)
+                yield "db"
+            send=Mock(side_effect=TimeoutError("ambiguous response"))
+            now=lambda:datetime(2026,12,8,5,tzinfo=timezone.utc)
+            with self.subTest(cancel=is_cancel),patch.object(dispatch,claim,side_effect=[
+                    dict(account_id=account,terms=bound),Denied("already_claimed")]),patch.object(
+                    dispatch,outcome) as persist,patch.object(dispatch,projection,return_value="unknown"):
+                self.assertEqual(service(workspace,owner,attempt,send,now),"unknown")
+                with self.assertRaisesRegex(Denied,"already_claimed"):
+                    service(workspace,owner,attempt,send,now)
+                send.assert_called_once_with(owner,account,bound)
+                persist.assert_called_once()
+                self.assertIsNone(persist.call_args.args[-1])
+
+
 if __name__=="__main__":unittest.main()
