@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from decimal import Decimal, InvalidOperation
@@ -37,8 +38,10 @@ def _normalize(row):
         if not isinstance(price,str) or len(price)>64 or not Decimal(price).is_finite() or Decimal(price)<=0:
             raise ValueError('invalid_tick_price')
     except InvalidOperation:raise ValueError('invalid_tick_price') from None
-    if 'index' in row and row['index'] not in ('Nifty 50','Nifty Bank','SENSEX'):
-        raise ValueError('invalid_index_name')
+    if 'index' in row:
+        expected={'Nifty 50':'nse_cm','Nifty Bank':'nse_cm','SENSEX':'bse_cm'}
+        if not isinstance(row['index'],str) or expected.get(row['index'])!=row['segment']:
+            raise ValueError('invalid_index_identity')
     if row.get('source','kotak_native_batch')!='kotak_native_batch':raise ValueError('invalid_tick_source')
     # Keep only approved scalar fields and numeric depth rows, never arbitrary metadata.
     for key,value in row.items():
@@ -64,7 +67,8 @@ class TickJournal:
         if type(capacity) is not int or not 1<=capacity<=MAX_EVENTS:raise ValueError('invalid_capacity')
         path=Path(path).expanduser().absolute()
         parent=path.parent
-        if parent.is_symlink() or not parent.is_dir() or parent.stat().st_mode&0o077:
+        info=parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
             raise PermissionError('private existing directory required (0700)')
         fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         os.close(fd)
@@ -107,8 +111,26 @@ class TickJournal:
     def read_after(self,seq=0,limit=1000):
         if type(seq) is not int or seq<0 or type(limit) is not int or not 1<=limit<=1000:
             raise ValueError('invalid_replay_cursor')
-        return [{'seq':n,'attempt':a,'kind':k,'payload':json.loads(p)} for n,a,k,p in
-            self.db.execute('SELECT seq,attempt,kind,payload FROM events WHERE seq>? ORDER BY seq LIMIT ?',(seq,limit))]
+        result=[];previous=seq
+        for n,a,k,p in self.db.execute('SELECT seq,attempt,kind,payload FROM events WHERE seq>? ORDER BY seq LIMIT ?',(seq,limit)):
+            if type(n) is not int or n!=previous+1 or type(a) is not int or not 1<=a<=2 or k not in STATES|{'tick'}:
+                raise ValueError('invalid_stored_event_identity')
+            if not isinstance(p,str) or len(p)>32768:
+                raise ValueError('invalid_stored_event_payload')
+            try:payload=json.loads(p)
+            except (ValueError,RecursionError):raise ValueError('invalid_stored_event_payload') from None
+            if k=='tick':
+                checked=_normalize(payload)
+                if json.dumps(checked,sort_keys=True,allow_nan=False)!=json.dumps(payload,sort_keys=True,allow_nan=False):
+                    raise ValueError('invalid_stored_tick_provenance')
+            else:
+                if (not isinstance(payload,dict) or set(payload)!={'received_at','execution_eligible'}
+                        or payload['execution_eligible'] is not False or not isinstance(payload['received_at'],str)
+                        or len(payload['received_at'])>64 or datetime.fromisoformat(payload['received_at']).utcoffset() is None):
+                    raise ValueError('invalid_stored_lifecycle')
+            result.append(dict(seq=n,attempt=a,kind=k,payload=payload))
+            previous=n
+        return result
 
     def close(self):self.db.close()
     def __enter__(self):return self
