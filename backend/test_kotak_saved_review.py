@@ -117,3 +117,83 @@ class SavedKotakReviewTests(unittest.TestCase):
                     terms=dict(exchange="NSE",symbol="GB-SYMBOL",session_day="2026-12-09"),
                     canonical_contract=dict(exchange="NSE",trading_symbol="GB-SYMBOL"),clock=lambda:when)
         read.assert_not_called()
+
+
+class KotakClaimedTransportTests(unittest.TestCase):
+    def test_fixture_order_requires_current_claim_and_independent_operator_proof(self):
+        import datetime as dt
+        from contextlib import ExitStack
+        from ipaddress import IPv4Address
+        from types import MappingProxyType
+        from uuid import uuid4
+        from gb_backend.brokers.common import native_execution
+        from gb_backend.brokers.kotak import kotak_egress
+        from gb_backend.execution import live_dispatch,live_reconciliation,pg_order_lifecycle
+        from gb_backend.workspace import kotak as workspace
+
+        owner,run,attempt,account,claim=(uuid4() for _ in range(5))
+        now=dt.datetime(2026,12,9,5,tzinfo=dt.timezone.utc)
+        terms=dict(reference="GB0123456789ABCDEF12",symbol="GB-OPTION",exchange="NSE",segment="FNO",
+            product="MIS",side="buy",quantity=50,limit_price="100.05",session_day="2026-12-09")
+        canonical=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",expiry="2026-12-10",
+            strike="25000",option_type="CE",lot_size=50,tick_size="0.05")
+        mapping=dict(canonical,provider="kotak",instrument_key="321",trading_symbol="KOTAK-OPTION",
+            freeze_quantity=500,tick_size_verified=True,master_day=terms["session_day"])
+        evidence=dict(run_id=str(run),account_id=str(account),session_day=terms["session_day"],
+            observed_at=now.isoformat(),state="review_passed",execution_eligible=False,
+            account_risk_digest="digest",risk={"blockers":[]},contract=mapping,
+            preflight=dict(reference=terms["reference"],instrument_key="321",
+                side="buy",quantity=50,limit_price="100.05"))
+        row=dict(run_id=run,account_id=account,terms=terms,contract=canonical,event_index=0)
+        risk=dict(digest="digest",policy=dict(emergency_latched=False))
+        session=Mock(trust_env=False,proxies={})
+        lease=kotak_egress.ExecutorSession("https://cis.kotaksecurities.com",
+            MappingProxyType({"Auth":"fixture","Sid":"fixture"}),
+            session,IPv4Address("8.8.8.8"),now.date(),b"fixture",b"fixture")
+        @contextmanager
+        def database(actor):
+            self.assertEqual(actor,owner)
+            yield "db"
+        cert=Mock(return_value=dict(claim_id=claim,operator_approved=True,broker_whitelist_verified=False))
+        auth=SimpleNamespace(paper_worker_workspace=database,broker_key="fixture",
+            kotak_live_execution_enabled=False,certify_kotak_live_attempt=cert)
+
+        def query(_c,sql,/,**p):
+            self.assertEqual(p["u"],owner)
+            if "broker_dispatch_claims" in sql:
+                self.assertIn("o.outcome IS NULL",sql)
+                return SimpleNamespace(scalar=lambda:now if p["claim"]==claim else None)
+            return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:
+                dict(canonical_account_id="UCC01",envelope=b"envelope")))
+
+        def send(ident=claim):
+            return workspace.submit_claimed_kotak_order(auth,owner,run,attempt,account,
+                terms,evidence,ident,session=session,lease=lease,registered_ip="8.8.8.8",clock=lambda:now)
+
+        with ExitStack() as stack:
+            for module,name,settings in (
+                (live_dispatch,"live_runtime_available",dict(return_value=True)),
+                (live_reconciliation,"_active_execution_provider",dict(return_value="kotak")),
+                (pg_order_lifecycle,"read_live_attempt",dict(return_value=row)),
+                (pg_order_lifecycle,"require_active_live_run",dict(return_value={})),
+                (pg_order_lifecycle,"read_live_run_state",dict(return_value={"pending_bindings":[str(attempt)]})),
+                (pg_order_lifecycle,"live_account_risk_scope",dict(return_value=risk)),
+                (workspace,"q",dict(side_effect=query)),
+                (workspace,"decrypt_token",dict(return_value="fixture-consumer")),
+                (kotak_egress,"recheck_bound_account_egress",dict(return_value={"configured_ip_matches":True})),
+            ):
+                stack.enter_context(patch.object(module,name,**settings))
+            wire=stack.enter_context(patch.object(native_execution,"request",return_value={"stat":"Ok","nOrdNo":"MOCK-ACK"}))
+            with self.assertRaisesRegex(Denied,"kotak_live_mutations_disabled"):send()
+            auth.kotak_live_execution_enabled=True
+            with self.assertRaisesRegex(Denied,"kotak_execution_claim_not_current"):send(uuid4())
+            with self.assertRaisesRegex(workspace.NeoError,"native_mutation_not_authorized"):send()
+            wire.assert_not_called()
+            cert.return_value["broker_whitelist_verified"]=True
+            self.assertEqual(send()["order_id"],"MOCK-ACK")
+            wire.assert_called_once()
+            self.assertEqual(wire.call_args.args[1],"POST")
+            wire.reset_mock()
+            risk["digest"]="changed"
+            with self.assertRaisesRegex(Denied,"kotak_execution_risk_changed"):send()
+            wire.assert_not_called()
