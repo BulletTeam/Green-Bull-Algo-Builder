@@ -34,6 +34,26 @@ class Contract(unittest.TestCase):
         self.assertIsNone(build_answer("take", C, "inv", dict(R, confidence=87))["confidence"])
         self.assertIsNone(build_answer("take", C, "inv", dict(R, confidence=dict(sample_size=100, wilson_low_pct=150)))["confidence"])
 
+    def test_nonfinite_and_empty_values_are_not_sourced_observations(self):
+        for value in (float("nan"),float("inf"),"",[],{},{"x":float("nan")}):
+            result=build_answer("take",[dict(C[0],value=value)],"inv",R)
+            self.assertEqual(result["verdict"],"no_view")
+        for malformed in (None,True,1,{}, "text"):
+            self.assertEqual(build_answer("take",malformed,"inv",R)["verdict"],"no_view")
+        self.assertEqual(build_answer("wait",[dict(C[0],value=0)],None,None)["verdict"],"wait")
+
+    def test_risk_and_mutable_evidence_are_not_implicitly_certified(self):
+        for risk in (True,{"confidence":R["confidence"]},dict(R,max_loss_pct=-1),
+                     dict(R,max_loss_pct=float("inf")),dict(R,max_loss_pct=True)):
+            self.assertEqual(build_answer("take",C,"inv",risk)["downgraded_because"],"take_without_risk")
+        claim=dict(C[0],value={"observations":[100]})
+        a=build_answer("take",[claim],"inv",R)
+        a["claims"][0]["value"]["observations"].append(200)
+        self.assertEqual(claim["value"]["observations"],[100])
+        self.assertFalse(a["sources_independently_verified"])
+        self.assertFalse(a["confidence_is_future_probability"])
+        self.assertFalse(a["execution_eligible"])
+
     def test_data_gaps_kept_and_cleaned(self):
         a = build_answer("wait", C, None, None, ["options OI missing", "", None])
         self.assertEqual(a["data_gaps"], ["options OI missing"])
