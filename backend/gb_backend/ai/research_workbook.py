@@ -48,10 +48,10 @@ def export_workbook(cells,calculated):
     result=[[values.get(f"{col}{row}",{}).get("value") if not values.get(f"{col}{row}",{}).get("error")
              else "#"+values[f"{col}{row}"]["error"] for col in "ABCDEF"] for row in range(1,13)]
     inputs=[[cells.get(f"{col}{row}") for col in "ABCDEF"] for row in range(1,13)]
-    provenance=[["Cell","Instrument","Field","Day","Acquired","Report ID","Evidence SHA256"]]
+    provenance=[["Cell","Instrument","Field","Day","Acquired","Report ID","Evidence SHA256","Unit"]]
     for key,refs in sorted(calculated["lineage"].items()):
         for r in refs:
-            provenance.append([key,r["exchange"]+":"+r["symbol"],r["field"],r["day"],r["fetched_at"],r.get("report_id"),r.get("evidence_sha256")])
+            provenance.append([key,r["exchange"]+":"+r["symbol"],r["field"],r["day"],r["fetched_at"],r.get("report_id"),r.get("evidence_sha256"),r.get("unit")])
     # Keep large lineage explicit in the separately downloadable JSON receipt.
     if len(provenance)>2000:raise ValueError("workbook lineage exceeds export bound")
     names=["Results","Inputs (literal)","Provenance"]
@@ -71,9 +71,11 @@ def export_workbook(cells,calculated):
         files["xl/worksheets/sheet"+str(i)+".xml"]=worksheet(rows)
     files.update({"[Content_Types].xml":bytes_xml(types),"_rels/.rels":bytes_xml(rootrels),
                   "xl/workbook.xml":bytes_xml(wb),"xl/_rels/workbook.xml.rels":bytes_xml(rels)})
+    if sum(map(len,files.values()))>MAX_XML:raise ValueError("workbook XML exceeds export bound")
     stream=io.BytesIO()
     with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as z:
         for name,data in files.items():z.writestr(name,data)
+    if stream.tell()>MAX_ARCHIVE:raise ValueError("workbook archive exceeds export bound")
     return base64.b64encode(stream.getvalue()).decode("ascii")
 
 def import_workbook(encoded):
@@ -100,14 +102,27 @@ def import_workbook(encoded):
             workbook=parse("xl/workbook.xml")
             sheets=workbook.findall(f"{{{NS}}}sheets/{{{NS}}}sheet")
             if not sheets or len(sheets)>3 or any(s.get("state","visible")!="visible" for s in sheets):raise ValueError("unsupported sheet scope")
-            # Resolve first sheet via workbook relationship, not an inferred name.
-            rid=sheets[0].get(f"{{{REL}}}id")
-            links=[r for r in parse("xl/_rels/workbook.xml.rels") if r.get("Id")==rid and r.get("Type")==REL+"/worksheet"]
-            if len(links)!=1:raise ValueError("invalid worksheet relationship")
-            target=links[0].get("Target","")
-            name=target.lstrip("/") if target.startswith("/") else "xl/"+target
-            if not re.fullmatch(r"xl/worksheets/sheet[1-3]\.xml",name):raise ValueError("invalid worksheet path")
-            root=parse(name);strings=[]
+            # Resolve every visible sheet via its exact internal relationship.
+            # Only the first sheet is imported, but formulas anywhere in the
+            # workbook violate the literal-interchange contract. The Inputs
+            # sheet of our own export contains inert inline strings, not <f>.
+            relationships=list(parse("xl/_rels/workbook.xml.rels"))
+            paths=[];roots=[]
+            for sheet in sheets:
+                rid=sheet.get(f"{{{REL}}}id")
+                links=[r for r in relationships if r.get("Id")==rid and r.get("Type")==REL+"/worksheet"]
+                if not rid or len(links)!=1:raise ValueError("invalid worksheet relationship")
+                target=links[0].get("Target","")
+                name=target.lstrip("/") if target.startswith("/") else "xl/"+target
+                if not re.fullmatch(r"xl/worksheets/sheet[1-3]\.xml",name) or name in paths:
+                    raise ValueError("invalid or duplicate worksheet path")
+                root=parse(name)
+                if root.tag!=f"{{{NS}}}worksheet" or any(node.tag.rsplit("}",1)[-1]=="f" for node in root.iter()):
+                    raise ValueError("formula or invalid worksheet")
+                paths.append(name);roots.append(root)
+            if set(paths)!={n for n in names if n.startswith("xl/worksheets/")}:
+                raise ValueError("unreferenced worksheet part")
+            root=roots[0];strings=[]
             if "xl/sharedStrings.xml" in names:
                 strings=["".join(t.text or "" for t in si.iter(f"{{{NS}}}t")) for si in parse("xl/sharedStrings.xml").findall(f"{{{NS}}}si")]
             out={};seen=set()
