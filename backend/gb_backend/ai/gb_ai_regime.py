@@ -1,50 +1,65 @@
 """Instrument-only historical regime, adapted from GB-QAI v4 equity_regime_3state."""
 from datetime import date, datetime
-from decimal import Decimal as D, localcontext
+from decimal import Decimal as D, DecimalException, localcontext
+from hashlib import sha256
+import json
 from zoneinfo import ZoneInfo
 
 MAX_REGIME_BARS = 252
 IST = ZoneInfo('Asia/Kolkata')
 
 
-def analyze(rows, today=None):
-    today = today or datetime.now(IST).date()
-    if len(rows) > MAX_REGIME_BARS:
-        raise ValueError('too many regime observations')
-    days, closes = [], []
-    missing_volume = zero_volume = gaps = jumps = 0
+def validated_observations(rows,today=None):
+    """Shared bounded regime/structure input and normalized evidence identity."""
+    if today is None:today=datetime.now(IST).date()
+    if type(today) is not date:raise ValueError('invalid research date')
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_REGIME_BARS:
+        raise ValueError('invalid regime observation bound')
+    days,closes,volumes,source=[],[],[],[]
+    missing_volume=zero_volume=gaps=jumps=0
     with localcontext() as ctx:
-        ctx.prec = 40
+        ctx.prec=40
         for row in rows:
-            day = date.fromisoformat(row['day'])
-            if day.isoformat() != row['day'] or day >= today or (days and day <= days[-1]):
+            try:
+                day=date.fromisoformat(row['day'])
+                fetched=datetime.fromisoformat(row['fetched_at'])
+                o,h,l,c=(D(str(row[k])) for k in ('open','high','low','close'))
+                v=None if row.get('volume') is None else D(str(row['volume']))
+            except (KeyError,TypeError,ValueError,AttributeError,DecimalException) as exc:
+                raise ValueError('invalid regime observation') from exc
+            if day.isoformat()!=row['day'] or day>=today or (days and day<=days[-1]):
                 raise ValueError('invalid observation date')
-            o,h,l,c = (D(str(row[k])) for k in ('open','high','low','close'))
-            if not all(v.is_finite() and D('0.00000001') <= v < D('1e12') for v in (o,h,l,c)) or l>min(o,c) or h<max(o,c):
+            if not all(x.is_finite() and D('0.00000001')<=x<D('1e12') for x in (o,h,l,c)) or l>min(o,c) or h<max(o,c):
                 raise ValueError('invalid OHLC')
-            fetched = datetime.fromisoformat(row['fetched_at'])
             if fetched.utcoffset() is None or fetched.astimezone(IST).date()<day:
                 raise ValueError('invalid fetch timestamp')
             if days:
-                gaps += int((day-days[-1]).days>7)
-                jumps += int(abs(c/closes[-1]-1)>=D('0.20'))
-            if row.get('volume') is None:
-                missing_volume += 1
-            else:
-                v = D(str(row['volume']))
-                if not v.is_finite() or v<0 or v!=v.to_integral_value():
-                    raise ValueError('invalid volume')
-                zero_volume += int(v==0)
-            days.append(day);closes.append(c)
-        n=len(days)
-        age=(today-days[-1]).days if n else None
-        quality=dict(observations=n,first_day=days[0].isoformat() if n else None,
-                     last_day=days[-1].isoformat() if n else None,calendar_age_days=age,
-                     gaps_over_7_calendar_days=gaps,close_jumps_ge_20_pct=jumps,
-                     missing_volume=missing_volume,zero_volume=zero_volume,
-                     session_coverage_verified=False,corporate_actions_verified=False,
-                     review_required=bool(gaps or jumps or missing_volume or zero_volume or (age is not None and age>7)))
-        result=dict(version='v5_instrument_regime_v1',scope='instrument_only',status='insufficient_history',
+                gaps+=int((day-days[-1]).days>7)
+                jumps+=int(abs(c/closes[-1]-1)>=D('0.20'))
+            if v is None:missing_volume+=1
+            elif not v.is_finite() or not 0<=v<=D('9223372036854775807') or v!=v.to_integral_value():
+                raise ValueError('invalid volume')
+            else:zero_volume+=int(v==0)
+            days.append(day);closes.append(c);volumes.append(v)
+            source.append([row['day'],row['fetched_at'],*[str(x) for x in (o,h,l,c)],
+                           None if v is None else str(v),row.get('price_basis')])
+    n=len(days);age=(today-days[-1]).days if n else None
+    quality=dict(observations=n,first_day=days[0].isoformat() if n else None,
+                 last_day=days[-1].isoformat() if n else None,calendar_age_days=age,
+                 gaps_over_7_calendar_days=gaps,close_jumps_ge_20_pct=jumps,
+                 missing_volume=missing_volume,zero_volume=zero_volume,
+                 session_coverage_verified=False,corporate_actions_verified=False,
+                 review_required=bool(gaps or jumps or missing_volume or zero_volume or (age is not None and age>7)))
+    digest=sha256(json.dumps([today.isoformat(),source],separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    return days,closes,volumes,quality,digest
+
+
+def analyze(rows, today=None):
+    days,closes,_,quality,digest=validated_observations(rows,today)
+    n=len(days)
+    with localcontext() as ctx:
+        ctx.prec=40
+        result=dict(version='v5_instrument_regime_v2',scope='instrument_only',observation_sha256=digest,status='insufficient_history',
                     regime=None,metrics=None,quality=quality,minimum_observations=120,
                     history_cap=MAX_REGIME_BARS,execution_eligible=False,live=False,
                     limitations=['Historical instrument regime, not a broad-market or benchmark regime.',
