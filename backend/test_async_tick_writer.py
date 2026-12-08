@@ -74,3 +74,46 @@ class Tests(unittest.TestCase):
                 w.lifecycle(2,'attempt_ended');w.finish(2)
                 self.assertEqual(len(events(p)),7)
             finally:w.close()
+
+    def test_finish_seals_queue_before_returning_to_producer(self):
+        from threading import Thread
+        sealed=Event();release=Event()
+        class InterleavedWriter(AsyncTickWriter):
+            def _submit(self,kind,payload,n):
+                super()._submit(kind,payload,n)
+                if kind=="finish":
+                    sealed.set()
+                    if not release.wait(3):raise AssertionError("test interleave timeout")
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"ticks.db";w=InterleavedWriter(p)
+            errors=[]
+            def finish():
+                try:w.finish(1)
+                except Exception as exc:errors.append(exc)
+            w.lifecycle(1,"attempt_started");w.lifecycle(1,"authenticated")
+            w.ticks([tick()]);w.lifecycle(1,"attempt_ended")
+            t=Thread(target=finish)
+            t.start()
+            try:
+                self.assertTrue(sealed.wait(2))
+                with self.assertRaisesRegex(WriterError,"writer_closed"):
+                    w.ticks([tick()])
+            finally:
+                release.set();t.join(5);w.close()
+            self.assertFalse(t.is_alive())
+            self.assertEqual(errors,[])
+            self.assertTrue(w.metrics()["complete"])
+            self.assertEqual(w.metrics()["pending_events"],0)
+            self.assertEqual([k for k,_ in events(p)],["attempt_started","authenticated","tick","attempt_ended","probe_finished"])
+
+    def test_invalid_timeout_does_not_mutate_capture(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"ticks.db";w=AsyncTickWriter(p)
+            try:
+                for timeout in (True,0,float("nan"),float("inf"),61):
+                    with self.subTest(timeout=timeout),self.assertRaises(ValueError):
+                        w.finish(1,timeout=timeout)
+                w.lifecycle(1,"attempt_started");w.lifecycle(1,"attempt_ended")
+                w.finish(1)
+                self.assertTrue(w.metrics()["complete"])
+            finally:w.close()
