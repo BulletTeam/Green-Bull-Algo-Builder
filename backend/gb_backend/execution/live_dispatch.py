@@ -122,12 +122,25 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None,pass
         return dispatch_state(c,owner,attempt_id)
 
 
-def live_runtime_available(auth):
-    """Configuration alone cannot enable real money execution."""
-    from groww_readonly import LIVE_MUTATIONS_CERTIFIED
-    return (LIVE_MUTATIONS_CERTIFIED is True and getattr(auth,"live_execution_enabled",False) is True
-        and callable(getattr(auth,"certified_live_account_risk",None))
-        and callable(getattr(auth,"paper_warmup",None)))
+def live_runtime_available(auth,*,provider=None):
+    """No provider can borrow another provider's real-execution certificate."""
+    if (getattr(auth,"live_execution_enabled",False) is not True
+            or not callable(getattr(auth,"paper_warmup",None))):
+        return False
+    if provider not in (None,"groww","kotak"):return False
+    if provider in (None,"groww"):
+        from groww_readonly import LIVE_MUTATIONS_CERTIFIED
+        groww_ok=(LIVE_MUTATIONS_CERTIFIED is True
+            and callable(getattr(auth,"certified_live_account_risk",None)))
+        if provider=="groww" or groww_ok:return groww_ok
+    if provider in (None,"kotak"):
+        return (getattr(auth,"kotak_live_execution_enabled",False) is True
+            and getattr(auth,"kotak_execution_certified",False) is True
+            and all(callable(getattr(auth,name,None)) for name in (
+                "certified_kotak_executor_context","read_approved_kotak_strategy_terms",
+                "read_certified_kotak_exit_catalog","certify_kotak_live_attempt",
+            )))
+    return False
 
 
 def validate_certified_limit(report,account,candidate,now):
@@ -214,7 +227,7 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
     from gb_backend.workspace import shared
     from groww_readonly import submit_limit_order,cancel_limit_order
     import requests
-    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    if not live_runtime_available(auth,provider="groww"):raise Denied("live_mutations_disabled")
     if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
     try:
         with auth.paper_worker_workspace(owner) as c:
@@ -337,7 +350,7 @@ def _kotak_active_adapter(auth,owner,attempt_id):
     approved_terms=getattr(auth,"read_approved_kotak_strategy_terms",None)
     exit_catalog=getattr(auth,"read_certified_kotak_exit_catalog",None)
     operator_proof=getattr(auth,"certify_kotak_live_attempt",None)
-    if (not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True
+    if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
             or not all(callable(port) for port in (certified_context,approved_terms,exit_catalog,operator_proof))):
         raise Denied("live_provider_not_certified")
     clock=lambda:datetime.now(timezone.utc)
@@ -449,7 +462,9 @@ def active_execution_adapter(auth,owner,provider,*,attempt_id=None):
     The caller must derive the provider from a validated saved run/attempt,
     never request parameters. Lookup does not itself grant Live permission.
     """
-    factory=_ACTIVE_EXECUTION_ADAPTERS.get(provider) if isinstance(provider,str) else None
+    if not isinstance(provider,str) or not live_runtime_available(auth,provider=provider):
+        raise Denied("live_provider_not_certified")
+    factory=_ACTIVE_EXECUTION_ADAPTERS.get(provider)
     if factory is None and provider=="kotak":
         factory=_kotak_active_adapter
     if factory is None:raise Denied("live_provider_not_certified")
