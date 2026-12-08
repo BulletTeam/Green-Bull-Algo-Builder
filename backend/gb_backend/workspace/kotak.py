@@ -78,7 +78,8 @@ class KotakMixin:
                     catalog={(terms["exchange"],terms["symbol"]):native}
                 result=review_flat_limit_candidate(session,lease.base,consumer,dict(lease.headers),
                     account_id=account_id,account_ucc=ucc,observations=observations,catalog=catalog,
-                    terms=terms,policy=policy,verify_account=verify,clock=current)
+                    terms=terms,policy=policy,verify_account=verify,clock=current,
+                    **({"select_bounded_limit":True} if canonical_contract is not None else {}))
                 if not verify(session,lease.base,lease.headers,ucc):raise Denied("stale_or_missing")
             return dict(result,broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
         except NeoError as exc:
