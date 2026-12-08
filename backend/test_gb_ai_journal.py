@@ -43,4 +43,19 @@ class Tests(unittest.TestCase):
         for a in (rows(6,date(2025,4,1)),rows(7,date(2025,4,2))):
             with self.assertRaises(ValueError):evaluate(p,date(2025,4,1),a)
 
+
+    def test_capture_snapshot_does_not_alias_instrument(self):
+        d=data();p,h=snapshot(d)
+        d['instrument']['id']='changed'
+        self.assertEqual(p['instrument']['id'],'fixture')
+        self.assertNotEqual(snapshot(d)[1],h)
+
+    def test_invalid_prospective_scope_rejected(self):
+        p,_=snapshot(data())
+        for bad in (dict(p,execution_eligible=True),dict(p,source='other'),
+                    dict(p,evidence=[]),dict(p,cost_bps_per_side=10.0)):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                evaluate(bad,date(2025,4,1),[])
+        with self.assertRaises(ValueError):evaluate(p,date(2025,1,2),[])
+
 if __name__=='__main__':unittest.main()
