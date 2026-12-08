@@ -59,7 +59,7 @@ class ReferencePlanTests(unittest.TestCase):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
         with connect(path) as c:
-            self.assertEqual(import_sessions(c,raw),42)
+            self.assertEqual(import_sessions(c,raw),152)
         rows=plans.calendar_plan(path,"2025-10-21","2026-01-26",today=TODAY)["observations"]
         by={x["trade_day"]:x for x in rows if x["segment"]=="NSE_EQ"}
         self.assertEqual(by["2025-10-21"]["spans"],[[825,885]])
@@ -72,9 +72,9 @@ class ReferencePlanTests(unittest.TestCase):
     def test_official_circular_source_plan(self):
         raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
         batches=list(plans.official_calendar_plans(raw,today=TODAY))
-        self.assertEqual(len(batches),3)
+        self.assertEqual(len(batches),6)
         rows={(r['segment'],r['trade_day']):r for p in batches for r in p['observations']}
-        self.assertEqual(len(rows),40)  # two declared future Christmas rows excluded
+        self.assertEqual(len(rows),150)  # two declared future Christmas rows excluded
         for p in batches:self.assertEqual(store._verify_plan(p),plans.report(p))
         eq=rows['NSE_EQ','2026-01-15'];self.assertEqual(eq['status'],'closed')
         self.assertTrue(eq['source_url'].endswith('CMTR72260.pdf'))
@@ -90,9 +90,60 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2030-01-01')['status'],'unknown')
         self.assertEqual(reviewed_calendar_day(rows,'NSE_EQ','2024-03-02')['source_review'],split['source_review'])
 
+    def test_historical_exchange_circulars(self):
+        from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+        from gb_backend.market_data.observation_gaps import classify_reviewed_gap
+        raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
+        rows={(r['segment'],r['trade_day']):r
+              for p in plans.official_calendar_plans(raw,today=TODAY)
+              for r in p['observations']}
+        # Annual trading holiday circulars (not settlement holidays);
+        # Muhurat normal-market circulars supersede the annual holiday entry.
+        expected={
+            '2021': ('01-26 03-11 03-29 04-02 04-14 04-21 04-25 05-01 05-13 07-21 08-15 08-19 09-10 10-02 10-15 11-05 11-19 12-25',
+                     '11-04', ('CMTR46623','FAOP46625'), ('CMTR50050','FAOP50049')),
+            '2022': ('01-26 03-01 03-18 04-10 04-14 04-15 05-01 05-03 07-10 08-09 08-15 08-31 10-02 10-05 10-26 11-08 12-25',
+                     '10-24', ('CMTR50560','FAOP50561'), ('CMTR54023','FAOP54024')),
+            '2023': ('01-26 02-18 03-07 03-30 04-04 04-07 04-14 04-22 05-01 07-29 08-15 09-19 10-02 10-24 11-14 11-27 12-25',
+                     '11-12', ('CMTR54757','FAOP54759'), ('CMTR59124','FAOP59126')),
+        }
+        prefix='https://nsearchives.nseindia.com/content/circulars/'
+        for year,(holidays,muhurat,annual,special) in expected.items():
+            closed={year+'-'+d for d in holidays.split()}
+            day=year+'-'+muhurat
+            for i,segment in enumerate(('NSE_EQ','NSE_FNO')):
+                with self.subTest(year=year,segment=segment):
+                    actual={d:r for (seg,d),r in rows.items()
+                            if seg==segment and d.startswith(year+'-')}
+                    self.assertEqual(set(actual),closed|{day})
+                    for d in closed:
+                        row=actual[d]
+                        self.assertEqual((row['status'],row['spans'],row['source_url']),
+                                         ('closed',[],prefix+annual[i]+'.pdf'))
+                        self.assertEqual((row['source_review']['valid_from'],row['source_review']['valid_through']),
+                                         (year+'-01-01',year+'-12-31'))
+                    row=actual[day]
+                    self.assertEqual((row['status'],row['spans'],row['source_url']),
+                                     ('open',[[1095,1155]],prefix+special[i]+'.pdf'))
+                    self.assertEqual(row['source_review']['valid_from'],day)
+                    self.assertEqual(row['source_review']['valid_through'],day)
+                    for row in actual.values():
+                        self.assertIsNotNone(dt.datetime.fromisoformat(row['source_review']['fetched_at']).utcoffset())
+                    reviewed=reviewed_calendar_day(rows,segment,day)
+                    self.assertEqual(classify_reviewed_gap(reviewed,[])['missing_ranges'],[[1095,1155]])
+        # No assumed weekdays, mock Saturdays or superseded June dates.
+        # The original June amendment circulars could not be retrieved.
+        for segment in ('NSE_EQ','NSE_FNO'):
+            for day in ('2020-01-26','2020-01-27','2022-09-03','2023-06-28','2023-06-29','2023-11-13'):
+                with self.subTest(segment=segment,day=day):
+                    unknown=reviewed_calendar_day(rows,segment,day)
+                    self.assertEqual(unknown['status'],'unknown')
+                    self.assertEqual(classify_reviewed_gap(unknown,[])['kind'],'unknown')
+
     def test_official_circular_rejects_invalid_provenance(self):
         raw=(Path(__file__).parent/'reference_data/nse_reviewed_sessions.csv').read_bytes()
-        p=list(plans.official_calendar_plans(raw,today=TODAY))[0]
+        p=next(p for p in plans.official_calendar_plans(raw,today=TODAY)
+               if p['scope']['first'].startswith('2024-'))
         row=p['observations'][0]
         for change in ({'valid_through':'2024-03-01'},{'fetched_at':'2099-01-01T00:00:00+00:00'}, {'fetched_at':'2026-01-01'}):
             invalid=dict(row,source_review=dict(row['source_review'],**change))
@@ -107,7 +158,7 @@ class ReferencePlanTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):load_official_calendar(pool,raw,today=TODAY,check=Mock(side_effect=InterruptedError('paused')))
             publish.assert_not_called()
             load_official_calendar(pool,raw,today=TODAY)
-            self.assertEqual(publish.call_count,3)
+            self.assertEqual(publish.call_count,6)
             for call in publish.call_args_list:
                 self.assertEqual(call.args[2],plans.report(call.args[1])['sha256'])
 
