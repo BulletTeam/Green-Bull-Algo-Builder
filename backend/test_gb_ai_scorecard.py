@@ -30,6 +30,22 @@ class Tests(unittest.TestCase):
         r=summarize_outcomes([outcome('0','-5','5',None)])
         self.assertIsNone(r['active_profit_rate_pct']);self.assertEqual(r['mean_excess_return_pp'],'5.0000')
 
+    def test_inconsistent_return_or_win_is_not_counted(self):
+        for bad in (outcome("5","5","10",True),outcome("5","5","0",False),
+                    outcome("-1","-1","0",True),outcome("5","2","3",True),
+                    outcome("-101","-101","0",False),outcome("1e30","1e30","0",True),
+                    dict(pending(),live=True),{"status":"historical_outcome","metrics":None,
+                        "execution_eligible":False,"point_in_time_verified":False}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):summarize_outcomes([bad])
+
+    def test_rounded_zero_active_outcome_not_treated_as_cash(self):
+        r=summarize_outcomes([outcome("0.0000","0.0000","0.0000",True),
+                              outcome("0.0000","0.0000","0.0000",False)])
+        self.assertEqual(r["counts"]["active"],2)
+        self.assertEqual(r["active_profit_rate_pct"],"50.0000")
+        self.assertFalse(r["independent_sample_verified"])
+        self.assertFalse(r["live"])
+
     def test_reject_invalid(self):
         for o in ({**pending(),'execution_eligible':True},outcome('NaN','0','0',True),outcome('1','0','1',None),outcome('0','0','0',1)):
             with self.assertRaises(ValueError):summarize_outcomes([o])
