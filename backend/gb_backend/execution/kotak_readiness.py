@@ -103,3 +103,60 @@ def review_executor_bound_candidate(lease,session,consumer,registered_ip,*,accou
         raise NeoError("kotak_executor_candidate_stale")
     return dict(review,configured_ip_matches=True,session_opened_by_this_executor=True,
                 broker_whitelist_verified=False,execution_eligible=False,live_orders_enabled=False)
+
+
+def review_saved_kotak_strategy_candidate(auth,owner,run_id,*,canonical_contract,terms,clock):
+    """Review a trusted strategy candidate against the stored execution account.
+
+    Never infer execution identity from a market-data symbol or a browser
+    account field. A completed read-only review cannot claim/submit an order.
+    """
+    from copy import deepcopy
+    from desk_auth import Denied
+    from .live_reconciliation import _active_execution_provider
+    from .order_intents import execution_binding,ExecutionTermsError
+    from .pg_order_lifecycle import _live_run,live_account_risk_scope
+    if not isinstance(owner,UUID) or not isinstance(run_id,UUID):
+        raise ValueError("trusted Kotak run identity required")
+    if (not isinstance(canonical_contract,dict) or not isinstance(terms,dict)
+            or "order_id" in terms or canonical_contract.get("trading_symbol")!=terms.get("symbol")
+            or canonical_contract.get("exchange")!=terms.get("exchange")):
+        raise Denied("kotak_strategy_contract_mismatch")
+    canonical=deepcopy(canonical_contract)
+    try:
+        expected=execution_binding(dict(terms,order_id="UNRESOLVED"))
+    except ExecutionTermsError:
+        raise Denied("kotak_strategy_terms_invalid") from None
+    expected.pop("order_id")
+    day=expected["session_day"]
+    if _now(clock).astimezone(IST).date().isoformat()!=day:
+        raise Denied("kotak_strategy_session_changed")
+
+    def read_scope(c):
+        run=_live_run(c,owner,run_id)
+        if _active_execution_provider(c,owner,run)!="kotak":
+            raise Denied("kotak_strategy_execution_account_required")
+        account=run["execution_account_id"]
+        risk=live_account_risk_scope(c,owner,account,run_id,day)
+        return account,deepcopy(run["route_binding"]),deepcopy(risk)
+
+    with auth.paper_worker_workspace(owner) as c:
+        account,route,risk=read_scope(c)
+    review=auth.review_bound_kotak_candidate(owner,account,observations=risk["observations"],
+        terms=expected,policy=risk["policy"],canonical_contract=canonical,clock=clock)
+    with auth.paper_worker_workspace(owner) as c:
+        if read_scope(c)!=(account,route,risk):
+            raise Denied("kotak_strategy_account_evidence_changed")
+    now=_now(clock)
+    if (not isinstance(review,dict) or review.get("account_id")!=str(account)
+            or review.get("session_day")!=day or review.get("execution_eligible") is not False
+            or review.get("live_orders_enabled") is not False):
+        raise Denied("kotak_strategy_review_unverified")
+    try:observed=dt.datetime.fromisoformat(review["observed_at"])
+    except (KeyError,TypeError,ValueError):
+        raise Denied("kotak_strategy_review_unverified") from None
+    if (observed.utcoffset() is None or not 0<=(now-observed).total_seconds()<=5
+            or now.astimezone(IST).date().isoformat()!=day):
+        raise Denied("kotak_strategy_review_stale")
+    return dict(review,run_id=str(run_id),account_risk_digest=risk["digest"],
+                execution_eligible=False,live_orders_enabled=False)
