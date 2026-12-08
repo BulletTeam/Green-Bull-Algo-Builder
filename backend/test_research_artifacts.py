@@ -3,13 +3,16 @@ from uuid import uuid4
 from gb_backend.ai.research_artifacts import notebook, literal_csv, dataset, pinned_results, board
 from gb_backend.ai.research_sheet import evaluate_sheet
 from gb_backend.ai.lab_layout import validate
+from gb_backend.ai.research_evidence import canonical
 
 class ResearchArtifactsTests(TestCase):
     def setUp(self):
         self.ids=[str(uuid4()) for _ in range(4)]
         self.members=[dict(exchange='NSE',symbol='ABC',weight='1'),dict(exchange='NSE',symbol='XYZ',weight='3')]
         self.rows=[dict(day=f'2025-01-{i:02}',open='100',high='125',low='90',close=str(100+i),volume='50' if i!=2 else None,fetched_at='2025-02-01T00:00:00Z') for i in range(1,13)]
-        self.receipt=dict(report_id=self.ids[0],evidence_sha256='a'*64,report=dict(exchange='NSE',symbol='ABC',timeframe='daily',bars=self.rows))
+        report=dict(exchange="NSE",symbol="ABC",timeframe="daily",bars=self.rows,
+                    as_of=self.rows[-1]["day"],live=False,execution_eligible=False)
+        self.receipt=dict(report_id=self.ids[0],evidence_sha256=canonical(report)[1],report=report)
 
     def test_snapshot_exact_date_and_transitive_evidence(self):
         mapped=dataset(self.receipt,'2025-01-01','2025-01-12')
@@ -52,3 +55,30 @@ class ResearchArtifactsTests(TestCase):
         self.assertEqual(self.members[0]['weight'],'1')
         for rows in ([row,row],[dict(row,shocks={'NSE:OTHER':1})],[dict(row,assumptions=dict(a,elapsed_days=True))]):
             with self.assertRaises(ValueError):board('portfolio',self.members,None,rows)
+
+    def test_reject_tampered_or_noncanonical_saved_evidence(self):
+        from copy import deepcopy
+        wrong=deepcopy(self.receipt);wrong["report"]["bars"][0]["close"]="120"
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            dataset(wrong,"2025-01-01","2025-01-02")
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            pinned_results(self.members,[wrong])
+        for changes in (dict(live=True),dict(execution_eligible=True),
+                        dict(as_of="2025-01-11"),dict(timeframe="weekly")):
+            bad=deepcopy(self.receipt);bad["report"].update(changes)
+            bad["evidence_sha256"]=canonical(bad["report"])[1]
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                pinned_results(self.members,[bad])
+        bad=deepcopy(self.receipt);bad["report"]["bars"].append(bad["report"]["bars"][-1])
+        bad["evidence_sha256"]=canonical(bad["report"])[1]
+        with self.assertRaises(ValueError):dataset(bad,"2025-01-01","2025-01-02")
+
+    def test_cross_tool_views_detach_source_and_reject_duplicate_receipt_id(self):
+        first=dataset(self.receipt,"2025-01-01","2025-01-02")
+        first["rows"][0]["close"]="tampered"
+        pinned=pinned_results(self.members,[self.receipt])
+        pinned[0]["bars"][0]["close"]="tampered"
+        self.assertEqual(self.receipt["report"]["bars"][0]["close"],"101")
+        second=dict(self.receipt,report=dict(self.receipt["report"],symbol="XYZ"))
+        second["evidence_sha256"]=canonical(second["report"])[1]
+        with self.assertRaises(ValueError):pinned_results(self.members,[self.receipt,second])
