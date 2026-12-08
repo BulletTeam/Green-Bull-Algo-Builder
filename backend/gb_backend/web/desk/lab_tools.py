@@ -25,7 +25,9 @@ function dockOptionMaster(host,l){
  const [rateLabel,rate]=dockField('Assumed rate (%)','number',existing?.rate_pct??'',{step:'any',min:'-10',max:'30'});
  controls.append(uLabel,spotLabel,dateLabel,rateLabel);box.append(controls);
  const status=node('p',''),catalogHost=node('div',''),contractHost=node('div','');status.setAttribute('role','status');
- let catalog=null,selected=null,queryRevision=0,working=false;
+ let catalog=null,selected=null,queryRevision=0,assumptionRevision=0,working=false;
+ const assumptionsChanged=()=>{assumptionRevision++;if(working)status.textContent='Assumptions edited · previous model request will not be applied';};
+ for(const field of [spot,day,rate])field.oninput=assumptionsChanged;
  const catControls=node('div','');catControls.className='dock-option-grid';
  const expiry=node('select','');expiry.setAttribute('aria-label','Catalog expiry');
  const [prefixLabel,prefix]=dockField('Strike prefix','text','',{maxlength:'20'});
@@ -48,19 +50,19 @@ function dockOptionMaster(host,l){
    if(!r.contracts.length)catalogHost.append(node('p','No matching contracts'));
   }catch(e){if(gen===epoch&&selectionRev===dockSelectionRequest&&rev===queryRevision&&box.isConnected)catalogHost.textContent=e.message;}
  };
- function invalidateCatalog(){queryRevision++;catalog=null;selected=null;catalogHost.replaceChildren();contractHost.replaceChildren();}
+ function invalidateCatalog(){queryRevision++;assumptionsChanged();catalog=null;selected=null;catalogHost.replaceChildren();contractHost.replaceChildren();}
  u.onchange=()=>{expiry.replaceChildren();invalidateCatalog();};expiry.onchange=prefix.oninput=invalidateCatalog;
  load=dockButton('Load listed contracts',()=>request());catControls.append(expiry,prefixLabel,load);box.append(catControls,catalogHost,contractHost,status);
  async function commit(legs){
   if(working||!spot.value||!day.value||rate.value===''){status.textContent='Enter spot, valuation date and rate';return;}
   const draft={underlying:u.value,spot:spot.value,valuation_day:day.value,rate_pct:rate.value,legs};
-  const gen=epoch,rev=dockSelectionRequest;working=true;status.textContent='Validating research assumptions…';
+  const gen=epoch,rev=dockSelectionRequest,assumptions=assumptionRevision;working=true;status.textContent='Validating research assumptions…';
   try{
    const r=await api('/api/workspace/labs/options/model',{draft});
-   if(gen!==epoch||rev!==dockSelectionRequest||!box.isConnected)return;
-   if(r.model_only!==true)throw Error('Invalid model response');
+   if(gen!==epoch||rev!==dockSelectionRequest||assumptions!==assumptionRevision||!box.isConnected)return;
+   if(r.model_only!==true||r.execution_eligible!==false||r.quotes_available!==false)throw Error('Invalid model response');
    l.draft=draft;dockModelCache={key:JSON.stringify(draft),data:r};dockChange();
-  }catch(e){if(gen===epoch&&rev===dockSelectionRequest&&box.isConnected)status.textContent=e.message;}
+  }catch(e){if(gen===epoch&&rev===dockSelectionRequest&&assumptions===assumptionRevision&&box.isConnected)status.textContent=e.message;}
   finally{working=false;}
  }
  function renderLeg(){
@@ -274,13 +276,15 @@ function dockSheet(host,p,l){
  }
  wrap.append(table);host.append(status,wrap);
  const calc=dockButton('Calculate sheet',async()=>{
-  const gen=epoch,req=++revision;calc.disabled=true;status.textContent='Calculating with current Lab selection…';
+  invalidate();const gen=epoch,req=++revision;calc.disabled=true;status.textContent='Calculating with current Lab selection…';
   try{const args={kind:l.kind,members:l.members,cells:structuredClone(p.cells)};const r=p.sheet_pins?.length?await api('/api/workspace/labs/sheet/snapshot',{...args,report_ids:p.sheet_pins}):await api('/api/workspace/labs/sheet',args);
    if(gen!==epoch||req!==revision||!host.isConnected)return;
-   if(r.execution_eligible!==false||r.live!==false)throw Error('Invalid sheet scope');
-   last=r;for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.value??''):'';}
-   status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(r.lineage||r.evidence).length+' source-linked cells';
-   for(const [key,refs] of Object.entries(r.lineage||r.evidence))outputs[key].title=refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at+(x.report_id?' · saved '+x.report_id+' · '+x.evidence_sha256:'')).join('; ');
+   if(r.execution_eligible!==false||r.live!==false||!r.cells||typeof r.cells!=='object'||Array.isArray(r.cells))throw Error('Invalid sheet scope');
+   const refsByCell=r.lineage||r.evidence;
+   if(!refsByCell||typeof refsByCell!=='object'||Array.isArray(refsByCell)||Object.keys(r.cells).some(k=>!Object.hasOwn(outputs,k))||Object.entries(refsByCell).some(([k,refs])=>!Object.hasOwn(outputs,k)||!Array.isArray(refs)))throw Error('Invalid sheet evidence');
+   const titles=Object.fromEntries(Object.entries(refsByCell).map(([key,refs])=>[key,refs.map(x=>x.exchange+':'+x.symbol+' '+x.field+' '+x.day+' acquired '+x.fetched_at+(x.report_id?' · saved '+x.report_id+' · '+x.evidence_sha256:'')).join('; ')]));
+   for(const [key,out] of Object.entries(outputs)){const cell=r.cells[key];out.textContent=cell?(cell.error?'#'+cell.error:cell.value??''):'';out.title=titles[key]||'';}
+   last=r;status.textContent=(r.snapshot_mode?'Pinned saved snapshots':'Calculated')+' · '+Object.keys(refsByCell).length+' source-linked cells';
   }catch(e){if(gen===epoch&&req===revision&&host.isConnected)status.textContent=e.message;}
   finally{if(gen===epoch&&host.isConnected)calc.disabled=false;}
  });
