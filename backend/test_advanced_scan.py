@@ -167,3 +167,11 @@ class AdvancedScanTests(TestCase):
             history_transitions([], [dict(instrument_id="1",day=cutoff,state="match")],cutoff)
         with self.assertRaises(ValueError):
             history_coverage([],"20251005")
+
+    def test_scan_full_warmup_offset_and_cross_window_validation(self):
+        history=rows(range(100,231))
+        self.assertEqual(evaluate(history,cond("close","eq","220",10))["state"],"match")
+        self.assertEqual(evaluate(history,cond("close","cross_above","219",10))["state"],"match")
+        invalid=[*history[:120],dict(history[120],day=history[119]["day"]),*history[121:]]
+        with self.assertRaises(ValueError):evaluate(invalid,cond("close","gt","100"))
+        with self.assertRaises(ValueError):evaluate(rows(range(100,232)),cond("close","gt","100"))
