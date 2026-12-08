@@ -112,20 +112,48 @@ class KotakRuntimeTests(unittest.TestCase):
                 self.runtime.context(self.owner,self.account)
             self.session.request.assert_not_called()
 
-    def test_readonly_bootstrapping_cannot_activate_kotak(self):
-        from gb_backend.execution import kotak_readiness
+    def test_startup_requires_exact_build_position_proof_before_broker_login(self):
         from gb_backend.web.pg_identity_api import _prepare_kotak_runtime
 
         auth=SimpleNamespace(live_execution_enabled=True)
-        with patch.object(runtime,"KotakExecutorRuntime") as factory,patch.object(
-                kotak_readiness,"KOTAK_POSITION_AWARE_RISK_CERTIFIED",False,create=True):
+        with patch.object(runtime,"KotakExecutorRuntime") as factory:
             self.assertIsNone(_prepare_kotak_runtime(auth,self.tmp.name,{}))
             factory.assert_not_called()
-            flags=dict(GB_KOTAK_EXECUTOR_MODE="authorized",GB_KOTAK_MUTATION_CERTIFICATION="operator_verified")
-            with self.assertRaisesRegex(RuntimeError,"open-position risk"):
+            flags=dict(GB_KOTAK_EXECUTOR_MODE="authorized",GB_KOTAK_MUTATION_CERTIFICATION="operator_verified",
+                GB_EXECUTOR_BUILD_REVISION="a"*40)
+            installed=factory.return_value
+            installed.require_position_release_proof.side_effect=Denied("kotak_position_release_evidence_required")
+            with self.assertRaisesRegex(Denied,"kotak_position_release_evidence_required"):
                 _prepare_kotak_runtime(auth,self.tmp.name,flags)
-            factory.assert_not_called()
-            installed=_prepare_kotak_runtime(auth,self.tmp.name,dict(flags,GB_KOTAK_EXECUTOR_MODE="verify_only"))
+            installed.prime.assert_not_called()
+            installed.close.assert_called_once()
+            installed.reset_mock()
+            installed.require_position_release_proof.side_effect=None
+            _prepare_kotak_runtime(auth,self.tmp.name,dict(flags,GB_KOTAK_EXECUTOR_MODE="verify_only"))
             installed.prime.assert_called_once()
+            installed.require_position_release_proof.assert_not_called()
             self.assertIs(auth.kotak_live_execution_enabled,False)
             self.assertIs(auth.kotak_execution_certified,False)
+            installed.reset_mock()
+            self.assertIs(_prepare_kotak_runtime(auth,self.tmp.name,flags),installed)
+            self.assertEqual([m.args for m in installed.require_position_release_proof.call_args_list],
+                [("a"*40,),("a"*40,)])
+            self.assertEqual(installed.require_position_release_proof.call_args_list[-1].kwargs,{"primed":True})
+            self.assertIs(auth.kotak_execution_certified,True)
+
+    def test_release_proof_is_revision_bound_complete_and_live_only_after_priming(self):
+        stamp=dict(source="operator_verified_same_release",build_revision="a"*40,
+            verified_at=self.now.isoformat(),proofs=sorted(runtime.RELEASE_PROOFS))
+        self.write(dict(self.document,position_lifecycle=stamp))
+        self.assertTrue(self.runtime.require_position_release_proof("a"*40))
+        with self.assertRaisesRegex(Denied,"kotak_position_release_evidence_required"):
+            self.runtime.require_position_release_proof("b"*40)
+        with self.assertRaisesRegex(Denied,"kotak_executor_approval_changed"):
+            self.runtime.require_position_release_proof("a"*40,primed=True)
+        with ExitStack() as stack:
+            self.fixture(stack)
+            self.runtime.prime()
+            self.assertTrue(self.runtime.require_position_release_proof("a"*40,primed=True))
+            self.write(dict(self.document,position_lifecycle=dict(stamp,proofs=["entry"])))
+            with self.assertRaisesRegex(Denied,"kotak_operator_approval_invalid"):
+                self.runtime.require_position_release_proof("a"*40,primed=True)
