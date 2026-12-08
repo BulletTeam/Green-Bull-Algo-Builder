@@ -200,7 +200,14 @@ def validate(tree):
 def evaluate(rows,tree):
     """Evaluate only a validated rule over chronologically validated closed bars."""
     tree=validate(tree)
-    _validated_ohlc(rows)
+    # The scanner requests 120 warm-up bars plus ten offsets and
+    # one prior crossover observation. Keep every observation validated.
+    if not isinstance(rows,(list,tuple)) or len(rows)>131:
+        raise ValueError("invalid scan history bound")
+    _validated_ohlc(rows[:120])
+    _validated_ohlc(rows[120:])
+    if len(rows)>120 and rows[119]["day"]>=rows[120]["day"]:
+        raise ValueError("invalid scan day order")
     cache={}
     def values(offset):
         if offset not in cache:
