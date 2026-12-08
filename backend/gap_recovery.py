@@ -30,9 +30,9 @@ def import_calendar(c, rows):
     prepared = []
     for r in rows:
         segment, day, start, end, source = (r[k].strip() for k in ('segment','day','start','end','source'))
-        dt.date.fromisoformat(day)
+        if dt.date.fromisoformat(day).isoformat()!=day:raise ValueError('invalid session date')
         a,b = dt.time.fromisoformat(start),dt.time.fromisoformat(end)
-        if segment not in ('NSE_EQ','NSE_FNO','BSE_EQ','BSE_FNO') or not source or a>=b or a.second or b.second or a.tzinfo or b.tzinfo:
+        if segment not in ('NSE_EQ','NSE_FNO','BSE_EQ','BSE_FNO') or not source or a>=b or a.second or b.second or a.microsecond or b.microsecond or a.tzinfo or b.tzinfo:
             raise ValueError('invalid session')
         prepared.append((segment,day,a.isoformat(),b.isoformat(),source))
     grouped = {}
@@ -40,7 +40,7 @@ def import_calendar(c, rows):
         grouped.setdefault((segment,day),[]).append((start,end))
     for spans in grouped.values():
         spans.sort()
-        if any(a[1]>b[0] for a,b in zip(spans,spans[1:])): raise ValueError('overlapping sessions')
+        if len(spans)>12 or any(a[1]>b[0] for a,b in zip(spans,spans[1:])): raise ValueError('overlapping or excessive sessions')
     with c:
         reviewed=c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reviewed_days'").fetchone()
         if reviewed and any(c.execute("SELECT 1 FROM reviewed_days WHERE segment=? AND day=?",key).fetchone() for key in grouped):
@@ -65,6 +65,7 @@ def minute_grid(spans, interval=1):
     """Canonical IST session grid. Each reviewed split session anchors separately."""
     if type(interval) is not int or interval not in (1,3,5,15,25,30,60):
         raise ValueError('unsupported interval')
+    if not isinstance(spans,(list,tuple)) or len(spans)>12:raise ValueError('invalid session spans')
     normalized=[]
     for start,end in spans:
         def boundary(value):
@@ -96,6 +97,9 @@ def expected(day, spans, interval):
 
 def reviewed_spans(c,segment,lo,hi):
     """Only reviewed, matching-source calendar rows can queue automatic repairs."""
+    first,last=dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)
+    if (segment not in ('NSE_EQ','NSE_FNO','BSE_EQ','BSE_FNO') or first.isoformat()!=lo or last.isoformat()!=hi
+            or not 0<(last-first).days<=366):raise ValueError('invalid reviewed calendar scope')
     if not c.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reviewed_days'").fetchone():
         return {}
     rows=c.execute("""SELECT d.day,d.status,d.source,s.start,s.end,s.source
@@ -117,6 +121,10 @@ def reviewed_spans(c,segment,lo,hi):
 
 
 def record(c, provider, identity, day, missing, total):
+    if (provider not in ('yahoo','dhan') or not isinstance(identity,str) or not 1<=len(identity)<=128
+            or dt.date.fromisoformat(day).isoformat()!=day or type(missing) is not int
+            or type(total) is not int or not 0<=missing<=total<=1440 or total==0):
+        raise ValueError('invalid gap evidence')
     c.execute('INSERT OR REPLACE INTO gaps VALUES (?,?,?,?,?,?,?)',
               (provider,identity,day,missing,total,'candidate' if missing else 'covered',int(time.time())))
 
@@ -125,7 +133,11 @@ def audit_equity(c, equity, lo, hi):
     reviewed=reviewed_spans(c,'NSE_EQ',lo,hi)
     # Historical membership must be recorded on that date. Current active
     # membership is not evidence of the historical universe.
-    if not equity.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='universe_history'").fetchone():return
+    if not equity.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='universe_history'").fetchone():
+        # Remove obsolete candidates when historical membership evidence has
+        # disappeared; current universe is not a substitute.
+        with c:c.execute("DELETE FROM gaps WHERE provider='yahoo' AND day>=? AND day<?",(lo,hi))
+        return
     with c:
         c.execute("DELETE FROM gaps WHERE provider='yahoo' AND day>=? AND day<?",(lo,hi))
         for isin,day in equity.execute("SELECT isin,observed_on FROM universe_history WHERE active=1 AND observed_on>=? AND observed_on<?",(lo,hi)):
