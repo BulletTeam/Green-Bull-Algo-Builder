@@ -44,6 +44,52 @@ def day(x):
     return dt.date.fromisoformat(str(x)[:10]).isoformat()
 
 
+def filing_day(value):
+    """Parse a source-reported date or timestamp, never a period/fetch fallback."""
+    if not isinstance(value,str): raise ValueError('invalid filing date')
+    value=value.strip()
+    try:
+        return dt.date.fromisoformat(value).isoformat()
+    except ValueError:
+        pass
+    try:
+        stamp=dt.datetime.fromisoformat(value)
+        if stamp.tzinfo is not None:
+            stamp=stamp.astimezone(dt.timezone(dt.timedelta(hours=5,minutes=30)))
+        return stamp.date().isoformat()
+    except ValueError:
+        pass
+    for fmt in ('%d-%b-%Y %H:%M:%S','%d-%b-%Y'):
+        try: return dt.datetime.strptime(value,fmt).date().isoformat()
+        except ValueError: pass
+    raise ValueError('invalid filing date')
+
+
+def statement_publications(payload, isin, dataset, dates, observed):
+    # Optional source evidence attached to this exact statement snapshot:
+    # filings=[{"period": "YYYY-MM-DD", "broadcastDate": <source value>}].
+    # Never join an unrelated announcement or another revision by period alone.
+    filings=payload.get('filings',[])
+    if not isinstance(filings,list): raise ValueError('invalid statement filings')
+    published={}
+    for record in filings:
+        if not isinstance(record,dict): raise ValueError('invalid statement filing')
+        if record.get('isin',isin)!=isin or record.get('dataset',dataset)!=dataset:
+            raise ValueError('mismatched statement filing')
+        period=filing_day(record.get('period'))
+        if period not in dates: raise ValueError('unmatched statement filing period')
+        # Dissemination date takes precedence over submission date when supplied.
+        raw=next((record[k] for k in ('broadcastDate','published_day','filingDate')
+                  if record.get(k) not in (None,'')),None)
+        if raw is None: continue
+        date=filing_day(raw)
+        if not period <= date <= day(observed): raise ValueError('filing outside observation bounds')
+        if period in published and published[period]!=date:
+            raise ValueError('ambiguous statement filing revision')
+        published[period]=date
+    return published
+
+
 def financial_rows(isin, dataset, observed, raw, version):
     payload = json.loads(raw)
     if dataset == 'info':
@@ -59,12 +105,13 @@ def financial_rows(isin, dataset, observed, raw, version):
         raise ValueError('invalid statement rows')
     dates = [day(p) for p in periods]
     if len(set(dates)) != len(dates): raise ValueError('duplicate periods')
+    published=statement_publications(payload,isin,dataset,dates,observed)
     for metric, row in zip(labels,values):
         if not isinstance(metric,str) or len(row)!=len(dates): raise ValueError('invalid statement shape')
         for period, x in zip(dates,row):
             v = num(x)
             if v is not None and period <= day(observed):
-                yield ('yahoo',isin,dataset,period,observed,metric,'',v,None,None,version)
+                yield ('yahoo',isin,dataset,period,observed,metric,'',v,None,published.get(period),version)
 
 
 def ownership_rows(filing, version):
@@ -117,7 +164,12 @@ def store(c, source, identity, digest, rows):
                         raise ValueError('conflicting retained financial observation')
                     continue
                 c.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)',row)
-            c.execute('INSERT OR REPLACE INTO normalized_inputs VALUES (?,?,?,?,?)',(source,identity,digest,'ok',str(len(unique))))
+            detail=str(len(unique))
+            statements=[r for r in unique.values() if r[2].removeprefix('quarterly_') in STATEMENTS]
+            if statements:
+                # NULL is the explicit unknown date in the DATE-compatible archive.
+                detail+=f'; publication_unknown={sum(r[9] is None for r in statements)}'
+            c.execute('INSERT OR REPLACE INTO normalized_inputs VALUES (?,?,?,?,?)',(source,identity,digest,'ok',detail))
         return True
     except Exception as exc:
         with c: c.execute('INSERT OR REPLACE INTO normalized_inputs VALUES (?,?,?,?,?)',(source,identity,digest,'error',type(exc).__name__))
@@ -126,13 +178,14 @@ def store(c, source, identity, digest, rows):
 
 def asof(c, isin, dataset, cutoff):
     # Conservative observation-time PIT: even old filings acquired today cannot be used yesterday.
+    # Unknown statement publication is ineligible and cannot shadow a verified revision.
     return c.execute('''SELECT metric,period,value,unit,observed_at FROM facts f
         WHERE isin=? AND dataset=? AND substr(observed_at,1,10) < ?
-          AND (published_day IS NULL OR published_day < ?)
+          AND (published_day < ? OR (published_day IS NULL AND dataset IN ('info','ownership','ownership_xbrl')))
           AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.isin=f.isin AND n.dataset=f.dataset
             AND n.metric=f.metric AND n.period=f.period AND n.context=f.context
             AND n.source=f.source AND substr(n.observed_at,1,10) < ?
-            AND (n.published_day IS NULL OR n.published_day < ?)
+            AND (n.published_day < ? OR (n.published_day IS NULL AND n.dataset IN ('info','ownership','ownership_xbrl')))
             AND n.observed_at>f.observed_at) ORDER BY period,metric''',
         (isin,dataset,cutoff,cutoff,cutoff,cutoff)).fetchall()
 
@@ -164,6 +217,7 @@ def main():
         if a.command=='sync': normalize(c,HOME.resolve())
         print(c.execute('SELECT source,status,count(*) FROM normalized_inputs GROUP BY source,status').fetchall())
         print(c.execute('SELECT dataset,count(*) FROM facts GROUP BY dataset').fetchall())
+        print('publication_unknown',c.execute("SELECT dataset,count(*) FROM facts WHERE source='yahoo' AND dataset<>'info' AND published_day IS NULL GROUP BY dataset").fetchall())
     finally: c.close()
 
 if __name__=='__main__': main()
