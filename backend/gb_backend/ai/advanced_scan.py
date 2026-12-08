@@ -1,6 +1,7 @@
 """Bounded, read-only daily scanner using the existing research mathematics."""
+from datetime import date
 from decimal import Decimal,DecimalException,InvalidOperation,localcontext
-from .instrument_research import summarize
+from .instrument_research import _validated_ohlc
 from .research_risk import risk_metrics
 from .prepared_math import prepared_daily_metrics
 
@@ -14,6 +15,7 @@ INDICATORS={"rsi":{"period":(14,2,60)},"adx":{"period":(14,2,60),"smooth":(14,2,
             **{k:{"fast":(12,2,40),"slow":(26,3,80),"signal":(9,2,30)} for k in ("macd","macd_signal","macd_hist")}}
 
 def indicator_operand(obj):
+    if not isinstance(obj,dict) or set(obj)!={"indicator","params","offset"}:raise ValueError("invalid indicator operand")
     name=obj.get("indicator");params=obj.get("params");offset=obj.get("offset")
     if not isinstance(name,str) or name not in INDICATORS or not isinstance(params,dict) or set(params)!=set(INDICATORS[name]) or type(offset) is not int or not 0<=offset<=10:
         raise ValueError("invalid indicator operand")
@@ -35,6 +37,8 @@ def indicator_value(rows,operand):
     import math,sys
     from pathlib import Path
     from .prepared_math import PUBLIC_MATH
+    operand=indicator_operand(operand)
+    _validated_ohlc(rows)
     name,p=operand["indicator"],operand["params"]
     if not rows:return None
     def compute():
@@ -65,11 +69,31 @@ def history_window(start,end):
     last=min(end,start+timedelta(days=HISTORY_WINDOW_DAYS-1))
     return last,(last+timedelta(days=1) if last<end else None)
 
+def _observation_day(value):
+    if not isinstance(value,str) or date.fromisoformat(value).isoformat()!=value:
+        raise ValueError("invalid cutoff date")
+    return value
+
+
+def _cutoff_row(row,cutoff_day,*,prior=False):
+    if not isinstance(row,dict) or row.get("state") not in ("match","no_match","unknown"):
+        raise ValueError("invalid cutoff evidence")
+    day=row.get("day")
+    if day is None:
+        if row["state"]!="unknown":raise ValueError("missing matched observation")
+    else:
+        _observation_day(day)
+        if day>cutoff_day or (prior and day==cutoff_day):
+            raise ValueError("historical observation after cutoff")
+    return day
+
+
 def history_coverage(items,cutoff_day):
     """Age of the latest known observation, not an exchange-session or trade claim."""
+    _observation_day(cutoff_day)
     result=dict(observed_on_cutoff=0,older_observation=0,unavailable=0,matched_on_cutoff=0,matched_older=0)
     for row in items:
-        day=row.get("day")
+        day=_cutoff_row(row,cutoff_day)
         if day is None:result["unavailable"]+=1;continue
         if day>cutoff_day:raise ValueError("historical observation after cutoff")
         same=day==cutoff_day
@@ -82,6 +106,9 @@ TRANSITIONS=("new_observation_match","continuing_match","prior_unknown_match","o
 
 def history_transitions(items,previous,cutoff_day):
     """Adjacent acquisition cutoffs, not verified sessions or trade signals."""
+    _observation_day(cutoff_day)
+    for row in previous:_cutoff_row(row,cutoff_day,prior=True)
+    for row in items:_cutoff_row(row,cutoff_day)
     old={row["instrument_id"]:row for row in previous}
     if len(old)!=len(previous) or len({r["instrument_id"] for r in items})!=len(items):
         raise ValueError("ambiguous instrument identity")
@@ -92,11 +119,6 @@ def history_transitions(items,previous,cutoff_day):
         prior_state=prior["state"] if prior else "unknown"
         prior_day=prior.get("day") if prior else None
         day=row.get("day")
-        valid_states=("match","no_match","unknown")
-        if (row["state"] not in valid_states or prior_state not in valid_states or
-                (day and day>cutoff_day) or (prior_day and prior_day>=cutoff_day) or
-                (row["state"]!="unknown" and not day) or (prior_state!="unknown" and not prior_day)):
-            raise ValueError("invalid cutoff evidence")
         # A completed weekly bar or a late-acquired daily bar may first become
         # available after its observation day. Compare the observed bar identity,
         # not the calendar cutoff. Revisions of the same bar are not new bars.
@@ -148,7 +170,7 @@ def validate(tree):
             if obj["math"] not in MATH:raise ValueError("invalid arithmetic operator")
             return dict(math=obj["math"],left=operand(obj["left"],depth+1),right=operand(obj["right"],depth+1))
         if set(obj)=={"number"}:
-            if type(obj["number"]) not in (int,float,str):raise ValueError("invalid number")
+            if type(obj["number"]) not in (int,float,str) or len(str(obj["number"]))>64:raise ValueError("invalid number")
             try:d=Decimal(str(obj["number"]))
             except InvalidOperation:raise ValueError("invalid number") from None
             if not d.is_finite() or d.copy_abs()>Decimal("1e15") or (d and d.adjusted() < -15):raise ValueError("invalid number")
@@ -176,6 +198,9 @@ def validate(tree):
     return normalized
 
 def evaluate(rows,tree):
+    """Evaluate only a validated rule over chronologically validated closed bars."""
+    tree=validate(tree)
+    _validated_ohlc(rows)
     cache={}
     def values(offset):
         if offset not in cache:
