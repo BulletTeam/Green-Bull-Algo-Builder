@@ -221,3 +221,125 @@ class KotakMixin:
             return report
         finally:
             shared.KOTAK_FETCH_LOCK.release()
+
+
+def submit_claimed_kotak_order(auth,owner,run_id,attempt_id,account,terms,report,claim_id,*,
+                               session,lease,registered_ip,clock):
+    """Host-only transport for a newly claimed, separately certified Kotak order.
+
+    Never use this function for recovery or as a browser endpoint. It is not
+    registered for production execution. The shared coordinator owns the
+    single claim and persists the returned acknowledgement/unknown outcome.
+    """
+    from copy import deepcopy
+    from datetime import datetime
+    from decimal import Decimal,InvalidOperation
+    from hmac import compare_digest
+    from uuid import UUID
+    from gb_backend.brokers.common.native_execution import NativeExecution,native_contract
+    from gb_backend.brokers.kotak.kotak_egress import ExecutorSession,recheck_bound_account_egress
+    from gb_backend.execution.live_dispatch import live_runtime_available
+    from gb_backend.execution.live_reconciliation import _active_execution_provider
+    from gb_backend.execution.pg_order_lifecycle import (live_account_risk_scope,read_live_attempt,
+        require_active_live_run,read_live_run_state)
+    from gb_backend.execution.kotak_readiness import IST
+
+    certify=getattr(auth,"certify_kotak_live_attempt",None)
+    if (not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True
+            or not callable(certify)):
+        raise Denied("kotak_live_mutations_disabled")
+    if not all(isinstance(v,UUID) for v in (owner,run_id,attempt_id,account,claim_id)):
+        raise ValueError("trusted Kotak claim scope required")
+    if auth.broker_key is None:raise Denied("broker_vault_unavailable")
+    if not isinstance(terms,dict) or not isinstance(report,dict) or not isinstance(lease,ExecutorSession):
+        raise Denied("kotak_execution_evidence_required")
+    terms=deepcopy(terms);report=deepcopy(report)
+    evidence=report.get("preflight");mapping=report.get("contract");risk=report.get("risk")
+    if (report.get("run_id")!=str(run_id) or report.get("account_id")!=str(account)
+            or report.get("session_day")!=terms.get("session_day") or report.get("state")!="review_passed"
+            or report.get("execution_eligible") is not False or not isinstance(risk,dict)
+            or risk.get("blockers")!=[] or not isinstance(mapping,dict)
+            or mapping.get("tick_size_verified") is not True or mapping.get("master_day")!=terms.get("session_day")
+            or not isinstance(evidence,dict) or evidence.get("reference")!=terms.get("reference")
+            or evidence.get("side")!=terms.get("side") or type(evidence.get("quantity")) is not int
+            or evidence.get("quantity")!=terms.get("quantity")
+            or evidence.get("instrument_key")!=mapping.get("instrument_key")):
+        raise Denied("kotak_execution_evidence_mismatch")
+    try:
+        stamp=datetime.fromisoformat(report["observed_at"])
+        if Decimal(evidence["limit_price"])!=Decimal(terms["limit_price"]):raise ValueError()
+    except (TypeError,ValueError,KeyError,InvalidOperation):
+        raise Denied("kotak_execution_evidence_mismatch") from None
+    if stamp.utcoffset() is None:raise Denied("kotak_execution_evidence_stale")
+
+    def fresh(now):
+        return (isinstance(now,datetime) and now.utcoffset() is not None
+            and now.astimezone(IST).date().isoformat()==terms["session_day"]
+            and 0<=(now-stamp).total_seconds()<=5)
+
+    def binding():
+        now=clock()
+        if not fresh(now):raise Denied("kotak_execution_evidence_stale")
+        with auth.paper_worker_workspace(owner) as c:
+            attempt=read_live_attempt(c,owner,attempt_id)
+            if attempt["run_id"]!=run_id or attempt["account_id"]!=account or attempt["terms"]!=terms:
+                raise Denied("kotak_execution_claim_scope_changed")
+            run=require_active_live_run(c,owner,run_id,entry=attempt["event_index"]==0)
+            if _active_execution_provider(c,owner,run)!="kotak":
+                raise Denied("kotak_execution_claim_scope_changed")
+            if read_live_run_state(c,owner,run_id)["pending_bindings"]!=[str(attempt_id)]:
+                raise Denied("pending_reconciliation")
+            claim=q(c,"""SELECT d.claimed_at FROM gb_private.broker_dispatch_claims d
+                LEFT JOIN gb_private.broker_dispatch_outcomes o ON o.owner_id=d.owner_id
+                  AND o.attempt_id=d.attempt_id AND o.claim_id=d.claim_id
+                WHERE d.owner_id=:u AND d.attempt_id=:a AND d.claim_id=:claim
+                  AND o.outcome IS NULL""",u=owner,a=attempt_id,claim=claim_id).scalar()
+            if (not isinstance(claim,datetime) or claim.utcoffset() is None or not 0<=(now-claim).total_seconds()<=5):
+                raise Denied("kotak_execution_claim_not_current")
+            scope=live_account_risk_scope(c,owner,account,run_id,terms["session_day"],ignore_attempt=attempt_id)
+            if scope["digest"]!=report.get("account_risk_digest") or scope["policy"].get("emergency_latched") is not False:
+                raise Denied("kotak_execution_risk_changed")
+            row=q(c,"""SELECT a.canonical_account_id,v.envelope FROM gb_private.broker_accounts a
+                JOIN gb_private.broker_credentials v ON a.owner_id=v.owner_id AND a.account_id=v.account_id
+                WHERE a.owner_id=:u AND a.account_id=:a AND a.provider='kotak'""",u=owner,a=account).mappings().first()
+            if row is None or row["envelope"] is None:raise Denied("connect_saved_broker_first")
+            return row["canonical_account_id"],bytes(row["envelope"]),deepcopy(attempt["contract"])
+
+    ucc,envelope,canonical=binding()
+    try:
+        consumer=decrypt_token(auth.broker_key,owner,account,"kotak",envelope)
+        if not isinstance(consumer,str):raise ValueError()
+    except (ValueError,TypeError,KeyError):raise Denied("broker_vault_unavailable") from None
+    contract=native_contract("kotak",canonical,mapping)
+
+    def verify(client,base,headers,identity):
+        return (client is session and base==lease.base and identity==ucc and
+            all(isinstance(headers.get(k),str) and isinstance(lease.headers.get(k),str)
+                and compare_digest(headers[k],lease.headers[k]) for k in ("Auth","Sid"))
+            and binding()==(ucc,envelope,canonical))
+
+    used=False
+    def permit(provider,identity,action,requested,option,order_id,now):
+        nonlocal used
+        if (used or provider!="kotak" or identity!=ucc or action!="submit" or order_id is not None
+                or requested!=terms or option!=contract or not fresh(now)
+                or not live_runtime_available(auth) or getattr(auth,"kotak_live_execution_enabled",False) is not True):
+            return False
+        egress=recheck_bound_account_egress(lease,session,consumer,registered_ip,ucc,clock=clock)
+        if binding()!=(ucc,envelope,canonical):
+            return False
+        # The independent host verifier must attest broker-side allowlisting
+        # and operator approval. Two matching egress probes do not attest either.
+        certified=certify(owner=owner,account=account,run_id=run_id,attempt_id=attempt_id,
+            claim_id=claim_id,terms=deepcopy(terms),contract=deepcopy(contract),
+            evidence=deepcopy(report),egress=dict(egress),now=clock())
+        if (not isinstance(certified,dict) or certified.get("broker_whitelist_verified") is not True
+                or certified.get("operator_approved") is not True or certified.get("claim_id")!=claim_id
+                or not fresh(clock()) or binding()!=(ucc,envelope,canonical)):
+            return False
+        used=True
+        return True
+
+    adapter=NativeExecution("kotak",session,ucc,kotak_base=lease.base,kotak_headers=dict(lease.headers),
+        kotak_account_proof=verify,authorize=permit,clock=clock)
+    return adapter.submit(terms,contract)
