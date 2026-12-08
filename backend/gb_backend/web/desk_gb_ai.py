@@ -217,8 +217,10 @@ $('gbForm').onsubmit=async e=>{
   }
   if(r.structure_analysis){
    const v=r.structure_analysis,m=v.metrics;
-   if(v.live!==false||v.execution_eligible!==false||v.version!=='v5_structure_v1')throw Error('Invalid structure scope');
+   if(v.live!==false||v.execution_eligible!==false||!['v5_structure_v1','v5_structure_v2'].includes(v.version)||
+      (v.version==='v5_structure_v2'&&(typeof v.observation_sha256!=='string'||! /^[a-f0-9]{64}$/.test(v.observation_sha256))))throw Error('Invalid structure scope');
    result.append(node('h3','Liquidity & Mean Reversion · v4-derived'),node('p','Sample: '+v.observations+' stored observations'));
+   if(v.version==='v5_structure_v2')result.append(node('p','Observation SHA-256 '+v.observation_sha256));
    const grid=node('div','');grid.className='research-grid';
    const fields=[['Amihud proxy (×10⁹, 60 returns)',m.amihud60_scaled],['Mean close × volume proxy (60)',m.mean_turnover_proxy60],['Volume mean ratio 5/50',m.volume_ratio5_50],['OU regression beta (60)',m.ou_beta60],['Fitted half-life (observations)',m.ou_half_life_observations],['Log EMA50 deviation',m.ema50_log_deviation],['Centered deviation z-score',m.ema50_deviation_z]];
    for(const [label,value] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',value??'Unavailable'));grid.append(box);}
