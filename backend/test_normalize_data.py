@@ -1,5 +1,8 @@
 import gzip
 import json
+import sqlite3
+import tempfile
+from pathlib import Path
 import unittest
 import normalize_data as m
 
@@ -8,8 +11,10 @@ class Tests(unittest.TestCase):
     def tearDown(self): self.c.close()
     def statement(self, value=100):
         return json.dumps({'index':['Total Revenue','Net Income'],'columns':['2025-03-31T00:00:00.000'],'data':[[value],[None]]})
-    def put(self, observed='2026-12-01T18:00:00+05:30', value=100, digest='a'):
-        return m.store(self.c,'yahoo',observed,digest,m.financial_rows('I','income_stmt',observed,self.statement(value),digest))
+    def put(self, observed='2026-12-01T18:00:00+05:30', value=100, digest='a', published=None):
+        payload=json.loads(self.statement(value))
+        if published: payload['filings']=[dict(period='2025-03-31',published_day=published)]
+        return m.store(self.c,'yahoo',observed,digest,m.financial_rows('I','income_stmt',observed,json.dumps(payload),digest))
     def test_null_not_zero(self):
         self.put()
         self.assertEqual(self.c.execute('SELECT metric,value FROM facts').fetchall(),[('Total Revenue',100)])
@@ -17,7 +22,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.put()); self.assertFalse(self.put())
         self.assertEqual(self.c.execute('SELECT count(*) FROM facts').fetchone()[0],1)
     def test_asof_and_revision(self):
-        self.put(); self.put('2026-12-03T18:00:00+05:30',120,'b')
+        self.put(published='2025-05-20'); self.put('2026-12-03T18:00:00+05:30',120,'b',published='2026-12-02')
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-01'),[])
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-02')[0][2],100)
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-04')[0][2],120)
@@ -78,5 +83,65 @@ class Tests(unittest.TestCase):
         self.c.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)',row[:7]+(61,)+row[8:10]+('b'*64,))
         with self.assertRaisesRegex(ValueError,'Conflicting financial observations'):
             read()
+
+class FilingDates(unittest.TestCase):
+    def setUp(self):
+        self.c = m.connect(':memory:')
+    def tearDown(self):
+        self.c.close()
+
+    def test_all_statement_frequencies_from_archive(self):
+        metrics = {'income_stmt':'Total Revenue', 'balance_sheet':'Total Assets', 'cashflow':'Operating Cash Flow'}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            with sqlite3.connect(home/'gb_equity.db') as src:
+                src.execute('CREATE TABLE snapshots(isin,dataset,observed_on,source,payload,fetched_at)')
+                for prefix in ('', 'quarterly_'):
+                    for name, metric in metrics.items():
+                        dataset = prefix+name
+                        period = '2025-09-30' if prefix else '2025-03-31'
+                        older = '2025-06-30' if prefix else '2024-03-31'
+                        payload = dict(index=[metric], columns=[period,older], data=[[100,80]],
+                                       filings=[dict(period=period,broadcastDate='20-Oct-2025 12:30:00')])
+                        src.execute('INSERT INTO snapshots VALUES (?,?,?,?,?,?)',
+                                    ('I',dataset,'2025-10-21','yahoo',json.dumps(payload),'2025-10-21T18:00:00+05:30'))
+            m.normalize(self.c,home)
+            m.normalize(self.c,home)
+        for prefix in ('', 'quarterly_'):
+            for name, metric in metrics.items():
+                dataset = prefix+name
+                with self.subTest(dataset=dataset):
+                    facts = self.c.execute('SELECT value,published_day FROM facts WHERE dataset=? ORDER BY value',(dataset,)).fetchall()
+                    self.assertEqual(facts,[(80,None),(100,'2025-10-20')])
+                    self.assertEqual(m.asof(self.c,'I',dataset,'2025-10-21'),[])
+                    self.assertEqual([(r[0],r[2]) for r in m.asof(self.c,'I',dataset,'2025-10-22')],[(metric,100)])
+        self.assertEqual(self.c.execute("SELECT count(*) FROM normalized_inputs WHERE status='ok' AND detail='2; publication_unknown=1'").fetchone()[0],6)
+
+    def test_missing_revision_does_not_shadow_known(self):
+        for observed, value, filings, version in [('2025-10-21',100,[dict(period='2025-09-30',published_day='2025-10-20')],'a'),
+                                                  ('2025-10-22',120,[],'b')]:
+            raw=json.dumps(dict(index=['Net Income'],columns=['2025-09-30'],data=[[value]],filings=filings))
+            self.assertTrue(m.store(self.c,'yahoo',version,version,m.financial_rows('I','quarterly_income_stmt',observed,raw,version)))
+        self.assertEqual([r[2] for r in m.asof(self.c,'I','quarterly_income_stmt','2025-10-23')],[100])
+        self.assertEqual(self.c.execute("SELECT published_day FROM facts WHERE version='b'").fetchone(),(None,))
+
+    def test_bad_or_ambiguous_publication_fails(self):
+        for filings in ([dict(period='2025-09-30',published_day='2025-09-29')],
+                        [dict(period='2025-09-30',broadcastDate='2025-10-22')],
+                        [dict(period='2025-09-30',published_day='not-a-date')],
+                        [dict(period='2025-09-30',published_day='2025-10-18'),dict(period='2025-09-30',published_day='2025-10-19')]):
+            with self.subTest(filings=filings):
+                raw=json.dumps(dict(index=['Net Income'],columns=['2025-09-30'],data=[[100]],filings=filings))
+                self.assertFalse(m.store(self.c,'yahoo','bad','a',m.financial_rows('I','quarterly_income_stmt','2025-10-21',raw,'a')))
+                self.assertEqual(self.c.execute('SELECT status FROM normalized_inputs').fetchone(),('error',))
+                self.assertEqual(self.c.execute('SELECT count(*) FROM facts').fetchone(),(0,))
+
+    def test_legacy_null_and_info(self):
+        raw=json.dumps(dict(index=['Net Income'],columns=['2025-09-30'],data=[[100]]))
+        self.assertTrue(m.store(self.c,'yahoo','unknown','a',m.financial_rows('I','income_stmt','2025-10-21',raw,'a')))
+        self.assertEqual(m.asof(self.c,'I','income_stmt','2025-10-22'),[])
+        self.assertTrue(m.store(self.c,'yahoo','info','b',m.financial_rows('I','info','2025-10-21','{"trailingPE":12}','b')))
+        self.assertEqual([r[2] for r in m.asof(self.c,'I','info','2025-10-22')],[12])
+
 
 if __name__=='__main__': unittest.main()
