@@ -1,5 +1,6 @@
 """Bounded single-producer diagnostic writer; SQLite is owned by its worker."""
 from collections import deque
+from math import isfinite
 from copy import deepcopy
 from threading import Condition, Event, Thread
 from tick_journal import TickJournal, MAX_BATCH
@@ -60,6 +61,9 @@ class AsyncTickWriter:
                 self._fail_locked('writer_backpressure')
                 raise WriterError('writer_backpressure')
             self._queue.append((kind, payload, n))
+            # Seal under the same condition lock as enqueue. A producer must
+            # never append events after the terminal lifecycle command.
+            if kind == 'finish':self._closing = True
             self._pending += n
             self._high_water = max(self._high_water, self._pending)
             self._cv.notify()
@@ -113,18 +117,22 @@ class AsyncTickWriter:
             self._ready.set()
 
     def finish(self, attempt, timeout=10):
+        if type(timeout) not in (int,float) or not isfinite(timeout) or not 0<timeout<=60:
+            raise ValueError('invalid finish timeout')
         self._submit('finish', (attempt, 'probe_finished'), 1)
-        with self._cv:
-            self._closing = True
-            self._cv.notify_all()
         self._thread.join(timeout)
         if self._thread.is_alive():
             self._fail('writer_finish_timeout')
-        self.check()
         with self._cv:
+            if self._error:raise WriterError(self._error)
+            if self._pending or self._queue:
+                self._fail_locked('writer_incomplete_finish')
+                raise WriterError(self._error)
             self._complete = True
 
     def close(self, timeout=10):
+        if type(timeout) not in (int,float) or not isfinite(timeout) or not 0<timeout<=60:
+            raise ValueError('invalid close timeout')
         # Abort is never a normal finish; an in-flight transaction may still commit.
         with self._cv:
             if not self._complete:
