@@ -131,27 +131,38 @@ def research_history(c,instrument_id,*,through_day=None):
     """Bounded acquisition-day revisions of observed financial metrics.
 
     Retrospective only: do not infer release dates or combine incompatible units.
-    At most sixteen acquisition-day revisions per metric, with truncation flags.
+    At most sixteen observations per metric. Prioritize the latest retained
+    revision of each distinct period before older revisions of those periods,
+    so repeated acquisitions of one statement cannot crowd out all other
+    financial periods. Return selected observations in acquisition order.
     """
     wanted=[(dataset,metric) for dataset in DATASETS
             for metric in METRICS[dataset.removeprefix('quarterly_')]
             if dataset!='info' or metric in ('pe','pb','eps')]
     rows=c.execute(text("""SELECT f.* FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
         AS w(dataset text,metric text) CROSS JOIN LATERAL (
-           SELECT * FROM (
-             SELECT DISTINCT ON (period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date)
-              source,dataset,metric,period,observed_at,published_day,version,value,unit
-              FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
-              """+_FACT_SCOPE+"""
-              ORDER BY period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date,observed_at DESC
-           ) history ORDER BY observed_at DESC,period DESC LIMIT 17
-        ) f ORDER BY f.dataset,f.metric,f.observed_at DESC,f.period DESC"""),
+           SELECT source,dataset,metric,period,observed_at,published_day,version,value,unit,period_revision_rank
+           FROM (
+             SELECT history.*,row_number() OVER (PARTITION BY period ORDER BY observed_at DESC) AS period_revision_rank
+             FROM (
+               SELECT DISTINCT ON (period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date)
+                source,dataset,metric,period,observed_at,published_day,version,value,unit
+                FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
+                """+_FACT_SCOPE+"""
+                ORDER BY period,(observed_at AT TIME ZONE 'Asia/Kolkata')::date,observed_at DESC
+             ) history
+           ) ranked ORDER BY period_revision_rank,period DESC,observed_at DESC LIMIT 17
+        ) f ORDER BY f.dataset,f.metric,f.period_revision_rank,f.period DESC,f.observed_at DESC"""),
         dict(id=instrument_id,wanted=json.dumps([dict(dataset=d,metric=m) for d,m in wanted]),**financial_cutoff(through_day))).mappings().all()
     counts={};truncated=[];result=[]
     for r in rows:
         key=(r['dataset'],r['metric']);counts[key]=counts.get(key,0)+1
         if counts[key]>16:
             truncated.append(dict(dataset=key[0],metric=key[1]));continue
-        result.append({**r,'period':r['period'].isoformat(),'observed_at':r['observed_at'].isoformat(),
+        result.append({**{k:v for k,v in r.items() if k!='period_revision_rank'},
+                       'period':r['period'].isoformat(),'observed_at':r['observed_at'].isoformat(),
                        'published_day':r['published_day'].isoformat() if r['published_day'] else None,'value':str(r['value'])})
+    # Preserve the consumer-facing chronological order after selection.
+    result.sort(key=lambda r:(r['dataset'],r['metric'],r['observed_at'],r['period']),reverse=True)
+    result.sort(key=lambda r:(r['dataset'],r['metric']))
     return dict(facts=result,truncated=truncated,per_metric_limit=16)
