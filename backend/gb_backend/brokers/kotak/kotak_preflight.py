@@ -7,7 +7,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from kotak_readonly import NeoError, base_url, request, secret
-from gb_backend.execution.execution_safety import valid_contract_size
+from gb_backend.execution.execution_safety import valid_contract_size,valid_contract_price
 
 IST=ZoneInfo("Asia/Kolkata")
 MAX_QUOTE_AGE=2
@@ -100,8 +100,8 @@ def _levels(raw,*,descending):
     return result
 
 
-def _depth(raw,scope,now):
-    segment,token,symbol,side,qty,limit,cap,_=scope
+def _depth_book(raw,scope,now):
+    segment,token,symbol,_,_,_,cap,_=scope
     if not isinstance(raw,list) or len(raw)!=1 or not isinstance(raw[0],dict):
         raise NeoError("kotak_quote_unavailable")
     row=raw[0]
@@ -123,10 +123,59 @@ def _depth(raw,scope,now):
         ctx.prec=64
         if bid>=ask:raise NeoError("kotak_depth_crossed")
         if 20000*(ask-bid)>cap*(ask+bid):raise NeoError("kotak_depth_spread_exceeded")
+    return bids,asks,broker_time
+
+
+def _depth(raw,scope,now):
+    _,_,_,side,qty,limit,_,_=scope
+    bids,asks,broker_time=_depth_book(raw,scope,now)
+    bid,ask=bids[0][0],asks[0][0]
     visible=sum(n for price,n in (asks if side=="buy" else bids)
                 if (price<=limit if side=="buy" else price>=limit))
     if visible<qty:raise NeoError("kotak_depth_insufficient_at_limit")
     return bid,ask,visible,broker_time
+
+
+def _read_market_depth(session,host,consumer,segment,token):
+    return request(session,"GET",host+"/script-details/1.0/quotes/neosymbol/"+
+                   quote(segment+"|"+token,safe="")+"/all",{"Authorization":secret(consumer)},
+                   allow_list=True)
+
+
+def read_bounded_limit_candidate(session,base,consumer,*,contract,terms,maximum_spread_bps,clock):
+    """Choose the first visible price covering the full size inside a trusted bound.
+
+    The supplied limit is the highest permitted buy or lowest permitted sell.
+    No price rounding, margin claim, order request or execution authorization.
+    """
+    started=_aware(clock)
+    day=started.astimezone(IST).date().isoformat()
+    scope=_scope(contract,terms,maximum_spread_bps,day)
+    segment,token,_,side,quantity,bound,_,reference=scope
+    if contract.get("exchange")!="NSE" or contract.get("tick_size_verified") is not True:
+        raise NeoError("kotak_candidate_tick_unverified")
+    tick=_number(contract.get("tick_size"))
+    if not valid_contract_price(bound,tick):
+        raise NeoError("kotak_limit_off_tick")
+    snapshot=_read_market_depth(session,base_url(base),consumer,segment,token)
+    now=_aware(clock)
+    if not 0<=(now-started).total_seconds()<=MAX_PREFLIGHT_AGE or now.astimezone(IST).date().isoformat()!=day:
+        raise NeoError("kotak_preflight_stale")
+    bids,asks,broker_time=_depth_book(snapshot,scope,now)
+    visible=0
+    for price,size in (asks if side=="buy" else bids):
+        if (side=="buy" and price>bound) or (side=="sell" and price<bound):
+            break
+        if not valid_contract_price(price,tick):
+            raise NeoError("kotak_quote_off_tick")
+        visible+=size
+        if visible>=quantity:
+            return dict(source="kotak_bounded_limit_candidate",reference=reference,
+                instrument_key=token,side=side,quantity=quantity,price_bound=format(bound,"f"),
+                limit_price=format(price,"f"),visible_at_limit=visible,
+                broker_observed_at=broker_time.isoformat(),observed_at=now.isoformat(),
+                execution_eligible=False,live_orders_enabled=False)
+    raise NeoError("kotak_depth_insufficient_at_limit")
 
 
 def read_limit_preflight(session,base,consumer,trade_headers,*,account,contract,terms,
@@ -157,9 +206,7 @@ def read_limit_preflight(session,base,consumer,trade_headers,*,account,contract,
     cash=request(session,"POST",host+"/quick/user/check-margin",headers,
                  data={"jData":json.dumps(params,separators=(",",":"))})
     required,available=_margin(cash)
-    market=request(session,"GET",host+"/script-details/1.0/quotes/neosymbol/"+
-                   quote(segment+"|"+token,safe="")+"/all",{"Authorization":secret(consumer)},
-                   allow_list=True)
+    market=_read_market_depth(session,host,consumer,segment,token)
     now=_aware(clock)
     if not 0<=(now-start).total_seconds()<=MAX_PREFLIGHT_AGE or now.astimezone(IST).date().isoformat()!=day:
         raise NeoError("kotak_preflight_stale")
