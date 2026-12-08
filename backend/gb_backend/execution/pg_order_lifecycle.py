@@ -227,7 +227,11 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
                    u=owner,a=mid).scalar()
         if provider is None:raise Denied("not_found")
         providers[field]=provider
-    if providers!=route.get("providers") or providers["execution_account_id"]!="groww":
+    broker=providers.get("execution_account_id")
+    # Kotak can be represented only as a stopped observation run. The
+    # active registration, reservation and submit gates remain unchanged.
+    supported=broker=="groww" or (active is False and broker=="kotak")
+    if providers!=route.get("providers") or not supported:
         raise ValueError("unsupported execution account")
     _observed_scope(c,owner,run_id)
     if active:
