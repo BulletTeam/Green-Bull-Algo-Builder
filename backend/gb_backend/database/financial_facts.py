@@ -110,20 +110,17 @@ _FACT_SCOPE="""AND observed_at<=now()
 
 
 def latest_facts(c, instrument_id, *, through_day=None):
-    # Indexed top-one lookup per reported metric and frequency. Each value
-    # retains its own period and acquisition time, including stale statements.
-    wanted = [(dataset, metric) for dataset in DATASETS
-              for metric in METRICS[dataset.removeprefix('quarterly_')]]
-    rows = c.execute(text("""SELECT f.* FROM jsonb_to_recordset(CAST(:wanted AS jsonb))
-        AS w(dataset text,metric text) CROSS JOIN LATERAL (
-            SELECT source,dataset,metric,period,observed_at,published_day,version,value,unit
-            FROM gb_market.financial_facts WHERE instrument_id=:id AND dataset=w.dataset AND metric=w.metric
+    # The source defines its own statement rows. Never discard an issuer-specific
+    # line item merely because another issuer does not report it.
+    rows = c.execute(text("""SELECT DISTINCT ON(dataset,metric)
+            source,dataset,metric,period,observed_at,published_day,version,value,unit
+            FROM gb_market.financial_facts WHERE instrument_id=:id
             """+_FACT_SCOPE+"""
-            ORDER BY period DESC,observed_at DESC LIMIT 1
-        ) f ORDER BY f.dataset,f.metric"""),
-        dict(id=instrument_id, wanted=json.dumps([dict(dataset=d, metric=m) for d,m in wanted]),**financial_cutoff(through_day))).mappings()
+            ORDER BY dataset,metric,period DESC,observed_at DESC"""),
+        dict(id=instrument_id,**financial_cutoff(through_day))).mappings()
     return [{**r, 'period':r['period'].isoformat(), 'observed_at':r['observed_at'].isoformat(),
              'published_day':r['published_day'].isoformat() if r['published_day'] else None,
+             'filing_state':'reported' if r['published_day'] else 'unknown',
              'value':str(r['value'])} for r in rows]
 
 
