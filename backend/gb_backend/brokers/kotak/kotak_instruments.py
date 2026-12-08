@@ -9,6 +9,7 @@ import time
 from decimal import Decimal
 from urllib.parse import urlsplit
 from kotak_readonly import base_url,request,secret,NeoError
+from gb_backend.execution.execution_safety import valid_contract_price
 
 SEGMENTS=("nse_cm","bse_cm","nse_fo","bse_fo")
 MAX_BYTES=64*1024*1024
@@ -186,7 +187,7 @@ def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
     if (type(mapping.get("broker_price_precision")) is not int or mapping["broker_price_precision"]!=2
             or _positive_master_decimal(mapping.get("broker_tick_raw"))!=exchange_tick*100):
         raise NeoError("kotak_tick_broker_exchange_mismatch")
-    if limit_price is not None and _positive_master_decimal(limit_price)%exchange_tick:
+    if limit_price is not None and not valid_contract_price(_positive_master_decimal(limit_price),exchange_tick):
         raise NeoError("kotak_limit_off_tick")
     return dict(mapping,tick_size="0.05",tick_size_verified=True,
                 tick_source=_NSE_INDEX_OPTION_TICK_SOURCES[mapping["underlying_symbol"]],
