@@ -53,6 +53,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(r[1]['rule_return_pct'],'9.7802')
         self.assertLess(D(r[-1]['rule_return_pct']),D(r[1]['rule_return_pct']))
 
+    def test_cost_sensitivity_rejects_invalid_assumptions(self):
+        for invalid in (None,{},[(1,D(100),D(110))],
+                        [(True,D(0),D(100))],[(True,D(100),D("NaN"))],
+                        [(True,D(100),D("Infinity"))],[(True,D(100),D(-1))],
+                        [(True,D(100),D(110))]*1001):
+            with self.subTest(invalid=str(invalid)[:100]),self.assertRaises(ValueError):
+                cost_sensitivity(invalid)
+        self.assertEqual(cost_sensitivity([(True,"100","110")])[0]["rule_return_pct"],"10.0000")
+        with self.assertRaises(ValueError):
+            cost_sensitivity([(True,"0.00000001","999999999999")]*3)
+
+    def test_quantitative_precision_and_r_squared_bounds(self):
+        a=rows(90,lambda i:D(100)*D("1.01")**i)
+        score=D(features(a)["trend90_r2"])
+        self.assertTrue(0<=score<=1)
+        a[0].update(open="1e-20",high="1e-20",low="1e-20",close="1e-20")
+        with self.assertRaises(ValueError):features(a)
+
     def test_bad_history(self):
         a=rows(90);a[1]['day']=a[0]['day']
         with self.assertRaises(ValueError):features(a)
