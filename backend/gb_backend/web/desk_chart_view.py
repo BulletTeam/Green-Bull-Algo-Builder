@@ -7,7 +7,8 @@ const DESK_CHART_TIMEFRAMES=[60,180,300,900,1800,3600];
 const DESK_DAY_MS=86400000,DESK_IST_MS=19800000;
 function deskSession(b){
  const day=Math.floor((b.t+DESK_IST_MS)/DESK_DAY_MS)*DESK_DAY_MS-DESK_IST_MS;
- if(Number.isSafeInteger(b.sessionStart)&&Number.isSafeInteger(b.sessionEnd)&&
+ if(b.calendarKnown===true&&Number.isSafeInteger(b.sessionStart)&&Number.isSafeInteger(b.sessionEnd)&&
+    b.sessionStart%60000===0&&b.sessionEnd%60000===0&&
     day<=b.sessionStart&&b.sessionStart<=b.t&&b.t<b.sessionEnd&&b.sessionEnd<=day+DESK_DAY_MS)
   return {start:b.sessionStart,end:b.sessionEnd,kind:'reviewed'};
  if(b.calendarKnown===true)return {start:b.t,end:b.t+60000,kind:'outside_reviewed_grid'};
@@ -15,7 +16,7 @@ function deskSession(b){
  return {start:b.t<nominal?day:nominal,end:b.t<nominal?nominal:day+DESK_DAY_MS,kind:'nominal_unknown'};
 }
 function deskVolume(value){
- if(value===null||value===undefined||value==='')return null;
+ if(typeof value!=='string'&&typeof value!=='number')return null;
  if(typeof value==='number'&&!Number.isSafeInteger(value))return null;
  const s=String(value);if(!/^[0-9]{1,19}$/.test(s))return null;
  return BigInt(s).toString();
@@ -40,7 +41,7 @@ function aggregateDeskMinutes(minutes,interval){
 function prepareDeskTimeframes(previous,cache,minutes,sameIdentity){
  const next=new Map();
  let prefix=0;
- if(sameIdentity&&previous?.length&&minutes[0].t===previous[0].t){
+ if(sameIdentity&&previous?.length&&minutes.length&&minutes[0].t===previous[0].t){
   while(prefix<previous.length&&prefix<minutes.length&&JSON.stringify(previous[prefix])===JSON.stringify(minutes[prefix]))prefix++;
  }
  for(const tf of DESK_CHART_TIMEFRAMES){
@@ -49,22 +50,38 @@ function prepareDeskTimeframes(previous,cache,minutes,sameIdentity){
   if(prefix>0&&prior){
    // Recalculate only from the earliest affected bucket (including its
    // unchanged prefix members), retaining older immutable display buckets.
-   const affected=minutes[Math.min(prefix,minutes.length-1)],session=deskSession(affected),step=tf*1000;
-   const bucket=session.start+Math.floor((affected.t-session.start)/step)*step;
-   const split=minutes.findIndex(b=>b.t>=bucket);
-   if(split>=0){next.set(tf,[...prior.filter(b=>b.t<bucket),...aggregateDeskMinutes(minutes.slice(split),tf)]);continue;}
+   const bucketOf=b=>{const session=deskSession(b),step=tf*1000;return session.start+Math.floor((b.t-session.start)/step)*step;};
+   // A corrected calendar can shift a bucket backwards or forwards. Drop
+   // the old affected bucket as well as its replacement, including all
+   // shared minute members of either bucket; deletion has no new bucket.
+   const changed=[previous[prefix],minutes[prefix]].filter(Boolean);
+   if(changed.length){
+    let boundary=Math.min(...changed.map(bucketOf));
+    // If a retained minute belongs to an earlier bucket overlapping this
+    // boundary, widen the rebuild to that entire bucket.
+    for(let i=prefix-1;i>=0;i--){
+     const start=bucketOf(minutes[i]);
+     if(minutes[i].t<boundary)break;
+     boundary=Math.min(boundary,start);
+    }
+    const split=minutes.findIndex(b=>b.t>=boundary);
+    next.set(tf,[...prior.filter(b=>b.t<boundary),...aggregateDeskMinutes(split<0?[]:minutes.slice(split),tf)]);continue;
+   }
   }
   next.set(tf,aggregateDeskMinutes(minutes,tf));
  }
  return next;
 }
 function deskDecodeBars(rows,step){
- if(!Array.isArray(rows)||rows.length>1001)return null;
+ if(!Array.isArray(rows)||rows.length>1001||!Number.isSafeInteger(step)||step<=0)return null;
+ const price=value=>typeof value==='number'||(typeof value==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value))?Number(value):NaN;
  let previous=-1;
  const out=[];
  for(const b of rows){
-  const t=Number(b.start_ms),o=Number(b.open),h=Number(b.high),l=Number(b.low),c=Number(b.close);
-  if(![t,o,h,l,c].every(Number.isFinite)||!Number.isSafeInteger(t)||t%step!==0||
+  if(!b||typeof b!=='object'||Array.isArray(b))return null;
+  const t=typeof b.start_ms==='number'?b.start_ms:typeof b.start_ms==='string'&&/^\d+$/.test(b.start_ms)?Number(b.start_ms):NaN;
+  const o=price(b.open),h=price(b.high),l=price(b.low),c=price(b.close);
+  if(![t,o,h,l,c].every(Number.isFinite)||!Number.isSafeInteger(t)||t<0||t>8640000000000000||t%step!==0||
     l<=0||l>Math.min(o,c)||h<Math.max(o,c)||t<=previous)return null;
   previous=t;
   out.push({t,o,h,l,c,v:deskVolume(b.volume),sessionStart:b.session_start_ms??null,
