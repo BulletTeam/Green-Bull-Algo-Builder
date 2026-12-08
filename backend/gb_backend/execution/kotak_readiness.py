@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from gb_backend.brokers.kotak.kotak_account_risk import reconcile_intraday_basis
 from gb_backend.brokers.kotak.kotak_egress import recheck_bound_account_egress
 from gb_backend.brokers.kotak.kotak_instruments import verify_nse_index_option_tick
-from gb_backend.brokers.kotak.kotak_preflight import read_limit_preflight
+from gb_backend.brokers.kotak.kotak_preflight import read_bounded_limit_candidate,read_limit_preflight
 from gb_backend.execution.execution_safety import evaluate_account_risk
 from kotak_readonly import NeoError, base_url, request, secret
 
@@ -22,7 +22,7 @@ def _now(clock):
 
 
 def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id,account_ucc,
-                                observations,catalog,terms,policy,verify_account,clock):
+                                observations,catalog,terms,policy,verify_account,clock,select_bounded_limit=False):
     """Compose tick, broker books, depth, margin and shared policy without sending.
 
     Inputs are trusted-host, current immutable order terms and saved account/catalog
@@ -32,7 +32,7 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     if (not isinstance(account_id,UUID) or not isinstance(account_ucc,str)
             or not isinstance(terms,dict) or not isinstance(policy,dict)
             or not isinstance(catalog,dict) or not isinstance(trade_headers,dict)
-            or not callable(verify_account)):
+            or not callable(verify_account) or type(select_bounded_limit) is not bool):
         raise NeoError("invalid_kotak_candidate_review")
     started=_now(clock)
     day=started.astimezone(IST).date()
@@ -59,6 +59,11 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     check_binding()
     before=reconcile_intraday_basis(account_id,day,observations,catalog,**books())
     if before[0]:raise NeoError("kotak_review_requires_flat_account")
+    proposal=None
+    if select_bounded_limit:
+        proposal=read_bounded_limit_candidate(session,host,consumer,contract=contract,terms=terms,
+            maximum_spread_bps=cap,clock=clock)
+        terms=dict(terms,limit_price=proposal["limit_price"])
     evidence=read_limit_preflight(session,host,consumer,headers,account=account_ucc,
         contract=contract,terms=terms,maximum_spread_bps=cap,verify_account=verify_account,clock=clock)
     after=reconcile_intraday_basis(account_id,day,observations,catalog,**books())
@@ -78,7 +83,8 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     return dict(source="kotak_read_only_flat_review",account_id=str(account_id),
                 session_day=day.isoformat(),contract=contract,preflight=evidence,risk=risk,
                 state="blocked" if risk["blockers"] else "review_passed",
-                observed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False)
+                observed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False,
+                **({"bounded_proposal":proposal} if proposal is not None else {}))
 
 
 def review_executor_bound_candidate(lease,session,consumer,registered_ip,*,account_id,account_ucc,
