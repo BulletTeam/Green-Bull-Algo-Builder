@@ -99,6 +99,25 @@ def exercise_workspace(pools,directory):
         assert reviewed["cases"][0]["legs"][0]["lots"]==1
         assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
+        # Actual authenticated HTTP and owner RLS, with no market reader in
+        # this workspace fixture. The simulation may not start without it.
+        backtest_path="/api/workspace/backtest/saved"
+        history={**review_body,"first":"2026-11-26","last":"2026-11-27",
+                 "spot_source":"upstox","option_archive":"upstox_option"}
+        with client() as anonymous:
+            post(anonymous,backtest_path,history,401)
+        post(b,backtest_path,history,404)
+        post(a,backtest_path,{**history,"snapshot_hash":"0"*64},404)
+        post(a,backtest_path,{**history,"settings":settings},400)
+        post(a,backtest_path,{**history,"instrument":"BN"},400)
+        assert post(a,backtest_path,history,400)["error"]=="market_service_unavailable"
+        # Reader connected but an unbound spot-only archive cannot be used
+        # as a fabricated option backtest; no database or broker mutation.
+        auth.market_reader=pools["reader"]
+        try:
+            post(a,backtest_path,{**history,"option_archive":None},400)
+        finally:
+            auth.market_reader=None
         assert a.get(library).json()["items"]==[original]
         post(b,library+"/import",{"code":original["code"]},404)
         post(a,library+"/save",{**body,"settings":{**settings,"general":{"access_token":"fixture-secret"}}},400)

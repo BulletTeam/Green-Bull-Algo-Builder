@@ -178,6 +178,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'builder_history'):
         post_ops['/api/workspace/backtest/history/inspect']=('builder_history',{'instrument','first','last','spot_source','option_archive'})
+    if operational and hasattr(auth,'backtest_saved_strategy'):
+        post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','first','last','spot_source','option_archive'})
     if operational and hasattr(auth,'strategy_library'):
         get_ops['/api/workspace/strategies']='strategy_library'
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
