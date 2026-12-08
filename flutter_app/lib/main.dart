@@ -13,8 +13,8 @@ class GreenBullApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    theme: ThemeData(colorSchemeSeed: Colors.green),
-    home: LaunchRiskGate(child: MarketStatus(request: request, openBuilder: openBuilder, openDesk: openDesk)),
+    theme: ThemeData(colorSchemeSeed: Colors.green, brightness: Brightness.dark),
+    home: LaunchRiskGate(child: DeskEntry(request: request, openBuilder: openBuilder, openDesk: openDesk)),
   );
 }
 
@@ -90,6 +90,79 @@ class _LaunchRiskGateState extends State<LaunchRiskGate> {
       ),
     );
   }
+}
+
+// The authenticated desk is the default destination. A failed launch never
+// falls back to the unauthenticated local workspace automatically.
+class DeskEntry extends StatefulWidget {
+  const DeskEntry({super.key, required this.request, required this.openBuilder, required this.openDesk});
+  final Future<Map<String, dynamic>> Function(bool) request;
+  final Future<void> Function() openBuilder;
+  final Future<void> Function() openDesk;
+
+  @override
+  State<DeskEntry> createState() => _DeskEntryState();
+}
+
+class _DeskEntryState extends State<DeskEntry> {
+  bool opening = false;
+  String error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) launch();
+    });
+  }
+
+  Future<void> launch() async {
+    if (opening) return;
+    setState(() {
+      opening = true;
+      error = '';
+    });
+    try {
+      await widget.openDesk();
+    } catch (_) {
+      if (mounted) setState(() => error = 'Private Desk খোলা যায়নি।');
+    } finally {
+      if (mounted) setState(() => opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Green Bull')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const Icon(Icons.shield_outlined, size: 64, color: Colors.greenAccent),
+          const SizedBox(height: 24),
+          Text('Trading workspace', style: Theme.of(context).textTheme.headlineSmall),
+          const Text('Authenticated access · Strategy Library · Paper / Live'),
+          const SizedBox(height: 16),
+          if (opening) const LinearProgressIndicator(),
+          if (error.isNotEmpty) Text(error),
+          FilledButton(
+            onPressed: opening ? null : launch,
+            child: const Text('Open Green Bull'),
+          ),
+          const Text('Requires the local HTTPS service and a trusted TLS certificate. Live availability is verified by the server.'),
+          const SizedBox(height: 24),
+          OutlinedButton(
+            onPressed: opening ? null : () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => MarketStatus(
+                request: widget.request, openBuilder: widget.openBuilder, openDesk: widget.openDesk,
+              )),
+            ),
+            child: const Text('Local diagnostics / offline Builder'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class MarketStatus extends StatefulWidget {
