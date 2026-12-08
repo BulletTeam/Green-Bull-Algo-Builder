@@ -12,8 +12,21 @@ IST=ZoneInfo("Asia/Kolkata")
 
 
 def actual_count(row,field):
-    if row[field] is None or row[field+"_zero_ambiguous"]:return None
-    return int(row[field])
+    # The archive reader serializes int64 counters as decimal strings for
+    # browser precision. Do not silently truncate fractions or trust bools.
+    if field not in ("volume","oi"):raise ValueError("unknown quantity field")
+    value=row[field];ambiguous=row[field+"_zero_ambiguous"]
+    if type(ambiguous) is not bool:raise ValueError("invalid quantity ambiguity")
+    if value is None:
+        if ambiguous:raise ValueError("invalid missing quantity ambiguity")
+        return None
+    if type(value) is int:count=value
+    elif isinstance(value,str) and value.isascii() and value.isdecimal() and len(value)<=19:
+        count=int(value)
+    else:raise ValueError("invalid archived quantity")
+    if not 0<=count<2**63 or (ambiguous and count!=0):
+        raise ValueError("invalid archived quantity or zero ambiguity")
+    return None if ambiguous else count
 
 
 def dec(v):
@@ -118,8 +131,13 @@ def summarize_day(identity,day,rows,calendar):
 
 
 def summarize(identity,dates,rows,calendar):
-    groups={}
-    for r in rows:groups.setdefault(r["trade_day"],[]).append(r)
+    if not isinstance(dates,(tuple,list)) or not dates or any(
+            a>=b for a,b in zip(dates,dates[1:])):
+        raise ValueError("invalid summary day order")
+    groups={day:[] for day in dates}
+    for r in rows:
+        if r["trade_day"] not in groups:raise ValueError("observation outside summary scope")
+        groups[r["trade_day"]].append(r)
     daily=[summarize_day(identity,day,groups.get(day,[]),calendar) for day in dates]
     return dict(days=daily,observed_days=sum(bool(d["observations"]) for d in daily),
                 observations=len(rows),
