@@ -42,5 +42,27 @@ class RiskMath(unittest.TestCase):
         self.assertIsNone(position_size(1000, 1, 200, 190, lot_size=True)["quantity"])
 
 
+    def test_exact_decimal_boundary(self):
+        # 10 rupees risk budget / 0.10 rupee stop distance = 100.
+        r = position_size(1000, 1, 100.2, 100.1)
+        self.assertEqual((r["quantity"], r["risk_amount"]), (100, 10.0))
+
+    def test_never_round_up_across_risk_boundary(self):
+        # Budget is strictly below 10; 100 units would exceed it.
+        r = position_size(9.999999999999998, 100, 0.3, 0.2)
+        self.assertEqual(r["quantity"], 99)
+
+    def test_exact_exposure_boundary_and_whole_lots(self):
+        # 30 exposure budget / 0.30 per unit = 100, or 10 lots.
+        r = position_size(300, 100, 0.3, 0.2, lot_size=10, max_exposure_pct=10)
+        self.assertEqual((r["quantity"], r["lots"], r["notional"], r["capped_by"]),
+                         (100, 10, 30.0, "max_exposure"))
+
+    def test_overflow_returns_explicit_invalid_state(self):
+        self.assertEqual(position_size(10**400, 1, 100, 90)["state"], "invalid_input")
+        self.assertEqual(position_size(1e308, 100, 1e308, 9e307)["state"], "invalid_input")
+        self.assertEqual(risk_reward(1.0, 0.9999999999999999, 1e308)["state"], "invalid_input")
+
+
 if __name__ == "__main__":
     unittest.main()
