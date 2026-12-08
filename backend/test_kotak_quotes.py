@@ -51,3 +51,16 @@ class Tests(unittest.TestCase):
         self.assertTrue(r["complete"])
         self.assertEqual(r["market_quotes"]["error"],"quote_report_unavailable")
         self.assertNotIn("private-message",str(r))
+
+    def test_exact_freshness_boundary_and_aware_clock(self):
+        from datetime import timedelta
+        r=normalize([row(lstup_time=str(STAMP-60)),row(1),row(2)],NOW)
+        self.assertTrue(r["all_recent_at_fetch"])
+        self.assertEqual(r["recent_quotes"],3)
+        r=normalize([row(lstup_time=str(STAMP-60)),row(1),row(2)],NOW+timedelta(milliseconds=1))
+        self.assertTrue(r["complete"])
+        self.assertFalse(r["all_recent_at_fetch"])
+        self.assertEqual(r["recent_quotes"],2)
+        self.assertEqual(r["items"][0]["freshness"],"stale_at_fetch")
+        with self.assertRaisesRegex(NeoError,"invalid_quote_clock"):
+            normalize([],NOW.replace(tzinfo=None))
