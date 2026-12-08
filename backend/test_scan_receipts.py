@@ -20,3 +20,18 @@ class ScanReceiptTests(TestCase):
         changed = seal_page(dict(sealed, scanned=2))
         self.assertNotEqual(changed["evidence_sha256"], sealed["evidence_sha256"])
         self.assertEqual(changed["evidence_sha256"], canonical(dict(page, scanned=2))[1])
+
+    def test_sealed_receipt_does_not_alias_nested_inputs(self):
+        page=dict(items=[dict(symbol="ABC",state="match",evidence={"prices":["100"]})])
+        sealed=seal_page(page)
+        page["items"][0]["evidence"]["prices"].append("200")
+        self.assertEqual(sealed["items"][0]["evidence"]["prices"],["100"])
+        self.assertEqual(sealed,seal_page(sealed))
+        sealed["items"][0]["state"]="changed"
+        self.assertEqual(page["items"][0]["state"],"match")
+        self.assertNotEqual(sealed["evidence_sha256"],seal_page(sealed)["evidence_sha256"])
+
+    def test_invalid_receipt_and_nonsequence_observations(self):
+        for invalid in (None,True,"rows",{"day":"2025-01-01"}):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):observation_digest(invalid)
+        with self.assertRaises(ValueError):seal_page([])
