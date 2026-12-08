@@ -95,6 +95,8 @@ review("builder/src_py/10_data.py", PRIMARY, "Runtime backtest spot/options hist
        ("datasets_info", "sqlite3.connect(op, timeout=30)"))
 review("builder/src_py/84d_alerts_engine.py", PRIMARY, "Local alerts persistence",
        ("init_alerts", "sqlite3.connect(p, check_same_thread=False, timeout=15)"))
+review("builder/src_py/84e_paper_manual.py", PRIMARY, "Legacy manual paper orders, positions and risk state",
+       ("init_manual_paper", "sqlite3.connect(os.path.join(app_dir, 'gb_paper.db'), check_same_thread=False, timeout=15)"))
 review("builder/src_py/84g_data_center.py", AUDIT, "Read-only data center count audit",
        ("dc_summary", "sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=.1)"))
 review("builder/src_py/90z_db_first.py", PRIMARY, "Legacy runtime market cache reader",
