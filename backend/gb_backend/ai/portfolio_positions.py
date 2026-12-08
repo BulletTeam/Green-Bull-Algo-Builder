@@ -5,7 +5,8 @@ a reconstructed account ledger: quantities and cash are held constant at each
 sampled date. Fees, cash flows, dividends and corporate actions are unavailable.
 """
 from decimal import Decimal, localcontext
-from .portfolio_book import key,validate_book
+from .portfolio_book import key,validate_book,validated_close_history
+from .lab_layout import selection,benchmark_selection
 from .research_evidence import canonical
 
 ZERO=Decimal(0)
@@ -34,20 +35,6 @@ def correlation(a,b):
     return max(-Decimal(1),min(Decimal(1),sum(x*y for x,y in zip(av,bv))/denominator)) if denominator else None
 
 
-def _history(result):
-    bars=result["bars"]
-    out={}
-    last=None
-    for bar in bars:
-        d=bar["day"]
-        value=Decimal(bar["close"])
-        if last is not None and d<=last or not value.is_finite() or value<=0:
-            raise ValueError("invalid stored price evidence")
-        last=d
-        out[d]=value
-    return out
-
-
 def _coverage(members,results,book):
     by_key={p["instrument"]:p for p in book["positions"]}
     rows=[]
@@ -69,7 +56,7 @@ def _coverage(members,results,book):
 
 
 def _aligned(members,results,book):
-    histories={key(m):_history(r) for m,r in zip(members,results)}
+    histories={key(m):validated_close_history(r,m) for m,r in zip(members,results)}
     if not histories or len(book["positions"])!=len(members):
         return histories,[]
     return histories,sorted(set.intersection(*(set(h) for h in histories.values())))
@@ -175,10 +162,10 @@ def _performance(positions,histories,days,cash):
 
 def _benchmark(positions,histories,days,cash,reference,result):
     if reference is None:return None
-    bh=_history(result) if result is not None else {}
+    bh=validated_close_history(result,reference) if result is not None else {}
     common=[d for d in days if d in bh]
     output=dict(reference=reference,observations=len(bh),common_days=len(common),
-                state="insufficient_common_observations",series=[],basket_return_pct=None,
+                state="unavailable" if result is None else "insufficient_common_observations",series=[],basket_return_pct=None,
                 benchmark_return_pct=None,excess_return_pp=None,tracking_error_pct=None)
     if len(common)<2:return output
     basket=_performance(positions,histories,common,cash)
@@ -229,9 +216,14 @@ def _scenarios(book,values,total):
 
 
 def analyze(members,results,book,reference=None,benchmark=None):
+    members,_=selection("portfolio",members,None)
+    reference=benchmark_selection("portfolio",reference)
     book=validate_book("portfolio",members,book)
     if book is None:raise ValueError("position book required")
-    if len(members)!=len(results):raise ValueError("portfolio evidence mismatch")
+    if not isinstance(results,list) or len(members)!=len(results) or (benchmark is not None and reference is None):
+        raise ValueError("portfolio evidence mismatch")
+    # Validate the benchmark even when the portfolio has no common dates.
+    if benchmark is not None:validated_close_history(benchmark,reference)
     with localcontext() as ctx:
         ctx.prec=48
         cash=Decimal(book["cash"])
