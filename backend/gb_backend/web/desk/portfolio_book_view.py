@@ -34,9 +34,19 @@ function bookText(label,value,max){
  input.setAttribute('aria-label',label);
  const wrap=node('label',label);wrap.append(input);return [wrap,input];
 }
+function bookScaled(value,places){
+ if(typeof value!=='string'||value.length>32||!/^[-]?[0-9]+(?:\.[0-9]+)?$/.test(value))return null;
+ const negative=value.startsWith('-'),[whole,fraction='']=(negative?value.slice(1):value).split('.');
+ if(fraction.length>places)return null;
+ const magnitude=BigInt(whole)*10n**BigInt(places)+BigInt(fraction.padEnd(places,'0')||'0');
+ return negative?-magnitude:magnitude;
+}
 function bookDecimal(input,optional=false){
- if(optional&&!input.value)return null;
- if(!input.value||!input.checkValidity()||!/^[-]?[0-9]+(?:\.[0-9]+)?$/.test(input.value))throw Error('Enter a valid decimal for '+input.getAttribute('aria-label'));
+ if(optional&&input.value==='')return null;
+ const places=(input.step.split('.')[1]||'').length,number=bookScaled(input.value,places),
+  lower=bookScaled(input.min,places),upper=bookScaled(input.max,places),step=bookScaled(input.step,places);
+ if(number===null||lower===null||upper===null||step===null||step<=0n||number<lower||number>upper||(number-lower)%step!==0n)
+  throw Error('Enter a valid decimal for '+input.getAttribute('aria-label'));
  return input.value;
 }
 function dockPositionBook(host,l){
@@ -126,14 +136,18 @@ function dockBookScenarioEditor(host,l){
  }
  if(book.positions.length&&book.scenarios.length<6)openEditor();
 }
+function bookPlotNumber(value){
+ if(typeof value!=='number'&&(typeof value!=='string'||!/^[-+]?[0-9]+(?:\.[0-9]+)?$/.test(value)))return null;
+ const number=Number(value);return Number.isFinite(number)?number:null;
+}
 function bookChart(host,rows,primary,secondary=null){
  if(!rows||rows.length<2)return;
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
  svg.setAttribute('viewBox','0 0 640 250');svg.setAttribute('role','img');
  svg.setAttribute('aria-label',secondary?'Aligned basket and benchmark price return indices':'Fixed-quantity portfolio price index');
  svg.classList.add('dock-book-chart');
- const series=rows.flatMap(r=>[Number(r[primary]),...(secondary?[Number(r[secondary])]:[])]);
- if(series.some(v=>!Number.isFinite(v)))return;
+ const series=rows.flatMap(r=>[bookPlotNumber(r[primary]),...(secondary?[bookPlotNumber(r[secondary])]:[])]).filter(v=>v!==null);
+ if(!series.length){host.append(node('p','No observed portfolio index values.'));return;}
  const lo=Math.min(...series),hi=Math.max(...series),range=hi-lo||1;
  const x=i=>65+550*i/(rows.length-1),y=v=>205-175*(v-lo)/range;
  const make=(tag,attrs,text)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);if(text!==undefined)el.textContent=text;return el;};
@@ -141,10 +155,14 @@ function bookChart(host,rows,primary,secondary=null){
   const v=lo+range*i/4,py=y(v);
   svg.append(make('line',{x1:65,y1:py,x2:615,y2:py,class:'gridline'}),make('text',{x:4,y:py+4},v.toFixed(2)));
  }
- const draw=(field,cls)=>svg.append(make('polyline',{points:rows.map((r,i)=>x(i)+','+y(Number(r[field]))).join(' '),class:cls}));
+ const draw=(field,cls)=>{
+  let points=[];const flush=()=>{if(points.length>1)svg.append(make('polyline',{points:points.join(' '),class:cls}));
+   else if(points.length){const [cx,cy]=points[0].split(',');svg.append(make('circle',{cx,cy,r:2,class:cls}));}points=[];};
+  rows.forEach((r,i)=>{const value=bookPlotNumber(r[field]);if(value===null){flush();return;}points.push(x(i)+','+y(value));});flush();
+ };
  draw(primary,'basket');if(secondary)draw(secondary,'reference');
  svg.append(make('text',{x:65,y:230},rows[0].day),make('text',{x:615,y:230,'text-anchor':'end'},rows.at(-1).day));
- host.append(svg,node('p',secondary?'Green: quantity basket · Blue: benchmark · base 100':'Green: fixed-quantity price index · base 100'));
+ host.append(svg,node('p',secondary?'Green: quantity basket · Blue: benchmark · base 100; unavailable values leave gaps':'Green: fixed-quantity price index · base 100; unavailable values leave gaps'));
 }
 function bookWorkbook(r){
  const summary=[['Field','Value'],['State',r.state],['Common dates',r.common_days],
@@ -238,6 +256,7 @@ function bookPerformance(host,r){
  labTable(host,['Instrument','Historical P&L INR','Contribution (pp)'],p.contributions.map(x=>[x.instrument,x.pnl,x.return_contribution_pp]));
  if(r.benchmark){
   const b=r.benchmark;host.append(node('h4','Quantity basket vs benchmark '+bookKey(b.reference)));
+  if(b.state==='unavailable')host.append(node('p','Selected benchmark evidence unavailable; portfolio performance remains independent.'));
   labTable(host,['Measure','Value'],[['State',b.state],['Common days',b.common_days],['Basket return (%)',b.basket_return_pct],['Benchmark return (%)',b.benchmark_return_pct],['Excess return (pp)',b.excess_return_pp],['Tracking error per interval (%)',b.tracking_error_pct]]);
   bookChart(host,b.series,'basket','benchmark');
   labTable(host,['Day','Basket','Benchmark','Difference'],b.series.map(x=>[x.day,x.basket,x.benchmark,x.difference]));
