@@ -7,6 +7,9 @@ import json
 import math
 import os
 import sqlite3
+import re
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -23,7 +26,12 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS facts (
 CREATE INDEX IF NOT EXISTS facts_lookup ON facts(isin,dataset,metric,observed_at,period);
 CREATE TABLE IF NOT EXISTS normalized_inputs (
  source TEXT, input_id TEXT, digest TEXT, status TEXT, detail TEXT,
- PRIMARY KEY(source,input_id));'''
+ PRIMARY KEY(source,input_id));
+CREATE TABLE IF NOT EXISTS statement_filing_dates (
+ isin TEXT NOT NULL, period TEXT NOT NULL, frequency TEXT NOT NULL, published_day TEXT NOT NULL,
+ fetched_at TEXT NOT NULL, digest TEXT NOT NULL, source_url TEXT NOT NULL, raw_json TEXT NOT NULL,
+ PRIMARY KEY(digest,raw_json));
+CREATE INDEX IF NOT EXISTS filing_lookup ON statement_filing_dates(isin,frequency,period);'''
 
 
 def connect(path):
@@ -44,7 +52,59 @@ def day(x):
     return dt.date.fromisoformat(str(x)[:10]).isoformat()
 
 
-def financial_rows(isin, dataset, observed, raw, version):
+def import_result_filings(c, raw, source, fetched_at):
+    """Archive official NSE result announcements, retaining the exact response hash and row."""
+    from reference_ingest import source_url, MAX_BYTES
+    source_url(source, 'NSE')
+    if urlsplit(source).path != '/api/corporates-financial-results' or len(raw) > MAX_BYTES:
+        raise ValueError('official NSE corporate financial results response required')
+    observed = dt.datetime.fromisoformat(fetched_at)
+    if observed.tzinfo is None or observed > dt.datetime.now(dt.timezone.utc):
+        raise ValueError('invalid retrieval time')
+    digest = hashlib.sha256(raw).hexdigest()
+    data = json.loads(raw)
+    if not isinstance(data, list) or not data:
+        raise ValueError('empty or malformed results response')
+    rows = []
+    for item in data:
+        frequency = {'Annual':'annual', 'Quarterly':'quarterly'}.get(item['period'])
+        if frequency is None or item.get('broadCastDate') in (None, '', '-'):
+            continue
+        isin = item['isin']
+        if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}[0-9]', isin):
+            raise ValueError('invalid filing ISIN')
+        period = dt.datetime.strptime(item['toDate'], '%d-%b-%Y').date()
+        start = dt.datetime.strptime(item['fromDate'], '%d-%b-%Y').date()
+        # Results labelled quarterly can also contain cumulative YTD figures.
+        lo, hi = (80,100) if frequency == 'quarterly' else (350,380)
+        if not lo <= (period-start).days <= hi:
+            continue
+        broadcast = dt.datetime.strptime(item['broadCastDate'], '%d-%b-%Y %H:%M:%S').replace(tzinfo=ZoneInfo('Asia/Kolkata'))
+        if broadcast.date() < period or broadcast > observed:
+            raise ValueError('invalid result announcement date')
+        rows.append((isin,period.isoformat(),frequency,broadcast.date().isoformat(),
+                     observed.astimezone(dt.timezone.utc).isoformat(),digest,source,
+                     json.dumps(item,ensure_ascii=False,sort_keys=True)))
+    with c:
+        c.executemany('INSERT OR IGNORE INTO statement_filing_dates VALUES (?,?,?,?,?,?,?,?)', rows)
+    return len(rows)
+
+
+def filing_evidence(c, isin, dataset):
+    frequency = 'quarterly' if dataset.startswith('quarterly_') else 'annual'
+    grouped = {}
+    for period, published, fetched, digest in c.execute(
+        'SELECT period,published_day,fetched_at,digest FROM statement_filing_dates '
+        'WHERE isin=? AND frequency=? ORDER BY period,fetched_at,digest', (isin,frequency)
+    ):
+        grouped.setdefault(period, []).append((published,fetched,digest))
+    # No statement scope in Yahoo. Qualify only when every retained matching
+    # report (including amendments and standalone/consolidated) agrees on the date.
+    return {period: (rows[0][0], max(r[1] for r in rows), sorted({r[2] for r in rows}))
+            for period,rows in grouped.items() if len({r[0] for r in rows}) == 1}
+
+
+def financial_rows(isin, dataset, observed, raw, version, *, filings=None, currency=None):
     payload = json.loads(raw)
     if dataset == 'info':
         if not isinstance(payload, dict): raise ValueError('invalid info')
@@ -64,7 +124,17 @@ def financial_rows(isin, dataset, observed, raw, version):
         for period, x in zip(dates,row):
             v = num(x)
             if v is not None and period <= day(observed):
-                yield ('yahoo',isin,dataset,period,observed,metric,'',v,None,None,version)
+                unit = ('shares' if metric in ('Ordinary Shares Number','Share Issued','Basic Average Shares','Diluted Average Shares')
+                        else currency if metric in ('Net Income Common Stockholders','Common Stock Equity','Total Debt',
+                             'Cash And Cash Equivalents','EBITDA','Common Stock Dividend Paid') else None)
+                evidence = (filings or {}).get(period)
+                if evidence is None:
+                    yield ('yahoo',isin,dataset,period,observed,metric,'',v,unit,None,version)
+                    continue
+                published, retrieved, hashes = evidence
+                available = max(dt.datetime.fromisoformat(observed),dt.datetime.fromisoformat(retrieved))
+                linked_version = hashlib.sha256(json.dumps([version,hashes]).encode()).hexdigest()
+                yield ('yahoo',isin,dataset,period,available.isoformat(),metric,'',v,unit,published,linked_version)
 
 
 def ownership_rows(filing, version):
@@ -145,7 +215,19 @@ def normalize(c, home):
                 if source!='yahoo' or (dataset!='info' and dataset.removeprefix('quarterly_') not in STATEMENTS): continue
                 digest=hashlib.sha256((observed+payload).encode()).hexdigest()
                 identity=json.dumps([isin,dataset,observed[:10]])
-                store(c,'yahoo',identity,digest,financial_rows(isin,dataset,observed,payload,digest))
+                filings = filing_evidence(c,isin,dataset) if dataset != 'info' else {}
+                # Currency is evidence from this issuer's archived Yahoo info on the same
+                # acquisition day, observed no later than the statement; never infer from listing.
+                info = src.execute("SELECT payload FROM snapshots WHERE isin=? AND source='yahoo' "
+                                   "AND dataset='info' AND substr(fetched_at,1,10)=? AND fetched_at<=? "
+                                   "ORDER BY fetched_at DESC LIMIT 1",(isin,observed[:10],observed)).fetchone()
+                currency = json.loads(info[0]).get('financialCurrency') if info else None
+                if not isinstance(currency,str) or not re.fullmatch('[A-Z]{3}',currency):
+                    currency = None
+                version = hashlib.sha256(json.dumps([digest,currency]).encode()).hexdigest() if currency else digest
+                aggregate = hashlib.sha256(json.dumps([version,filings],sort_keys=True).encode()).hexdigest()
+                store(c,'yahoo',identity,aggregate,financial_rows(isin,dataset,observed,payload,version,
+                                                                   filings=filings,currency=currency))
     p=home/'gb_shareholding.db'
     if p.is_file():
         with sqlite3.connect(p.as_uri()+'?mode=ro',uri=True) as src:
@@ -156,12 +238,20 @@ def normalize(c, home):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('command',choices=['sync','status'])
+    p.add_argument('command',choices=['sync','status','filings'])
+    p.add_argument('--file',type=Path)
+    p.add_argument('--source')
+    p.add_argument('--fetched-at')
     a=p.parse_args()
     HOME.mkdir(parents=True,exist_ok=True)
     c=connect(HOME/'gb_normalized.db')
     try:
-        if a.command=='sync': normalize(c,HOME.resolve())
+        if a.command=='filings':
+            if not (a.file and a.source and a.fetched_at):
+                p.error('filings requires --file, --source and --fetched-at')
+            from reference_ingest import read_file
+            print('Reviewed result filings:',import_result_filings(c,read_file(a.file),a.source,a.fetched_at))
+        if a.command in ('filings','sync'): normalize(c,HOME.resolve())
         print(c.execute('SELECT source,status,count(*) FROM normalized_inputs GROUP BY source,status').fetchall())
         print(c.execute('SELECT dataset,count(*) FROM facts GROUP BY dataset').fetchall())
     finally: c.close()
