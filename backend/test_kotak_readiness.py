@@ -147,3 +147,64 @@ class SavedKotakCandidateTests(unittest.TestCase):
                 pg_order_lifecycle,"live_account_risk_scope",return_value=self.risk):
             with self.assertRaisesRegex(Denied,"kotak_strategy_review_stale"):
                 self.call_review()
+
+
+class HeldKotakPositionReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.account=UUID(int=1)
+        self.now=dt.datetime(2026,12,9,5,tzinfo=dt.timezone.utc)
+        self.day="2026-12-09"
+        self.held=dict(order_id="O1",symbol="GB-CE",exchange="NSE",segment="FNO",product="MIS",
+            side="buy",quantity=50,limit_price="100.10",reference="GB0123456789ABCDEF12",session_day=self.day)
+        self.exit=dict(self.held,side="sell",quantity=25,limit_price="100",reference="GB001122334455667788")
+        self.exit.pop("order_id")
+        self.catalog={("NSE","GB-CE"):dict(provider="kotak",exchange="NSE",segment="FNO",
+           underlying_symbol="NIFTY",option_type="CE",instrument_key="321",trading_symbol="NEO-CE",
+           lot_size=25,freeze_quantity=1000,expiry="2026-12-15",master_day=self.day,
+           broker_tick_raw="5",broker_price_precision=2,execution_eligible=False)}
+        self.observations=[dict(terms=self.held,observation=dict(account_id=str(self.account),
+            source="kotak_order_trade_observation",order_binding=self.held,broker_status="CANCELLED",
+            state="cancelled",filled_quantity=25,filled_notional="2500.00",
+            fills=[dict(exchange_trade_id="F1",exchange_order_id="E1",quantity=25,price="100.00")]))]
+        common=dict(trdSym="NEO-CE",exSeg="nse_fo",prod="MIS")
+        self.order=dict(common,nOrdNo="O1",tok="321",GuiOrdId=self.held["reference"],ordSt="cancelled",
+            ordDtTm="09-Dec-2026 10:29:05",trnsTp="B",vldt="DAY",prcTp="L",prc="100.10",qty=50,fldQty=25)
+        self.trade=dict(common,nOrdNo="O1",GuiOrdId=self.held["reference"],tok="",flId="F1",exOrdId="E1",
+            flDt="09-Dec-2026",flTm="10:29:00",trnsTp="B",prcTp="L",rptTp="fill",fldQty=25,avgPrc="100.00")
+        self.position=dict(common,flBuyQty="25",flSellQty="0",cfBuyQty="0",cfSellQty="0")
+        self.policy=dict(max_account_gross="100",max_daily_loss="1000",daily_cost_reserve="10",max_spread_bps="25")
+        self.margin=dict(stat="Ok",stCode=200,rmsVldtd="OK",reqdMrgn="20",avlMrgn="100",insufFund="0")
+        self.depth=[dict(exchange="nse_fo",exchange_token="321",display_symbol="NEO-CE",
+            lstup_time=str(int(self.now.timestamp())),depth={"buy":[dict(price="100",quantity="50")],
+                                                          "sell":[dict(price="100.05",quantity="50")]})]
+
+    def review(self):
+        return review_flat_limit_candidate(Mock(),"https://cis.kotaksecurities.com","fixture-consumer",
+            {"Auth":"fixture","Sid":"fixture"},account_id=self.account,account_ucc="UCC123",
+            observations=self.observations,catalog=self.catalog,terms=self.exit,policy=self.policy,
+            verify_account=lambda *_:True,clock=lambda:self.now,allow_position_risk=True,
+            select_bounded_limit=True)
+
+    def books(self,*_args):
+        return [dict(stat="Ok",stCode=200,data=[row]) for row in (self.order,self.trade,self.position)]
+
+    def test_partial_filled_position_can_be_reviewed_for_an_exact_risk_reducing_exit(self):
+        with patch(REVIEW_REQUEST,side_effect=self.books()*2) as books,patch(
+                PREFLIGHT_REQUEST,side_effect=[self.depth,self.depth,self.margin,self.depth]) as wire:
+            result=self.review()
+        self.assertEqual(result["state"],"review_passed")
+        self.assertTrue(result["risk"]["risk_reducing"])
+        self.assertEqual(result["risk"]["projected_gross"],"0.00")
+        self.assertFalse(result["live_orders_enabled"])
+        self.assertEqual(len(books.call_args_list),6)
+        self.assertEqual([k.args[1] for k in wire.call_args_list],["GET","GET","POST","GET"])
+        self.assertTrue(wire.call_args_list[2].args[2].endswith("/quick/user/check-margin"))
+
+    def test_missing_liquidation_depth_or_an_unknown_position_never_approves_an_exit(self):
+        self.depth[0]["depth"]["buy"][0]["quantity"]="20"
+        with patch(REVIEW_REQUEST,side_effect=self.books()),patch(PREFLIGHT_REQUEST,return_value=self.depth):
+            with self.assertRaisesRegex(NeoError,"kotak_liquidation_depth_insufficient"):self.review()
+        self.position["flBuyQty"]="30"
+        with patch(REVIEW_REQUEST,side_effect=self.books()),patch(PREFLIGHT_REQUEST) as wire:
+            with self.assertRaisesRegex(NeoError,"kotak_account_risk_reconciliation_failed"):self.review()
+            wire.assert_not_called()
