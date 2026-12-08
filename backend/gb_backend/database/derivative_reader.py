@@ -290,7 +290,7 @@ def overview(pool):
 def receipt(pool,body):
     if not isinstance(body,dict) or set(body)!={"digest"}:
         raise ValueError("invalid derivative receipt scope")
-    return seal(batch_receipt(pool,body["digest"]))
+    return seal(dict(batch_receipt(pool,body["digest"]),execution_eligible=False))
 
 # The existing Workspace replay consumes this exact archive adapter. It is
 # deliberately not a second pricing, OI or support/resistance engine.
