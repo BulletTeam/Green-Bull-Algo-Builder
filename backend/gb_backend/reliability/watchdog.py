@@ -10,23 +10,33 @@ from .heartbeat import inspect_heartbeat,private_dir
 
 def supervise(command,*,restart_budget=3,stop=None,wait_seconds=15,directory=None):
     if type(restart_budget) is not int or not 0<=restart_budget<=5:raise ValueError("invalid budget")
+    if type(wait_seconds) is not int or not 1<=wait_seconds<=120:raise ValueError("invalid restart delay")
     stop=stop or Event()
     for attempt in range(restart_budget+1):
         if stop.is_set():return 0
         child=subprocess.Popen(command)
         try:
-            last=None;polls=0
+            last=None;polls=0;stale_checks=0;heartbeat_failed=False
             while not stop.is_set() and child.poll() is None:
                 if directory is not None and polls%15==0:
                     status=inspect_heartbeat(directory,expected_pid=child.pid)
                     state=status["state"]
+                    # Restart only the managed Guardian child on repeated,
+                    # PID-matched stale evidence. Missing heartbeat, degraded
+                    # DB, clock discontinuity and intentional stop are not
+                    # sufficient evidence to terminate a running process.
+                    stale_checks=stale_checks+1 if state=="stale" and status.get("pid")==child.pid else 0
+                    if stale_checks>=2:
+                        heartbeat_failed=True
+                        print(json.dumps(dict(event="guardian_stale_restart",state=state)),flush=True)
+                        break
                     if state!=last:
                         print(json.dumps(dict(event="guardian_heartbeat",state=state)),flush=True)
                         last=state
                 polls+=1
                 stop.wait(1)
             if stop.is_set():return 0
-            code=child.returncode
+            code=1 if heartbeat_failed else child.returncode
         finally:
             if child.poll() is None:
                 child.terminate()
