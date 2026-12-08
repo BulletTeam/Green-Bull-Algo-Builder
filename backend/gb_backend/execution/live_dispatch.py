@@ -295,7 +295,13 @@ def _groww_active_adapter(auth,owner,attempt_id):
         attempt=read_live_attempt(c,owner,attempt_id)
         require_active_live_run(c,owner,attempt["run_id"])
 
-    return SimpleNamespace(clock=auth.groww_sessions.clock,
+    def require_saved_session(c,account):
+        row=auth._chart_account(c,owner,account)
+        if row is None or row["groww_session"] is None or auth.groww_sessions.read(
+                owner,account,bytes(row["envelope"]),row["groww_session"]) is None:
+            raise Denied("connect_saved_execution_account_first")
+
+    return SimpleNamespace(clock=auth.groww_sessions.clock,require_saved_session=require_saved_session,
         submit=lambda u,a,t,report:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
         cancel=lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
         permit_submit=lambda c,n,report:_authorize_reserved_submission(c,owner,attempt_id,report,n),
