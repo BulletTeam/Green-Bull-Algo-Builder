@@ -226,24 +226,38 @@ def fetch(session,base,consumer,segment,today):
                  "sha256":hashlib.sha256(raw).hexdigest(),"same_day":day==today,
                  "execution_eligible":False}
 
-def read_strategy_contract_mapping(session,base,consumer,canonical,*,today):
-    """Translate one canonical strategy option to today's Kotak native ID.
-
-    Catalog evidence is read-only. No position, strategy, endpoint credential,
-    or returned native identity is an authorization to place an order.
-    """
-    if type(today) is not dt.date or not isinstance(canonical,dict):
+def read_strategy_contract_mappings(session,base,consumer,canonicals,*,today):
+    """Verify every requested same-day canonical identity from one broker master."""
+    if type(today) is not dt.date or not isinstance(canonicals,(tuple,list)) or not 1<=len(canonicals)<=8:
         raise NeoError("invalid_kotak_option_scope")
-    # Only independently reviewed NSE index-option grids are supported.
-    # Reject unsupported instruments before making even a read-only request.
-    if (canonical.get("exchange")!="NSE" or canonical.get("segment")!="FNO"
-            or canonical.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
-            or canonical.get("option_type") not in ("CE","PE")
-            or not 0<=(today-_NSE_TICK_REVIEW).days<=3):
-        raise NeoError("kotak_strategy_contract_unverified")
+    keys=[]
+    for item in canonicals:
+        if not isinstance(item,dict):raise NeoError("invalid_kotak_option_scope")
+        # Reject unsupported instruments before even a catalog read.
+        symbol=item.get("trading_symbol")
+        if (item.get("exchange")!="NSE" or item.get("segment")!="FNO"
+                or item.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
+                or item.get("option_type") not in ("CE","PE")
+                or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._-]{0,127}",symbol)
+                or not 0<=(today-_NSE_TICK_REVIEW).days<=3):
+            raise NeoError("kotak_strategy_contract_unverified")
+        keys.append(("NSE",symbol))
+    if len(set(keys))!=len(keys):raise NeoError("kotak_strategy_contract_ambiguous")
     rows,source=fetch(session,base,consumer,"nse_fo",today)
-    native=resolve_index_option(rows,source,canonical,today)
-    return verify_nse_index_option_tick(native,today)
+    mapped={}
+    native_tokens=set()
+    for key,canonical in zip(keys,canonicals):
+        item=verify_nse_index_option_tick(resolve_index_option(rows,source,canonical,today),today)
+        if item["instrument_key"] in native_tokens:raise NeoError("kotak_strategy_contract_ambiguous")
+        native_tokens.add(item["instrument_key"])
+        mapped[key]=item
+    return mapped
+
+
+def read_strategy_contract_mapping(session,base,consumer,canonical,*,today):
+    """Translate one option without retaining any order authorization."""
+    mapped=read_strategy_contract_mappings(session,base,consumer,[canonical],today=today)
+    return next(iter(mapped.values()))
 
 
 def main(argv=None):
