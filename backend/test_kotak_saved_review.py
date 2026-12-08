@@ -79,3 +79,41 @@ class SavedKotakReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(Denied,"connect_saved_broker_first"):self.review()
         read.assert_not_called()
         self.session.assert_not_called()
+
+
+    def test_strategy_symbol_maps_to_native_symbol_on_verified_saved_session(self):
+        from datetime import datetime,timezone
+        when=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        terms=dict(exchange="NSE",symbol="GB-SYMBOL",session_day="2026-12-09")
+        canonical=dict(exchange="NSE",trading_symbol="GB-SYMBOL")
+        native=dict(provider="kotak",trading_symbol="NEO-SYMBOL",instrument_key="321",tick_size="0.05")
+        mapper="gb_backend.brokers.kotak.kotak_instruments.read_strategy_contract_mapping"
+        with patch(MODULE+".q",self.db),patch(MODULE+".decrypt_token",return_value="fixture-consumer"),patch(
+                "requests.Session",self.session),patch(mapper,return_value=native) as map_option,patch(
+                REVIEW,return_value={"state":"review_passed"}) as read:
+            result=self.auth.review_bound_kotak_candidate(self.owner,self.account,observations=[],
+                terms=terms,policy={},canonical_contract=canonical,clock=lambda:when)
+            self.assertEqual(map_option.call_args.kwargs,{"today":when.date()})
+            self.assertEqual(read.call_args.kwargs["catalog"],{("NSE","GB-SYMBOL"):native})
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertFalse(result["execution_eligible"])
+            with self.assertRaisesRegex(Denied,"kotak_strategy_contract_mismatch"):
+                self.auth.review_bound_kotak_candidate(self.owner,self.account,observations=[],
+                    terms=terms,policy={},canonical_contract=dict(canonical,trading_symbol="OTHER"),clock=lambda:when)
+            map_option.assert_called_once()
+            read.assert_called_once()
+
+    def test_credential_rotation_during_catalog_mapping_never_reaches_review(self):
+        from datetime import datetime,timezone
+        when=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        def rotate(*args,**kwargs):
+            self.row={"canonical_account_id":"ACCOUNT1","envelope":b"rotated"}
+            return {"provider":"kotak","instrument_key":"321"}
+        mapper="gb_backend.brokers.kotak.kotak_instruments.read_strategy_contract_mapping"
+        with patch(MODULE+".q",self.db),patch(MODULE+".decrypt_token",return_value="fixture-consumer"),patch(
+                "requests.Session",self.session),patch(mapper,side_effect=rotate),patch(REVIEW) as read:
+            with self.assertRaisesRegex(Denied,"stale_or_missing"):
+                self.auth.review_bound_kotak_candidate(self.owner,self.account,observations=[],policy={},
+                    terms=dict(exchange="NSE",symbol="GB-SYMBOL",session_day="2026-12-09"),
+                    canonical_contract=dict(exchange="NSE",trading_symbol="GB-SYMBOL"),clock=lambda:when)
+        read.assert_not_called()
