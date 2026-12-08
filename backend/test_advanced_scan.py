@@ -145,3 +145,25 @@ class AdvancedScanTests(TestCase):
         b=indicator_operand(dict(indicator="bb_upper",params={"period":20,"width":2},offset=0))
         self.assertIs(type(a["params"]["width"]),int)
         self.assertEqual(canonical(a),canonical(b))
+
+    def test_evaluate_revalidates_tree_and_entire_chronological_history(self):
+        history=rows([95,100,105])
+        valid=cond("close","gt","100")
+        self.assertEqual(evaluate(history,valid)["state"],"match")
+        with self.assertRaises(ValueError):evaluate(history,dict(valid,op="unsupported"))
+        for invalid in (history+[history[-1]],list(reversed(history)),
+                        [dict(history[0],close="NaN"),*history[1:]]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                evaluate(invalid,valid)
+
+    def test_cutoff_coverage_rejects_malformed_or_missing_evidence(self):
+        from gb_backend.ai.advanced_scan import history_coverage,history_transitions
+        cutoff="2025-10-05"
+        for row in (dict(day="20251005",state="match"),dict(day=None,state="match"),
+                    dict(day="2025-10-04",state="invalid")):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                history_coverage([row],cutoff)
+        with self.assertRaises(ValueError):
+            history_transitions([], [dict(instrument_id="1",day=cutoff,state="match")],cutoff)
+        with self.assertRaises(ValueError):
+            history_coverage([],"20251005")
