@@ -173,3 +173,22 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertEqual(report["fusion"]["engine_states"]["participation"],"reported_volume")
         self.assertEqual(report["fusion"]["engine_states"]["financial"],"unavailable")
         self.assertFalse(report["execution_eligible"])
+
+    def test_weekly_reduction_cannot_hide_invalid_daily_source(self):
+        from copy import deepcopy
+        source=history(30)
+        for row in (dict(source["bars"][0],close="NaN"),
+                    dict(source["bars"][0],volume="1.5"),
+                    dict(source["bars"][0],fetched_at=None)):
+            bad=deepcopy(source);bad["bars"][0]=row
+            for tf in ("daily","weekly"):
+                with self.subTest(tf=tf,row=row),self.assertRaises(ValueError):
+                    analyze(bad,tf,20,today=TODAY,history_capped=True)
+        bad=deepcopy(source);bad["bars"][0],bad["bars"][1]=bad["bars"][1],bad["bars"][0]
+        with self.assertRaises(ValueError):analyze(bad,"weekly",20,today=TODAY)
+
+    def test_completed_research_day_excludes_open_or_future_observations(self):
+        source=history(21)
+        for tf in ("daily","weekly"):
+            with self.assertRaises(ValueError):analyze(source,tf,20,today=date(2025,1,21))
+        self.assertEqual(analyze(source,"daily",20,today=date(2025,1,22))["as_of"],"2025-01-21")
