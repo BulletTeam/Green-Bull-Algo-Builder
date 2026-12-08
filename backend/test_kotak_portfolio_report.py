@@ -68,3 +68,20 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(totals["realised_fno"]["state"],"not_applicable")
         self.assertIsNone(totals["account_total_pnl"])
         self.assertNotIn("holding_cost",portfolio_totals({**r,"account_ucc_matched":False}))
+
+    def test_incomplete_empty_reports_not_mistaken_for_zero(self):
+        for changes in (dict(complete=False),dict(truncated=True),dict(count=True),
+                        dict(count=0.0),dict(complete=1),dict(truncated="false")):
+            item=dict(ok=True,data=[],**changes)
+            self.assertEqual(reported_amount(item,("market_value",),("symbol",))["state"],"incomplete")
+        r=fixture()
+        r["reports"]["positions"]=dict(ok=True,data=[],truncated=True)
+        html=render(r)
+        self.assertIn("Incomplete report — totals and empty-book status unavailable.",html)
+        self.assertNotIn("No records returned.",html)
+        self.assertFalse(portfolio_totals(r)["execution_eligible"])
+
+    def test_invalid_aggregation_fields_do_not_report_a_value(self):
+        for fields,identity in (((),("symbol",)),(("market_value",),()),(("market_value","market_value"),("symbol",))):
+            with self.assertRaises(ValueError):
+                reported_amount(dict(ok=True,data=[]),fields,identity)
