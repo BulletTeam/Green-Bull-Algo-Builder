@@ -11,16 +11,37 @@ function dockResearchForm(host){
 }
 function dockResearchExport(host,r){host.append(node('p','Evidence SHA-256: '+(r.evidence_sha256||'Unavailable')),dockButton('Export research evidence',()=>dockDownload('greenbull-research.json',JSON.stringify(r,null,2))));}
 // Shared numeric series renderer. Derived/model series are not market OHLC candles.
+function dockChartNumeric(value){
+ if(typeof value!=='number'&&(typeof value!=='string'||!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(value)))return null;
+ const n=Number(value);return Number.isFinite(n)?n:null;
+}
+function dockChartAxis(rows){
+ const timed=rows.some(r=>r.minute!==null&&r.minute!==undefined);
+ if(!timed)return {timed:false,first:0,last:rows.length-1};
+ if(!rows.every((r,i)=>Number.isSafeInteger(r.minute)&&(!i||r.minute>rows[i-1].minute)))return null;
+ return {timed:true,first:rows[0].minute,last:rows.at(-1).minute};
+}
+function dockValuationGroups(rows,metric){
+ const groups=new Map();
+ for(const row of rows.filter(r=>r.metric===metric)){
+  const key=JSON.stringify([row.source??null,row.unit??null]);
+  if(!groups.has(key))groups.set(key,{source:row.source??null,unit:row.unit??null,rows:[]});
+  groups.get(key).rows.push(row);
+ }
+ return [...groups.values()];
+}
 function dockNumericChart(host,rows,series,label){
  const ns='http://www.w3.org/2000/svg',colors=['#10b981','#f59e0b','#60a5fa','#f472b6','#a78bfa','#94a3b8','#fb7185','#22d3ee'];
- const valid=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
- const vals=rows.flatMap(r=>series.map(s=>s[1](r)).filter(valid).map(Number));if(!vals.length){host.append(node('p','No paired values available.'));return;}
+ const valid=v=>dockChartNumeric(v)!==null;
+ if(!Array.isArray(rows)||!rows.length){host.append(node('p','No paired values available.'));return;}
+ const axis=dockChartAxis(rows);if(!axis){host.append(node('p','Inconsistent observation time axis; chart unavailable.'));return;}
+ const vals=rows.flatMap(r=>series.map(s=>dockChartNumeric(s[1](r))).filter(v=>v!==null));if(!vals.length){host.append(node('p','No paired values available.'));return;}
  const lo=Math.min(...vals),hi=Math.max(...vals),span=hi-lo||1,svg=document.createElementNS(ns,'svg');svg.classList.add('dock-curve');svg.setAttribute('viewBox','0 0 320 160');svg.setAttribute('role','img');svg.setAttribute('aria-label',label);
- const timed=rows.every(r=>Number.isSafeInteger(r.minute)),first=timed?rows[0].minute:0,last=timed?rows[rows.length-1].minute:rows.length-1;
+ const {timed,first,last}=axis;
  const x=i=>42+268*((timed?rows[i].minute:i)-first)/Math.max(1,last-first),y=v=>138-122*(v-lo)/span;
  function elem(tag,attrs,text){const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;svg.append(e);return e;}
  for(const v of [lo,(hi+lo)/2,hi]){elem('line',{x1:42,x2:310,y1:y(v),y2:y(v),stroke:'#64748b','stroke-opacity':'.35'});elem('text',{x:0,y:y(v)+3,fill:'currentColor','font-size':8},Number(v.toPrecision(4)).toString());}
- const legend=node('div','');series.forEach(([name,get],j)=>{const color=colors[j%colors.length];let group=[];const flush=()=>{if(group.length>1)elem('polyline',{points:group.join(' '),fill:'none',stroke:color,'stroke-width':1.6});else if(group.length){const [cx,cy]=group[0].split(',');elem('circle',{cx,cy,r:2,fill:color});}group=[];};rows.forEach((r,i)=>{const v=get(r);if(!valid(v)||i&&r.minute!=null&&rows[i-1].minute+1!==r.minute)flush();if(valid(v))group.push(x(i)+','+y(Number(v)));});flush();const tag=node('span',name+' · ');tag.style.color=color;legend.append(tag);});
+ const legend=node('div','');series.forEach(([name,get],j)=>{const color=colors[j%colors.length];let group=[];const flush=()=>{if(group.length>1)elem('polyline',{points:group.join(' '),fill:'none',stroke:color,'stroke-width':1.6});else if(group.length){const [cx,cy]=group[0].split(',');elem('circle',{cx,cy,r:2,fill:color});}group=[];};rows.forEach((r,i)=>{const v=get(r);if(!valid(v)||i&&timed&&rows[i-1].minute+1!==r.minute)flush();if(valid(v))group.push(x(i)+','+y(dockChartNumeric(v)));});flush();const tag=node('span',name+' · ');tag.style.color=color;legend.append(tag);});
  const selected=node('p',''),[pickLabel,pick]=dockChoice('Inspect observation',rows.map((r,i)=>[String(i),r.close_time||r.day||String(r.spot??i)]),String(rows.length-1));const detail=()=>{const r=rows[Number(pick.value)];selected.textContent=series.map(([k,get])=>k+': '+(get(r)??'Unavailable')).join(' · ');};pick.onchange=detail;detail();host.append(node('p',label),svg,legend,pickLabel,selected);
 }
 function dockEquation(host,l,tool){
@@ -33,7 +54,7 @@ function dockFinancialHistory(host,l,tool){
  if(!l.members?.length){host.textContent='Select an authorized instrument.';return;}
  const f=dockResearchForm(host),member=f.choice('Financial instrument',l.members.map((m,i)=>[String(i),m.exchange+':'+m.symbol]),'0'),cutoff=f.field('Completed IST day (optional)','date','');
  f.request('Read reported financial history','/api/workspace/labs/financial-history',()=>({member:l.members[Number(member.value)],...(cutoff.value?{through_day:cutoff.value}:{})}),(r,out,b)=>{if(r.through_day!==(b.through_day||null))throw Error('Financial cutoff mismatch');const a=r.report;out.append(node('p',a.method),node('p','Evidence cutoff: '+(r.through_day||'Latest stored')+' · separate source snapshots · truncated metrics: '+r.truncated.length));
- if(tool==='valuation_history'){labTable(out,['Ratio','Observations','Positive sample','Lower quartile','Median','Upper quartile'],a.bands.map(b=>[b.metric,b.observations,b.positive_observations,b.low,b.median,b.high]));for(const b of a.bands){dockNumericChart(out,a.valuations.filter(v=>v.metric===b.metric),[[b.metric,x=>x.value],['Lower',()=>b.low],['Median',()=>b.median],['Upper',()=>b.high]],'Reported '+b.metric+' ratios by acquisition');}labTable(out,['Dataset','Period','Reported metric','Value','Unit','Acquired'],a.earnings.flatMap(e=>e.facts.map(v=>[e.dataset,e.period,v.metric,v.value,v.unit,v.observed_at])));}
+ if(tool==='valuation_history'){labTable(out,['Ratio','Observations','Comparable','Positive sample','Lower quartile','Median','Upper quartile','Status'],a.bands.map(b=>[b.metric,b.observations,b.comparable_observations,b.positive_observations,b.low,b.median,b.high,b.reason]));for(const b of a.bands){const groups=dockValuationGroups(a.valuations,b.metric);for(const group of groups){const lines=[[b.metric,x=>x.value]];if(groups.length===1&&!b.reason)lines.push(['Lower',()=>b.low],['Median',()=>b.median],['Upper',()=>b.high]);dockNumericChart(out,group.rows,lines,'Reported '+b.metric+' · '+(group.source??'Unknown source')+' · '+(group.unit??'Unknown unit')+' · acquisition observations');}}labTable(out,['Dataset','Period','Reported metric','Value','Unit','Acquired'],a.earnings.flatMap(e=>e.facts.map(v=>[e.dataset,e.period,v.metric,v.value,v.unit,v.observed_at])));}
  else{const [label,pick]=dockChoice('Historical event',a.events.map((e,i)=>[String(i),e.event_day+' · '+e.kind+' · '+e.dataset+' '+e.period]),'0'),view=node('div','');function render(){view.replaceChildren();const e=a.events[Number(pick.value)];if(!e){view.textContent='No verified event date available.';return;}view.append(node('p',e.kind+' · '+e.event_day+' · '+e.status));labTable(view,['Source','Metric','Value','Period','Published','Acquired'],e.references.map(v=>[v.source,v.metric,v.value,v.period,v.published_day,v.observed_at]));labTable(view,['Before date','Before close','Same day close (timing unknown)'],[[e.pre_event?.day,e.pre_event?.close,e.same_day?.close]]);dockNumericChart(view,e.after,[['Return from prior close (%)',x=>x.relative_pct]],'Strictly after event day');labTable(view,['Day','Close','Relative %','Acquired'],e.after.map(x=>[x.day,x.close,x.relative_pct,x.fetched_at]));}pick.onchange=render;out.append(label,view);render();}dockResearchExport(out,r);});f.finish();
 }
 function dockCost(host){
