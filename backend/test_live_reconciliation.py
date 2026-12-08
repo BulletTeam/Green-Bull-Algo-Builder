@@ -25,7 +25,9 @@ class TestLiveReconciliation(unittest.TestCase):
             owner_page=page)
     def test_bounded_round_robin_and_failure(self):
         with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",
-                   return_value=dict(run_id=self.run,attempt_id=self.attempt)) as lookup:
+                   return_value=dict(run_id=self.run,attempt_id=self.attempt)) as lookup,patch(
+                   "gb_backend.execution.live_reconciliation._observe_saved_execution_attempt",
+                   side_effect=lambda auth,owner,run,attempt,**_:auth.reconcile_saved_live_attempt(owner,run,attempt)):
             self.auth.reconcile_saved_live_attempt.side_effect=Denied("fixture")
             self.assertEqual(self.worker.cycle(),"unavailable")
             self.auth.reconcile_saved_live_attempt.side_effect=None
@@ -610,9 +612,13 @@ class KotakObservationRunTests(unittest.TestCase):
             self.assertFalse(result["live_orders_enabled"])
             self.assertNotIn("limit_evidence",preview.call_args.kwargs)
             self.assertEqual(checkpoint.call_args.args[-1]["candidates"],[{}])
-            state["pending_bindings"]=[str(uuid4())]
-            self.assertEqual(worker.supervise_saved_live_run(auth,self.owner,self.run)["state"],
-                "kotak_read_only_pending_reconciliation")
+            pending=uuid4()
+            state["pending_bindings"]=[str(pending)]
+            with patch("gb_backend.workspace.kotak.recover_kotak_saved_strategy_attempt",
+                       side_effect=Denied("fixture_unavailable")) as recover:
+                self.assertEqual(worker.supervise_saved_live_run(auth,self.owner,self.run)["state"],
+                    "kotak_read_only_pending_reconciliation")
+                self.assertEqual(recover.call_args.args,(auth,self.owner,self.run,pending))
         auth.read_saved_execution_preflight.assert_not_called()
         auth.reconcile_saved_live_attempt.assert_not_called()
 
@@ -665,3 +671,60 @@ class SavedLiveLaunchTests(unittest.TestCase):
             self.assertTrue(auth.start_live_template("fixture",request)["live_orders_enabled"])
             port.require_saved_session.assert_called_once_with("workspace",account)
             self.assertIs(register.call_args.kwargs["active"],True)
+
+
+class KotakWholeRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.owner,self.run,self.attempt,self.account=(uuid4() for _ in range(4))
+        self.now=datetime.now(timezone.utc)
+        self.auth=SimpleNamespace(paper_worker_workspace=self.workspace,reconcile_saved_live_attempt=Mock())
+
+    @contextmanager
+    def workspace(self,actor):
+        self.assertEqual(actor,self.owner)
+        yield "db"
+
+    def test_known_provider_controls_read_only_recovery_without_any_fallback(self):
+        from gb_backend.execution import live_reconciliation as worker,pg_order_lifecycle as ledger
+        from gb_backend.workspace import kotak
+
+        with patch.object(ledger,"_live_run",return_value={"run":"fixture"}),patch.object(
+                worker,"_active_execution_provider",return_value="kotak") as route,patch.object(
+                kotak,"recover_kotak_saved_strategy_attempt",return_value="read-kotak") as read:
+            args=(self.auth,self.owner,self.run,self.attempt)
+            self.assertEqual(worker._observe_saved_execution_attempt(*args,clock=lambda:self.now),"read-kotak")
+            self.assertEqual(read.call_args.args,args)
+            self.auth.reconcile_saved_live_attempt.assert_not_called()
+            route.return_value="groww"
+            worker._observe_saved_execution_attempt(*args,clock=lambda:self.now)
+            self.auth.reconcile_saved_live_attempt.assert_called_once_with(self.owner,self.run,self.attempt)
+            route.return_value="upstox"
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                worker._observe_saved_execution_attempt(*args,clock=lambda:self.now)
+
+    def test_active_kotak_port_requires_private_host_permissions_and_rechecks_account(self):
+        from gb_backend.brokers.kotak import kotak_egress
+        from gb_backend.execution import live_dispatch
+        from types import MappingProxyType
+        from ipaddress import IPv4Address
+        self.auth.kotak_live_execution_enabled=True
+        with patch.object(live_dispatch,"live_runtime_available",return_value=True):
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
+            session=Mock()
+            lease=kotak_egress.ExecutorSession("https://cis.kotaksecurities.com",MappingProxyType({}),
+                session,IPv4Address("8.8.8.8"),self.now.date(),b"fixture",b"fixture")
+            context=dict(owner_id=self.owner,account_id=self.account,session=session,lease=lease,
+                registered_ip="8.8.8.8",operator_approved=True,broker_whitelist_verified=True)
+            self.auth.certified_kotak_executor_context=Mock(return_value=context)
+            self.auth.read_approved_kotak_strategy_terms=Mock()
+            self.auth.read_certified_kotak_exit_catalog=Mock()
+            self.auth.certify_kotak_live_attempt=Mock()
+            adapter=live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
+            adapter.require_saved_session("db",self.account)
+            with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
+                adapter.require_saved_session("db",uuid4())
+            context["broker_whitelist_verified"]=False
+            with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
+                adapter.require_saved_session("db",self.account)
+            session.request.assert_not_called()
