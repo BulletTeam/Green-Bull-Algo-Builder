@@ -45,3 +45,22 @@ assert.equal(snapshot.expiry,ex);
 assert.equal(calc(snapshot,{spot:0,iv:0,day:0}).mixed,true);
 assert.equal(entry({...trade,basket:true,legs:[{...recorded,qty:null}]}),null);
 console.log('Recorded trade entry payoff PASS');
+
+
+const model={spot:100,expiry:ex,T_days:7,rf:.06,atm_iv:100,legs:[leg('BUY','CE',100,50)]};
+r=calc(model,{spot:0,iv:0,day:0});
+const cdf=vm.runInContext('jN',c),sigma=Math.sqrt(7/365);
+near(r.pop,100*(1-cdf((Math.log(1.5)+sigma*sigma/2)/sigma)));
+assert.ok(r.xs[r.xs.length-1]>150,'chart includes tail breakeven');
+const noIV={...model,atm_iv:null,legs:[{...model.legs[0],iv:null}]};
+r=calc(noIV,{spot:0,iv:0,day:0});
+assert.equal(r.pop,null);assert.equal(r.now,null);assert.equal(r.nd,null);
+assert.ok(r.t0.every(v=>v===null));assert.ok(r.ex.every(Number.isFinite));
+r=calc(noIV,{spot:0,iv:0,day:7});
+near(r.now,-500);assert.equal(r.nd,null);
+r=calc({...model,T_days:0,legs:[{...model.legs[0],T_days:0}]},{spot:0,iv:0,day:0});
+assert.equal(r.pop,0);assert.equal(r.nd,null);
+r=run([leg('BUY','CE',100,5),leg('SELL','CE',100,5)]);
+assert.equal(r.pop,0);assert.equal(r.flat.length,2);
+assert.throws(()=>run([{...leg('BUY','CE',100,5),qty:-1}]),/Invalid payoff leg/);
+console.log('Exact payoff distribution, unavailable IV, expiry and invalid input PASS');
