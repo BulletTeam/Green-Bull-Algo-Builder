@@ -36,4 +36,22 @@ class Tests(unittest.TestCase):
         r=risk_metrics(rows([100,110]*10+[100]))
         self.assertEqual(r['return_volatility20_pct'],'9.7934')
 
+    def test_invalid_hlc_rejected_before_risk_calculation(self):
+        row=rows([100])[0]
+        for data in (None,{},[None],rows([100]*121),[dict(row,close="NaN")],
+                     [dict(row,close="0")],[dict(row,low="101")],
+                     [dict(row,high="99")],[dict(row,low="-1")],
+                     [{"close":"100","high":"101"}]):
+            with self.subTest(data=str(data)[:100]),self.assertRaises(ValueError):
+                risk_metrics(data)
+
+    def test_full_daily_scope_uses_chronology_and_ohlc_validation(self):
+        full=[dict(row,day=f"2026-12-{i+1:02}",open=row["close"])
+              for i,row in enumerate(rows([100,102,101]))]
+        self.assertEqual(risk_metrics(full),risk_metrics(rows([100,102,101])))
+        for data in (full[::-1],full+[full[-1]],[dict(full[0],open="200")],
+                     [dict(full[0],day="20261201")],[full[0],rows([101])[0]]):
+            with self.subTest(data=data),self.assertRaises(ValueError):
+                risk_metrics(data)
+
 if __name__=='__main__':unittest.main()
