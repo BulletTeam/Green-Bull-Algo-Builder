@@ -615,3 +615,53 @@ class KotakObservationRunTests(unittest.TestCase):
                 "kotak_read_only_pending_reconciliation")
         auth.read_saved_execution_preflight.assert_not_called()
         auth.reconcile_saved_live_attempt.assert_not_called()
+
+
+class SavedLiveLaunchTests(unittest.TestCase):
+    def test_launch_uses_selected_account_without_fallback_or_bypassing_policy(self):
+        from contextlib import ExitStack
+        from gb_backend.execution import live_dispatch,live_reconciliation
+        from gb_backend.workspace import trading
+
+        owner,account,strategy=(uuid4() for _ in range(3))
+        route=dict(execution_account_id=str(account),providers={
+            "data_account_id":"groww","execution_account_id":"kotak"})
+        request=dict(confirm_live=True,strategy_id=str(strategy),source_id=str(strategy),
+            route={},snapshot_hash="a"*64)
+        policy=dict(max_quantity=100,max_gross="10000",max_account_gross="10000",
+            max_daily_loss="100",daily_cost_reserve="10",max_spread_bps="25",emergency_latched=False)
+        @contextmanager
+        def scope(_):
+            yield "workspace",owner
+        auth=trading.TradingMixin()
+        auth.workspace=scope
+        auth._bind_paper_worker=Mock(return_value=(owner,route,None))
+        auth._chart_account=Mock()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(live_dispatch,"live_runtime_available",return_value=True))
+            lookup=stack.enter_context(patch.object(live_reconciliation,"_active_execution_provider",return_value="kotak"))
+            selected=stack.enter_context(patch.object(live_dispatch,"active_execution_adapter",
+                side_effect=Denied("live_provider_not_certified")))
+            register=stack.enter_context(patch.object(live_reconciliation,"register_saved_live_supervisor"))
+            stack.enter_context(patch.object(trading,"q",return_value=SimpleNamespace(
+                mappings=lambda:SimpleNamespace(first=lambda:policy))))
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                auth.start_live_template("fixture",request)
+            selected.assert_called_once_with(auth,owner,"kotak")
+            self.assertEqual(lookup.call_args.args[2],{"execution_account_id":account,"route_binding":route})
+            register.assert_not_called()
+            auth._chart_account.assert_not_called()
+            port=SimpleNamespace(require_saved_session=Mock())
+            selected.side_effect=None
+            selected.return_value=port
+            policy["emergency_latched"]=True
+            with self.assertRaisesRegex(Denied,"emergency_latched"):
+                auth.start_live_template("fixture",request)
+            port.require_saved_session.assert_not_called()
+            register.assert_not_called()
+            policy["emergency_latched"]=False
+            lookup.return_value="groww"
+            route["providers"]["execution_account_id"]="groww"
+            self.assertTrue(auth.start_live_template("fixture",request)["live_orders_enabled"])
+            port.require_saved_session.assert_called_once_with("workspace",account)
+            self.assertIs(register.call_args.kwargs["active"],True)
