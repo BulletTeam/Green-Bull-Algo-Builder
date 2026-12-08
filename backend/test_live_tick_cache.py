@@ -53,3 +53,18 @@ class Tests(unittest.TestCase):
     def test_invalid_batch_atomic(self):
         with self.assertRaises(ValueError):self.cache.publish(self.gen,[tick(),{**tick('2'),'execution_eligible':True}],self.now)
         self.assertEqual(self.cache.metrics()['cached_instruments'],0)
+
+    def test_delayed_receipt_never_replaces_newer_tick(self):
+        self.cache.publish(self.gen,[tick(ltp_override="first")],self.now-1000)
+        self.cache.publish(self.gen,[{**tick(),'ltp':'105'}],self.now)
+        self.cache.publish(self.gen,[{**tick(),'ltp':'90'}],self.now-500)
+        row=self.cache.latest('nse_cm','1',1)
+        self.assertEqual(row['ltp'],'105')
+        self.assertEqual(row['local_receipt_age_ms'],0)
+        self.assertEqual(self.cache.metrics()['superseded_ticks'],1)
+
+    def test_malformed_identity_is_rejected_atomically(self):
+        for row in (None,{**tick(),'segment':[]},{**tick(),'token':None},{**tick(),'index':{}}):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                self.cache.publish(self.gen,[tick(),row],self.now)
+            self.assertEqual(self.cache.metrics()['cached_instruments'],0)
