@@ -206,6 +206,15 @@ review("backend/test_reference_coverage.py", AUDIT, "Temporary reference conflic
        ("ReferencePlanTests.test_universe_observations_preserve_historical_symbol_and_active", "sqlite3.connect(path)"),
        ("AcquisitionTests.setUp", "sqlite3.connect(self.path)"),
        ("UniverseRefreshTests.setUp", "sqlite3.connect(':memory:')"))
+review("backend/event_ingest.py", AUDIT, "Read-only equity event evidence source (PR #216)",
+       ("read_equity_events", "sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)"))
+review("backend/pg_reference_ci.py", AUDIT, "Equity event import fixtures (PR #216)",
+       ("exercise_equity_events", "sqlite3.connect(path)", 2))
+review("backend/test_event_ingest.py", AUDIT, "Event ingest fixtures",
+       ("EventIngestTests.put", "sqlite3.connect(self.path)"),
+       ("EventIngestTests.setUp", "sqlite3.connect(self.path)"))
+review("backend/test_normalize_data.py", AUDIT, "Filing-date archive fixture (PR #211)",
+       ("FilingDates.test_all_statement_frequencies_from_archive", "sqlite3.connect(home / 'gb_equity.db')"))
 
 
 def tracked_api(name):
