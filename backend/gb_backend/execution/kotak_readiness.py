@@ -6,7 +6,9 @@ from zoneinfo import ZoneInfo
 from gb_backend.brokers.kotak.kotak_account_risk import reconcile_intraday_basis
 from gb_backend.brokers.kotak.kotak_egress import recheck_bound_account_egress
 from gb_backend.brokers.kotak.kotak_instruments import verify_nse_index_option_tick
-from gb_backend.brokers.kotak.kotak_preflight import read_bounded_limit_candidate,read_limit_preflight
+from gb_backend.brokers.kotak.kotak_preflight import (
+    read_bounded_limit_candidate,read_limit_preflight,read_verified_liquidation_mark,
+)
 from gb_backend.execution.execution_safety import evaluate_account_risk
 from kotak_readonly import NeoError, base_url, request, secret
 
@@ -22,7 +24,7 @@ def _now(clock):
 
 
 def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id,account_ucc,
-                                observations,catalog,terms,policy,verify_account,clock,select_bounded_limit=False):
+                                observations,catalog,terms,policy,verify_account,clock,select_bounded_limit=False,allow_position_risk=False):
     """Compose tick, broker books, depth, margin and shared policy without sending.
 
     Inputs are trusted-host, current immutable order terms and saved account/catalog
@@ -32,7 +34,8 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     if (not isinstance(account_id,UUID) or not isinstance(account_ucc,str)
             or not isinstance(terms,dict) or not isinstance(policy,dict)
             or not isinstance(catalog,dict) or not isinstance(trade_headers,dict)
-            or not callable(verify_account) or type(select_bounded_limit) is not bool):
+            or not callable(verify_account) or type(select_bounded_limit) is not bool
+            or type(allow_position_risk) is not bool):
         raise NeoError("invalid_kotak_candidate_review")
     started=_now(clock)
     day=started.astimezone(IST).date()
@@ -58,7 +61,16 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
 
     check_binding()
     before=reconcile_intraday_basis(account_id,day,observations,catalog,**books())
-    if before[0]:raise NeoError("kotak_review_requires_flat_account")
+    if before[0] and not allow_position_risk:raise NeoError("kotak_review_requires_flat_account")
+    if len(before[0])>8:raise NeoError("kotak_account_contract_evidence_capacity")
+    marks={}
+    for position,units in sorted(before[0].items()):
+        try:verified=verify_nse_index_option_tick(catalog[position],day)
+        except (KeyError,TypeError):
+            raise NeoError("kotak_account_contract_mismatch") from None
+        if verified["exchange"]!=position[0]:raise NeoError("kotak_account_contract_mismatch")
+        marks[position]=read_verified_liquidation_mark(session,host,consumer,contract=verified,
+            net_quantity=units,maximum_spread_bps=cap,clock=clock)
     proposal=None
     if select_bounded_limit:
         proposal=read_bounded_limit_candidate(session,host,consumer,contract=contract,terms=terms,
@@ -70,17 +82,20 @@ def review_flat_limit_candidate(session,base,consumer,trade_headers,*,account_id
     check_binding()
     now=_now(clock)
     broker_time=dt.datetime.fromisoformat(evidence["broker_observed_at"])
+    marks_time=[dt.datetime.fromisoformat(mark["broker_observed_at"]) for mark in marks.values()]
     if (after!=before or not 0<=(now-started).total_seconds()<=5
-            or not 0<=(now-broker_time).total_seconds()<=2 or now.astimezone(IST).date()!=day):
+            or any(stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=2
+                for stamp in [broker_time,*marks_time]) or now.astimezone(IST).date()!=day):
         raise NeoError("kotak_review_evidence_changed_or_stale")
     candidate=dict(contract=dict(exchange=key[0],trading_symbol=key[1]),
                    side=terms["side"],quantity=terms["quantity"])
     quote=dict(bid=evidence["best_bid"],ask=evidence["best_ask"],limit_price=evidence["limit_price"])
     try:
-        risk=evaluate_account_risk(policy,before,{},candidate,quote)
+        risk=evaluate_account_risk(policy,before,marks,candidate,quote)
     except (KeyError,TypeError,ValueError):
         raise NeoError("kotak_review_risk_or_limit_unverified") from None
-    return dict(source="kotak_read_only_flat_review",account_id=str(account_id),
+    source="kotak_read_only_position_review" if allow_position_risk else "kotak_read_only_flat_review"
+    return dict(source=source,account_id=str(account_id),
                 session_day=day.isoformat(),contract=contract,preflight=evidence,risk=risk,
                 state="blocked" if risk["blockers"] else "review_passed",
                 observed_at=now.isoformat(),execution_eligible=False,live_orders_enabled=False,
@@ -148,8 +163,11 @@ def review_saved_kotak_strategy_candidate(auth,owner,run_id,*,canonical_contract
 
     with auth.paper_worker_workspace(owner) as c:
         account,route,risk=read_scope(c)
+    position_contracts=risk.get("canonical_contracts")
+    position_options=({"canonical_contracts":position_contracts,"allow_position_risk":True}
+                      if isinstance(position_contracts,list) else {})
     review=auth.review_bound_kotak_candidate(owner,account,observations=risk["observations"],
-        terms=expected,policy=risk["policy"],canonical_contract=canonical,clock=clock)
+        terms=expected,policy=risk["policy"],canonical_contract=canonical,clock=clock,**position_options)
     with auth.paper_worker_workspace(owner) as c:
         if read_scope(c)!=(account,route,risk):
             raise Denied("kotak_strategy_account_evidence_changed")
