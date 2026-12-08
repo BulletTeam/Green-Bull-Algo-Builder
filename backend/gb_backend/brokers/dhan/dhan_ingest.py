@@ -43,7 +43,8 @@ def connect(path):
 
 
 def windows(start, end, days):
-    if days <= 0: raise ValueError('window size must be positive')
+    if type(days) is not int or not 1<=days<=366 or type(start) is not dt.date or type(end) is not dt.date:
+        raise ValueError('invalid window scope')
     while start < end:
         stop = min(start + dt.timedelta(days=days), end)
         yield start.isoformat(), stop.isoformat()
@@ -145,12 +146,23 @@ def plan(c, manifest, end):
 
 
 def decode(payload, endpoint, spec, lo, hi):
+    if endpoint not in ('historical','intraday','rollingoption'):
+        raise ValueError('unsupported endpoint')
+    first,last=dt.date.fromisoformat(lo),dt.date.fromisoformat(hi)
+    if first.isoformat()!=lo or last.isoformat()!=hi or first>=last:
+        raise ValueError('invalid requested window')
     if endpoint == 'rollingoption':
-        payload = payload['data']['ce' if spec['drvOptionType']=='CALL' else 'pe']
+        side=spec.get('drvOptionType')
+        if side not in ('CALL','PUT') or not isinstance(payload,dict) or not isinstance(payload.get('data'),dict):
+            raise ValueError('invalid rolling option response')
+        payload = payload['data'].get('ce' if side=='CALL' else 'pe')
     if payload is None or not isinstance(payload,dict) or 'timestamp' not in payload:
         raise ValueError('invalid response')
     ts = payload['timestamp']
-    if not isinstance(ts,list):
+    # The date window itself bounds the maximum number of distinct bars.
+    # This also bounds the allocation of absent optional arrays.
+    maximum=(last-first).days*(1 if endpoint=='historical' else 1440)
+    if not isinstance(ts,list) or len(ts)>maximum:
         raise ValueError('invalid timestamp array')
     arrays = {}
     for f in FIELDS:
@@ -163,7 +175,7 @@ def decode(payload, endpoint, spec, lo, hi):
             raise ValueError('array length mismatch')
         arrays[f] = a
     rows = []
-    seen = set()
+    seen = set();daily_seen=set()
     for i,t in enumerate(ts):
         if type(t) is not int or t < 0 or t in seen:
             raise ValueError('invalid or duplicate timestamp')
@@ -176,6 +188,9 @@ def decode(payload, endpoint, spec, lo, hi):
             raise ValueError('invalid timestamp') from None
         if not lo <= day < hi:
             raise ValueError('timestamp outside requested window')
+        if endpoint=='historical':
+            if day in daily_seen:raise ValueError('duplicate daily observation')
+            daily_seen.add(day)
         vals = [arrays[f][i] for f in FIELDS]
         # Validate the complete response before committing any bars. The SQLite
         # cache uses REAL for counts: reject values outside its safe integer range
@@ -194,7 +209,7 @@ def decode(payload, endpoint, spec, lo, hi):
         if None in (o,h,l,cl) or min(o,h,l,cl)<=5e-9 or h<max(o,l,cl) or l>min(o,cl):
             raise ValueError('invalid OHLC')
         rows.append((t,*vals))
-    return rows
+    return sorted(rows,key=lambda row:row[0])
 
 
 class AuthError(Exception): pass
@@ -209,8 +224,10 @@ def fetch(endpoint,spec,lo,hi):
     body = dict(spec,fromDate=lo,toDate=hi)
     if endpoint=='intraday':
         body.update(fromDate=lo+' 00:00:00',toDate=hi+' 00:00:00')
+    if endpoint not in ('historical','intraday','rollingoption'):raise ValueError('unsupported endpoint')
     r = requests.post('https://api.dhan.co/v2/charts/'+endpoint,json=body,
-                      headers={'access-token':token},timeout=(10,90))
+                      headers={'access-token':token},timeout=(10,90),allow_redirects=False)
+    if 300<=r.status_code<400:raise ValueError('unexpected provider redirect')
     if r.status_code in (401,403): raise AuthError('authorization failed')
     if r.status_code==429: raise RateError('rate limit')
     r.raise_for_status()
@@ -218,6 +235,8 @@ def fetch(endpoint,spec,lo,hi):
 
 
 def run(c, limit=100, requester=fetch, delay=1):
+    if type(limit) is not int or not 1<=limit<=10000 or type(delay) not in (int,float) or not math.isfinite(delay) or not 0<=delay<=60:
+        raise ValueError('invalid acquisition budget')
     # Reserve capacity for contracts that will expire, without starving old spot/options.
     jobs = c.execute('''WITH ready AS (
         SELECT j.series_id,j.start,j.end,j.attempts,s.endpoint,s.spec,
