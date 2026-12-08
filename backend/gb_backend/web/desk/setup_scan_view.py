@@ -15,7 +15,7 @@ HTML = """
 </section>
 """
 JS = r"""
-let setupScanGeneration=0,setupScanItems=[],setupScanReceipt=null,setupScanBusy=false;
+let setupScanGeneration=0,setupScanRefreshGeneration=0,setupScanItems=[],setupScanReceipt=null,setupScanBusy=false;
 function setupScanControls(){
  $('setupScanRun').disabled=setupScanBusy||!$('setupScanStrategy').value||!$('setupScanStart').value||!$('setupScanEnd').value;
  $('setupScanExport').disabled=!setupScanReceipt;$('setupScanExcel').disabled=!setupScanReceipt;
@@ -25,23 +25,42 @@ function setupScanInvalidate(){
  $('setupScanResults').replaceChildren();$('setupScanStatus').textContent='';setupScanControls();
 }
 function resetSetupScan(){
- setupScanInvalidate();setupScanItems=[];$('setupScanStrategy').replaceChildren(new Option('Select saved strategy',''));
+ setupScanRefreshGeneration++;setupScanInvalidate();setupScanItems=[];$('setupScanStrategy').replaceChildren(new Option('Select saved strategy',''));
  $('setupScanStart').value='';$('setupScanEnd').value='';$('setupScanRefresh').disabled=false;setupScanControls();
 }
 for(const id of ['setupScanStrategy','setupScanStart','setupScanEnd'])$(id).onchange=setupScanInvalidate;
 $('setupScanRefresh').onclick=async()=>{
  if($('workspace').hidden)return;
- resetSetupScan();const gen=epoch,rev=setupScanGeneration;
+ resetSetupScan();const gen=epoch,rev=setupScanRefreshGeneration;
  $('setupScanRefresh').disabled=true;
  try{
   const r=await api('/api/workspace/strategies');
-  if(gen!==epoch||rev!==setupScanGeneration)return;
+  if(gen!==epoch||rev!==setupScanRefreshGeneration||$('workspace').hidden)return;
+  if(!Array.isArray(r.items)||r.items.some(i=>typeof i.strategy_id!=='string'||typeof i.snapshot_hash!=='string'||! /^[a-f0-9]{64}$/.test(i.snapshot_hash)))throw Error('Invalid saved strategy list');
   setupScanItems=r.items;
   for(const item of setupScanItems)$('setupScanStrategy').append(new Option(item.name+' · '+item.instrument+' · '+item.snapshot_hash.slice(0,12),item.strategy_id));
   $('setupScanStatus').textContent=setupScanItems.length+' authorized saved revisions'+(r.truncated?' (bounded list)':'')+'.';
- }catch(e){if(gen===epoch&&rev===setupScanGeneration)$('setupScanStatus').textContent=e.message;}
- finally{if(gen===epoch)$('setupScanRefresh').disabled=false;setupScanControls();}
+ }catch(e){if(gen===epoch&&rev===setupScanRefreshGeneration&&!$('workspace').hidden)$('setupScanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===setupScanRefreshGeneration){$('setupScanRefresh').disabled=false;setupScanControls();}}
 };
+function setupScanReceiptMatches(r,item,start,end){
+ if(!r||r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||r.scope!=='spot_entry_condition_only'||r.execution_eligible!==false||r.live!==false)return false;
+ if(r.contract_mapping_verified!==false||r.calendar_verified!==false||r.provider_verified!==false||r.acquisition_cutoff_verified!==false||! /^[a-f0-9]{64}$/.test(r.evidence_sha256||''))return false;
+ if(!Array.isArray(r.cases)||!Array.isArray(r.days)||!Array.isArray(r.limitations)||!Array.isArray(r.supported_sources))return false;
+ const cases=new Set(r.cases.map(c=>c.case_index));
+ if(cases.size!==r.cases.length)return false;
+ let prior='';
+ for(const day of r.days){
+  if(typeof day.day!=='string'||day.day<start||day.day>end||day.day<=prior||! /^[a-f0-9]{64}$/.test(day.observation_sha256||'')||!Array.isArray(day.cases))return false;
+  const seen=new Set();
+  for(const c of day.cases){
+   if(!cases.has(c.case_index)||seen.has(c.case_index)||c.full_setup_state!=='unknown_contract_and_execution_evidence'||!Array.isArray(c.samples))return false;
+   seen.add(c.case_index);
+  }
+  prior=day.day;
+ }
+ return true;
+}
 function renderSetupScan(r){
  const host=$('setupScanResults');host.replaceChildren(node('p',r.instrument+' · '+r.timeframe_minutes+' minute · exact revision '+r.snapshot_hash),node('p','Receipt SHA-256 '+r.evidence_sha256));
  for(const line of r.limitations)host.append(node('p',line));
@@ -64,14 +83,15 @@ $('setupScanRun').onclick=async()=>{
  const item=setupScanItems.find(i=>i.strategy_id===$('setupScanStrategy').value);
  const start=$('setupScanStart').value,end=$('setupScanEnd').value;
  if(!item||!start||!end)return;
+ if(start>end){$('setupScanStatus').textContent='Start date must not follow end date.';return;}
  setupScanInvalidate();const gen=epoch,rev=setupScanGeneration;setupScanBusy=true;setupScanControls();
  $('setupScanStatus').textContent='Checking exact saved revision against stored index minutes…';
  try{
   const r=await api('/api/workspace/scans/strategy-setup',{strategy_id:item.strategy_id,snapshot_hash:item.snapshot_hash,start,end});
-  if(gen!==epoch||rev!==setupScanGeneration)return;
-  if(r.strategy_id!==item.strategy_id||r.snapshot_hash!==item.snapshot_hash||r.instrument!==item.instrument||r.start!==start||r.end!==end||r.scope!=='spot_entry_condition_only'||r.execution_eligible!==false||r.live!==false)throw Error('Invalid setup research receipt');
-  setupScanReceipt=r;renderSetupScan(r);$('setupScanStatus').textContent='Spot-condition evidence ready. Full strategy setup remains unknown.';
- }catch(e){if(gen===epoch&&rev===setupScanGeneration)$('setupScanStatus').textContent=e.message;}
+  if(gen!==epoch||rev!==setupScanGeneration||$('workspace').hidden)return;
+  if(!setupScanReceiptMatches(r,item,start,end))throw Error('Invalid setup research receipt');
+  renderSetupScan(r);setupScanReceipt=r;$('setupScanStatus').textContent='Spot-condition evidence ready. Full strategy setup remains unknown.';
+ }catch(e){if(gen===epoch&&rev===setupScanGeneration&&!$('workspace').hidden){setupScanReceipt=null;$('setupScanResults').replaceChildren();$('setupScanStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===setupScanGeneration){setupScanBusy=false;setupScanControls();}}
 };
 $('setupScanExport').onclick=()=>{if(setupScanReceipt&&!$('workspace').hidden)scanDownloadBlob('greenbull-setup-research.json',new Blob([JSON.stringify(setupScanReceipt,null,2)],{type:'application/json'}));};
