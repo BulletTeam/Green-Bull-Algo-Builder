@@ -441,7 +441,11 @@ def _kotak_active_adapter(auth,owner,attempt_id):
         with auth.paper_worker_workspace(owner) as c:row=lookup_attempt(c)
         if row["account_id"]!=account:raise Denied("execution_account_changed")
         ctx=checked_context(account)
-        mapping=ctx.get("contract_mapping")
+        contracts=ctx.get("contract_mappings")
+        mapping=(contracts.get((terms.get("exchange"),terms.get("symbol")))
+                 if isinstance(contracts,dict) and isinstance(terms,dict) else None)
+        if not isinstance(mapping,dict):
+            raise Denied("kotak_cancel_binding_unverified")
         return cancel_claimed_kotak_order(auth,owner,row["run_id"],attempt_id,account,terms,claim_id,
             session=ctx["session"],lease=ctx["lease"],registered_ip=ctx["registered_ip"],mapping=mapping,clock=clock)
 
