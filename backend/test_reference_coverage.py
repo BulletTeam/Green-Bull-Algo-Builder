@@ -55,6 +55,41 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
 
+    def test_reference_version_and_calendar_minutes_are_type_exact(self):
+        from copy import deepcopy
+        plan=plans.calendar_plan(self.calendar(),DAY,NEXT,today=TODAY)
+        with self.assertRaises(ValueError):store._verify_plan(dict(plan,version=True))
+        corrupt=deepcopy(plan)
+        corrupt["observations"][0]["spans"][0][0]=555.0
+        with self.assertRaisesRegex(ValueError,"calendar row"):
+            store._verify_plan(corrupt)
+
+    def test_action_page_cannot_move_or_skip_cursor(self):
+        from copy import deepcopy
+        p=plans.actions_plan(self.actions(),limit=1,now=NOW)
+        store._verify_plan(p)
+        row=p["observations"][0]
+        key=[row["report_digest"],row["event_digest"]]
+        for patch in (dict(scope=dict(after=key,limit=1)),
+                      dict(scope=dict(after=None,limit=True)),
+                      dict(next=["f"*64,"f"*64]),
+                      dict(scope=dict(after=None,limit=2),next=key)):
+            with self.subTest(patch=patch),self.assertRaises(ValueError):
+                store._verify_plan(dict(p,**patch))
+
+    def test_duplicate_action_payload_fields_rejected(self):
+        import hashlib
+        p=plans.actions_plan(self.actions(),limit=1,now=NOW)
+        row=p["observations"][0]
+        raw=row["raw_payload"]
+        # Preserve the apparent value and valid hash while introducing
+        # ambiguous duplicate source metadata.
+        altered='{"SYMBOL":'+json.dumps(row["symbol"])+','+raw[1:]
+        args=[row[x] for x in ("report_digest","event_digest","source_url","observed_at","symbol","series","ex_day","record_day","purpose")]
+        args[1]=hashlib.sha256(altered.encode()).hexdigest()
+        with self.assertRaisesRegex(ValueError,"duplicate reference field"):
+            plans.action_row(*args,json.dumps(row["categories"]),altered,now=NOW)
+
     def test_official_calendar_subset_and_unknown_days(self):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()
