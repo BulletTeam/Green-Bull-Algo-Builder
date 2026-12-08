@@ -20,7 +20,7 @@ from desk_auth import Denied
 from instrument_research import summarize,MAX_BARS,chart_sma_series
 from research_risk import risk_metrics
 from . import financial_facts
-from gb_ai import parse_command, reply
+from gb_ai import parse_command, reply, RESEARCH_TASKS
 from gb_ai_walkforward import MAX_HISTORY
 from gb_ai_regime import MAX_REGIME_BARS
 from gb_ai_journal import snapshot, evaluate
@@ -718,11 +718,13 @@ class MarketMixin:
             if through>=dt.datetime.now(IST).date():
                 raise ValueError("select a completed IST day")
         data=None
-        if selection and task in ("research","risk","backtest","walkforward","regime","structure"):
+        if selection and task in RESEARCH_TASKS:
             data=self.instrument_research(token,selection,history_limit=limit,through_day=through)
         result=reply(task,selection,data)
         if data is not None and through is not None:
             result["through_day"]=through.isoformat()
+        with self.identity.transaction() as c:
+            self.principal(c,token)
         return result
 
     def _drawing_instrument(self,body):
