@@ -102,9 +102,10 @@ class AccountsMixin:
             report=self._kotak_snapshot(token,{"id":str(mid)},"auto")
             if report.get("session_retained") is True:
                 return {"id":str(mid),"provider":provider,"status":"session_retained",
-                        "remaining_seconds":report["remaining_seconds"],"account_verified":False,
+                        "remaining_seconds":report["remaining_seconds"],
+                        "account_verified":report.get("account_independently_verified") is True,
                         "refresh_available":True,"live_orders_enabled":False,"execution_eligible":False}
-            verified=False
+            verified=report.get("account_independently_verified") is True
             connected=report.get("refresh_available") is True and report.get("complete") is True
         elif provider in ("dhan","upstox"):
             from broker_vault import decrypt_token

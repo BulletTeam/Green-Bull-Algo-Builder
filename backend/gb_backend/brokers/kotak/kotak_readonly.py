@@ -102,15 +102,29 @@ def login_inputs(consumer,mobile,ucc,totp,mpin):
     return consumer,mobile,ucc.strip(),totp.strip(),mpin.strip()
 
 
-def authenticate(session,consumer,mobile,ucc,totp,mpin,*,feed=False):
+def _verified_trade_account(expected,reported):
+    """Only a full UCC returned by Trade validation proves account identity."""
+    if (not isinstance(reported,str) or not re.fullmatch(r"[A-Za-z0-9]{1,32}",reported)
+            or reported.upper() in {"NA","NULL","REDACTED"}
+            or re.search(r"[Xx]{3,}",reported)):
+        return False
+    if reported!=expected:
+        raise NeoError("kotak_account_identity_mismatch")
+    return True
+
+
+def authenticate(session,consumer,mobile,ucc,totp,mpin,*,feed=False,with_account_proof=False):
     consumer,mobile,ucc,totp,mpin=login_inputs(consumer,mobile,ucc,totp,mpin)
     headers={"Authorization":secret(consumer),"neo-fin-key":"neotradeapi","Content-Type":"application/json"}
     view,sid,_=login_data(request(session,"POST",LOGIN,headers,json={"mobileNumber":mobile,"ucc":ucc,"totp":totp}),"View")
     token,sid,data=login_data(request(session,"POST",VALIDATE,{**headers,"Auth":view,"sid":sid},json={"mpin":mpin}),"Trade")
     base=base_url(data.get("baseUrl"))
+    verified=_verified_trade_account(ucc,data.get("ucc"))
     if feed:return data.get("feedUrl"),sid,ucc
-    return base,{"Auth":token,"Sid":sid,"neo-fin-key":"neotradeapi",
+    headers={"Auth":token,"Sid":sid,"neo-fin-key":"neotradeapi",
                                          "Accept":"application/json","Content-Type":"application/x-www-form-urlencoded"}
+    if with_account_proof:return base,headers,verified
+    return base,headers
 
 def text_field(value):
     if not isinstance(value,str) or not 1<=len(value)<=128 or any(ord(c)<32 for c in value):

@@ -25,7 +25,9 @@ class TestLiveReconciliation(unittest.TestCase):
             owner_page=page)
     def test_bounded_round_robin_and_failure(self):
         with patch("gb_backend.execution.live_reconciliation.next_pending_live_attempt",
-                   return_value=dict(run_id=self.run,attempt_id=self.attempt)) as lookup:
+                   return_value=dict(run_id=self.run,attempt_id=self.attempt)) as lookup,patch(
+                   "gb_backend.execution.live_reconciliation._observe_saved_execution_attempt",
+                   side_effect=lambda auth,owner,run,attempt,**_:auth.reconcile_saved_live_attempt(owner,run,attempt)):
             self.auth.reconcile_saved_live_attempt.side_effect=Denied("fixture")
             self.assertEqual(self.worker.cycle(),"unavailable")
             self.auth.reconcile_saved_live_attempt.side_effect=None
@@ -365,3 +367,364 @@ class TestLiveReconciliation(unittest.TestCase):
             with self.assertRaises(ValueError):worker.active_cycle()
             drive.assert_not_called()
 
+
+class LiveContractBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.account=uuid4()
+        self.terms=dict(reference="GB-123456",exchange="NSE",segment="FNO",symbol="NIFTY-25000-CE",
+            session_day="2026-12-08",quantity=75,limit_price="100.05",product="MIS",side="buy")
+        self.spot=dict(exchange="NSE",segment="CASH",trading_symbol="NIFTY",groww_symbol="NSE-NIFTY",
+            exchange_token="100",instrument_type="INDEX")
+        self.option=dict(exchange="NSE",segment="FNO",trading_symbol=self.terms["symbol"],groww_symbol="NSE-OPT",
+            exchange_token="200",instrument_type="CE",underlying_symbol_raw="NIFTY",
+            underlying_exchange_token_raw="100",expiry_date_raw="2026-12-17",lot_size_raw="75",
+            tick_size_raw="0.05",strike_price_raw="25000")
+
+    def test_contract_identity_is_mapped_and_gb_enforces_terms(self):
+        from gb_backend.execution.pg_order_lifecycle import _run_contract,_run_provider_contract
+
+        catalog={"spot":self.spot,"option":self.option}
+        proof=_run_provider_contract("N50",self.terms,catalog,provider="groww")
+        self.assertEqual(_run_contract("N50",self.terms,catalog),proof)
+        self.assertEqual((proof["underlying_token"],proof["exchange_token"],proof["lot_size"],
+                          proof["tick_size"]),("100","200",75,"0.05"))
+        for changes,reason in ((dict(quantity=1),"invalid run contract lot"),
+                               (dict(limit_price="100.04"),"invalid run contract tick"),
+                               (dict(session_day="2026-12-18"),"expired contract")):
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,reason):
+                _run_provider_contract("N50",dict(self.terms,**changes),catalog,provider="groww")
+        other_catalog=dict(catalog,option=dict(self.option,underlying_exchange_token_raw="101"))
+        with self.assertRaisesRegex(ValueError,"run contract underlying mismatch"):
+            _run_provider_contract("N50",self.terms,other_catalog,provider="groww")
+
+    def test_staging_never_uses_the_data_broker_or_an_unbound_account(self):
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        for route,reason in (
+            (dict(execution_account_id=str(self.account),
+                  providers=dict(data_account_id="groww",execution_account_id="kotak")),
+             "execution_contract_provider_not_supported"),
+            (dict(execution_account_id=str(uuid4()),
+                  providers=dict(data_account_id="groww",execution_account_id="groww")),
+             "execution_route_changed"),
+        ):
+            run=dict(execution_account_id=self.account,instrument="N50",route_binding=route,
+                snapshot=dict(source="live_observation_only",session_day=self.terms["session_day"]))
+            with self.subTest(route=route),patch.object(ledger,"_live_run",return_value=run), \
+                    patch.object(ledger,"q") as db,patch("groww_instruments.resolve_live_option_identity") as lookup:
+                with self.assertRaisesRegex(Denied,reason):
+                    ledger.stage_live_order_attempt("db",uuid4(),uuid4(),uuid4(),uuid4(),0,self.terms,{})
+                db.assert_not_called()
+                lookup.assert_not_called()
+
+
+class SavedExecutionAdapterTests(unittest.TestCase):
+    def setUp(self):
+        from gb_backend.execution import live_dispatch as dispatch,live_reconciliation as worker
+        from gb_backend.execution import pg_order_lifecycle as ledger
+        self.dispatch,self.worker,self.ledger=dispatch,worker,ledger
+        self.owner,self.run,self.account,self.attempt=(uuid4() for _ in range(4))
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        self.route=dict(execution_account_id=str(self.account),
+            providers=dict(data_account_id="groww",execution_account_id="kotak"))
+        self.row=dict(execution_account_id=self.account,route_binding=self.route,stop_requested=False)
+        self.state=dict(account_id=str(self.account),session_day="2026-12-09",pending_bindings=[])
+        self.auth=SimpleNamespace(paper_worker_workspace=self.workspace)
+
+    @contextmanager
+    def workspace(self,owner):
+        self.assertEqual(owner,self.owner)
+        yield "db"
+
+    def query(self,c,sql,**params):
+        self.assertEqual(params["u"],self.owner)
+        value="kotak" if "SELECT provider" in sql else False
+        return SimpleNamespace(scalar=lambda:value)
+
+    def test_uncertified_kotak_strategy_does_not_fall_back_to_its_groww_data_feed(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.dispatch,"live_runtime_available",return_value=True))
+            stack.enter_context(patch.object(self.ledger,"require_active_live_run",return_value=self.row))
+            lookup=stack.enter_context(patch.object(self.ledger,"q",side_effect=self.query))
+            drive=stack.enter_context(patch.object(self.worker,"_drive_certification_cycle"))
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            self.assertEqual(lookup.call_args.kwargs,{"u":self.owner,"a":self.account})
+            drive.assert_not_called()
+            lookup.return_value=SimpleNamespace(scalar=lambda:"groww")
+            lookup.side_effect=None
+            with self.assertRaisesRegex(Denied,"execution_route_changed"):
+                self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            drive.assert_not_called()
+
+    def test_saved_strategy_uses_shared_dispatch_and_kotak_wire_in_simulation(self):
+        from contextlib import ExitStack
+        from ipaddress import IPv4Address
+        from types import MappingProxyType
+        import json
+        from gb_backend.brokers.common import native_execution
+        from gb_backend.brokers.kotak import kotak_egress
+        from gb_backend.workspace import kotak
+
+        terms=dict(reference="GB0123456789ABCDEF12",symbol="GB-OPTION",
+            exchange="NSE",segment="FNO",product="MIS",side="buy",
+            quantity=50,limit_price="100.05",session_day="2026-12-09")
+        identity=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",
+            expiry="2026-12-10",strike="25000",option_type="CE",lot_size=50,tick_size="0.05")
+        native=dict(identity,provider="kotak",instrument_key="321",trading_symbol="KOTAK-OPTION",
+            freeze_quantity=500,tick_size_verified=True,master_day=terms["session_day"])
+        session=Mock(trust_env=False,proxies={})
+        lease=kotak_egress.ExecutorSession("https://cis.kotaksecurities.com",
+            MappingProxyType({"Auth":"fixture","Sid":"fixture"}),session,IPv4Address("8.8.8.8"),
+            self.now.date(),b"fixture",b"fixture")
+        self.auth.broker_key="fixture"
+        self.auth.kotak_live_execution_enabled=True
+        self.auth.certify_kotak_live_attempt=Mock(side_effect=lambda **kw:dict(
+            broker_whitelist_verified=True,operator_approved=True,claim_id=kw["claim_id"]))
+        saved=dict(run_id=self.run,account_id=self.account,terms=terms,contract=identity,event_index=0)
+        risk=dict(digest="fixture-digest",policy=dict(emergency_latched=False))
+        preflight=dict(run_id=str(self.run),account_id=str(self.account),
+            session_day=terms["session_day"],observed_at=self.now.isoformat(),state="review_passed",
+            execution_eligible=False,live_orders_enabled=False,account_risk_digest=risk["digest"],
+            risk={"blockers":[]},contract=native,preflight=dict(reference=terms["reference"],
+                instrument_key="321",side="buy",quantity=50,limit_price="100.05"))
+        claims={}
+        projected={}
+        candidate=dict(contract=identity,side="buy",quantity=50)
+        def run_candidate(_scope,owner,run,**ports):
+            self.assertEqual(ports["read_limit"](owner,self.account,candidate),{"validated":True})
+            return ports["dispatch_reserved"](self.attempt)
+        def send(u,a,t,report,claim_id):
+            self.assertEqual(claim_id,claims[self.attempt])
+            return kotak.submit_claimed_kotak_order(self.auth,u,self.run,self.attempt,a,t,report,claim_id,
+                session=session,lease=lease,registered_ip="8.8.8.8",clock=lambda:self.now)
+        def claim(_c,_u,a,claim_id,_now):
+            if a in claims:raise Denied("dispatch_already_claimed")
+            claims[a]=claim_id
+            return dict(account_id=self.account,terms=terms)
+        def query(_c,sql,/,**params):
+            self.assertEqual(params["u"],self.owner)
+            if "broker_dispatch_claims" in sql:
+                return SimpleNamespace(scalar=lambda:self.now if claims.get(params["a"])==params["claim"] else None)
+            return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:
+                dict(canonical_account_id="FIXTURE",envelope=b"fixture-envelope")))
+        def persist(_c,_u,a,claim_id,ack):
+            self.assertEqual(claims[a],claim_id)
+            projected.update(acknowledgement=ack)
+        provider=SimpleNamespace(clock=lambda:self.now,read_preflight=lambda *_:preflight,
+            prove_account_risk=lambda *_:True,validate_limit=lambda *_:{"validated":True},
+            reconcile=Mock(),submit_after_claim=send,permit_submit=Mock())
+        with ExitStack() as stack:
+            for module,name,settings in (
+                (self.dispatch,"live_runtime_available",dict(return_value=True)),
+                (self.dispatch,"_ACTIVE_EXECUTION_ADAPTERS",dict(new={"kotak":Mock(return_value=provider)})),
+                (self.ledger,"require_active_live_run",dict(return_value=self.row)),
+                (self.ledger,"read_live_run_state",dict(side_effect=lambda *_:dict(
+                    self.state,pending_bindings=[str(self.attempt)] if self.attempt in claims else []))),
+                (self.ledger,"q",dict(side_effect=self.query)),
+                (self.ledger,"read_live_attempt",dict(return_value=saved)),
+                (self.ledger,"live_account_risk_scope",dict(return_value=risk)),
+                (self.worker,"prepare_saved_live_bundle",dict(return_value=({},None,60))),
+                (self.worker,"_drive_certification_cycle",dict(side_effect=run_candidate)),
+                (self.dispatch,"_saved_execution_route",dict(return_value=(self.account,"kotak"))),
+                (self.dispatch,"claim_dispatch",dict(side_effect=claim)),
+                (self.dispatch,"record_dispatch_outcome",dict(side_effect=persist)),
+                (self.dispatch,"dispatch_state",dict(side_effect=lambda *_:dict(projected))),
+                (kotak,"q",dict(side_effect=query)),
+                (kotak,"decrypt_token",dict(return_value="fixture-consumer")),
+                (kotak_egress,"recheck_bound_account_egress",dict(return_value={"configured_ip_matches":True})),
+            ):
+                stack.enter_context(patch.object(module,name,**settings))
+            wire=stack.enter_context(patch.object(native_execution,"request",return_value={"stat":"Ok","nOrdNo":"TEST-ACK"}))
+            result=self.worker.drive_active_live_run(self.auth,self.owner,self.run)
+            self.assertEqual(result["acknowledgement"]["order_id"],"TEST-ACK")
+            self.assertFalse(result["acknowledgement"]["confirmed_fill"])
+            with self.assertRaisesRegex(Denied,"dispatch_already_claimed"):
+                self.dispatch.submit_reserved_live_attempt(self.auth,self.owner,self.attempt,report=preflight)
+            wire.assert_called_once()
+            self.assertEqual(wire.call_args.args[1],"POST")
+            self.assertTrue(wire.call_args.args[2].endswith("/quick/order/rule/ms/place"))
+            self.assertEqual(json.loads(wire.call_args.kwargs["data"]["jData"])["ig"],terms["reference"])
+
+
+class KotakObservationRunTests(unittest.TestCase):
+    def setUp(self):
+        self.owner,self.run,self.strategy,self.data,self.account=(uuid4() for _ in range(5))
+        self.now=datetime(2026,12,9,5,tzinfo=timezone.utc)
+        self.day="2026-12-09"
+        self.route=dict(data_mode="own",data_account_id=str(self.data),backup_account_id=None,
+            execution_account_id=str(self.account),revision=3,source_role="primary",scope="saved_default",
+            live_orders_enabled=False,providers=dict(data_account_id="groww",execution_account_id="kotak"))
+
+    def test_kotak_registration_is_stopped_and_never_enables_an_order(self):
+        from gb_backend.execution import pg_order_lifecycle as ledger
+
+        writes=[]
+        actual="kotak"
+        def query(c,sql,/,**p):
+            self.assertEqual(p["u"],self.owner)
+            if "SELECT provider" in sql:
+                return SimpleNamespace(scalar=lambda:"groww" if p["a"]==self.data else actual)
+            if "SELECT strategy_id" in sql:
+                return SimpleNamespace(mappings=lambda:SimpleNamespace(first=lambda:None))
+            self.assertIn("INSERT INTO gb_private.strategy_runs",sql)
+            writes.append(p)
+
+        def register(active):
+            return ledger.register_live_observation_run(None,self.owner,self.run,strategy_id=self.strategy,
+                strategy_revision="a"*64,dataset_digest="b"*64,instrument="N50",name="fixture",
+                route=self.route,session_day=self.day,active=active)
+
+        with patch.object(ledger,"q",side_effect=query),patch.object(ledger,"_observed_scope"):
+            snapshot=register(False)
+            self.assertEqual(snapshot["source"],"live_observation_only")
+            self.assertFalse(snapshot["execution_eligible"])
+            self.assertFalse(snapshot["live_orders_enabled"])
+            self.assertEqual((writes[0]["status"],writes[0]["stop"]),("interrupted",True))
+            with self.assertRaisesRegex(ValueError,"unsupported execution account"):
+                register(True)
+            actual="groww"
+            with self.assertRaisesRegex(ValueError,"unsupported execution account"):
+                register(False)
+            self.assertEqual(len(writes),1)
+
+    def test_kotak_preview_never_reads_or_reconciles_through_groww(self):
+        from gb_backend.execution import live_reconciliation as worker,pg_order_lifecycle as ledger
+        @contextmanager
+        def scope(actor):
+            self.assertEqual(actor,self.owner)
+            yield "workspace"
+        auth=SimpleNamespace(paper_worker_workspace=scope,
+            groww_sessions=SimpleNamespace(clock=lambda:self.now),live_execution_preflight=True,
+            read_saved_execution_preflight=Mock(),reconcile_saved_live_attempt=Mock())
+        row=dict(route_binding=self.route)
+        state=dict(account_id=str(self.account),session_day=self.day,pending_bindings=[])
+        fence=(1,"stable")
+        with patch.object(worker,"_saved_market_scope",return_value=(row,{},state,fence)),patch.object(
+                worker,"prepare_saved_live_bundle",return_value=({},fence,worker._minute(self.now))),patch.object(
+                worker,"reserve_next_saved_live_action",return_value={
+                    "state":"fresh_execution_limit_required","candidate":{"side":"buy"}}) as preview,patch.object(
+                ledger,"record_live_review_checkpoint",return_value=True) as checkpoint:
+            result=worker.supervise_saved_live_run(auth,self.owner,self.run)
+            self.assertEqual(result["state"],"kotak_candidate_needs_execution_preflight")
+            self.assertEqual(result["candidate_count"],1)
+            self.assertFalse(result["live_orders_enabled"])
+            self.assertNotIn("limit_evidence",preview.call_args.kwargs)
+            self.assertEqual(checkpoint.call_args.args[-1]["candidates"],[{}])
+            pending=uuid4()
+            state["pending_bindings"]=[str(pending)]
+            with patch("gb_backend.workspace.kotak.recover_kotak_saved_strategy_attempt",
+                       side_effect=Denied("fixture_unavailable")) as recover:
+                self.assertEqual(worker.supervise_saved_live_run(auth,self.owner,self.run)["state"],
+                    "kotak_read_only_pending_reconciliation")
+                self.assertEqual(recover.call_args.args,(auth,self.owner,self.run,pending))
+        auth.read_saved_execution_preflight.assert_not_called()
+        auth.reconcile_saved_live_attempt.assert_not_called()
+
+
+class SavedLiveLaunchTests(unittest.TestCase):
+    def test_launch_uses_selected_account_without_fallback_or_bypassing_policy(self):
+        from contextlib import ExitStack
+        from gb_backend.execution import live_dispatch,live_reconciliation
+        from gb_backend.workspace import trading
+
+        owner,account,strategy=(uuid4() for _ in range(3))
+        route=dict(execution_account_id=str(account),providers={
+            "data_account_id":"groww","execution_account_id":"kotak"})
+        request=dict(confirm_live=True,strategy_id=str(strategy),source_id=str(strategy),
+            route={},snapshot_hash="a"*64)
+        policy=dict(max_quantity=100,max_gross="10000",max_account_gross="10000",
+            max_daily_loss="100",daily_cost_reserve="10",max_spread_bps="25",emergency_latched=False)
+        @contextmanager
+        def scope(_):
+            yield "workspace",owner
+        auth=trading.TradingMixin()
+        auth.workspace=scope
+        auth._bind_paper_worker=Mock(return_value=(owner,route,None))
+        auth._chart_account=Mock()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(live_dispatch,"live_runtime_available",return_value=True))
+            lookup=stack.enter_context(patch.object(live_reconciliation,"_active_execution_provider",return_value="kotak"))
+            selected=stack.enter_context(patch.object(live_dispatch,"active_execution_adapter",
+                side_effect=Denied("live_provider_not_certified")))
+            register=stack.enter_context(patch.object(live_reconciliation,"register_saved_live_supervisor"))
+            stack.enter_context(patch.object(trading,"q",return_value=SimpleNamespace(
+                mappings=lambda:SimpleNamespace(first=lambda:policy))))
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                auth.start_live_template("fixture",request)
+            selected.assert_called_once_with(auth,owner,"kotak")
+            self.assertEqual(lookup.call_args.args[2],{"execution_account_id":account,"route_binding":route})
+            register.assert_not_called()
+            auth._chart_account.assert_not_called()
+            port=SimpleNamespace(require_saved_session=Mock())
+            selected.side_effect=None
+            selected.return_value=port
+            policy["emergency_latched"]=True
+            with self.assertRaisesRegex(Denied,"emergency_latched"):
+                auth.start_live_template("fixture",request)
+            port.require_saved_session.assert_not_called()
+            register.assert_not_called()
+            policy["emergency_latched"]=False
+            lookup.return_value="groww"
+            route["providers"]["execution_account_id"]="groww"
+            self.assertTrue(auth.start_live_template("fixture",request)["live_orders_enabled"])
+            port.require_saved_session.assert_called_once_with("workspace",account)
+            self.assertIs(register.call_args.kwargs["active"],True)
+
+
+class KotakWholeRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.owner,self.run,self.attempt,self.account=(uuid4() for _ in range(4))
+        self.now=datetime.now(timezone.utc)
+        self.auth=SimpleNamespace(paper_worker_workspace=self.workspace,reconcile_saved_live_attempt=Mock())
+
+    @contextmanager
+    def workspace(self,actor):
+        self.assertEqual(actor,self.owner)
+        yield "db"
+
+    def test_known_provider_controls_read_only_recovery_without_any_fallback(self):
+        from gb_backend.execution import live_reconciliation as worker,pg_order_lifecycle as ledger
+        from gb_backend.workspace import kotak
+
+        with patch.object(ledger,"_live_run",return_value={"run":"fixture"}),patch.object(
+                worker,"_active_execution_provider",return_value="kotak") as route,patch.object(
+                kotak,"recover_kotak_saved_strategy_attempt",return_value="read-kotak") as read:
+            args=(self.auth,self.owner,self.run,self.attempt)
+            self.assertEqual(worker._observe_saved_execution_attempt(*args,clock=lambda:self.now),"read-kotak")
+            self.assertEqual(read.call_args.args,args)
+            self.auth.reconcile_saved_live_attempt.assert_not_called()
+            route.return_value="groww"
+            worker._observe_saved_execution_attempt(*args,clock=lambda:self.now)
+            self.auth.reconcile_saved_live_attempt.assert_called_once_with(self.owner,self.run,self.attempt)
+            route.return_value="upstox"
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                worker._observe_saved_execution_attempt(*args,clock=lambda:self.now)
+
+    def test_active_kotak_port_requires_private_host_permissions_and_rechecks_account(self):
+        from gb_backend.brokers.kotak import kotak_egress
+        from gb_backend.execution import live_dispatch
+        from types import MappingProxyType
+        from ipaddress import IPv4Address
+        self.auth.kotak_live_execution_enabled=True
+        with patch.object(live_dispatch,"live_runtime_available",return_value=True):
+            with self.assertRaisesRegex(Denied,"live_provider_not_certified"):
+                live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
+            session=Mock()
+            lease=kotak_egress.ExecutorSession("https://cis.kotaksecurities.com",MappingProxyType({}),
+                session,IPv4Address("8.8.8.8"),self.now.date(),b"fixture",b"fixture")
+            context=dict(owner_id=self.owner,account_id=self.account,session=session,lease=lease,
+                registered_ip="8.8.8.8",operator_approved=True,broker_whitelist_verified=True)
+            self.auth.certified_kotak_executor_context=Mock(return_value=context)
+            self.auth.read_approved_kotak_strategy_terms=Mock()
+            self.auth.read_certified_kotak_exit_catalog=Mock()
+            self.auth.certify_kotak_live_attempt=Mock()
+            adapter=live_dispatch.active_execution_adapter(self.auth,self.owner,"kotak")
+            adapter.require_saved_session("db",self.account)
+            with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
+                adapter.require_saved_session("db",uuid4())
+            context["broker_whitelist_verified"]=False
+            with self.assertRaisesRegex(Denied,"kotak_executor_not_certified"):
+                adapter.require_saved_session("db",self.account)
+            session.request.assert_not_called()

@@ -18,6 +18,26 @@ class Tests(unittest.TestCase):
     def setUp(self):self.s=Mock()
     def auth(self):
         return k.authenticate(self.s,"consumer-fixture","+919000000000","TEST","123456","654321")
+    def test_account_proof_requires_exact_ucc_from_trade_response(self):
+        expected="AB1234"
+        base="https://cis.kotaksecurities.com"
+        for reported,matched in ((expected,True),("AB****",False),("XXX123",False),
+                                 ("XXXXX",False),(None,False),(1234,False)):
+            with self.subTest(reported=reported):
+                self.s.reset_mock()
+                self.s.request.side_effect=[login("View",ucc=expected),login("Trade",baseUrl=base,ucc=reported)]
+                actual,headers,verified=k.authenticate(self.s,"consumer-fixture","+919000000000",
+                    expected,"123456","654321",with_account_proof=True)
+                self.assertEqual((actual,verified),(base,matched))
+                self.assertEqual(headers["Auth"],"fixture-token")
+                self.assertNotIn(expected,str(headers))
+                self.assertEqual(self.s.request.call_count,2)
+    def test_explicit_wrong_broker_ucc_does_not_return_session(self):
+        self.s.request.side_effect=[login("View"),login("Trade",
+            baseUrl="https://cis.kotaksecurities.com",ucc="OTHER123")]
+        with self.assertRaisesRegex(k.NeoError,"^kotak_account_identity_mismatch$"):
+            self.auth()
+        self.assertEqual(self.s.request.call_count,2)
     def test_login_and_reports(self):
         self.s.request.side_effect=[login("View"),login("Trade",baseUrl="https://cis.kotaksecurities.com"),
           Response({"data":[{"symbol":"TEST","exchangeSegment":"nse_cm","quantity":2,"averagePrice":10,"mktValue":24}]}),

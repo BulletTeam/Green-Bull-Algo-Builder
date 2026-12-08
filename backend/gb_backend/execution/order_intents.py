@@ -1,5 +1,71 @@
 """Immutable intent serialization and comparison; never dispatch to a broker."""
-from decimal import Decimal,localcontext
+from datetime import date
+from decimal import Decimal,InvalidOperation,localcontext
+import re
+
+
+class ExecutionTermsError(ValueError):
+    """A GB ledger term failed validation before broker mapping."""
+
+
+def execution_order_id(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):
+        raise ExecutionTermsError("invalid_order_id")
+    return value
+
+
+def execution_reference(value):
+    if (not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{6,18}[A-Za-z0-9]",value)
+            or value.count("-")>2):
+        raise ExecutionTermsError("invalid_order_reference")
+    return value
+
+
+def execution_quantity(value,*,positive=False):
+    if type(value) is int:n=value
+    elif isinstance(value,str) and re.fullmatch(r"[0-9]{1,9}",value):n=int(value)
+    else:raise ExecutionTermsError("invalid_execution_quantity")
+    if not (int(positive)<=n<=999999999):raise ExecutionTermsError("invalid_execution_quantity")
+    return n
+
+
+def execution_price(value):
+    if type(value) not in (str,int,float,Decimal):raise ExecutionTermsError("invalid_execution_price")
+    try:n=Decimal(str(value))
+    except InvalidOperation:raise ExecutionTermsError("invalid_execution_price") from None
+    if (not n.is_finite() or n<=0 or n>=Decimal("100000000000000")
+            or n.as_tuple().exponent < -6):
+        raise ExecutionTermsError("invalid_execution_price")
+    return n
+
+
+def execution_binding(expected):
+    """Validate immutable GB limit-order terms independently of provider.
+
+    Adapters translate the canonical fields to/from their native wire shape.
+    Passing this validation does not verify a broker order or authorize sends.
+    """
+    required={"reference","order_id","symbol","exchange","segment","product",
+              "side","quantity","limit_price","session_day"}
+    if not isinstance(expected,dict) or set(expected)!=required:
+        raise ExecutionTermsError("invalid_execution_binding")
+    ref=execution_reference(expected["reference"]);oid=execution_order_id(expected["order_id"])
+    seg=expected["segment"];ex=expected["exchange"];side=expected["side"];prod=expected["product"]
+    symbol=expected["symbol"]
+    if (seg not in ("CASH","FNO") or ex not in ("NSE","BSE") or side not in ("buy","sell")
+            or prod not in (("CNC","MIS") if seg=="CASH" else ("MIS","NRML"))
+            or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._-]{0,127}",symbol)):
+        raise ExecutionTermsError("invalid_execution_binding")
+    qty=execution_quantity(expected["quantity"],positive=True)
+    limit=execution_price(expected["limit_price"])
+    try:
+        day=date.fromisoformat(expected["session_day"])
+        if day.isoformat()!=expected["session_day"]:raise ValueError()
+    except (ValueError,TypeError):raise ExecutionTermsError("invalid_execution_day") from None
+    return dict(reference=ref,order_id=oid,symbol=symbol,exchange=ex,segment=seg,
+                product=prod,side=side,quantity=qty,limit_price=format(limit.normalize(),"f"),
+                session_day=day.isoformat())
+
 
 def same_intent(row,preview):
     return (row.get("segment","CASH")=="CASH" and str(row["account_id"])==preview["account_id"] and

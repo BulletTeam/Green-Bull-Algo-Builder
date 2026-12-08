@@ -1,5 +1,29 @@
 """Shared fail-closed configured order limits; no execution authority."""
-from decimal import Decimal
+from decimal import Decimal,InvalidOperation,localcontext
+
+
+def valid_contract_size(quantity,lot_size,*,freeze_quantity=None):
+    """One exact lot/quantity rule; optional freeze comes from the adapter."""
+    if (type(quantity) is not int or type(lot_size) is not int
+            or not 1<=lot_size<=quantity<=999999999 or quantity%lot_size):
+        return False
+    return (freeze_quantity is None or type(freeze_quantity) is int
+            and quantity<=freeze_quantity<=999999999)
+
+
+def valid_contract_price(limit_price,tick_size):
+    """An exact grid test on normalized decimals; never round a price."""
+    if (not isinstance(limit_price,Decimal) or not isinstance(tick_size,Decimal)
+            or not limit_price.is_finite() or not tick_size.is_finite()
+            or limit_price<=0 or tick_size<=0):
+        return False
+    try:
+        with localcontext() as ctx:
+            ctx.prec=40
+            ctx.traps[InvalidOperation]=True
+            return limit_price%tick_size==0
+    except InvalidOperation:
+        return False
 
 def describe(row):
     return {"max_quantity":row["max_quantity"] if row else None,
