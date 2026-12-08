@@ -195,7 +195,8 @@ def read_observed_basket_state(c,owner,account,legs):
 
 
 def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision,
-                                  dataset_digest,instrument,name,route,session_day,active=False):
+                                  dataset_digest,instrument,name,route,session_day,active=False,
+                                  verify_active_execution=None):
     """Register an explicitly identified, stopped observation-only run.
 
     Trusted host only. No strategy start, dispatch permission or simulated fills.
@@ -228,11 +229,14 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
         if provider is None:raise Denied("not_found")
         providers[field]=provider
     broker=providers.get("execution_account_id")
-    # Kotak can be represented only as a stopped observation run. The
-    # active registration, reservation and submit gates remain unchanged.
-    supported=broker=="groww" or (active is False and broker=="kotak")
-    if providers!=route.get("providers") or not supported:
+    if providers!=route.get("providers") or broker not in ("groww","kotak"):
         raise ValueError("unsupported execution account")
+    kotak_active=broker=="kotak" and active
+    if kotak_active:
+        data_field="data_account_id" if route["source_role"]=="primary" else "backup_account_id"
+        if (providers.get(data_field)!="groww" or not callable(verify_active_execution)
+                or verify_active_execution(c,owner,selected["execution_account_id"],broker) is not True):
+            raise ValueError("unsupported execution account")
     _observed_scope(c,owner,run_id)
     if active:
         from .execution_safety import describe,policy_blockers
@@ -247,6 +251,8 @@ def register_live_observation_run(c,owner,run_id,*,strategy_id,strategy_revision
     status="running" if active else "interrupted"
     snapshot=dict(id=str(run_id),name=name,execution_mode="live",source="live_supervisor" if active else "live_observation_only",
                   session_day=session_day,live_orders_enabled=False,execution_eligible=False)
+    if kotak_active:
+        snapshot["_certified_execution_provider"]="kotak"
     prior=q(c,"""SELECT strategy_id,strategy_revision,dataset_digest,instrument,route_binding,
         snapshot,execution_mode,status,stop_requested FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r""",u=owner,r=run_id).mappings().first()
@@ -341,7 +347,7 @@ def _run_contract(instrument,terms,catalog):
     return _run_provider_contract(instrument,terms,catalog,provider="groww")
 
 
-def _run_provider_contract(instrument,terms,catalog,*,provider):
+def _run_provider_contract(instrument,terms,catalog,*,provider,certified_kotak=False):
     """Validate contract/session/size in GB; the selected adapter maps native IDs."""
     from datetime import date
     import re
@@ -349,9 +355,11 @@ def _run_provider_contract(instrument,terms,catalog,*,provider):
                          "SEN":("BSE","SENSEX")}[instrument]
     if terms["exchange"]!=exchange or terms["segment"]!="FNO":
         raise ValueError("run instrument mismatch")
-    # This is a closed registry, not a fallback. Only the existing Groww
-    # catalog path is currently registered; it confers no dispatch authority.
-    if provider!="groww":raise Denied("execution_contract_provider_not_supported")
+    # Groww is the supported source of *canonical* strategy identities here.
+    # A certified Kotak executor still maps this identity independently to
+    # native broker terms before dispatch; this is not venue fallback.
+    if provider!="groww" and not (provider=="kotak" and certified_kotak is True):
+        raise Denied("execution_contract_provider_not_supported")
     from groww_instruments import resolve_live_option_identity
     identity=resolve_live_option_identity(catalog,exchange,underlying,terms["symbol"])
     expiry=date.fromisoformat(identity["expiry_raw"])
@@ -392,7 +400,15 @@ def stage_live_order_attempt(c,owner,run_id,attempt_id,leg_id,event_index,expect
     providers=route.get("providers") if isinstance(route,dict) else None
     if not isinstance(providers,dict) or route.get("execution_account_id")!=str(account):
         raise Denied("execution_route_changed")
-    contract=_run_provider_contract(run["instrument"],terms,catalog,provider=providers.get("execution_account_id"))
+    broker=providers.get("execution_account_id")
+    certified_kotak=(broker=="kotak" and run["snapshot"].get("source")=="live_supervisor"
+        and run["snapshot"].get("_certified_execution_provider")=="kotak")
+    if certified_kotak:
+        from .live_reconciliation import _active_execution_provider
+        if _active_execution_provider(c,owner,run)!="kotak":
+            raise Denied("execution_route_changed")
+    contract=_run_provider_contract(run["instrument"],terms,catalog,provider=broker,
+        certified_kotak=certified_kotak)
     prior=q(c,"""SELECT run_id,account_id,leg_id,event_index,terms,contract,target_tag,target_quantity
         FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:b""",
         u=owner,b=attempt_id).mappings().first()
