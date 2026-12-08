@@ -20,14 +20,17 @@ def _prepare_kotak_runtime(auth,runtime_dir,environment):
         raise RuntimeError("invalid Kotak executor mode")
     if environment.get("GB_KOTAK_MUTATION_CERTIFICATION")!="operator_verified":
         raise RuntimeError("Kotak executor requires independent operator broker confirmation")
-    if mode=="authorized":
-        from gb_backend.execution import kotak_readiness
-        if (auth.live_execution_enabled is not True or
-                getattr(kotak_readiness,"KOTAK_POSITION_AWARE_RISK_CERTIFIED",False) is not True):
-            raise RuntimeError("Kotak Live requires certified open-position risk and an explicit Live setting")
+    build_revision=environment.get("GB_EXECUTOR_BUILD_REVISION")
+    if mode=="authorized" and auth.live_execution_enabled is not True:
+        raise RuntimeError("Kotak Live requires an explicit Live setting")
     from gb_backend.execution.kotak_runtime import KotakExecutorRuntime
     runtime=KotakExecutorRuntime(auth,runtime_dir)
-    try:runtime.prime()
+    try:
+        if mode=="authorized":
+            runtime.require_position_release_proof(build_revision)
+        runtime.prime()
+        if mode=="authorized":
+            runtime.require_position_release_proof(build_revision,primed=True)
     except BaseException:
         from contextlib import suppress
         with suppress(Exception):runtime.close()
