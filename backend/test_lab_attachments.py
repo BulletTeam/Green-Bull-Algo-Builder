@@ -54,5 +54,19 @@ class AttachmentTests(unittest.TestCase):
         with self.assertRaises(Denied):a.require_notebook(dict(labs=[]),lab,panel)
 
 
+    def test_metadata_never_contains_content_or_owner(self):
+        from datetime import datetime,timezone
+        data=a.validate_upload(self.body)
+        row=dict(data,owner_id=uuid.uuid4(),created_at=datetime.now(timezone.utc))
+        self.assertEqual(a.verified_content(row),self.raw)
+        receipt=a.public(row)
+        self.assertNotIn("content",receipt)
+        self.assertNotIn("owner_id",receipt)
+        self.assertEqual(receipt["sha256"],hashlib.sha256(self.raw).hexdigest())
+        for patch in (dict(content=b"corrupt"),dict(size_bytes=0),dict(sha256="0"*64)):
+            with self.subTest(patch=patch),self.assertRaises(RuntimeError):
+                a.verified_content(dict(row,**patch))
+
+
 if __name__=="__main__":
     unittest.main()
