@@ -11,45 +11,70 @@ Future<void> acknowledgeRisk(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> openDiagnostics(WidgetTester tester) async {
+  await acknowledgeRisk(tester);
+  await tester.tap(find.text('Local diagnostics / offline Builder'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('fresh launch requires versioned risk acknowledgement without server effects', (tester) async {
+  testWidgets('fresh launch gates authenticated workspace without market or builder calls', (tester) async {
     final calls = <bool>[];
-    var launches = 0;
+    var desk = 0;
+    var builder = 0;
     GreenBullApp app() => GreenBullApp(
       request: (update) async {
         calls.add(update);
         return {'spot': <String, dynamic>{}, 'update': {'running': false}};
       },
-      openBuilder: () async { launches++; },
-      openDesk: () async { launches++; },
+      openBuilder: () async { builder++; },
+      openDesk: () async { desk++; },
     );
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
     expect(find.text('Market Risk Disclaimer'), findsOneWidget);
     expect(find.textContaining(launchDisclaimerVersion), findsOneWidget);
     expect(find.textContaining('No returns are guaranteed'), findsOneWidget);
-    expect(find.text('Secure Private Desk'), findsNothing);
-    expect(calls, isEmpty);
+    expect(find.text('Open Green Bull'), findsNothing);
     await tester.tapAt(const Offset(1, 1));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('acknowledgeRisk')), findsOneWidget);
     expect(calls, isEmpty);
+    expect(desk, 0);
+    expect(builder, 0);
     await acknowledgeRisk(tester);
-    expect(calls, [false]);
-    expect(launches, 0);
-    expect(find.text('Secure Private Desk'), findsOneWidget);
+    expect(desk, 1);
+    expect(builder, 0);
+    expect(calls, isEmpty);
+    expect(find.text('Open Green Bull'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('acknowledgeRisk')), findsOneWidget);
-    expect(find.text('Secure Private Desk'), findsNothing);
-    expect(calls, [false]);
-    expect(launches, 0);
+    expect(desk, 1);
+    expect(calls, isEmpty);
   });
 
+  testWidgets('failed authenticated launch does not silently open local Builder', (tester) async {
+    var desk = 0;
+    var builder = 0;
+    await tester.pumpWidget(GreenBullApp(
+      request: (_) async => throw StateError('unexpected market request'),
+      openBuilder: () async { builder++; },
+      openDesk: () async { desk++; throw StateError('offline'); },
+    ));
+    await acknowledgeRisk(tester);
+    expect(find.text('Private Desk খোলা যায়নি।'), findsOneWidget);
+    expect(desk, 1);
+    expect(builder, 0);
+    await tester.tap(find.text('Open Green Bull'));
+    await tester.pumpAndSettle();
+    expect(desk, 2);
+    expect(builder, 0);
+  });
   testWidgets('Private Desk launch is separate from Builder and market requests', (tester) async {
     var desk = 0;
     var builder = 0;
@@ -62,11 +87,11 @@ void main() {
       openBuilder: () async { builder++; },
       openDesk: () async { desk++; },
     ));
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     await tester.ensureVisible(find.text('Secure Private Desk'));
     await tester.tap(find.text('Secure Private Desk'));
     await tester.pumpAndSettle();
-    expect(desk, 1);
+    expect(desk, 2);
     expect(builder, 0);
     expect(calls, [false]);
   });
@@ -75,7 +100,7 @@ void main() {
       request: (_) async => {'spot': <String, dynamic>{}, 'update': {'running': false}},
       openDesk: () async => throw StateError('no browser'),
     ));
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     await tester.ensureVisible(find.text('Secure Private Desk'));
     await tester.tap(find.text('Secure Private Desk'));
     await tester.pumpAndSettle();
@@ -91,7 +116,7 @@ void main() {
       },
       openBuilder: () async { launches++; },
     ));
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     await tester.tap(find.text('Algo Builder খুলুন'));
     await tester.pumpAndSettle();
     expect(launches, 1);
@@ -102,7 +127,7 @@ void main() {
       request: (_) async => {'spot': <String, dynamic>{}, 'update': {'running': false}},
       openBuilder: () async => throw StateError('offline'),
     ));
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     await tester.tap(find.text('Algo Builder খুলুন'));
     await tester.pumpAndSettle();
     expect(find.text('Builder খোলা যায়নি।'), findsOneWidget);
@@ -122,7 +147,7 @@ void main() {
         },
       ),
     );
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     expect(find.text('42 বার'), findsOneWidget);
     expect(calls, [false]);
     await tester.tap(find.text('ডেটা আপডেট'));
@@ -137,7 +162,7 @@ void main() {
     await tester.pumpWidget(
       GreenBullApp(request: (_) async => throw StateError('offline')),
     );
-    await acknowledgeRisk(tester);
+    await openDiagnostics(tester);
     expect(find.textContaining('Termux'), findsOneWidget);
     expect(find.text('অবস্থা দেখুন'), findsOneWidget);
   });
