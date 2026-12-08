@@ -167,6 +167,26 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
+    def backtest_saved_strategy(self,token,b):
+        """Authenticated historical simulation of one immutable library revision."""
+        from ..strategy.revision_review import owned_revision
+        from ..database.builder_history import run_saved_backtest
+        if not isinstance(b,dict) or set(b)!={"strategy_id","snapshot_hash","first","last","spot_source","option_archive"}:
+            raise ValueError("invalid saved backtest scope")
+        with self.workspace(token) as (c,owner):
+            saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        scope={k:b[k] for k in ("first","last","spot_source","option_archive")}
+        scope["instrument"]=saved["instrument"]
+        result=run_saved_backtest(self.market_reader,saved,scope)
+        # Recheck authentication, ownership and active revision after the
+        # simulation and before releasing private strategy or trade details.
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied("not_found")
+            owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+        return result
+
+
     def paper_strategy_templates(self,token):
         from pg_paper_start import templates
         from gb_backend.execution.live_dispatch import live_runtime_available
