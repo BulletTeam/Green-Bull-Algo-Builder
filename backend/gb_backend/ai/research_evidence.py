@@ -3,12 +3,14 @@
 No interpolation, fabricated trades, future predictions or parameter optimizer.
 All returns are observation-to-observation, not verified exchange-session returns.
 """
+from datetime import date
 from decimal import Decimal as D, localcontext, InvalidOperation
+from .instrument_research import MAX_BARS, _validated_ohlc
 from hashlib import sha256
 import json
 from statistics import mean
 
-METHOD_VERSION="workspace_evidence_v4"
+METHOD_VERSION="workspace_evidence_v5"
 LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
              "Corporate actions, provider and exchange calendar completeness are unverified.",
              "Observed returns and matching patterns are descriptive, not calibrated predictions.",
@@ -17,8 +19,28 @@ LIMITATIONS=["Latest stored revisions, not verified point-in-time history.",
 def fmt(v):
     return None if v is None else format(v,".4f")
 
+def _close_history(rows):
+    """Bounded ordered date/close evidence, without requiring OHLC from a
+    close-only relationship consumer. No silent dedup or price coercion."""
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError("invalid research observation bound")
+    out=[];previous=None
+    for row in rows:
+        try:
+            day=row["day"];parsed=date.fromisoformat(day)
+            close=D(str(row["close"]))
+        except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
+            raise ValueError("invalid research close evidence") from exc
+        if (parsed.isoformat()!=day or (previous is not None and day<=previous)
+                or not close.is_finite() or not D("1e-8")<=close<D("1e12")):
+            raise ValueError("invalid research close evidence")
+        previous=day;out.append((day,close))
+    return out
+
+
 def _returns(rows):
-    return [100*(D(b["close"])/D(a["close"])-1) for a,b in zip(rows,rows[1:])]
+    history=_close_history(rows)
+    return [100*(b[1]/a[1]-1) for a,b in zip(history,history[1:])]
 
 def movement(rows):
     """Exact simple-return attribution in percentage points on previous close."""
@@ -137,13 +159,13 @@ def _pearson(xs,ys):
     if len(xs)<10 or len(xs)!=len(ys):return None
     x,y=mean(xs),mean(ys)
     xx=sum((v-x)**2 for v in xs);yy=sum((v-y)**2 for v in ys)
-    return None if not xx or not yy else sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()
+    return None if not xx or not yy else max(D(-1),min(D(1),sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()))
 
 def relationships(left,right):
     """Match exact adjacent observation endpoints; do not forward-fill gaps."""
     def pairs(rows):
-        return {(a["day"],b["day"]):100*(D(b["close"])/D(a["close"])-1)
-                for a,b in zip(rows,rows[1:])}
+        history=_close_history(rows)
+        return {(a[0],b[0]):100*(b[1]/a[1]-1) for a,b in zip(history,history[1:])}
     with localcontext() as ctx:
         ctx.prec=48
         a,b=pairs(left),pairs(right);keys=sorted(a.keys()&b.keys())
@@ -186,13 +208,18 @@ def financial_ratios(facts):
                  ("Operating margin","income_stmt","Operating Income","Total Revenue",100),
                  ("Debt / equity","balance_sheet","Total Debt","Stockholders Equity",1),
                  ("Free cash flow / operating cash flow","cashflow","Free Cash Flow","Operating Cash Flow",100)]
-    by={(f.get("dataset"),f.get("metric")):f for f in facts}
+    by={}
+    for f in facts:
+        by.setdefault((f.get("dataset"),f.get("metric")),[]).append(f)
     for prefix in ("","quarterly_"):
         for label,dataset,num,den,scale in definitions:
-            a,b=by.get((prefix+dataset,num)),by.get((prefix+dataset,den))
+            aa,bb=by.get((prefix+dataset,num),[]),by.get((prefix+dataset,den),[])
+            a,b=aa[0] if len(aa)==1 else None,bb[0] if len(bb)==1 else None
             row=dict(metric=label,frequency="quarterly" if prefix else "annual",value=None,unit="%" if scale==100 else "ratio",
                      reason="missing_or_incompatible_facts",evidence=[])
-            if a and b:
+            if len(aa)>1 or len(bb)>1:
+                row.update(reason="ambiguous_reported_facts",evidence=aa+bb)
+            elif a and b:
                 row["evidence"]=[a,b]
                 if (a.get("unit") and a["unit"]==b.get("unit") and a.get("period") and
                     a["period"]==b.get("period") and a.get("source") and a["source"]==b.get("source")):
@@ -210,6 +237,14 @@ def chart_xray(rows):
     Source revisions are latest stored, not certified acquisition-time history.
     Missing volume or insufficient prior bars remain unavailable.
     """
+    _validated_ohlc(rows)
+    _close_history(rows)
+    for row in rows:
+        value=row.get("volume")
+        if value is not None:
+            try:v=D(str(value))
+            except InvalidOperation as exc:raise ValueError("invalid research volume") from exc
+            if not v.is_finite() or v<0 or v!=v.to_integral_value():raise ValueError("invalid research volume")
     result=[]
     with localcontext() as ctx:
         ctx.prec=48
@@ -228,9 +263,11 @@ def chart_xray(rows):
 
 
 def evidence(rows,facts):
+    _validated_ohlc(rows)
+    _close_history(rows)
     with localcontext() as ctx:
         ctx.prec=48
-        return dict(version=METHOD_VERSION,limitations=LIMITATIONS,
+        return dict(version=METHOD_VERSION,limitations=list(LIMITATIONS),
                     microscope=microscope(rows),telescope=horizons(rows),movement=movement(rows),
                     distribution=distribution(rows),dna=dna(rows),financial_ratios=financial_ratios(facts),
                     xray=chart_xray(rows),
