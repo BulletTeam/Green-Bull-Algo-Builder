@@ -39,6 +39,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(q['missing_volume'],1);self.assertEqual(q['zero_volume'],1)
         self.assertTrue(q['review_required']);self.assertFalse(q['session_coverage_verified'])
 
+    def test_normalized_source_identity_includes_date_and_revision(self):
+        sample=rows(2)
+        a=analyze(sample,TODAY)
+        self.assertEqual(len(a["observation_sha256"]),64)
+        self.assertEqual(analyze(sample,TODAY)["observation_sha256"],a["observation_sha256"])
+        self.assertNotEqual(analyze(sample,TODAY+timedelta(days=1))["observation_sha256"],a["observation_sha256"])
+        changed=[dict(r) for r in sample];changed[0]["volume"]="999"
+        self.assertNotEqual(analyze(changed,TODAY)["observation_sha256"],a["observation_sha256"])
+        changed=[dict(r) for r in sample];changed[0]["fetched_at"]="2025-12-30T18:00:00+05:30"
+        self.assertNotEqual(analyze(changed,TODAY)["observation_sha256"],a["observation_sha256"])
+
+    def test_reject_invalid_scope_and_malformed_numbers(self):
+        from datetime import datetime
+        for data,today in ((None,TODAY),({},TODAY),(rows(1),datetime(2026,1,1)),
+                           ([dict(rows(1)[0],volume="9223372036854775808")],TODAY),
+                           ([dict(rows(1)[0],open=None)],TODAY),
+                           ([dict(rows(1)[0],fetched_at=None)],TODAY)):
+            with self.subTest(data=data,today=today),self.assertRaises(ValueError):
+                analyze(data,today)
+
     def test_reject_invalid(self):
         for change in ({'day':'2026-01-01'},{'day':'2025-01-01'},{'volume':'-1'},
                        {'fetched_at':'2024-12-31T18:00:00+05:30'},{'low':'1000'},{'close':'NaN'}):
