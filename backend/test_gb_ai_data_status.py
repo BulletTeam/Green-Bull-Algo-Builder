@@ -34,6 +34,24 @@ class Status(unittest.TestCase):
         self.assertEqual(dataset_status([row("a", 5, 5), row("b", 5, 3)], NOW)["overall"], "partial")
         self.assertEqual(dataset_status([], NOW)["overall"], "unknown")
 
+    def test_never_round_partial_up_to_complete(self):
+        data=dataset_status([row("almost",1000000,999999),row("excess",100,101),
+                             row("unknown",None,1)],NOW)["datasets"]
+        self.assertEqual((data[0]["state"],data[0]["coverage_pct"],data[0]["missing"]),
+                         ("partial",99.99,1))
+        self.assertEqual(data[1]["reason"],"actual_exceeds_expected")
+        self.assertIsNone(data[1]["coverage_pct"])
+        self.assertIsNone(data[2]["missing"])
+
+    def test_future_acquisition_and_inventory_identity(self):
+        item=dataset_status([row("x",10,10,last="2026-12-08T11:00:00+05:30")],NOW)["datasets"][0]
+        self.assertEqual(item["state"],"stale")
+        self.assertEqual(item["reason"],"missing_or_future_acquisition")
+        for bad in (None,{},[None],[row("x",1,1),row("x",2,2)]):
+            with self.assertRaises(ValueError):dataset_status(bad,NOW)
+        for limit in (True,float("nan"),float("inf")):
+            with self.assertRaises(ValueError):dataset_status([],NOW,limit)
+
     def test_bad_now_raises(self):
         with self.assertRaises(ValueError):
             dataset_status([], "2026-12-08T10:00:00")
