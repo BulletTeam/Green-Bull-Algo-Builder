@@ -19,12 +19,19 @@ def bounds(now):
 
 
 def normalize(body, start, end, *, segment, include_oi=False):
-    if segment not in ('CASH', 'FNO'):
-        raise ValueError('invalid_segment')
+    if segment not in ('CASH', 'FNO') or type(include_oi) is not bool:
+        raise ValueError('invalid_segment_or_oi_scope')
+    if (not isinstance(start,datetime) or not isinstance(end,datetime) or
+            start.tzinfo is not None or end.tzinfo is not None or
+            start.second or start.microsecond or end.second or end.microsecond or
+            start.date()!=end.date() or start.weekday()>=5 or
+            not start.replace(hour=9,minute=15)<=start<end<=start.replace(hour=15,minute=30)):
+        raise ValueError('invalid_completed_candle_window')
     if not isinstance(body, dict) or type(body.get('interval_in_minutes')) is not int or body['interval_in_minutes'] != 1:
         raise ValueError('unexpected_candle_interval')
     rows = body.get('candles')
-    if not isinstance(rows, list) or len(rows) > 376:
+    expected = (end-start) // timedelta(minutes=1)
+    if not isinstance(rows, list) or len(rows) > expected+1:
         raise ValueError('invalid_candle_rows')
     result = []
     previous = None
@@ -62,7 +69,6 @@ def normalize(body, start, end, *, segment, include_oi=False):
                 raise ValueError('invalid_open_interest')
             normalized=(*normalized,oi)
         result.append(normalized)
-    expected = (end-start) // timedelta(minutes=1)
     return {'rows': result, 'expected_minutes': expected, 'missing_minutes': expected-len(result),
             'execution_eligible': False, 'continuity_verified': False}
 
