@@ -12,7 +12,8 @@ import sys
 import time
 
 from config import INSTR, OPT_START, SESSION_START, OPT_SESSION_END
-from downloader import last_complete_day, minute_of
+from downloader import last_complete_day
+from gb_backend.brokers.upstox.archive_candles import normalized_rows
 import store
 import upstox
 
@@ -24,20 +25,24 @@ def monthly_expiries(xs):
     return sorted(by.values())
 
 
-def keep_rows(raw):
-    out = []
-    for r in raw:
-        try:
-            t = minute_of(r[0])
-        except (ValueError, TypeError, IndexError):
-            continue
-        if not (SESSION_START <= t % 1440 <= OPT_SESSION_END):
-            continue
-        v = int(float(r[5])) if r[5] is not None else 0
-        oi = int(float(r[6])) if len(r) > 6 and r[6] is not None else 0
-        out.append((t, v, oi))
-    out.sort()
-    return out
+def keep_rows(raw, *, first=None, last=None):
+    return [(t, v, oi) for t, _, _, _, _, v, oi in normalized_rows(
+        raw, first=first, last=last, start_minute=SESSION_START, end_minute=OPT_SESSION_END)]
+
+
+def exact_future_key(code, expiry, contracts):
+    """A volume proxy may use only one unambiguous listed monthly contract."""
+    if not isinstance(contracts, list) or len(contracts) != 1:
+        raise ValueError("ambiguous futures catalog")
+    row = contracts[0]
+    segment = "BSE_FO|" if code == "SEN" else "NSE_FO|"
+    if (not isinstance(row, dict) or row.get("expiry") != expiry.isoformat()
+            or row.get("instrument_type") != "FUT"):
+        raise ValueError("invalid futures catalog scope")
+    key = row.get("instrument_key")
+    if not isinstance(key, str) or not key.startswith(segment) or not segment < key or len(key) > 240:
+        raise ValueError("invalid futures contract identity")
+    return key
 
 
 def run(code):
@@ -63,12 +68,16 @@ def run(code):
             if store.fut_is_done(c, code, ex.isoformat()):
                 continue
             st, cons = upstox.get_futures(key, ex)
-            cons = [x for x in cons if x.get("instrument_key")]
             if st != 200 or not cons:
                 print("[%s] %d/%d %s: ফিউচার কন্ট্র্যাক্ট নেই (status %s)" % (code, n, len(monthly), ex, st))
                 continue
-            ok, raw = upstox.fetch_option_1m(cons[0]["instrument_key"], d0, d1)
-            rows = keep_rows(raw)
+            try:
+                contract_key = exact_future_key(code, ex, cons)
+            except ValueError:
+                print("[%s] %s: ambiguous or invalid listed futures contract; skipped" % (code, ex))
+                continue
+            ok, raw = upstox.fetch_option_1m(contract_key, d0, d1)
+            rows = keep_rows(raw, first=d0, last=d1)
             store.fut_save(c, code, ex.isoformat(), rows, ok and bool(rows))
             total += len(rows)
             print("[%s] %d/%d %s: %d বার%s | %.0f মিনিট" % (code, n, len(monthly), ex, len(rows),
