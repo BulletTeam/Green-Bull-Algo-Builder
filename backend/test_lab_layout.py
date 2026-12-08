@@ -119,3 +119,35 @@ class LabTests(TestCase):
         with self.assertRaises(ValueError):validate(state)
         a["benchmark"]=reference;a["kind"]="stock"
         with self.assertRaises(ValueError):validate(state)
+
+    def test_portfolio_rejects_ambiguous_evidence_before_calculation(self):
+        from copy import deepcopy
+        a=lab()
+        bars=[dict(day="2025-01-01",close="100"),dict(day="2025-01-02",close="110")]
+        results=[dict(exchange=m["exchange"],symbol=m["symbol"],bars=deepcopy(bars))
+                 for m in a["members"]]
+        self.assertEqual(portfolio(a["members"],results)["return_pct"],"10.0000")
+        for invalid in (
+            results[:1],
+            results+[deepcopy(results[0])],
+            list(reversed(results)),
+            [dict(results[0],execution_eligible=True),results[1]],
+            [dict(results[0],bars=bars+[bars[-1]]),results[1]],
+            [dict(results[0],bars=list(reversed(bars))),results[1]],
+            [dict(results[0],bars=[dict(day="2025-01-01",close="0"),bars[1]]),results[1]],
+            [dict(results[0],bars=[dict(day="2025-01-01",close="NaN"),bars[1]]),results[1]],
+            [dict(results[0],bars=[dict(day="20250101",close="100"),bars[1]]),results[1]],
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):portfolio(a["members"],invalid)
+
+    def test_layout_untyped_active_and_tool_rejected(self):
+        a=lab()
+        state=dict(active=a["id"],labs=[a])
+        for value in ([],{},None,"invalid"):
+            with self.subTest(active=value):
+                with self.assertRaises(ValueError):validate(dict(state,active=value))
+        for value in ([],{},None):
+            a["panels"][0]["tool"]=value
+            with self.subTest(tool=value):
+                with self.assertRaises(ValueError):validate(state)
