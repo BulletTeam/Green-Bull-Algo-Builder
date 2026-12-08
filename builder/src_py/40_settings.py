@@ -175,13 +175,18 @@ def entry_window_minute(value):
 def case_entry_bounds(G,cs):
     """Inclusive Case cutoff. Unset fields retain the original trigger window."""
     mode=cs["trigger"]
-    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
-    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
-    if mode=="both":start=max(start,hm(cs["entry_time"]))
-    if mode=="cond" and cs.get("entry_start"):
-        start=max(start,entry_window_minute(cs["entry_start"]))
+    start=entry_window_minute(cs["entry_time"]) if mode=="time" else entry_window_minute(G["win_from"])
+    square=entry_window_minute(G["sqoff"])
+    end=square-1 if mode=="time" else min(entry_window_minute(G["win_to"]),square-1)
+    if mode=="both":start=max(start,entry_window_minute(cs["entry_time"]))
+    if cs.get("entry_start"):
+        specified=entry_window_minute(cs["entry_start"])
+        # A time-only trigger cannot be shifted to a different clock time.
+        if mode=="time" and start<specified:
+            return specified,min(end,start-1)
+        start=max(start,specified)
     if cs.get("entry_end"):
-        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+        end=min(end,entry_window_minute(cs["entry_end"]))
     return start,end
 
 
@@ -202,8 +207,12 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     for i, c in enumerate(cases):
         dc = default_case(i + 1)
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
-        for part in ("entry", "exit"):
-            m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        for part in ("entry","exit"):
+            supplied=c.get(part,dc[part])
+            if not isinstance(supplied,list) or any(not isinstance(row,dict) for row in supplied):
+                raise ValueError("Invalid condition list")
+            m[part]=[deep_merge(slot(),row) for row in supplied]
+            validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
@@ -216,10 +225,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
-        if m.get("trigger") not in ("cond", "time", "both"):
-            m["trigger"] = "cond"
-        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
-            m["entry_time"] = "09:20"
+        if m.get("trigger") not in ("cond","time","both"):
+            raise ValueError("Invalid case trigger")
+        entry_window_minute(m["entry_time"])
         bk = deep_merge(dc["basket"], m.get("basket") or {})
         bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
@@ -261,10 +269,9 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
-        if c.get("entry_start") or c.get("entry_end"):
-            start,end=case_entry_bounds(G,c)
-            if c["on"] and start>end:
-                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
+        start,end=case_entry_bounds(G,c)
+        if c["on"] and start>end:
+            raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
@@ -292,10 +299,17 @@ def norm_settings(inp, *, mapped_binding=None, source_interval=None):
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
                 if s["r"] not in SRC_IDS:
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
-                for k in ("ls", "rs"):
-                    s[k] = max(int(float(s.get(k, 0))), 0)
-                s["mul"] = float(s["mul"])
-                s["num"] = float(s["num"])
+                if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
+                    raise ValueError("Invalid condition operator")
+                for k in ("ls","rs"):
+                    v=float(s.get(k,0))
+                    if not math.isfinite(v) or v<0 or int(v)!=v:
+                        raise ValueError("Condition shift must be a nonnegative integer")
+                    s[k]=int(v)
+                s["mul"]=float(s["mul"])
+                s["num"]=float(s["num"])
+                if not all(math.isfinite(s[k]) for k in ("mul","num")):
+                    raise ValueError("Condition values must be finite")
     return st
 
 
