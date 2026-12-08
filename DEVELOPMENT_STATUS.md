@@ -1092,3 +1092,5 @@ GB-01-12 accepted: existing owner-only Data Centre displays stored coverage, rev
 GB-01-01 accepted (2026-12-07): PR #199 merged; exact-head f69f71e and merged main d0d666a CI green (pg-runtime-integration, offline 3.11/3.13, mongo, android). Evidence is a recorded NSE-format fixture; the live exchange download is not run here and remains an owner check. Checklist 52/181.
 
 GB-01-02 accepted (2026-12-08): PR #209 merged, exact-head bd0f6af CI green. Evidence uses recorded real Yahoo/NSE fixtures; full-universe live backfill remains an owner/device run. Checklist 53/181.
+
+GB-01-10 accepted (2026-12-08) on main 07f8d62 exact CI green. Audit of other GB-01 items: GB-01-03 not ticked (reviewed calendar holds 44 exception rows, 2024+ only; earlier history stays explicitly unknown); GB-01-04/05/06/07/08/09/11 pending ID-by-ID audit. Checklist 54/181.

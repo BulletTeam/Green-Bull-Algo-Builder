@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 53/181 checked items (128 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 54/181 checked items (127 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -51,7 +51,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 - [ ] **GB-01-07** — Fundamentals, valuation ratios and historical shareholding filings.
 - [ ] **GB-01-08** — Corporate actions, earnings, announcements and events.
 - [ ] **GB-01-09** — Live feeds with selected account, timestamps, freshness, reconnect and bounded backfill.
-- [ ] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard.
+- [x] **GB-01-10** — Daily missing-data detection, incremental fetch, retry, pause/resume and low-storage guard. (Accepted 2026-12-08 on merged main 07f8d62, CI green incl. real PostgreSQL: Yahoo response watermark/incremental fetch and coverage states missing_max/stale/failed/source_empty/paused/low_storage (PR #209), gap repair against reviewed sessions, durable PostgreSQL checkpoint resume and storage stop before spawn (test_central_pause, test_central_archive_sync, test_data_center, test_equity_batch). Fixture/recorded evidence; real device/VPS runs are owner-verified.)
 - [ ] **GB-01-11** — PostgreSQL central source of truth, role separation, migrations and reconciliation; local caches only.
 - [x] **GB-01-12** — Admin coverage dashboard, Smart Data Inspector, source health and missing/unknown evidence.
 
