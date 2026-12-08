@@ -159,6 +159,19 @@ class IdentityTests(unittest.TestCase):
             with self.assertRaises(ValueError):ident.decimal_number(val)
 
 
+    def test_canonical_identity_rejects_boolean_and_float_substitution(self):
+        option=ident.upstox_option_identity("NSE_FO|101|27-11-2026","N50",LAST,26000,"CE",1,65,"NIFTY 26000 CE")
+        self.assertEqual(ident.verify_identity(option),option)
+        for row in (dict(option,interval_minutes=True),dict(option,lot_size=65.0),
+                    dict(option,metadata=dict(option["metadata"],identity_certified=0)),
+                    dict(option,metadata=dict(option["metadata"],weekly=1))):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                ident.verify_identity(row)
+        for value in ("1"*1000,object()):
+            with self.assertRaises(ValueError):ident.count(value)
+            with self.assertRaises(ValueError):ident.decimal_number(value)
+
+
 class ArchivePlanTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
@@ -199,6 +212,22 @@ class ArchivePlanTests(unittest.TestCase):
         self.assertNotIn("future_contract_evidence",rolling["scope"])
         rolling["scope"]["future_contract_evidence"]=future[0]["scope"]["future_contract_evidence"]
         with self.assertRaises(ValueError):plans.verify_plan(rolling,now=NOW)
+
+
+    def test_plan_does_not_confuse_normalized_integers_and_booleans(self):
+        path=self.root/"option.db";fixture_options(path)
+        original=pages(path,"upstox_option")[0]
+        self.assertEqual(plans.verify_plan(original,now=NOW),plans.report(original))
+        for key,value in (("version",True),("version",1.0)):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                plans.verify_plan(dict(original,**{key:value}),now=NOW)
+        for key,value in (("volume",0.0),("oi",0.0),("revision_epoch",0.0),
+                          ("volume_zero_ambiguous",1),("oi_zero_ambiguous",1)):
+            altered=deepcopy(original);altered["observations"][0][key]=value
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                plans.verify_plan(altered,now=NOW)
+        with self.assertRaises(ValueError):
+            plans.verify_plan(original,now=NOW.replace(tzinfo=None))
 
     def test_option_paise_ist_and_legacy_zero(self):
         path=self.root/"option.db";fixture_options(path)
