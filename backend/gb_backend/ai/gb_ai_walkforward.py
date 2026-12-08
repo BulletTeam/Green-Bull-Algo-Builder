@@ -1,8 +1,7 @@
 """Bounded chronological threshold selection, never live or point-in-time verified."""
 from decimal import Decimal as D, localcontext
-from instrument_research import summarize, MAX_BARS
-from gb_ai_validation import _er14, WARMUP, HORIZON, COST
-from gb_ai_bootstrap import simulate
+from .gb_ai_validation import _er14, WARMUP, HORIZON, COST, validated_replay_history, history_digest
+from .gb_ai_bootstrap import simulate
 
 MAX_HISTORY = 1000
 TRAIN = 12
@@ -19,18 +18,14 @@ def _fmt(x):
 
 
 def walkforward(rows):
-    if len(rows) > MAX_HISTORY:
-        raise ValueError('too many walk-forward bars')
-    for i in range(0, len(rows), MAX_BARS):
-        summarize(rows[i:i+MAX_BARS])
-        if i and rows[i]['day'] <= rows[i-1]['day']:
-            raise ValueError('invalid day order')
+    closes,opens=validated_replay_history(rows,MAX_HISTORY)
     result = dict(status='insufficient_history', version='v5_walkforward_er_grid_v1',
                   live=False, execution_eligible=False, point_in_time_verified=False,
                   history_count=len(rows), minimum_history=MIN_HISTORY, history_cap=MAX_HISTORY,
                   train_periods=TRAIN, embargo_periods=GAP, test_periods=TEST,
                   horizon_observations=HORIZON, cost_bps_per_side=10,
                   thresholds=[str(t) for t in THRESHOLDS], folds=[], metrics=None, bootstrap=None,
+                  observation_sha256=history_digest(rows),
                   limitations=['Retrospective chronological folds on latest stored revisions, not verified point-in-time data.',
                                'Fixed illustrative candidate grid and costs; no claim of independent external validation.',
                                'One full period embargo; no test data in threshold selection.',
@@ -39,8 +34,6 @@ def walkforward(rows):
         return result
     with localcontext() as ctx:
         ctx.prec = 50
-        closes = [D(str(r['close'])) for r in rows]
-        opens = [D(str(r['open'])) for r in rows]
         periods = []
         for entry in range(WARMUP, len(rows)-HORIZON, HORIZON):
             exit_ = entry+HORIZON
@@ -94,6 +87,10 @@ def walkforward(rows):
                                         test_entry_start=rows[test[0][0]]['day'],
                                         test_end=rows[test[-1][1]]['day'],
                                         threshold=str(chosen),active_periods=fold_active,
+                                        train_observation_sha256=history_digest(rows[:train[-1][1]+1]),
+                                        embargo_entry_day=rows[periods[start-GAP][0]]['day'],
+                                        embargo_exit_day=rows[periods[start-1][1]]['day'],
+                                        test_observation_sha256=history_digest(rows[test[0][0]-WARMUP:test[-1][1]+1]),
                                         benchmark_comparison=relative,
                                         excess_return_pp=_fmt((fold_equity-fold_benchmark)*100),
                                         train_return_pct=_fmt((train_score-1)*100),
@@ -101,6 +98,7 @@ def walkforward(rows):
                                         benchmark_return_pct=_fmt((fold_benchmark-1)*100)))
         result.update(status='walkforward_replay',bootstrap=simulate(pairs),metrics=dict(
             tested_periods=tested,active_periods=active,fold_counts=fold_counts,
+            available_periods=len(periods),untested_periods=len(periods)-tested,
             net_return_pct=_fmt((equity-1)*100),benchmark_return_pct=_fmt((benchmark-1)*100),
             excess_return_pp=_fmt((equity-benchmark)*100),endpoint_drawdown_pct=_fmt(drawdown*100),
             active_win_rate_pct=_fmt(D(wins)*100/active) if active else None))
