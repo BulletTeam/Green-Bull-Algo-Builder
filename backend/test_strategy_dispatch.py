@@ -87,3 +87,44 @@ class Tests(unittest.TestCase):
         self.assertIsNone(registry.latest(key,rev,'nse_cm','1',60000))
         self.assertFalse(registry.start(key,rev,runner))
         release.set();self.assertTrue(registry.stop(key,rev))
+
+    def test_generation_never_reused_and_malformed_rows_rejected(self):
+        d=self.lane({"s":lambda rows:None})
+        d.invalidate(1)
+        for gen in (1,0,True):
+            with self.assertRaises(ValueError):d.activate(gen)
+        d.activate(2)
+        for rows in ([None],[True],[{}]):
+            with self.assertRaises(ValueError):d.submit(2,rows,monotonic_ns())
+        self.assertEqual(d.metrics()["s"]["generation"],2)
+
+    def test_callback_result_stale_at_completion(self):
+        entered=Event();release=Event();now=[1000000]
+        def handler(rows):
+            entered.set();release.wait(3)
+        d=self.lane({"s":handler},max_age_ms=1,clock=lambda:now[0])
+        self.addCleanup(release.set)
+        d.submit(1,[tick()],now[0])
+        self.assertTrue(entered.wait(2))
+        self.assertEqual(d.metrics()["s"]["inflight"],1)
+        now[0]+=2000000;release.set()
+        self.assertTrue(until(lambda:d.metrics()["s"]["error"]=="strategy_stale_completion"))
+        m=d.metrics()["s"]
+        self.assertEqual((m["evaluated"],m["discarded"],m["stale"],m["pending"]),(0,1,1,0))
+
+    def test_old_generation_failure_does_not_poison_new_queue(self):
+        entered=Event();release=Event()
+        def handler(rows):
+            if rows[0]["ltp"]=="100":
+                entered.set();release.wait(3);raise RuntimeError("old generation")
+        d=self.lane({"s":handler},max_age_ms=60000)
+        self.addCleanup(release.set)
+        d.submit(1,[tick()],monotonic_ns())
+        self.assertTrue(entered.wait(2))
+        d.invalidate(1);d.activate(2);d.submit(2,[tick("200")],monotonic_ns())
+        self.assertEqual(d.metrics()["s"]["queued_rows"],1)
+        release.set()
+        self.assertTrue(until(lambda:d.metrics()["s"]["evaluated"]==1))
+        m=d.metrics()["s"]
+        self.assertIsNone(m["error"])
+        self.assertEqual((m["discarded"],m["pending"]),(1,0))
