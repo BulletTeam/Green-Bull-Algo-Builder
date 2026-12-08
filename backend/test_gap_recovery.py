@@ -65,4 +65,29 @@ class Tests(unittest.TestCase):
             m.audit_dhan(self.c,src,'2026-11-08','2026-11-09')
             self.assertEqual(self.c.execute('select missing,expected from gaps').fetchone(),(3,4))
 
+    def test_gap_record_requires_exact_counts(self):
+        for missing,total in ((True,4),(5,4),(-1,4),(0,0),(1,1441),(1,4.0)):
+            with self.subTest(missing=missing,total=total),self.assertRaises(ValueError):
+                m.record(self.c,'dhan','fixture',self.row['day'],missing,total)
+        self.assertEqual(self.c.execute('select count(*) from gaps').fetchone()[0],0)
+
+    def test_missing_membership_invalidates_obsolete_gap_candidates(self):
+        self.reviewed()
+        m.record(self.c,'yahoo','A',self.row['day'],1,1)
+        # A reviewed factory supplies an isolated database without universe history.
+        src=m.connect(':memory:')
+        try:
+            m.audit_equity(self.c,src,'2026-11-01','2026-11-10')
+            self.assertEqual(self.c.execute('select count(*) from gaps').fetchone()[0],0)
+        finally:src.close()
+
+    def test_reviewed_scope_and_fractional_session_boundary(self):
+        for row in (dict(self.row,start='18:00:00.1'),dict(self.row,day='20261108')):
+            with self.assertRaises(ValueError):m.import_calendar(self.c,[row])
+        for segment,lo,hi in (('UNKNOWN','2026-11-01','2026-11-10'),
+                              ('NSE_EQ','2026-11-10','2026-11-01'),
+                              ('NSE_EQ','2024-01-01','2026-11-10')):
+            with self.assertRaisesRegex(ValueError,'calendar scope'):
+                m.reviewed_spans(self.c,segment,lo,hi)
+
 if __name__=='__main__': unittest.main()
