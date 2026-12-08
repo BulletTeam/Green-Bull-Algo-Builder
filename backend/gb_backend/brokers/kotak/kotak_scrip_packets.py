@@ -8,7 +8,7 @@ MAX_FRAME=1024*1024
 
 
 def parse_subscriptions(values):
-    if not 1<=len(values)<=100:
+    if not isinstance(values,(list,tuple,set,frozenset)) or not 1<=len(values)<=100:
         raise ValueError("invalid_subscription_count")
     result=set()
     for value in values:
@@ -24,6 +24,11 @@ def parse_subscriptions(values):
 def decode_scrips(frame,scales,requested,received_at,*,depth=False):
     if not isinstance(frame,bytes) or not 0<len(frame)<=MAX_FRAME:
         raise ValueError("invalid_feed_frame")
+    if (type(depth) is not bool or not isinstance(requested,(set,frozenset)) or
+            not 1<=len(requested)<=100 or any(
+                not isinstance(key,tuple) or len(key)!=2 or key[0] not in SEGMENTS.values() or
+                type(key[1]) is not int or not 1<=key[1]<=0xffffffff for key in requested)):
+        raise ValueError("invalid_observation_subscription_scope")
     result=[];offset=0
     while offset<len(frame):
         if len(frame)-offset<9:raise ValueError("truncated_feed_packet")
