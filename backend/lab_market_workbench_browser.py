@@ -7,6 +7,8 @@ from gb_backend.ai.market_workbench import price_equation,financial_history,tran
 from gb_backend.ai.derivative_research import historical_research
 
 class MarketFixture(Fixture):
+    bad_catalog=False
+
     def api(self,path,b):
         if path.endswith('/equation'):return price_equation([dict(exchange=x['exchange'],symbol=x['symbol'],source='fixture',bars=BARS) for x in b['members']],b['assumptions'])
         if path.endswith('/financial-history'):
@@ -15,8 +17,11 @@ class MarketFixture(Fixture):
             return seal(dict(report=financial_history(rows,[fact] if not cutoff or cutoff>='2025-01-05' else []),truncated=[],through_day=cutoff))
         if path.endswith('/cost'):return transaction_cost(b['assumptions'])
         if path.endswith('/brokers'):return dict(items=[dict(provider='groww',configured=True,account='fixture',id=ID)])
-        if path.endswith('/history/expiries'):return dict(expiries=[EXP])
-        if path.endswith('/history/contracts'):return dict(contracts=[x['contract'] for x in bundle()['items']],next=None)
+        if path.endswith('/history/expiries'):
+            r=seal(dict(b,expiries=[EXP]))
+            if self.bad_catalog:r['account_id']='other-account'
+            return r
+        if path.endswith('/history/contracts'):return seal(dict(b,contracts=[x['contract'] for x in bundle()['items']],next=None))
         if path.endswith('/history/read'):
             assert b['contracts']==[CE,PE] and b['account_id']==ID
             return seal(dict(account_id=ID,acquired_at='2025-02-01T00:00:00Z',report=historical_research(bundle(),b['assumptions'])))
@@ -26,7 +31,7 @@ def run():
     with sync_playwright() as pw:
         binary=os.environ.get('GB_CHROMIUM');browser=pw.chromium.launch(headless=True,**({'executable_path':binary,'args':['--no-sandbox']} if binary else {}))
         page=browser.new_page(viewport=dict(width=390,height=844),has_touch=True);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-        page.expose_function('fixtureApi',MarketFixture().api);page.set_content(HTML)
+        fixture=MarketFixture();page.expose_function('fixtureApi',fixture.api);page.set_content(HTML)
         page.locator('#dockKind').select_option('portfolio');page.locator('#dockNew').click();page.get_by_role('button',name='Find instruments',exact=True).click();page.get_by_role('button',name='Add FIXTURE',exact=True).click()
         def add(name):
             page.locator('#dockTools').get_by_role('button',name=name,exact=True).click();return page.locator('#dockCanvas .dock-panel').filter(has=page.get_by_text(name,exact=True))
@@ -45,5 +50,12 @@ def run():
         straddle=add('Options Straddle & Synthetic Chart');read_options(straddle);expect(straddle).to_contain_text('Option pairs 3 · spot-matched 2');expect(straddle).to_contain_text('spot_unavailable');expect(straddle.locator('svg')).to_have_count(2)
         parity=add('Straddle & Model Parity');read_options(parity);expect(parity).to_contain_text('Option pairs without spot');expect(parity).to_contain_text('Descriptive parity residual (not executable)');expect(parity.locator('svg')).to_have_count(2)
         exposure=add('Selected Option Exposure');read_options(exposure);expect(exposure).to_contain_text('Observed contract OI');expect(exposure).to_contain_text('Call volume');expect(exposure.locator('svg')).to_have_count(1)
+        fixture.bad_catalog=True
+        h.get_by_role('button',name='Load historical expiries').click()
+        expect(h).to_contain_text('Historical expiry scope mismatch')
+        assert h.get_by_label('Listed expiry').locator('option').count()==1
+        fixture.bad_catalog=False
+        h.get_by_role('button',name='Load historical expiries').click()
+        expect(h.get_by_label('Listed expiry').locator('option')).to_have_count(2)
         assert not errors,errors;browser.close();print('MARKET WORKBENCH BROWSER PASS (fixture API)')
 if __name__=='__main__':run()
