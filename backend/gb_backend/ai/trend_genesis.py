@@ -66,15 +66,22 @@ def validate(rows):
         if day.isoformat()!=row["day"] or (previous is not None and day<=previous):
             raise ValueError("invalid trend chronology")
         previous = day
-        stamp = datetime.fromisoformat(row["fetched_at"])
+        try:
+            stamp = datetime.fromisoformat(row["fetched_at"])
+        except (KeyError,TypeError,ValueError) as exc:
+            raise ValueError("invalid trend source acquisition") from exc
         if stamp.utcoffset() is None:
             raise ValueError("trend source acquisition timezone required")
+        # The shared indicator engine uses binary64. Do not silently turn a
+        # positive Decimal price into zero or an unstable relative divisor.
+        if any(not np.isfinite(float(row[k])) or float(row[k])<1e-12 for k in ("open","high","low","close")):
+            raise ValueError("trend price outside indicator precision bounds")
         if row.get("volume") is not None:
             try:
                 v = Decimal(str(row["volume"]))
             except InvalidOperation:
                 raise ValueError("invalid trend volume") from None
-            if not v.is_finite() or v<0 or v!=v.to_integral_value():
+            if not v.is_finite() or v<0 or v>Decimal("9223372036854775807") or v!=v.to_integral_value():
                 raise ValueError("invalid trend volume")
 
 
@@ -132,6 +139,8 @@ def channels(rows,engine=None):
         out["bb20_width"]=100*(upper-lower)/mid
         out["relative_volume20_prior"]=v/mean_v
         out["prior20_range_position"]=100*(c-pl)/(ph-pl)
+    if any(np.asarray(out[k]).shape!=(len(rows),) for k in NAMES):
+        raise ValueError("indicator output does not match observation history")
     matrix=np.column_stack([out[k] for k in NAMES])
     matrix[~np.isfinite(matrix)]=np.nan
     return matrix,ph,pl
