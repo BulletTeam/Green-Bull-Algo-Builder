@@ -1,3 +1,11 @@
+## Shared execution core and broker adapters — owner decision, 2026-12-08
+
+The [Master Blueprint](MASTER_BLUEPRINT.md#shared-execution-core-broker-adapters-only-owner-decision-2026-12-08) and [file-first coding roadmap](EXECUTION_TREE.md#broker-integration-coding-rule--2026-12-08) now define one shared Paper/Live engine for strategy and payoff, risk, order dispatch, lifecycle, ledger, and duplicate prevention/recovery. A saved, owner-selected execution account selects only the broker's API adapter, independently of the market-data provider. Reuse the common code and fixtures. Do not create a separate trading engine per broker.
+
+- [#230](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/230) is the unmerged Kotak readiness candidate, not a Live route. Its exact head `7bc39ff` passed [Backend](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/48081382413) and [Android](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/48081382504).
+- [#231](https://github.com/BulletTeam/Green-Bull-Algo-Builder/pull/231), head `a24c5e7`, adds shared account-to-adapter routing and Kotak read-only/recovery evidence. Six targeted dispatch tests passed locally, but exact-head [Backend CI](https://github.com/BulletTeam/Green-Bull-Algo-Builder/actions/runs/48085927497) failed in both Python offline unit test jobs; Android had not finished at the time of this check. The PR is unmerged; Kotak is not registered for Live execution.
+- Next: resolve the CI regressions, connect the existing Kotak API implementation to the common route with the current Live gates intact, and validate with fixtures and exact-head CI before owner-authorized runtime verification. No real order, deployment, gate change, or new feature checkmark is recorded. The canonical checklist remains 54/181.
+
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
 
 PR #205 merged at `0005fe2486239074722c68167fa0888ae6a3e9da`; exact reconciled head `e044300010bbdda0bdcd776ec2fe5c4381962567` passed Integrated 47673339938 and Android 47673339681, preserving the owner file-first instructions.
