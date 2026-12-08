@@ -115,6 +115,7 @@ void main() {
         return {'spot': <String, dynamic>{}, 'update': {'running': false}};
       },
       openBuilder: () async { launches++; },
+      openDesk: () async {},
     ));
     await openDiagnostics(tester);
     await tester.tap(find.text('Algo Builder খুলুন'));
@@ -126,6 +127,7 @@ void main() {
     await tester.pumpWidget(GreenBullApp(
       request: (_) async => {'spot': <String, dynamic>{}, 'update': {'running': false}},
       openBuilder: () async => throw StateError('offline'),
+      openDesk: () async {},
     ));
     await openDiagnostics(tester);
     await tester.tap(find.text('Algo Builder খুলুন'));
@@ -136,6 +138,7 @@ void main() {
     final calls = <bool>[];
     await tester.pumpWidget(
       GreenBullApp(
+        openDesk: () async {},
         request: (update) async {
           calls.add(update);
           return {
@@ -160,7 +163,7 @@ void main() {
   });
   testWidgets('offline status offers retry', (tester) async {
     await tester.pumpWidget(
-      GreenBullApp(request: (_) async => throw StateError('offline')),
+      GreenBullApp(request: (_) async => throw StateError('offline'), openDesk: () async {}),
     );
     await openDiagnostics(tester);
     expect(find.textContaining('Termux'), findsOneWidget);
