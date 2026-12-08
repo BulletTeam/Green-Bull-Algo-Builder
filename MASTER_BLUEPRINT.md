@@ -2,7 +2,7 @@
 
 Target architecture agreed in the 2026-12-05 blueprint discussion. This is the canonical feature checklist; [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) retains technical progress and evidence, [AGENTS.md](AGENTS.md) governs development, and [builder/ARCHITECTURE.md](builder/ARCHITECTURE.md) records implementation details.
 
-**Current progress: 52/181 checked items (129 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
+**Current progress: 53/181 checked items (128 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
 ## Completion rules
 
@@ -43,7 +43,7 @@ Each typed Lab has a persistent top-of-workspace master selector, even when its 
 ## 01 — Central data and database
 
 - [x] **GB-01-01** — NSE active instrument universe with stable instrument IDs, delistings and exchange metadata. (Accepted on PR #199 exact head f69f71e, CI green incl. real PostgreSQL: ISIN-anchored stable IDs, symbol-change/delist/relist intervals, nullable exchange metadata, truncated-file rejection with no mass delisting, point-in-time catalog/history, reader isolation. Verified on recorded fixture only; live NSE EQUITY_L download is owner-verified later.)
-- [ ] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction.
+- [x] **GB-01-02** — Historical equity OHLCV ingestion (Yahoo Finance), full available coverage, provenance and adjusted/unadjusted distinction. (Accepted on PR #209 exact head bd0f6af, CI green incl. real PostgreSQL with recorded real Yahoo response (634 days, 3 batches) and real NSE snapshot (2,651 members): response linked to all committed pages, duplicate-day rejection, interruption/replay, raw vs adjusted basis, missing/stale/failed coverage states. The full-universe live Yahoo backfill is an owner/device run, not executed here.)
 - [ ] **GB-01-03** — Historical spot/index candles with verified session calendar and gaps.
 - [ ] **GB-01-04** — Historical futures price, volume and OI.
 - [ ] **GB-01-05** — Dhan expired options history with contract/expiry/strike/lot metadata.
