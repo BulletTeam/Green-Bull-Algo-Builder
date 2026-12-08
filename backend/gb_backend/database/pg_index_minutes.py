@@ -219,16 +219,35 @@ def main():
 if __name__=="__main__":raise SystemExit(main())
 
 
+def checked_archive_rows(rows,lo,hi):
+    # Verify the reader projection before any chart, cycle or setup calculation.
+    # Keep bigint counts as integers and preserve explicitly unavailable volume.
+    result=[];previous=lo-1
+    for row in rows:
+        minute=row["minute"]
+        if type(minute) is not int or not lo<=minute<hi or minute<=previous:
+            raise ValueError("invalid archived minute identity")
+        o,h,l,c=(price(row[k]) for k in ("open","high","low","close"))
+        v=row["volume"]
+        if not l<=min(o,c)<=max(o,c)<=h or (v is not None and (type(v) is not int or not 0<=v<2**63)):
+            raise ValueError("invalid archived minute evidence")
+        result.append(dict(minute=minute,open=o,high=h,low=l,close=c,volume=v))
+        previous=minute
+    return result
+
+
 def research_minutes(pool, instrument, days, today):
     """Read one exact index key, anchoring the calendar window at the last stored session."""
     from gb_backend.ai.workspace_research import intraday_cycles, intraday_cycle_evidence
     from gb_backend.reliability.stress import replay
     from gb_backend.database.market_inspector import calendar_rows,INDEX_SEGMENTS
-    if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
+    if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20) or type(today) is not dt.date:
         raise ValueError('Select an index and a supported calendar window')
     if pool is None:
         from desk_auth import Denied
         raise Denied('market_service_unavailable')
+    if pool.service!="reader":raise ValueError("reader service required")
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     with pool.transaction() as c:
         c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
@@ -236,13 +255,20 @@ def research_minutes(pool, instrument, days, today):
             dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
         rows = [];calendar={}
         if end is not None:
+            cutoff=(today-EPOCH).days*1440
+            if type(end) is not int or not 0<=end<cutoff:raise ValueError("invalid archive cutoff")
             rows = c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
                 ORDER BY minute LIMIT :cap"""), dict(i=instrument,s=SOURCE,
                 first=(end//1440-days+1)*1440,last=end,cap=days*1440)).mappings().all()
             first_day=EPOCH+dt.timedelta(days=end//1440-days+1)
             last_day=EPOCH+dt.timedelta(days=end//1440)
-            calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
+            rows=checked_archive_rows(rows,(end//1440-days+1)*1440,end+1)
+            if not rows or rows[-1]["minute"]!=end:raise ValueError("archive snapshot mismatch")
+            raw_calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
+            segment=INDEX_SEGMENTS[instrument]
+            calendar={(seg,day):reviewed_calendar_day(raw_calendar,seg,day)
+                      for seg,day in raw_calendar if seg==segment}
     def label(m):
         return f'{EPOCH+dt.timedelta(days=m//1440)} {m%1440//60:02}:{m%60:02}'
     session_count = len({r['minute']//1440 for r in rows})
@@ -273,6 +299,8 @@ def setup_scan_minutes(pool,instrument,start,end):
     if pool is None:
         from desk_auth import Denied
         raise Denied("market_service_unavailable")
+    if pool.service!="reader":raise ValueError("reader service required")
+    if end>=dt.datetime.now(IST).date():raise ValueError("setup scan requires completed dates")
     lo,hi=(start-EPOCH).days*1440,((end-EPOCH).days+1)*1440
     cap=((end-start).days+1)*375
     with pool.transaction() as c:
@@ -281,7 +309,8 @@ def setup_scan_minutes(pool,instrument,start,end):
             WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
             ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,lo=lo,hi=hi,cap=cap+1)).mappings().all()
     if len(rows)>cap:raise ValueError("archive exceeds nominal minute bounds")
-    if any(type(r["minute"]) is not int or not lo<=r["minute"]<hi or not 555<=r["minute"]%1440<930 for r in rows):
+    rows=checked_archive_rows(rows,lo,hi)
+    if any(not 555<=r["minute"]%1440<930 for r in rows):
         raise ValueError("invalid archived minute identity")
     return [dict(minute=r["minute"],**{k:str(r[k]) if r[k] is not None else None
                 for k in ("open","high","low","close","volume")}) for r in rows]
