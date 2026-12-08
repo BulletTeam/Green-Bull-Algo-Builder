@@ -1,14 +1,15 @@
 """Real SQLite transaction checks on the existing legacy archive, no new schema."""
 import sqlite3
+from contextlib import closing
 from unittest import TestCase
+from unittest.mock import patch
 import store
 from test_legacy_archive_projection import DAY,MINUTE,option
 
 
 class LegacyArchiveTransactionTests(TestCase):
     def test_futures_data_and_state_rollback_together(self):
-        with sqlite3.connect(":memory:") as db:
-            for ddl in store.SCHEMA:db.execute(ddl)
+        with patch.object(store,"DB_FILE",":memory:"), closing(store.conn()) as db:
             db.execute("""CREATE TRIGGER reject_state BEFORE INSERT ON fstate
                           BEGIN SELECT RAISE(ABORT,'fixture'); END""")
             with self.assertRaises(sqlite3.IntegrityError):
@@ -19,8 +20,7 @@ class LegacyArchiveTransactionTests(TestCase):
             self.assertEqual(db.execute("SELECT v,oi FROM fvol").fetchone(),(9007199254740993,None))
 
     def test_option_identity_and_atomic_state(self):
-        with sqlite3.connect(":memory:") as db:
-            for ddl in store.OPT_SCHEMA:db.execute(ddl)
+        with patch.object(store,"OPT_DB_FILE",":memory:"), closing(store.opt_conn()) as db:
             cid=store.opt_contract(db,"N50",option());db.commit()
             self.assertEqual(store.opt_contract(db,"N50",option()),cid)
             with self.assertRaisesRegex(ValueError,"identity conflicts"):
@@ -36,8 +36,7 @@ class LegacyArchiveTransactionTests(TestCase):
             self.assertEqual(db.execute("SELECT v,oi FROM obars").fetchone(),(None,0))
 
     def test_invalid_or_empty_complete_batch_never_mutates_storage(self):
-        with sqlite3.connect(":memory:") as db:
-            for ddl in store.SCHEMA:db.execute(ddl)
+        with patch.object(store,"DB_FILE",":memory:"), closing(store.conn()) as db:
             for rows,done in (([],True),([(MINUTE,True,0)],False),
                               ([(MINUTE,0,-1)],False),
                               ([(MINUTE,0,0),(MINUTE,1,1)],False)):
