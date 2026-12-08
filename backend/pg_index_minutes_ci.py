@@ -55,8 +55,8 @@ def exercise_minutes(pools,root):
     r=research_minutes(pools["reader"],"N50",5,today)
     # Exact source and completed cutoff: a shorter historical cutoff must
     # exclude every later observation without changing stored data.
-    prior=research_minutes(pools["reader"],"N50",5,days[-1])
-    assert prior["last"].startswith(days[-2].isoformat())
+    prior=research_minutes(pools["reader"],"N50",5,days[1])
+    assert prior["last"].startswith(days[0].isoformat())
     assert prior["last"]<r["last"] and prior["observations"]<r["observations"]
     assert prior["source"]==r["source"] and not prior["execution_eligible"]
     for bad_pool in (pools["ingest"],):
