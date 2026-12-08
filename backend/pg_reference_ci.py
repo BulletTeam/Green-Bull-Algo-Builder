@@ -593,3 +593,85 @@ def exercise_universe_identity(pools):
             else:raise AssertionError('closed listing interval rewritten')
         finally:outer.rollback()
     print('GB-01-01 RUN2 PASS: exact snapshot replay, ISIN rename, absence, relisting, metadata, historical prices and reader isolation',flush=True)
+
+
+def exercise_equity_events(pools,root,auth,owner_token,trader_token):
+    """Disposable real-PG fixture: extraction, evidence, replay, owner gate and ACLs."""
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+    from desk_auth import Denied
+    from gb_backend.database.pg_market import instrument
+    from gb_backend.database.reference_event_plans import event_plan,validate_event_plan
+    from gb_backend.database.reference_event_store import apply_event_plan
+    from gb_backend.database.reference_event_reader import owner_event_search
+    ingest,reader=pools['ingest'],pools['reader']
+    now=dt.datetime.now(dt.timezone.utc)
+    stamp=now-dt.timedelta(days=1)
+    day=stamp.astimezone(ZoneInfo('Asia/Kolkata')).date()
+    fiscal=(day-dt.timedelta(days=40)).isoformat()
+    upcoming=(day+dt.timedelta(days=7)).isoformat()
+    dividend=(day+dt.timedelta(days=5)).isoformat()
+    suffix=uuid.uuid4().hex[:6].upper()
+    isin='INEEVT'+suffix
+    ident=instrument(isin,'EVT'+suffix)
+    instrument_id=uuid.UUID(ident['instrument_id'])
+    path=Path(root)/('equity-events-'+suffix+'.db')
+    raw=json.dumps({'Earnings Date':[upcoming,upcoming],'Ex-Dividend Date':dividend})
+    history=json.dumps(dict(index=[fiscal],columns=['epsActual'],data=[[12.5]]))
+    with sqlite3.connect(path) as c:
+        c.executescript(SCHEMA)
+        for dataset,payload in (('calendar',raw),('earnings_history',history)):
+            c.execute('INSERT INTO snapshots VALUES(?,?,?,?,?,?)',
+                      (isin,dataset,day.isoformat(),'yahoo',payload,stamp.isoformat()))
+            c.execute('INSERT INTO sync_state VALUES(?,?,?,?,?,?)',
+                      (isin,dataset,stamp.isoformat(),stamp.isoformat(),'ok',''))
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments
+             (instrument_id,exchange,canonical_key,symbol,isin)
+             VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin)"""),
+             dict(ident,instrument_id=instrument_id))
+    plan=event_plan(path,isin,now=now)
+    digest=validate_event_plan(plan,now=now)
+    check_failure(lambda:apply_event_plan(ingest,plan,'0'*64,now=now))
+    check_failure(lambda:apply_event_plan(reader,plan,digest,now=now))
+    result=apply_event_plan(ingest,plan,digest,now=now)
+    assert result['state']=='imported' and result['inserted_observations']==3
+    replay=apply_event_plan(ingest,plan,digest,now=now)
+    assert replay['state']=='already_imported' and replay['inserted_observations']==0
+    query=dict(instrument_id=str(instrument_id),first=fiscal,last=upcoming,category='earnings',limit=1)
+    for token in ('not-a-valid-session',trader_token):
+        try:owner_event_search(auth,token,query)
+        except Denied:pass
+        else:raise AssertionError('non-owner obtained event evidence')
+    page=owner_event_search(auth,owner_token,query)
+    assert page['coverage']==dict(earnings_history='available',calendar='available',announcements='missing')
+    assert page['observations'][0]['date_kind']=='fiscal_period_end'
+    assert page['observations'][0]['raw_payload']==history and page['next']
+    next_page=owner_event_search(auth,owner_token,dict(query,after=page['next']))
+    assert next_page['observations'][0]['date_kind']=='expected_earnings_date'
+    assert next_page['observations'][0]['raw_payload']==raw and next_page['next'] is None
+    events=owner_event_search(auth,owner_token,dict(query,category='event'))
+    assert len(events['observations'])==1 and events['observations'][0]['event_day']==dividend
+    announcements=owner_event_search(auth,owner_token,dict(query,category='announcement'))
+    assert announcements['observations']==[] and announcements['coverage']['announcements']=='missing'
+    assert not announcements['exchange_announcements_verified']
+    for role,statements in ((reader,("DELETE FROM gb_market.equity_event_observations WHERE false",
+                                     "UPDATE gb_market.equity_event_imports SET observation_count=0 WHERE false",
+                                     "INSERT INTO gb_market.equity_event_imports SELECT * FROM gb_market.equity_event_imports WHERE false")),
+                            (ingest,("UPDATE gb_market.equity_event_observations SET raw_payload='{}' WHERE false",
+                                     "DELETE FROM gb_market.equity_event_imports WHERE false",
+                                     "TRUNCATE gb_market.equity_event_observations"))):
+        for statement in statements:
+            try:
+                with role.transaction() as c:c.execute(text(statement))
+            except DBAPIError as exc:assert exc.orig.sqlstate in ('42501','25006','55000')
+            else:raise AssertionError('event evidence mutation allowed')
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE sync_state SET status='error' WHERE dataset='calendar'")
+    later=dt.datetime.now(dt.timezone.utc)
+    failed_plan=event_plan(path,isin,now=later)
+    failed=apply_event_plan(ingest,failed_plan,validate_event_plan(failed_plan,now=later),now=later)
+    assert failed['inserted_observations']==0 and failed['coverage']['calendar']=='failed'
+    current=owner_event_search(auth,owner_token,dict(query,category=None,limit=20))
+    assert len(current['observations'])==3 and current['coverage']['calendar']=='failed'
+    print('GB-01-08 EVENT PASS: actual PG raw evidence, replay, owner isolation, category/date filters, immutable roles, failure coverage',flush=True)
