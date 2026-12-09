@@ -10,6 +10,13 @@ import json
 import re
 import sys
 from kotak_readonly import request,NeoError,number,text_field,secret
+from gb_backend.execution import order_intents as _terms
+
+
+def _checked_term(parser,value,**options):
+    try:return parser(value,**options)
+    except _terms.ExecutionTermsError as exc:raise NeoError(str(exc)) from None
+
 
 BASE="https://api.groww.in/v1"
 SEGMENTS=("CASH","FNO")
@@ -145,31 +152,16 @@ def trades(session,headers,order_rows,orders_complete):
 EXACT_TRADE_PAGES=8
 
 def _order_id(value):
-    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):
-        raise NeoError("invalid_order_id")
-    return value
+    return _checked_term(_terms.execution_order_id,value)
 
 def _order_reference(value):
-    if (not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{6,18}[A-Za-z0-9]",value)
-            or value.count("-")>2):
-        raise NeoError("invalid_order_reference")
-    return value
+    return _checked_term(_terms.execution_reference,value)
 
 def _exact_qty(value,*,positive=False):
-    if type(value) is int:n=value
-    elif isinstance(value,str) and re.fullmatch(r"[0-9]{1,9}",value):n=int(value)
-    else:raise NeoError("invalid_execution_quantity")
-    if not (int(positive)<=n<=999999999):raise NeoError("invalid_execution_quantity")
-    return n
+    return _checked_term(_terms.execution_quantity,value,positive=positive)
 
 def _exact_price(value):
-    if type(value) not in (str,int,float,Decimal):raise NeoError("invalid_execution_price")
-    try:n=Decimal(str(value))
-    except InvalidOperation:raise NeoError("invalid_execution_price") from None
-    if (not n.is_finite() or n<=0 or n>=Decimal("100000000000000")
-            or n.as_tuple().exponent < -6):
-        raise NeoError("invalid_execution_price")
-    return n
+    return _checked_term(_terms.execution_price,value)
 
 def _execution_time(value):
     try:
@@ -181,27 +173,8 @@ def _execution_time(value):
         raise NeoError("invalid_execution_timestamp") from None
 
 def execution_binding(expected):
-    """Canonical immutable terms for a previously assigned broker order."""
-    required={"reference","order_id","symbol","exchange","segment","product",
-              "side","quantity","limit_price","session_day"}
-    if not isinstance(expected,dict) or set(expected)!=required:
-        raise NeoError("invalid_execution_binding")
-    ref=_order_reference(expected["reference"]);oid=_order_id(expected["order_id"])
-    seg=expected["segment"];ex=expected["exchange"];side=expected["side"];prod=expected["product"]
-    symbol=expected["symbol"]
-    if (seg not in SEGMENTS or ex not in ("NSE","BSE") or side not in ("buy","sell")
-            or prod not in (("CNC","MIS") if seg=="CASH" else ("MIS","NRML"))
-            or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._-]{0,127}",symbol)):
-        raise NeoError("invalid_execution_binding")
-    qty=_exact_qty(expected["quantity"],positive=True)
-    limit=_exact_price(expected["limit_price"])
-    try:
-        day=dt.date.fromisoformat(expected["session_day"])
-        if day.isoformat()!=expected["session_day"]:raise ValueError()
-    except (ValueError,TypeError):raise NeoError("invalid_execution_day") from None
-    return dict(reference=ref,order_id=oid,symbol=symbol,exchange=ex,segment=seg,
-                product=prod,side=side,quantity=qty,limit_price=format(limit.normalize(),"f"),
-                session_day=day.isoformat())
+    """Translate canonical execution-validation failures to the API error type."""
+    return _checked_term(_terms.execution_binding,expected)
 
 
 def read_order_execution(session,token,expected_ucc,expected,*,clock=None):

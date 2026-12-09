@@ -4,6 +4,8 @@ import time
 from threading import Lock
 from desk_auth import Denied,digest
 from hashlib import sha256
+from types import MappingProxyType
+from uuid import UUID
 
 TTL=900
 COOLDOWN=30
@@ -18,6 +20,15 @@ class Entry:
     headers: dict
     expires: float
     next_fetch: float
+    account_verified: bool = False
+
+@dataclass(frozen=True,repr=False)
+class VerifiedWorkerLease:
+    """Short-lived session copy for a trusted host, not an execution permit."""
+    base: str
+    headers: MappingProxyType
+    expires: float
+    _entry: Entry
 
 class KotakSessions:
     def __init__(self,clock=time.monotonic):
@@ -53,7 +64,7 @@ class KotakSessions:
             marker=self.expired_auto.pop(k,None)
             return marker is not None and marker[0]==sha256(envelope).digest()
 
-    def put(self,token,account,owner,envelope,base,headers,*,auto=False):
+    def put(self,token,account,owner,envelope,base,headers,*,auto=False,account_verified=False):
         with self.lock:
             now=self.clock()
             self.prune(now)
@@ -62,10 +73,15 @@ class KotakSessions:
             self.expired_auto.pop(self.auto_key(owner,account),None)
             if len(self.entries)>=CAPACITY:
                 del self.entries[min(self.entries,key=lambda x:self.entries[x].expires)]
-            self.entries[k]=Entry(owner,sha256(envelope).digest(),base,dict(headers),now+TTL,now+COOLDOWN)
+            self.entries[k]=Entry(owner,sha256(envelope).digest(),base,dict(headers),now+TTL,now+COOLDOWN,
+                                  account_verified is True)
 
     def auto_remaining(self,owner,account,envelope):
-        """Status only, after caller authenticates owner and reads current envelope."""
+        status=self.auto_status(owner,account,envelope)
+        return None if status is None else status[0]
+
+    def auto_status(self,owner,account,envelope):
+        """Only lifetime and identity evidence; never return session material."""
         with self.lock:
             now=self.clock()
             self.prune(now)
@@ -78,7 +94,7 @@ class KotakSessions:
             if v.credential!=sha256(envelope).digest():
                 del self.entries[k]
                 return None
-            return max(0,int(v.expires-now))
+            return max(0,int(v.expires-now)),v.account_verified
 
     def take(self,token,account,owner,envelope):
         with self.lock:
@@ -93,6 +109,39 @@ class KotakSessions:
             if now<v.next_fetch:raise Denied("rate_limited")
             v.next_fetch=now+COOLDOWN
             return v
+
+    def _verified_worker_entry(self,owner,account,envelope):
+        if not isinstance(owner,UUID) or not isinstance(account,UUID) or not isinstance(envelope,bytes):
+            raise Denied("kotak_session_required")
+        v=self.entries.get(self.auto_key(owner,account))
+        if (v is None or v.owner!=owner or v.credential!=sha256(envelope).digest()
+                or v.account_verified is not True):
+            raise Denied("kotak_session_required")
+        return v
+
+    def borrow_verified_worker(self,owner,account,envelope):
+        """Host-only: borrow an already verified opt-in auto session.
+
+        Does not log in, extend expiry, fall back to a browser session or
+        grant live authorization. Use the shared fetch lock around broker I/O.
+        Recheck the lease and current profile after a read and immediately
+        before any independently authorized mutation.
+        """
+        with self.lock:
+            now=self.clock()
+            self.prune(now)
+            v=self._verified_worker_entry(owner,account,envelope)
+            if now<v.next_fetch:raise Denied("rate_limited")
+            v.next_fetch=now+COOLDOWN
+            return VerifiedWorkerLease(v.base,MappingProxyType(dict(v.headers)),v.expires,v)
+
+    def verified_worker_valid(self,owner,account,envelope,lease):
+        """Reject discarded, superseded, expired or rotated session leases."""
+        if not isinstance(lease,VerifiedWorkerLease):return False
+        with self.lock:
+            self.prune(self.clock())
+            try:return self._verified_worker_entry(owner,account,envelope) is lease._entry
+            except Denied:return False
 
     def valid(self,token,account,entry):
         with self.lock:

@@ -9,10 +9,11 @@ broker certification must precede any future real dispatch.
 """
 from datetime import datetime
 from decimal import Decimal, localcontext
+from types import MappingProxyType,SimpleNamespace
 from uuid import UUID,uuid4
 from desk_auth import Denied
 from groww_paper_candles import IST
-from groww_readonly import execution_binding
+from .order_intents import execution_binding
 from .execution_safety import describe,policy_blockers
 from .pg_order_lifecycle import q,read_live_attempt
 
@@ -96,13 +97,14 @@ def dispatch_state(c,owner,attempt_id):
                 execution_eligible=False,live_orders_enabled=False)
 
 
-def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
+def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None,pass_claim=False):
     """Trusted coordinator, caller must independently authorize any transport.
 
     The database transaction commits the claim before the single adapter call.
     Exceptions or process death after claim are ambiguous forever. A subsequent
     read-only reconciliation may resolve actual fills; never retry the POST.
     No callback receives a database transaction or browser-controlled terms.
+    Claim-aware adapters receive only the just-committed claim, not a replay.
     """
     claim_id=uuid4()
     with workspace(owner) as c:
@@ -110,7 +112,9 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
         if authorize is not None:authorize(c,now)
         attempt=claim_dispatch(c,owner,attempt_id,claim_id,now)
     try:
-        ack=normalize_ack(attempt["terms"],submit(owner,attempt["account_id"],attempt["terms"]))
+        args=(owner,attempt["account_id"],attempt["terms"])
+        response=submit(*args,claim_id) if pass_claim is True else submit(*args)
+        ack=normalize_ack(attempt["terms"],response)
     except Exception:
         ack=None
     with workspace(owner) as c:
@@ -118,12 +122,25 @@ def _dispatch_once(workspace,owner,attempt_id,submit,clock,*,authorize=None):
         return dispatch_state(c,owner,attempt_id)
 
 
-def live_runtime_available(auth):
-    """Configuration alone cannot enable real money execution."""
-    from groww_readonly import LIVE_MUTATIONS_CERTIFIED
-    return (LIVE_MUTATIONS_CERTIFIED is True and getattr(auth,"live_execution_enabled",False) is True
-        and callable(getattr(auth,"certified_live_account_risk",None))
-        and callable(getattr(auth,"paper_warmup",None)))
+def live_runtime_available(auth,*,provider=None):
+    """No provider can borrow another provider's real-execution certificate."""
+    if (getattr(auth,"live_execution_enabled",False) is not True
+            or not callable(getattr(auth,"paper_warmup",None))):
+        return False
+    if provider not in (None,"groww","kotak"):return False
+    if provider in (None,"groww"):
+        from groww_readonly import LIVE_MUTATIONS_CERTIFIED
+        groww_ok=(LIVE_MUTATIONS_CERTIFIED is True
+            and callable(getattr(auth,"certified_live_account_risk",None)))
+        if provider=="groww" or groww_ok:return groww_ok
+    if provider in (None,"kotak"):
+        return (getattr(auth,"kotak_live_execution_enabled",False) is True
+            and getattr(auth,"kotak_execution_certified",False) is True
+            and all(callable(getattr(auth,name,None)) for name in (
+                "certified_kotak_executor_context","read_approved_kotak_strategy_terms",
+                "read_certified_kotak_exit_catalog","certify_kotak_live_attempt",
+            )))
+    return False
 
 
 def validate_certified_limit(report,account,candidate,now):
@@ -210,7 +227,7 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
     from gb_backend.workspace import shared
     from groww_readonly import submit_limit_order,cancel_limit_order
     import requests
-    if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+    if not live_runtime_available(auth,provider="groww"):raise Denied("live_mutations_disabled")
     if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
     try:
         with auth.paper_worker_workspace(owner) as c:
@@ -249,13 +266,248 @@ def _active_groww_transport(auth,owner,attempt_id,account,terms,action,report=No
     finally:shared.GROWW_FETCH_LOCK.release()
 
 
+def _saved_execution_route(c,owner,attempt_id):
+    """Resolve only the reserved execution account, never the market-data account."""
+    attempt=read_live_attempt(c,owner,attempt_id)
+    row=q(c,"""SELECT r.execution_account_id,r.route_binding,a.provider
+        FROM gb_private.strategy_runs r JOIN gb_private.broker_accounts a
+        ON a.owner_id=r.owner_id AND a.account_id=r.execution_account_id
+        WHERE r.owner_id=:u AND r.run_id=:r AND r.execution_mode='live'
+        """,u=owner,r=attempt["run_id"]).mappings().first()
+    if row is None or row["execution_account_id"]!=attempt["account_id"]:
+        raise Denied("execution_account_changed")
+    binding=row["route_binding"]
+    providers=binding.get("providers") if isinstance(binding,dict) else None
+    provider=row["provider"]
+    if (not isinstance(providers,dict) or not isinstance(provider,str)
+            or providers.get("execution_account_id")!=provider
+            or binding.get("execution_account_id")!=str(attempt["account_id"])):
+        raise Denied("execution_route_changed")
+    return attempt["account_id"],provider
+
+
+def _groww_exit_catalog():
+    from groww_instruments import download,parse
+    from gb_backend.workspace import shared
+    import requests
+
+    if not shared.GROWW_FETCH_LOCK.acquire(blocking=False):raise Denied("rate_limited")
+    try:
+        with requests.Session() as session:
+            session.trust_env=False
+            catalog,_=parse(download(session))
+            return catalog
+    finally:shared.GROWW_FETCH_LOCK.release()
+
+
+def _groww_active_adapter(auth,owner,attempt_id):
+    """Wire operations and existing provider-specific proof checks only."""
+    from .pg_order_lifecycle import require_active_live_run
+
+    def permit_cancel(c,now):
+        attempt=read_live_attempt(c,owner,attempt_id)
+        require_active_live_run(c,owner,attempt["run_id"])
+
+    def require_saved_session(c,account):
+        row=auth._chart_account(c,owner,account)
+        if row is None or row["groww_session"] is None or auth.groww_sessions.read(
+                owner,account,bytes(row["envelope"]),row["groww_session"]) is None:
+            raise Denied("connect_saved_execution_account_first")
+
+    return SimpleNamespace(clock=auth.groww_sessions.clock,require_saved_session=require_saved_session,
+        submit=lambda u,a,t,report:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
+        cancel=lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
+        permit_submit=lambda c,n,report:_authorize_reserved_submission(c,owner,attempt_id,report,n),
+        permit_cancel=permit_cancel,
+        read_preflight=lambda run,candidate:auth.read_saved_execution_preflight(owner,run,candidate),
+        prove_account_risk=lambda account,run,candidate,report:auth.certified_live_account_risk(owner,account,run,candidate,report),
+        reconcile=lambda u,run,attempt:auth.reconcile_saved_live_attempt(u,run,attempt),
+        validate_limit=validate_certified_limit,exit_catalog=_groww_exit_catalog)
+
+
+# A read-only integration or a transport implementation is not certification.
+# Adding a provider here requires a separately reviewed live adapter; the
+# user-selected route provides identity, never a way to modify this registry.
+_ACTIVE_EXECUTION_ADAPTERS=MappingProxyType({"groww":_groww_active_adapter})
+
+
+def _kotak_active_adapter(auth,owner,attempt_id):
+    """Composed Kotak port; unavailable without independent host certification.
+
+    No default configuration or public request can provide these services.
+    The saved account, exact risk/preflight and a fresh durable claim remain
+    mandatory at the actual send/modify boundary.
+    """
+    from datetime import timezone
+    from gb_backend.brokers.kotak.kotak_egress import ExecutorSession
+    from gb_backend.workspace.kotak import (cancel_claimed_kotak_order,
+        recover_kotak_saved_strategy_attempt,submit_claimed_kotak_order)
+    from .kotak_readiness import review_saved_kotak_strategy_candidate
+    from .live_reconciliation import _active_execution_provider
+    from .pg_order_lifecycle import require_active_live_run
+
+    certified_context=getattr(auth,"certified_kotak_executor_context",None)
+    approved_terms=getattr(auth,"read_approved_kotak_strategy_terms",None)
+    exit_catalog=getattr(auth,"read_certified_kotak_exit_catalog",None)
+    operator_proof=getattr(auth,"certify_kotak_live_attempt",None)
+    if (not live_runtime_available(auth,provider="kotak") or getattr(auth,"kotak_live_execution_enabled",False) is not True
+            or not all(callable(port) for port in (certified_context,approved_terms,exit_catalog,operator_proof))):
+        raise Denied("live_provider_not_certified")
+    clock=lambda:datetime.now(timezone.utc)
+
+    def checked_context(account):
+        ctx=certified_context(owner,account)
+        if (not isinstance(ctx,dict) or ctx.get("owner_id")!=owner or ctx.get("account_id")!=account
+                or ctx.get("broker_whitelist_verified") is not True or ctx.get("operator_approved") is not True
+                or not isinstance(ctx.get("lease"),ExecutorSession) or ctx["lease"]._session is not ctx.get("session")
+                or not isinstance(ctx.get("registered_ip"),str)):
+            raise Denied("kotak_executor_not_certified")
+        return ctx
+
+    def saved_account(c,run_id,*,entry=False):
+        run=require_active_live_run(c,owner,run_id,entry=entry)
+        if _active_execution_provider(c,owner,run)!="kotak":
+            raise Denied("execution_route_changed")
+        return run["execution_account_id"]
+
+    def read_preflight(run_id,candidate):
+        with auth.paper_worker_workspace(owner) as c:
+            account=saved_account(c,run_id)
+        canonical=candidate.get("contract") if isinstance(candidate,dict) else None
+        if not isinstance(canonical,dict):raise Denied("kotak_strategy_contract_mismatch")
+        terms=approved_terms(owner,account,run_id,candidate)
+        if (not isinstance(terms,dict) or terms.get("side")!=candidate.get("side")
+                or type(terms.get("quantity")) is not int or terms.get("quantity")!=candidate.get("quantity")
+                or terms.get("symbol")!=canonical.get("trading_symbol")
+                or terms.get("exchange")!=canonical.get("exchange") or terms.get("product")!="MIS"):
+            raise Denied("kotak_strategy_terms_invalid")
+        return review_saved_kotak_strategy_candidate(auth,owner,run_id,canonical_contract=canonical,
+            terms=terms,clock=clock)
+
+    def validate_limit(report,account,candidate,now):
+        evidence=report.get("preflight") if isinstance(report,dict) else None
+        risk=report.get("risk") if isinstance(report,dict) else None
+        if (not isinstance(evidence,dict) or not isinstance(risk,dict) or risk.get("blockers")!=[]
+                or report.get("state")!="review_passed" or report.get("account_id")!=str(account)
+                or report.get("execution_eligible") is not False
+                or report.get("account_risk_verified") is not True
+                or evidence.get("side")!=candidate.get("side") or type(evidence.get("quantity")) is not int
+                or evidence.get("quantity")!=candidate.get("quantity")):
+            raise Denied("execution_preflight_not_certified")
+        try:
+            stamp=datetime.fromisoformat(report["observed_at"])
+            price=Decimal(evidence["limit_price"])
+        except (KeyError,TypeError,ValueError,ArithmeticError):
+            raise Denied("execution_preflight_stale") from None
+        if stamp.utcoffset() is None or not 0<=(now-stamp).total_seconds()<=5:
+            raise Denied("execution_preflight_stale")
+        if not price.is_finite() or not 0<price<=Decimal("1e20"):raise Denied("execution_limit_invalid")
+        return dict(account_id=str(account),contract=candidate["contract"],side=candidate["side"],
+            quantity=candidate["quantity"],limit_price=format(price,"f"),observed_at=stamp,
+            **({"product":candidate["product"]} if "product" in candidate else {}))
+
+    def prove_account_risk(account,run,candidate,report):
+        return (isinstance(report,dict) and report.get("account_id")==str(account)
+            and report.get("run_id")==str(run) and report.get("execution_eligible") is False
+            and isinstance(report.get("risk"),dict) and report["risk"].get("blockers")==[]
+            and isinstance(report.get("account_risk_digest"),str))
+
+    def lookup_attempt(c,*,entry=False):
+        if not isinstance(attempt_id,UUID):raise Denied("execution_attempt_unavailable")
+        row=read_live_attempt(c,owner,attempt_id)
+        account=saved_account(c,row["run_id"],entry=entry and row["event_index"]==0)
+        if row["account_id"]!=account:raise Denied("execution_account_changed")
+        return row
+
+    def permit_submit(c,now,report):
+        row=lookup_attempt(c,entry=True)
+        terms=row["terms"];candidate=dict(contract=row["contract"],side=terms["side"],quantity=terms["quantity"])
+        if Decimal(validate_limit(report,row["account_id"],candidate,now)["limit_price"])!=Decimal(terms["limit_price"]):
+            raise Denied("execution_limit_changed")
+
+    def submit_after_claim(u,account,terms,report,claim_id):
+        if u!=owner:raise Denied("execution_account_changed")
+        with auth.paper_worker_workspace(owner) as c:row=lookup_attempt(c,entry=True)
+        if row["account_id"]!=account:raise Denied("execution_account_changed")
+        ctx=checked_context(account)
+        return submit_claimed_kotak_order(auth,owner,row["run_id"],attempt_id,account,terms,report,claim_id,
+            session=ctx["session"],lease=ctx["lease"],registered_ip=ctx["registered_ip"],clock=clock)
+
+    def permit_cancel(c,now):
+        lookup_attempt(c)
+
+    def cancel_after_claim(u,account,terms,claim_id):
+        if u!=owner:raise Denied("execution_account_changed")
+        with auth.paper_worker_workspace(owner) as c:row=lookup_attempt(c)
+        if row["account_id"]!=account:raise Denied("execution_account_changed")
+        ctx=checked_context(account)
+        contracts=ctx.get("contract_mappings")
+        mapping=(contracts.get((terms.get("exchange"),terms.get("symbol")))
+                 if isinstance(contracts,dict) and isinstance(terms,dict) else None)
+        if not isinstance(mapping,dict):
+            raise Denied("kotak_cancel_binding_unverified")
+        return cancel_claimed_kotak_order(auth,owner,row["run_id"],attempt_id,account,terms,claim_id,
+            session=ctx["session"],lease=ctx["lease"],registered_ip=ctx["registered_ip"],mapping=mapping,clock=clock)
+
+    def reconcile(u,run,attempt):
+        if u!=owner:raise Denied("execution_account_changed")
+        return recover_kotak_saved_strategy_attempt(auth,owner,run,attempt,clock=clock)
+
+    return SimpleNamespace(clock=clock,require_saved_session=lambda c,account:checked_context(account),
+        read_preflight=read_preflight,validate_limit=validate_limit,prove_account_risk=prove_account_risk,
+        permit_submit=permit_submit,permit_cancel=permit_cancel,reconcile=reconcile,
+        submit_after_claim=submit_after_claim,cancel_after_claim=cancel_after_claim,
+        exit_catalog=lambda:exit_catalog(owner))
+
+
+def active_execution_adapter(auth,owner,provider,*,attempt_id=None):
+    """Use the closed registry for both strategy supervision and requests.
+
+    The caller must derive the provider from a validated saved run/attempt,
+    never request parameters. Lookup does not itself grant Live permission.
+    """
+    if not isinstance(provider,str) or not live_runtime_available(auth,provider=provider):
+        raise Denied("live_provider_not_certified")
+    factory=_ACTIVE_EXECUTION_ADAPTERS.get(provider)
+    if factory is None and provider=="kotak":
+        factory=_kotak_active_adapter
+    if factory is None:raise Denied("live_provider_not_certified")
+    return factory(auth,owner,attempt_id)
+
+
+def _select_active_execution_adapter(auth,owner,attempt_id):
+    with auth.paper_worker_workspace(owner) as c:
+        route=_saved_execution_route(c,owner,attempt_id)
+    return route,active_execution_adapter(auth,owner,route[1],attempt_id=attempt_id)
+
+
+def _require_same_execution_route(c,owner,attempt_id,route):
+    if _saved_execution_route(c,owner,attempt_id)!=route:
+        raise Denied("execution_route_changed")
+
+
 def submit_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,report=None):
-    """Active-run dispatch through the existing one-shot journal."""
+    """One durable submit lifecycle for the selected execution adapter."""
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
-    return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"submit",report),
-        auth.groww_sessions.clock,authorize=lambda c,n:_authorize_reserved_submission(c,owner,attempt_id,report,n))
+    route,adapter=_select_active_execution_adapter(auth,owner,attempt_id)
+
+    def authorize(c,now):
+        _require_same_execution_route(c,owner,attempt_id,route)
+        adapter.permit_submit(c,now,report)
+
+    def submit(u,a,t):
+        if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+        return adapter.submit(u,a,t,report)
+
+    send_claimed=getattr(adapter,"submit_after_claim",None)
+    if callable(send_claimed):
+        def submit_claimed(u,a,t,claim_id):
+            if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+            return send_claimed(u,a,t,report,claim_id)
+        return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,submit_claimed,adapter.clock,
+            authorize=authorize,pass_claim=True)
+    return _dispatch_once(auth.paper_worker_workspace,owner,attempt_id,submit,adapter.clock,authorize=authorize)
 
 
 def _write_cancel_journal(c,owner,run_id,prior,updated):
@@ -349,7 +601,7 @@ def read_cancel_state(c,owner,attempt_id):
     return cancel_projection(record,bound["version"],bound["observation"])
 
 
-def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",authorize=None):
+def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",authorize=None,pass_claim=False):
     """Commit the cancellation claim before one adapter call; never resend."""
     claim_id=uuid4()
     with workspace(owner) as c:
@@ -357,7 +609,9 @@ def _cancel_once(workspace,owner,attempt_id,cancel,clock,*,purpose="cancel",auth
         if authorize is not None:authorize(c,now)
         bound=claim_cancel(c,owner,attempt_id,claim_id,now,purpose=purpose)
     try:
-        ack=normalize_ack(bound["terms"],cancel(owner,bound["account_id"],bound["terms"]))
+        args=(owner,bound["account_id"],bound["terms"])
+        response=cancel(*args,claim_id) if pass_claim is True else cancel(*args)
+        ack=normalize_ack(bound["terms"],response)
         if ack["order_id"]!=bound["terms"]["order_id"]:raise ValueError("wrong cancellation order")
     except Exception:
         ack=None
@@ -370,10 +624,22 @@ def cancel_reserved_live_attempt(auth=None,owner=None,attempt_id=None,*unused,pu
     """Cancel only an active run's observed open order."""
     if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
     if unused or not isinstance(owner,UUID) or not isinstance(attempt_id,UUID):raise ValueError("trusted live attempt required")
-    from .pg_order_lifecycle import require_active_live_run
+    route,adapter=_select_active_execution_adapter(auth,owner,attempt_id)
+
     def authorize(c,now):
-        attempt=read_live_attempt(c,owner,attempt_id)
-        require_active_live_run(c,owner,attempt["run_id"])
-    return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,
-        lambda u,a,t:_active_groww_transport(auth,u,attempt_id,a,t,"cancel"),
-        auth.groww_sessions.clock,purpose=purpose,authorize=authorize)
+        _require_same_execution_route(c,owner,attempt_id,route)
+        adapter.permit_cancel(c,now)
+
+    def cancel(u,a,t):
+        if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+        return adapter.cancel(u,a,t)
+
+    cancel_claimed=getattr(adapter,"cancel_after_claim",None)
+    if callable(cancel_claimed):
+        def send_claimed(u,a,t,claim_id):
+            if u!=owner or a!=route[0]:raise Denied("execution_account_changed")
+            return cancel_claimed(u,a,t,claim_id)
+        return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,send_claimed,adapter.clock,
+            purpose=purpose,authorize=authorize,pass_claim=True)
+    return _cancel_once(auth.paper_worker_workspace,owner,attempt_id,cancel,adapter.clock,
+        purpose=purpose,authorize=authorize)

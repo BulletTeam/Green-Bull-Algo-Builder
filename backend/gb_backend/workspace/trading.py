@@ -221,8 +221,8 @@ class TradingMixin:
     def start_live_template(self,token,b):
         """Explicit authenticated start; never convert a Paper run to Live."""
         from uuid import uuid4
-        from gb_backend.execution.live_dispatch import live_runtime_available
-        from gb_backend.execution.live_reconciliation import register_saved_live_supervisor
+        from gb_backend.execution.live_dispatch import active_execution_adapter,live_runtime_available
+        from gb_backend.execution.live_reconciliation import _active_execution_provider,register_saved_live_supervisor
         if b.get("confirm_live") is not True:raise Denied("explicit_live_confirmation_required")
         if not live_runtime_available(self):raise Denied("live_mutations_disabled")
         if b["source_id"]!=b["strategy_id"]:raise Denied("not_found")
@@ -237,10 +237,11 @@ class TradingMixin:
             if policy is None or any(policy[k] is None for k in ("max_quantity","max_gross",*LIVE_RISK_FIELDS)):
                 raise Denied("account_risk_limits_unconfigured")
             if policy["emergency_latched"]:raise Denied("emergency_latched")
-            row=self._chart_account(c,owner,mid)
-            if row is None or row["groww_session"] is None or self.groww_sessions.read(
-                owner,mid,bytes(row["envelope"]),row["groww_session"]) is None:
-                raise Denied("connect_saved_execution_account_first")
+            provider=_active_execution_provider(c,owner,{"execution_account_id":mid,"route_binding":route})
+            adapter=active_execution_adapter(self,owner,provider)
+            session_check=getattr(adapter,"require_saved_session",None)
+            if not callable(session_check):raise Denied("live_provider_not_certified")
+            session_check(c,mid)
         rid=uuid4()
         try:
             register_saved_live_supervisor(self,owner,rid,strategy_id=uid(b["strategy_id"]),

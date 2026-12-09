@@ -13,9 +13,22 @@ import re
 from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from kotak_readonly import NeoError, request, secret, base_url
-from groww_readonly import execution_binding, _order_id, _exact_qty, _exact_price
+from kotak_readonly import NeoError, request, secret, base_url, documented_empty
+from gb_backend.execution import order_intents as _terms
 from gb_backend.execution.order_intents import reduce_execution_transition
+
+
+def _api_term(parser):
+    def parse(value,**options):
+        try:return parser(value,**options)
+        except _terms.ExecutionTermsError as exc:raise NeoError(str(exc)) from None
+    return parse
+
+
+execution_binding=_api_term(_terms.execution_binding)
+_order_id=_api_term(_terms.execution_order_id)
+_exact_qty=_api_term(_terms.execution_quantity)
+_exact_price=_api_term(_terms.execution_price)
 
 IST=ZoneInfo("Asia/Kolkata")
 DHAN="https://api.dhan.co/v2"
@@ -236,7 +249,13 @@ class NativeExecution:
             rows=_rows(_data(request(self.session,"GET",UPSTOX+"/v2/order/trades",self.headers,
                 params={"order_id":oid}),"upstox"))
         else:
-            rows=_rows(_data(request(self.session,"GET",self.base+"/quick/user/trades",self.headers),"kotak"))
+            report=request(self.session,"GET",self.base+"/quick/user/trades",self.headers)
+            # Kotak can report an empty trade book as 5203. This is only
+            # absence of trade rows: recover() still requires a stable matching
+            # order and checks its filled quantity against these rows.
+            if isinstance(report,dict) and documented_empty(report,"trades"):
+                return []
+            rows=_rows(_data(report,"kotak"))
             rows=[r for r in rows if r.get("nOrdNo")==oid]
         result=[];seen=set()
         if len(rows)>400:raise NeoError("native_fill_capacity")
