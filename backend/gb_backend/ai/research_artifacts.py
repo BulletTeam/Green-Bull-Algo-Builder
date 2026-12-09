@@ -3,7 +3,7 @@ import csv
 import io
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from .lab_layout import ident, label, selection, member
 from .lab_analytics import number, scenario_compare
@@ -57,6 +57,20 @@ def _daily_receipt(receipt):
     bars=report.get("bars")
     if not isinstance(bars,list) or not bars:raise ValueError("daily report observations required")
     metrics=summarize(bars)
+    # Cross-tool formulas rely on the actual acquisition stamp and exact
+    # reported count. A valid digest alone does not certify these fields.
+    for bar in bars:
+        stamp=bar.get("fetched_at")
+        try:
+            acquired=datetime.fromisoformat(stamp.replace("Z","+00:00")) if isinstance(stamp,str) and len(stamp)<=64 else None
+        except ValueError as exc:
+            raise ValueError("invalid report acquisition timestamp") from exc
+        if acquired is None or acquired.utcoffset() is None:
+            raise ValueError("invalid report acquisition timestamp")
+        volume=bar.get("volume")
+        if volume is not None:
+            if type(volume) not in (str,int) or not re.fullmatch(r"[0-9]{1,19}",str(volume)) or int(volume)>9223372036854775807:
+                raise ValueError("invalid report volume")
     if report.get("as_of")!=bars[-1]["day"]:raise ValueError("research receipt observation scope mismatch")
     return report_id,digest,report,metrics
 
