@@ -251,4 +251,46 @@ def exercise_derivatives(pools,root):
                 assert c.post(base+"/catalog",json=dict(catalog_scope(),security_id="13")).status_code==400
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("A3 EXACT PAIR PASS: canonical archive, authenticated synthetic/straddle, missing spot, selected OI and descriptive parity",flush=True)
+    exercise_dhan_option_receipts(pools)
     print("DERIVATIVE ARCHIVE PASS: exact provider identities, immutable revisions, null/OI provenance, bounded reads and owner authorization",flush=True)
+
+
+
+def exercise_dhan_option_receipts(pools):
+    """Durable SQL proof for exact option-master append and as-of contracts."""
+    from test_derivative_archive import OptionStoreTests
+
+    fixture=OptionStoreTests()
+    fixture.setUp()
+    try:
+        ingest,read=pools["ingest"],pools["reader"]
+        latest=fixture.plan
+        series=fixture.series["series_id"]
+        first=deepcopy(latest)
+        first["scope"]["option_contract_evidence"]=fixture.entries[:1]
+        replacement=deepcopy(latest)
+        replacement["scope"]["option_contract_evidence"]=fixture.entries[1:]
+
+        def apply(plan):
+            return store.apply_plan(ingest,plan,plans.verify_plan(plan)["sha256"])
+
+        assert apply(first)["state"]=="imported"
+        reject(lambda:apply(replacement))
+        with read.transaction() as c:
+            n=c.execute(text("""SELECT count(*) FROM gb_market.derivative_batches
+                               WHERE series_id=:id"""),{"id":series}).scalar_one()
+            assert n==1,"rejected revision left a receipt"
+        assert apply(latest)["state"]=="imported"
+        assert apply(latest)["state"]=="already_imported"
+        first_instant=fixture.entries[0]["evidence"]["source"]["observed_at"]
+        old=reader.inspect(read,dict(series_id=series,first=FIRST,last=LAST,as_of=first_instant))
+        new=reader.inspect(read,dict(series_id=series,first=FIRST,last=LAST,as_of=None))
+        for receipt,expected in ((old,[65]),(new,[65,75])):
+            option=receipt["option_contract_evidence"]
+            verify_receipt(receipt)
+            assert option["state"]=="provider_master_observed"
+            assert [r["evidence"]["lot_size"] for r in option["items"]]==expected
+            assert not option["exchange_verified"] and not option["execution_eligible"]
+        print("DHAN EXACT OPTION RECEIPTS PASS: rejected replacement, idempotence and as-of lot evidence",flush=True)
+    finally:
+        fixture.doCleanups()
