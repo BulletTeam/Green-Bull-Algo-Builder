@@ -124,5 +124,60 @@ class Tests(unittest.TestCase):
             self.assertEqual(inventory(self.path)['tables']['bars'], 1)
 
 
+
+class ProvisionEvidenceTests(unittest.TestCase):
+    def _provision_rejected(self, *, split=None, standby=None, wrong_group=False, error):
+        from contextlib import nullcontext
+        from gb_backend.database import pg_provision as provision
+        heads=provision.DATABASES
+        calls=[]
+        def connect(*, dbname, **kwargs):
+            conn=Mock()
+            def execute(statement,*args):
+                calls.append((dbname,str(statement)))
+                output=Mock()
+                if "pg_control_system" in str(statement):
+                    output.fetchone.return_value=("gb_admin",dbname,42 if dbname==split else 41,
+                                                   dbname==standby,"on" if dbname==standby else "off")
+                elif statement=="SELECT current_user,current_database()":
+                    output.fetchone.return_value=("gb_admin",dbname)
+                elif "alembic_version" in str(statement):
+                    output.fetchall.return_value=[(heads[dbname],)]
+                elif "SELECT rolsuper" in str(statement):
+                    output.fetchone.return_value=(True,)
+                elif "SELECT rolname" in str(statement):
+                    output.fetchall.return_value=[]
+                elif "SELECT rolcanlogin" in str(statement):
+                    output.fetchone.return_value=(wrong_group,False,False,False,False,False)
+                return output
+            conn.execute.side_effect=execute
+            return nullcontext(conn)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(provision.psycopg,"connect",side_effect=connect), \
+                patch.object(provision,"LocalVault",side_effect=RuntimeError("fixture stopped before touching vault")) as vault:
+            with self.assertRaisesRegex(RuntimeError,error):
+                provision.provision(Path(tmp),"disposable-fixture")
+            vault.assert_not_called()
+        self.assertFalse(any(s.startswith("CREATE ROLE") for _,s in calls))
+
+    def test_wrong_cluster_primary_is_not_provisioned(self):
+        for name in ("gb_market","postgres"):
+            with self.subTest(database=name):
+                self._provision_rejected(split=name,error="PostgreSQL cluster mismatch")
+
+    def test_read_only_target_is_not_provisioned(self):
+        self._provision_rejected(standby="gb_market",error="Writable PostgreSQL primary required")
+
+    def test_group_contract_is_checked_before_creating_vault(self):
+        self._provision_rejected(wrong_group=True,error="Unexpected group role")
+
+    def test_vault_passwords_must_be_distinct_per_service(self):
+        from gb_backend.database import pg_provision as provision
+        vault=Mock()
+        invalid=dict.fromkeys(provision.SERVICES,"a"*48)
+        vault.load.return_value=dict(version=1,port=5433,passwords=invalid)
+        with self.assertRaisesRegex(ValueError,"distinct service credentials"):
+            provision.credentials(vault,5433)
+
 if __name__ == '__main__':
     unittest.main()

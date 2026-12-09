@@ -117,17 +117,29 @@ class Tests(unittest.TestCase):
                 rev = HEADS['core' if db == 'gb_core' else 'market']
                 membership = [(group, False, False, False, False, False, False)]
                 identity = (db, login, login, None, True, True, False, False, False, False, False)
-                def connection(row=identity, roles=membership, revision=rev):
+                expected_grants=(True,True,False,False,False,False,False)
+                def connection(row=identity, roles=membership, revision=rev, grants=expected_grants):
                     from unittest.mock import MagicMock
                     conn = MagicMock()
                     cur = conn.cursor.return_value.__enter__.return_value
-                    cur.fetchone.return_value = row
+                    cur.fetchone.side_effect = [row, grants]
                     cur.fetchall.side_effect = [roles, [(revision,)]]
                     return conn, cur
                 conn, cur = connection()
                 checkout(conn, None, None)
                 conn.rollback.assert_called_once()
                 self.assertIn(call('SELECT version_num FROM public.alembic_version'), cur.execute.call_args_list)
+                (grant_call,)=[q for q in cur.execute.call_args_list if 'has_database_privilege' in q.args[0]]
+                self.assertEqual(grant_call.args[1],(group,'gb_market' if db=='gb_core' else 'gb_core'))
+                self.assertIn('has_table_privilege',grant_call.args[0])
+                for n,expected in enumerate(expected_grants):
+                    with self.subTest(privilege=n):
+                        grants=expected_grants[:n]+(not expected,)+expected_grants[n+1:]
+                        conn,_=connection(grants=grants)
+                        with self.assertRaisesRegex(DisconnectionError,"Unexpected runtime privilege"):
+                            checkout(conn,None,None)
+                        conn.rollback.assert_called_once()
+                        conn.commit.assert_not_called()
                 for kwargs in ({'revision': 'wrong'}, {'row': identity[:3] + ('leaked',) + identity[4:]}, {'roles': []}):
                     conn, _ = connection(**kwargs)
                     with self.assertRaises(DisconnectionError):
