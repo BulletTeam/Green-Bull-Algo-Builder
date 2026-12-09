@@ -110,3 +110,24 @@ class PositionBookValidationTests(TestCase):
                     dict(evidence,bars=[dict(row,close="NaN")])):
             with self.subTest(bad=bad),self.assertRaises(ValueError):validated_close_history(bad,m)
         with self.assertRaises(ValueError):validate_book("portfolio",[m,m],book(position("A")))
+
+    def test_shared_price_contract_and_observed_interval_durations(self):
+        from gb_backend.ai.lab_layout import portfolio
+        from gb_backend.ai.portfolio_book import interval_coverage
+        m=member("A")
+        rows=[dict(day="2025-01-01",close="100"),dict(day="2025-01-03",close="110")]
+        evidence=dict(exchange="NSE",symbol="A",bars=rows)
+        self.assertEqual(portfolio([m],[evidence])["return_pct"],"10.0000")
+        for bad in (dict(evidence,live=0),dict(evidence,execution_eligible=0),
+                    *[dict(evidence,bars=[dict(rows[0],close=x)]) for x in
+                      ("1_00"," 100 ","1e00000001",True,["100"],"1"*65)]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                validated_close_history(bad,m)
+            with self.assertRaises(ValueError):portfolio([m],[bad])
+        self.assertEqual(portfolio([m],[dict(bars=rows)])["return_pct"],"10.0000")
+        coverage=interval_coverage(["2025-01-01","2025-01-03","2025-01-06"])
+        self.assertEqual(coverage,dict(first_day="2025-01-01",last_day="2025-01-06",
+            observed_intervals=2,elapsed_calendar_days=5,shortest_calendar_days=2,
+            longest_calendar_days=3,equal_duration=False))
+        self.assertIsNone(interval_coverage(["2025-01-01"])["equal_duration"])
+        with self.assertRaises(ValueError):interval_coverage(["2025-01-02","2025-01-01"])
