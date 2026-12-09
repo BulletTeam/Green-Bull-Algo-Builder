@@ -235,6 +235,43 @@ class IdentityTests(unittest.TestCase):
 
 
 class ArchivePlanTests(unittest.TestCase):
+    def test_exact_dhan_option_master_terms_flow_through_archive_plan_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'dhan.db'
+            fixture_dhan(path)
+            evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+                underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+                expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+                source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+            item=dict(endpoint="intraday",spec=dict(securityId="13",exchangeSegment="IDX_I",instrument="INDEX",interval="1"),
+                      start=FIRST,option_contract_evidence=[evidence])
+            exact,endpoint,raw=dhan_spec('intraday',securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1",oi=True)
+            stamp=epoch(FIRST,555)
+            with dhan_ingest.connect(path) as con:
+                dhan_ingest.persist_manifest_evidence(con,[item])
+                con.execute("INSERT INTO series VALUES(?,?,?)",(exact,endpoint,raw))
+                con.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (exact,stamp,10,12,9,11,2,3,0,24000,None,stamp+60))
+            cursor=None;found={}
+            for _ in range(8):
+                page,cursor=plans.read_page(path,'dhan',FIRST,LAST,cursor,today=TODAY,now=NOW)
+                if page is None:break
+                found[page['identity']['source_key']]=page
+            selected=found[exact]
+            scoped=selected["scope"]["option_contract_evidence"]
+            self.assertEqual(scoped[0]["evidence"],evidence)
+            self.assertEqual(plans.verify_plan(selected,now=NOW,today=TODAY)["observations"],1)
+            relative=next(p for p in found.values() if p["identity"]["identity_kind"]=="rolling_relative")
+            self.assertNotIn("option_contract_evidence",relative["scope"])
+            counterfeit=deepcopy(selected)
+            counterfeit["scope"]["option_contract_evidence"][0]["evidence"]["lot_size"]=1
+            with self.assertRaisesRegex(ValueError,"digest"):
+                plans.verify_plan(counterfeit,now=NOW,today=TODAY)
+            mismatch=deepcopy(selected)
+            mismatch["observations"][0]["observed_strike"]="24100.00000000"
+            with self.assertRaisesRegex(ValueError,"strike"):
+                plans.verify_plan(mismatch,now=NOW,today=TODAY)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
     def tearDown(self):self.temp.cleanup()
