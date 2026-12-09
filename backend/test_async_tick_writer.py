@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from async_tick_writer import AsyncTickWriter, WriterError
 from tick_journal import TickJournal
 from test_tick_journal import tick
@@ -74,3 +74,49 @@ class Tests(unittest.TestCase):
                 w.lifecycle(2,'attempt_ended');w.finish(2)
                 self.assertEqual(len(events(p)),7)
             finally:w.close()
+
+    def test_finish_seals_queue_at_the_same_instant_as_the_marker(self):
+        queued=Event();release=Event()
+        class PausedFinish(AsyncTickWriter):
+            def _submit(self,kind,payload,n):
+                super()._submit(kind,payload,n)
+                if kind=="finish":
+                    queued.set()
+                    if not release.wait(3):raise RuntimeError("fixture finish wait timeout")
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"ticks.db";writer=PausedFinish(p)
+            errors=[]
+            def finish():
+                try:writer.finish(1)
+                except Exception as exc:errors.append(exc)
+            writer.lifecycle(1,"attempt_started");writer.lifecycle(1,"authenticated")
+            writer.lifecycle(1,"attempt_ended")
+            thread=Thread(target=finish);thread.start()
+            try:
+                self.assertTrue(queued.wait(2))
+                with self.assertRaisesRegex(WriterError,"writer_closed"):
+                    writer.ticks([tick()])
+            finally:
+                release.set()
+                thread.join(3)
+                writer.close()
+            self.assertFalse(errors)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(writer.metrics()["complete"])
+            self.assertEqual(writer.metrics()["pending_events"],0)
+            self.assertEqual([k for k,_ in events(p)],[
+                "attempt_started","authenticated","attempt_ended","probe_finished"])
+
+    def test_invalid_wait_is_rejected_without_closing_writer(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"ticks.db";writer=AsyncTickWriter(p)
+            try:
+                with self.assertRaisesRegex(ValueError,"invalid writer timeout"):
+                    writer.close(timeout=-1)
+                self.assertIsNone(writer.metrics()["error"])
+                with self.assertRaisesRegex(ValueError,"invalid writer timeout"):
+                    writer.finish(1,timeout=float("nan"))
+                writer.lifecycle(1,"attempt_started");writer.lifecycle(1,"attempt_ended")
+                writer.finish(1)
+                self.assertTrue(writer.metrics()["complete"])
+            finally:writer.close()
