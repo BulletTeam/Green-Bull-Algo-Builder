@@ -128,3 +128,29 @@ class Tests(unittest.TestCase):
         m=d.metrics()["s"]
         self.assertIsNone(m["error"])
         self.assertEqual((m["discarded"],m["pending"]),(1,0))
+
+    def test_regressed_feed_receipt_does_not_reach_evaluation_lane(self):
+        key=FeedKey(uuid4(),uuid4(),'kotak')
+        revision='a'*64
+        registry=DedicatedFeedRegistry()
+        self.addCleanup(registry.close)
+        seen=[]
+        completed=Event()
+        rejected=[]
+        def runner(ctx):
+            gen=ctx.connected()
+            receipt=monotonic_ns()
+            ctx.publish(gen,[tick('101')],receipt)
+            try:
+                ctx.publish(gen,[tick('99')],receipt-1000)
+            except Exception as exc:
+                rejected.append(str(exc))
+            ctx.publish(gen,[tick('102')],monotonic_ns())
+            completed.set()
+            ctx.cancel.wait(3)
+        self.assertTrue(registry.start(key,revision,runner,strategy_handlers={'fixture':seen.extend}))
+        self.assertTrue(completed.wait(2))
+        self.assertTrue(until(lambda:any(row['ltp']=='102' for row in seen)))
+        self.assertEqual(rejected,['local_feed_receipt_regressed'])
+        self.assertEqual([row['ltp'] for row in seen],['101','102'])
+        self.assertTrue(all(row['execution_eligible'] is False for row in seen))
