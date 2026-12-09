@@ -240,30 +240,18 @@ def validate(layout):
     return dict(active=layout["active"],labs=result)
 
 def _portfolio_histories(members,results):
-    """Reject ambiguous stored price evidence before aligning a basket."""
+    """Use the same strict bounded price validator as position and benchmark research."""
+    from .portfolio_book import validated_close_history
     if not isinstance(results,list) or len(members)!=len(results):
         raise ValueError("portfolio evidence mismatch")
     histories=[]
     for member,result in zip(members,results):
-        if not isinstance(result,dict) or not isinstance(result.get("bars"),list):
-            raise ValueError("invalid portfolio evidence")
-        # Internally filtered benchmark histories contain bars only; when
-        # identity metadata is supplied, it must match the selected member.
-        if any(k in result and result[k]!=member[k] for k in ("exchange","symbol")):
-            raise ValueError("portfolio evidence identity mismatch")
-        if any(k in result and result[k] is not None and result[k] is not False for k in ("live","execution_eligible")):
-            raise ValueError("invalid portfolio evidence scope")
-        history={};last=None
-        for row in result["bars"]:
-            try:
-                day=row["day"];parsed=date.fromisoformat(day)
-                close=Decimal(str(row["close"]))
-            except (KeyError,TypeError,ValueError,InvalidOperation):
-                raise ValueError("invalid stored price evidence") from None
-            if parsed.isoformat()!=day or (last is not None and day<=last) or not close.is_finite() or not Decimal("0.00000001")<=close<Decimal("1e12"):
-                raise ValueError("invalid stored price evidence")
-            history[day]=close;last=day
-        histories.append(history)
+        if not isinstance(result,dict):raise ValueError("invalid portfolio evidence")
+        # Internal filtered benchmark rows omit metadata; supplied identity
+        # always wins and must agree with the requested member.
+        scoped=dict(exchange=member["exchange"],symbol=member["symbol"])
+        scoped.update(result)
+        histories.append(validated_close_history(scoped,member))
     return histories
 
 
