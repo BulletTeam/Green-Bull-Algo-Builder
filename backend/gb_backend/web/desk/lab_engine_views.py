@@ -92,7 +92,9 @@ function renderRegimeEvidence(host,r){
  if(r.method)host.append(node('p',r.method));
  engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>{
   const risk=r.risk;
-  engineScalars(part,risk);
+  const extended=['current_drawdown_pct','current_underwater_observations','longest_underwater_observations',
+   'ulcer_index_pct','downside_deviation_pct','lower_tail_5pct_boundary_return_pct','lower_tail_5pct_mean_return_pct','lower_tail_observations','return_observations'];
+  engineScalars(part,Object.fromEntries(Object.entries(risk).filter(([key])=>!extended.includes(key))));
   if(Object.hasOwn(risk,'lower_tail_observations')){
    part.append(node('h4','Historical downside and recovery'),
     node('p','Observed close drawdowns and recovery duration count observations, not trading days. The lower tail is the worst ceil(5% of historical returns), with at least 20 observed intervals. It is not forecast VaR or expected shortfall.'));
@@ -134,6 +136,14 @@ function renderResearchMonitor(host,monitor,r){
  const part=engineDetails(host,'Continuous stored-market research · '+evidenceState.replaceAll('_',' '),body=>{
   body.append(node('p','Server-owned stored-data sweep · '+monitor.state+' · no live tick certification · '+monitor.completed_sweeps+' completed sweep(s).'));
   labTable(body,['Measure','Value'],[['Current IST day',monitor.current_day],['Sweep day',monitor.sweep_day],['Last complete sweep day',monitor.last_sweep_day],['Last sweep',monitor.last_sweep],['Last cycle',monitor.last_cycle],['Retained instruments',monitor.retained],['Checked',monitor.counters?.checked],['Recomputed',monitor.counters?.recomputed],['Unchanged',monitor.counters?.unchanged],['Failed',monitor.counters?.failed]]);
+  if(monitor.current_sweep){
+   const current=monitor.current_sweep,last=monitor.last_completed_sweep;
+   body.append(node('h4','Stored research sweep progress'));
+   labTable(body,['Scope','IST day','State','Checked','Recomputed','Unchanged','Failed','Evicted'],[
+    ['Current sweep',current.day,current.in_progress?'partial':'not in progress',current.counters.checked,current.counters.recomputed,current.counters.unchanged,current.counters.failed,current.counters.evicted],
+    ['Last completed sweep',last?.day??null,last?.state??'not completed',last?.counters?.checked??null,last?.counters?.recomputed??null,last?.counters?.unchanged??null,last?.counters?.failed??null,last?.counters?.evicted??null]]);
+   body.append(node('p','Completed sweep means the catalog cursor reached its end; failed instruments and evicted receipts are counted separately.'));
+  }
   if(!item){body.append(node('p','This instrument has not yet been checked in the current process.'));return;}
   if(evidenceState!=='checked')body.append(node('p','Historical or unavailable monitor receipt; do not treat its research values as current.'));
   labTable(body,['Measure','Value'],[['State',evidenceState],['Checked IST day',item.checked_day],['Last checked',item.checked_at],['Source day',item.result?.source_day],['Canonical daily report digest',item.result?.report_sha256],['Genesis state',item.result?.genesis_status],['Nearest historical distance',item.result?.nearest_match?.distance],['Nearest observed outcome',item.result?.nearest_match?.outcome],['Financial status',item.result?.financial_status],['Relative volume',item.result?.participation],['Cycle samples',item.result?.cycle_samples],['Regime',item.result?.regime]]);
