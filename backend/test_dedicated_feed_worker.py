@@ -82,6 +82,31 @@ class Tests(unittest.TestCase):
         self.r.start(self.a,REV,runner);self.assertTrue(done.wait(2))
         self.assertEqual(failed,[]);self.assertEqual(self.latest(self.a)['ltp'],'202')
 
+    def test_receipt_regression_keeps_latest_and_generation_diagnostics(self):
+        ready=Event(); observations=[]
+        def runner(ctx):
+            now=monotonic_ns()
+            first=ctx.connected()
+            ctx.publish(first,[tick("101")],now)
+            try:ctx.publish(first,[tick("88")],now-1)
+            except FeedError:observations.append("rejected")
+            observations.append(ctx.latest("nse_cm","1",60000,None)["ltp"])
+            observations.append(ctx.status().get("local_receipt_age_ms"))
+            ctx.disconnected(first)
+            observations.append(ctx.status().get("local_receipt_age_ms"))
+            second=ctx.connected()
+            observations.append(ctx.status().get("feed_generation"))
+            ctx.publish(second,[tick("202")],monotonic_ns())
+            ready.set();ctx.cancel.wait(5)
+        self.assertTrue(self.r.start(self.a,REV,runner))
+        self.assertTrue(ready.wait(2))
+        self.assertEqual(observations[:2],["rejected","101"])
+        self.assertGreaterEqual(observations[2],0)
+        self.assertIsNone(observations[3])
+        self.assertEqual(observations[4],2)
+        self.assertEqual(self.latest(self.a)["ltp"],"202")
+        self.assertFalse(self.r.status(self.a,REV)["execution_eligible"])
+
     def test_failure_redacted_and_cache_cleared(self):
         def runner(ctx):
             g=ctx.connected();ctx.publish(g,[tick()],monotonic_ns());raise ValueError('secret fixture')
