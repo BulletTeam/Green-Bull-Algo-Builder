@@ -5,7 +5,7 @@ a reconstructed account ledger: quantities and cash are held constant at each
 sampled date. Fees, cash flows, dividends and corporate actions are unavailable.
 """
 from decimal import Decimal, localcontext
-from .portfolio_book import key,validate_book,validated_close_history
+from .portfolio_book import key,validate_book,validated_close_history,interval_coverage
 from .lab_layout import selection,benchmark_selection
 from .research_evidence import canonical
 
@@ -110,6 +110,7 @@ def _concentration(values,total,cash):
 
 def _performance(positions,histories,days,cash):
     if len(days)<2:return dict(state="insufficient_common_observations",series=[],intervals=0,
+                               interval_coverage=interval_coverage(days),
                                return_pct=None,drawdown_pct=None,volatility_pct=None,
                                contributions=[],risk_contributions=[],pairs=[])
     totals=[]
@@ -155,6 +156,7 @@ def _performance(positions,histories,days,cash):
             pairs.append(dict(left=k,right=other,intervals=len(returns),
                               correlation=money(correlation(raw_returns[k],raw_returns[other]))))
     return dict(state="available",series=series,intervals=len(returns),
+                interval_coverage=interval_coverage(days),
                 return_pct=money(percentage(totals[-1]-first,first)),drawdown_pct=money(drawdown),
                 volatility_pct=money(volatility*HUNDRED) if volatility is not None else None,
                 contributions=contributions,risk_contributions=risk,pairs=pairs)
@@ -166,16 +168,20 @@ def _benchmark(positions,histories,days,cash,reference,result):
     common=[d for d in days if d in bh]
     output=dict(reference=reference,observations=len(bh),common_days=len(common),
                 state="unavailable" if result is None else "insufficient_common_observations",series=[],basket_return_pct=None,
-                benchmark_return_pct=None,excess_return_pp=None,tracking_error_pct=None)
+                benchmark_return_pct=None,excess_return_pp=None,tracking_error_pct=None,benchmark_drawdown_pct=None,
+                active_return_intervals=None,interval_coverage=interval_coverage(common))
     if len(common)<2:return output
     basket=_performance(positions,histories,common,cash)
     first=bh[common[0]]
+    benchmark_peak=first;benchmark_drawdown=ZERO
     series=[]
     totals=[]
     for row,d in zip(basket["series"],common):
         # Recompute exact values; never derive risk from rounded display values.
         total=cash+sum(Decimal(p["quantity"])*histories[p["instrument"]][d] for p in positions)
         totals.append(total)
+        benchmark_peak=max(benchmark_peak,bh[d])
+        benchmark_drawdown=min(benchmark_drawdown,percentage(bh[d]-benchmark_peak,benchmark_peak))
         index=HUNDRED*bh[d]/first
         bindex=HUNDRED*total/totals[0]
         series.append(dict(day=d,basket=money(bindex),benchmark=money(index),
@@ -186,7 +192,10 @@ def _benchmark(positions,histories,days,cash,reference,result):
     pr=percentage(totals[-1]-totals[0],totals[0])
     output.update(state="available",series=series,basket_return_pct=money(pr),
                   benchmark_return_pct=money(br),excess_return_pp=money(pr-br),
-                  tracking_error_pct=money(te*HUNDRED) if te is not None else None)
+                  tracking_error_pct=money(te*HUNDRED) if te is not None else None,
+                  benchmark_drawdown_pct=money(benchmark_drawdown),
+                  active_return_intervals=dict(above=sum(x>0 for x in active),
+                      equal=sum(x==0 for x in active),below=sum(x<0 for x in active)))
     return output
 
 
