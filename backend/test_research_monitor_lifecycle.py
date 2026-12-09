@@ -91,3 +91,46 @@ class MonitorLifecycleTests(TestCase):
         self.monitor.close()
         self.monitor.cycle()
         self.assertEqual(len(self.pages),1)
+
+    def test_partial_and_completed_sweep_counters_are_separate(self):
+        self.monitor.cycle()
+        partial=self.snapshot()
+        self.assertTrue(partial["current_sweep"]["in_progress"])
+        self.assertEqual(partial["current_sweep"]["counters"]["checked"],2)
+        self.assertIsNone(partial["last_completed_sweep"])
+        self.modify=lambda r:r.update(evidence_sha256="invalid")
+        self.monitor.cycle()
+        completed=self.snapshot()
+        self.assertFalse(completed["current_sweep"]["in_progress"])
+        self.assertEqual(completed["current_sweep"]["counters"]["checked"],0)
+        self.assertEqual(completed["last_completed_sweep"]["state"],"complete_with_failures")
+        self.assertEqual(completed["last_completed_sweep"]["counters"],
+                         dict(checked=3,recomputed=2,unchanged=0,failed=1,evicted=0))
+        completed["last_completed_sweep"]["counters"]["checked"]=99
+        self.assertEqual(self.snapshot()["last_completed_sweep"]["counters"]["checked"],3)
+        self.modify=None
+        self.monitor.cycle()
+        self.assertEqual(self.snapshot()["current_sweep"]["counters"]["unchanged"],2)
+
+    def test_malformed_catalog_page_cannot_kill_monitor_or_advance_cursor(self):
+        page=self.monitor.page
+        self.monitor.page=lambda *args:[dict(id=self.rows[0]["id"],exchange="NSE")]
+        self.monitor.cycle()
+        out=self.snapshot()
+        self.assertEqual(out["state"],"degraded")
+        self.assertEqual(out["counters"]["checked"],0)
+        self.assertEqual(out["items"],[])
+        self.monitor.page=page
+        self.monitor.cycle()
+        self.assertIsNone(self.pages[-1][0])
+        self.assertEqual(self.snapshot()["current_sweep"]["counters"]["checked"],2)
+
+    def test_rollover_discards_partial_sweep_counts(self):
+        self.monitor.cycle()
+        self.day+=timedelta(days=1)
+        self.monitor.cycle()
+        self.monitor.cycle()
+        out=self.snapshot()
+        self.assertEqual(out["counters"]["checked"],5)
+        self.assertEqual(out["last_completed_sweep"]["counters"]["checked"],3)
+        self.assertEqual(out["last_completed_sweep"]["day"],self.day.isoformat())
