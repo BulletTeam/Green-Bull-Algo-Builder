@@ -221,14 +221,16 @@ class ReferencePlanTests(unittest.TestCase):
             self.assertEqual(row["source_url"],ACTION_URL)
 
     def test_action_report_cannot_lose_some_or_all_of_its_rows(self):
+        from contextlib import closing
         path=self.actions()
-        with sqlite3.connect(path) as c:
-            c.execute("DELETE FROM action_observations WHERE event=(SELECT min(event) FROM action_observations)")
-        with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
-            plans.actions_plan(path,limit=1)
-        with sqlite3.connect(path) as c:c.execute("DELETE FROM action_observations")
-        with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
-            plans.actions_plan(path)
+        with closing(actions_connect(path)) as c:
+            with c:
+                c.execute("DELETE FROM action_observations WHERE event=(SELECT min(event) FROM action_observations)")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path,limit=1)
+            with c:c.execute("DELETE FROM action_observations")
+            with self.assertRaisesRegex(ValueError,"action report row count mismatch"):
+                plans.actions_plan(path)
 
     def test_action_payload_never_uses_last_duplicate_key_as_evidence(self):
         raw=('{"SYMBOL":"OTHER","SYMBOL":"FIXTUREA","SERIES":"EQ",'
