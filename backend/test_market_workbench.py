@@ -141,3 +141,53 @@ class MarketWorkbenchTests(unittest.TestCase):
             self.assertRaises(ValueError,hist.completed_session,None,'test','NIFTY',EXP,[PE],DAY,now);fetch.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+
+class MarketFinancialEvidenceTests(unittest.TestCase):
+    def _plan(self):
+        isin="INE000A01001"
+        return dict(version=1,kind="financial",instruments=[isin],start="2025-03-01",end="2025-03-31",
+                    observations=[dict(isin=isin,source="yahoo",dataset="income_stmt",metric="Net Income",
+                        period="2025-03-31",published_day=None,observed_at="2025-06-01T12:00:00+00:00",
+                        value="1",version="a"*64,unit=None)])
+
+    def test_financial_receipt_digest_does_not_authorize_scope_mismatch(self):
+        import contextlib
+        from unittest.mock import Mock
+        from gb_backend.database import pg_market
+        for mutate in (lambda p:p["observations"][0].update(isin="INE000B01002"),
+                       lambda p:p["observations"][0].update(period="2025-04-01"),
+                       lambda p:p["instruments"].append(p["instruments"][0])):
+            p=self._plan()
+            mutate(p)
+            pool=Mock(service="ingest")
+            pool.transaction.return_value=contextlib.nullcontext(Mock())
+            with patch.object(pg_market,"q") as query,patch.object(pg_market.financial_facts,"insert_facts") as write:
+                query.return_value.scalar.return_value=None
+                with self.assertRaisesRegex(ValueError,"financial import scope"):
+                    pg_market.apply_plan(pool,p,pg_market.report(p)["sha256"])
+            pool.transaction.assert_not_called()
+            write.assert_not_called()
+
+    def test_financial_lab_prices_and_facts_share_one_snapshot(self):
+        import contextlib
+        from unittest.mock import Mock
+        from gb_backend.database.pg_market import MarketMixin
+        market=MarketMixin()
+        market.identity=Mock()
+        market.identity.transaction.return_value=contextlib.nullcontext("identity-check")
+        market.market_reader=Mock()
+        market.market_reader.transaction.return_value=contextlib.nullcontext(Mock())
+        market.principal=Mock()
+        fixture=dict(exchange="NSE",symbol="FIXTURE",instrument=dict(id="a02d7040-ccba-4554-802e-09025cf3eea5"),
+                     bars=[],financial_history=dict(facts=[],truncated=[],per_metric_limit=16))
+        market.instrument_research=Mock(return_value=fixture)
+        with patch("gb_backend.database.financial_facts.research_history",return_value=fixture["financial_history"]) as second:
+            result=market.lab_financial_history("token",dict(member=dict(exchange="NSE",symbol="FIXTURE",weight="1"),
+                                                              through_day=DAY))
+        self.assertTrue(result["snapshot_atomic"])
+        self.assertEqual(result["through_day"],DAY)
+        self.assertTrue(market.instrument_research.call_args.kwargs["include_financial_history"])
+        market.market_reader.transaction.assert_not_called()
+        second.assert_not_called()
+        market.principal.assert_called_once_with("identity-check","token")
