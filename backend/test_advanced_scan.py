@@ -163,3 +163,24 @@ class AdvancedScanTests(TestCase):
         with self.assertRaises(ValueError):
             history_coverage([dict(current,day=None)],cutoff)
         self.assertEqual(history_coverage([dict(current,state='unknown',day=None)],cutoff)['unavailable'],1)
+
+    def test_prior_cutoff_never_includes_same_day_or_future_even_for_unlisted_symbols(self):
+        from gb_backend.ai.advanced_scan import history_coverage,history_transitions
+
+        cutoff="2025-03-01"
+        current=[dict(instrument_id="selected",day=cutoff,state="match")]
+        def prior(day):
+            return [dict(instrument_id="other",day=day,state="match")]
+        for day in (cutoff,"2025-03-02"):
+            with self.subTest(prior_day=day),self.assertRaisesRegex(ValueError,"after cutoff"):
+                history_transitions(current,prior(day),cutoff)
+        clean,counts=history_transitions(current,prior("2025-02-28"),cutoff)
+        self.assertEqual(counts["prior_unknown_match"],1)
+        self.assertEqual(sum(counts.values()),1)
+        self.assertIsNone(clean[0]["transition"]["prior_observation_day"])
+        # An empty page still has a cutoff; a malformed one cannot be sealed
+        # as a legitimate no-data result.
+        with self.assertRaises(ValueError):
+            history_coverage([],"20250301")
+        with self.assertRaises(ValueError):
+            history_transitions([],[],"2025-02-29")
