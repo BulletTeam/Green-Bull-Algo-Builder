@@ -47,4 +47,44 @@ class Tests(unittest.TestCase):
             m.run(self.c,'fundamentals',1,lambda _:None,0)
         self.assertEqual(self.c.execute('select status from sync_state').fetchone()[0],'unavailable')
 
+
+    def test_exact_repair_precedes_refresh_cooldown(self):
+        from unittest.mock import MagicMock
+        pool=MagicMock()
+        recent={('A','ABC'):dict(finished_at=fake.now(),state='imported')}
+        with patch.object(m,'eq',fake),patch('gb_backend.database.pg_market.yahoo_attempts',return_value=recent),patch.object(fake,'due_daily_repairs',return_value=[('A','ABC','2026-11-30')],create=True) as repairs:
+            self.assertEqual(m.due_tasks(self.c,'prices',2,fake.now(),pool=pool),
+                [('A','ABC','repair:2026-11-30'),('B','DEF','daily_bars')])
+            self.assertEqual(repairs.call_args.args[1],[('A','ABC'),('B','DEF')])
+
+    def test_exact_repair_is_not_marked_as_bulk_refresh(self):
+        from unittest.mock import Mock
+        pool=Mock()
+        with patch.object(m,'eq',fake),patch.object(m,'due_tasks',return_value=[('A','ABC','repair:2026-11-30')]),patch.object(fake,'save_prices',return_value=1) as save:
+            self.assertEqual(m.run(self.c,'prices',1,lambda _:None,0,pool=pool),0)
+            self.assertEqual(save.call_args.kwargs,dict(pool=pool,repair_day='2026-11-30'))
+            self.assertEqual(self.c.execute('SELECT dataset,status FROM sync_state').fetchall(),[('repair:2026-11-30','ok')])
+
+    def test_final_reference_exact_identity_and_values(self):
+        import equity_ingest as real
+        values=(100,102,99,101,1234)
+        ref=dict(day='2026-12-01',rows={('A','ABC','EQ'):values})
+        self.assertEqual(real.verify_final_daily_row(ref,'A','ABC','EQ','2026-12-01',values),values)
+        for args in ((None,'A','ABC','EQ','2026-12-01',values),
+                     (ref,'A','ABC','BE','2026-12-01',values),
+                     (ref,'A','ABC','EQ','2026-12-02',values),
+                     (ref,'A','ABC','EQ','2026-12-01',(100,102,99,100,1234)),
+                     (ref,'A','ABC','EQ','2026-12-01',(100,102,99,101,None))):
+            with self.assertRaises(ValueError):real.verify_final_daily_row(*args)
+
+    def test_final_report_is_not_requested_without_reviewed_session(self):
+        import equity_ingest as real
+        from unittest.mock import MagicMock,Mock
+        pool=MagicMock()
+        pool.transaction.return_value.__enter__.return_value.execute.return_value.mappings.return_value.first.return_value=None
+        fetch=Mock()
+        self.assertIsNone(real.finalized_daily_reference(pool,dt.datetime(2026,12,1,18,tzinfo=real.IST),fetch=fetch))
+        fetch.assert_not_called()
+
+
 if __name__=='__main__': unittest.main()
