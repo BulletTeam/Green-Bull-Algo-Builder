@@ -59,3 +59,50 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[4] for x in record.call_args_list],[False,True])
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
+
+    def test_legacy_update_rejects_provider_scope_before_writing(self):
+        db=Mock()
+        invalid=[["2025-10-22T09:15:00+05:30",100,101,99,100,0,0]]
+        with patch.object(downloader.store,"conn",return_value=db),patch.object(
+            downloader.store,"last_minute",return_value=None),patch.object(
+            downloader,"last_complete_day",return_value=FIRST),patch.object(
+            upstox,"fetch_spot_1m",return_value=invalid),patch.object(
+            downloader.store,"upsert") as publish,patch.object(downloader.store,"log") as log:
+            with self.assertRaisesRegex(ValueError,"outside requested dates"):
+                downloader.update_legacy_spot("N50",since=FIRST)
+            publish.assert_not_called()
+            self.assertFalse(log.call_args.args[3])
+            db.close.assert_called_once()
+
+    def test_legacy_and_central_projection_agree_on_aware_minute(self):
+        raw=[[DAY+"T03:45:00Z",100,101,99,100,None,0],
+             [DAY+"T09:17:00+05:30",100,101,99,100,0,0]]
+        central=pg.provider_plan("N50",DAY,DAY,raw)["rows"]
+        legacy=downloader.to_rows(raw,first=FIRST,last=FIRST)
+        self.assertEqual([(r["minute"],r["volume"]) for r in central],
+                         [(r[0],r[-1]) for r in legacy])
+
+    def test_current_day_intraday_endpoint_and_failure_states(self):
+        day=dt.date(2026,12,9)
+        now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)
+        response=Mock(status_code=200)
+        response.json.return_value=dict(status='success',data=dict(candles=[]))
+        request=Mock(return_value=response)
+        self.assertEqual(upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day,request=request,now=now),[])
+        request.assert_called_once_with('https://api.upstox.com/v3/historical-candle/intraday/NSE_INDEX%7CNifty%2050/minutes/1',timeout=(3,8),allow_redirects=False)
+        for status,err in ((429,upstox.IntradayRateLimit),(401,upstox.IntradayUnavailable),(500,upstox.SpotFetchError)):
+            response.status_code=status
+            with self.assertRaises(err):
+                upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day,request=request,now=now)
+        request.reset_mock()
+        with self.assertRaises(ValueError):
+            upstox.fetch_intraday_1m('NSE_INDEX|Nifty 50',day-dt.timedelta(days=1),request=request,now=now)
+        request.assert_not_called()
+
+    def test_repair_uses_canonical_queue(self):
+        pool=Mock()
+        guard=Mock(return_value=None)
+        with patch('gap_recovery.recover_live_once',return_value={'state':'idle'}) as repair:
+            self.assertEqual(downloader.recover_current_minutes(pool,guard=guard),{'state':'idle'})
+            self.assertEqual(repair.call_args.args,(pool,'upstox',upstox.fetch_intraday_1m))
+            self.assertIs(repair.call_args.kwargs['guard'],guard)

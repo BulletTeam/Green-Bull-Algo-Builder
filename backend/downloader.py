@@ -24,24 +24,26 @@ def last_complete_day():
 
 
 def minute_of(ts):
-    """'2024-01-02T09:15:00+05:30' -> IST মিনিট (epoch থেকে)। ওই সময়টা IST-এর ঘড়ির মান।"""
-    d = dt.datetime.strptime(ts[:16], "%Y-%m-%dT%H:%M")
-    return int((d - EPOCH).total_seconds() // 60)
+    """Convert an aware provider timestamp to the retained IST wall minute."""
+    from gb_backend.brokers.upstox.archive_candles import wall_minute
+    return wall_minute(ts)
 
 
-def to_rows(candles):
-    """Upstox সারি -> (t, o, h, l, c, v); শুধু সেশনের সময় রাখে। ক্রম নিয়ে চিন্তা নেই, SQLite নিজে ঠিক করে।"""
-    out = []
-    for r in candles:
-        try:
-            t = minute_of(r[0])
-        except (ValueError, TypeError, IndexError):
-            continue
-        mod = t % 1440
-        if not (SESSION_START <= mod <= SESSION_END):
-            continue
-        out.append((t, float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])))
-    return out
+def to_rows(candles, *, first=None, last=None):
+    """Legacy spot projection; reject invalid evidence and preserve missing volume."""
+    from gb_backend.brokers.upstox.archive_candles import normalized_rows, MAX_SAFE_FLOAT_INT
+    rows = normalized_rows(candles, first=first, last=last,
+                           start_minute=SESSION_START, end_minute=SESSION_END)
+    result = []
+    for t, o, h, l, c, volume, _ in rows:
+        if l <= 0:
+            raise ValueError("invalid spot price")
+        # Legacy REAL storage cannot faithfully represent larger counts.
+        # The central provider importer retains exact integers separately.
+        if volume is not None and volume > MAX_SAFE_FLOAT_INT:
+            raise ValueError("legacy spot volume precision unavailable")
+        result.append((t, float(o), float(h), float(l), float(c), volume))
+    return result
 
 
 def update_legacy_spot(code, since=None):
@@ -64,7 +66,7 @@ def update_legacy_spot(code, since=None):
             return msg
 
         raw = upstox.fetch_spot_1m(info["key"], start, end)
-        rows = to_rows(raw)
+        rows = to_rows(raw, first=start, last=end)
         if not rows:
             msg = "নতুন কোনো ডেটা আসেনি (ছুটি বা ডেটা নেই)"
             store.log(c, code, "spot", True, msg)
@@ -141,6 +143,13 @@ def update_spot(code,since=None):
         r=acquire_spot(code,since=since,**runtime)
         return ("PostgreSQL %s: %d observed bars in %d attempted windows; next: %s; coverage not certified" %
                 (r['source'],r['observations'],r['windows'],r['next_day'] or 'incremental/repair'))
+
+
+def recover_current_minutes(pool, *, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
+    """Use the canonical repair queue and current-day provider endpoint."""
+    from gap_recovery import recover_live_once
+    return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m,guard=guard,clock=clock)
+
 
 def main():
     args = sys.argv[1:]
