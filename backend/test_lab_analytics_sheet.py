@@ -153,3 +153,44 @@ class DepthAndSurfaceTests(TestCase):
         summary=expiry_intelligence({"2026-12-31":[dict(strike="100",option_type="CE"),dict(strike="100",option_type="PE"),dict(strike="105",option_type="CE")]},date(2026,12,1))[0]
         self.assertEqual((summary["nominal_dte"],summary["strikes"],summary["paired_strikes"]),(30,2,1))
         self.assertEqual(summary["strike_gaps"],["5"])
+
+
+class ScenarioReceiptAndPortfolioIdentityTests(TestCase):
+    def test_scenario_receipt_determinism_and_branch_independence(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        members=[dict(exchange="NSE",symbol="ABC",weight="1")]
+        a=dict(spot_shift_pct=-10,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        x=scenario_compare("stock",members,None,a,source_as_of="2026-12-01T10:00:00+05:30")
+        y=scenario_compare("stock",members,None,a,source_as_of="2026-12-01T04:30:00Z")
+        self.assertEqual(x["version"],y["version"])
+        self.assertEqual(x["source_state"],"user_assumed")
+        self.assertFalse(x["observed"])
+        self.assertFalse(x["execution_eligible"])
+        self.assertNotEqual(x["version"],scenario_compare("stock",members,None,dict(a,spot_shift_pct=-20),source_as_of="2026-12-01T04:30:00Z")["version"])
+        x["scenario"][0]["weight"]="99"
+        a["spot_shift_pct"]=50
+        self.assertEqual(x["baseline"][0]["weight"],"1")
+        self.assertEqual(x["assumptions"]["spot_shift_pct"],-10)
+        self.assertEqual(members[0]["weight"],"1")
+        self.assertEqual(scenario_compare("stock",members,None,a)["source_state"],"missing")
+        with self.assertRaises(ValueError):
+            scenario_compare("stock",members,None,a,source_as_of="2026-12-01")
+
+    def test_portfolio_exact_history_alignment_and_missing_identity(self):
+        from gb_backend.ai.lab_analytics import _aligned_histories
+        members=[dict(exchange="NSE",symbol="ABC",weight="1"),dict(exchange="BSE",symbol="ABC",weight="3")]
+        a=dict(symbol="ABC",exchange="NSE",bars=[dict(day="2026-12-01",close="10")])
+        b=dict(symbol="ABC",exchange="BSE",bars=[dict(day="2026-12-01",close="20")])
+        rows,verified=_aligned_histories(members,[b,a])
+        self.assertEqual(rows,[a,b])
+        self.assertTrue(verified)
+        for bad in ([a], [a,a], [a,dict(symbol="ABC",bars=[])],
+                    [a,dict(b,bars=[dict(day="2026-12-01",close="0")])],
+                    [a,dict(b,bars=b["bars"]*2)]):
+            with self.assertRaises(ValueError):
+                _aligned_histories(members,bad)
+        rows,verified=_aligned_histories(members[:1],[dict(symbol="ABC",bars=[])])
+        self.assertFalse(verified)
+        out=portfolio_extras(members[:1],rows)
+        self.assertEqual(out["history_identity_state"],"exchange_unverified")
+        self.assertEqual(out["coverage_state"],"insufficient_common_history")
