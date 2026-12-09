@@ -73,3 +73,16 @@ class SavedSetupScanTests(TestCase):
     def test_oversized_condition_budget(self):
         self.settings["cases"][0]["entry"]=[self.engine.slot()]*17
         with self.assertRaises(ValueError):scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+
+    def test_setup_scan_never_rounds_or_invents_volume_evidence(self):
+        self.settings['cases'][0]['entry']=[self.engine.slot('volume','above','number',1)]
+        for row in self.rows:
+            row['volume']='9007199254740993'
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        case=result['days'][0]['cases'][0]
+        self.assertEqual((case['state'],case['matches'],case['unknown_bars']),('unknown',0,3))
+        for raw in ('NaN','1.5',True):
+            with self.subTest(raw=raw):
+                self.rows[0]['volume']=raw
+                with self.assertRaisesRegex(ValueError,'invalid archived volume'):
+                    scan(self.saved,self.rows,self.day,self.day,engine=self.engine)

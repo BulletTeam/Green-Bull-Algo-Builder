@@ -4,6 +4,7 @@ Never substitutes a daily scan for intraday rules, changes a strategy, resolves
 an option contract, or treats a spot condition as an executable setup.
 """
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import sys
 
@@ -69,8 +70,23 @@ def complete_data(engine, rows, day):
     data = engine.Data()
     data.t = np.asarray([r["minute"] for r in rows], dtype="int64")
     data.o, data.h, data.l, data.c = (a[:,i].copy() for i in range(4))
-    data.v = np.asarray([float(r["volume"]) if r["volume"] is not None else np.nan for r in rows])
-    if np.any(data.v<0) or np.isinf(data.v).any():raise ValueError("invalid archived volume")
+    # Only an explicitly missing count is unknown. Never convert corrupt or
+    # fractional values to missing data, or round large exact counts in float.
+    volumes=[]
+    for r in rows:
+        raw=r["volume"]
+        if raw is None:
+            volumes.append(np.nan);continue
+        if type(raw) not in (int,str,Decimal) or len(str(raw))>40:
+            raise ValueError("invalid archived volume")
+        try:v=Decimal(raw)
+        except InvalidOperation:raise ValueError("invalid archived volume") from None
+        if not v.is_finite() or v<0 or v!=v.to_integral_value() or v>2**63-1:
+            raise ValueError("invalid archived volume")
+        # Builder math is float64; disclose unavailable volume rather than
+        # falsely matching a large count that cannot be represented exactly.
+        volumes.append(float(v) if v<=2**53-1 else np.nan)
+    data.v=np.asarray(volumes,dtype=float)
     data.day, data.mod = data.t // 1440, data.t % 1440
     data.du = np.unique(data.day)
     data.dO, data.dH, data.dL, data.dC = (np.asarray([v]) for v in (data.o[0],data.h.max(),data.l.min(),data.c[-1]))
@@ -124,6 +140,7 @@ def scan(saved, rows, start, end, *, engine=None):
     prev = None
     for row in rows:
         minute = row["minute"]
+        if type(minute) is not int:raise ValueError("invalid archived minute")
         d = EPOCH + timedelta(days=minute//1440)
         if not start <= d <= end or (prev is not None and minute <= prev):
             raise ValueError("invalid archived minute sequence")
@@ -169,5 +186,6 @@ def scan(saved, rows, start, end, *, engine=None):
                 acquisition_cutoff_verified=False,live=False,execution_eligible=False,
                 limitations=["Stored nominal minutes; no historical acquisition cutoff or exchange-session certification.",
                     "Raw OHLC, session-local candle/structure, ORB, finite-window MA/Bollinger/Donchian and observed volume sources only; preceding-session dependencies and recursive indicators remain unknown.",
+                    "Missing or non-representable volume counts remain unknown for dependent bars/windows; incomplete cumulative volume invalidates subsequent session VWAP.",
                     "Expiry, DTE, IV percentile, gap eligibility, leg selection, liquidity, position state and risk gates are not resolved.",
                     "Spot condition occurrences are not complete strategy setups, backtest trades, orders or fill evidence."]))
