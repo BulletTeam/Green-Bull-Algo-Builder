@@ -2,8 +2,8 @@
 
 Observation-based, never annualized or used as an execution signal.
 """
-from decimal import Decimal as D, localcontext
-from instrument_research import summarize
+from decimal import Decimal as D, DecimalException, localcontext
+from .instrument_research import summarize
 
 
 def _mean(x):
@@ -20,13 +20,20 @@ def _fmt(x):
 
 
 def features(rows):
-    summarize(rows)
+    if not isinstance(rows,(list,tuple)):
+        raise ValueError('invalid quantitative history')
+    try:
+        summarize(rows)
+        c,h,l=([D(str(row[field])) for row in rows] for field in ('close','high','low'))
+    except (KeyError,TypeError,DecimalException) as exc:
+        raise ValueError('invalid quantitative evidence') from exc
+    if any(x<D('1e-8') for series in (c,h,l) for x in series):
+        raise ValueError('quantitative price outside precision bounds')
     result = dict(variance_ratio5_60=None, trend90_r2=None,
                   trend90_log_slope_pct=None, true_range_ratio10_50=None,
                   contracting_ranges30=None, downside_deviation60_pct=None)
     with localcontext() as ctx:
         ctx.prec = 40
-        c = [D(str(r['close'])) for r in rows]
         n = len(c)
         if n >= 61:
             # v4 variance_ratio: overlapping q-step log returns / q * 1-step variance.
@@ -48,12 +55,10 @@ def features(rows):
             syy = sum((v-ym)**2 for v in y)
             sxy = sum(a*(b-ym) for a,b in zip(x,y))
             if syy > D('1e-18'):
-                result['trend90_r2'] = _fmt(sxy*sxy/(sxx*syy))
+                result['trend90_r2'] = _fmt(min(D(1),max(D(0),sxy*sxy/(sxx*syy))))
                 result['trend90_log_slope_pct'] = _fmt(100*sxy/sxx)
         if n >= 60:
             # v4 vcp_squeeze: simple average true ranges and three ten-observation ranges.
-            h = [D(str(r['high'])) for r in rows]
-            l = [D(str(r['low'])) for r in rows]
             tr = [max(h[i]-l[i],abs(h[i]-c[i-1]),abs(l[i]-c[i-1])) for i in range(1,n)]
             baseline = _mean(tr[-50:])
             if baseline > 0:
@@ -65,17 +70,33 @@ def features(rows):
 
 def cost_sensitivity(periods):
     """Same frozen signals and open prices, alternate illustrative round-trip costs."""
+    if not isinstance(periods,(list,tuple)) or len(periods)>1000:
+        raise ValueError('invalid sensitivity period bound')
+    normalized=[]
+    for period in periods:
+        if not isinstance(period,(list,tuple)) or len(period)!=3 or type(period[0]) is not bool:
+            raise ValueError('invalid sensitivity period')
+        active,entry,exit_=period
+        try:
+            entry,exit_=(D(str(v)) for v in (entry,exit_))
+        except (DecimalException,ValueError,TypeError) as exc:
+            raise ValueError('invalid sensitivity price') from exc
+        if not all(v.is_finite() and D('1e-8')<=v<D('1e12') for v in (entry,exit_)):
+            raise ValueError('invalid sensitivity price')
+        normalized.append((active,entry,exit_))
     out = []
     with localcontext() as ctx:
         ctx.prec = 40
         for bps in (0,10,25,50):
             cost = D(bps)/10000
             rule = benchmark = D(1)
-            for active,entry,exit_ in periods:
+            for active,entry,exit_ in normalized:
                 factor = exit_*(1-cost)/(entry*(1+cost))
                 benchmark *= factor
                 if active:
                     rule *= factor
+                if max(rule,benchmark)>D('1e18'):
+                    raise ValueError('sensitivity magnitude outside display bounds')
             out.append(dict(cost_bps_per_side=bps,rule_return_pct=_fmt(100*(rule-1)),
                             benchmark_return_pct=_fmt(100*(benchmark-1))))
     return out
