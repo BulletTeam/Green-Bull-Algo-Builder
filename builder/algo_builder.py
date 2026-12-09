@@ -4073,13 +4073,43 @@ class YahooData:
 
     def daily(self, sym, rng="2y"):
         t = _http("https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d" % (_ysym(sym), rng))
-        j = json.loads(t)["chart"]["result"][0]
-        q = j["indicators"]["quote"][0]
+        try:
+            result = json.loads(t)["chart"]["result"]
+            if not isinstance(result, list) or len(result) != 1:
+                raise ValueError("ambiguous daily price result")
+            j = result[0]
+            if j["meta"]["symbol"] != _ysym(sym).replace("%26", "&"):
+                raise ValueError("daily price instrument mismatch")
+            times = j["timestamp"]
+            q = j["indicators"]["quote"][0]
+            if not isinstance(times, list) or not 2 <= len(times) <= 3000:
+                raise ValueError("invalid daily timestamp count")
+            columns = [q[k] for k in ("open","high","low","close")]
+            columns.append(q.get("volume", [None]*len(times)))
+            if any(not isinstance(c,list) or len(c)!=len(times) for c in columns):
+                raise ValueError("incomplete daily price columns")
+        except (AttributeError,KeyError,IndexError,TypeError) as exc:
+            raise ValueError("invalid daily price envelope") from exc
         rows = []
-        for i, ts in enumerate(j["timestamp"]):
-            if q["close"][i] is None or q["open"][i] is None:
+        previous_day = -1
+        for ts,o,h,l,c,v in zip(times,*columns):
+            if type(ts) is not int or not 0 < ts < 2**40:
+                raise ValueError("invalid daily timestamp")
+            stamp = ts + 19800   # legacy Builder convention: naive IST epoch seconds
+            day = stamp // 86400
+            if day <= previous_day:
+                raise ValueError("unordered or duplicate daily price observations")
+            previous_day = day
+            if all(p is None for p in (o,h,l,c)):
                 continue
-            rows.append((int(ts) + 19800, q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i] or 0))
+            if (any(type(p) not in (int,float) or not 0 < p < 10**12 for p in (o,h,l,c))
+                    or l > min(o,c) or h < max(o,c)):
+                raise ValueError("invalid daily price observation")
+            if v is not None:
+                if type(v) not in (int,float) or not 0 <= v < 2**63 or v != int(v):
+                    raise ValueError("invalid daily volume observation")
+                v = int(v)
+            rows.append((stamp,o,h,l,c,v))
         if len(rows) < 2:
             raise ValueError("ডেটা নেই")
         return rows
@@ -4416,23 +4446,39 @@ def stock_stats(a):
 # মার্কেট API: Intelligence / Fundamental / Portfolio Analytics / Screen AI + /api/mkt/* ডিসপ্যাচ
 # ============================================================
 def mkt_global():
-    out, demo = [], False
+    today = db_market_today()
+    epoch = dt.date(1970,1,1)
     def one(x):
+        sym, name = x
+        source = "db" if sym in _DB_INDEX else "web"
+        base = dict(sym=sym,name=name,ltp=None,pct=None,spark=[],demo=False,asof=None,source=None)
         try:
-            rr, dm, er = md_daily(x[0])
-            c = [r[4] for r in rr]
-            if dm or len(c)<2 or not all(math.isfinite(v) and v>0 for v in c[-30:]):
-                raise ValueError('No verified price')
-            date = (dt.datetime(1970,1,1)+dt.timedelta(seconds=int(rr[-1][0]))).date().isoformat()
-            source = 'db' if x[0] in ('^NSEI','^NSEBANK','^BSESN') else 'web'
-            return {"sym": x[0], "name": x[1], "ltp": c[-1], "pct": (c[-1] / c[-2] - 1) * 100, "spark": [round(v, 2) for v in c[-30:]], "demo": False, "asof":date, "source":source}
-        except Exception as e:
-            return {"sym": x[0], "name": x[1], "ltp": None, "pct": None, "spark": [], "demo": False, "error":"Price unavailable"}
+            rows, demo, error = md_daily(sym)
+            if demo:
+                return dict(base,state="demo_blocked",error="Demo data not displayed")
+            if error or len(rows)<2:
+                raise ValueError("missing daily observations")
+            days, closes = [], []
+            for row in rows[-30:]:
+                stamp, close = row[0], row[4]
+                if type(stamp) is not int or type(close) not in (int,float) or not 0<close<10**12:
+                    raise ValueError("invalid daily index observation")
+                day = epoch + dt.timedelta(days=stamp//86400)
+                if day>today or (days and day<=days[-1]):
+                    raise ValueError("unordered or future daily index observation")
+                days.append(day)
+                closes.append(close)
+            asof = days[-1].isoformat()
+            if (today-days[-1]).days>7:
+                return dict(base,state="stale",asof=asof,source=source,error="Stored date is stale")
+            return dict(base,state="observed",asof=asof,source=source,ltp=closes[-1],
+                        pct=(closes[-1]/closes[-2]-1)*100,spark=[round(v,2) for v in closes])
+        except (ValueError,TypeError,OverflowError,IndexError,KeyError,OSError):
+            return dict(base,state="unavailable",error="Price unavailable")
     with ThreadPoolExecutor(5) as ex:
         out = list(ex.map(one, GLOBAL_IDX))
-    demo = any(o["demo"] for o in out)
-    return {"items": out, "demo": demo}
-
+    # Price dates alone never verify an exchange is open or closed.
+    return {"items": out, "demo": False, "market_status": "unverified"}
 
 def mkt_news(q):
     v, demo, err = md_get("news", q or "Indian stock market", "news", q or "Indian stock market")
@@ -4591,13 +4637,17 @@ def _now():
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+def _insert_alert_event(db, uid, kind, severity, title, body, rule_id, evidence):
+    db.execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read,evidence) VALUES(?,?,?,?,?,?,?,0,?)", (uid, rule_id, _now(), kind, severity, title, body, None if evidence is None else json.dumps(evidence, sort_keys=True, default=str)))
+    db.execute("DELETE FROM alert_events WHERE user_id=? AND id NOT IN (SELECT id FROM alert_events WHERE user_id=? ORDER BY id DESC LIMIT 1000)", (uid, uid))
+
+
 def log_event(uid, kind, severity, title, body="", rule_id="", evidence=None):
-    if not ALERTS["db"]:
+    db=ALERTS["db"]
+    if db is None:
         return
-    with ALERTS["lock"]:
-        ALERTS["db"].execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read,evidence) VALUES(?,?,?,?,?,?,?,0,?)", (uid, rule_id, _now(), kind, severity, title, body, None if evidence is None else json.dumps(evidence, sort_keys=True, default=str)))
-        ALERTS["db"].execute("DELETE FROM alert_events WHERE user_id=? AND id NOT IN (SELECT id FROM alert_events WHERE user_id=? ORDER BY id DESC LIMIT 1000)", (uid, uid))
-        ALERTS["db"].commit()
+    with ALERTS["lock"], db:
+        _insert_alert_event(db, uid, kind, severity, title, body, rule_id, evidence)
 
 
 def _rows(q, a=()):
@@ -4625,7 +4675,7 @@ def _cmp(op, a, b):
     return a > b if op == ">" else a < b if op == "<" else a >= b if op == ">=" else a <= b
 
 
-def eval_rule(rule, uid):
+def eval_rule(rule, uid, *, daily):
     """→ (state: True/False/None, msg, demo). state=None = मूल्यায়ন সম্ভব নয়"""
     k, c, sym = rule["kind"], rule["cond"], rule.get("symbol") or ""
     if k == "portfolio":
@@ -4637,14 +4687,16 @@ def eval_rule(rule, uid):
     if k == "sl_target":
         hs = [h_ for h_ in STORE.list_holdings(uid) if (h_.get("status") or "OPEN") == "OPEN" and (not sym or h_["symbol"] == sym)]
         for h_ in hs:
-            rr, dm, _e = md_daily(h_["symbol"])
+            rr, dm, _e = daily(h_["symbol"])
+            if dm: return None, "DEMO data not evaluated", True
             ltp = rr[-1][4]
             if h_.get("sl") and ltp <= h_["sl"]:
                 return True, "%s স্টপ-লস ছুঁয়েছে: %.2f ≤ %.2f" % (h_["symbol"], ltp, h_["sl"]), dm
             if h_.get("target") and ltp >= h_["target"]:
                 return True, "%s টার্গেট ছুঁয়েছে: %.2f ≥ %.2f" % (h_["symbol"], ltp, h_["target"]), dm
         return False, "SL/টার্গেট ছোঁয়নি", False
-    rr, demo, _e = md_daily(sym)
+    rr, demo, _e = daily(sym)
+    if demo: return None, "DEMO data not evaluated", True
     if rule.get("tf") == "W":
         rr = _weekly(rr)
     t, o, h, l, cl, v = _arr(rr)
@@ -4674,6 +4726,8 @@ def eval_rule(rule, uid):
         return (cl[-1] > hi if d == "up" else cl[-1] < lo), "%s %d-দিনের %s %s" % (sym, n, "হাই" if d == "up" else "লো", "ভেঙেছে" if True else ""), demo
     if k == "volume":
         avg = v[-21:-1].mean()
+        if not np.isfinite(avg) or not np.isfinite(v[-1]) or avg <= 0:
+            return None, "observed volume unavailable", False
         return (avg > 0 and v[-1] > float(c.get("mult", 2)) * avg), "%s ভলিউম %.1f× গড়" % (sym, v[-1] / avg if avg else 0), demo
     return None, "অজানা ধরন", demo
 
@@ -4681,70 +4735,86 @@ def eval_rule(rule, uid):
 ALERT_MAX_BAR_AGE_DAYS = 7
 
 
-def alert_evidence(rule, msg, demo, prev_state):
-    """Observed facts behind one evaluation: which bar, how old, which data source. Unknown stays None."""
+def _alert_observed_day(stamp):
+    if type(stamp) is not int or not 0 <= stamp < 2**40:
+        raise ValueError("invalid alert observation time")
+    return dt.date(1970,1,1) + dt.timedelta(days=stamp//86400)
+
+
+def alert_evidence(rule, msg, prev_state, rows, today):
+    """Persist evidence from the same observations used for this trigger."""
     out = {"rule": {"kind": rule["kind"], "symbol": rule.get("symbol") or None, "tf": rule.get("tf") or None, "cond": rule["cond"]},
-           "observation": msg, "demo": bool(demo), "evaluated_at": _now(), "state_before": bool(prev_state),
-           "bar_date": None, "bar_age_days": None, "bars": None, "source": None}
-    try:
-        out["source"] = (mdata_status() or {}).get("pref")
-    except Exception:
-        pass
-    sym = rule.get("symbol") or ""
-    if rule["kind"] in ("portfolio", "sl_target") or not sym:
-        out["bar_note"] = "no single price bar; derived from holdings/stored daily quotes"
+           "observation": msg, "demo": False, "evaluated_at": _now(), "state_before": prev_state,
+           "bar_date": None, "bar_age_days": None, "bar_close": None, "bars": None, "source": None}
+    sym=rule.get("symbol") or ""
+    if rule["kind"] in ("portfolio","sl_target") or not sym or not rows:
+        out["bar_note"]="no single price bar; derived from holdings/stored daily quotes"
         return out
-    try:
-        rr, _dm, _e = md_daily(sym)
-        if rule.get("tf") == "W":
-            rr = _weekly(rr)
-        if len(rr):
-            d = dt.datetime.fromtimestamp(float(rr[-1][0]), dt.timezone.utc).date()
-            out["bar_date"] = d.isoformat()
-            out["bar_age_days"] = (dt.date.today() - d).days
-            out["bars"] = len(rr)
-    except Exception as exc:
-        out["bar_note"] = "bar lookup failed: " + str(exc)[:80]
+    if rule.get("tf")=="W":
+        rows=_weekly(rows)
+    day=_alert_observed_day(rows[-1][0])
+    out.update(bar_date=day.isoformat(),bar_age_days=(today-day).days,bars=len(rows),
+               bar_close=str(rows[-1][4]),source="stored_daily")
     return out
 
 
 def run_rules(uid=None):
-    """সব চালু নিয়ম মূল্যায়ন; ফায়ার হলে ইভেন্ট + (ঐচ্ছিক) Telegram/WhatsApp"""
+    """Record one event per observed transition; an outage cannot rearm it."""
     q = "SELECT * FROM alert_rules WHERE enabled=1" + (" AND user_id=?" if uid else "")
     res = []
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date()
+    db=ALERTS["db"]
     for r in _rows(q, (uid,) if uid else ()):
-        r["cond"] = json.loads(r["cond"] or "{}")
+        raw_condition=r["cond"]
+        r["cond"] = json.loads(raw_condition or "{}")
+        snapshots={}
+        def daily(sym):
+            if sym not in snapshots:
+                rows,demo,error=md_daily(sym)
+                if not demo:
+                    if error or not rows:
+                        raise ValueError("price history unavailable")
+                    age=(today-_alert_observed_day(rows[-1][0])).days
+                    if not 0<=age<=ALERT_MAX_BAR_AGE_DAYS:
+                        raise ValueError("stale or future price observation")
+                    if not math.isfinite(rows[-1][4]) or rows[-1][4]<=0:
+                        raise ValueError("invalid price observation")
+                snapshots[sym]=(tuple(tuple(row) for row in rows),demo,error)
+            return snapshots[sym]
         try:
-            st, msg, demo = eval_rule(r, r["user_id"])
+            st, msg, demo = eval_rule(r, r["user_id"],daily=daily)
         except Exception as e:
             st, msg, demo = None, "ত্রুটি: %s" % str(e)[:80], False
-        prev = r.get("state") == "1"
-        evid = alert_evidence(r, msg, demo, prev) if (st and not demo) else None
-        if evid and evid["bar_age_days"] is not None and evid["bar_age_days"] > ALERT_MAX_BAR_AGE_DAYS:
-            st, msg = None, "stale data: last bar %s (%d days old)" % (evid["bar_date"], evid["bar_age_days"])
-            evid = None
         status = "paused_demo" if demo else ("error" if st is None else "watching")
-        fire = False
-        if not demo and st is not None:
-            fire = bool(st) and not prev
-        with ALERTS["lock"]:
-            ALERTS["db"].execute("UPDATE alert_rules SET state=?, status=? WHERE id=?", (("1" if (st and not demo) else "0"), status, r["id"]))
-            ALERTS["db"].commit()
-        if fire:
-            title = "%s — %s" % (r["name"] or ALERT_KINDS.get(r["kind"], r["kind"]), msg)
-            log_event(r["user_id"], r["kind"], r["severity"], title, "শর্ত পূর্ণ হয়েছে (দৈনিক ডেটা)", r["id"], evid)
-            with ALERTS["lock"]:
-                ALERTS["db"].execute("UPDATE alert_rules SET last_fired=?, enabled=? WHERE id=?", (_now(), 0 if r["once"] else 1, r["id"]))
-                ALERTS["db"].commit()
-            if r["notify"]:
-                try:
-                    send_alert(r["user_id"], "alert_rule", "🔔 " + title)
-                except Exception:
-                    pass
+        fire=False
+        with ALERTS["lock"], db:
+            current=db.execute("SELECT * FROM alert_rules WHERE id=? AND user_id=?",
+                               (r["id"],r["user_id"])).fetchone()
+            if current is None or not current["enabled"] or current["cond"]!=raw_condition or any(
+                    current[k]!=r[k] for k in ("kind","symbol","tf","name","severity","notify","once")):
+                continue  # Deleted, disabled or edited while the data was fetched.
+            prev=current["state"]=="1"
+            observed=st is not None and not demo
+            fire=observed and bool(st) and not prev
+            state=("1" if st else "0") if observed else current["state"]
+            db.execute("UPDATE alert_rules SET state=?, status=? WHERE id=? AND user_id=?",
+                       (state,status,r["id"],r["user_id"]))
+            if fire:
+                title = "%s — %s" % (r["name"] or ALERT_KINDS.get(r["kind"], r["kind"]), msg)
+                rows=snapshots.get(r["symbol"],((),))[0]
+                evidence=alert_evidence(r,msg,prev,rows,today)
+                _insert_alert_event(db,r["user_id"],r["kind"],r["severity"],title,
+                                    "শর্ত পূর্ণ হয়েছে (দৈনিক ডেটা)",r["id"],evidence)
+                db.execute("UPDATE alert_rules SET last_fired=?, enabled=? WHERE id=? AND user_id=?",
+                           (_now(),0 if r["once"] else 1,r["id"],r["user_id"]))
+        if fire and r["notify"]:
+            try:
+                send_alert(r["user_id"], "alert_rule", "🔔 " + title)
+            except Exception:
+                pass
         res.append({"id": r["id"], "status": status, "state": st, "msg": msg, "fired": fire})
     ALERTS["last_run"] = _now()
     return res
-
 
 def _alert_loop():
     time.sleep(20)
@@ -20695,7 +20765,48 @@ function homePortfolio(r) {
     sub:ok(r.value)?(ok(r.pnl_pct)?pctTxt(r.pnl_pct)+' total · ':'')+'Last stored close':'Portfolio price unavailable',
     dsub:ok(r.day)?'Last stored session · not live':'No verified session P&L'};
 }
-let tickerPending=null;
+const HOME_INDEX_SYMBOLS={N50:'^NSEI',SEN:'^BSESN',BN:'^NSEBANK',FIN:'^FINNIFTY'};
+function homeQuoteDate(value, minute=false){
+  if(typeof value!=='string'||!(minute?/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/:/^\d{4}-\d{2}-\d{2}$/).test(value))return false;
+  const day=value.slice(0,10), time=Date.parse(day+'T00:00:00Z');
+  return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===day;
+}
+function homeTickerQuote(row){
+  const source=row.source||row.src;
+  return row.stale===false&&row.demo!==true&&(source==='upstox'||source==='db')&&homeQuoteDate(row.asof,true)
+    &&Number.isFinite(row.ltp)&&row.ltp>0
+    ?{sym:HOME_INDEX_SYMBOLS[row.sym],ltp:row.ltp,pct:Number.isFinite(row.pct)?row.pct:null,
+      source,asof:row.asof,state:'observed_ticker'}:null;
+}
+function homeIndexEvidence(tickerItems,dailyItems){
+  const index=new Map();
+  for(const row of Array.isArray(dailyItems)?dailyItems:[]){
+    if(!row||!['^NSEI','^BSESN','^NSEBANK','^INDIAVIX'].includes(row.sym))continue;
+    if(row.demo===true||row.state==='demo_blocked'){
+      index.set(row.sym,{sym:row.sym,state:'demo_blocked',ltp:null});continue;
+    }
+    const hasSource=['db','web'].includes(row.source), dated=homeQuoteDate(row.asof);
+    if(row.state==='observed'&&hasSource&&dated&&Number.isFinite(row.ltp)&&row.ltp>0)
+      index.set(row.sym,{sym:row.sym,state:'observed_daily',ltp:row.ltp,pct:Number.isFinite(row.pct)?row.pct:null,
+        asof:row.asof,source:row.source,spark:Array.isArray(row.spark)&&row.spark.every(Number.isFinite)?row.spark:[]});
+    else if(row.state==='stale'&&hasSource&&dated)
+      index.set(row.sym,{sym:row.sym,state:'stale',asof:row.asof,source:row.source,ltp:null});
+  }
+  for(const row of Array.isArray(tickerItems)?tickerItems:[]){
+    const sym=row&&HOME_INDEX_SYMBOLS[row.sym];
+    if(!sym)continue;
+    const current=homeTickerQuote(row);
+    if(current)index.set(sym,current);
+    else if(!index.has(sym)&&row.stale===true&&homeQuoteDate(row.asof,true)&&['db','upstox'].includes(row.source||row.src))
+      index.set(sym,{sym,state:'stale',asof:row.asof,source:row.source||row.src,ltp:null});
+  }
+  return index;
+}
+let tickerPending=null, globalIndexPending=null;
+function globalIndexRequest(){
+  if(!globalIndexPending)globalIndexPending=homeRequest('/api/mkt/global',undefined,15000).finally(()=>{globalIndexPending=null;});
+  return globalIndexPending;
+}
 function tickerRequest() {
   if (!tickerPending) tickerPending=homeRequest('/api/ticker',undefined,15000).finally(()=>{tickerPending=null;});
   return tickerPending;
@@ -20705,8 +20816,12 @@ async function loadTicker() {
   const box=$('#tick'); if(!box)return;
   try {
     const r=await tickerRequest(); box.replaceChildren();
-    (r.items||[]).forEach(x=>box.append(h('div',{class:'tk'},h('small',{},x.name),
-      !Number.isFinite(x.ltp)?h('b',{},'—'):h('b',{},fmtP(x.ltp),h('i',{class:pctCls(x.pct)},pctTxt(x.pct)),h('u',{},x.src==='upstox'?'UPSTOX':'DB')))));
+    (r.items||[]).forEach(x=>{
+      const quote=homeTickerQuote(x);
+      box.append(h('div',{class:'tk',title:quote?quote.asof+' IST':''},h('small',{},x.name),
+        quote?h('b',{},fmtP(quote.ltp),Number.isFinite(quote.pct)?h('i',{class:pctCls(quote.pct)},pctTxt(quote.pct)):null,
+          h('u',{},quote.source==='upstox'?'UPSTOX':'DB')):h('b',{},x.stale===true?'Stale':'—')));
+    });
   } catch(e){if(!box.children.length)box.append(h('div',{class:'tk'},'Ticker unavailable'));}
 }
 function spark(cv, ys, col) {
@@ -20745,23 +20860,30 @@ function renderHome() {
   const body = (el, ...k) => { while (el.children.length > 1) el.lastChild.remove(); el.append(...k); };
   const rows = (items, f) => h('div', {class: 'card list2', style: 'padding:6px 12px'}, items.length ? items.map(f) : emptyBox('grid', 'কিছু নেই'));
   const indexNames = {'^NSEI':'NIFTY 50','^BSESN':'SENSEX','^NSEBANK':'BANK NIFTY','^INDIAVIX':'India VIX'};
-  const drawIndices = (items, message) => {idx.replaceChildren(); Object.entries(indexNames).forEach(([key,name]) => {
-    const x = items.find(z=>z.sym===key), valid=x && !x.demo && Number.isFinite(x.ltp);
-    const cv = valid && Array.isArray(x.spark) && x.spark.length>1 ? miniSpark(x.spark) : null;
-    if(cv) cv.style.width='100%';
-    idx.append(h('div',{class:'card icard'},h('small',{},name),h('b',{},valid?fmtP(x.ltp):'—'),
-      h('i',{class:valid?pctCls(x.pct):''},valid?pctTxt(x.pct):'Data unavailable'),
-      h('small',{},valid?((x.source||'Stored / web')+' · '+(x.asof||'date unavailable')):message),cv));
-  });};
-  const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
-  drawIndices([], 'Loading…');
-  tickerRequest().then(r=>{
-    for(const x of r.items||[]) {
-      const key=indexAliases[x.sym];
-      if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
-    }
-    drawIndices([...indexData.values()],'Not in stored ticker · Market Intelligence');
-  }).catch(()=>drawIndices([],'Ticker unavailable'));
+  const drawIndices = (index, message) => {
+    if(!idx.isConnected)return;
+    idx.replaceChildren();
+    Object.entries(indexNames).forEach(([key,name]) => {
+      const x=index.get(key), valid=x&&Number.isFinite(x.ltp);
+      const cv=valid&&x.spark&&x.spark.length>1?miniSpark(x.spark):null;
+      if(cv)cv.style.width='100%';
+      const origin=x&&(x.source==='db'?'Stored DB':x.source==='web'?'Daily web':x.source==='upstox'?'Upstox observation':null);
+      const detail=origin&&x.asof?origin+' · '+x.asof+(x.asof.length>10?' IST':''):message;
+      const label=x&&x.state==='stale'?'Stale observation':x&&x.state==='demo_blocked'?'Demo blocked':'Price unavailable';
+      idx.append(h('div',{class:'card icard'},h('small',{},name),h('b',{},valid?fmtP(x.ltp):'—'),
+        h('i',{class:valid&&Number.isFinite(x.pct)?pctCls(x.pct):''},valid?(Number.isFinite(x.pct)?pctTxt(x.pct):'Change unavailable'):label),
+        h('small',{},detail),cv));
+    });
+  };
+  drawIndices(new Map(),'Loading prices…');
+  tickerRequest().catch(()=>({items:[]})).then(ticker=>{
+    const index=homeIndexEvidence(ticker.items,[]);
+    drawIndices(index,'Checking daily history…');
+    if(!idx.isConnected||Object.keys(indexNames).every(sym=>Number.isFinite(index.get(sym)?.ltp)))return;
+    return globalIndexRequest().then(daily=>drawIndices(homeIndexEvidence(ticker.items,daily.items),'No verified price observation'))
+      .catch(()=>drawIndices(index,'Daily price unavailable'));
+  });
+  idx.after(h('div',{class:'note'},'Observation dates do not verify whether the market is open.'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};

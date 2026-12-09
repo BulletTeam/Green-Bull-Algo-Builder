@@ -197,3 +197,23 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertIsNone(result['change_pct'])
         self.assertEqual(result['reason'],'ambiguous_period_revision_or_source')
         self.assertEqual(result['current_candidates'],2)
+
+    def test_financial_revision_selection_compares_actual_acquisition_instants(self):
+        from gb_backend.ai.workspace_research import fundamental_evidence
+        from gb_backend.ai.research_evidence import canonical
+
+        def fact(period,stamp,value,version):
+            return dict(dataset="quarterly_income_stmt",metric="Net Income",period=period,value=value,
+                        observed_at=stamp,published_day=None,source="yahoo",unit="INR",version=version*64)
+        prior=fact("2025-06-30","2025-07-20T06:30:00Z","100","a")
+        superseded=fact("2025-09-30","2025-10-20T12:00:00+05:30","120","b")
+        newest=fact("2025-09-30","2025-10-20T08:00:00+00:00","150","c")
+        facts=[newest,prior,superseded]
+        def report(items):
+            return fundamental_evidence([newest],dict(facts=items,truncated=[]),[])
+        out=report(facts)
+        change,=out["period_changes"]
+        self.assertEqual((change["current"],change["prior"],change["change_pct"]),(newest,prior,"50.0000"))
+        self.assertEqual((change["current_candidates"],change["prior_candidates"]),(1,1))
+        self.assertEqual(canonical(out),canonical(report(list(reversed(facts)))))
+        self.assertTrue(all(x["kind"]=="acquisition" for x in out["recent_events"]))

@@ -38,3 +38,20 @@ class ScanReceiptTests(TestCase):
             observation_digest({'day':'2026-01-02'})
         with self.assertRaises(ValueError):
             seal_page([])
+
+    def test_historical_replay_receipt_preserves_sealed_pages_after_working_refresh(self):
+        criteria = {"condition": {"field": "close", "limit": "100"}}
+        page = seal_page({"cutoff": "2025-10-01", "items": [
+            {"instrument_id": "fixture", "state": "unknown", "observation_sha256": None}]})
+        replay = seal_page({"criteria": criteria, "pages": [page], "execution_eligible": False})
+        original_child = page["evidence_sha256"]
+        original_replay = replay["evidence_sha256"]
+        page["items"][0]["state"] = "match"
+        page["items"][0]["observation_sha256"] = "b"*64
+        criteria["condition"]["limit"] = "120"
+        self.assertEqual(replay["pages"][0]["items"][0]["state"], "unknown")
+        self.assertIsNone(replay["pages"][0]["items"][0]["observation_sha256"])
+        self.assertEqual(replay["criteria"]["condition"]["limit"], "100")
+        self.assertEqual(seal_page(replay["pages"][0])["evidence_sha256"], original_child)
+        self.assertEqual(seal_page(replay)["evidence_sha256"], original_replay)
+        self.assertFalse(replay["execution_eligible"])
