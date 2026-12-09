@@ -63,7 +63,7 @@ def _verify_plan(plan):
     info=report(plan)
     kind=plan["kind"]
     rows=plan["observations"]
-    if plan["version"]!=1 or not rows:
+    if type(plan["version"]) is not int or plan["version"]!=1 or not rows:
         raise ValueError("empty or unsupported reference import")
     if kind=="calendar":
         official=plan['source']=='official_exchange_circular'
@@ -76,12 +76,16 @@ def _verify_plan(plan):
             key=(row["segment"],row["trade_day"])
             if key in keys or not first<=key[1]<=last:raise ValueError("duplicate or outside calendar scope")
             keys.add(key)
+            if not isinstance(row["spans"],list) or any(
+                    not isinstance(span,list) or len(span)!=2 or any(type(v) is not int or not 0<=v<1440 for v in span)
+                    for span in row["spans"]):
+                raise ValueError("invalid calendar row spans")
             spans=[(f"{a//60:02d}:{a%60:02d}",f"{b//60:02d}:{b%60:02d}",row["source_url"]) for a,b in row["spans"]]
             base=session_row(*key,row['status'],row['source_url'],spans)
             if official:
                 from .reference_plans import calendar_source_review
                 base['source_review']=calendar_source_review(key[1],row.get('source_review'))
-            if base!=row:raise ValueError('invalid calendar row')
+            if canonical(base)!=canonical(row):raise ValueError('invalid calendar row')
     elif kind=="actions":
         if plan["source"]!="reviewed_sqlite_actions":raise ValueError("unexpected action source")
         scope=plan["scope"]
