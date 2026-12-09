@@ -187,4 +187,40 @@ class Tests(unittest.TestCase):
             plan(self.c,[future],self.end)
         self.assertEqual(self.c.execute("select count(*) from jobs").fetchone()[0],1)
 
+    def test_response_bounds_and_daily_identity(self):
+        p=dict(timestamp=[self.ts,self.ts+60],open=[10,10],high=[12,12],
+               low=[9,9],close=[11,11])
+        with self.assertRaises(ValueError):
+            decode(p,'historical',{},'2025-01-01','2025-01-03')
+        with self.assertRaisesRegex(ValueError,'timestamp array'):
+            decode(dict(timestamp=[self.ts]*1441),'intraday',{},'2025-01-01','2025-01-02')
+        for endpoint,spec,lo,hi in (
+            ('unknown',{},'2025-01-01','2025-01-02'),
+            ('rollingoption',dict(self.spec,drvOptionType='INVALID'),'2025-01-01','2025-01-02'),
+            ('intraday',{},'2025-01-02','2025-01-01')):
+            with self.subTest(endpoint=endpoint),self.assertRaises(ValueError):
+                decode(self.payload,endpoint,spec,lo,hi)
+        p['timestamp'].reverse()
+        self.assertEqual([r[0] for r in decode(p,'intraday',{},'2025-01-01','2025-01-02')],
+                         [self.ts,self.ts+60])
+
+    def test_invalid_acquisition_budget_never_calls_provider(self):
+        from unittest.mock import Mock
+        provider=Mock()
+        for kwargs in (dict(limit=True),dict(limit=0),dict(limit=10001),
+                       dict(delay=float('nan')),dict(delay=-1),dict(delay=True)):
+            with self.subTest(kwargs=kwargs),self.assertRaises(ValueError):
+                run(self.c,requester=provider,**kwargs)
+        provider.assert_not_called()
+        self.assertEqual(self.c.execute('select status from jobs').fetchone()[0],'pending')
+
+    def test_provider_redirect_is_not_followed(self):
+        from unittest.mock import patch,Mock
+        from dhan_ingest import fetch
+        with patch.dict('os.environ',{'DHAN_ACCESS_TOKEN':'fixture'}),patch(
+            'requests.post',return_value=Mock(status_code=302)) as post:
+            with self.assertRaisesRegex(ValueError,'redirect'):
+                fetch('intraday',{},'2025-01-01','2025-01-02')
+            self.assertIs(post.call_args.kwargs['allow_redirects'],False)
+
 if __name__=='__main__': unittest.main()
