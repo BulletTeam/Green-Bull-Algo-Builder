@@ -39,6 +39,54 @@ class Tests(unittest.TestCase):
         self.assertEqual(q['missing_volume'],1);self.assertEqual(q['zero_volume'],1)
         self.assertTrue(q['review_required']);self.assertFalse(q['session_coverage_verified'])
 
+    def test_normalized_source_identity_includes_date_and_revision(self):
+        sample=rows(2)
+        a=analyze(sample,TODAY)
+        self.assertEqual(len(a["observation_sha256"]),64)
+        self.assertEqual(analyze(sample,TODAY)["observation_sha256"],a["observation_sha256"])
+        self.assertNotEqual(analyze(sample,TODAY+timedelta(days=1))["observation_sha256"],a["observation_sha256"])
+        changed=[dict(r) for r in sample];changed[0]["volume"]="999"
+        self.assertNotEqual(analyze(changed,TODAY)["observation_sha256"],a["observation_sha256"])
+        changed=[dict(r) for r in sample];changed[0]["fetched_at"]="2025-12-30T18:00:00+05:30"
+        self.assertNotEqual(analyze(changed,TODAY)["observation_sha256"],a["observation_sha256"])
+
+    def test_reject_invalid_scope_and_malformed_numbers(self):
+        from datetime import datetime
+        for data,today in ((None,TODAY),({},TODAY),(rows(1),datetime(2026,1,1)),
+                           ([dict(rows(1)[0],volume="9223372036854775808")],TODAY),
+                           ([dict(rows(1)[0],open=None)],TODAY),
+                           ([dict(rows(1)[0],fetched_at=None)],TODAY)):
+            with self.subTest(data=data,today=today),self.assertRaises(ValueError):
+                analyze(data,today)
+
+    def test_receipt_canonicalizes_equivalent_stored_inputs(self):
+        sample=rows(2)
+        first=sample[0]
+        result=analyze(sample,TODAY)
+        normalized=dict(first,open=str(first["open"])+".000",volume=str(first["volume"])+".0",
+                        fetched_at="2025-12-31T12:30:00+00:00",
+                        private_context={"memo":"synthetic"})
+        self.assertEqual(analyze([normalized,sample[1]],TODAY),result)
+        reversed_basis=dict(first,price_basis="auto_adjust_false")
+        self.assertNotEqual(analyze([reversed_basis,sample[1]],TODAY)["observation_sha256"],
+                            result["observation_sha256"])
+
+    def test_drawdown_report_uses_frozen_sample_and_never_claims_fills(self):
+        sample=rows(120,lambda i:200 if i<119 else 100)
+        report=analyze(sample,TODAY)
+        self.assertEqual(report["metrics"]["drawdown_from_sample_peak_pct"],"-50.0000")
+        self.assertFalse(report["execution_eligible"])
+        self.assertFalse(report["live"])
+        self.assertEqual(report["scope"],"instrument_only")
+        self.assertTrue(report["quality"]["review_required"])
+        self.assertEqual(len(report["observation_sha256"]),64)
+        self.assertNotIn("leg_pnl",report)
+        revised=[dict(r) for r in sample]
+        revised[-1].update(open="110",high="110",low="110",close="110")
+        revised_report=analyze(revised,TODAY)
+        self.assertEqual(revised_report["metrics"]["drawdown_from_sample_peak_pct"],"-45.0000")
+        self.assertNotEqual(revised_report["observation_sha256"],report["observation_sha256"])
+
     def test_reject_invalid(self):
         for change in ({'day':'2026-01-01'},{'day':'2025-01-01'},{'volume':'-1'},
                        {'fetched_at':'2024-12-31T18:00:00+05:30'},{'low':'1000'},{'close':'NaN'}):
