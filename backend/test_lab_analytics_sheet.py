@@ -314,3 +314,30 @@ class ContextGenerationTests(TestCase):
         self.assertEqual(snap(rev=4)["panels"][uid(10)]["state"],"missing_members")
         with self.assertRaises(ValueError):snap(stamp="2026-12-01T10:00:00")
         with self.assertRaises(ValueError):snap(lid=3)
+
+
+class DeskResearchRenderReceipts(__import__("unittest").TestCase):
+    def test_research_model_and_sheet_require_bounded_matching_receipts(self):
+        import shutil,subprocess
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        src=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_tools.py"
+        code=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const raw=fs.readFileSync(process.argv[1],'utf8'),a=raw.indexOf('function modelDraftMatches('),b=raw.indexOf('function dockOptionMaster(',a);
+assert.ok(a>=0&&b>a,'Model and sheet UI receipt checks missing');
+const c=vm.createContext({});vm.runInContext(raw.slice(a,b),c);
+const model=vm.runInContext('modelDraftMatches',c),sheet=vm.runInContext('sheetEvidenceForGrid',c);
+const leg={option_type:'CE',side:'SELL',strike:'26000',expiry:'2026-12-30',quantity:65,exchange_token:'fixture'};
+const draft={legs:[leg]},base={model_only:true,execution_eligible:false,quotes_available:false,legs:[{...leg,strike:26000,signed_units:-65}]};
+assert.equal(model(base,draft),true);
+assert.equal(model({...base,legs:[{...leg,signed_units:65}]},draft),false);
+assert.equal(model({...base,quotes_available:true},draft),false);
+const result={execution_eligible:false,live:false,cells:{A1:{value:'0'}},lineage:{}};
+assert.equal(Object.keys(sheet(result,{A1:{}})).length,0);
+assert.throws(()=>sheet({...result,lineage:{B1:[]}},{A1:{}}));
+assert.throws(()=>sheet({...result,lineage:{A1:[null]}},{A1:{}}));
+"""
+        result=subprocess.run([node,"-e",code,str(src)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
