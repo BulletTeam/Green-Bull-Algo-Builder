@@ -78,8 +78,10 @@ class WorkspaceAcceptanceTests(TestCase):
         with self.assertRaises(ValueError):validate(changed)
 
     def test_stock_report_sheet_and_checkpoint_provenance(self):
-        receipt=dict(report_id=ident(40),evidence_sha256='b'*64,
-                     report=dict(exchange='NSE',symbol='ABC',timeframe='daily',bars=bars([100,120])))
+        from gb_backend.ai.research_evidence import canonical
+        report=dict(exchange='NSE',symbol='ABC',timeframe='daily',bars=bars([100,120]),
+                    as_of='2026-11-28',live=False,execution_eligible=False)
+        receipt=dict(report_id=ident(40),evidence_sha256=canonical(report)[1],report=report)
         selected=[member('ABC')]
         exported=dataset(receipt,'2026-11-27','2026-11-28')
         results=pinned_results(selected,[receipt])
