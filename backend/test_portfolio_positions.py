@@ -143,3 +143,18 @@ class PortfolioPositionAnalyticsTests(TestCase):
         self.assertEqual(r["benchmark"]["state"],"unavailable")
         self.assertIsNone(r["benchmark"]["benchmark_return_pct"])
         self.assertEqual(r["performance"]["return_pct"],"16.0000")
+
+    def test_observation_interval_and_active_benchmark_evidence(self):
+        r=self.report(self.ref,self.benchmark)
+        for coverage in (r["performance"]["interval_coverage"],r["benchmark"]["interval_coverage"]):
+            self.assertEqual(coverage["observed_intervals"],2)
+            self.assertEqual(coverage["elapsed_calendar_days"],5)
+            self.assertEqual(coverage["shortest_calendar_days"],2)
+            self.assertEqual(coverage["longest_calendar_days"],3)
+            self.assertFalse(coverage["equal_duration"])
+        self.assertEqual(r["benchmark"]["benchmark_drawdown_pct"],"-4.5455")
+        self.assertEqual(r["benchmark"]["active_return_intervals"],dict(above=2,equal=0,below=0))
+        missing=self.report(self.ref,None)["benchmark"]
+        self.assertIsNone(missing["benchmark_drawdown_pct"])
+        self.assertIsNone(missing["active_return_intervals"])
+        self.assertIsNone(missing["interval_coverage"]["equal_duration"])
