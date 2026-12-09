@@ -152,3 +152,20 @@ class MigrationPreflightTests(unittest.TestCase):
             f.write(b"tampered")
         with self.assertRaises(ValueError):
             self.run_plan()
+
+    def test_apply_rechecks_reviewed_backup_before_opening_transaction(self):
+        from copy import deepcopy
+        from unittest.mock import Mock, patch
+
+        inputs=(self.ab,self.pb,"old_a",self.sid,"alice")
+        report=self.run_plan()
+        checked=report["snapshot_manifests"]
+        changed=deepcopy(checked)
+        changed["paper"]["sha256"]="f"*64
+        auth=Mock()
+        auth.identity.transaction.side_effect=AssertionError("opened a transaction against changed evidence")
+        with patch("migration_preflight.verify_sources",side_effect=[checked,checked,changed]) as verify_all:
+            with self.assertRaisesRegex(ValueError,"Snapshot changed before coordinated apply"):
+                apply(auth,*inputs,report["sha256"],confirm_dev=True)
+        self.assertEqual(verify_all.call_count,3)
+        auth.identity.transaction.assert_not_called()
