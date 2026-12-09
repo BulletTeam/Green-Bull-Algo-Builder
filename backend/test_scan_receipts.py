@@ -20,3 +20,21 @@ class ScanReceiptTests(TestCase):
         changed = seal_page(dict(sealed, scanned=2))
         self.assertNotEqual(changed["evidence_sha256"], sealed["evidence_sha256"])
         self.assertEqual(changed["evidence_sha256"], canonical(dict(page, scanned=2))[1])
+
+    def test_sealed_page_is_independent_of_nested_caller_values(self):
+        page={'items':[{'state':'match','conditions':[{'matched':True}]}],
+              'coverage':{'unknown':0}}
+        first=seal_page(page)
+        digest=first['evidence_sha256']
+        page['items'][0]['conditions'][0]['matched']=False
+        page['coverage']['unknown']=1
+        self.assertIs(first['items'][0]['conditions'][0]['matched'],True)
+        self.assertEqual(first['coverage']['unknown'],0)
+        self.assertEqual(seal_page(first)['evidence_sha256'],digest)
+        self.assertNotEqual(seal_page(page)['evidence_sha256'],digest)
+
+    def test_input_hash_requires_ordered_rows_not_a_mapping(self):
+        with self.assertRaises(ValueError):
+            observation_digest({'day':'2026-01-02'})
+        with self.assertRaises(ValueError):
+            seal_page([])
