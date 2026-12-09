@@ -80,3 +80,6 @@ Applies when the task prompt says "lane N" or "autonomous run". Up to 10 agents 
 5. **Broker and live items** are completed in code with recorded-fixture tests behind the existing fail-closed gates and reported as `[~]` ("code-complete, CI green, awaiting owner live certification"); `[x]` only after the owner records live evidence. Never loosen a live-execution gate. Owner evidence so far: Kotak Neo login and read-only reports (2026-12-06); Groww denied (token), Upstox unrun; nothing else live-verified.
 6. **Reference data** (calendars, lot sizes, holidays) comes from the official source with its URL stored as data; otherwise it stays "unknown".
 7. **Each task report:** completed files X/N, remaining N-X, exact pushed commit, blocked file/reason, and any newly verified Blueprint feature ticks with PR/CI evidence. Do not count partial files.
+
+## FILE-FIRST PLAN (owner instruction 2026-12-09)
+All AIs follow plan/FILE_PLAN.md: one file = one attempt, lowest open attempt in plan/PROGRESS.csv first, no files outside plan/FILE_LEDGER.csv, numbers change only by amendment.
