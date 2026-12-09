@@ -54,4 +54,26 @@ class Tests(unittest.TestCase):
             with self.subTest(data=data),self.assertRaises(ValueError):
                 risk_metrics(data)
 
+    def test_drawdown_duration_recovery_and_ulcer(self):
+        r=risk_metrics(rows([100,80,90,100,95,97]))
+        self.assertEqual(r["sample_max_drawdown_pct"],"20.0000")
+        self.assertEqual(r["current_drawdown_pct"],"3.0000")
+        self.assertEqual(r["current_underwater_observations"],2)
+        self.assertEqual(r["longest_underwater_observations"],2)
+        self.assertEqual(r["ulcer_index_pct"],"9.4340")
+        self.assertEqual(risk_metrics(rows([100,90,100]))["current_underwater_observations"],0)
+
+    def test_empirical_lower_tail_requires_twenty_observed_returns(self):
+        self.assertIsNone(risk_metrics(rows([100]*20))["lower_tail_observations"])
+        r=risk_metrics(rows([100]*20+[80]))
+        self.assertEqual(r["lower_tail_observations"],1)
+        self.assertEqual(r["lower_tail_5pct_boundary_return_pct"],"-20.0000")
+        self.assertEqual(r["lower_tail_5pct_mean_return_pct"],"-20.0000")
+        self.assertEqual(r["downside_deviation_pct"],"4.4721")
+        self.assertEqual(r["return_observations"],20)
+        r=risk_metrics(rows([100]*20+[90]+[90]*19+[72]))
+        self.assertEqual(r["lower_tail_observations"],2)
+        self.assertEqual(r["lower_tail_5pct_mean_return_pct"],"-15.0000")
+        self.assertEqual(risk_metrics(rows([100]*21))["lower_tail_5pct_mean_return_pct"],"0.0000")
+
 if __name__=='__main__':unittest.main()
