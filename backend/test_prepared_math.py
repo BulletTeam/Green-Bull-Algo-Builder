@@ -86,3 +86,18 @@ class PreparedMathTests(TestCase):
         c.get("m",[],lambda:{"data":"a"*128})
         self.assertEqual(c.stats()["entries"],0)
         self.assertEqual(c.stats()["bytes"],0)
+
+    def test_oversize_source_preserves_copy_and_validation_contract(self):
+        cache=PreparedMath(max_bytes=64)
+        source=["x"*128]
+        original={"values":(1,2)}
+        value=cache.get("m",source,lambda:original)
+        self.assertEqual(value,{"values":[1,2]})
+        value["values"].append(3)
+        self.assertEqual(original,{"values":(1,2)})
+        for invalid in (float("nan"),float("inf")):
+            with self.assertRaises(ValueError):
+                cache.get("invalid",source,lambda:invalid)
+        self.assertEqual(cache.stats()["entries"],0)
+        self.assertEqual(cache.stats()["inflight"],0)
+        self.assertEqual(cache.stats()["bypassed"],3)
