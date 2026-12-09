@@ -105,3 +105,21 @@ class SavedSetupScanTests(TestCase):
         self.assertEqual(sources['volsma'][3],5)
         self.assertTrue(np.isfinite(sources['vwap'][0]))
         self.assertTrue(np.isnan(sources['vwap'][1:]).all())
+
+    def test_inexact_volume_marks_only_affected_observation_unknown_in_receipt(self):
+        from gb_backend.ai.scan_receipts import observation_digest
+
+        self.settings["cases"][0]["entry"]=[self.engine.slot("volume","above","number",1)]
+        for row in self.rows:
+            row["volume"]="1"
+        self.rows[5]["volume"]="9007199254740993"
+        receipt=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        day=receipt["days"][0]
+        case=day["cases"][0]
+        self.assertEqual((case["state"],case["matches"],case["unknown_bars"]),("spot_condition_matches",2,1))
+        self.assertEqual([s["closed_at"][-14:-6] for s in case["samples"]],["09:20:00","09:30:00"])
+        self.assertEqual([s["conditions"][0]["left"] for s in case["samples"]],["5.0","5.0"])
+        self.assertTrue(day["nominal_grid_complete"])
+        self.assertEqual(day["observation_sha256"],observation_digest(self.rows))
+        self.assertEqual(case["full_setup_state"],"unknown_contract_and_execution_evidence")
+        self.assertFalse(receipt["execution_eligible"])
