@@ -285,4 +285,38 @@ class ManifestTests(unittest.TestCase):
             self.assertTrue(p.is_symlink())
             self.assertEqual(target.read_text(),'[]')
 
+    def test_refresh_does_not_read_manifest_while_download_lock_is_held(self):
+        import fcntl
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import dhan_manifest
+
+        old,_,_=self.option_evidence()
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            manifest=home/'dhan_manifest.json'
+            original=json.dumps(old)
+            manifest.write_text(original)
+            csv=home/'snapshot.csv'
+            csv.write_text('master fixture')
+            (home/'gb_equity.db').touch()
+            legacy=MagicMock()
+            legacy.__enter__.return_value.execute.return_value=[]
+            with (home/'.dhan_sync.lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with patch.object(dhan_manifest,'HOME',home), \
+                     patch.object(dhan_manifest,'sqlite3',SimpleNamespace(connect=lambda path:legacy)), \
+                     patch.object(dhan_manifest,'parse',return_value=[]), \
+                     patch.object(dhan_manifest,'build',return_value=(old,{})), \
+                     patch.object(dhan_manifest,'preserve_starts',wraps=preserve_starts) as reconcile, \
+                     patch('sys.argv',['dhan_manifest','--start','2025-01-01','--csv',str(csv)]):
+                    with self.assertRaises(BlockingIOError):
+                        dhan_manifest.main()
+                    reconcile.assert_not_called()
+            self.assertEqual(manifest.read_text(),original)
+            self.assertFalse((home/'gb_dhan.db').exists())
+
 if __name__=='__main__': unittest.main()

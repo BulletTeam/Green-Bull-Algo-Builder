@@ -46,6 +46,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(row[2],140)
         self.assertEqual(row[4],"2025-05-21T01:00:00-08:00")
 
+    def test_ist_midnight_keeps_next_day_revision_out_of_prior_cutoff(self):
+        before="2025-05-20T18:29:59.999999+00:00"
+        midnight="2025-05-20T18:30:00+00:00"
+        self.assertTrue(self.put(before,100,"prior","2025-05-20"))
+        self.assertTrue(self.put(midnight,125,"revision","2025-05-20"))
+        (prior,)=m.asof(self.c,"I","income_stmt","2025-05-21")
+        (later,)=m.asof(self.c,"I","income_stmt","2025-05-22")
+        self.assertEqual((prior[2],prior[4]),(100,before))
+        self.assertEqual((later[2],later[4]),(125,midnight))
+        self.assertEqual(self.c.execute("SELECT count(*) FROM facts").fetchone()[0],2)
+
     def test_ownership_cannot_claim_filing_after_acquisition(self):
         row=("f","I","2025-03-31","2025-05-22",60,None,"2025-05-20T20:00:00+00:00",None)
         with self.assertRaisesRegex(ValueError,"ownership filing outside observation bounds"):
