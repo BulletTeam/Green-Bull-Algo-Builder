@@ -26,6 +26,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-01'),[])
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-02')[0][2],100)
         self.assertEqual(m.asof(self.c,'I','income_stmt','2026-12-04')[0][2],120)
+    def test_filing_and_info_use_ist_acquisition_day(self):
+        observed="2025-05-20T20:00:00+00:00"
+        payload=json.loads(self.statement())
+        payload["filings"]=[dict(period="2025-03-31",published_day="2025-05-21")]
+        rows=list(m.financial_rows("I","income_stmt",observed,json.dumps(payload),"a"))
+        self.assertEqual(rows[0][9],"2025-05-21")
+        info=list(m.financial_rows("I","info",observed,'{"trailingPE":12}',"b"))
+        self.assertEqual(info[0][3],"2025-05-21")
+        with self.assertRaisesRegex(ValueError,"filing outside observation bounds"):
+            list(m.financial_rows("I","income_stmt","2025-05-21T01:00:00+10:00",json.dumps(payload),"c"))
+
+    def test_asof_orders_acquisitions_across_explicit_offsets(self):
+        self.put("2025-05-20T20:00:00+00:00",100,"a","2025-05-20")
+        self.put("2025-05-21T01:00:00+03:00",120,"b","2025-05-20")
+        self.put("2025-05-21T01:00:00-08:00",140,"c","2025-05-20")
+        self.assertEqual(m.asof(self.c,"I","income_stmt","2025-05-21"),[])
+        (row,)=m.asof(self.c,"I","income_stmt","2025-05-22")
+        self.assertEqual(row[2],140)
+        self.assertEqual(row[4],"2025-05-21T01:00:00-08:00")
+
+    def test_ownership_cannot_claim_filing_after_acquisition(self):
+        row=("f","I","2025-03-31","2025-05-22",60,None,"2025-05-20T20:00:00+00:00",None)
+        with self.assertRaisesRegex(ValueError,"ownership filing outside observation bounds"):
+            list(m.ownership_rows(row,"digest"))
+        self.assertEqual(list(m.ownership_rows(row[:3]+(None,)+row[4:],"digest"))[0][9],None)
+
     def test_bad_shape(self):
         rows=m.financial_rows('I','income_stmt','2026-12-01','{}','a')
         self.assertFalse(m.store(self.c,'yahoo','x','a',rows))
