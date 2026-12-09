@@ -1,5 +1,5 @@
 """GB-04-13: alert triggers carry observed evidence; demo/stale data never fires; owner scope holds."""
-import datetime as dt, json, math, os, tempfile, threading, time, unittest, uuid
+import datetime as dt, json, math, os, shutil, subprocess, tempfile, threading, time, unittest, uuid
 from pathlib import Path
 import numpy as np
 
@@ -71,6 +71,50 @@ class T(unittest.TestCase):
         self.assertEqual(self.api('events', uid='other')['items'], [])
         self.assertTrue(self.api('run', uid='u')['results'][0]['fired'])
         self.assertEqual(self.api('events', uid='other')['items'], [])
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for the Builder Alerts UI contract")
+    def test_triggered_evidence_is_visible_without_admin_reliability_route(self):
+        self.rule()
+        self.assertTrue(self.api("run")["results"][0]["fired"])
+        self.assertFalse(self.api("run")["results"][0]["fired"])
+        self.assertEqual(self.api("events",uid="other")["items"],[])
+        ui=SRC.parent/"ui/js/89_alerts.js"
+        fixture=json.dumps({"rules":self.api("rules"),"events":self.api("events")})
+        result=subprocess.run([shutil.which("node"),"-e",r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const data = JSON.parse(fs.readFileSync(0,'utf8'));
+let tabs = [], reliabilityCalls = 0;
+const h = (tag,attrs,...children) => ({
+  tag, children,
+  set innerHTML(_){this.children=[];},
+  append(...nodes){this.children.push(...nodes);}
+});
+const root=h('root',{});
+const c=vm.createContext({
+  $:()=>root, h, UNI_CACHE:['ABC'], ptitle:h, kpi:h, ic:()=>'', tsFmt:x=>x, sevBadge:h,
+  tabs:items=>{tabs=Array.from(items,([id])=>id);return h('tabs',{});},
+  api:async path=>{
+    if(path==='/api/alerts/rules') return data.rules;
+    if(path==='/api/alerts/events?limit=300') return data.events;
+    throw Error('unexpected API call: '+path);
+  },
+  renderReliabilityCentre:async()=>{reliabilityCalls++;}
+});
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),c);
+(async()=>{
+  await vm.runInContext("AL.tab='trig'; renderAlerts()",c);
+  await flush();
+  assert.equal(data.events.items.length,1);
+  assert.match(JSON.stringify(root),/150[.]00/);
+  assert.equal(tabs.includes('pref'),true);
+  await vm.runInContext("AL.tab='rel'; renderAlerts()",c);
+  await flush();
+  assert.equal(reliabilityCalls,0,'old Alerts view must not mount the admin reliability panel');
+  assert.deepEqual(tabs,['active','trig','new','hist','pref']);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""",str(ui)],input=fixture,text=True,capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     def test_legacy_events_without_evidence_load(self):
         db = self.ns['ALERTS']['db']
