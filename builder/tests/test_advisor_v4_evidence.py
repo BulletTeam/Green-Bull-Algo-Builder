@@ -86,6 +86,36 @@ class AdvisorEvidenceTests(unittest.TestCase):
         a["perturb"]["state"] = "incomplete"
         self.assertIn("perturb_complete", {f["id"] for f in gb.promotion_gate(a)["failed"]})
 
+    def test_missing_or_nonfinite_evidence_never_verifies(self):
+        a={}
+        result=gb.promotion_gate(a)
+        self.assertNotEqual(result["status"],"VERIFIED")
+        self.assertIn("wfo",{row["id"] for row in result["failed"]})
+        a=self.evidence()
+        a["wfo"]["oos"]["net"]=math.inf
+        self.assertNotEqual(gb.promotion_gate(a)["status"],"VERIFIED")
+        a=self.evidence()
+        a["wfo"]["oos"]["net"]=-1
+        self.assertEqual(gb.promotion_gate(a)["status"],"REJECTED")
+
+    def test_legacy_and_current_names_use_one_research_entry(self):
+        from unittest.mock import patch
+        kwargs={"case":0,"req":"fixture"}
+        seeded=dict(self.evidence(),_bal_tr=[],_base_tr=[],_observed_days=[])
+        with patch.object(gb,"_advise_core",side_effect=lambda *a,**kw:copy.deepcopy(seeded)) as core:
+            with patch.object(gb,"norm_settings",return_value={"general":{"capital":1000}}):
+                with patch.object(gb,"block_mc_fan",return_value=None):
+                    current=gb.advise_v4(None,{},kwargs)
+                    legacy=gb.advise3(None,{},kwargs)
+        self.assertEqual(current,legacy)
+        self.assertEqual(core.call_count,2)
+        self.assertTrue(all(call.kwargs["v4"] is True for call in core.call_args_list))
+        self.assertEqual(current["assistant"]["name"],"GB AI")
+        self.assertFalse(current["assistant"]["llm_used"])
+        self.assertFalse(current["execution_eligible"])
+        self.assertNotIn("_observed_days",current)
+        self.assertEqual(kwargs,{"case":0,"req":"fixture"})
+
 
 class ConditionalPlanTests(unittest.TestCase):
     def equity(self):
