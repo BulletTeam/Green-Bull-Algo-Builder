@@ -1,15 +1,19 @@
 """Historical liquidity and mean-reversion features adapted from GB-QAI v4."""
 from decimal import Decimal as D, localcontext
-from gb_ai_regime import analyze
+from .gb_ai_regime import validated_observations
 
 MAX_BARS = 120
 
 
 def structure(rows, today=None, *, regime=None):
-    if len(rows)>MAX_BARS:
-        raise ValueError('too many observations')
-    quality=(analyze(rows,today) if regime is None else regime)['quality']
-    result=dict(version='v5_structure_v1',execution_eligible=False,live=False,
+    if not isinstance(rows,(list,tuple)) or len(rows)>MAX_BARS:
+        raise ValueError('invalid structure observation bound')
+    _,c,v,quality,digest=validated_observations(rows,today)
+    if regime is not None and (not isinstance(regime,dict) or regime.get('observation_sha256')!=digest
+            or regime.get('quality')!=quality or regime.get('live') is not False
+            or regime.get('execution_eligible') is not False):
+        raise ValueError('regime evidence does not match structure observations')
+    result=dict(version='v5_structure_v2',execution_eligible=False,live=False,observation_sha256=digest,
                 observations=len(rows),quality=quality,metrics=dict(
                     amihud60_scaled=None,mean_turnover_proxy60=None,volume_ratio5_50=None,
                     ou_beta60=None,ou_half_life_observations=None,ema50_log_deviation=None,
@@ -21,8 +25,6 @@ def structure(rows, today=None, *, regime=None):
     m=result['metrics'];n=len(rows)
     with localcontext() as ctx:
         ctx.prec=40
-        c=[D(str(r['close'])) for r in rows]
-        v=[None if r.get('volume') is None else D(str(r['volume'])) for r in rows]
         def mean(a):return sum(a,D(0))/len(a)
         def fmt(x):return format(x.quantize(D('0.0001')),'f')
         if n>=61 and all(x is not None and x>0 for x in v[-60:]):

@@ -43,6 +43,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(m['ou_beta60'],'-0.0392')
         self.assertEqual(m['ou_half_life_observations'],'17.3264')
 
+    def test_regime_receipt_cannot_bypass_source_validation(self):
+        from gb_ai_regime import analyze
+        sample=rows(61)
+        regime=analyze(sample,TODAY)
+        self.assertEqual(structure(sample,TODAY,regime=regime),
+                         structure(sample,TODAY))
+        self.assertEqual(structure(sample,TODAY)["observation_sha256"],regime["observation_sha256"])
+        changed=[dict(r) for r in sample];changed[-1]["volume"]="2000"
+        with self.assertRaisesRegex(ValueError,"does not match"):
+            structure(changed,TODAY,regime=regime)
+        with self.assertRaises(ValueError):structure(sample,TODAY+timedelta(days=1),regime=regime)
+        for invalid in (dict(regime,quality={}),dict(regime,live=True),{},True):
+            with self.assertRaises(ValueError):structure(sample,TODAY,regime=invalid)
+        changed[-1]["volume"]="-1"
+        with self.assertRaises(ValueError):structure(changed,TODAY,regime=regime)
+
+    def test_structure_quality_is_independent(self):
+        from gb_ai_regime import analyze
+        sample=rows(61);regime=analyze(sample,TODAY)
+        result=structure(sample,TODAY,regime=regime)
+        result["quality"]["observations"]=0
+        self.assertEqual(regime["quality"]["observations"],61)
+
+    def test_revision_and_missing_volume_are_explicit(self):
+        from gb_ai_regime import analyze
+        sample=rows(61)
+        receipt=analyze(sample,TODAY)
+        revised=[dict(r) for r in sample]
+        revised[-1]["fetched_at"]="2025-12-31T19:00:00+05:30"
+        with self.assertRaisesRegex(ValueError,"does not match"):
+            structure(revised,TODAY,regime=receipt)
+        self.assertNotEqual(structure(revised,TODAY)["observation_sha256"],
+                            receipt["observation_sha256"])
+        revised[-1]["volume"]=None
+        result=structure(revised,TODAY)
+        self.assertEqual(result["quality"]["missing_volume"],1)
+        self.assertIsNone(result["metrics"]["mean_turnover_proxy60"])
+        self.assertIsNone(result["metrics"]["volume_ratio5_50"])
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["live"])
+
     def test_invalid(self):
         for a in (rows(121),rows(50,volume=lambda i:-1)):
             with self.assertRaises(ValueError):structure(a,TODAY)
