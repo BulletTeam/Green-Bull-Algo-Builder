@@ -51,3 +51,31 @@ class WorkbookTests(TestCase):
         with patch("gb_backend.ai.research_workbook.MAX_ARCHIVE",100):
             with self.assertRaisesRegex(ValueError,"archive exceeds export bound"):
                 export_workbook(cells,result)
+
+    def test_literal_cell_ambiguity_and_numeric_lexical_bounds(self):
+        cells={"A1":"1"}
+        book=export_workbook(cells,evaluate_sheet(cells,[]))
+        def replace_cell(cell):
+            out=io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(book))) as old,zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
+                for name in old.namelist():
+                    data=old.read(name)
+                    if name=="xl/worksheets/sheet1.xml":
+                        start=data.index(b'<c r="A1"')
+                        end=data.index(b'</c>',start)+4
+                        data=data[:start]+cell+data[end:]
+                    z.writestr(name,data)
+            return base64.b64encode(out.getvalue()).decode()
+        for cell in (
+            b'<c r="A1" t="n"><v>1</v><v>2</v></c>',
+            b'<c r="A1" t="inlineStr"><is><t>1</t></is><v>2</v></c>',
+            b'<c r="A1" t="inlineStr"><is><t>1</t></is><is><t>2</t></is></c>',
+            b'<c r="A1" t="n"><is><t>1</t></is><v>2</v></c>',
+            b'<c r="A1" t="n"><v>1_0</v></c>',
+            b'<c r="A1" t="n"><v>0E+999999999</v></c>',
+            b'<c r="A1" t="n"><v>1<x/>2</v></c>',
+        ):
+            with self.subTest(cell=cell),self.assertRaises(ValueError):
+                import_workbook(replace_cell(cell))
+        self.assertEqual(import_workbook(replace_cell(b'<c r="A1" t="n"><v>-1.25E+2</v></c>')),{"A1":"-125"})
+        self.assertEqual(import_workbook(replace_cell(b'<c r="A1" t="n"><v>0</v></c>')),{"A1":"0"})
