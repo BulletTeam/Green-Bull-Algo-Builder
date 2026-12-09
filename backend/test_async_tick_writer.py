@@ -90,6 +90,7 @@ class Tests(unittest.TestCase):
                 try:writer.finish(1)
                 except Exception as exc:errors.append(exc)
             writer.lifecycle(1,"attempt_started");writer.lifecycle(1,"authenticated")
+            writer.ticks([tick()])
             writer.lifecycle(1,"attempt_ended")
             thread=Thread(target=finish);thread.start()
             try:
@@ -105,7 +106,7 @@ class Tests(unittest.TestCase):
             self.assertTrue(writer.metrics()["complete"])
             self.assertEqual(writer.metrics()["pending_events"],0)
             self.assertEqual([k for k,_ in events(p)],[
-                "attempt_started","authenticated","attempt_ended","probe_finished"])
+                "attempt_started","authenticated","tick","attempt_ended","probe_finished"])
 
     def test_invalid_wait_is_rejected_without_closing_writer(self):
         with tempfile.TemporaryDirectory() as d:
@@ -114,9 +115,40 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"invalid writer timeout"):
                     writer.close(timeout=-1)
                 self.assertIsNone(writer.metrics()["error"])
-                with self.assertRaisesRegex(ValueError,"invalid writer timeout"):
-                    writer.finish(1,timeout=float("nan"))
+                for timeout in (True,float("nan"),float("inf"),61):
+                    with self.subTest(timeout=timeout),self.assertRaisesRegex(ValueError,"invalid writer timeout"):
+                        writer.finish(1,timeout=timeout)
+                    self.assertIsNone(writer.metrics()["error"])
                 writer.lifecycle(1,"attempt_started");writer.lifecycle(1,"attempt_ended")
                 writer.finish(1)
                 self.assertTrue(writer.metrics()["complete"])
             finally:writer.close()
+
+    def test_nonblocking_finish_timeout_discards_uncommitted_terminal_marker(self):
+        entered=Event()
+        release=Event()
+        class BlockedTick(TickJournal):
+            def ticks(self,rows):
+                entered.set()
+                if not release.wait(3):raise RuntimeError("fixture write wait timeout")
+                super().ticks(rows)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"ticks.db"
+            writer=AsyncTickWriter(p,factory=BlockedTick)
+            try:
+                writer.lifecycle(1,"attempt_started")
+                writer.lifecycle(1,"authenticated")
+                writer.ticks([tick()])
+                self.assertTrue(entered.wait(2))
+                writer.lifecycle(1,"attempt_ended")
+                with self.assertRaisesRegex(WriterError,"writer_finish_timeout"):
+                    writer.finish(1,timeout=0)
+                with self.assertRaisesRegex(WriterError,"writer_finish_timeout"):
+                    writer.ticks([tick()])
+                self.assertFalse(writer.metrics()["complete"])
+            finally:
+                release.set()
+                writer.close()
+            self.assertEqual(writer.metrics()["pending_events"],0)
+            self.assertFalse(writer.metrics()["execution_eligible"])
+            self.assertEqual([kind for kind,_ in events(p)],["attempt_started","authenticated","tick"])
