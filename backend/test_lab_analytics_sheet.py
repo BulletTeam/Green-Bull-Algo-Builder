@@ -194,3 +194,34 @@ class ScenarioReceiptAndPortfolioIdentityTests(TestCase):
         out=portfolio_extras(members[:1],rows)
         self.assertEqual(out["history_identity_state"],"exchange_unverified")
         self.assertEqual(out["coverage_state"],"insufficient_common_history")
+
+
+class SelectedContractEvidenceTests(TestCase):
+    def test_exact_token_expiry_side_strike_lots_and_freshness(self):
+        from gb_backend.ai.lab_analytics import selected_contracts
+        from datetime import timedelta
+        now=datetime(2026,12,1,4,tzinfo=timezone.utc)
+        spot=dict(exchange="NSE",segment="CASH",exchange_token="1",trading_symbol="NIFTY",instrument_type="INDEX",groww_symbol="NSE-NIFTY")
+        def opt(typ,token):
+            return dict(exchange="NSE",segment="FNO",exchange_token=token,trading_symbol="FIXTURE",instrument_type=typ,
+                groww_symbol="NSE-"+typ,underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",
+                expiry_date_raw="2026-12-31",strike_price_raw="26000",lot_size_raw="65",tick_size_raw="0.05")
+        catalog={"spot":spot,"ce":opt("CE","2"),"pe":opt("PE","3")}
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=130,side="SELL",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        def resolve(d=draft,cat=catalog,age=0):
+            return selected_contracts(d,cat,catalog_acquired_at=(now-timedelta(seconds=age)).isoformat(),as_of=now)
+        row=resolve()["legs"][0]
+        self.assertEqual((row["state"],row["lots"],row["signed_units"]),("catalog_matched",2,-130))
+        self.assertIsNone(row["observed_premium"])
+        self.assertFalse(row["execution_eligible"])
+        for change in (dict(exchange_token="3"),dict(strike=26100),dict(option_type="PE"),dict(expiry="2027-01-07")):
+            self.assertEqual(resolve(dict(draft,legs=[dict(leg,**change)]))["legs"][0]["state"],"unresolved_contract")
+        self.assertEqual(resolve(dict(draft,legs=[dict(leg,quantity=66)]))["legs"][0]["state"],"quantity_not_whole_lots")
+        self.assertEqual(resolve(age=121)["catalog_state"],"stale")
+        self.assertEqual(resolve(dict(draft,valuation_day="2026-11-30"))["catalog_state"],"historical_catalog_unavailable")
+        self.assertEqual(resolve(cat={})["catalog_state"],"failed")
+        self.assertEqual(selected_contracts(draft)["catalog_state"],"missing")
+        with self.assertRaises(ValueError):resolve(age=-1)
+        self.assertEqual(model(draft)["contract_evidence"]["legs"][0]["state"],"missing")
+        self.assertEqual(model(draft,catalog=catalog,catalog_acquired_at=now.isoformat(),as_of=now)["contract_evidence"]["legs"][0]["state"],"catalog_matched")
