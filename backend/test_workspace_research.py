@@ -192,3 +192,35 @@ class WorkspaceResearchTests(unittest.TestCase):
         for tf in ("daily","weekly"):
             with self.assertRaises(ValueError):analyze(source,tf,20,today=date(2025,1,21))
         self.assertEqual(analyze(source,"daily",20,today=date(2025,1,22))["as_of"],"2025-01-21")
+
+    def test_late_old_revision_does_not_displace_new_reporting_periods(self):
+        from gb_backend.ai.workspace_research import fundamental_evidence
+        def fact(period,observed,value,source="yahoo",version="a"*64):
+            return dict(dataset="income_stmt",metric="Total Revenue",value=value,
+                        period=period,observed_at=observed,published_day=None,
+                        source=source,unit="INR",version=version)
+        latest=fact("2025-03-31","2025-04-02T00:00:00+00:00","120")
+        prior=fact("2024-03-31","2024-04-02T00:00:00+00:00","100")
+        old=[fact(f"{y}-03-31","2025-12-31T00:00:00+00:00","80") for y in range(2018,2024)]
+        evidence=fundamental_evidence([latest],dict(facts=[*old,prior,latest],truncated=[]),[])
+        change=evidence["period_changes"][0]
+        self.assertEqual(change["current"],latest)
+        self.assertEqual(change["prior"],prior)
+        self.assertEqual(change["change_pct"],"20.0000")
+        self.assertEqual(evidence["history_fact_count"],4)
+        # Equal instant, different value: neither revision is certified.
+        conflict=dict(latest,value="125",version="b"*64,observed_at="2025-04-02T05:30:00+05:30")
+        for facts in ([latest,conflict,prior],[conflict,prior,latest]):
+            change=fundamental_evidence([latest],dict(facts=facts,truncated=[]),[])["period_changes"][0]
+            self.assertEqual(change["current_candidates"],2)
+            self.assertEqual(change["reason"],"ambiguous_period_revision_or_source")
+            self.assertIsNone(change["change_pct"])
+
+    def test_cycle_exposes_actual_calendar_interval_lengths(self):
+        from gb_backend.ai.workspace_research import time_cycles
+        rows=history(5)["bars"]
+        result=time_cycles([rows[0],rows[1],rows[4]],"daily")
+        self.assertEqual(result["return_observations"],2)
+        self.assertEqual(result["interval_durations"],
+                         [dict(calendar_days=1,count=1),dict(calendar_days=3,count=1)])
+        self.assertEqual(time_cycles([],"daily")["interval_durations"],[])
