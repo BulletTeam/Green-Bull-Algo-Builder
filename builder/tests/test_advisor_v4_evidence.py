@@ -264,5 +264,45 @@ class LocalAIMemoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):store.list_ai_chat(alice,limit=-1)
 
 
+class GBAdvisorPanelTests(unittest.TestCase):
+    def test_single_contextual_entry_and_read_only_chart_upload(self):
+        import shutil,subprocess
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        source=Path(__file__).resolve().parents[1]/"ui"/"js"/"60_ai.js"
+        harness=r"""
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const drafts=[],calls=[];
+let cardCount=0;
+const mk=(tag,attrs,...kids)=>({tag,attrs,kids:kids.flat(Infinity),append(...x){this.kids.push(...x);},isConnected:true});
+const c=vm.createContext({h:mk,S:{cases:[{on:true}]},AIV4:{res:null},
+ advV4Card:()=>cardCount++,openOmniAI:(q)=>drafts.push(q),collectAIContext:()=>({active_tab:'stock',symbol:'ABC',uid:'not-shared'}),
+ api:async (p,b)=>{calls.push([p,b]);return {ok:true,summary_bn:'stored',quant_xray:{chart_vision:{status:'image_received_unmatched'}}};}});
+vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),c);
+(async()=>{
+ const payload=vm.runInContext('gbAIChartPayload',c);
+ class GoodReader {readAsDataURL(){this.result='data:image/png;base64,QUJD';this.onload();}}
+ const body=await payload({name:'chart.png',type:'image/png',size:3},GoodReader);
+ assert.equal(body.allow_llm,false);
+ assert.equal(body.remember,false);
+ assert.equal(body.chart_image.data,'QUJD');
+ assert.deepEqual(Object.keys(body).sort(),['allow_llm','chart_image','remember']);
+ await assert.rejects(payload({name:'bad.svg',type:'image/svg+xml',size:10},GoodReader));
+ await assert.rejects(payload({name:'large.png',type:'image/png',size:2000000},GoodReader));
+ c.card=mk('root',{});vm.runInContext('renderAI(card)',c);
+ assert.equal(cardCount,1);
+ const all=[];function walk(n){if(n&&typeof n==='object'){all.push(n);(n.kids||[]).forEach(walk);}}walk(c.card);
+ const assist=all.find(n=>n.tag==='button'&&n.kids.includes('GB AI-কে জিজ্ঞাসা করুন'));
+ assert.ok(assist);
+ assist.attrs.on.click();
+ assert.equal(drafts.length,1);
+ assert.ok(drafts[0].includes('ABC'));
+ assert.equal(calls.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        check=subprocess.run([node,"-e",harness,str(source)],capture_output=True,text=True,check=False)
+        self.assertEqual(check.returncode,0,check.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
