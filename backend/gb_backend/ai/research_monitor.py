@@ -66,12 +66,24 @@ class ResearchMonitor:
         self.sweep_day=None;self.last_sweep_day=None
         self.last_sweep=None;self.last_cycle=None;self.page_error=False
         self.counts=dict(checked=0,recomputed=0,unchanged=0,failed=0,evicted=0)
-    def _record(self,key,record):
+        self.sweep_counts=dict.fromkeys(self.counts,0)
+        self.last_completed_sweep=None
+    def _record(self,key,record,outcome):
+        # The snapshot must never show an entry ahead of its published cursor
+        # or counts. Cancellation cannot commit a half-published observation.
         with self.lock:
+            if self.stop.is_set():return False
             self.entries[key]=record
             self.entries.move_to_end(key)
+            evicted=0
             while len(self.entries)>self.capacity:
-                self.entries.popitem(last=False);self.counts["evicted"]+=1
+                self.entries.popitem(last=False);evicted+=1
+            for counts in (self.counts,self.sweep_counts):
+                counts["checked"]+=1
+                counts[outcome]+=1
+                counts["evicted"]+=evicted
+            self.cursor=key
+            return True
     def _today(self):
         today=self.clock()
         if type(today) is not date:raise ValueError("research monitor requires an IST calendar date")
@@ -89,8 +101,13 @@ class ResearchMonitor:
             with self.lock:
                 if self.sweep_day!=day:
                     self.sweep_day=day;self.cursor=None
+                    self.sweep_counts=dict.fromkeys(self.counts,0)
             items=self.page(self.cursor,self.batch,today)
             if not isinstance(items,list) or len(items)>self.batch:raise ValueError("catalog page bound")
+            if any(not isinstance(row,dict) or not isinstance(row.get("id"),str)
+                   or not isinstance(row.get("symbol"),str) or not 1<=len(row["symbol"])<=80
+                   or row.get("exchange") not in ("NSE","BSE") for row in items):
+                raise ValueError("invalid research catalog identity")
             keys=[str(UUID(row["id"])) for row in items]
             if keys!=sorted(set(keys)) or (keys and self.cursor is not None and keys[0]<=self.cursor):
                 raise ValueError("invalid research catalog cursor")
@@ -122,17 +139,14 @@ class ResearchMonitor:
                 record=dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="checked",
                             source_sha256=source,checked_at=stamp(),checked_day=day,generation=self.generation,
                             result=result)
-                self._record(key,record)
-                with self.lock:self.counts["unchanged" if unchanged else "recomputed"]+=1
+                if not self._record(key,record,"unchanged" if unchanged else "recomputed"):return
             except Exception:
                 if self.stop.is_set():return
-                self._record(key,dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="unavailable",
-                                    source_sha256=None,checked_at=stamp(),checked_day=day,generation=self.generation,result=None))
-                with self.lock:self.counts["failed"]+=1
+                if not self._record(key,dict(id=key,symbol=item["symbol"],exchange=item["exchange"],state="unavailable",
+                                    source_sha256=None,checked_at=stamp(),checked_day=day,generation=self.generation,result=None),"failed"):return
                 LOG.warning("Stored research calculation unavailable")
-            with self.lock:
-                self.counts["checked"]+=1;self.cursor=key
         with self.lock:
+            if self.stop.is_set():return
             self.last_cycle=stamp()
             if len(items)<self.batch:
                 # Remove delisted/disappeared identities only after a full sweep.
@@ -140,6 +154,10 @@ class ResearchMonitor:
                     if (self.entries[key]["generation"]!=self.generation or
                             self.entries[key]["checked_day"]!=day):del self.entries[key]
                 self.generation+=1;self.cursor=None;self.last_sweep=self.last_cycle;self.last_sweep_day=day
+                self.last_completed_sweep=dict(day=day,completed_at=self.last_cycle,
+                    state="complete_with_failures" if self.sweep_counts["failed"] else "complete",
+                    counters=dict(self.sweep_counts))
+                self.sweep_counts=dict.fromkeys(self.counts,0)
     def snapshot(self,ids):
         """Authenticated caller supplies only already-resolved public IDs."""
         if not isinstance(ids,list) or len(ids)>8:raise ValueError("research monitor selection bound")
@@ -160,6 +178,8 @@ class ResearchMonitor:
                         scope=dict(SCOPE),last_sweep=self.last_sweep,last_cycle=self.last_cycle,
                         current_day=day,sweep_day=self.sweep_day,last_sweep_day=self.last_sweep_day,
                         completed_sweeps=self.generation,retained=len(self.entries),counters=dict(self.counts),
+                        current_sweep=dict(day=self.sweep_day,counters=dict(self.sweep_counts),in_progress=self.cursor is not None),
+                        last_completed_sweep=self.last_completed_sweep,
                         items=selected,live=False,execution_eligible=False,
                         durable=False,source="canonical_stored_market",interval_seconds=self.interval)
             # Return independent objects, never mutable references to worker state.
