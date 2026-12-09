@@ -51,3 +51,26 @@ class SetupSourceTests(TestCase):
         sources,b=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
         self.assertTrue((sources["volume"]==0).all())
         self.assertTrue(e.np.isnan(sources["vwap"]).all())
+
+    def test_zero_volume_and_mid_session_gap_do_not_poison_independent_bars(self):
+        e=self.engine
+        for i in range(5):
+            self.rows[i]["volume"]="0"
+        for i in range(5,10):
+            self.rows[i]["volume"]="20"
+        self.rows[10]["volume"]=None
+        settings=normalized(e,{"general":{"tf":5},"ind":{"vol":{"len":3}},"cases":[]})
+        params,available=source_plan(e,settings)
+        sources,bars=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
+        self.assertEqual(bars.n,75)
+        np=e.np
+        self.assertEqual(sources["volume"][:2].tolist(),[0.,100.])
+        self.assertTrue(np.isnan(sources["volume"][2]))
+        self.assertTrue((sources["volume"][3:6]==50).all())
+        self.assertTrue(np.isnan(sources["vwap"][0]))
+        self.assertTrue(np.isfinite(sources["vwap"][1]))
+        self.assertTrue(np.isnan(sources["vwap"][2:]).all())
+        for key,expected in (("volsma",50),("rvol",1)):
+            self.assertTrue(np.isnan(sources[key][:5]).all())
+            self.assertEqual(sources[key][5],expected)
+        self.assertTrue((sources["close"]==102).all())
