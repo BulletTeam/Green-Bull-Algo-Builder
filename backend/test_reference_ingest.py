@@ -1,4 +1,3 @@
-import sqlite3
 import contextlib
 import io
 from pathlib import Path
@@ -121,8 +120,7 @@ class Tests(unittest.TestCase):
 
     def test_late_invalid_event_batch_rolls_back_earlier_instrument(self):
         first,second='INE000A01001','INE000B01002'
-        db=sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
+        db=self.a
         db.execute('CREATE TABLE receipts(isin text)')
         class Connection:
             def execute(self,sql,args=()):
