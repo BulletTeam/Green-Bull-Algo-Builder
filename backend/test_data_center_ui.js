@@ -27,5 +27,33 @@ function find(n,fn){if(!n||typeof n!=='object')return null;if(fn(n))return n;for
   assert.equal(calls[1][0],'/api/data-center/control');
   assert.equal(calls[1][1].method,'POST');assert.deepEqual(JSON.parse(calls[1][1].body),{action:'start'});
   vm.runInContext("DMS.tab='ds'",ctx);await ctx.renderData();assert.equal(calls.length,2);
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(source),'85_home.js'),'utf8'),ctx);
+  const tick=[
+    {sym:'N50',ltp:200,pct:1.2,src:'upstox',asof:'2025-01-10 10:15',stale:false},
+    {sym:'SEN',ltp:999,pct:9,src:'db',asof:'2024-12-10 12:00',stale:true},
+    {sym:'BN',ltp:888,pct:8,src:'db'}
+  ];
+  const daily=[
+    {sym:'^NSEI',ltp:100,state:'observed',source:'db',asof:'2025-01-09',spark:[98,100]},
+    {sym:'^BSESN',ltp:300,pct:0.5,state:'observed',source:'db',asof:'2025-01-09',spark:[299,300]},
+    {sym:'^NSEBANK',ltp:777,state:'stale',source:'db',asof:'2024-12-11',spark:[700,777]},
+    {sym:'^INDIAVIX',ltp:666,state:'observed',source:'web',asof:'2025-01-09',demo:true}
+  ];
+  const cards=ctx.homeIndexEvidence(tick,daily);
+  assert.equal(cards.get('^NSEI').ltp,200);
+  assert.equal(cards.get('^NSEI').source,'upstox');
+  assert.equal(cards.get('^BSESN').ltp,300);
+  assert.equal(cards.get('^BSESN').state,'observed_daily');
+  assert.equal(cards.get('^NSEBANK').state,'stale');
+  assert.equal(cards.get('^NSEBANK').asof,'2024-12-11');
+  assert.equal(cards.get('^NSEBANK').ltp,null);
+  assert.equal(cards.get('^INDIAVIX').state,'demo_blocked');
+  assert.equal(cards.get('^INDIAVIX').ltp,null);
+  assert.equal(ctx.homeIndexEvidence(tick,[]).has('^NSEBANK'),false);
+  for(const invalid of ['2025-02-30 10:15','2025-01-10 24:15','date unavailable']){
+    const result=ctx.homeIndexEvidence([{...tick[0],asof:invalid}],[]);
+    assert.equal(result.has('^NSEI'),false);
+  }
+  console.log('Dashboard quote evidence: PASS');
   console.log('Data Center UI wiring: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});

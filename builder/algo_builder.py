@@ -20765,7 +20765,48 @@ function homePortfolio(r) {
     sub:ok(r.value)?(ok(r.pnl_pct)?pctTxt(r.pnl_pct)+' total · ':'')+'Last stored close':'Portfolio price unavailable',
     dsub:ok(r.day)?'Last stored session · not live':'No verified session P&L'};
 }
-let tickerPending=null;
+const HOME_INDEX_SYMBOLS={N50:'^NSEI',SEN:'^BSESN',BN:'^NSEBANK',FIN:'^FINNIFTY'};
+function homeQuoteDate(value, minute=false){
+  if(typeof value!=='string'||!(minute?/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/:/^\d{4}-\d{2}-\d{2}$/).test(value))return false;
+  const day=value.slice(0,10), time=Date.parse(day+'T00:00:00Z');
+  return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===day;
+}
+function homeTickerQuote(row){
+  const source=row.source||row.src;
+  return row.stale===false&&row.demo!==true&&(source==='upstox'||source==='db')&&homeQuoteDate(row.asof,true)
+    &&Number.isFinite(row.ltp)&&row.ltp>0
+    ?{sym:HOME_INDEX_SYMBOLS[row.sym],ltp:row.ltp,pct:Number.isFinite(row.pct)?row.pct:null,
+      source,asof:row.asof,state:'observed_ticker'}:null;
+}
+function homeIndexEvidence(tickerItems,dailyItems){
+  const index=new Map();
+  for(const row of Array.isArray(dailyItems)?dailyItems:[]){
+    if(!row||!['^NSEI','^BSESN','^NSEBANK','^INDIAVIX'].includes(row.sym))continue;
+    if(row.demo===true||row.state==='demo_blocked'){
+      index.set(row.sym,{sym:row.sym,state:'demo_blocked',ltp:null});continue;
+    }
+    const hasSource=['db','web'].includes(row.source), dated=homeQuoteDate(row.asof);
+    if(row.state==='observed'&&hasSource&&dated&&Number.isFinite(row.ltp)&&row.ltp>0)
+      index.set(row.sym,{sym:row.sym,state:'observed_daily',ltp:row.ltp,pct:Number.isFinite(row.pct)?row.pct:null,
+        asof:row.asof,source:row.source,spark:Array.isArray(row.spark)&&row.spark.every(Number.isFinite)?row.spark:[]});
+    else if(row.state==='stale'&&hasSource&&dated)
+      index.set(row.sym,{sym:row.sym,state:'stale',asof:row.asof,source:row.source,ltp:null});
+  }
+  for(const row of Array.isArray(tickerItems)?tickerItems:[]){
+    const sym=row&&HOME_INDEX_SYMBOLS[row.sym];
+    if(!sym)continue;
+    const current=homeTickerQuote(row);
+    if(current)index.set(sym,current);
+    else if(!index.has(sym)&&row.stale===true&&homeQuoteDate(row.asof,true)&&['db','upstox'].includes(row.source||row.src))
+      index.set(sym,{sym,state:'stale',asof:row.asof,source:row.source||row.src,ltp:null});
+  }
+  return index;
+}
+let tickerPending=null, globalIndexPending=null;
+function globalIndexRequest(){
+  if(!globalIndexPending)globalIndexPending=homeRequest('/api/mkt/global',undefined,15000).finally(()=>{globalIndexPending=null;});
+  return globalIndexPending;
+}
 function tickerRequest() {
   if (!tickerPending) tickerPending=homeRequest('/api/ticker',undefined,15000).finally(()=>{tickerPending=null;});
   return tickerPending;
@@ -20775,8 +20816,12 @@ async function loadTicker() {
   const box=$('#tick'); if(!box)return;
   try {
     const r=await tickerRequest(); box.replaceChildren();
-    (r.items||[]).forEach(x=>box.append(h('div',{class:'tk'},h('small',{},x.name),
-      !Number.isFinite(x.ltp)?h('b',{},'—'):h('b',{},fmtP(x.ltp),h('i',{class:pctCls(x.pct)},pctTxt(x.pct)),h('u',{},x.src==='upstox'?'UPSTOX':'DB')))));
+    (r.items||[]).forEach(x=>{
+      const quote=homeTickerQuote(x);
+      box.append(h('div',{class:'tk',title:quote?quote.asof+' IST':''},h('small',{},x.name),
+        quote?h('b',{},fmtP(quote.ltp),Number.isFinite(quote.pct)?h('i',{class:pctCls(quote.pct)},pctTxt(quote.pct)):null,
+          h('u',{},quote.source==='upstox'?'UPSTOX':'DB')):h('b',{},x.stale===true?'Stale':'—')));
+    });
   } catch(e){if(!box.children.length)box.append(h('div',{class:'tk'},'Ticker unavailable'));}
 }
 function spark(cv, ys, col) {
@@ -20815,23 +20860,30 @@ function renderHome() {
   const body = (el, ...k) => { while (el.children.length > 1) el.lastChild.remove(); el.append(...k); };
   const rows = (items, f) => h('div', {class: 'card list2', style: 'padding:6px 12px'}, items.length ? items.map(f) : emptyBox('grid', 'কিছু নেই'));
   const indexNames = {'^NSEI':'NIFTY 50','^BSESN':'SENSEX','^NSEBANK':'BANK NIFTY','^INDIAVIX':'India VIX'};
-  const drawIndices = (items, message) => {idx.replaceChildren(); Object.entries(indexNames).forEach(([key,name]) => {
-    const x = items.find(z=>z.sym===key), valid=x && !x.demo && Number.isFinite(x.ltp);
-    const cv = valid && Array.isArray(x.spark) && x.spark.length>1 ? miniSpark(x.spark) : null;
-    if(cv) cv.style.width='100%';
-    idx.append(h('div',{class:'card icard'},h('small',{},name),h('b',{},valid?fmtP(x.ltp):'—'),
-      h('i',{class:valid?pctCls(x.pct):''},valid?pctTxt(x.pct):'Data unavailable'),
-      h('small',{},valid?((x.source||'Stored / web')+' · '+(x.asof||'date unavailable')):message),cv));
-  });};
-  const indexData=new Map(), indexAliases={N50:'^NSEI',BN:'^NSEBANK',SEN:'^BSESN'};
-  drawIndices([], 'Loading…');
-  tickerRequest().then(r=>{
-    for(const x of r.items||[]) {
-      const key=indexAliases[x.sym];
-      if(key&&Number.isFinite(x.ltp))indexData.set(key,{...x,sym:key,source:x.source||x.src,demo:false});
-    }
-    drawIndices([...indexData.values()],'Not in stored ticker · Market Intelligence');
-  }).catch(()=>drawIndices([],'Ticker unavailable'));
+  const drawIndices = (index, message) => {
+    if(!idx.isConnected)return;
+    idx.replaceChildren();
+    Object.entries(indexNames).forEach(([key,name]) => {
+      const x=index.get(key), valid=x&&Number.isFinite(x.ltp);
+      const cv=valid&&x.spark&&x.spark.length>1?miniSpark(x.spark):null;
+      if(cv)cv.style.width='100%';
+      const origin=x&&(x.source==='db'?'Stored DB':x.source==='web'?'Daily web':x.source==='upstox'?'Upstox observation':null);
+      const detail=origin&&x.asof?origin+' · '+x.asof+(x.asof.length>10?' IST':''):message;
+      const label=x&&x.state==='stale'?'Stale observation':x&&x.state==='demo_blocked'?'Demo blocked':'Price unavailable';
+      idx.append(h('div',{class:'card icard'},h('small',{},name),h('b',{},valid?fmtP(x.ltp):'—'),
+        h('i',{class:valid&&Number.isFinite(x.pct)?pctCls(x.pct):''},valid?(Number.isFinite(x.pct)?pctTxt(x.pct):'Change unavailable'):label),
+        h('small',{},detail),cv));
+    });
+  };
+  drawIndices(new Map(),'Loading prices…');
+  tickerRequest().catch(()=>({items:[]})).then(ticker=>{
+    const index=homeIndexEvidence(ticker.items,[]);
+    drawIndices(index,'Checking daily history…');
+    if(!idx.isConnected||Object.keys(indexNames).every(sym=>Number.isFinite(index.get(sym)?.ltp)))return;
+    return globalIndexRequest().then(daily=>drawIndices(homeIndexEvidence(ticker.items,daily.items),'No verified price observation'))
+      .catch(()=>drawIndices(index,'Daily price unavailable'));
+  });
+  idx.after(h('div',{class:'note'},'Observation dates do not verify whether the market is open.'));
   const coverage=h('div',{class:'note dashboard-coverage'},'Checking local market data…');
   idx.after(coverage);
   const goData=()=>{DMS.tab='dc';showTab('data');};
