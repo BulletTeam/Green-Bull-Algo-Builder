@@ -27,17 +27,20 @@ def evaluate_sheet(cells,results):
     for r in results:
         for key in (r["symbol"],r["exchange"]+":"+r["symbol"]):
             by.setdefault(key,[]).append(r)
+    def bounded(v):
+        if isinstance(v,Decimal):
+            if not v.is_finite() or v.copy_abs()>Decimal("1e20"):raise CellError("NUM")
+            # Fixed-point output must remain bounded even when tiny values
+            # are repeatedly multiplied through dependent formula cells.
+            if v.as_tuple().exponent < -128:
+                if v.is_zero():return Decimal(0)
+                raise CellError("NUM")
+        return v
     def num(v):
-        if isinstance(v,Decimal):return v
         try:
             if isinstance(v,str) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):raise CellError("VALUE")
-            d=Decimal(str(v))
-            if not d.is_finite() or d.copy_abs()>Decimal("1e20"):raise CellError("NUM")
-            return d
+            return bounded(v if isinstance(v,Decimal) else Decimal(str(v)))
         except DecimalException:raise CellError("VALUE") from None
-    def bounded(v):
-        if isinstance(v,Decimal) and (not v.is_finite() or v.copy_abs()>Decimal("1e20")):raise CellError("NUM")
-        return v
     def read(key):
         if key in active:raise CellError("CYCLE")
         if key in cache:
