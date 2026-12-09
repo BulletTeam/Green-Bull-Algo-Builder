@@ -1,3 +1,5 @@
+> **Development plan (frozen 2026-12-09):** [plan/FILE_PLAN.md](plan/FILE_PLAN.md) - 688 files = 339 complete + 318 partial + 31 not started; 349 attempts. Agents follow [AGENTS.md](AGENTS.md).
+
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
 
 PR #205 merged at `0005fe2486239074722c68167fa0888ae6a3e9da`; exact reconciled head `e044300010bbdda0bdcd776ec2fe5c4381962567` passed Integrated 47673339938 and Android 47673339681, preserving the owner file-first instructions.

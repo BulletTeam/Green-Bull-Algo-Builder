@@ -4,6 +4,10 @@ Target architecture agreed in the 2026-12-05 blueprint discussion. This is the c
 
 **Current progress: 54/181 checked items (127 open); includes the owner-approved limited Paper cost scope.** See the completion evidence below.
 
+## File-first certification plan (frozen 2026-12-09)
+
+Completion is certified through [plan/FILE_PLAN.md](plan/FILE_PLAN.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**. Per-file feature checks: [plan/FILE_CHECKS.md](plan/FILE_CHECKS.md); item-to-file map: [plan/ITEM_FILE_MATRIX.csv](plan/ITEM_FILE_MATRIX.csv) (all 127 open items mapped). An item here is ticked only when every file mapped to it is DONE in `plan/PROGRESS.csv` and its end-to-end acceptance passes. Project finished = 349/349 attempts done + 181/181 items verified + exact-head CI green + owner live certification for `[~]` items.
+
 ## Completion rules
 
 **Owner directive (2026-12-06): file-wise development only.** Follow [AGENTS.md](AGENTS.md) and the ordered file ledger in [EXECUTION_TREE.md](EXECUTION_TREE.md). This feature checklist is an output of completed files, not a work queue. Audit all responsibilities per file, finish the entire file in one pass, validate, commit and push before touching the next file. No section-wise switching, scattered patches or routine revisits. Stop at blocked files. Report complete files X/N after each task; count only verified files. Tick features only after every mapped file and end-to-end acceptance check is verified, and sections only when every required item is checked. Merge the assigned file queue only at the end after exact-head CI. This supersedes earlier priority/batch instructions.

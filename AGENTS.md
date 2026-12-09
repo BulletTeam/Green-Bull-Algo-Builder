@@ -1,5 +1,23 @@
 # Green Bull Algo Builder — development instructions
 
+## CONTROLLING FILE PLAN (owner, 2026-12-09) — beats every section below, including lane mode
+
+The work queue is [plan/FILE_PLAN.md](plan/FILE_PLAN.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**, frozen at main `0b339c7`. Work is by file, never by feature.
+1. Take the lowest-numbered attempt in `plan/PROGRESS.csv` whose `done_commit` is empty (order = `plan/FILE_LEDGER.csv`). Do not choose files yourself, do not skip, do not reorder.
+2. One file = one attempt = one PR: finish every check listed for it in `plan/FILE_CHECKS.md`, plus only its paired test, generated builder outputs (`python builder/make.py`) and migration head lists. Never touch a second plan file.
+3. DONE = each check has a test failing on baseline and passing on the head, end-to-end path, explicit missing/stale/failed states, no stubs, exact-head CI green. Record commit, CI run and test name in `plan/PROGRESS.csv` (the only document an attempt may edit).
+4. No file outside `plan/FILE_LEDGER.csv` may be created. A needed extra file or a defect in a DONE file = an amendment request in the PR description (owner approval, `AMD-n` in FILE_PLAN.md), never a silent edit.
+5. Numbers change only by amendment. `python plan/verify_file_plan.py` must exit 0.
+6. Blueprint ticks are applied by the maintainer only when every file of the item (`plan/ITEM_FILE_MATRIX.csv`) is DONE and the item's end-to-end acceptance passes.
+
+### Agent blueprint (who does what)
+| Role | Who | Does | Never |
+|---|---|---|---|
+| Implementer | Codex, ChatGPT (parallel sessions, disjoint attempts) | one attempt per PR, in ledger order; PR description = evidence (max 10 lines: checks -> tests, CI head SHA, what remains) | edit any .md file, pick files, loosen live gates, claim batches done |
+| Auditor / maintainer | Claude | verifies each PR against FILE_CHECKS (old-main-fails test, CI on exact head), merges, updates PROGRESS.csv and Blueprint ticks, regenerates plan docs, writes prompts | merge unverified work, tick on partial evidence |
+| Certifier | Owner | live broker and device certification (`[~]` -> `[x]`), amendments | — |
+Parallel sessions take different attempts of different files; a second session never starts a file already open in a PR. Live and broker work: fixture tests behind fail-closed gates; `GB_LIVE_EXECUTION`, `LIVE_MUTATIONS_CERTIFIED`, `certified_live_account_risk` and paper warm-up stay closed.
+
 ## FAST-RUN OVERRIDE (owner, 2026-12-07) — highest priority, beats every rule below
 
 Runs were spending their whole budget reading and rewriting documents. For any "lane N" / "autonomous run" task:
@@ -56,6 +74,8 @@ Keep new implementation in the existing domain packages listed in `backend/BACKE
 
 ## Autonomous long-run mode (Codex cloud/CLI or any agent that reads this file)
 
+**Amended 2026-12-09: the CONTROLLING FILE PLAN above replaces lane item selection. The lane table below is retained only for migration-number blocks and ownership hints; a lane run executes plan attempts, not blueprint items.**
+
 Applies when the task prompt says "lane N" or "autonomous run". Up to 10 agents run in parallel, one per lane. This section adds to, and never weakens, the rules above.
 
 1. **Lane = ownership boundary only, not a feature-first work queue.** Assign disjoint file paths per lane and follow the ordered per-file contract. Never skip an unfinished file. Use one integration branch/PR for the assigned file queue.
@@ -81,5 +101,3 @@ Applies when the task prompt says "lane N" or "autonomous run". Up to 10 agents 
 6. **Reference data** (calendars, lot sizes, holidays) comes from the official source with its URL stored as data; otherwise it stays "unknown".
 7. **Each task report:** completed files X/N, remaining N-X, exact pushed commit, blocked file/reason, and any newly verified Blueprint feature ticks with PR/CI evidence. Do not count partial files.
 
-## FILE-FIRST PLAN (owner instruction 2026-12-09)
-All AIs follow plan/FILE_PLAN.md: one file = one attempt, lowest open attempt in plan/PROGRESS.csv first, no files outside plan/FILE_LEDGER.csv, numbers change only by amendment.
