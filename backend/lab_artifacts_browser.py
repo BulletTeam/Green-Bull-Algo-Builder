@@ -5,14 +5,16 @@ import os
 from playwright.sync_api import sync_playwright, expect
 from gb_backend.ai.lab_layout import validate
 from gb_backend.ai.research_artifacts import dataset, pinned_results, literal_csv, board
-from gb_backend.ai.research_evidence import evidence
+from gb_backend.ai.research_evidence import evidence,canonical
 from gb_backend.ai.research_sheet import evaluate_sheet
 from gb_backend.web.desk import lab_dock
 
 ID='12345678-1234-4234-8234-123456789abc'
 BARS=[dict(day=f'2025-01-{i:02}',open='100',high='130',low='90',close=str(100+i),volume='25',fetched_at='2025-02-01T00:00:00Z') for i in range(1,13)]
-REPORT=dict(report_id=ID,evidence_sha256='a'*64,report=dict(exchange='NSE',symbol='FIXTURE',timeframe='daily',bars=BARS,as_of=BARS[-1]['day']))
-ITEM=dict(exchange='NSE',symbol='FIXTURE',source='fixture',status='ok',evidence_sha256='b'*64,report=evidence(BARS,[]))
+REPORT_SOURCE=dict(exchange='NSE',symbol='FIXTURE',timeframe='daily',bars=BARS,as_of=BARS[-1]['day'],live=False,execution_eligible=False)
+REPORT=dict(report_id=ID,evidence_sha256=canonical(REPORT_SOURCE)[1],report=REPORT_SOURCE)
+ITEM_REPORT=evidence(BARS,[])
+ITEM=dict(exchange='NSE',symbol='FIXTURE',source='fixture',status='ok',evidence_sha256=canonical(ITEM_REPORT)[1],report=ITEM_REPORT)
 HTML='<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+lab_dock.CSS+'</style></head><body>'+lab_dock.HTML+'''<script>
 const $=id=>document.getElementById(id);let epoch=1;
 // about:blank fixture only; production uses browser secure-context UUIDs.
