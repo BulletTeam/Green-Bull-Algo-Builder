@@ -96,9 +96,31 @@ class Tests(unittest.TestCase):
                 call("SET LOCAL lock_timeout='5s'"), call('SET LOCAL search_path=public'),
                 call('SELECT pg_advisory_xact_lock(573418681)')])
             upgrade.assert_called_once()
+            self.assertEqual(upgrade.call_args.args[1], HEADS['core'])
             config.return_value.get_current_revision.return_value = 'core_035'
             with self.assertRaisesRegex(RuntimeError, 'Unexpected schema revision'):
                 migrate(conn, 'core')
+
+    def test_unregistered_disk_head_cannot_open_migration_transaction(self):
+        conn=Mock()
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.ScriptDirectory.from_config',create=True) as scripts, \
+                patch('pg_migrate.command.upgrade') as upgrade:
+            scripts.return_value.get_heads.return_value=['unreviewed_fixture']
+            with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                migrate(conn,'core')
+        conn.exec_driver_sql.assert_not_called()
+        upgrade.assert_not_called()
+
+    def test_migration_requires_caller_controlled_transaction(self):
+        conn=Mock()
+        conn.in_transaction.return_value=False
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.command.upgrade') as upgrade:
+            with self.assertRaisesRegex(RuntimeError,'Migration requires an active transaction'):
+                migrate(conn,'core')
+        upgrade.assert_not_called()
+        conn.exec_driver_sql.assert_not_called()
 
     def test_runtime_checkout_rejects_schema_and_scope_drift(self):
         # Capture the actual SQLAlchemy checkout listener; no substitute implementation.
