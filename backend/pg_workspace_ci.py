@@ -6,6 +6,46 @@ from desk_identity_api import create_app
 from pg_identity import PgIdentity
 from broker_vault import init_key,load_key,decrypt_token
 
+def exercise_setup_receipt(auth,reader,post,alice,bob,client):
+    """Check the private saved revision through HTTP against synthetic spot input."""
+    from datetime import date
+    from unittest.mock import patch
+    from gb_backend.ai.research_evidence import canonical
+
+    day=date(2025,10,1)
+    minute0=(day-date(1970,1,1)).days*1440
+    rows=[dict(minute=minute0+m,open="101",high="102",low="100",close="101",
+               volume="9007199254740993") for m in range(555,930)]
+    library="/api/workspace/strategies"
+    path="/api/workspace/scans/strategy-setup"
+    saved=post(alice,library+"/save",{"name":"Setup receipt fixture","instrument":"N50",
+        "settings":{"general":{"tf":5,"fresh":False,"win_from":"09:20","win_to":"09:30"},"ind":{},
+                    "cases":[{"name":"Observed volume","entry":[
+                        {"l":"volume","op":"above","r":"number","num":1}]}]}})
+    body={k:saved[k] for k in ("strategy_id","snapshot_hash")}
+    body.update(start=day.isoformat(),end=day.isoformat())
+    with patch.object(auth,"market_reader",reader),patch(
+            "gb_backend.database.pg_index_minutes.setup_scan_minutes",return_value=rows) as minutes:
+        with client() as anonymous:
+            post(anonymous,path,body,401)
+        post(bob,path,body,404)
+        post(alice,path,{**body,"snapshot_hash":"0"*64},404)
+        minutes.assert_not_called()
+        result=post(alice,path,body)
+        minutes.assert_called_once_with(reader,"N50",day,day)
+        assert all(result[k]==v for k,v in body.items())
+        assert not result["execution_eligible"] and not result["live"] and not result["contract_mapping_verified"]
+        assert canonical({k:v for k,v in result.items() if k!="evidence_sha256"})[1]==result["evidence_sha256"]
+        evidence,=result["days"]
+        assert evidence["nominal_grid_complete"] and evidence["minute_count"]==375
+        assert evidence["observation_sha256"]==canonical(rows)[1]
+        case,=evidence["cases"]
+        assert (case["state"],case["matches"],case["unknown_bars"],case["samples"])==("unknown",0,3,[]),case
+        post(alice,library+"/archive",{"strategy_id":saved["strategy_id"],"visibility_revision":1})
+        post(alice,path,body,404)
+        minutes.assert_called_once()
+    print("PRIVATE SETUP RECEIPT PASS: exact revision and input digest, owner scope, unknown volume, no execution",flush=True)
+
 def exercise_workspace(pools,directory):
     init_key(directory)
     key=load_key(directory)
@@ -99,6 +139,7 @@ def exercise_workspace(pools,directory):
         assert reviewed["cases"][0]["legs"][0]["lots"]==1
         assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
+        exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"
