@@ -145,3 +145,21 @@ class AdvancedScanTests(TestCase):
         b=indicator_operand(dict(indicator="bb_upper",params={"period":20,"width":2},offset=0))
         self.assertIs(type(a["params"]["width"]),int)
         self.assertEqual(canonical(a),canonical(b))
+
+    def test_history_rejects_noncanonical_and_impossible_observation_dates(self):
+        from gb_backend.ai.advanced_scan import history_coverage,history_transitions
+
+        cutoff='2025-03-01'
+        current=dict(instrument_id='fixture-current',state='match',day=cutoff)
+        for day in ('2025-02-30','2025-02-00','20250228'):
+            past=dict(instrument_id='fixture-other',state='match',day=day)
+            with self.subTest(day=day):
+                with self.assertRaises(ValueError):
+                    history_coverage([past],cutoff)
+                # Even a prior instrument absent from the current page is
+                # evidence, not a reason to skip validation of the old row.
+                with self.assertRaises(ValueError):
+                    history_transitions([current],[past],cutoff)
+        with self.assertRaises(ValueError):
+            history_coverage([dict(current,day=None)],cutoff)
+        self.assertEqual(history_coverage([dict(current,state='unknown',day=None)],cutoff)['unavailable'],1)
