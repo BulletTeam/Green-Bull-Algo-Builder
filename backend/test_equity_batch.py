@@ -100,7 +100,8 @@ class Tests(unittest.TestCase):
                  calendar_digest='b'*64,source_url='https://nsearchives.nseindia.com/fixture')
         ticker=Mock()
         ticker.history.return_value=pd.DataFrame([dict(Open=100,High=102,Low=99,Close=101,Volume=1234)],index=pd.to_datetime([today]))
-        c=sqlite3.connect(':memory:')
+        c=self.c
+        c.executescript('DROP TABLE universe; DROP TABLE sync_state;')
         try:
             c.executescript(real.SCHEMA)
             c.execute("INSERT INTO universe VALUES('INE000A01001','ABC',NULL,'EQ',NULL,1,?, '{}')",(today,))
@@ -121,7 +122,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(ticker.history.call_args.kwargs['end'],(dt.date.fromisoformat(today)+dt.timedelta(days=1)).isoformat())
                 self.assertEqual(c.execute('SELECT day,close,volume FROM daily_bars').fetchall(),[(today,101,1234)])
         finally:
-            c.close()
+            c.rollback()
 
 
 if __name__=='__main__': unittest.main()
