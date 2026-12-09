@@ -133,3 +133,25 @@ class ResearchEvidenceTests(TestCase):
         before=evidence(rows(2),[])
         before["limitations"].append("tampered")
         self.assertNotIn("tampered",evidence(rows(2),[])["limitations"])
+
+    def test_matched_fit_and_contiguous_trailing_windows(self):
+        from gb_backend.ai.research_evidence import paired_return_statistics
+        right=[Decimal(i) for i in range(-10,10)]
+        left=[2*x+Decimal("0.5") for x in right]
+        r=paired_return_statistics(left,right)
+        self.assertEqual(r["slope_left_on_right"],"2.0000")
+        self.assertEqual(r["intercept_pp"],"0.5000")
+        self.assertEqual(r["correlation"],"1.0000")
+        self.assertEqual(r["r_squared"],"1.0000")
+        self.assertEqual(r["residual_std_pp"],"0.0000")
+        self.assertEqual(r["pairs"],20)
+        self.assertEqual(paired_return_statistics(left,[Decimal(0)]*20)["state"],"constant_reference")
+        self.assertIsNone(paired_return_statistics(left[:9],right[:9])["slope_left_on_right"])
+        sample=rows(90)
+        full=relationships(sample,sample)
+        self.assertEqual([x["pairs"] for x in full["trailing_fits"]],[20,60])
+        self.assertEqual(full["matched_fit"]["slope_left_on_right"],"1.0000")
+        partial=relationships(sample,[r for i,r in enumerate(sample) if i!=65])
+        self.assertEqual([x["pairs"] for x in partial["trailing_fits"]],[20,0])
+        self.assertEqual(partial["trailing_fits"][0]["available_contiguous_pairs"],23)
+        self.assertIsNone(partial["trailing_fits"][1]["correlation"])
