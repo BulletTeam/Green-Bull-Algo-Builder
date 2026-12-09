@@ -166,12 +166,131 @@ def retry_history(ticker, options, check, *, attempts=3, sleep=time.sleep):
             check();sleep(2**attempt)
 
 
+
+def due_daily_repairs(pool, universe, stamp, *, final_reference=None, limit=100):
+    """One bounded central query; an ordinary refresh cooldown cannot hide an exact gap."""
+    from gb_backend.database.pg_market import q
+    if type(limit) is not int or not 1<=limit<=1000 or len(universe)>10000:
+        raise ValueError("invalid repair selection bounds")
+    if not universe:return []
+    clock=dt.datetime.fromisoformat(stamp)
+    if clock.utcoffset() is None:raise ValueError("invalid repair clock")
+    today=clock.astimezone(IST).date()
+    allowed=set(tuple(x) for x in universe)
+    # Today's daily candle is eligible only when the official final report is
+    # available and the exact member is present. Ordinary history remains
+    # strictly completed previous days.
+    final_members=[]
+    if final_reference is not None and final_reference["day"]==today.isoformat():
+        final_members=[dict(isin=i,symbol=s,series=series) for i,s,series in final_reference["rows"] if (i,s) in allowed]
+    members=json.dumps([dict(isin=i,symbol=s) for i,s in sorted(allowed)])
+    with pool.transaction() as connection:
+        rows=q(connection,"""WITH active AS (
+            SELECT * FROM jsonb_to_recordset(CAST(:members AS jsonb)) AS a(isin text,symbol text)
+          ), final_members AS (
+            SELECT * FROM jsonb_to_recordset(CAST(:final_members AS jsonb)) AS f(isin text,symbol text,series text)
+          ), missing AS (
+            SELECT DISTINCT ON(a.isin,a.symbol) a.isin,a.symbol,u.observed_day AS day
+            FROM active a JOIN gb_market.instruments i ON i.isin=a.isin AND i.exchange='NSE'
+            JOIN gb_market.universe_observations u USING(instrument_id)
+            JOIN gb_market.reviewed_session_days s ON s.segment='NSE_EQ' AND s.trade_day=u.observed_day AND s.status='open'
+            WHERE u.active AND u.symbol=a.symbol AND (u.listed_on IS NULL OR u.listed_on<=u.observed_day)
+            AND (u.observed_day<:today OR (u.observed_day=:today AND EXISTS (
+                SELECT 1 FROM final_members f WHERE f.isin=a.isin AND f.symbol=a.symbol AND f.series=u.series)))
+            AND NOT EXISTS(SELECT 1 FROM gb_market.daily_observations d WHERE d.instrument_id=u.instrument_id
+                AND d.trade_day=u.observed_day AND d.provider='yahoo' AND d.observed_at<=:stamp)
+            AND NOT EXISTS(SELECT 1 FROM gb_market.sync_run_receipts r WHERE r.dataset='daily'
+                AND r.scope->>'kind'='yahoo_acquisition' AND r.scope->>'isin'=a.isin AND r.scope->>'symbol'=a.symbol
+                AND r.scope->>'repair_day'=u.observed_day::text AND r.state NOT IN ('paused','low_storage')
+                AND r.finished_at>CAST(:stamp AS timestamptz)-interval '1 hour')
+            ORDER BY a.isin,a.symbol,u.observed_day DESC
+          ) SELECT isin,symbol,day FROM missing ORDER BY day DESC,isin,symbol LIMIT :limit""",
+          members=members,final_members=json.dumps(final_members),today=today,stamp=clock,limit=limit).mappings().all()
+    return [(r["isin"],r["symbol"],r["day"].isoformat()) for r in rows]
+
+
+def finalized_daily_reference(pool, clock, *, fetch=None, check=lambda:None):
+    """Get one official NSE final cash-market report after the reviewed session.
+
+    No daily Yahoo row is treated as final merely because the clock passed
+    a guessed closing time. Unreviewed dates or unpublished reports stay pending.
+    The same returned report is shared across the entire bounded equity batch.
+    """
+    import hashlib
+    from gb_backend.database.pg_market import q
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+    if not isinstance(clock,dt.datetime) or clock.utcoffset() is None:
+        raise ValueError("invalid finality clock")
+    local=clock.astimezone(IST);day=local.date().isoformat()
+    with pool.transaction() as connection:
+        row=q(connection,"""SELECT segment,trade_day,status,spans,source_url,evidence_digest,batch_digest
+            FROM gb_market.reviewed_session_days WHERE segment='NSE_EQ' AND trade_day=CAST(:day AS date)""",day=day).mappings().first()
+    if row is None:return None
+    source=dict(row,trade_day=day)
+    reviewed=reviewed_calendar_day({("NSE_EQ",day):source},"NSE_EQ",day)
+    if reviewed["status"]!="open" or not reviewed["spans"]:return None
+    end=max(b for _,b in reviewed["spans"])
+    if local < dt.datetime.combine(local.date(),dt.time.min,IST)+dt.timedelta(minutes=end):
+        return None
+    from exchange_sync import download,unpack,url_for,HTTPError
+    from exchange_eod import parse
+    check()
+    try:
+        if fetch is None:
+            import requests
+            with requests.Session() as session:
+                session.headers.update({"User-Agent":"GreenBull market research/1.0"})
+                raw=unpack(download(session,"nse_eod",day))
+        else:
+            raw=unpack(fetch("nse_eod",day))
+    except HTTPError as exc:
+        if exc.status==404:return None
+        if exc.status==429:
+            # Stop the batch rather than issuing one retry per instrument.
+            raise DailyReferenceRateLimit("NSE final report rate limited") from None
+        raise
+    check()
+    rows,_=parse(raw,"NSE",day)
+    return dict(day=day,calendar_digest=reviewed["evidence_digest"],report_digest=hashlib.sha256(raw).hexdigest(),
+                source_url=url_for("nse_eod",day),rows={(i,s,series):(o,h,l,c,v) for _,_,i,s,series,o,h,l,c,v in rows})
+
+
+class DailyReferenceRateLimit(ValueError):
+    pass
+
+
+def verify_final_daily_row(reference, isin, symbol, series, day, values):
+    """Compare unadjusted Yahoo OHLCV to official same-day cash-market final values."""
+    import math
+    if reference is None or reference.get("day")!=day:
+        raise ValueError("same-day final report unavailable")
+    expected=reference["rows"].get((isin,symbol,series))
+    if expected is None or len(values)!=5 or values[4] is None or expected[4] is None:
+        raise ValueError("exact final report row unavailable")
+    if not all(math.isclose(a,b,rel_tol=0,abs_tol=.0005) for a,b in zip(values[:4],expected[:4])) or values[4]!=expected[4]:
+        raise ValueError("same-day final report mismatch")
+    return expected
+
+
+def record_daily_finality(pool, reference, isin, symbol, series, row):
+    """Record the independent final-report match before any same-day publication."""
+    import uuid
+    from gb_backend.database.reference_store import write_receipt
+    start=row[-1]
+    write_receipt(pool,dict(run_id=str(uuid.uuid4()),sequence=0,dataset="daily",
+        scope=dict(kind="yahoo_finality_evidence",isin=isin,symbol=symbol,series=series,trade_day=row[1],
+                   observed_at=start,calendar_digest=reference["calendar_digest"],source_url=reference["source_url"],
+                   verified_ohlcv=list(reference["rows"][(isin,symbol,series)]),price_tolerance=.0005),
+        state="imported",observations=1,source_digest=reference["report_digest"],error_code=None,
+        started_at=start,finished_at=dt.datetime.now(dt.timezone.utc).isoformat()))
+
+
 class EmptyPriceResponse(ValueError):
     """Provider returned no usable completed observation; never zero-fill."""
 
 
 def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=None, sleep=time.sleep,
-                pool=None, reserve_bytes=1_000_000_000, volumes=()):
+                pool=None, reserve_bytes=1_000_000_000, volumes=(), final_reference=None):
     from gb_backend.reliability.guardian import ingestion_guard
     from gb_backend.market_data.chart_sessions import reviewed_calendar_day
     from gb_backend.market_data.observation_gaps import classify_reviewed_gap
@@ -183,12 +302,12 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
             print("Equity acquisition stopped:",reason,flush=True)
             raise InterruptedError(reason)
     today=dt.datetime.now(IST).date()
-    symbol=None;central=None
+    symbol=None;central=None;series=None;same_day=False
     if pool is not None:
         from gb_backend.database import pg_market
-        symbol=c.execute("SELECT symbol FROM universe WHERE isin=? AND active=1",(isin,)).fetchone()
-        if not symbol:raise ValueError("active acquisition identity unavailable")
-        symbol=symbol[0]
+        member=c.execute("SELECT symbol,series FROM universe WHERE isin=? AND active=1",(isin,)).fetchone()
+        if not member:raise ValueError("active acquisition identity unavailable")
+        symbol,series=member
         central=pg_market.yahoo_acquisition_state(pool,isin,symbol,today)
         last=central["last"] if central["full"] else None
     else:
@@ -199,7 +318,10 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
     if "start" in opts:opts["end"]=today.isoformat()
     if repair_day is not None:
         day=dt.date.fromisoformat(repair_day)
-        if full or day>=today or day.isoformat()!=repair_day:raise ValueError("invalid repair date")
+        if full or day>today or day.isoformat()!=repair_day:raise ValueError("invalid repair date")
+        same_day=day==today
+        if same_day and (pool is None or final_reference is None or final_reference.get("day")!=repair_day or (isin,symbol,series) not in final_reference["rows"]):
+            raise ValueError("same-day repair requires reviewed final report evidence")
         opts={"start":repair_day,"end":(day+dt.timedelta(days=1)).isoformat()}
     started=dt.datetime.now(dt.timezone.utc);imported=0
     request_scope=dict(opts,interval="1d",auto_adjust=False)
@@ -215,7 +337,7 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
         rows=[];seen=set();invalid=0
         for index,r in frame.iterrows():
             day = index.date().isoformat()
-            if day>=today.isoformat() or ("start" in opts and not opts["start"]<=day<opts["end"]):continue
+            if (day>=today.isoformat() and not (same_day and day==repair_day)) or ("start" in opts and not opts["start"]<=day<opts["end"]):continue
             if day in seen:raise ValueError("duplicate provider day")
             seen.add(day)
             o,h,l,cl = (number(r.get(k)) for k in ("Open","High","Low","Close"))
@@ -226,6 +348,7 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
             adjusted=number(r.get("Adj Close"));dividends=number(r.get("Dividends"));splits=number(r.get("Stock Splits"))
             if adjusted is not None and adjusted<=0:invalid+=1;continue
             if any(x is not None and x<0 for x in (dividends,splits)):invalid+=1;continue
+            if same_day:verify_final_daily_row(final_reference,isin,symbol,series,day,(o,h,l,cl,v))
             rows.append((isin,day,"yahoo",o,h,l,cl,v,adjusted,dividends,splits,stamp))
         if invalid and pool is not None:raise ValueError("invalid completed provider candles")
         if not rows:
@@ -233,6 +356,9 @@ def save_prices(c, isin, ticker, full=False, *, repair_day=None, can_continue=No
         check()
         request=json.dumps(dict(opts,interval="1d",auto_adjust=False),sort_keys=True,separators=(",",":"))
         if pool is not None:
+            if same_day:
+                record_daily_finality(pool,final_reference,isin,symbol,series,rows[0])
+                check()
             for committed in pg_market.publish_yahoo_rows(pool,isin,symbol,rows,request,check):
                 imported+=committed
             check()

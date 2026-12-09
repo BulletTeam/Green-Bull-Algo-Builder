@@ -1,33 +1,207 @@
 {
-"backend/gb_backend/ai/research_scenarios.py":{"items":["GB-03-22"],"purpose":"pure scenario branch/what-if engine (equity, options, portfolio)"},
-"backend/test_research_scenarios.py":{"items":["GB-03-22"],"purpose":"scenario determinism and no-mutation tests"},
-"backend/gb_backend/ai/research_replay.py":{"items":["GB-03-26"],"purpose":"shared historical clock and checkpoint snapshot logic"},
-"backend/test_research_replay.py":{"items":["GB-03-26"],"purpose":"replay clock and checkpoint tests"},
-"backend/test_workspace_acceptance.py":{"items":["GB-03-30"],"purpose":"end-to-end stock, options and portfolio project acceptance"},
-"builder/ui/js/33_chart_engine.js":{"items":["GB-06-01","GB-06-02","GB-06-04","GB-06-05","GB-06-08","GB-06-11","GB-06-13","GB-09-07"],"purpose":"single shared chart engine (instance, layers, indicator math, renderer)"},
-"backend/gb_backend/market_data/synthetic_series.py":{"items":["GB-06-03"],"purpose":"deterministic ratio/spread/straddle/synthetic series from aligned leg bars"},
-"backend/test_synthetic_series.py":{"items":["GB-06-03"],"purpose":"alignment, gap and no-fill tests"},
-"backend/test_chart_engine_ui.js":{"items":["GB-06-10"],"purpose":"node test of shared engine layers, indicator math, anchor remap"},
-"backend/pg_migrations/core/versions/077_gb_ai_memory.py":{"items":["GB-07-08"],"purpose":"owner-scoped chat/memory/context tables with RLS"},
-"backend/gb_backend/ai/gb_ai_memory.py":{"items":["GB-07-08"],"purpose":"owner-isolated memory/chat store, privacy and delete"},
-"backend/test_gb_ai_memory.py":{"items":["GB-07-08"],"purpose":"isolation and privacy tests"},
-"backend/test_strategy_parity.py":{"items":["GB-10-02","GB-10-07"],"purpose":"identical-fixture parity of backtest/paper/live evaluator, risk, basket lifecycle"},
-"backend/pg_migrations/core/versions/067_broker_slots.py":{"items":["GB-11-01"],"purpose":"six-slot broker registry (two reserved)"},
-"backend/gb_backend/security/totp.py":{"items":["GB-11-03"],"purpose":"broker-rule-compliant built-in TOTP generator"},
-"backend/test_totp.py":{"items":["GB-11-03"],"purpose":"RFC 6238 vectors and no-secret-logging"},
-"backend/gb_backend/brokers/dhan/dhan_account.py":{"items":["GB-11-05"],"purpose":"Dhan account/portfolio/order adapter"},
-"backend/test_dhan_account.py":{"items":["GB-11-05"],"purpose":"Dhan adapter fixture tests, fail-closed gates"},
-"backend/pg_migrations/core/versions/068_profile_shares.py":{"items":["GB-12-02"],"purpose":"profile share toggle, recipient and category grants with revoke"},
-"backend/test_profile_sharing.py":{"items":["GB-12-02"],"purpose":"grant, revoke, isolation tests"},
-"backend/test_restore_rehearsal.py":{"items":["GB-12-08"],"purpose":"backup/restore rehearsal and TLS/secret-scan acceptance"},
-"flutter_app/android_src/NotificationService.kt":{"items":["GB-14-04"],"purpose":"background notification delivery when app is closed"},
-"backend/test_notification_delivery.py":{"items":["GB-14-04"],"purpose":"device-token and delivery tests"},
-"backend/pg_migrations/core/versions/087_notification_delivery.py":{"items":["GB-14-05"],"purpose":"durable event id, dedupe key, retry/backoff, ack and escalation columns"},
-"backend/pg_migrations/core/versions/088_notification_prefs.py":{"items":["GB-14-06"],"purpose":"per-user preferences, quiet hours, announcements, retention"},
-"backend/pg_migrations/core/versions/089_stress_policy.py":{"items":["GB-15-04"],"purpose":"operator-configured per-account protection policy, default alert-only"},
-"backend/test_stress_replay.py":{"items":["GB-15-06"],"purpose":"crash, gap, halt, stale-feed, outage replay with latency/false-positive metrics"},
-"backend/gb_backend/reliability/playbooks.py":{"items":["GB-16-06","GB-16-07"],"purpose":"bounded approved self-healing playbook registry and verification"},
-"backend/test_playbooks.py":{"items":["GB-16-06","GB-16-07"],"purpose":"playbook bounds, approval and verification tests"},
-"builder/ui/js/89a_reliability_centre.js":{"items":["GB-16-10"],"purpose":"admin Reliability Centre panel"},
-"backend/test_fault_injection.py":{"items":["GB-16-13"],"purpose":"crash, DB outage, stale feed, unknown order, supervisor death acceptance"}
+ "backend/gb_backend/ai/research_scenarios.py": {
+  "items": [
+   "GB-03-22"
+  ],
+  "purpose": "pure scenario branch/what-if engine (equity, options, portfolio)"
+ },
+ "backend/test_research_scenarios.py": {
+  "items": [
+   "GB-03-22"
+  ],
+  "purpose": "scenario determinism and no-mutation tests"
+ },
+ "backend/gb_backend/ai/research_replay.py": {
+  "items": [
+   "GB-03-26"
+  ],
+  "purpose": "shared historical clock and checkpoint snapshot logic"
+ },
+ "backend/test_research_replay.py": {
+  "items": [
+   "GB-03-26"
+  ],
+  "purpose": "replay clock and checkpoint tests"
+ },
+ "backend/test_workspace_acceptance.py": {
+  "items": [
+   "GB-03-30"
+  ],
+  "purpose": "end-to-end stock, options and portfolio project acceptance"
+ },
+ "builder/ui/js/33_chart_engine.js": {
+  "items": [
+   "GB-06-01",
+   "GB-06-02",
+   "GB-06-04",
+   "GB-06-05",
+   "GB-06-08",
+   "GB-06-11",
+   "GB-06-13",
+   "GB-09-07"
+  ],
+  "purpose": "single shared chart engine (instance, layers, indicator math, renderer)"
+ },
+ "backend/gb_backend/market_data/synthetic_series.py": {
+  "items": [
+   "GB-06-03"
+  ],
+  "purpose": "deterministic ratio/spread/straddle/synthetic series from aligned leg bars"
+ },
+ "backend/test_synthetic_series.py": {
+  "items": [
+   "GB-06-03"
+  ],
+  "purpose": "alignment, gap and no-fill tests"
+ },
+ "backend/test_chart_engine_ui.js": {
+  "items": [
+   "GB-06-10"
+  ],
+  "purpose": "node test of shared engine layers, indicator math, anchor remap"
+ },
+ "backend/pg_migrations/core/versions/077_gb_ai_memory.py": {
+  "items": [
+   "GB-07-08"
+  ],
+  "purpose": "owner-scoped chat/memory/context tables with RLS"
+ },
+ "backend/gb_backend/ai/gb_ai_memory.py": {
+  "items": [
+   "GB-07-08"
+  ],
+  "purpose": "owner-isolated memory/chat store, privacy and delete"
+ },
+ "backend/test_gb_ai_memory.py": {
+  "items": [
+   "GB-07-08"
+  ],
+  "purpose": "isolation and privacy tests"
+ },
+ "backend/test_strategy_parity.py": {
+  "items": [
+   "GB-10-02",
+   "GB-10-07"
+  ],
+  "purpose": "identical-fixture parity of backtest/paper/live evaluator, risk, basket lifecycle"
+ },
+ "backend/pg_migrations/core/versions/067_broker_slots.py": {
+  "items": [
+   "GB-11-01"
+  ],
+  "purpose": "six-slot broker registry (two reserved)"
+ },
+ "backend/gb_backend/security/totp.py": {
+  "items": [
+   "GB-11-03"
+  ],
+  "purpose": "broker-rule-compliant built-in TOTP generator"
+ },
+ "backend/test_totp.py": {
+  "items": [
+   "GB-11-03"
+  ],
+  "purpose": "RFC 6238 vectors and no-secret-logging"
+ },
+ "backend/gb_backend/brokers/dhan/dhan_account.py": {
+  "items": [
+   "GB-11-05"
+  ],
+  "purpose": "Dhan account/portfolio/order adapter"
+ },
+ "backend/test_dhan_account.py": {
+  "items": [
+   "GB-11-05"
+  ],
+  "purpose": "Dhan adapter fixture tests, fail-closed gates"
+ },
+ "backend/pg_migrations/core/versions/068_profile_shares.py": {
+  "items": [
+   "GB-12-02"
+  ],
+  "purpose": "profile share toggle, recipient and category grants with revoke"
+ },
+ "backend/test_profile_sharing.py": {
+  "items": [
+   "GB-12-02"
+  ],
+  "purpose": "grant, revoke, isolation tests"
+ },
+ "backend/test_restore_rehearsal.py": {
+  "items": [
+   "GB-12-08"
+  ],
+  "purpose": "backup/restore rehearsal and TLS/secret-scan acceptance"
+ },
+ "flutter_app/android_src/NotificationService.kt": {
+  "items": [
+   "GB-14-04"
+  ],
+  "purpose": "background notification delivery when app is closed"
+ },
+ "backend/test_notification_delivery.py": {
+  "items": [
+   "GB-14-04"
+  ],
+  "purpose": "device-token and delivery tests"
+ },
+ "backend/pg_migrations/core/versions/087_notification_delivery.py": {
+  "items": [
+   "GB-14-05"
+  ],
+  "purpose": "durable event id, dedupe key, retry/backoff, ack and escalation columns"
+ },
+ "backend/pg_migrations/core/versions/088_notification_prefs.py": {
+  "items": [
+   "GB-14-06"
+  ],
+  "purpose": "per-user preferences, quiet hours, announcements, retention"
+ },
+ "backend/pg_migrations/core/versions/089_stress_policy.py": {
+  "items": [
+   "GB-15-04"
+  ],
+  "purpose": "operator-configured per-account protection policy, default alert-only"
+ },
+ "backend/test_stress_replay.py": {
+  "items": [
+   "GB-15-06"
+  ],
+  "purpose": "crash, gap, halt, stale-feed, outage replay with latency/false-positive metrics"
+ },
+ "backend/gb_backend/reliability/playbooks.py": {
+  "items": [
+   "GB-16-06",
+   "GB-16-07"
+  ],
+  "purpose": "bounded approved self-healing playbook registry and verification"
+ },
+ "backend/test_playbooks.py": {
+  "items": [
+   "GB-16-06",
+   "GB-16-07"
+  ],
+  "purpose": "playbook bounds, approval and verification tests"
+ },
+ "builder/ui/js/89a_reliability_centre.js": {
+  "items": [
+   "GB-16-10"
+  ],
+  "purpose": "admin Reliability Centre panel"
+ },
+ "backend/test_fault_injection.py": {
+  "items": [
+   "GB-16-13"
+  ],
+  "purpose": "crash, DB outage, stale feed, unknown order, supervisor death acceptance"
+ },
+ "backend/pg_migrations/market/versions/013_live_market_coverage.py": {
+  "items": [
+   "GB-01-03",
+   "GB-01-09",
+   "GB-01-10",
+   "GB-01-11"
+  ],
+  "purpose": "Add forward migration on actual market HEADS: canonical instrument/contract-minute observations with source, basis, finality, revision and evidence; durable exact-gap queue/leases/attempts, least privilege, idempotence and replay. No second DB; never edit old migrations."
+ }
 }

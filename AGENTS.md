@@ -1,6 +1,6 @@
 # Green Bull — AI instructions (the ONLY file you read; then your batch file)
 
-Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = create it). 349 files to work = 35 batches of 10. **Your job is coding, not reading documents.**
+Plan is frozen (owner live-first amendment 2026-12-09): 689 files = 328 complete + 329 partial + 32 new (`*` below = create it). 361 files to work = 37 batches. Existing attempt IDs and evidence are immutable. **Your job is coding, not reading documents.**
 
 ## Your loop
 1. Find the FIRST batch below with `[ ]` that has no open PR. (`bg/` = `backend/gb_backend/`.) If its files already have commits titled `Bnn/k path`, continue from the next file.
@@ -17,6 +17,12 @@ Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = cre
 - Builder: edit `builder/src_py` and `builder/ui`, then `python builder/make.py`; never hand-edit generated files. Migrations extend the two existing PostgreSQL DBs; number blocks core 067-096 (07 AI 077-086), update `pg_migrate.py` heads and `test_pg_migrate.py`. New backend modules use relative imports.
 - Migration `down_revision` = the current head in `pg_migrate.HEADS` when you create it (numbers are labels; the chain follows landing order). core_089 already landed on core_047: your next migration chains on core_089 and updates `HEADS`/`test_pg_migrate.py`.
 - Plan numbers change only by owner amendment. Old long rules: `archive/AGENTS_OLD.md` (do not read unless a rule is disputed).
+
+## Owner live-first amendment (mandatory in all affected batches)
+- Continuous authorized acquisition independent of APK/chart/run, asynchronous canonical PostgreSQL 1m storage, exact source/finality/identity. Confirm capacity and entitlement; no fabricated candles or volume/OI. No-trade/unknown distinct from gaps.
+- Immediate eligible-gap recovery during market hours, exact authorized API scope; durable claim, bounded rate limits/retry/pause/storage guard. EOD verification only. Targets p95 candle commit <=5s; enqueue <=15s after closed minute where evidence permits. API response not guaranteed.
+- Read `plan/LIVE_FIRST_AMENDMENT.md` for affected attempt contracts in addition to your batch; amendment overrides old daily-only scope. A350 schema prerequisite and B36/B37 integration prioritized before downstream live data acceptance. Preserve old IDs and progress. Reconcile #234 and #238–#242 before touching overlapping paths; #232 blueprint conflict must preserve execution contract. Do not overwrite already-pushed work or silently tick expanded scope. No order gate changes or second scheduler/engine/DB.
+- Historical baseline generator must not be rerun; amendment ledger authoritative. GB-01-10/12 reopened for expanded acceptance. No unreviewed bulk merge.
 
 ## Batches
 - [ ] **B01** (10 files): `backend/central_archive_sync.py`, `backend/database_inventory.py`, `backend/futures.py`, `bg/brokers/dhan/dhan_ingest.py`, `bg/brokers/dhan/dhan_manifest.py`, `bg/brokers/groww/groww_builder_feed.py`, `bg/database/derivative_identity.py`, `bg/database/derivative_plans.py`, `bg/database/derivative_quality.py`, `bg/database/derivative_reader.py`
@@ -54,3 +60,7 @@ Plan is frozen: 688 files = 339 complete + 318 partial + 31 new (`*` below = cre
 - [ ] **B33** (10 files): `builder/ui/js/92_profilepage.js`, `archive/DEVELOPMENT_STATUS.md` (maintainer), `MASTER_BLUEPRINT.md`, `README.md`, `bg/web/desk/quick_nav.py`, `bg/web/desk/routes.py`, `builder/ARCHITECTURE.md`, `builder/ui/js/00_core.js`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`
 - [ ] **B34** (10 files): `builder/ui/js/99_init.js`, `flutter_app/build.sh`, `flutter_app/lib/builder_launcher.dart`, `flutter_app/lib/local_api.dart`, `flutter_app/lib/main.dart`, `backend/pg_migrations/core/versions/087_notification_delivery.py`*, `backend/pg_migrations/core/versions/088_notification_prefs.py`*, `backend/test_notification_delivery.py`*, `flutter_app/android_src/NotificationService.kt`*, `builder/src_py/97d_store_alerts.py`
 - [ ] **B35** (9 files; Claude working B35-B30; pushed A343,A344,A346,A348 (+A345,A347,A349 partial, CI pending); A341/A342 blocked on earlier-batch files): `builder/ui/js/89_alerts.js`, `flutter_app/android_src/MainActivity.kt`, `backend/pg_migrations/core/versions/089_stress_policy.py`*, `backend/test_stress_replay.py`*, `bg/workspace/execution.py`, `bg/reliability/playbooks.py`*, `backend/test_fault_injection.py`*, `backend/test_playbooks.py`*, `builder/ui/js/89a_reliability_centre.js`*
+
+- [ ] **B36** (10 files; owner amendment): `backend/pg_migrations/market/versions/013_live_market_coverage.py`*, `backend/central_sync.py`, `backend/equity_batch.py`, `backend/equity_ingest.py`, `backend/downloader.py`, `backend/gap_recovery.py`, `backend/options.py`, `backend/test_central_sync.py`, `backend/test_equity_batch.py`, `backend/test_central_pause.py`
+
+- [ ] **B37** (2 files; owner amendment): `backend/market_sync.py`, `backend/test_market_sync.py`

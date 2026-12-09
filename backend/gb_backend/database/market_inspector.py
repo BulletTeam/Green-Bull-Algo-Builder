@@ -296,6 +296,27 @@ def inspect(pool,body):
     return dict(report,evidence_sha256=digest(report))
 
 
+
+def live_minute_overview(c, trade_day):
+    """Current-session committed evidence only; mapping is not subscription proof."""
+    if type(trade_day) is not date:raise ValueError('invalid live coverage day')
+    mappings=q(c,"""SELECT segment,count(DISTINCT instrument_id) AS mapped_instruments,
+        count(*) AS provider_mappings FROM gb_market.minute_source_mapping
+        WHERE trade_day=:day GROUP BY segment ORDER BY segment""",day=trade_day).mappings().all()
+    bars=q(c,"""SELECT segment,count(DISTINCT instrument_id) AS observed_instruments,
+        count(DISTINCT (instrument_id,minute_start)) FILTER (WHERE finality='provider_final') AS provider_minutes,
+        count(DISTINCT (instrument_id,minute_start)) FILTER (WHERE finality='sampled') AS sampled_minutes,
+        max(minute_start) AS latest_minute,max(observed_at) AS latest_commit
+        FROM gb_market.minute_observations WHERE trade_day=:day
+        GROUP BY segment ORDER BY segment""",day=trade_day).mappings().all()
+    gaps=q(c,"""SELECT segment,state,count(*) AS minutes FROM gb_market.minute_gap_queue
+        WHERE trade_day=:day GROUP BY segment,state ORDER BY segment,state""",day=trade_day).mappings().all()
+    return dict(trade_day=trade_day.isoformat(),mappings=[dict(x) for x in mappings],
+                observations=[dict(x,latest_minute=stamp(x['latest_minute']),latest_commit=stamp(x['latest_commit'])) for x in bars],
+                gaps=[dict(x) for x in gaps],coverage_verified=False,
+                note='Mapped instruments and committed evidence only; sampled and provider minutes may overlap. No-trade, pending or unmapped instruments are not certified coverage.')
+
+
 def overview(pool):
     """Bounded aggregate counts for the existing Admin data center."""
     if pool.service!="reader":raise ValueError("reader service required")
@@ -314,8 +335,9 @@ def overview(pool):
         receipts=q(c,"""SELECT run_id,sequence,dataset,scope - 'checkpoint' AS scope,state,observations,source_digest,error_code,
             started_at,finished_at FROM gb_market.sync_run_receipts
             WHERE scope->>'kind' IS DISTINCT FROM 'daily_request_evidence' ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
+        live_minutes=live_minute_overview(c,datetime.now(IST).date())
     from central_sync import source_health
-    return dict(source_health=source_health(),
+    return dict(source_health=source_health(),live_minute_coverage=live_minutes,
                 reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],
                 calendars=[dict(r,first=stamp(r["first"]),last=stamp(r["last"])) for r in calendars],
                 latest_catalog_snapshots=[dict(r) for r in latest],
