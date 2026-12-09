@@ -10,11 +10,13 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .dhan_manifest import (MAX_FUTURE_REVISIONS,valid_security_id,validate_future_evidence,
-                            future_terms,evidence_digest)
+                            future_terms,validate_option_evidence,option_terms,evidence_digest)
 
 IST = ZoneInfo('Asia/Kolkata')
 FIELDS = ('open','high','low','close','volume','iv','oi','strike','spot')
 HOME = Path(os.environ.get('GB_HOME', str(Path.home() / 'greenbull-data')))
+MAX_OPTION_EVIDENCE = 100000
+MAX_OPTION_REVISIONS = 64
 
 
 def connect(path):
@@ -38,7 +40,14 @@ def connect(path):
     CREATE INDEX IF NOT EXISTS future_contract_lookup
         ON future_contract_evidence(segment,security_id,observed_at);
     CREATE INDEX IF NOT EXISTS future_contract_series
-        ON future_contract_evidence(series_id,observed_at);''')
+        ON future_contract_evidence(series_id,observed_at);
+    CREATE TABLE IF NOT EXISTS option_contract_evidence (
+        underlying_series_id TEXT NOT NULL REFERENCES series(id),
+        segment TEXT NOT NULL, security_id TEXT NOT NULL, observed_at TEXT NOT NULL,
+        evidence_digest TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(underlying_series_id,evidence_digest));
+    CREATE INDEX IF NOT EXISTS option_contract_lookup
+        ON option_contract_evidence(segment,security_id,observed_at);''')
     return c
 
 
@@ -58,6 +67,9 @@ def retain_future(c,key,spec,item):
     sid=str(spec.get('securityId'))
     if not valid_security_id(sid):raise ValueError('invalid future security ID')
     segment=spec.get('exchangeSegment')
+    if c.execute("SELECT 1 FROM option_contract_evidence WHERE segment=? AND security_id=? LIMIT 1",
+                 (segment,str(int(sid)))).fetchone():
+        raise ValueError('retained option/future contract identity conflict')
     previous=c.execute("""SELECT series_id,evidence_digest,payload FROM future_contract_evidence
         WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",
         (segment,str(int(sid)))).fetchall()
@@ -97,17 +109,70 @@ def retain_future(c,key,spec,item):
               (key,segment,str(int(sid)),evidence['source']['observed_at'],checksum,payload))
 
 
+def retain_options(c,underlying_key,spec,item):
+    """Record exact master terms separately from relative rolling candles."""
+    options=item.get('option_contract_evidence',[])
+    if not isinstance(options,list) or len(options)>MAX_OPTION_EVIDENCE:
+        raise ValueError('invalid bounded option evidence collection')
+    if not options:return
+    parent=spec.get('instrument')
+    segment=spec.get('exchangeSegment')
+    expected={'INDEX':'OPTIDX','EQUITY':'OPTSTK'}.get(parent)
+    underlying=str(spec.get('securityId'))
+    if (item['endpoint']!='intraday' or expected is None or not valid_security_id(underlying)
+            or segment!={'INDEX':'IDX_I','EQUITY':'NSE_EQ'}[parent]):
+        raise ValueError('option evidence underlying scope mismatch')
+    for evidence in options:
+        if not isinstance(evidence,dict):
+            raise ValueError('invalid option master evidence')
+        option_segment=evidence.get('exchange_segment')
+        sid=evidence.get('security_id')
+        validate_option_evidence(evidence,dict(exchangeSegment=option_segment,
+                                               securityId=sid,instrument=expected))
+        if (evidence['underlying_security_id']!=underlying
+                or (parent=='EQUITY' and option_segment!='NSE_FNO')):
+            raise ValueError('option evidence underlying scope mismatch')
+        identity=(option_segment,str(int(sid)))
+        if c.execute("SELECT 1 FROM future_contract_evidence WHERE segment=? AND security_id=? LIMIT 1",
+                     identity).fetchone():
+            raise ValueError('retained option/future contract identity conflict')
+        prior=c.execute("""SELECT underlying_series_id,evidence_digest,payload FROM option_contract_evidence
+            WHERE segment=? AND security_id=? ORDER BY observed_at,evidence_digest""",identity).fetchall()
+        observations=[(series,d,json.loads(raw)) for series,d,raw in prior]
+        if any(option_terms(old)!=option_terms(evidence) for _,_,old in observations):
+            raise ValueError('retained option contract identity conflict')
+        digest=evidence_digest(evidence)
+        previous=[(d,old) for series,d,old in observations if series==underlying_key]
+        if any(d==digest for d,_ in previous):continue
+        terms=lambda value:{k:v for k,v in value.items() if k!='source'}
+        observed_at=evidence['source']['observed_at']
+        if any(old['source']['observed_at']==observed_at and terms(old)!=terms(evidence)
+               for _,_,old in observations):
+            raise ValueError('conflicting option metadata at acquisition time')
+        if previous:
+            latest=previous[-1][1]
+            if terms(latest)==terms(evidence):continue
+            if observed_at<=latest['source']['observed_at']:
+                raise ValueError('out-of-order option metadata change')
+        if len(previous)>=MAX_OPTION_REVISIONS:
+            raise ValueError('option metadata revision bound exceeded')
+        payload=json.dumps(evidence,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
+        c.execute("INSERT INTO option_contract_evidence VALUES (?,?,?,?,?,?)",
+                  (underlying_key,*identity,observed_at,digest,payload))
+
+
 def persist_manifest_evidence(c,manifest):
     """Persist selected master rows even if a downloader run is delayed."""
     with c:
         for item in manifest:
-            if item.get('future_contract_evidence') is None:continue
+            if item.get('future_contract_evidence') is None and 'option_contract_evidence' not in item:continue
             endpoint,spec=item['endpoint'],item['spec']
-            if endpoint!='intraday':raise ValueError('unsupported future metadata endpoint')
+            if endpoint!='intraday':raise ValueError('unsupported contract metadata endpoint')
             raw=json.dumps(spec,sort_keys=True,separators=(',',':'))
             key=hashlib.sha256((endpoint+raw).encode()).hexdigest()
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
             retain_future(c,key,spec,item)
+            retain_options(c,key,spec,item)
 
 
 def plan(c, manifest, end):
@@ -133,6 +198,7 @@ def plan(c, manifest, end):
         with c:
             c.execute('INSERT OR IGNORE INTO series VALUES (?,?,?)',(key,endpoint,raw))
             retain_future(c,key,spec,item)
+            retain_options(c,key,spec,item)
             cursor, finish = start.isoformat(), stop.isoformat()
             existing = c.execute('SELECT start,end FROM jobs WHERE series_id=? AND end>? AND start<? ORDER BY start,end',
                                  (key,cursor,finish)).fetchall()

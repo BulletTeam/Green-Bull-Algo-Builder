@@ -141,4 +141,50 @@ class Tests(unittest.TestCase):
         persist_manifest_evidence(self.c,[other])
         self.assertEqual(self.c.execute('select count(distinct series_id) from future_contract_evidence').fetchone()[0],2)
 
+    def option_item(self, **changes):
+        evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry="2025-01-30",lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2025-01-01T01:00:00+00:00"))
+        evidence.update(changes)
+        return dict(endpoint="intraday",spec=dict(securityId="13",exchangeSegment="IDX_I",instrument="INDEX",interval="1"),
+                    start="2025-01-01",option_contract_evidence=[evidence])
+
+    def test_retains_exact_option_terms_without_creating_option_downloads(self):
+        import json
+        from dhan_ingest import persist_manifest_evidence
+        item=self.option_item()
+        persist_manifest_evidence(self.c,[item])
+        persist_manifest_evidence(self.c,[item])
+        self.assertEqual(self.c.execute("select count(*) from jobs").fetchone()[0],1)
+        rows=self.c.execute("select payload from option_contract_evidence").fetchall()
+        self.assertEqual(len(rows),1)
+        saved=json.loads(rows[0][0])
+        self.assertEqual((saved["security_id"],saved["expiry"],saved["strike_price"],saved["lot_size"],saved["option_type"]),
+                         ("70","2025-01-30","24000",65,"CE"))
+        plan(self.c,[item],self.end)
+        requests=self.c.execute("select spec from series").fetchall()
+        self.assertTrue(all("option_contract_evidence" not in raw for raw, in requests))
+        self.assertFalse(any(json.loads(raw)["securityId"]=="70" for raw, in requests))
+
+    def test_option_terms_cannot_be_rebound_or_attached_to_rolling_windows(self):
+        from dhan_ingest import persist_manifest_evidence
+        original=self.option_item()
+        persist_manifest_evidence(self.c,[original])
+        with self.assertRaisesRegex(ValueError,"identity conflict"):
+            persist_manifest_evidence(self.c,[self.option_item(strike_price="24100")])
+        with self.assertRaisesRegex(ValueError,"underlying scope"):
+            plan(self.c,[dict(self.manifest[0],
+                 option_contract_evidence=original["option_contract_evidence"])],self.end)
+        self.assertEqual(self.c.execute("select count(*) from option_contract_evidence").fetchone()[0],1)
+
+    def test_future_and_option_cannot_share_one_provider_security_identity(self):
+        from dhan_ingest import persist_manifest_evidence
+        persist_manifest_evidence(self.c,[self.option_item()])
+        future=dict(endpoint="intraday",spec=dict(securityId="70",exchangeSegment="NSE_FNO",
+                    instrument="FUTIDX",interval="1",oi=True),start="2025-01-01")
+        with self.assertRaisesRegex(ValueError,"identity conflict"):
+            plan(self.c,[future],self.end)
+        self.assertEqual(self.c.execute("select count(*) from jobs").fetchone()[0],1)
+
 if __name__=='__main__': unittest.main()
