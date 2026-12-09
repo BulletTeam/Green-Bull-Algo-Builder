@@ -82,3 +82,24 @@ class ResearchArtifactsTests(TestCase):
         second=dict(self.receipt,report=dict(self.receipt["report"],symbol="XYZ"))
         second["evidence_sha256"]=canonical(second["report"])[1]
         with self.assertRaises(ValueError):pinned_results(self.members,[self.receipt,second])
+
+    def test_signed_receipt_does_not_certify_invalid_acquisition_or_volume(self):
+        from copy import deepcopy
+        for changes in (dict(fetched_at=None),dict(fetched_at="2025-02-01"),
+                        dict(fetched_at="2025-02-01T00:00:00"),
+                        dict(volume="-1"),dict(volume="1.5"),dict(volume=True),
+                        dict(volume="9223372036854775808")):
+            bad=deepcopy(self.receipt)
+            bad["report"]["bars"][0].update(changes)
+            bad["evidence_sha256"]=canonical(bad["report"])[1]
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                pinned_results(self.members,[bad])
+            with self.assertRaises(ValueError):dataset(bad,"2025-01-01","2025-01-02")
+        good=deepcopy(self.receipt)
+        good["report"]["bars"][0]["volume"]="9007199254740993"
+        good["evidence_sha256"]=canonical(good["report"])[1]
+        pinned=pinned_results(self.members,[good])
+        grid=dataset(good,"2025-01-01","2025-01-02")["cells"]
+        evaluated=evaluate_sheet(grid,pinned)["cells"]
+        self.assertEqual(evaluated["D1"]["value"],"9007199254740993")
+        self.assertEqual(evaluated["D2"]["error"],"UNAVAILABLE")
