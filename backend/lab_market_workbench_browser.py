@@ -5,6 +5,7 @@ from lab_artifacts_browser import HTML,Fixture,BARS,ID
 from test_market_workbench import bundle,DAY,EXP,CE,PE
 from gb_backend.ai.market_workbench import price_equation,financial_history,transaction_cost,seal
 from gb_backend.ai.derivative_research import historical_research
+from gb_backend.web.desk import lab_dock, styles
 
 class MarketFixture(Fixture):
     def api(self,path,b):
@@ -28,6 +29,26 @@ class MarketFixture(Fixture):
 def run():
     with sync_playwright() as pw:
         binary=os.environ.get('GB_CHROMIUM');browser=pw.chromium.launch(headless=True,**({'executable_path':binary,'args':['--no-sandbox']} if binary else {}))
+        page=browser.new_page(viewport=dict(width=390,height=844),has_touch=True)
+        page.set_content(HTML.replace(lab_dock.CSS,styles.CSS,1))
+        control=page.locator('#dockNew')
+        assert control.bounding_box()['height']>=44, 'Dock action lacks a 44px touch target'
+        page.locator('#dockKind').focus()
+        page.keyboard.press('Tab')
+        expect(control).to_be_focused()
+        expect(control).to_have_css('outline-color','rgb(165, 237, 185)')
+        expect(control).to_have_css('outline-width','2px')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.emulate_media(reduced_motion='reduce')
+        expect(control).to_have_css('transition-property','none')
+        expect(control).to_have_css('animation-name','none')
+        page.emulate_media(reduced_motion='no-preference')
+        expect(control).to_have_css('transition-property','background-color, border-color, box-shadow')
+        page.set_viewport_size(dict(width=1200,height=844))
+        assert len(page.locator('.dock-shell').evaluate("(el)=>getComputedStyle(el).gridTemplateColumns.split(' ')"))==2
+        page.set_viewport_size(dict(width=390,height=844))
+        assert len(page.locator('.dock-shell').evaluate("(el)=>getComputedStyle(el).gridTemplateColumns.split(' ')"))==1
+        page.close()
         page=browser.new_page(viewport=dict(width=390,height=844),has_touch=True);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         fixture=MarketFixture();page.expose_function('fixtureApi',fixture.api);page.set_content(HTML)
         page.locator('#dockKind').select_option('portfolio');page.locator('#dockNew').click();page.get_by_role('button',name='Find instruments',exact=True).click();page.get_by_role('button',name='Add FIXTURE',exact=True).click()
