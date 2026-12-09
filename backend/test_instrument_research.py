@@ -30,4 +30,25 @@ class Tests(unittest.TestCase):
         r=rows([100,101,102,103,104,105]);r[-1]['day']='2026-03-01'
         self.assertEqual(summarize(r)['change_5_observations_pct'],'5.0000')
 
+    def test_chart_overlay_and_research_share_validated_bar_sequence(self):
+        from instrument_research import chart_sma_series
+
+        sample=rows(range(100,155))
+        summary=summarize(sample)
+        overlay=chart_sma_series(sample)
+        self.assertEqual([r['day'] for r in overlay],[r['day'] for r in sample])
+        self.assertIsNone(overlay[18]['sma20'])
+        self.assertEqual((overlay[-1]['sma20'],overlay[-1]['sma50']),(summary['sma20'],summary['sma50']))
+        malformed=(
+            list(reversed(sample[:2])),
+            [dict(sample[0],day='20260101')],
+            [dict(sample[0],high='90')],
+            [dict(sample[0],close='NaN')],
+        )
+        for bad in malformed:
+            with self.subTest(bad=bad):
+                for consumer in (summarize,chart_sma_series):
+                    with self.assertRaises(ValueError):
+                        consumer(bad)
+
 if __name__=='__main__':unittest.main()
