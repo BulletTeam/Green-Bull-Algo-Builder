@@ -7,7 +7,7 @@ from gb_ai_regime import analyze as regime_analysis
 from gb_ai_structure import structure
 from .gb_ai_swing_levels import levels as swing_levels
 from .gb_ai_gap_stats import gap_fill_stats
-from .instrument_research import _validated_ohlc
+from .instrument_research import summarize
 
 # One registry shared by the parser, command help and authenticated reader.
 RESEARCH_TASKS=("research","risk","backtest","walkforward","regime","structure","levels","gaps")
@@ -60,7 +60,7 @@ def reply(task, selection, research=None):
         result['source'] = research['source']
         bars = research['bars']
         if task in ('levels','gaps'):
-            _validated_ohlc(bars)
+            summarize(bars)
         if task == 'structure':
             result['structure_analysis'] = structure(bars)
         if task == 'levels':
