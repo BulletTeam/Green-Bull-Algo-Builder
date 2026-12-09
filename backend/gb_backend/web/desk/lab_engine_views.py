@@ -54,7 +54,7 @@ function renderFundamentalEvidence(host,a){
  labTable(host,['Dataset','Latest facts','Missing units','Missing publication','Reporting periods','Sources'],
   Object.entries(a.coverage).map(([name,c])=>[name,c.facts,c.missing_unit,c.missing_publication,c.periods.join(', '),c.sources.join(', ')]));
  labTable(host,['Dataset','Metric','Current period','Previous period','Current','Previous','Unit','Absolute change','Change (%)','Status'],
-  a.period_changes.map(x=>[x.dataset,x.metric,x.current.period,x.prior.period,x.current.value,x.prior.value,x.current.unit,x.absolute_change,x.change_pct,x.reason??'Compatible reported facts']));
+  a.period_changes.map(x=>{const ambiguous=x.reason==='ambiguous_period_revision_or_source';return [x.dataset,x.metric,x.current.period,x.prior.period,ambiguous?null:x.current.value,ambiguous?null:x.prior.value,ambiguous?null:x.current.unit,x.absolute_change,x.change_pct,ambiguous?'Ambiguous revisions / sources ('+x.current_candidates+' / '+x.prior_candidates+')':x.reason??'Compatible reported facts'];}));
  labTable(host,['Valuation metric','Observations','Positive observations','Lower quartile','Median','Upper quartile','Status'],
   a.valuation_bands.map(x=>[x.metric,x.observations,x.positive_observations,x.low,x.median,x.high,x.reason??'Descriptive positive sample']));
  if(a.valuations.length)engineDetails(host,'Reported valuation history',part=>labTable(part,['Metric','Acquired day','Reported value','Unit','Source','Revision'],
@@ -82,10 +82,28 @@ function renderCycleEvidence(host,c){
  labTable(host,['Bucket','Samples','Mean (%)','Median (%)','Minimum (%)','Maximum (%)','Std dev (%)','Positive','Zero','Negative','Sample state'],
   c.seasonality.map(x=>[x.bucket,x.count,x.mean_pct,x.median_pct,x.minimum_pct,x.maximum_pct,x.std_pct,x.positive,x.zero,x.negative,x.sample_state]));
  labTable(host,['Observation lag','Pairs','Correlation','State'],c.periodicity.map(x=>[x.lag,x.pairs,x.correlation,x.state]));
+ if(Array.isArray(c.interval_durations)){
+  host.append(node('h4','Calendar duration of observed return intervals'),
+   node('p','Counts describe actual date gaps, not verified missing exchange sessions.'));
+  labTable(host,['Calendar days','Observed intervals'],c.interval_durations.map(x=>[x.calendar_days,x.count]));
+ }
 }
 function renderRegimeEvidence(host,r){
  if(r.method)host.append(node('p',r.method));
- engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>engineScalars(part,r.risk));
+ engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>{
+  const risk=r.risk;
+  engineScalars(part,risk);
+  if(Object.hasOwn(risk,'lower_tail_observations')){
+   part.append(node('h4','Historical downside and recovery'),
+    node('p','Observed close drawdowns and recovery duration count observations, not trading days. The lower tail is the worst ceil(5% of historical returns), with at least 20 observed intervals. It is not forecast VaR or expected shortfall.'));
+   labTable(part,['Measure','Value'],[
+    ['Current drawdown (%)',risk.current_drawdown_pct],['Current underwater observations',risk.current_underwater_observations],
+    ['Longest underwater observations',risk.longest_underwater_observations],['Ulcer index (%)',risk.ulcer_index_pct],
+    ['Downside deviation (%)',risk.downside_deviation_pct],['Lower-tail boundary return (%)',risk.lower_tail_5pct_boundary_return_pct],
+    ['Lower-tail mean return (%)',risk.lower_tail_5pct_mean_return_pct],['Tail sample',risk.lower_tail_observations],
+    ['Return observations',risk.return_observations]]);
+  }
+ });
  if(r.distribution)engineDetails(host,'Historical regime distribution',part=>engineScalars(part,r.distribution));
 }
 function renderFusionEvidence(host,f){
