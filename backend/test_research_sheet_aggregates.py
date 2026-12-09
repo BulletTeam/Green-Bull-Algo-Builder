@@ -42,3 +42,20 @@ class AggregateTests(TestCase):
         self.assertEqual(out["lineage"]["B1"],out["evidence"]["A2"])
         self.assertFalse(out["execution_eligible"])
         self.assertFalse(out["live"])
+
+    def test_fixed_point_output_bound_and_decimal_source_validation(self):
+        from decimal import Decimal
+        small="0."+"0"*69+"1"
+        cells={"A1":small,"A2":"=A1*A1","A3":"=A2+1","A4":"=A1*0",
+               "B1":"NSE:FIXTURE","B2":"=GB.PRICE(B1)*0"}
+        source=dict(exchange="NSE",symbol="FIXTURE",bars=[dict(
+            day="2026-12-07",fetched_at="2026-12-07T11:00:00Z",
+            close=Decimal("1e21"))],metrics={})
+        out=evaluate_sheet(cells,[source])["cells"]
+        self.assertEqual(out["A1"]["value"],small)
+        self.assertEqual(out["A2"]["error"],"NUM")
+        self.assertEqual(out["A3"]["error"],"NUM")
+        self.assertEqual(Decimal(out["A4"]["value"]),Decimal(0))
+        self.assertEqual(out["B2"]["error"],"NUM")
+        source["bars"][0]["close"]=Decimal("0e-9999")
+        self.assertEqual(evaluate_sheet({"B1":"NSE:FIXTURE","B2":"=GB.PRICE(B1)"},[source])["cells"]["B2"]["value"],"0")
