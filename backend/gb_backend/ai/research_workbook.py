@@ -129,15 +129,31 @@ def import_workbook(encoded):
             for c in root.iter(f"{{{NS}}}c"):
                 key=c.get("r");typ=c.get("t","n")
                 if not key or not CELL.fullmatch(key) or key in seen or c.find(f"{{{NS}}}f") is not None:raise ValueError("formula or cell outside literal grid")
-                seen.add(key);v=c.findtext(f"{{{NS}}}v")
-                if typ=="inlineStr":v="".join(t.text or "" for t in c.iter(f"{{{NS}}}t"))
+                seen.add(key)
+                values=c.findall(f"{{{NS}}}v")
+                inline=c.findall(f"{{{NS}}}is")
+                if len(values)>1 or len(inline)>1:
+                    raise ValueError("ambiguous literal cell")
+                if any(len(node) for node in values):
+                    raise ValueError("invalid literal cell value")
+                v=values[0].text if values else None
+                if typ=="inlineStr":
+                    if values:raise ValueError("ambiguous inline string")
+                    v="".join(t.text or "" for t in inline[0].iter(f"{{{NS}}}t")) if inline else ""
                 elif typ=="s":
-                    if v is None or not v.isdigit() or int(v)>=len(strings):raise ValueError("invalid shared string")
+                    if inline or v is None or not re.fullmatch(r"[0-9]{1,8}",v) or int(v)>=len(strings):
+                        raise ValueError("invalid shared string")
                     v=strings[int(v)]
                 elif typ=="n":
+                    if inline:raise ValueError("ambiguous numeric cell")
                     if v is None:continue
+                    # Limit lexical input before Decimal parsing. Reject
+                    # non-OOXML number spellings and unbounded exponents.
+                    if len(v)>96 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?",v):
+                        raise ValueError("invalid numeric cell")
                     d=Decimal(v)
-                    if not d.is_finite() or abs(d)>Decimal("1e20") or d.as_tuple().exponent < -20:raise ValueError("numeric cell outside bounds")
+                    if not d.is_finite() or abs(d)>Decimal("1e20") or not -20<=d.as_tuple().exponent<=20:
+                        raise ValueError("numeric cell outside bounds")
                     v=format(d,"f")
                 else:raise ValueError("unsupported literal cell type")
                 if v and v.lstrip().startswith(("=","+","-","@")) and not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?",v):
