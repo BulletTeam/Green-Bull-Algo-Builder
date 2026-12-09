@@ -159,6 +159,9 @@ def upgrade():
         op.execute('GRANT SELECT,INSERT ON gb_market.'+table+' TO gb_market_ingest')
         op.execute('GRANT SELECT ON gb_market.'+table+' TO gb_market_reader')
     op.execute('GRANT UPDATE(priority,state,attempts,next_at,lease_token,lease_until,resolved_provider,resolved_digest,resolved_finality) ON gb_market.minute_gap_queue TO gb_market_ingest')
+    op.execute('CREATE INDEX minute_mapping_session ON gb_market.minute_source_mapping(trade_day,segment)')
+    op.execute('CREATE INDEX minute_observations_session ON gb_market.minute_observations(trade_day,segment,minute_start)')
+    op.execute('CREATE INDEX minute_gap_session ON gb_market.minute_gap_queue(trade_day,segment,state)')
 
 
 def downgrade():

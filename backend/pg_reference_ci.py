@@ -188,6 +188,11 @@ def exercise_live_minute_recovery(pools):
             assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==1
             states=run("SELECT state FROM gb_market.minute_gap_queue WHERE instrument_id=CAST(:iid AS uuid) ORDER BY minute_start",iid=iid).scalars().all()
             assert states==['recovered','unavailable'],states
+            overview=inspector.live_minute_overview(conn,day)
+            assert overview['mappings'][0]['mapped_instruments']==1
+            assert overview['observations'][0]['provider_minutes']==1
+            assert {x['state']:x['minutes'] for x in overview['gaps']}=={'recovered':1,'unavailable':1}
+            assert not overview['coverage_verified']
             assert run("SELECT count(*) FROM gb_market.minute_gap_attempts WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==2
             assert claim_live_gaps(scoped,'upstox',day) is None
             run("UPDATE gb_market.minute_gap_queue SET next_at=now() WHERE instrument_id=CAST(:iid AS uuid) AND state='unavailable'",iid=iid)

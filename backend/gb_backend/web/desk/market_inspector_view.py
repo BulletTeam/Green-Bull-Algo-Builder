@@ -72,6 +72,19 @@ function marketOverview(host,r){
     ' · source free bytes '+(h.source_free_bytes??'Unavailable')+' · PostgreSQL free bytes '+(h.postgres_free_bytes??'Unavailable')));
   marketTable(host,['Source job','Configured','State','Last outcome','Last attempt'],h.jobs.map(j=>[j.job,j.configured,j.state,j.outcome,j.last_attempt_at]));
  }
+ const recovery=h?.live_recovery;
+ if(recovery){
+  host.append(node('h4','Intraday gap recovery'),node('p','Recovery worker: '+recovery.state+' · configured '+recovery.configured));
+  marketTable(host,['Last batch requested','Recovered','Pending','Last attempt (epoch)'],[[recovery.requested,recovery.recovered,recovery.pending,recovery.at]]);
+ }
+ const live=r.live_minute_coverage;
+ if(live){
+  host.append(node('h4','Canonical live minute storage — '+live.trade_day),node('p',live.note));
+  marketTable(host,['Segment','Mapped instruments','Provider mappings'],live.mappings.map(x=>[x.segment,x.mapped_instruments,x.provider_mappings]));
+  marketTable(host,['Segment','Observed instruments','Provider minutes','Sampled minutes','Latest minute','Latest recorded'],live.observations.map(x=>[x.segment,x.observed_instruments,x.provider_minutes,x.sampled_minutes,x.latest_minute,x.latest_commit]));
+  marketTable(host,['Segment','Gap state','Minutes'],live.gaps.map(x=>[x.segment,x.state,x.minutes]));
+  if(!live.mappings.length)host.append(node('p','No verified source mappings recorded for this session.'));
+ }
  host.append(node('h4','Reviewed reference archives'));
  marketTable(host,['Archive','Batches','Imported row attempts','Latest import'],r.reference_batches.map(x=>[x.kind,x.batches,x.attempted_rows,x.last_import]));
  marketTable(host,['Segment','Status','Reviewed days','First','Last'],r.calendars.map(x=>[x.segment,x.status,x.days,x.first,x.last]));
