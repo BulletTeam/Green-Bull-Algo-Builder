@@ -30,6 +30,24 @@ AUTH_LOCK=573418683
 def query(connection,statement,/,**params):return connection.execute(text(statement),params)
 def token_digest(token):return bytes.fromhex(digest(token))
 
+
+def _notification_key(value):
+    if (not isinstance(value,str) or not 1<=len(value)<=160
+            or any(not char.isprintable() or char.isspace() for char in value)):
+        raise ValueError("invalid notification event ID")
+    return value
+
+
+def _guardian_sample(row, serialize):
+    evidence=row["evidence"]
+    if not isinstance(evidence,dict):
+        return dict(serialize(row),stale=True,evidence_state="invalid_interval")
+    interval=evidence.get("interval_seconds",30)
+    if type(interval) is not int or not 1<=interval<=86400:
+        return dict(serialize(row),stale=True,evidence_state="invalid_interval")
+    return dict(serialize(row),stale=row["age_seconds"]>max(120,3*interval),
+                evidence_state="observed" if "interval_seconds" in evidence else "interval_unreported")
+
 def public(row):
     return {"uid":str(row["uid"]),"username":row["username"],"role":row["role"]}
 
@@ -126,7 +144,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         def serialize(row):
             return {k:(str(v) if isinstance(v,uuid.UUID) else v.isoformat() if hasattr(v,"isoformat") else v)
                     for k,v in row.items()}
-        checks=[dict(serialize(r),stale=r["age_seconds"]>max(120,3*int(r["evidence"].get("interval_seconds",30)))) for r in health]
+        checks=[_guardian_sample(r,serialize) for r in health]
         from gb_backend.ai.prepared_math import PUBLIC_MATH
         return dict(prepared_math=PUBLIC_MATH.stats(),checks=checks,incidents=[serialize(r) for r in incidents],pending_delivery=pending,
                     heartbeat=heartbeat,resource_samples=[serialize(r) for r in samples],daily_reports=[serialize(r) for r in reports],
@@ -145,9 +163,10 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(incident_id=str(incident),acknowledged_at=row.isoformat())
 
     def notification_list(self,token,body):
-        before=body["before"]
-        if before is not None and (not isinstance(before,str) or not 1<=len(before)<=160):
+        if not isinstance(body,dict) or set(body)!={"before"}:
             raise ValueError("invalid notification cursor")
+        before=body["before"]
+        if before is not None:before=_notification_key(before)
         with self.workspace(token) as (c,owner):
             params=dict(u=owner)
             clause=""
@@ -168,9 +187,9 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         return dict(items=items,unread=unread,next=items[-1]["event_id"] if len(rows)>50 else None)
 
     def notification_mark(self,token,body):
-        event_id,read=body["event_id"],body["read"]
-        if not isinstance(event_id,str) or not 1<=len(event_id)<=160 or type(read) is not bool:
+        if not isinstance(body,dict) or set(body)!={"event_id","read"} or type(body["read"]) is not bool:
             raise ValueError("invalid notification acknowledgement")
+        event_id,read=_notification_key(body["event_id"]),body["read"]
         with self.workspace(token) as (c,owner):
             row=query(c,"""UPDATE gb_private.notifications
                 SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END
@@ -398,7 +417,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
     def notes(self,token):
         with self.workspace(token) as (c,uid):
             rows=query(c,"""SELECT memory_id,payload,created_at FROM gb_private.ai_memory
-                WHERE kind='note' ORDER BY created_at DESC,memory_id LIMIT 100""").mappings().all()
+                WHERE owner_id=:u AND kind='note' ORDER BY created_at DESC,memory_id LIMIT 100""",u=uid).mappings().all()
             return {"items":[{"id":str(r["memory_id"]),"text":r["payload"].get("text"),"created_at":r["created_at"].isoformat()} for r in rows]}
 
     def add_note(self,token,value):
@@ -415,7 +434,7 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
         try:mid=uuid.UUID(note)
         except (ValueError,TypeError,AttributeError):raise Denied("invalid_note") from None
         with self.workspace(token) as (c,uid):
-            result=query(c,"DELETE FROM gb_private.ai_memory WHERE memory_id=:m AND kind='note'",m=mid)
+            result=query(c,"DELETE FROM gb_private.ai_memory WHERE owner_id=:u AND memory_id=:m AND kind='note'",u=uid,m=mid)
             if result.rowcount!=1:raise Denied("not_found")
         return {"ok":True}
 

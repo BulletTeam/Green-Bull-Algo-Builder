@@ -99,3 +99,37 @@ class HeartbeatWatchdogTests(TestCase):
             response.read.return_value=b'{"unrelated":true}'
             self.assertEqual(market_http_probe()["state"],"critical")
             conn.return_value.request.assert_called_with("GET","/health",headers={"Connection":"close"})
+
+
+class IdentityReadBoundariesTests(TestCase):
+    def test_guardian_invalid_interval_is_explicitly_stale(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        auth.identity=SimpleNamespace(transaction=lambda:nullcontext(object()))
+        auth.principal=lambda c,t:{"role":"owner"}
+        def query(c,statement,**params):
+            r=Mock()
+            data=[dict(check_id="disk",state="healthy",evidence={"interval_seconds":None},
+                       age_seconds=1,sampled_at=datetime(2026,12,4))] if "FROM gb_identity.guardian_health" in statement else []
+            r.mappings.return_value.all.return_value=data
+            r.scalar_one.return_value=0
+            return r
+        with patch("gb_backend.database.pg_identity.query",side_effect=query):
+            status=auth.guardian_status("fixture")
+        self.assertEqual(status["supervisor_state"],"stale")
+        self.assertEqual(status["checks"][0]["evidence_state"],"invalid_interval")
+        self.assertFalse(status["recovery_authority"])
+
+    def test_notification_body_is_exact_without_owner_overrides(self):
+        from gb_backend.database.pg_identity import PgIdentity
+        auth=object.__new__(PgIdentity)
+        for body in (None,{},{"before":"bad\nmarker"},{"before":None,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_list("fixture",body)
+        for body in (None,{},{"event_id":"bad\nmarker","read":True},
+                     {"event_id":"ok","read":True,"owner_id":"synthetic"}):
+            with self.subTest(body=body),self.assertRaises(ValueError):
+                auth.notification_mark("fixture",body)

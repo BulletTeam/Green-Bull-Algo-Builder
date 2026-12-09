@@ -1,4 +1,4 @@
-"""Existing desk CSS."""
+"""Private Desk and Workspace base styles, responsive controls and state surfaces."""
 from .research import CSS as RESEARCH_CSS
 from .quick_nav import CSS as QUICK_CSS
 from .market_inspector_view import CSS as MARKET_INSPECTOR_CSS
@@ -41,3 +41,62 @@ CSS="""*{box-sizing:border-box}body{margin:0;background:#0a1710;color:#e7f4ea;fo
 """
 
 CSS += RESEARCH_CSS + QUICK_CSS + MARKET_INSPECTOR_CSS + DERIVATIVE_ARCHIVE_CSS
+CSS += """
+/* Compose after the tool styles so keyboard and mobile behavior is consistent. */
+:is(#deskPanels,#deskNavigation,#deskQuick,#labDock) {
+ --desk-focus:#a5edb9;--desk-muted:#b4c7ba;--desk-surface:#0e2016;--desk-line:#42614a;
+}
+:is(#deskPanels,#deskNavigation,#deskQuick,#labDock) :focus-visible {
+ outline:2px solid var(--desk-focus);outline-offset:2px;
+}
+:is(#deskPanels,#deskQuick,#labDock) button:not(:disabled) {
+ transition:background-color .15s ease,border-color .15s ease,box-shadow .15s ease;
+}
+@media(hover:hover){
+ :is(#deskPanels,#deskQuick,#labDock) button:enabled:hover{box-shadow:inset 0 0 0 1px currentColor}
+}
+
+#labDock .dock-shell > *,#labDock .dock-panel > *,#labDock .dock-body {
+ min-width:0;max-width:100%;
+}
+#labDock .dock-panel {background:var(--desk-surface);border-color:var(--desk-line)}
+#labDock .dock-panel > header {flex-wrap:wrap;overflow-wrap:anywhere}
+#labDock .dock-controls label,#labDock .dock-panel :is(input,select,textarea) {min-width:0;max-width:100%}
+#labDock .dock-panel table {font-variant-numeric:tabular-nums}
+#labDock .dock-body :is(.evidence-scroll,.scan-results-wrap) {max-width:100%;overscroll-behavior-inline:contain}
+
+/* State labels retain their own text and live-region semantics. */
+:is(#deskPanels,#labDock) [role=status]:not(:empty) {
+ color:var(--desk-muted);padding:.45rem .65rem;border-inline-start:2px solid var(--desk-line);
+ background:var(--desk-surface);overflow-wrap:anywhere;
+}
+:is(#deskPanels,#labDock) [role=alert]:not(:empty) {
+ color:#ffd0c3;border-inline-start:2px solid #ff977e;padding:.45rem .65rem;overflow-wrap:anywhere;
+}
+:is(#deskPanels,#labDock) [aria-busy=true] {cursor:progress}
+
+@media(max-width:700px){
+ #labDock .dock-shell,#labDock #dockCanvas{grid-template-columns:minmax(0,1fr)}
+ #labDock #dockTools,#labDock .dock-controls{max-width:100%;min-width:0}
+ #labDock button{max-width:100%;overflow-wrap:anywhere}
+}
+@media(pointer:coarse),(max-width:600px){
+ :is(#deskPanels,#deskQuick,#labDock) :is(button,select,input:not([type=checkbox]):not([type=radio]),summary),
+ #deskNavigation a {
+  min-block-size:44px;
+ }
+ #labDock :is(button,select,summary),#deskNavigation a{min-inline-size:44px}
+ #labDock :is(label:has(>input[type=checkbox]),label:has(>input[type=radio])){min-block-size:44px}
+ #deskNavigation a{display:inline-flex;align-items:center}
+}
+@media(prefers-reduced-motion:reduce){
+ :is(#deskPanels,#deskNavigation,#deskQuick,#labDock) *,
+ :is(#deskPanels,#deskNavigation,#deskQuick,#labDock) *::before,
+ :is(#deskPanels,#deskNavigation,#deskQuick,#labDock) *::after {
+  animation:none!important;transition:none!important;scroll-behavior:auto!important;
+ }
+}
+@media(forced-colors:active){
+ :is(#deskPanels,#deskNavigation,#deskQuick,#labDock) :focus-visible {outline-color:Highlight}
+}
+"""

@@ -11,16 +11,38 @@ function dockResearchForm(host){
 }
 function dockResearchExport(host,r){host.append(node('p','Evidence SHA-256: '+(r.evidence_sha256||'Unavailable')),dockButton('Export research evidence',()=>dockDownload('greenbull-research.json',JSON.stringify(r,null,2))));}
 // Shared numeric series renderer. Derived/model series are not market OHLC candles.
+function dockChartNumeric(value){
+ if(typeof value!=='number'&&(typeof value!=='string'||!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(value)))return null;
+ const n=Number(value);return Number.isFinite(n)?n:null;
+}
+function dockChartAxis(rows){
+ const timed=rows.some(r=>r.minute!==null&&r.minute!==undefined);
+ if(!timed)return {timed:false,first:0,last:rows.length-1};
+ if(!rows.every((r,i)=>Number.isSafeInteger(r.minute)&&(!i||r.minute>rows[i-1].minute)))return null;
+ return {timed:true,first:rows[0].minute,last:rows.at(-1).minute};
+}
+function dockValuationGroups(rows,metric){
+ const groups=new Map();
+ for(const row of rows.filter(r=>r.metric===metric)){
+  const key=JSON.stringify([row.source??null,row.unit??null]);
+  if(!groups.has(key))groups.set(key,{source:row.source??null,unit:row.unit??null,rows:[]});
+  groups.get(key).rows.push(row);
+ }
+ return [...groups.values()];
+}
 function dockNumericChart(host,rows,series,label){
  const ns='http://www.w3.org/2000/svg',colors=['#10b981','#f59e0b','#60a5fa','#f472b6','#a78bfa','#94a3b8','#fb7185','#22d3ee'];
- const valid=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
- const vals=rows.flatMap(r=>series.map(s=>s[1](r)).filter(valid).map(Number));if(!vals.length){host.append(node('p','No paired values available.'));return;}
+ const valid=v=>dockChartNumeric(v)!==null;
+ if(!Array.isArray(rows)||!rows.length){host.append(node('p','No paired values available.'));return;}
+ if(rows.length>4096){host.append(node('p','Chart observation limit exceeded.'));return;}
+ const axis=dockChartAxis(rows);if(!axis){host.append(node('p','Inconsistent observation time axis; chart unavailable.'));return;}
+ const vals=rows.flatMap(r=>series.map(s=>dockChartNumeric(s[1](r))).filter(v=>v!==null));if(!vals.length){host.append(node('p','No paired values available.'));return;}
  const lo=Math.min(...vals),hi=Math.max(...vals),span=hi-lo||1,svg=document.createElementNS(ns,'svg');svg.classList.add('dock-curve');svg.setAttribute('viewBox','0 0 320 160');svg.setAttribute('role','img');svg.setAttribute('aria-label',label);
- const timed=rows.every(r=>Number.isSafeInteger(r.minute)),first=timed?rows[0].minute:0,last=timed?rows[rows.length-1].minute:rows.length-1;
+ const {timed,first,last}=axis;
  const x=i=>42+268*((timed?rows[i].minute:i)-first)/Math.max(1,last-first),y=v=>138-122*(v-lo)/span;
  function elem(tag,attrs,text){const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;svg.append(e);return e;}
  for(const v of [lo,(hi+lo)/2,hi]){elem('line',{x1:42,x2:310,y1:y(v),y2:y(v),stroke:'#64748b','stroke-opacity':'.35'});elem('text',{x:0,y:y(v)+3,fill:'currentColor','font-size':8},Number(v.toPrecision(4)).toString());}
- const legend=node('div','');series.forEach(([name,get],j)=>{const color=colors[j%colors.length];let group=[];const flush=()=>{if(group.length>1)elem('polyline',{points:group.join(' '),fill:'none',stroke:color,'stroke-width':1.6});else if(group.length){const [cx,cy]=group[0].split(',');elem('circle',{cx,cy,r:2,fill:color});}group=[];};rows.forEach((r,i)=>{const v=get(r);if(!valid(v)||i&&r.minute!=null&&rows[i-1].minute+1!==r.minute)flush();if(valid(v))group.push(x(i)+','+y(Number(v)));});flush();const tag=node('span',name+' · ');tag.style.color=color;legend.append(tag);});
+ const legend=node('div','');series.forEach(([name,get],j)=>{const color=colors[j%colors.length];let group=[];const flush=()=>{if(group.length>1)elem('polyline',{points:group.join(' '),fill:'none',stroke:color,'stroke-width':1.6});else if(group.length){const [cx,cy]=group[0].split(',');elem('circle',{cx,cy,r:2,fill:color});}group=[];};rows.forEach((r,i)=>{const v=get(r);if(!valid(v)||i&&timed&&rows[i-1].minute+1!==r.minute)flush();if(valid(v))group.push(x(i)+','+y(dockChartNumeric(v)));});flush();const tag=node('span',name+' · ');tag.style.color=color;legend.append(tag);});
  const selected=node('p',''),[pickLabel,pick]=dockChoice('Inspect observation',rows.map((r,i)=>[String(i),r.close_time||r.day||String(r.spot??i)]),String(rows.length-1));const detail=()=>{const r=rows[Number(pick.value)];selected.textContent=series.map(([k,get])=>k+': '+(get(r)??'Unavailable')).join(' · ');};pick.onchange=detail;detail();host.append(node('p',label),svg,legend,pickLabel,selected);
 }
 function dockEquation(host,l,tool){
@@ -33,7 +55,7 @@ function dockFinancialHistory(host,l,tool){
  if(!l.members?.length){host.textContent='Select an authorized instrument.';return;}
  const f=dockResearchForm(host),member=f.choice('Financial instrument',l.members.map((m,i)=>[String(i),m.exchange+':'+m.symbol]),'0'),cutoff=f.field('Completed IST day (optional)','date','');
  f.request('Read reported financial history','/api/workspace/labs/financial-history',()=>({member:l.members[Number(member.value)],...(cutoff.value?{through_day:cutoff.value}:{})}),(r,out,b)=>{if(r.through_day!==(b.through_day||null))throw Error('Financial cutoff mismatch');const a=r.report;out.append(node('p',a.method),node('p','Evidence cutoff: '+(r.through_day||'Latest stored')+' · separate source snapshots · truncated metrics: '+r.truncated.length));
- if(tool==='valuation_history'){labTable(out,['Ratio','Observations','Positive sample','Lower quartile','Median','Upper quartile'],a.bands.map(b=>[b.metric,b.observations,b.positive_observations,b.low,b.median,b.high]));for(const b of a.bands){dockNumericChart(out,a.valuations.filter(v=>v.metric===b.metric),[[b.metric,x=>x.value],['Lower',()=>b.low],['Median',()=>b.median],['Upper',()=>b.high]],'Reported '+b.metric+' ratios by acquisition');}labTable(out,['Dataset','Period','Reported metric','Value','Unit','Acquired'],a.earnings.flatMap(e=>e.facts.map(v=>[e.dataset,e.period,v.metric,v.value,v.unit,v.observed_at])));}
+ if(tool==='valuation_history'){labTable(out,['Ratio','Observations','Comparable','Positive sample','Lower quartile','Median','Upper quartile','Status'],a.bands.map(b=>[b.metric,b.observations,b.comparable_observations,b.positive_observations,b.low,b.median,b.high,b.reason]));for(const b of a.bands){const groups=dockValuationGroups(a.valuations,b.metric);for(const group of groups){const lines=[[b.metric,x=>x.value]];if(groups.length===1&&!b.reason)lines.push(['Lower',()=>b.low],['Median',()=>b.median],['Upper',()=>b.high]);dockNumericChart(out,group.rows,lines,'Reported '+b.metric+' · '+(group.source??'Unknown source')+' · '+(group.unit??'Unknown unit')+' · acquisition observations');}}labTable(out,['Dataset','Period','Reported metric','Value','Unit','Acquired'],a.earnings.flatMap(e=>e.facts.map(v=>[e.dataset,e.period,v.metric,v.value,v.unit,v.observed_at])));}
  else{const [label,pick]=dockChoice('Historical event',a.events.map((e,i)=>[String(i),e.event_day+' · '+e.kind+' · '+e.dataset+' '+e.period]),'0'),view=node('div','');function render(){view.replaceChildren();const e=a.events[Number(pick.value)];if(!e){view.textContent='No verified event date available.';return;}view.append(node('p',e.kind+' · '+e.event_day+' · '+e.status));labTable(view,['Source','Metric','Value','Period','Published','Acquired'],e.references.map(v=>[v.source,v.metric,v.value,v.period,v.published_day,v.observed_at]));labTable(view,['Before date','Before close','Same day close (timing unknown)'],[[e.pre_event?.day,e.pre_event?.close,e.same_day?.close]]);dockNumericChart(view,e.after,[['Return from prior close (%)',x=>x.relative_pct]],'Strictly after event day');labTable(view,['Day','Close','Relative %','Acquired'],e.after.map(x=>[x.day,x.close,x.relative_pct,x.fetched_at]));}pick.onchange=render;out.append(label,view);render();}dockResearchExport(out,r);});f.finish();
 }
 function dockCost(host){
@@ -68,6 +90,26 @@ function dockHistoricalResult(out,r,tool){const a=r.report;out.append(node('p',a
   else{dockNumericChart(out,p.points,[['Observed straddle close',x=>x.observed_straddle],['Model straddle close',x=>x.model_straddle]],'Exact same-minute straddle');dockNumericChart(out,p.points,[['Synthetic CE−PE close',x=>x.observed_difference]],'Synthetic signed option-price difference');}
   labTable(out,['Close time','Straddle close','Synthetic CE−PE','Model straddle','Spot','Parity residual','Parity status','Put/call OI'],p.points.map(x=>[x.close_time,x.observed_straddle,x.observed_difference,x.model_straddle,x.spot_close,x.parity_residual,x.parity_state,x.put_call_oi_ratio]));}if(!a.straddles.length)out.append(node('p','No exact paired CE/PE observations.'));}dockResearchExport(out,r);
 }
+function historicalCatalogMatches(r,b,kind){
+ if(!r||r.live!==false||r.execution_eligible!==false||!/^[a-f0-9]{64}$/.test(r.evidence_sha256||'')||
+    r.account_id!==b.account_id||r.underlying!==b.underlying||
+    (b.account_id===null?r.archive_source!==true:r.archive_source===true))return false;
+ if(kind==='expiries'){
+  const prefix=String(b.year).padStart(4,'0')+'-'+String(b.month).padStart(2,'0')+'-';
+  return r.year===b.year&&r.month===b.month&&Array.isArray(r.expiries)&&r.expiries.length<=62&&
+    new Set(r.expiries).size===r.expiries.length&&r.expiries.every(e=>typeof e==='string'&&e.startsWith(prefix)&&/^\d{4}-\d{2}-\d{2}$/.test(e)&&Number.isFinite(Date.parse(e))&&new Date(e).toISOString().slice(0,10)===e);
+ }
+ if(r.expiry!==b.expiry||r.prefix!==b.prefix||r.after!==b.after||!Array.isArray(r.contracts)||r.contracts.length>100||
+    (r.next!==null&&(r.contracts.length!==100||r.next!==b.after+100)))return false;
+ const seen=new Set();
+ for(const c of r.contracts){
+  if(!c||typeof c.symbol!=='string'||!c.symbol||seen.has(c.symbol)||c.expiry!==b.expiry||
+     !['CE','PE'].includes(c.option_type)||typeof c.strike!=='string'||!/^\d+(\.\d+)?$/.test(c.strike)||
+     !c.strike.startsWith(b.prefix)||!Number.isFinite(Number(c.strike))||Number(c.strike)<=0)return false;
+  seen.add(c.symbol);
+ }
+ return true;
+}
 function dockHistoricalResearch(host,l,tool,includeModel=true){
  if(includeModel&&l.draft?.legs?.length&&(tool==='parity'||tool==='straddle_chart')){const f=dockResearchForm(host);f.request('Calculate selected model pair','/api/workspace/labs/options/model',()=>({draft:l.draft}),(r,out)=>{if(!r.model_only)throw Error('Invalid model');if(tool==='parity')dockModelFill(out,'parity',r);else{for(const p of r.straddle_curves||[])dockNumericChart(out,p.points,[['Model straddle',x=>x.model],['Common expiry',x=>x.expiry_value]],'Hypothetical same strike '+p.strike+' · '+p.expiry);if(!r.straddle_curves?.length)out.append(node('p','Select one unambiguous CE and PE of the same strike/expiry.'));}});f.finish();}
  const f=dockResearchForm(host),source=f.choice('Historical data source',[['groww','Authorized Groww history'],['archive','Central PostgreSQL option archive']],'groww'),account=f.choice('Authorized Groww account',[['','Choose account']]),underlying=f.choice('Underlying',[['NIFTY','NIFTY'],['BANKNIFTY','BANKNIFTY'],['SENSEX','SENSEX']],l.draft?.underlying||'NIFTY'),year=f.field('Expiry year','number',String(new Date().getFullYear()),{min:'2020',step:'1'}),month=f.field('Expiry month','number',String(new Date().getMonth()+1),{min:'1',max:'12',step:'1'}),expiry=f.choice('Listed expiry',[['','Load expiries']]),prefix=f.field('Strike prefix','text','',{maxlength:'20'}),contracts=node('div',''),day=f.field('Historical session','date'),iv=f.field('Fixed assumed IV %','number','',{step:'any'}),rate=f.field('Assumed rate %','number','',{step:'any'});let rev=0,after=0,selected=new Map();
@@ -78,11 +120,11 @@ function dockHistoricalResearch(host,l,tool,includeModel=true){
    underlying.replaceChildren(...[...baseOptions,...(source.value==='archive'?[['FINNIFTY','FINNIFTY']]:[])].map(([v,l])=>new Option(l,v)));
    if([...underlying.options].some(o=>o.value===old))underlying.value=old;
    invalidate();expiry.replaceChildren(new Option('Load expiries',''));});
- for(const x of [account,underlying,year,month])x.addEventListener('change',()=>{invalidate();expiry.replaceChildren(new Option('Load expiries',''));});expiry.addEventListener('change',invalidate);prefix.addEventListener('input',()=>{rev++;after=0;contracts.replaceChildren();});
- async function load(path,body,apply){const gen=epoch,req=++rev;try{const r=await api(path,body);if(gen!==epoch||req!==rev||!host.isConnected)return;apply(r);f.status.textContent=source.value==='archive'?'Central archive response loaded.':'Authorized catalog response loaded.';}catch(e){if(gen===epoch&&req===rev&&host.isConnected)f.status.textContent='Unavailable · '+e.message;}}
- host.append(dockButton('Load authorized history accounts',()=>load('/api/workspace/brokers',undefined,r=>{account.replaceChildren(new Option('Choose account',''));for(const x of r.items.filter(x=>x.provider==='groww'&&x.configured))account.append(new Option('Groww '+x.account,x.id));invalidate();})),dockButton('Load historical expiries',()=>{invalidate();expiry.replaceChildren(new Option('Choose listed expiry',''));load('/api/workspace/labs/options/history/expiries',{account_id:accountId(),underlying:underlying.value,year:Number(year.value),month:Number(month.value)},r=>{for(const e of r.expiries)expiry.append(new Option(e,e));});}));
- const more=dockButton('Load listed contracts',()=>{if(after===null)after=0;load('/api/workspace/labs/options/history/contracts',{account_id:accountId(),underlying:underlying.value,expiry:expiry.value,prefix:prefix.value,after},r=>{contracts.replaceChildren();for(const c of r.contracts){const label=node('label',(c.label||c.symbol)+' '),box=node('input','');box.type='checkbox';box.checked=selected.has(c.symbol);box.onchange=()=>{if(box.checked&&selected.size>=4){box.checked=false;return;}if(box.checked)selected.set(c.symbol,c);else selected.delete(c.symbol);f.reset();};label.prepend(box);contracts.append(label);}after=r.next;more.textContent=after===null?'Reload listed contracts':'Next contract page';});});host.append(more,contracts,node('p','Select up to four exact contracts. Lot/tick certification unavailable. Completed sessions only.'));
- f.request('Read completed historical session','/api/workspace/labs/options/history/read',()=>{if(source.value==='groww'&&!account.value||!expiry.value||!day.value||!selected.size||!iv.value||!rate.value)throw Error('Select source, exact contracts, date and assumptions');return {account_id:accountId(),underlying:underlying.value,expiry:expiry.value,contracts:[...selected.keys()],day:day.value,assumptions:{iv_pct:iv.value,rate_pct:rate.value}};},(r,out,b)=>{if(r.account_id!==b.account_id||r.report.underlying!==b.underlying||r.report.expiry!==b.expiry||r.report.day!==b.day||b.account_id===null&&r.archive_source!==true||JSON.stringify(r.report.series.map(x=>x.contract.symbol).sort())!==JSON.stringify([...b.contracts].sort()))throw Error('Historical scope mismatch');dockHistoricalResult(out,r,tool);});f.finish();
+ for(const x of [account,underlying,year,month])x.addEventListener('change',()=>{invalidate();expiry.replaceChildren(new Option('Load expiries',''));});expiry.addEventListener('change',invalidate);prefix.addEventListener('input',()=>{rev++;after=0;contracts.replaceChildren();more.textContent='Load listed contracts';});
+ async function load(path,body,apply){const gen=epoch,req=++rev;try{const r=await api(path,body);if(gen!==epoch||req!==rev||!host.isConnected)return;apply(r,body);f.status.textContent=source.value==='archive'?'Central archive response loaded.':'Authorized catalog response loaded.';}catch(e){if(gen===epoch&&req===rev&&host.isConnected)f.status.textContent='Unavailable · '+e.message;}}
+ host.append(dockButton('Load authorized history accounts',()=>load('/api/workspace/brokers',undefined,r=>{account.replaceChildren(new Option('Choose account',''));for(const x of r.items.filter(x=>x.provider==='groww'&&x.configured))account.append(new Option('Groww '+x.account,x.id));invalidate();})),dockButton('Load historical expiries',()=>{invalidate();expiry.replaceChildren(new Option('Choose listed expiry',''));load('/api/workspace/labs/options/history/expiries',{account_id:accountId(),underlying:underlying.value,year:Number(year.value),month:Number(month.value)}, (r,b)=>{if(!historicalCatalogMatches(r,b,'expiries'))throw Error('Historical expiry scope mismatch');for(const e of r.expiries)expiry.append(new Option(e,e));});}));
+ const more=dockButton('Load listed contracts',()=>{if(after===null)after=0;load('/api/workspace/labs/options/history/contracts',{account_id:accountId(),underlying:underlying.value,expiry:expiry.value,prefix:prefix.value,after},(r,b)=>{if(!historicalCatalogMatches(r,b,'contracts'))throw Error('Historical contract scope mismatch');contracts.replaceChildren();for(const c of r.contracts){const label=node('label',(c.label||c.symbol)+' '),box=node('input','');box.type='checkbox';box.checked=selected.has(c.symbol);box.onchange=()=>{if(box.checked&&selected.size>=4){box.checked=false;return;}if(box.checked)selected.set(c.symbol,c);else selected.delete(c.symbol);f.reset();};label.prepend(box);contracts.append(label);}after=r.next;more.textContent=after===null?'Reload listed contracts':'Next contract page';});});host.append(more,contracts,node('p','Select up to four exact contracts. Lot/tick certification unavailable. Completed sessions only.'));
+ f.request('Read completed historical session','/api/workspace/labs/options/history/read',()=>{if(source.value==='groww'&&!account.value||!expiry.value||!day.value||!selected.size||!iv.value||!rate.value)throw Error('Select source, exact contracts, date and assumptions');return {account_id:accountId(),underlying:underlying.value,expiry:expiry.value,contracts:[...selected.keys()],day:day.value,assumptions:{iv_pct:iv.value,rate_pct:rate.value}};},(r,out,b)=>{if(r?.live!==false||r.execution_eligible!==false||!/^[a-f0-9]{64}$/.test(r.evidence_sha256||'')||r.account_id!==b.account_id||r.report.underlying!==b.underlying||r.report.expiry!==b.expiry||r.report.day!==b.day||b.account_id===null&&r.archive_source!==true||JSON.stringify(r.report.series.map(x=>x.contract.symbol).sort())!==JSON.stringify([...b.contracts].sort()))throw Error('Historical scope mismatch');dockHistoricalResult(out,r,tool);});f.finish();
 }
 function dockDirectTool(host,p,l){if(['price_equation','comparative'].includes(p.tool))dockEquation(host,l,p.tool);else if(['valuation_history','event_replay'].includes(p.tool))dockFinancialHistory(host,l,p.tool);else if(p.tool==='transaction_cost')dockCost(host);else dockHistoricalResearch(host,l,p.tool);}
 """

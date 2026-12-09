@@ -141,3 +141,40 @@ class MarketWorkbenchTests(unittest.TestCase):
             self.assertRaises(ValueError,hist.completed_session,None,'test','NIFTY',EXP,[PE],DAY,now);fetch.assert_not_called()
 
 if __name__=='__main__':unittest.main()
+
+
+class HistoricalCatalogReceiptTests(unittest.TestCase):
+    def test_archive_catalog_receipt_binds_exact_query(self):
+        from unittest.mock import patch
+        from gb_backend.ai.market_workbench import seal
+        from gb_backend.workspace.groww import GrowwMixin
+        class Fixture(GrowwMixin):
+            def _lab_archived_read(self,token,fn):
+                return seal(dict(fn("fixture"),account_id=None,archive_source=True))
+        auth=Fixture()
+        request={"account_id":None,"underlying":"NIFTY","year":2025,"month":1}
+        with patch("gb_backend.database.derivative_reader.lab_expiries",return_value={"underlying":"NIFTY","expiries":["2025-01-23"]}):
+            result=auth.lab_historical_expiries("fixture",request)
+        self.assertEqual((result["year"],result["month"]),(2025,1))
+        request={"account_id":None,"underlying":"NIFTY","expiry":"2025-01-23","prefix":"240","after":100}
+        with patch("gb_backend.database.derivative_reader.lab_contracts",return_value={"underlying":"NIFTY","expiry":request["expiry"],"contracts":[],"next":None}):
+            result=auth.lab_historical_contracts("fixture",request)
+        self.assertEqual((result["prefix"],result["after"]),("240",100))
+        self.assertFalse(result["execution_eligible"])
+
+    def test_authorized_catalog_fixture_seals_exact_provider_scope(self):
+        from gb_backend.workspace.groww import GrowwMixin
+        class Fixture(GrowwMixin):
+            def _lab_historical_read(self,token,account_id,reader):
+                return dict(reader(None,None,datetime(2025,2,1,tzinfo=IST)),account_id=account_id)
+        auth=Fixture()
+        base={"account_id":"fixture","underlying":"NIFTY"}
+        with patch.object(hist,"expiry_list",return_value=["2025-01-23"]),patch.object(hist,"contract_list",return_value=[]):
+            expires=auth.lab_historical_expiries("fixture",dict(base,year=2025,month=1))
+            contracts=auth.lab_historical_contracts("fixture",dict(base,expiry="2025-01-23",prefix="240",after=100))
+        self.assertEqual((expires["year"],expires["month"],expires["account_id"]),(2025,1,"fixture"))
+        self.assertEqual((contracts["prefix"],contracts["after"]),("240",100))
+        for r in (expires,contracts):
+            self.assertEqual(len(r["evidence_sha256"]),64)
+            self.assertFalse(r["live"])
+            self.assertFalse(r["execution_eligible"])

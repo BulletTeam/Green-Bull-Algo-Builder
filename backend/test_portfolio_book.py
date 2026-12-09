@@ -131,3 +131,28 @@ class PositionBookValidationTests(TestCase):
             longest_calendar_days=3,equal_duration=False))
         self.assertIsNone(interval_coverage(["2025-01-01"])["equal_duration"])
         with self.assertRaises(ValueError):interval_coverage(["2025-01-02","2025-01-01"])
+
+
+class ResearchBookBrowserChecks(TestCase):
+    def test_decimal_inputs_and_missing_observations(self):
+        import subprocess,shutil
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        js=Path(__file__).parent/"gb_backend"/"web"/"desk"/"portfolio_book_view.py"
+        script=r"""
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const raw=fs.readFileSync(process.argv[1],'utf8');
+const at=(a,b)=>{const i=raw.indexOf('function '+a+'('),j=raw.indexOf('function '+b+'(',i);assert.ok(i>=0&&j>i,'Exact quantity and missing-value validation required');return raw.slice(i,j);};
+const c=vm.createContext({});vm.runInContext(at('bookScaled','dockPositionBook')+at('bookPlotNumber','bookChart'),c);
+const dec=vm.runInContext('bookDecimal',c),plot=vm.runInContext('bookPlotNumber',c);
+const input={min:'0.000001',max:'99999999999999.999999',step:'0.000001',getAttribute:()=>'research qty'};
+assert.equal(dec({...input,value:'99999999999999.999999'}),'99999999999999.999999');
+for(const value of ['100000000000000.000000','0','0.0000011','1e-6','NaN',''])
+ assert.throws(()=>dec({...input,value}));
+assert.equal(dec({...input,value:''},true),null);
+assert.equal(plot(null),null);assert.equal(plot(false),null);assert.equal(plot(''),null);
+assert.equal(plot('0'),0);assert.equal(plot('100.000000'),100);
+"""
+        result=subprocess.run([node,"-e",script,str(js)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)

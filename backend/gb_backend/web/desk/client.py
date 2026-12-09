@@ -1009,11 +1009,31 @@ function drawChart(result){
  chartRenderer.update(result);
  if(data&&result.interval_seconds!==60)$('chartStatus').textContent+=' · Existing '+result.interval_seconds/60+'m session; restart for local timeframe switching';
 }
+function chartFrameResult(frame,previous){
+ if(!frame||typeof frame!=='object')throw Error('Invalid chart frame');
+ const safeChart=c=>c&&c.execution_eligible===false&&Number.isSafeInteger(c.generation)&&c.generation>=1;
+ if(frame.kind==='snapshot'){
+  const r=frame.result;
+  if(!r||r.execution_eligible!==false||!['connecting','receiving','stopping','stopped','failed','inactive'].includes(r.state))
+   throw Error('Invalid chart snapshot');
+  if(r.chart!==null&&(!safeChart(r.chart)||!Array.isArray(r.chart.closed)||r.chart.closed.length>2048||
+    !Array.isArray(r.instrument)||r.instrument.length!==3||r.instrument.some(x=>typeof x!=='string'||!x)||
+    ![60,300,900,3600].includes(r.interval_seconds)))throw Error('Invalid chart scope');
+  if(previous?.chart&&r.chart&&(JSON.stringify(r.instrument)!==JSON.stringify(previous.instrument)||
+    r.interval_seconds!==previous.interval_seconds||r.mode!==previous.mode||r.chart.generation<previous.chart.generation))throw Error('Chart identity changed');
+  return r;
+ }
+ if(frame.kind==='current'&&previous?.chart&&safeChart(frame.chart)&&
+    frame.chart.generation===previous.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
+  return {...previous,chart:{...frame.chart,closed:previous.chart.closed}};
+ }
+ throw Error('Chart stream interrupted');
+}
 async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
  if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden||document.hidden||chartRequest)return;
  chartWanted=true;clearTimeout(chartTimer);
  const controller=new AbortController();chartRequest=controller;
- const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden;
+ const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden&&!$('workspace').hidden&&id===$('chartAccount').value;
  const timeout=setTimeout(()=>controller.abort(),2500);
  let result=null,ended=false;
  try{
@@ -1034,13 +1054,8 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
      const line=pending.slice(0,split);pending=pending.slice(split+1);
      if(line.length>1000000||ended)throw Error('Invalid chart frame');
      const frame=JSON.parse(line);
-     if(frame.kind==='snapshot'&&frame.result&&frame.result.execution_eligible===false){
-      result=frame.result;drawChart(result);
-     }else if(frame.kind==='current'&&result?.chart&&frame.chart&&
-       frame.chart.generation===result.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
-      result={...result,chart:{...frame.chart,closed:result.chart.closed}};drawChart(result);
-     }else if(frame.kind==='end'&&result){ended=true;}
-     else throw Error('Chart stream interrupted');
+     if(frame.kind==='end'&&result){ended=true;}
+     else{result=chartFrameResult(frame,result);drawChart(result);}
     }
     if(pending.length>1000000)throw Error('Chart frame too large');
    }
@@ -1050,14 +1065,14 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
   if(['connecting','receiving'].includes(result.state))chartTimer=setTimeout(()=>readChart(gen,rev,id),50);
   else chartWanted=false;
  }catch(e){
-  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
+  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
  }finally{
   clearTimeout(timeout);if(chartRequest===controller)chartRequest=null;
  }
 }
 document.addEventListener('visibilitychange',()=>{
  if(!chartWanted)return;
- if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStatus').textContent='Chart paused while hidden';}
+ if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent='Chart paused while hidden';}
  else readChart();
 });
 $('chartAccount').onchange=clearChart;

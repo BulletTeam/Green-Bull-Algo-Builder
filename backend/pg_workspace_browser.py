@@ -1034,6 +1034,17 @@ def exercise_browser(pools,directory,root):
             page.locator("#advancedBack").click()
             expect(page.locator("#advancedRunChart")).to_be_empty()
             expect(page.locator("#chartStatus")).to_have_text("No configured Groww account")
+            assert page.evaluate("""() => {
+              const snapshot={state:'receiving',execution_eligible:false,instrument:['NSE','CASH','1'],
+                interval_seconds:60,mode:'diagnostic',chart:{generation:1,execution_eligible:false,closed:[]}};
+              const good=chartFrameResult({kind:'snapshot',result:snapshot},null);
+              const patched=chartFrameResult({kind:'current',chart:{generation:1,execution_eligible:false}},good);
+              if(patched.chart.closed!==good.chart.closed)return false;
+              try {
+                chartFrameResult({kind:'snapshot',result:{...good,instrument:['NSE','CASH','2']}},good);
+                return false;
+              } catch(error) { return error.message==='Chart identity changed'; }
+            }"""), "Chart scope must not switch inside an existing authorized read"
             page.locator("#tradingMode").select_option("live")
             expect(page.locator("#tradingStatus")).to_contain_text("Live execution disabled")
             expect(page.locator("#tradingRuns")).to_be_empty()
