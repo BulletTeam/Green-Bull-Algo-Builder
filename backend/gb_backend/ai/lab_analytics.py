@@ -10,6 +10,9 @@ from time import monotonic
 from pathlib import Path
 import math
 import sys
+import hashlib
+import json
+from copy import deepcopy
 from .research_evidence import relationships
 from .lab_layout import portfolio
 
@@ -313,7 +316,30 @@ def model(draft,engine=None):
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 
-def scenario_compare(kind, members, draft, assumptions, engine=None):
+def _scenario_receipt(result, source_as_of):
+    """Detach scenario branches and version the complete reproducible result.
+
+    A caller-supplied timestamp is an assumption, not verified market evidence.
+    No current market observations are implicitly loaded.
+    """
+    if source_as_of is not None:
+        if not isinstance(source_as_of, str):
+            raise ValueError("invalid scenario timestamp")
+        stamp=datetime.fromisoformat(source_as_of.replace("Z","+00:00"))
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            raise ValueError("scenario timestamp requires timezone")
+        source_as_of=stamp.astimezone(timezone.utc).isoformat()
+    result=deepcopy(result)
+    result.update(mode="hypothetical",source_as_of=source_as_of,
+                  source_state="missing" if source_as_of is None else "user_assumed",
+                  observed=False,receipt_schema=1)
+    result["version"]=hashlib.sha256(json.dumps(
+        result,sort_keys=True,separators=(",",":"),allow_nan=False
+    ).encode("utf-8")).hexdigest()
+    return result
+
+
+def scenario_compare(kind, members, draft, assumptions, engine=None, *, source_as_of=None):
     """Explicit bounded what-if; independent of the master selection."""
     if kind not in ("stock","portfolio","options") or not isinstance(assumptions,dict) or set(assumptions)!={"spot_shift_pct","iv_shift_pp","elapsed_days","rate_shift_pp","cost"}:
         raise ValueError("invalid scenario fields")
@@ -333,21 +359,57 @@ def scenario_compare(kind, members, draft, assumptions, engine=None):
         changed=validate_draft(changed)
         old,new=model(base,engine),model(changed,engine)
         before,after=old["model_pnl"],new["model_pnl"]-cost
-        return dict(kind=kind,baseline=base,scenario=changed,assumptions=assumptions,
+        return _scenario_receipt(dict(kind=kind,baseline=base,scenario=changed,assumptions=assumptions,
                     before_pnl=before,after_pnl=round(after,4),delta_pnl=round(after-before,4),
                     before_greeks=old["greeks"],after_greeks=new["greeks"],
                     method="Existing European model; scenario costs only; no quotes, fills or trade.",
-                    live=False,execution_eligible=False)
+                    live=False,execution_eligible=False),source_as_of)
     from .lab_layout import selection
     selected,_=selection(kind,members,None)
     if draft is not None or not selected or iv or elapsed or rate or cost:
         raise ValueError("equity scenario supports only explicit uniform price shock; use capital stress for INR")
-    return dict(kind=kind,baseline=selected,scenario=selected,assumptions=assumptions,
+    return _scenario_receipt(dict(kind=kind,baseline=deepcopy(selected),scenario=deepcopy(selected),assumptions=assumptions,
                 before_return_pct=0,after_return_pct=shift,delta_return_pct=shift,
                 method="Fixed initial research weights; uniform instantaneous price shock; no trades or actual holdings.",
-                live=False,execution_eligible=False)
+                live=False,execution_eligible=False),source_as_of)
+
+def _aligned_histories(members,results):
+    """Never zip different instrument identities or silently discard missing members.
+
+    Legacy symbol-only results are permitted only for a unique selected symbol,
+    and are explicitly identified as lacking exchange evidence.
+    """
+    if not isinstance(results,list) or len(members)!=len(results):
+        raise ValueError("incomplete portfolio history")
+    remaining=list(results)
+    ordered=[]
+    identity_verified=True
+    for member in members:
+        same_symbol=sum(m["symbol"]==member["symbol"] for m in members)
+        matches=[r for r in remaining if r.get("symbol")==member["symbol"]
+                 and (r.get("exchange")==member["exchange"] or
+                      ("exchange" not in r and same_symbol==1))]
+        if len(matches)!=1:
+            raise ValueError("missing or ambiguous portfolio history identity")
+        item=matches[0]
+        remaining.remove(item)
+        if "exchange" not in item:
+            identity_verified=False
+        seen=set()
+        for bar in item["bars"]:
+            day=bar["day"]
+            if date.fromisoformat(day).isoformat()!=day or day in seen:
+                raise ValueError("invalid or duplicate portfolio observation date")
+            seen.add(day)
+            price=Decimal(str(bar["close"]))
+            if not price.is_finite() or price<=0:
+                raise ValueError("invalid portfolio observation close")
+        ordered.append(item)
+    return ordered,identity_verified
+
 
 def portfolio_extras(members,results):
+    results,identity_verified=_aligned_histories(members,results)
     base=portfolio(members,results)
     pairs=[]
     for i,a in enumerate(results):
@@ -363,5 +425,7 @@ def portfolio_extras(members,results):
         scenarios.append(dict(shock_pct=shock,basket_return_pct=str(shock),basis="uniform instantaneous shock; no fees or rebalancing"))
     isolated=[dict(symbol=m["symbol"],exchange=m["exchange"],shock_pct=shock,basket_return_pct=format(w*shock,".4f"))
               for m,w in zip(members,weights) for shock in (-20,-10,10)]
-    return dict(isolated_stress=isolated,correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
+    return dict(history_identity_state="matched" if identity_verified else "exchange_unverified",
+                coverage_state="available" if base["common_days"]>=2 else "insufficient_common_history",
+                common_days=base["common_days"],isolated_stress=isolated,correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
                 scenarios=scenarios if weights else [],method="Normalized initial weight concentration, exact matched observed returns, and user-independent uniform stress illustrations")
