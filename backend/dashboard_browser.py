@@ -26,7 +26,7 @@ def capture_visual(page,profile,tab):
         const rect=root.getBoundingClientRect();
         const canvases=Array.from(root.querySelectorAll('canvas')).filter(c=>{
             const b=c.getBoundingClientRect();
-            return b.width>0 && b.height>0;
+            return b.width>0 && b.height>0 && getComputedStyle(c).visibility==='visible';
         });
         return {
             viewport_width: view.clientWidth,
@@ -41,8 +41,9 @@ def capture_visual(page,profile,tab):
     }""",tab)
     name=profile+'-'+tab
     page.screenshot(path=str(VISUAL_DIR/(name+'.png')),animations='disabled',timeout=10000)
-    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\\n',encoding='utf-8')
+    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\n',encoding='utf-8')
     assert metrics['pane_width']>0 and metrics['pane_height']>0,(name,metrics)
+    assert metrics['empty_canvas_buffers']==0,('empty visible canvas',name,metrics)
     print('VISUAL EVIDENCE:',name,metrics,flush=True)
 
 def additional_viewports(browser,url,pages):

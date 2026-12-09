@@ -77,4 +77,20 @@ class Tests(unittest.TestCase):
             m.run_xml(self.c,fetch,delay=0)
         self.assertEqual(self.c.execute('select status,attempts from shp_filings').fetchone(),('pending',0))
 
+    def test_storage_loss_after_download_preserves_pending_filing(self):
+        from unittest.mock import Mock
+
+        self.save()
+        room=Mock(side_effect=[True,False])
+        fetch=Mock(return_value=XML)
+        m.run_xml(self.c,fetch,space=room,delay=0)
+        self.assertEqual(room.call_count,2)
+        fetch.assert_called_once_with(self.row['xbrl'])
+        state=self.c.execute('select status,attempts,xml_gzip,facts_gzip from shp_filings').fetchone()
+        self.assertEqual(state,('pending',0,None,None))
+        # The same filing remains retryable once storage becomes available.
+        m.run_xml(self.c,fetch,space=lambda:True,delay=0)
+        status,attempts,raw=self.c.execute('select status,attempts,xml_gzip from shp_filings').fetchone()
+        self.assertEqual((status,attempts,gzip.decompress(raw)),('stored',1,XML))
+
 if __name__=='__main__': unittest.main()

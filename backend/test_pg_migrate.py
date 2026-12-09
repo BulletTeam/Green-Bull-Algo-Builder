@@ -122,6 +122,22 @@ class Tests(unittest.TestCase):
         upgrade.assert_not_called()
         conn.exec_driver_sql.assert_not_called()
 
+    def test_market_head_drift_blocks_both_database_connections(self):
+        from pg_migrate import run
+
+        for mode in ('check','apply'):
+            with self.subTest(mode=mode), \
+                 patch.object(ScriptDirectory,'from_config') as scripts, \
+                 patch('pg_migrate.getpass.getpass',side_effect=AssertionError('asked for credentials before validating both heads')) as password, \
+                 patch('sqlalchemy.create_engine') as engine:
+                scripts.side_effect=[Mock(get_heads=lambda:[HEADS['core']]),
+                                     Mock(get_heads=lambda:['unregistered_market_fixture'])]
+                with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                    run(mode)
+                self.assertEqual(scripts.call_count,2)
+                password.assert_not_called()
+                engine.assert_not_called()
+
     def test_runtime_checkout_rejects_schema_and_scope_drift(self):
         # Capture the actual SQLAlchemy checkout listener; no substitute implementation.
         for service, (db, login, group) in SERVICES.items():

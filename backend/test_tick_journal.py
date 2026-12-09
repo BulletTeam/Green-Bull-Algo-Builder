@@ -80,4 +80,18 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(j.read_after()),2)
 
 
+    def test_mixed_exchange_index_batch_rejected_atomically(self):
+        with tempfile.TemporaryDirectory() as directory, TickJournal(Path(directory)/'ticks.db') as journal:
+            journal.lifecycle(1,'attempt_started')
+            journal.lifecycle(1,'authenticated')
+            nse=tick(index='Nifty 50')
+            mislabeled=tick(index='SENSEX')
+            with self.assertRaisesRegex(ValueError,'index_identity'):
+                journal.ticks([nse,mislabeled])
+            self.assertEqual([row['kind'] for row in journal.read_after()],['attempt_started','authenticated'])
+            bse={**mislabeled,'segment':'bse_cm'}
+            journal.ticks([nse,bse])
+            self.assertEqual([(row['payload']['segment'],row['payload']['index']) for row in journal.read_after(2)],
+                             [('nse_cm','Nifty 50'),('bse_cm','SENSEX')])
+
 if __name__=='__main__':unittest.main()

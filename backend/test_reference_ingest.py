@@ -147,4 +147,24 @@ class Tests(unittest.TestCase):
             m.load_equity_events(pool,'test.db',[first,second])
         self.assertEqual(db.execute('SELECT count(*) FROM receipts').fetchone(),(0,))
 
+    def test_event_guard_stops_after_review_before_any_transaction(self):
+        from unittest.mock import Mock
+        from gb_backend.database.reference_event_plans import COVERAGE_KEYS
+
+        first,second='INE000A01001','INE000B01002'
+        def read(path,isin,*,now):
+            return dict(version=1,isin=isin,captured_at=now.isoformat(),
+                        coverage=dict.fromkeys(COVERAGE_KEYS,'missing'),observations=[])
+        guard=Mock(side_effect=[None,None,InterruptedError('paused after evidence review')])
+        pool=Mock(service='ingest')
+        pool.transaction.side_effect=AssertionError('database opened before the checkpoint')
+        with patch('gb_backend.database.reference_event_plans.event_plan',side_effect=read) as reader, \
+             patch('gb_backend.database.reference_event_store.apply_event_plan') as publish:
+            with self.assertRaisesRegex(InterruptedError,'paused after evidence review'):
+                m.load_equity_events(pool,'fixture.db',[second,first],check=guard)
+            self.assertEqual([call.args[1] for call in reader.call_args_list],[first,second])
+            self.assertEqual(reader.call_args_list[0].kwargs['now'],reader.call_args_list[1].kwargs['now'])
+            pool.transaction.assert_not_called()
+            publish.assert_not_called()
+
 if __name__=='__main__': unittest.main()

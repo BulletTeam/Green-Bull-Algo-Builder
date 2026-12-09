@@ -38,8 +38,10 @@ def _normalize(row,*,now):
         if not isinstance(price,str) or len(price)>64 or not Decimal(price).is_finite() or Decimal(price)<=0:
             raise ValueError('invalid_tick_price')
     except InvalidOperation:raise ValueError('invalid_tick_price') from None
-    if 'index' in row and row['index'] not in ('Nifty 50','Nifty Bank','SENSEX'):
-        raise ValueError('invalid_index_name')
+    if 'index' in row:
+        expected={'Nifty 50':'nse_cm','Nifty Bank':'nse_cm','SENSEX':'bse_cm'}
+        if not isinstance(row['index'],str) or expected.get(row['index'])!=row['segment']:
+            raise ValueError('invalid_index_identity')
     if row.get('source','kotak_native_batch')!='kotak_native_batch':raise ValueError('invalid_tick_source')
     # Keep only approved scalar fields and numeric depth rows, never arbitrary metadata.
     for key,value in row.items():

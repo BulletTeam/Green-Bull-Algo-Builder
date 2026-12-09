@@ -45,6 +45,16 @@ class Tests(unittest.TestCase):
                 with self.subTest(calendar=calendar,unit=unit),self.assertRaisesRegex(ValueError,"invalid reviewed session spans"):
                     classify_reviewed_gap(calendar,[],unit=unit)
 
+    def test_session_rollup_requires_valid_minute_spans(self):
+        valid={"status":"open","spans":[[555,600],[610,650]]}
+        result=classify_reviewed_gap(valid,[0],unit="session")
+        self.assertEqual((result["kind"],result["expected"],result["covered"]),("observed",1,1))
+        # A daily aggregate must not bypass the same exchange window validation
+        # used when reporting missing individual minutes.
+        for spans in ([[555,620],[610,650]],[[600,555]],[[555,1441]]):
+            with self.subTest(spans=spans),self.assertRaises(ValueError):
+                classify_reviewed_gap({"status":"open","spans":spans},[0],unit="session")
+
     def test_bounded_copy(self):
         g = ObservationGaps(1000,limit=2)
         for gen in range(1,5):g.observe(gen,T)
