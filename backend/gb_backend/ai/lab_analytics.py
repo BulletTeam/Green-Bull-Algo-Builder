@@ -106,6 +106,65 @@ def validate_draft(draft):
                          quantity=qty,side=r["side"],entry=number(r["entry"],0,10000000),iv_pct=number(r["iv_pct"],.01,500),exchange_token=token))
     return dict(underlying=underlying,spot=spot,valuation_day=day.isoformat(),rate_pct=rate,legs=legs)
 
+def selected_contracts(draft, catalog=None, *, catalog_acquired_at=None, as_of=None):
+    """Resolve each selected token against a server-supplied parsed catalog.
+
+    Catalog identity is not exchange master certification or a premium. Keep
+    unresolved legs in the research basket, but never attach guessed metadata.
+    No broker request, authorization or order side effect occurs here.
+    """
+    d=validate_draft(draft)
+    groups=None
+    catalog_state="missing"
+    acquired=None
+    if catalog is not None:
+        if not isinstance(as_of,datetime) or as_of.utcoffset() is None:
+            raise ValueError("catalog comparison requires an explicit aware clock")
+        if not isinstance(catalog_acquired_at,str):
+            raise ValueError("catalog acquisition time required")
+        stamp=datetime.fromisoformat(catalog_acquired_at.replace("Z","+00:00"))
+        if stamp.utcoffset() is None or stamp>as_of:
+            raise ValueError("invalid catalog acquisition chronology")
+        acquired=stamp.astimezone(timezone.utc).isoformat()
+        if (as_of-stamp).total_seconds()>120:
+            catalog_state="stale"
+        elif d["valuation_day"]!=as_of.astimezone(IST).date().isoformat():
+            catalog_state="historical_catalog_unavailable"
+        else:
+            try:
+                groups=catalog_groups(d["underlying"],catalog,as_of)
+                catalog_state="available"
+            except (ValueError,KeyError,TypeError):
+                catalog_state="failed"
+    rows=[]
+    for idx,leg in enumerate(d["legs"]):
+        row=dict(leg=idx+1,exchange=INDEXES[d["underlying"]][0],
+                 expiry=leg["expiry"],option_type=leg["option_type"],
+                 strike=leg["strike"],exchange_token=leg["exchange_token"],
+                 signed_units=leg["quantity"]*(1 if leg["side"]=="BUY" else -1),
+                 state=catalog_state,lot_size=None,lots=None,
+                 observed_premium=None,observed_premium_state="missing",
+                 entry_premium=leg["entry"],entry_premium_source="user_assumption",
+                 execution_eligible=False)
+        if groups is not None:
+            choices=[c for c in groups.get(leg["expiry"],[])
+                     if c["exchange_token"]==leg["exchange_token"] and
+                     c["option_type"]==leg["option_type"] and
+                     Decimal(c["strike"])==Decimal(str(leg["strike"]))]
+            if len(choices)!=1:
+                row["state"]="unresolved_contract"
+            else:
+                c=choices[0]
+                lot=c["lot_size"]
+                row.update(state="catalog_matched" if leg["quantity"]%lot==0 else "quantity_not_whole_lots",
+                           lot_size=lot,lots=leg["quantity"]//lot if leg["quantity"]%lot==0 else None,
+                           groww_symbol=c["groww_symbol"])
+        rows.append(row)
+    return dict(legs=rows,catalog_state=catalog_state,acquired_at=acquired,
+                master_date_verified=False,quotes_available=False,
+                execution_eligible=False,live=False)
+
+
 def inverse_model_value(engine, *, target, spot, strike, years, iv, kind, rate, variable):
     """Invert the canonical European price, not a broker quote or future price.
     Refuse unreachable/flat roots and values outside documented search bounds.
@@ -240,9 +299,10 @@ def depth_impact(depth,contract,side,quantity,now):
                 executed_order_flow=None,deeper_market_impact=None,live=False,execution_eligible=False,
                 method="Fresh displayed top book only. Imbalance is quoted size, not executed order flow. Conditional cost-to-mid is not a fill or execution guarantee; deeper impact unavailable.")
 
-def model(draft,engine=None):
+def model(draft,engine=None,*,catalog=None,catalog_acquired_at=None,as_of=None):
     d=validate_draft(draft)
-    if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False)
+    contract_evidence=selected_contracts(d,catalog,catalog_acquired_at=catalog_acquired_at,as_of=as_of)
+    if not d["legs"]:return dict(legs=[],curve=[],greeks=None,net_entry_cash=None,model_only=True,execution_eligible=False,quotes_available=False,contract_evidence=contract_evidence)
     if engine is None:
         builder=str(Path(__file__).resolve().parents[3]/"builder")
         if builder not in sys.path:sys.path.insert(0,builder)
@@ -312,7 +372,7 @@ def model(draft,engine=None):
             spot=row['spot'];premium=sum(finite(engine.bs_price(spot,strike,T,l['iv_pct']/100,l['option_type'],r=rate)) for l in (ce[0],pe[0]))
             points.append(dict(spot=spot,model=round(premium,6),expiry_value=round(abs(spot-strike),6)))
         straddle_curves.append(dict(expiry=expiry,strike=strike,points=points))
-    return dict(**exposure,straddle_curves=straddle_curves,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
+    return dict(**exposure,contract_evidence=contract_evidence,straddle_curves=straddle_curves,surface=option_surface(out,S,day,rate),strike_comparison=strike_comparison(out,S,day),signed_model_value=round(mtm-cash,4),iv_scenarios=iv_scenarios,time_scenarios=time_scenarios,legs=out,curve=curve,greeks={k:round(v,6) for k,v in totals.items()},net_entry_cash=round(cash,4),model_pnl=round(mtm,4),
                 same_expiry=same,model_only=True,execution_eligible=False,quotes_available=False,
                 assumptions="European Black-Scholes, zero dividends, nominal date plus quarter-day, user-entered IV/rate/spot/entry and unit quantity; excludes costs, liquidity and fills. Mixed expiries have no common expiry payoff. Rho per rate percentage point, vega per IV percentage point, theta per calendar day. Inverse spot/IV matches assumed entry premium with all other inputs fixed, not a prediction or observed implied volatility.")
 
