@@ -34,7 +34,9 @@ class PreparedMath:
     def _get(self,key,size,compute,active):
         if size>self.max_bytes:
             with self.lock:self.counters["bypassed"]+=1
-            return compute()
+            # Bypassing storage must not bypass the JSON evidence contract
+            # or return a mutable object owned by the calculation callback.
+            return json.loads(self.encode(compute()))
         with self.lock:
             cached=self.entries.get(key)
             if cached is not None:
