@@ -49,7 +49,10 @@ class Tests(unittest.TestCase):
         regime=analyze(sample,TODAY)
         self.assertEqual(structure(sample,TODAY,regime=regime),
                          structure(sample,TODAY))
-        self.assertEqual(structure(sample,TODAY)["observation_sha256"],regime["observation_sha256"])
+        report=structure(sample,TODAY)
+        self.assertEqual(report["observation_sha256"],regime["observation_sha256"])
+        self.assertEqual(report["version"],"v5_structure_v1")  # Existing Desk renderer contract.
+        self.assertEqual(report["observation_receipt_version"],2)
         changed=[dict(r) for r in sample];changed[-1]["volume"]="2000"
         with self.assertRaisesRegex(ValueError,"does not match"):
             structure(changed,TODAY,regime=regime)

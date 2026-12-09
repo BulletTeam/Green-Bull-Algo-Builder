@@ -13,7 +13,7 @@ def structure(rows, today=None, *, regime=None):
             or regime.get('quality')!=quality or regime.get('live') is not False
             or regime.get('execution_eligible') is not False):
         raise ValueError('regime evidence does not match structure observations')
-    result=dict(version='v5_structure_v2',execution_eligible=False,live=False,observation_sha256=digest,
+    result=dict(version='v5_structure_v1',observation_receipt_version=2,execution_eligible=False,live=False,observation_sha256=digest,
                 observations=len(rows),quality=quality,metrics=dict(
                     amihud60_scaled=None,mean_turnover_proxy60=None,volume_ratio5_50=None,
                     ou_beta60=None,ou_half_life_observations=None,ema50_log_deviation=None,
