@@ -86,3 +86,22 @@ class SavedSetupScanTests(TestCase):
                 self.rows[0]['volume']=raw
                 with self.assertRaisesRegex(ValueError,'invalid archived volume'):
                     scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+
+    def test_volume_gap_is_local_to_dependent_windows_but_breaks_session_vwap(self):
+        from gb_backend.strategy.setup_scan import complete_data
+        from gb_backend.strategy.setup_sources import session_sources,source_plan
+        np=self.engine.np
+        self.settings['ind']['vol']['len']=2
+        for row in self.rows:
+            row['volume']='1'
+        self.rows[5]['volume']=None
+        data=complete_data(self.engine,self.rows,self.day)
+        params,available=source_plan(self.engine,self.settings)
+        sources,_=session_sources(self.engine,data,5,params,available)
+        self.assertEqual(sources['volume'][0],5)
+        self.assertTrue(np.isnan(sources['volume'][1]))
+        self.assertEqual(sources['volume'][2],5)
+        self.assertTrue(np.isnan(sources['volsma'][2]))
+        self.assertEqual(sources['volsma'][3],5)
+        self.assertTrue(np.isfinite(sources['vwap'][0]))
+        self.assertTrue(np.isnan(sources['vwap'][1:]).all())
