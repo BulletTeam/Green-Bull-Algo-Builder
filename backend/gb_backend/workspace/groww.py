@@ -62,27 +62,28 @@ class GrowwMixin:
         # never an automatic fallback after an authorized broker failure.
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_expiries
-            return self._lab_archived_read(token,lambda p:lab_expiries(p,body['underlying'],body['year'],body['month']))
+            return self._lab_archived_read(token,lambda p:dict(lab_expiries(p,body['underlying'],body['year'],body['month']),year=body['year'],month=body['month']))
+        from gb_backend.ai.market_workbench import seal
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,IST
-        return self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],
-            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries'))
+        return seal(self._lab_historical_read(token,body['account_id'],lambda s,t,n:dict(underlying=body['underlying'],year=body['year'],month=body['month'],
+            expiries=expiry_list(s,t,body['underlying'],body['year'],body['month'],n.astimezone(IST).date()),source='groww_historical_expiries')))
 
     def lab_historical_contracts(self,token,body):
         if body['account_id'] is None:
             from gb_backend.database.derivative_reader import lab_contracts
-            return self._lab_archived_read(token,lambda p:lab_contracts(p,body['underlying'],body['expiry'],body['prefix'],body['after']))
+            return self._lab_archived_read(token,lambda p:dict(lab_contracts(p,body['underlying'],body['expiry'],body['prefix'],body['after']),prefix=body['prefix'],after=body['after']))
         from gb_backend.brokers.groww.groww_historical_research import expiry_list,contract_list,IST
         from datetime import date
-        from gb_backend.ai.market_workbench import iso_day
+        from gb_backend.ai.market_workbench import iso_day,seal
         expiry=date.fromisoformat(iso_day(body['expiry']));prefix=body['prefix'];after=body['after']
         if not isinstance(prefix,str) or len(prefix)>20 or any(c not in '0123456789.' for c in prefix) or type(after) is not int or not 0<=after<=10000:
             raise ValueError('invalid contract page')
         def read(s,t,n):
             if body['expiry'] not in expiry_list(s,t,body['underlying'],expiry.year,expiry.month,n.astimezone(IST).date()):raise ValueError('unlisted expiry')
             rows=[r for r in contract_list(s,t,body['underlying'],body['expiry']) if r['strike'].startswith(prefix)]
-            return dict(underlying=body['underlying'],expiry=body['expiry'],contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
+            return dict(underlying=body['underlying'],expiry=body['expiry'],prefix=prefix,after=after,contracts=rows[after:after+100],next=after+100 if len(rows)>after+100 else None,
                         source='groww_historical_contracts',lot_tick_verified=False)
-        return self._lab_historical_read(token,body['account_id'],read)
+        return seal(self._lab_historical_read(token,body['account_id'],read))
 
     def lab_historical_options(self,token,body):
         from gb_backend.brokers.groww.groww_historical_research import completed_session
