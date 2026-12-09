@@ -1,8 +1,10 @@
 import unittest
 from threading import Event
 from time import monotonic_ns
+from unittest.mock import patch
 from uuid import uuid4
 from dedicated_feed_worker import DedicatedFeedRegistry, FeedKey, FeedError
+from live_tick_cache import LiveTickCache
 
 REV = 'a'*64
 OTHER = 'b'*64
@@ -116,6 +118,44 @@ class Tests(unittest.TestCase):
         status=self.r.status(self.a,REV)
         self.assertEqual(status['state'],'failed');self.assertNotIn('secret',str(status))
         self.assertIsNone(self.latest(self.a))
+
+    def test_precise_freshness_cutoff_and_no_age_before_reconnect_data(self):
+        now=[1_000_000_000]
+        ready=Event()
+        seen={}
+        def clock():return now[0]
+        def runner(ctx):
+            first=ctx.connected()
+            ctx.publish(first,[tick("101")],clock()-2_000_000)
+            seen['at_limit']=ctx.latest('nse_cm','1',2,None)
+            seen['first']=ctx.status()
+            now[0]+=1
+            seen['too_old']=ctx.latest('nse_cm','1',2,None)
+            ctx.disconnected(first)
+            second=ctx.connected()
+            seen['empty_reconnect']=ctx.status()
+            seen['old_chart']=ctx.latest('nse_cm','1',60000,None)
+            now[0]+=10_000_000
+            ctx.publish(second,[tick("202")],clock()-5_000_000)
+            seen['fresh']=ctx.latest('nse_cm','1',5,None)
+            seen['cache']=ctx.status()['cache']
+            ready.set()
+            ctx.cancel.wait(5)
+        with patch('dedicated_feed_worker.monotonic_ns',clock,create=True), \
+             patch('dedicated_feed_worker.LiveTickCache',side_effect=lambda **kw:LiveTickCache(clock=clock,**kw)):
+            self.assertTrue(self.r.start(self.a,REV,runner))
+            self.assertTrue(ready.wait(2))
+            self.assertTrue(self.r.stop(self.a,REV))
+        self.assertEqual(seen['at_limit']['local_receipt_age_ms'],2)
+        self.assertEqual(seen['first']['feed_generation'],1)
+        self.assertEqual(seen['first']['local_receipt_age_ms'],2)
+        self.assertIsNone(seen['too_old'])
+        self.assertEqual(seen['empty_reconnect']['feed_generation'],2)
+        self.assertIsNone(seen['empty_reconnect']['local_receipt_age_ms'])
+        self.assertIsNone(seen['old_chart'])
+        self.assertEqual((seen['fresh']['ltp'],seen['fresh']['feed_generation']),('202',2))
+        self.assertFalse(seen['fresh']['execution_eligible'])
+        self.assertEqual([seen['cache'][f'receive_to_cache_p{p}_ms'] for p in (50,95,99)],[2,5,5])
 
     def test_shutdown_and_validation(self):
         self.launch(self.a);self.launch(self.b)
