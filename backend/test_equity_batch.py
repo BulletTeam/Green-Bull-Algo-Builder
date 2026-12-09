@@ -87,4 +87,41 @@ class Tests(unittest.TestCase):
         fetch.assert_not_called()
 
 
+
+    def test_same_day_daily_publication_requires_exact_final_evidence(self):
+        import equity_ingest as real
+        import pandas as pd
+        from unittest.mock import Mock
+        from gb_backend.database import pg_market as pg
+        today=dt.datetime.now(real.IST).date().isoformat()
+        pool=Mock(service='ingest')
+        values=(100,102,99,101,1234)
+        ref=dict(day=today,rows={('INE000A01001','ABC','EQ'):values},report_digest='a'*64,
+                 calendar_digest='b'*64,source_url='https://nsearchives.nseindia.com/fixture')
+        ticker=Mock()
+        ticker.history.return_value=pd.DataFrame([dict(Open=100,High=102,Low=99,Close=101,Volume=1234)],index=pd.to_datetime([today]))
+        c=sqlite3.connect(':memory:')
+        try:
+            c.executescript(real.SCHEMA)
+            c.execute("INSERT INTO universe VALUES('INE000A01001','ABC',NULL,'EQ',NULL,1,?, '{}')",(today,))
+            with patch.object(pg,'yahoo_acquisition_state',return_value=dict(last=None,full=False,repair=None)),patch.object(
+                    pg,'publish_yahoo_rows',return_value=iter([1])) as publish,patch.object(
+                    pg,'record_yahoo_attempt') as receipt,patch.object(real,'record_daily_finality') as evidence:
+                with self.assertRaisesRegex(ValueError,'same-day repair requires'):
+                    real.save_prices(c,'INE000A01001',ticker,pool=pool,repair_day=today,can_continue=lambda:True)
+                ticker.history.assert_not_called()
+                bad=dict(ref,rows={('INE000A01001','ABC','EQ'):(100,102,99,100,1234)})
+                with self.assertRaisesRegex(ValueError,'same-day final report mismatch'):
+                    real.save_prices(c,'INE000A01001',ticker,pool=pool,repair_day=today,final_reference=bad,can_continue=lambda:True)
+                publish.assert_not_called();evidence.assert_not_called()
+                self.assertEqual(c.execute('SELECT count(*) FROM daily_bars').fetchone()[0],0)
+                self.assertEqual(real.save_prices(c,'INE000A01001',ticker,pool=pool,repair_day=today,final_reference=ref,can_continue=lambda:True),1)
+                evidence.assert_called_once();publish.assert_called_once()
+                self.assertEqual(ticker.history.call_args.kwargs['start'],today)
+                self.assertEqual(ticker.history.call_args.kwargs['end'],(dt.date.fromisoformat(today)+dt.timedelta(days=1)).isoformat())
+                self.assertEqual(c.execute('SELECT day,close,volume FROM daily_bars').fetchall(),[(today,101,1234)])
+        finally:
+            c.close()
+
+
 if __name__=='__main__': unittest.main()

@@ -325,7 +325,7 @@ def exercise_a02_acquisition(pools,root):
     from pathlib import Path
     from unittest.mock import Mock
     import pandas as pd
-    from equity_ingest import save_prices
+    from equity_ingest import save_prices,due_daily_repairs
     from gb_backend.database import pg_market as pg
     ingest,reader=pools['ingest'],pools['reader']
     path=root/'a02-acquisition.db';calendar_path=root/'a02-official-calendar.db'
@@ -343,11 +343,14 @@ def exercise_a02_acquisition(pools,root):
         c.execute("INSERT INTO universe_history VALUES(?,?,?,'EQ',1)",(isin,special,symbol));c.commit()
         plan=plans.universe_plan(path)
         store.apply_reference(ingest,plan,plans.report(plan)['sha256'])
+        assert due_daily_repairs(ingest,[(isin,symbol)],dt.datetime.now(dt.timezone.utc).isoformat(),limit=1)==[(isin,symbol,special)]
+        assert due_daily_repairs(ingest,[(isin,'WRONGSYMBOL')],dt.datetime.now(dt.timezone.utc).isoformat(),limit=1)==[]
         ticker=Mock();ticker.history.side_effect=[frame([previous,'2026-01-05']),frame([])]
         assert save_prices(c,isin,ticker,pool=ingest,can_continue=lambda:True)==2
         calls=[x.kwargs for x in ticker.history.call_args_list]
         assert calls[0]['period']=='max' and not calls[0]['auto_adjust']
         assert calls[1]['start']==special and calls[1]['end']=='2025-10-22'
+        assert due_daily_repairs(ingest,[(isin,symbol)],dt.datetime.now(dt.timezone.utc).isoformat(),limit=1)==[]
         today=dt.date(2026,12,6)
         assert pg.yahoo_acquisition_state(ingest,isin,symbol,today)==dict(last='2026-01-05',full=True,repair=None)
         # Cache loss or advancement must never set the central watermark.
