@@ -146,7 +146,8 @@ def update_spot(code,since=None):
 def recover_current_minutes(pool, *, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
     """Use the canonical repair queue and current-day provider endpoint."""
     from gap_recovery import recover_live_once
-    return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m,guard=guard,clock=clock)
+    from options import fetch_current_option_minutes
+    return recover_live_once(pool,'upstox',upstox.fetch_intraday_1m,option_fetch=fetch_current_option_minutes,guard=guard,clock=clock)
 
 
 def main():

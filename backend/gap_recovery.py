@@ -396,7 +396,7 @@ def settle_live_repair(pool, claim, rows, requested_at, *, outcome='empty'):
     return dict(requested=len(claim['slots']),recovered=recovered,pending=len(claim['slots'])-recovered)
 
 
-def recover_live_once(pool, provider, fetch, *, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
+def recover_live_once(pool, provider, fetch, *, option_fetch=None, guard=lambda:None, clock=lambda:dt.datetime.now(dt.timezone.utc)):
     """Single bounded recovery operation, reusable by the central supervisor."""
     reason=guard()
     if reason:
@@ -411,7 +411,8 @@ def recover_live_once(pool, provider, fetch, *, guard=lambda:None, clock=lambda:
         outcome=reason
     else:
         try:
-            rows=fetch(claim['source_key'],claim['trade_day'])
+            selected=option_fetch if claim['kind']=='option' and option_fetch is not None else fetch
+            rows=selected(claim['source_key'],claim['trade_day'])
             validate_live_repair(claim,rows,started)
         except Exception as exc:
             rows=[]
