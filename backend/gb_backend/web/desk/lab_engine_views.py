@@ -54,7 +54,7 @@ function renderFundamentalEvidence(host,a){
  labTable(host,['Dataset','Latest facts','Missing units','Missing publication','Reporting periods','Sources'],
   Object.entries(a.coverage).map(([name,c])=>[name,c.facts,c.missing_unit,c.missing_publication,c.periods.join(', '),c.sources.join(', ')]));
  labTable(host,['Dataset','Metric','Current period','Previous period','Current','Previous','Unit','Absolute change','Change (%)','Status'],
-  a.period_changes.map(x=>[x.dataset,x.metric,x.current.period,x.prior.period,x.current.value,x.prior.value,x.current.unit,x.absolute_change,x.change_pct,x.reason??'Compatible reported facts']));
+  a.period_changes.map(x=>{const ambiguous=x.reason==='ambiguous_period_revision_or_source';return [x.dataset,x.metric,x.current.period,x.prior.period,ambiguous?null:x.current.value,ambiguous?null:x.prior.value,ambiguous?null:x.current.unit,x.absolute_change,x.change_pct,ambiguous?'Ambiguous revisions / sources ('+x.current_candidates+' / '+x.prior_candidates+')':x.reason??'Compatible reported facts'];}));
  labTable(host,['Valuation metric','Observations','Positive observations','Lower quartile','Median','Upper quartile','Status'],
   a.valuation_bands.map(x=>[x.metric,x.observations,x.positive_observations,x.low,x.median,x.high,x.reason??'Descriptive positive sample']));
  if(a.valuations.length)engineDetails(host,'Reported valuation history',part=>labTable(part,['Metric','Acquired day','Reported value','Unit','Source','Revision'],
@@ -82,10 +82,30 @@ function renderCycleEvidence(host,c){
  labTable(host,['Bucket','Samples','Mean (%)','Median (%)','Minimum (%)','Maximum (%)','Std dev (%)','Positive','Zero','Negative','Sample state'],
   c.seasonality.map(x=>[x.bucket,x.count,x.mean_pct,x.median_pct,x.minimum_pct,x.maximum_pct,x.std_pct,x.positive,x.zero,x.negative,x.sample_state]));
  labTable(host,['Observation lag','Pairs','Correlation','State'],c.periodicity.map(x=>[x.lag,x.pairs,x.correlation,x.state]));
+ if(Array.isArray(c.interval_durations)){
+  host.append(node('h4','Calendar duration of observed return intervals'),
+   node('p','Counts describe actual date gaps, not verified missing exchange sessions.'));
+  labTable(host,['Calendar days','Observed intervals'],c.interval_durations.map(x=>[x.calendar_days,x.count]));
+ }
 }
 function renderRegimeEvidence(host,r){
  if(r.method)host.append(node('p',r.method));
- engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>engineScalars(part,r.risk));
+ engineScalars(host,r);if(r.risk)engineDetails(host,'Observed range, bands and drawdown',part=>{
+  const risk=r.risk;
+  const extended=['current_drawdown_pct','current_underwater_observations','longest_underwater_observations',
+   'ulcer_index_pct','downside_deviation_pct','lower_tail_5pct_boundary_return_pct','lower_tail_5pct_mean_return_pct','lower_tail_observations','return_observations'];
+  engineScalars(part,Object.fromEntries(Object.entries(risk).filter(([key])=>!extended.includes(key))));
+  if(Object.hasOwn(risk,'lower_tail_observations')){
+   part.append(node('h4','Historical downside and recovery'),
+    node('p','Observed close drawdowns and recovery duration count observations, not trading days. The lower tail is the worst ceil(5% of historical returns), with at least 20 observed intervals. It is not forecast VaR or expected shortfall.'));
+   labTable(part,['Measure','Value'],[
+    ['Current drawdown (%)',risk.current_drawdown_pct],['Current underwater observations',risk.current_underwater_observations],
+    ['Longest underwater observations',risk.longest_underwater_observations],['Ulcer index (%)',risk.ulcer_index_pct],
+    ['Downside deviation (%)',risk.downside_deviation_pct],['Lower-tail boundary return (%)',risk.lower_tail_5pct_boundary_return_pct],
+    ['Lower-tail mean return (%)',risk.lower_tail_5pct_mean_return_pct],['Tail sample',risk.lower_tail_observations],
+    ['Return observations',risk.return_observations]]);
+  }
+ });
  if(r.distribution)engineDetails(host,'Historical regime distribution',part=>engineScalars(part,r.distribution));
 }
 function renderFusionEvidence(host,f){
@@ -93,20 +113,66 @@ function renderFusionEvidence(host,f){
  labTable(host,['Independent engine','Evidence state'],Object.entries(f.engine_states||{}));
  if(f.historical_outcomes)labTable(host,['Observed Genesis outcome','Count'],Object.entries(f.historical_outcomes));
 }
+function monitorEvidenceState(monitor,item){
+ if(!monitor||!item)return 'not_checked';
+ if(item.state==='unavailable'||!item.result)return 'unavailable';
+ if(item.state==='stale'||!monitor.current_day||item.checked_day!==monitor.current_day)return 'stale';
+ if(monitor.state!=='running')return 'historical_monitor_not_running';
+ return 'checked';
+}
+function engineItemMatchesScope(receipt,item){
+ const scope=receipt?.scope;
+ return receipt?.live===false&&receipt.execution_eligible===false&&item?.live===false&&item.execution_eligible===false&&
+  ['daily','weekly'].includes(scope?.timeframe)&&[20,60,120].includes(scope?.window)&&
+  item.timeframe===scope.timeframe&&item.window===scope.window&&
+  Number.isInteger(item.observations)&&item.observations>=0&&item.observations<=scope.window&&
+  ((item.observations===0&&item.as_of===null)||(item.observations>0&&typeof item.as_of==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(item.as_of)))&&
+  typeof item.source_evidence_sha256==='string'&&/^[a-f0-9]{64}$/.test(item.source_evidence_sha256);
+}
+function engineReceiptMatchesContext(receipt,selected){
+ if(!selected||receipt?.kind!==selected.kind||!Array.isArray(receipt.items)||!Array.isArray(selected.members))return false;
+ const wanted=selected.engine_scope||{timeframe:'daily',window:120};
+ if(receipt.scope?.timeframe!==wanted.timeframe||receipt.scope?.window!==wanted.window
+    ||receipt.items.length!==selected.members.length||receipt.items.length>8)return false;
+ const allowed=new Set(selected.members.map(x=>x.exchange+':'+x.symbol)),seen=new Set();
+ for(const item of receipt.items){
+  if(!engineItemMatchesScope(receipt,item))return false;
+  const key=item.exchange+':'+item.symbol;
+  if(!allowed.has(key)||seen.has(key))return false;
+  seen.add(key);
+ }
+ return true;
+}
 function renderResearchMonitor(host,monitor,r){
  if(!monitor)return;
- const item=(monitor.items||[]).find(x=>x.id===r.instrument?.id);
- const part=engineDetails(host,'Continuous stored-market research',body=>{
+ const item=(Array.isArray(monitor.items)?monitor.items:[]).find(x=>x.id===r.instrument?.id);
+ const evidenceState=monitorEvidenceState(monitor,item);
+ const part=engineDetails(host,'Continuous stored-market research · '+evidenceState.replaceAll('_',' '),body=>{
   body.append(node('p','Server-owned stored-data sweep · '+monitor.state+' · no live tick certification · '+monitor.completed_sweeps+' completed sweep(s).'));
-  labTable(body,['Measure','Value'],[['Last sweep',monitor.last_sweep],['Last cycle',monitor.last_cycle],['Retained instruments',monitor.retained],['Checked',monitor.counters?.checked],['Recomputed',monitor.counters?.recomputed],['Unchanged',monitor.counters?.unchanged],['Failed',monitor.counters?.failed]]);
+  labTable(body,['Measure','Value'],[['Current IST day',monitor.current_day],['Sweep day',monitor.sweep_day],['Last complete sweep day',monitor.last_sweep_day],['Last sweep',monitor.last_sweep],['Last cycle',monitor.last_cycle],['Retained instruments',monitor.retained],['Checked',monitor.counters?.checked],['Recomputed',monitor.counters?.recomputed],['Unchanged',monitor.counters?.unchanged],['Failed',monitor.counters?.failed]]);
+  if(monitor.current_sweep){
+   const current=monitor.current_sweep,last=monitor.last_completed_sweep;
+   body.append(node('h4','Stored research sweep progress'));
+   labTable(body,['Scope','IST day','State','Checked','Recomputed','Unchanged','Failed','Evicted'],[
+    ['Current sweep',current.day,current.in_progress?'partial':'not in progress',current.counters?.checked,current.counters?.recomputed,current.counters?.unchanged,current.counters?.failed,current.counters?.evicted],
+    ['Last completed sweep',last?.day??null,last?.state??'not completed',last?.counters?.checked??null,last?.counters?.recomputed??null,last?.counters?.unchanged??null,last?.counters?.failed??null,last?.counters?.evicted??null]]);
+   body.append(node('p','Completed sweep means the catalog cursor reached its end; failed instruments and evicted receipts are counted separately.'));
+  }
   if(!item){body.append(node('p','This instrument has not yet been checked in the current process.'));return;}
-  labTable(body,['Measure','Value'],[['State',item.state],['Last checked',item.checked_at],['Source day',item.result?.source_day],['Canonical daily report digest',item.result?.report_sha256],['Genesis state',item.result?.genesis_status],['Nearest historical distance',item.result?.nearest_match?.distance],['Nearest observed outcome',item.result?.nearest_match?.outcome],['Financial status',item.result?.financial_status],['Relative volume',item.result?.participation],['Cycle samples',item.result?.cycle_samples],['Regime',item.result?.regime]]);
+  if(evidenceState!=='checked')body.append(node('p','Historical or unavailable monitor receipt; do not treat its research values as current.'));
+  labTable(body,['Measure','Value'],[['State',evidenceState],['Checked IST day',item.checked_day],['Last checked',item.checked_at],['Source day',item.result?.source_day],['Canonical daily report digest',item.result?.report_sha256],['Genesis state',item.result?.genesis_status],['Nearest historical distance',item.result?.nearest_match?.distance],['Nearest observed outcome',item.result?.nearest_match?.outcome],['Financial status',item.result?.financial_status],['Relative volume',item.result?.participation],['Cycle samples',item.result?.cycle_samples],['Regime',item.result?.regime]]);
   if(item.result?.engine_states)labTable(body,['Engine','State'],Object.entries(item.result.engine_states));
   body.append(node('p','The monitor uses a fixed daily 120-observation report and bounded Genesis history; it does not replace this panel’s selected timeframe or source. Receipts are process-local and may age until the next sweep.'));
  });
 }
 function dockEngineView(host,tool,receipt){
- const items=receipt?.items||[];if(!items.length){host.append(node('p','Select an instrument in this research context.'));return;}
+ const lab=dockCurrent(),panelID=host.closest('[data-panel]')?.dataset.panel;
+ const panel=lab?.panels?.find(p=>p.id===panelID);
+ const selected=panel?dockPanelContext(panel,lab):null;
+ if(!DOCK_ENGINE_TOOLS.includes(tool)||!engineReceiptMatchesContext(receipt,selected)){
+  host.append(node('p','Research evidence scope unavailable or inconsistent. Refresh this panel.'));return;
+ }
+ const items=receipt.items;if(!items.length){host.append(node('p','Select an instrument in this research context.'));return;}
  const [label,pick]=dockChoice('Research instrument',items.map((r,i)=>[String(i),r.exchange+':'+r.symbol]),'0'),out=node('div','');host.append(label,out);
  const render=()=>{const r=items[Number(pick.value)];if(!r)return;out.replaceChildren();
  out.append(node('p',r.timeframe+' · '+r.observations+' observations · as of '+(r.as_of||'Unavailable')+' · acquired '+(r.acquired_at||'Unavailable')),node('p','Source '+r.source+' · '+r.status+' · '+r.source_evidence_sha256));
