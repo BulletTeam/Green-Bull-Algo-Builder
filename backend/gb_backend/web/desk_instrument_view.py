@@ -721,6 +721,7 @@ async function readRunChart(){
     ' · Data account '+(account||'Unavailable')+' · Saved completed spot candles, not live fills or worker heartbeat';
   if(!runChartRenderer)runChartRenderer=new DeskCandleChart($('advancedRunChart'));
   runChartRenderer.update({instrument:[r.instrument,'Paper checkpoint'],interval_seconds:60,run_checkpoint:true,
+    run_id:r.run_id,execution_mode:r.execution_mode,data_account_id:account,marker_source:r.marker_source,
     chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
   if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')

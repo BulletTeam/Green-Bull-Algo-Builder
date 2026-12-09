@@ -1012,7 +1012,7 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
             expect(page.locator("#advancedTradeActions")).to_be_hidden()
             expect(page.locator("#advancedRunMarkers")).to_contain_text("No saved trade markers")
-            # Inject only execution evidence; the signed-in run, route and chart
+            # Inject only modeled fills; the signed-in run, route and candles
             # still come from the PostgreSQL integration fixture.
             def open_payoff_fixture(route):
                 response=route.fetch()
@@ -1023,10 +1023,15 @@ def exercise_browser(pools,directory,root):
                 data["execution_evidence"]={"source":"paper_model_ledger","committed_orders":2,
                     "open_legs":[dict(act="BUY",opt="CE",strike=24000,expiry=expiry,
                                       lot_size=65,qty=65,premium=100.5)]}
+                data["marker_source"]="paper_model_ledger"
+                data["markers"]=[dict(kind="entry",time_ms=data["bars"][-1]["start_ms"],
+                    source="paper_model_ledger",quantity=65,premium=100.5,contract_label="FIXTURE CE")]
                 route.fulfill(response=response,json=data)
             page.route("**/api/workspace/trading/chart",open_payoff_fixture)
             page.locator("#advancedRunRefresh").click()
             expect(page.locator("#advancedRunChart [data-candle]")).to_have_count(2)
+            expect(page.locator("#advancedRunChart [data-model-marker]")).to_have_count(1)
+            expect(page.locator("#advancedRunChart [data-actual-marker]")).to_have_count(0)
             expect(page.locator("#advancedRunMarkers")).to_contain_text("Open Paper position payoff")
             expect(page.locator("#advancedRunMarkers canvas")).to_have_count(2)
             expect(page.locator("#advancedRunMarkers")).to_contain_text("1 / 65")
