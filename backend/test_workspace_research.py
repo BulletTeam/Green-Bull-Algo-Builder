@@ -173,3 +173,27 @@ class WorkspaceResearchTests(unittest.TestCase):
         self.assertEqual(report["fusion"]["engine_states"]["participation"],"reported_volume")
         self.assertEqual(report["fusion"]["engine_states"]["financial"],"unavailable")
         self.assertFalse(report["execution_eligible"])
+
+    def test_financial_comparison_uses_latest_distinct_periods_and_marks_conflicts(self):
+        from gb_backend.ai.workspace_research import fundamental_evidence
+
+        def fact(period,stamp,value,version='a'):
+            return dict(dataset='quarterly_income_stmt',metric='Net Income',period=period,value=value,
+                        observed_at=stamp,published_day=None,source='yahoo',unit='INR',version=version*64)
+        current=fact('2025-09-30','2025-10-20T12:00:00+05:30','120')
+        prior=fact('2025-06-30','2025-07-20T12:00:00+05:30','100')
+        old=[fact(day,stamp,'88') for day,stamp in (
+            ('2025-03-31','2025-12-01T12:00:00+05:30'),
+            ('2024-12-31','2025-12-02T12:00:00+05:30'),
+            ('2024-09-30','2025-12-03T12:00:00+05:30'),
+            ('2024-06-30','2025-12-04T12:00:00+05:30'))]
+        def changes(items):
+            return fundamental_evidence([current],dict(facts=items,truncated=[]),[])['period_changes'][0]
+        result=changes([current,prior,*old])
+        self.assertEqual((result['current']['period'],result['prior']['period'],result['change_pct']),
+                         ('2025-09-30','2025-06-30','20.0000'))
+        conflict=dict(current,observed_at='2025-10-20T06:30:00+00:00',value='145',version='b'*64)
+        result=changes([current,conflict,prior,*old])
+        self.assertIsNone(result['change_pct'])
+        self.assertEqual(result['reason'],'ambiguous_period_revision_or_source')
+        self.assertEqual(result['current_candidates'],2)

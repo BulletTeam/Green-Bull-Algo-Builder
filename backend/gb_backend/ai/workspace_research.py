@@ -124,21 +124,38 @@ def fundamental_evidence(latest, history, bars):
         groups=defaultdict(list)
         for row in history["facts"]:groups[(row["dataset"],row["metric"])].append(row)
         for (dataset,metric),items in sorted(groups.items()):
-            items=sorted(items,key=lambda r:(r["observed_at"],r["period"]),reverse=True)
+            # Statements are ordered by reporting period, not acquisition time.
+            # A recent revision of an old statement cannot hide newer periods.
+            # Keep simultaneous conflicting revisions as ambiguous evidence.
+            def acquired(row):
+                stamp=datetime.fromisoformat(row["observed_at"])
+                if stamp.utcoffset() is None:raise ValueError("missing financial acquisition timezone")
+                return stamp
+            ordered=sorted(items,key=lambda r:(acquired(r),r["period"],str(r.get("source")),str(r.get("version")),str(r["value"])),reverse=True)
+            grouped={}
+            for row in ordered:
+                key=(acquired(row),row["source"]) if dataset=="info" else (row["period"],row["source"])
+                group=grouped.setdefault(key,[])
+                if not group or acquired(row)==acquired(group[0]):
+                    if row not in group:group.append(row)
+            if dataset=="info":
+                candidates=[r for group in grouped.values() for r in group]
+            else:
+                candidates=sorted((r for group in grouped.values() for r in group),
+                                  key=lambda r:(r["period"],acquired(r),str(r.get("source")),str(r.get("version")),str(r["value"])),reverse=True)
             limit=8 if dataset=="info" else 4
-            unique={}
-            for row in items:
-                key=(row["observed_at"],row["source"]) if dataset=="info" else (row["period"],row["source"])
-                if key not in unique:unique[key]=row
-            sample=list(unique.values())[:limit]
-            if len(unique)>limit:truncated.append(dict(dataset=dataset,metric=metric))
+            sample=candidates[:limit]
+            if len(candidates)>limit:truncated.append(dict(dataset=dataset,metric=metric))
             selected.extend(sample)
             if dataset=="info":continue
-            ordered=sorted(sample,key=lambda r:(r["period"],r["observed_at"]),reverse=True)
-            if len(ordered)<2:continue
-            current,prior=ordered[:2]
-            same=(current["period"]>prior["period"] and current.get("unit") and
-                  current["unit"]==prior.get("unit") and current.get("source") and current["source"]==prior.get("source"))
+            periods=sorted({r["period"] for r in candidates},reverse=True)
+            if len(periods)<2:continue
+            current_group=[r for r in candidates if r["period"]==periods[0]]
+            prior_group=[r for r in candidates if r["period"]==periods[1]]
+            current,prior=current_group[0],prior_group[0]
+            ambiguous=len(current_group)!=1 or len(prior_group)!=1
+            same=(not ambiguous and current.get("unit") and current["unit"]==prior.get("unit")
+                  and current.get("source") and current["source"]==prior.get("source"))
             delta=pct=None
             if same:
                 x,y=D(current["value"]),D(prior["value"])
@@ -146,8 +163,9 @@ def fundamental_evidence(latest, history, bars):
                     delta=fmt(x-y)
                     pct=fmt(100*(x/y-1)) if y>0 else None
             growth.append(dict(dataset=dataset,metric=metric,current=current,prior=prior,
+                               current_candidates=len(current_group),prior_candidates=len(prior_group),
                                absolute_change=delta,change_pct=pct,
-                               reason=None if pct is not None else "nonpositive_prior_or_incompatible_period_unit_source"))
+                               reason="ambiguous_period_revision_or_source" if ambiguous else None if pct is not None else "nonpositive_prior_or_incompatible_period_unit_source"))
     details=financial_history(bars,selected) if selected else None
     # Full filing/acquisition replay remains the existing financial-history
     # tool. Here retain at most eight most recent event paths plus exact inputs.
@@ -159,7 +177,7 @@ def fundamental_evidence(latest, history, bars):
                 valuation_bands=details["bands"] if details else [],
                 valuations=details["valuations"] if details else [],
                 recent_events=events[-8:],event_count=len(events),
-                method="Latest retained facts and bounded earlier reporting periods or acquisition observations. Period changes require matching source and explicit units; percentage change requires positive prior value. Event replay is retrospective, not an announcement-time or causal claim.")
+                method="Latest retained facts and bounded earlier reporting periods or acquisition observations. Period changes compare the two newest distinct reporting periods with unambiguous latest revisions, matching source and explicit units; percentage change requires positive prior value. Event replay is retrospective, not an announcement-time or causal claim.")
 
 
 def participation(rows):

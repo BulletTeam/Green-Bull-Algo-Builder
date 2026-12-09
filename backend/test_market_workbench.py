@@ -38,6 +38,22 @@ class MarketWorkbenchTests(unittest.TestCase):
         self.assertEqual(Decimal(r['bands'][0]['median']),25);self.assertEqual(Decimal(r['bands'][0]['low']),Decimal('17.5'))
         self.assertTrue(all(e['kind']=='acquisition' for e in r['events']));event=r['events'][1];self.assertEqual(event['pre_event']['day'],'2025-01-01');self.assertEqual(event['after'][0]['day'],'2025-01-03');self.assertEqual(Decimal(event['after'][0]['relative_pct']),50)
         self.assertIsNone(r['bands'][1]['median'])
+    def test_valuation_bands_exclude_incomparable_or_ambiguous_observations(self):
+        facts=[dict(dataset='info',metric='pe',value=str(v),source='yahoo',
+                    observed_at=f'2025-01-0{i+1}T12:00:00+05:30',published_day=None,
+                    period='2024-12-31',version='a'*64,unit='ratio') for i,v in enumerate([10,20,30,40])]
+        baseline=financial_history([],facts)['bands'][0]
+        self.assertEqual(baseline['median'],'25.00000000')
+        for label,bad in (
+                ('unlabeled ratio',facts[:-1]+[dict(facts[-1],unit=None)]),
+                ('mixed source',facts[:-1]+[dict(facts[-1],source='other_fixture')]),
+                ('same instant',facts+[dict(facts[-1],observed_at='2025-01-04T06:30:00+00:00',
+                                           value='99',version='b'*64)])):
+            with self.subTest(label=label):
+                band=financial_history([],bad)['bands'][0]
+                self.assertIsNone(band['median'])
+                self.assertIsNotNone(band['reason'])
+
     def test_financial_asof_cutoff(self):
         from gb_backend.database.financial_facts import financial_cutoff,latest_facts,research_history
         from unittest.mock import MagicMock

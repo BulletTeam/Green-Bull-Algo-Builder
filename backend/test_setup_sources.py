@@ -34,8 +34,13 @@ class SetupSourceTests(TestCase):
         self.assertFalse({"ma1","bbup","orbh"}&available)
         self.rows[0]["volume"]=None
         sources,b=session_sources(e,complete_data(e,self.rows,self.day),5,params,available)
-        for key in ("volume","volsma","vwap","rvol"):
-            self.assertTrue(e.np.isnan(sources[key]).all())
+        self.assertTrue(e.np.isnan(sources["volume"][0]))
+        self.assertTrue((sources["volume"][1:]==50).all())
+        self.assertTrue(e.np.isnan(sources["vwap"]).all())
+        width=params["vol"]["len"]
+        for key,expected in (("volsma",50),("rvol",1)):
+            self.assertTrue(e.np.isnan(sources[key][:width]).all())
+            self.assertTrue((sources[key][width:]==expected).all())
         self.assertEqual(sources["close"][-1],102)
 
     def test_zero_volume_has_no_observed_vwap(self):

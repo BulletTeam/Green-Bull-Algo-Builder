@@ -105,3 +105,22 @@ class ResearchEvidenceTests(TestCase):
         out=relationships(a,b)["relative_strength"][0]
         self.assertEqual(out["relative_pct"],"-100.0000")
         self.assertGreater(Decimal(out["reverse_relative_pct"]),0)
+
+    def test_xray_and_relationships_reject_ambiguous_observations(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        sample=rows(20)
+        for invalid in (sample[::-1],sample+[sample[-1]],
+                        [dict(sample[0],day="20250101")],[dict(sample[0],close="0")],
+                        [dict(sample[0],close="NaN")],rows(121)):
+            with self.subTest(invalid=invalid[:1]),self.assertRaises(ValueError):
+                relationships(invalid,sample)
+            with self.assertRaises(ValueError):chart_xray(invalid)
+        with self.assertRaises(ValueError):chart_xray([dict(sample[0],volume="-1")])
+        with self.assertRaises(ValueError):evidence([dict(sample[0],low="200")],[])
+        close_only=[dict(day=r["day"],close=r["close"]) for r in sample]
+        self.assertEqual(relationships(close_only,sample)["correlation"],"1.0000")
+
+    def test_evidence_limitations_are_independent(self):
+        before=evidence(rows(2),[])
+        before["limitations"].append("tampered")
+        self.assertNotIn("tampered",evidence(rows(2),[])["limitations"])
