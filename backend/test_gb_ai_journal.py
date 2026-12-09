@@ -17,8 +17,9 @@ class Tests(unittest.TestCase):
     def test_frozen_snapshot(self):
         d=data();p,h=snapshot(d);self.assertEqual(p['rule']['signal'],'long')
         self.assertEqual(len(h),64);self.assertEqual(snapshot(d),(p,h))
-        d['bars'][-1]['fetched_at']='changed';self.assertNotEqual(snapshot(d)[1],h)
-        self.assertNotEqual(p['evidence'][-1]['fetched_at'],'changed')
+        revised='2025-04-01T01:00:00+00:00'
+        d['bars'][-1]['fetched_at']=revised;self.assertNotEqual(snapshot(d)[1],h)
+        self.assertNotEqual(p['evidence'][-1]['fetched_at'],revised)
 
     def test_insufficient_or_unsafe(self):
         for d in (data(49),{**data(),'live':True},{**data(),'instrument':None}):
@@ -42,5 +43,71 @@ class Tests(unittest.TestCase):
         p,_=snapshot(data())
         for a in (rows(6,date(2025,4,1)),rows(7,date(2025,4,2))):
             with self.assertRaises(ValueError):evaluate(p,date(2025,4,1),a)
+
+
+    def test_capture_snapshot_does_not_alias_instrument(self):
+        d=data();p,h=snapshot(d)
+        d['instrument']['id']='changed'
+        self.assertEqual(p['instrument']['id'],'fixture')
+        self.assertNotEqual(snapshot(d)[1],h)
+
+    def test_minimal_capture_omits_unrelated_private_context(self):
+        d=data()
+        reference,digest=snapshot(d)
+        d["owner_id"]="synthetic-owner"
+        d["chat_history"]=[{"text":"synthetic private context"}]
+        d["instrument"]["context"]={"memo":"synthetic private note"}
+        d["bars"][-1]["private_note"]="synthetic private note"
+        self.assertEqual(snapshot(d),(reference,digest))
+        self.assertEqual(set(reference["instrument"]),{"id","isin"})
+        self.assertEqual(set(reference["evidence"][-1]),{"day","fetched_at","open","high","low","close"})
+
+    def test_capture_refuses_unavailable_identity_history_or_provenance(self):
+        for key,val in (("instrument",{"id":"fixture"}),("instrument",["fixture"]),
+                        ("bars",None),("bars",rows(49))):
+            with self.subTest(key=key,val=type(val).__name__),self.assertRaises(ValueError):
+                snapshot(dict(data(),**{key:val}))
+        for value in (None,"2025-04-01","2025-04-01T00:00:00","not-a-timestamp"):
+            d=data()
+            d["bars"][-1]["fetched_at"]=value
+            with self.subTest(value=value),self.assertRaises(ValueError):snapshot(d)
+
+    def test_invalid_prospective_scope_rejected(self):
+        p,_=snapshot(data())
+        for bad in (dict(p,execution_eligible=True),dict(p,source='other'),
+                    dict(p,evidence=[]),dict(p,cost_bps_per_side=10.0),
+                    dict(p,rule=dict(p['rule'],as_of='2025-01-01'))):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                evaluate(bad,date(2025,4,1),[])
+        with self.assertRaises(ValueError):evaluate(p,date(2025,1,2),[])
+
+    def test_capture_uses_immutable_stored_evidence_not_live_context(self):
+        from hashlib import sha256
+        import json
+        research=data()
+        payload,digest=snapshot(research)
+        self.assertIs(payload["execution_eligible"],False)
+        research["bars"][-1]["close"]="9999"
+        research["instrument"]["isin"]="other"
+        self.assertEqual(payload["instrument"]["isin"],"fixture")
+        self.assertEqual(payload["evidence"][-1]["close"],"149")
+        self.assertEqual(digest,sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+
+    def test_prospective_outcome_uses_only_eligible_capture_contract(self):
+        capture=date(2025,4,1)
+        evidence,_=snapshot(data())
+        future=rows(6,date(2025,4,2))
+        invalid=(dict(evidence,execution_eligible=True),
+                 dict(evidence,horizon_observations=float(evidence["horizon_observations"])),
+                 dict(evidence,source="live_feed"),
+                 dict(evidence,evidence=rows(50,date(2025,4,2))))
+        for n,item in enumerate(invalid):
+            with self.subTest(case=n),self.assertRaises(ValueError):
+                evaluate(item,capture,future)
+        result=evaluate(evidence,capture,future)
+        self.assertEqual(result["status"],"historical_outcome")
+        self.assertIs(result["execution_eligible"],False)
+        self.assertIs(result["point_in_time_verified"],False)
+
 
 if __name__=='__main__':unittest.main()
