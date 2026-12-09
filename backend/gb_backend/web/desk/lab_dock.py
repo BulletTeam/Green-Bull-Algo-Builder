@@ -273,6 +273,15 @@ function dockFill(data,l,panels=l.panels){
    const c=data.comparison;if(c){
     host.append(node('h4',c.reference?'Benchmark comparison · '+c.reference.exchange+':'+c.reference.symbol:'Observed interval risk'),node('p',c.method));
     labTable(host,['Measure','Value'],[['Evidence state',c.state],['Common observations',c.common_days],['Aligned basket return (%)',c.return_pct],['Benchmark return (%)',c.benchmark_return_pct],['Excess return (pp)',c.excess_return_pp],['Aligned drawdown (%)',c.drawdown_pct],['Basket interval volatility (%)',c.observed_interval_volatility_pct],['Benchmark interval volatility (%)',c.benchmark_interval_volatility_pct],['Tracking error per interval (%)',c.tracking_error_per_interval_pct]]);
+    if(c.reference&&Object.hasOwn(c,'benchmark_max_drawdown_pct')){
+     const fit=c.matched_return_fit,active=c.active_return_intervals;
+     host.append(node('h4','Matched benchmark risk'),node('p','Observed aligned return intervals, not annualized statistics or a prediction.'));
+     labTable(host,['Measure','Value'],[['Benchmark drawdown (%)',c.benchmark_max_drawdown_pct],
+      ['Mean active interval return (pp)',c.mean_active_return_pp],['Intervals above benchmark',active?.above??null],
+      ['Intervals equal benchmark',active?.equal??null],['Intervals below benchmark',active?.below??null],
+      ['Fit sample',fit?.pairs??null],['Correlation',fit?.correlation??null],['Basket-on-reference slope',fit?.slope_left_on_right??null],
+      ['Intercept (pp)',fit?.intercept_pp??null],['R²',fit?.r_squared??null],['Residual std (pp)',fit?.residual_std_pp??null],['Fit state',fit?.state??'unavailable']]);
+    }
     labTable(host,['Instrument','Observations','First','Last','Evidence'],c.coverage.map(x=>[x.exchange+':'+x.symbol+(x.role?' (benchmark)':''),x.observations,x.first_day,x.last_day,x.status]));
     if(c.reference)labTable(host,['Day','Basket base 100','Benchmark base 100','Difference'],c.series.map(x=>[x.day,x.basket,x.benchmark,x.difference]));
     host.append(node('p','Evidence SHA-256 '+c.evidence_sha256));
