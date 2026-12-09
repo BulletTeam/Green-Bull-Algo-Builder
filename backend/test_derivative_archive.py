@@ -110,6 +110,50 @@ def pages(path,archive,limit=2000):
     raise AssertionError("archive keyset did not terminate")
 
 
+class FuturesProxyTests(unittest.TestCase):
+    def test_futures_catalog_uses_exact_matching_contract_and_rejects_ambiguity(self):
+        import futures
+        ex=dt.date(2026,11,26)
+        key="NSE_INDEX|Nifty 50"
+        right=dict(underlying_key=key,expiry=ex.isoformat(),instrument_type="FUT",
+                   segment="NSE_FO",instrument_key="NSE_FO|12345|26-11-2026")
+        wrong=dict(right,underlying_key="NSE_INDEX|Nifty Bank",instrument_key="NSE_FO|22345|26-11-2026")
+        self.assertEqual(futures.select_expired_contract([wrong,right],key,ex),right["instrument_key"])
+        self.assertIsNone(futures.select_expired_contract([wrong],key,ex))
+        self.assertIsNone(futures.select_expired_contract(
+            [right,dict(right,instrument_key="NSE_FO|32345|26-11-2026")],key,ex))
+
+    def test_futures_candle_keeps_prices_and_unknown_counts(self):
+        import futures
+        ex=dt.date(2026,11,26)
+        candle=["2026-11-26T09:15:00+05:30",100,105,95,102,None,0]
+        rows=futures.parse_futures_candles([candle],ex,ex)
+        self.assertEqual(rows[0][1:],(100,105,95,102,None,0))
+        self.assertEqual(futures.keep_rows([candle])[0][1:],(None,0))
+        self.assertEqual(futures.parse_futures_candles(
+            [["2026-11-25T09:15:00+05:30",100,105,95,102,1,2]],ex,ex),[])
+        with self.assertRaises(ValueError):
+            futures.parse_futures_candles([candle, [*candle[:5],2,0]],ex,ex)
+
+    def test_futures_partial_source_does_not_write_proxy_or_report_success(self):
+        from unittest.mock import patch, Mock
+        import futures
+        ex=dt.date(2026,11,26)
+        key=futures.INSTR["N50"]["key"]
+        contract=dict(underlying_key=key,expiry=ex.isoformat(),instrument_type="FUT",
+                      segment="NSE_FO",instrument_key="NSE_FO|12345|26-11-2026")
+        with patch.object(futures.upstox,"get_expiries",return_value=[ex]), \
+             patch.object(futures.upstox,"get_futures",return_value=(200,[contract])), \
+             patch.object(futures.upstox,"fetch_option_1m",return_value=(
+                 False,[["2026-11-26T09:15:00+05:30",100,105,95,102,1,2]])), \
+             patch.object(futures,"last_complete_day",return_value=ex), \
+             patch.object(futures.store,"conn",return_value=Mock()), \
+             patch.object(futures.store,"fut_is_done",return_value=False), \
+             patch.object(futures.store,"fut_save") as saved:
+            self.assertIs(futures.run("N50"),False)
+        saved.assert_not_called()
+
+
 class IdentityTests(unittest.TestCase):
     def test_dhan_digest_and_role(self):
         raw=dhan_spec("rollingoption",securityId=13,exchangeSegment="NSE_FNO",instrument="OPTIDX",
