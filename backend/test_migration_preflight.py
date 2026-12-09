@@ -65,6 +65,26 @@ class MigrationPreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preflight(self.ab, self.ab, "old_a", self.sid, "alice")
 
+    def test_duplicate_verified_backup_bytes_are_refused_across_roles(self):
+        from shutil import copytree
+        clone=self.root/"same-content-different-folder"
+        copytree(self.ab,clone)
+        self.assertEqual(verify(clone),verify(self.ab))
+        with self.assertRaisesRegex(ValueError,"Separate source snapshots required"):
+            preflight(self.ab,clone,"old_a",self.sid,"alice")
+
+    def test_cli_checks_confirmed_digest_before_opening_runtime_vault(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from migration_preflight import main
+        argv=["--apply","--confirm-dev","--expected-sha256","0"*64,
+              "--app-backup",str(self.ab),"--paper-backup",str(self.pb),
+              "--legacy-user","old_a","--source-id",self.sid,"--target-username","alice"]
+        with patch("pg_identity.from_vault") as vault,redirect_stderr(io.StringIO()):
+            self.assertEqual(main(argv),1)
+        vault.assert_not_called()
+
     def test_reviewed_digest_binds_exact_owner_and_source(self):
         inputs=(self.ab,self.pb,"old_a",self.sid,"alice")
         report=self.run_plan()
