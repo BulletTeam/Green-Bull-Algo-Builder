@@ -1,4 +1,4 @@
-> **Development plan (frozen 2026-12-09):** [plan/FILE_PLAN.md](plan/FILE_PLAN.md) - 688 files = 339 complete + 318 partial + 31 not started; 349 attempts. Agents follow [AGENTS.md](AGENTS.md).
+> **Development plan (frozen 2026-12-09):** [AGENTS.md](AGENTS.md) - 688 files = 339 complete + 318 partial + 31 not started; 349 attempts. Agents follow [AGENTS.md](AGENTS.md).
 
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
 
@@ -137,7 +137,7 @@ Blueprint amendment (2026-12-05): sections 14–16 in the canonical master check
 
 **Canonical feature checklist:** [MASTER_BLUEPRINT.md](MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items (expanded to 154); existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
 
-**Development handover:** Read [AGENTS.md](AGENTS.md) and [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
+**Development handover:** Read [AGENTS.md](AGENTS.md) and [archive/DEVELOPMENT_STATUS.md](archive/DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
 
 - `backend/` — FastAPI + SQLite (ডেটা নামানো, পরে ব্যাকটেস্ট)
 - `flutter_app/` — Flutter অ্যাপ (পরে)

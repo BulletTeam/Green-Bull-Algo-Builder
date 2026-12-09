@@ -6,7 +6,7 @@ fz = json.load(open(f'{R}/plan/FROZEN_COUNTS.json'))
 led = list(csv.DictReader(open(f'{R}/plan/FILE_LEDGER.csv')))
 planned = {r['path'] for r in led}
 tracked = set(subprocess.run(['git','ls-files'],capture_output=True,text=True,cwd=R).stdout.split())
-tracked = {t for t in tracked if not t.startswith('plan/')}
+tracked = {t for t in tracked if not t.startswith(('plan/','archive/'))}
 errs = []
 if len(led) != fz['total']: errs.append(f"ledger rows {len(led)} != frozen {fz['total']}")
 extra = sorted(tracked - planned)

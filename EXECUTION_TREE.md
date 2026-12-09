@@ -2,7 +2,7 @@
 
 Baseline GitHub main `4784d9955044836e4f0ac7389970ced622911200`, 50/181 checked, 131 open. Local Git snapshot reconstructed from the supplied ZIP; it is not the upstream commit object. Exact main CI: Integrated 47610081726, Android 47610081713.
 
-> **SUPERSEDED 2026-12-09 as the work queue by [plan/FILE_PLAN.md](plan/FILE_PLAN.md) (688 files = 339 complete + 318 partial + 31 not started; 349 attempts).** This ledger (584 rows at baseline 4784d99) stays as historical mapping/evidence; the frozen plan covers all 657 tracked files at main 0b339c7 plus 31 reserved new files.
+> **SUPERSEDED 2026-12-09 as the work queue by [AGENTS.md](AGENTS.md) (688 files = 339 complete + 318 partial + 31 not started; 349 attempts).** This ledger (584 rows at baseline 4784d99) stays as historical mapping/evidence; the frozen plan covers all 657 tracked files at main 0b339c7 plus 31 reserved new files.
 
 ## Mandatory Project Tree file queue — owner instruction 2026-12-06
 
@@ -1227,7 +1227,7 @@ Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/
 ### GB-13-08 — open
 README, ARCHITECTURE, DEVELOPMENT_STATUS and this checklist synchronized for each completed feature.
 
-Ordered candidate ownership: `README.md` → `builder/ARCHITECTURE.md` → `DEVELOPMENT_STATUS.md` → `MASTER_BLUEPRINT.md`.
+Ordered candidate ownership: `README.md` → `builder/ARCHITECTURE.md` → `archive/DEVELOPMENT_STATUS.md` → `MASTER_BLUEPRINT.md`.
 Existing test references: none resolved statically.
 Local test candidates: `No direct named local test resolved; requires semantic contract before editing.`.
 Evidence: local tests plus exact-head PostgreSQL/integrated browser CI where DB/API/UI is touched; APK CI for application changes; owner broker/device/production evidence for live feeds, provider certification, physical device and measured latency. Specific requirements in acceptance above remain binding.
@@ -1439,7 +1439,7 @@ Only A01 above has approved executable contracts in this draft. Remaining groups
 - P18: `backend/gb_backend/workspace/run_diagnostics.py`, `builder/ui/js/89_alerts.js`, `flutter_app/lib/main.dart`, `flutter_app/android_src/MainActivity.kt`, `builder/src_py/97d_store_alerts.py`, `backend/gb_backend/workspace/execution.py`, `backend/test_guardian_stress.py`, `backend/test_deploy_check.py`, `backend/gb_backend/ai/gb_ai_bootstrap.py`, `builder/src_py/90h_ai_core.py`
 - P19: `builder/src_py/90d_ai_advisor.py`, `builder/ui/js/61_ai_v4.js`, `builder/ui/js/60_ai.js`, `backend/gb_backend/ai/research_engine_views.py`, `builder/ui/js/64_screenai.js`, `backend/gb_backend/ai/gb_ai_structure.py`, `backend/gb_backend/ai/gb_ai_quant.py`, `builder/src_py/90a_ai_exec_plan.py`, `backend/gb_backend/ai/gb_ai_journal.py`, `builder/src_py/97a_store_core.py`
 - P20: `backend/gb_backend/web/desk/quick_nav.py`, `backend/gb_backend/web/desk/routes.py`, `builder/ui/js/75_tabs.js`, `builder/ui/js/76_shell.js`, `builder/ui/js/00_core.js`, `builder/ui/js/99_init.js`, `flutter_app/lib/local_api.dart`, `flutter_app/lib/builder_launcher.dart`, `flutter_app/build.sh`, `README.md`
-- P21: `builder/ARCHITECTURE.md`, `DEVELOPMENT_STATUS.md`, `MASTER_BLUEPRINT.md`, `backend/pg_market_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py`, `backend/test_gap_recovery.py`, `backend/test_reference_ingest.py`
+- P21: `builder/ARCHITECTURE.md`, `archive/DEVELOPMENT_STATUS.md`, `MASTER_BLUEPRINT.md`, `backend/pg_market_ci.py`, `backend/pg_derivative_ci.py`, `backend/pg_reference_ci.py`, `backend/test_derivative_archive.py`, `backend/test_reference_coverage.py`, `backend/test_gap_recovery.py`, `backend/test_reference_ingest.py`
 - P22: `backend/legacy_history_ci.py`, `backend/legacy_import_ci.py`, `backend/pg_identity_ci.py`, `backend/pg_workspace_ci.py`, `backend/test_central_archive_sync.py`, `backend/pg_index_minutes_ci.py`, `backend/test_chart_sessions.py`, `backend/test_observation_gaps.py`, `backend/test_dhan_ingest.py`, `backend/test_dhan_manifest.py`
 - P23: `backend/test_normalize_data.py`, `backend/test_shareholding_ingest.py`, `backend/test_kotak_index_stream.py`, `backend/test_live_tick_cache.py`, `backend/test_async_tick_writer.py`, `backend/test_tick_journal.py`, `backend/test_feed_failover.py`, `backend/test_dedicated_feed_worker.py`, `backend/test_groww_callback.py`, `backend/test_market_data_engine.py`
 - P24: `backend/test_strategy_dispatch.py`, `backend/test_groww_readonly.py`, `backend/test_central_pause.py`, `backend/test_central_sync.py`, `backend/test_reference_integration.py`, `backend/test_database_inventory.py`, `backend/test_migration_preflight.py`, `backend/test_broker_settings_ui.js`, `backend/test_routing_preferences.py`, `backend/test_multi_provider.py`
@@ -1462,7 +1462,7 @@ Ownership lists explicitly assigned open IDs; a dash means no exact open-item as
 | `.github/workflows/flutter-apk.yml` | — | existing; acceptance not independently audited | — | — |
 | `.gitignore` | — | existing; acceptance not independently audited | — | — |
 | `AGENTS.md` | — | existing; acceptance not independently audited | — | — |
-| `DEVELOPMENT_STATUS.md` | GB-13-08 | partial / audit | — | — |
+| `archive/DEVELOPMENT_STATUS.md` | GB-13-08 | partial / audit | — | — |
 | `EXECUTION_TREE.md` | — | existing; acceptance not independently audited | — | — |
 | `MASTER_BLUEPRINT.md` | GB-13-08 | partial / audit | — | — |
 | `README.md` | GB-13-08 | partial / audit | — | — |

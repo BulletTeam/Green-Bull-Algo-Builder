@@ -73,18 +73,6 @@ UNIVERSAL = ["every item below proven by a test that FAILS on baseline main and 
              "missing / stale / failed states are explicit, never silent defaults",
              "no secrets in code/logs; live gates stay closed (fail-closed fixture tests only)",
              "exact-head CI green (pg-runtime-integration, offline-tests, mongo-paper-recovery, android)"]
-with open(f'{out}/FILE_CHECKS.md','w') as f:
-    f.write("# FILE_CHECKS — per-file feature check (generated; do not hand-edit)\n\n")
-    f.write("A file is DONE only when every check under it is proven. Universal clauses:\n")
-    for u in UNIVERSAL: f.write(f"- U: {u}\n")
-    f.write("\n")
-    for r in rows:
-        if not r['attempt']: continue
-        f.write(f"## {r['attempt']} `{r['path']}` — {r['status']}\n")
-        if r['new']: f.write(f"- CREATE: {NEW[r['path']]['purpose']}\n")
-        for i in r['items'].split(';'):
-            if i: f.write(f"- {i}: {items[i][1]}\n")
-        f.write("\n")
 prog=f'{out}/PROGRESS.csv'
 if not os.path.exists(prog):
     with open(prog,'w',newline='') as f:

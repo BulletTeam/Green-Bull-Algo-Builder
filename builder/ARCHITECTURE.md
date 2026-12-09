@@ -1,6 +1,6 @@
 ## Target file architecture — frozen plan (2026-12-09)
 
-Source of truth: [plan/FILE_PLAN.md](../plan/FILE_PLAN.md) (688 files = 339 complete + 318 partial + 31 not started; 349 attempts). Layers (files by status at main 0b339c7):
+Source of truth: [AGENTS.md](../AGENTS.md) (688 files = 339 complete + 318 partial + 31 not started; 349 attempts). Layers (files by status at main 0b339c7):
 
 | Layer | Complete | Partial | Not started | Total |
 |---|---|---|---|---|
@@ -196,13 +196,13 @@ The research module composes the existing technical summary, structure, quant, r
 
 `market_004` adds append-only financial evidence to the market database. The existing plan/confirm/apply importer accepts normalized Yahoo info and statement facts and aggregate NSE ownership observations. It resolves the exact NSE catalog identity, serializes writers under the existing import lock, compares typed conflicting keys, and commits the batch receipt atomically. Raw XBRL contexts require domain-specific unit interpretation. The web service uses only the reader role. Tests cover import retry/conflict, HTTP scope, timeframe aggregation, sparse data, conservation of known volume, and mobile/desktop browser navigation.
 
-The [source audit](../DEVELOPMENT_STATUS.md#blueprint-source-audit-on-2026-12-05) maps the 16 Blueprint sections to existing systems and acceptance gaps. The authenticated desk uses the market reader for history, the identity/workspace roles for saved revisions, and the existing shared strategy evaluator. The verified UI and data paths have linked merge and CI records in the [tracker](../MASTER_BLUEPRINT.md#completion-evidence-log).
+The [source audit](../archive/DEVELOPMENT_STATUS.md#blueprint-source-audit-on-2026-12-05) maps the 16 Blueprint sections to existing systems and acceptance gaps. The authenticated desk uses the market reader for history, the identity/workspace roles for saved revisions, and the existing shared strategy evaluator. The verified UI and data paths have linked merge and CI records in the [tracker](../MASTER_BLUEPRINT.md#completion-evidence-log).
 
 Blueprint amendment (2026-12-05): sections 14–16 in the canonical master checklist add a versioned launch disclaimer, durable unified notification centre, configurable market crash/stress detection and an independent 24x7 Master System Observation / Admin Reliability Centre. Reuse existing alert/risk/recovery hooks. Automated recovery must be bounded, audited, idempotent and verified; unknown broker mutations must never be retried and code defects require reviewed fixes. Default crash policy is alert-only until authorized and tested. These 25 new acceptance items are planned, not implemented or runtime-certified; checklist total is 154. Continuous observation depends on a running host, watchdog and appropriate external monitoring.
 
 **Canonical feature checklist:** [MASTER_BLUEPRINT.md](../MASTER_BLUEPRINT.md). Track feature IDs and verified completion there; this document retains technical implementation and evidence. Tracker initialized on 2026-12-05 with 129 acceptance items (expanded to 154); existing features require audit before checking them off. This is a documentation-only change, not runtime certification.
 
-**Development handover:** Read [AGENTS.md](../AGENTS.md) and [DEVELOPMENT_STATUS.md](../DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
+**Development handover:** Read [AGENTS.md](../AGENTS.md) and [archive/DEVELOPMENT_STATUS.md](../archive/DEVELOPMENT_STATUS.md) before continuing. Verify the current main and PR/CI state; no hardcoded broker pairing, duplicate development or unverified completion claims.
 
 **নিয়ম:** `algo_builder.py` জেনারেটেড, হাতে এডিট করবেন না। এডিট করুন `src_py/` ও `ui/`-এর ছোট ফাইলে, তারপর `python make.py`।
 ফাইল সাজানো ক্রমে (নামের সংখ্যা) জোড়া লাগে; প্রতিটি ফাইল একটাই কাজ করে।
