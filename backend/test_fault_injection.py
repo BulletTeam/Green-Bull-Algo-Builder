@@ -1,0 +1,162 @@
+"""Fault-injection acceptance (GB-16-13): safe actions, bounded retries, no order
+duplication, permissions and admin-visible outcomes. Fixture/offline only."""
+import io
+import json
+import sys
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gb_backend.execution.order_intents import reduce_execution_transition
+from gb_backend.reliability import guardian, heartbeat, playbooks as pb, watchdog
+from gb_backend.reliability.stress import evaluate
+
+
+def ctx(**kw):
+    base = dict(dependencies={"db": True}, data_integrity_ok=True, owner="u1",
+                lease_owner="u1", lease_expires_at=10_000.0)
+    base.update(kw)
+    return base
+
+
+def runner(**kw):
+    return pb.PlaybookRunner(clock=lambda: 100.0, **kw)
+
+
+def order(state="accepted", qty=0):
+    intent = SimpleNamespace(quantity=10, side="buy", limit_price="100")
+    return dict(state=state, filled_quantity=qty, filled_notional=0, intent=intent, version=1)
+
+
+def ev(kind, quantity=None, price=None):
+    return SimpleNamespace(kind=kind, quantity=quantity, price=price)
+
+
+class FaultInjection(unittest.TestCase):
+    def test_crashed_worker_restarts_are_bounded(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = watchdog.supervise([sys.executable, "-c", "import sys; sys.exit(3)"],
+                                      restart_budget=2, wait_seconds=0, stop=Event())
+        events = [json.loads(l) for l in out.getvalue().splitlines() if l.startswith("{")]
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(e["event"] == "guardian_restart" for e in events), 2)
+
+    def test_clean_exit_is_not_restarted(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = watchdog.supervise([sys.executable, "-c", "pass"], restart_budget=3,
+                                      wait_seconds=0, stop=Event())
+        self.assertEqual(code, 0)
+        self.assertNotIn("guardian_restart", out.getvalue())
+
+    def test_database_outage_is_critical_without_raw_error(self):
+        class Pool:
+            def transaction(self):
+                raise RuntimeError("password=hunter2")
+        r = guardian.db_probe(Pool())
+        self.assertEqual(r["state"], "critical")
+        self.assertNotIn("hunter2", json.dumps(r))
+        self.assertEqual(guardian.db_probe(None)["state"], "unavailable")
+
+    def test_disk_pressure_is_critical(self):
+        with patch.object(guardian.shutil, "disk_usage", return_value=(100 * 1024**3, 0, 100 * 1024**2)):
+            self.assertEqual(guardian.disk_probe("/")["state"], "critical")
+        with patch.object(guardian.shutil, "disk_usage", side_effect=OSError):
+            self.assertEqual(guardian.disk_probe("/")["state"], "unavailable")
+
+    def test_stale_feed_gap_is_never_execution_eligible(self):
+        def bar(i):
+            return dict(start_ms=1_800_000_000_000 + i * 60000, open="100", close="100",
+                        high="100", low="100", source="fixture", segment="nse_cm", token="1")
+        r = evaluate([bar(0), bar(1), bar(5)])
+        self.assertFalse(r["coverage_verified"])
+        self.assertFalse(r["execution_eligible"])
+
+    def test_supervisor_death_heartbeat_goes_stale_then_missing(self):
+        with TemporaryDirectory() as d:
+            self.assertEqual(heartbeat.inspect_heartbeat(Path(d) / "none")["state"], "unavailable")
+            heartbeat.write_heartbeat(Path(d), interval=15, phase="sampling")
+            live = heartbeat.inspect_heartbeat(Path(d))
+            self.assertEqual(live["state"], "observed")
+            dead = heartbeat.inspect_heartbeat(Path(d), now=time.time() + 3600,
+                                               monotonic_now=time.monotonic() + 3600)
+            self.assertEqual(dead["state"], "stale")
+
+    def test_duplicate_fill_event_cannot_duplicate_order_effect(self):
+        done = reduce_execution_transition(order(), ev("fill", 10, "100"))
+        self.assertEqual((done["state"], done["filled_quantity"]), ("filled", 10))
+        with self.assertRaises(ValueError):
+            reduce_execution_transition(done, ev("fill", 10, "100"))
+
+    def test_unknown_order_after_timeout_needs_reconciliation(self):
+        unknown = reduce_execution_transition(order(), ev("unknown"))
+        self.assertEqual(unknown["state"], "unknown")
+        with self.assertRaises(ValueError):          # a blind fill on an unknown order
+            reduce_execution_transition(unknown, ev("fill", 10, "100"))
+        with self.assertRaises(ValueError):          # overfill during reconciliation
+            reduce_execution_transition(unknown, ev("reconcile_fill", 11, "100"))
+        ok = reduce_execution_transition(unknown, ev("confirm_open"))
+        self.assertEqual(ok["state"], "accepted")
+
+    def test_no_playbook_can_touch_orders_or_strategies(self):
+        for name in pb.APPROVED:
+            for bad in ("order", "strategy_edit", "credential", "live"):
+                self.assertNotIn(bad, name)
+        with self.assertRaises(ValueError):
+            pb.Playbook("place_order", lambda t, c: None, health=lambda *a: True)
+
+    def test_token_expiry_and_broker_timeout_bounded_then_escalated(self):
+        calls = []
+        r = runner()
+        r.register(pb.Playbook("reconnect_feed", lambda t, c: calls.append(t),
+                               health=lambda *a: False, retry_budget=2))
+        out = r.run("reconnect_feed", "feed1", ctx())
+        self.assertEqual((out["outcome"], out["attempts"], len(calls)), ("escalated", 3, 3))
+
+    def test_blocked_scheduler_expired_lease_is_isolated_not_forced(self):
+        calls = []
+        r = runner()
+        r.register(pb.Playbook("retry_idempotent_job", lambda t, c: calls.append(t),
+                               health=lambda *a: True))
+        out = r.run("retry_idempotent_job", "job1", ctx(lease_expires_at=50.0))
+        self.assertEqual(out["outcome"], "isolated")
+        self.assertIn("lease_invalid", out["failed"])
+        self.assertEqual(calls, [])
+
+    def test_failed_recovery_is_visible_to_admin_audit(self):
+        r = runner()
+        r.register(pb.Playbook("restart_worker", lambda t, c: None, health=lambda *a: False,
+                               retry_budget=0))
+        r.run("restart_worker", "w1", ctx())
+        last = r.audit[-1]
+        self.assertEqual((last["playbook"], last["target"], last["outcome"]),
+                         ("restart_worker", "w1", "escalated"))
+
+    def test_admin_can_disable_playbook_and_change_is_audited(self):
+        r = runner()
+        calls = []
+        r.register(pb.Playbook("invalidate_cache", lambda t, c: calls.append(t), health=lambda *a: True))
+        r.set_disabled("invalidate_cache", True, "owner1")
+        self.assertEqual(r.run("invalidate_cache", "c", ctx())["outcome"], "disabled")
+        self.assertEqual(calls, [])
+        self.assertEqual(r.audit[0]["actor"], "owner1")
+
+    def test_duplicate_concurrent_recovery_of_same_target_rejected(self):
+        inner = {}
+        r = runner()
+
+        def act(t, c):
+            inner["second"] = r.run("recover_checkpoint", t, ctx())
+        r.register(pb.Playbook("recover_checkpoint", act, health=lambda *a: True))
+        self.assertEqual(r.run("recover_checkpoint", "run1", ctx())["outcome"], "recovered")
+        self.assertEqual(inner["second"]["outcome"], "busy")
+
+
+if __name__ == "__main__":
+    unittest.main()
