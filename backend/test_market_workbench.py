@@ -54,6 +54,25 @@ class MarketWorkbenchTests(unittest.TestCase):
                 self.assertIsNone(band['median'])
                 self.assertIsNotNone(band['reason'])
 
+    def test_valuation_band_counts_exclude_every_ambiguous_same_instant_report(self):
+        from gb_backend.ai.research_evidence import canonical
+
+        facts=[dict(dataset='info',metric='pe',value=str(v),source='yahoo',
+                    observed_at=f'2025-01-0{i+1}T12:00:00+05:30',published_day=None,
+                    period='2024-12-31',version='a'*64,unit='ratio')
+               for i,v in enumerate([10,20,30,40,50,0,-7])]
+        # A conflicting collection of the same instant cannot be averaged or
+        # resolved by input order, even when a distinct UTC offset is used.
+        facts.append(dict(facts[4],observed_at='2025-01-05T06:30:00Z',value='999',version='b'*64))
+        report=financial_history([],facts)
+        band=report['bands'][0]
+        self.assertEqual((band['low'],band['median'],band['high']),('17.50000000','25.00000000','32.50000000'))
+        self.assertEqual((band['observations'],band['comparable_observations'],band['positive_observations']),(8,6,4))
+        self.assertIsNone(band['reason'])
+        self.assertEqual(financial_history([],list(reversed(facts)))['bands'][0],band)
+        self.assertEqual(report['evidence_sha256'],canonical({k:v for k,v in report.items() if k!='evidence_sha256'})[1])
+        self.assertFalse(report['execution_eligible'])
+
     def test_financial_asof_cutoff(self):
         from gb_backend.database.financial_facts import financial_cutoff,latest_facts,research_history
         from unittest.mock import MagicMock
