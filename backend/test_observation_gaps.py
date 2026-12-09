@@ -1,5 +1,5 @@
 import unittest
-from observation_gaps import ObservationGaps
+from observation_gaps import ObservationGaps, classify_reviewed_gap
 
 T = 1796200000000
 
@@ -28,6 +28,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows[0]['unobserved_buckets'],0)
         self.assertTrue(rows[1]['clock_regression'])
         self.assertIsNone(rows[1]['unobserved_buckets'])
+
+    def test_unrecoverable_reconnect_never_exposes_reversed_window(self):
+        for next_stamp in (T-1,T,T+1000):
+            with self.subTest(stamp=next_stamp):
+                gap=ObservationGaps(1000)
+                gap.observe(1,T)
+                row=gap.observe(2,next_stamp)
+                self.assertIsNone(row["start_ms"])
+                self.assertIsNone(row["end_ms"])
+
+    def test_contradictory_reviewed_session_cannot_claim_coverage(self):
+        for calendar in ({"status":"closed","spans":[[555,560]]},
+                         {"status":"open","spans":[]}):
+            for unit in ("minute","session"):
+                with self.subTest(calendar=calendar,unit=unit),self.assertRaisesRegex(ValueError,"invalid reviewed session spans"):
+                    classify_reviewed_gap(calendar,[],unit=unit)
 
     def test_bounded_copy(self):
         g = ObservationGaps(1000,limit=2)
