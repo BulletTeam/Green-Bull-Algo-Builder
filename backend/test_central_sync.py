@@ -25,6 +25,32 @@ class Tests(unittest.TestCase):
         p=self.home/'dhan_access_token.txt'; p.write_text('fake'); p.chmod(0o644)
         self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
         p.chmod(0o600); self.assertEqual(m.environment(self.home,{})['DHAN_ACCESS_TOKEN'],'fake')
+    def test_token_symlink_and_oversized_file_not_read(self):
+        target=self.home/'target';target.write_text('fixture');target.chmod(0o600)
+        token=self.home/'dhan_access_token.txt';token.symlink_to(target)
+        self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
+        token.unlink();token.write_text('x'*8193);token.chmod(0o600)
+        self.assertNotIn('DHAN_ACCESS_TOKEN',m.environment(self.home,{}))
+
+    def test_journal_atomic_write_and_symlink_refusal(self):
+        target=self.home/'target';target.write_text('untouched')
+        self.path.symlink_to(target)
+        with self.assertRaises(PermissionError):m.save(self.path,{})
+        self.assertEqual(target.read_text(),'untouched')
+        self.path.unlink()
+        m.save(self.path,{'universe':dict(at=100,status='failed')})
+        self.assertEqual(self.path.stat().st_mode&0o777,0o600)
+        self.assertEqual(json.loads(self.path.read_text())['universe']['status'],'failed')
+
+    def test_journal_failure_keeps_previous_scheduler_state(self):
+        state={}
+        with patch.object(m,'save',side_effect=OSError('fixture')):
+            with self.assertRaises(OSError):
+                m.cycle(self.plan(),state,self.path,lambda *a:'exited_zero',lambda:100000)
+        self.assertEqual(state,{})
+        m.cycle(self.plan(),state,self.path,lambda *a:'unknown',lambda:100000)
+        self.assertEqual(state['universe']['status'],'failed')
+
     def test_dependencies(self):
         state={}; calls=[]
         def run(args,timeout):
@@ -77,5 +103,63 @@ class SourceHealthTests(unittest.TestCase):
             self.assertTrue(sync.source_health(home,now=now,env={})['paused'])
             (home/'central_sync_state.json').write_text('bad')
             self.assertEqual(sync.source_health(home,now=now,env={})['journal_state'],'unavailable')
+
+
+
+class LiveRecoveryWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.home=Path(self.tmp.name)
+        self.marker=self.home/'.live_market_capture.enabled'
+        self.token=self.home/'upstox_token.txt'
+        self.token.write_text('fixture');self.token.chmod(0o600)
+    def tearDown(self):self.tmp.cleanup()
+    def enable(self):
+        self.marker.write_text(json.dumps(dict(version=1,provider='upstox',shared_market_data_authorized=True)))
+        self.marker.chmod(0o600)
+
+    def test_disabled_and_private_opt_in(self):
+        self.assertFalse(m.live_recovery_enabled(self.home))
+        self.enable()
+        self.assertTrue(m.live_recovery_enabled(self.home))
+        self.marker.chmod(0o644)
+        self.assertFalse(m.live_recovery_enabled(self.home))
+        self.enable()
+        self.token.chmod(0o644)
+        self.assertFalse(m.live_recovery_enabled(self.home))
+
+    def test_rate_limit_global_wait_and_journal(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        pool=Mock()
+        repair=Mock(return_value=dict(state='rate_limited',requested=2,recovered=0,pending=2))
+        wait=Mock(return_value=True)
+        with patch.object(m,'ingestion_guard',return_value=None):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=lambda:pool,repair=repair,wait=wait,clock=lambda:100)
+        repair.assert_called_once()
+        wait.assert_called_once_with(60)
+        pool.dispose.assert_called_once()
+        state=m.live_recovery_status(self.home,100)
+        self.assertEqual(state['state'],'rate_limited')
+        self.assertEqual(state['pending'],2)
+        self.assertEqual(m.live_recovery_status(self.home,300)['state'],'stale')
+
+    def test_pause_storage_prevents_pool_and_request(self):
+        from threading import Event
+        from unittest.mock import Mock
+        self.enable()
+        factory=Mock();repair=Mock();wait=Mock(return_value=True)
+        with patch.object(m,'ingestion_guard',return_value='low_storage'):
+            m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=factory,repair=repair,wait=wait,clock=lambda:100)
+        factory.assert_not_called();repair.assert_not_called()
+        self.assertEqual(m.live_recovery_status(self.home,100)['state'],'low_storage')
+
+    def test_no_marker_no_provider(self):
+        from threading import Event
+        from unittest.mock import Mock
+        factory=Mock();repair=Mock()
+        m.live_recovery_worker(self.home,5_000_000_000,Event(),pool_factory=factory,repair=repair)
+        factory.assert_not_called();repair.assert_not_called()
 
 if __name__=='__main__': unittest.main()
