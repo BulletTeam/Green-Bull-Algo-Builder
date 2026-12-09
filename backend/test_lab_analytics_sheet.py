@@ -275,3 +275,42 @@ class ExtendedScenarioTests(TestCase):
         self.assertFalse(out["execution_eligible"])
         with self.assertRaises(ValueError):
             scenario_compare("options",[],draft,dict(self.a,option_overrides=[dict(leg=1,strike=26100)]))
+
+
+class ContextGenerationTests(TestCase):
+    def test_shared_context_pinned_group_revision_and_lab_isolation(self):
+        from uuid import UUID
+        from gb_backend.ai.lab_analytics import context_snapshot,accepts_context_result
+        def uid(i):return str(UUID(int=i))
+        def selection(symbol):return dict(members=[dict(exchange="NSE",symbol=symbol,weight="1")],strategy=None)
+        def panel(i,tool,**kw):return dict(id=uid(i),tool=tool,wide=False,note="",**kw)
+        lab=dict(id=uid(1),name="Lab",kind="stock",**selection("ABC"),
+                 groups=[dict(id=uid(4),name="Linked",context=selection("XYZ"))],
+                 panels=[panel(10,"chart"),panel(11,"metrics"),panel(12,"chart",context=selection("PIN")),
+                         panel(13,"chart",group_id=uid(4)),panel(14,"notes")])
+        other=dict(id=uid(2),name="Other",kind="stock",**selection("ABC"),panels=[panel(10,"chart")])
+        layout=dict(active=uid(1),labs=[lab,other])
+        def snap(rev=1,lid=1,owner=99,stamp="2026-12-01T10:00:00+05:30"):
+            return context_snapshot(layout,owner_id=uid(owner),lab_id=uid(lid),revision=rev,timeframe="1m",as_of=stamp)
+        a=snap()
+        p=a["panels"]
+        self.assertEqual(p[uid(10)]["subscription"],p[uid(11)]["subscription"])
+        self.assertEqual(p[uid(10)]["scope"]["as_of"],"2026-12-01T04:30:00+00:00")
+        self.assertEqual(p[uid(12)]["scope"]["selection"]["members"][0]["symbol"],"PIN")
+        self.assertEqual(p[uid(13)]["scope"]["selection"]["members"][0]["symbol"],"XYZ")
+        self.assertEqual(p[uid(14)]["state"],"not_subscribed")
+        self.assertNotEqual(p[uid(10)]["subscription"],snap(lid=2)["panels"][uid(10)]["subscription"])
+        self.assertNotEqual(p[uid(10)]["subscription"],snap(owner=98)["panels"][uid(10)]["subscription"])
+        self.assertTrue(accepts_context_result(a,uid(10),p[uid(10)]["ticket"]))
+        self.assertFalse(accepts_context_result(snap(rev=2),uid(10),p[uid(10)]["ticket"]))
+        self.assertEqual(p[uid(10)]["subscription"],snap(rev=2)["panels"][uid(10)]["subscription"])
+        lab["members"][0]["symbol"]="NEW"
+        b=snap(rev=3)["panels"]
+        self.assertEqual(b[uid(10)]["scope"]["selection"]["members"][0]["symbol"],"NEW")
+        self.assertEqual(p[uid(10)]["scope"]["selection"]["members"][0]["symbol"],"ABC")
+        self.assertEqual(b[uid(12)]["subscription"],p[uid(12)]["subscription"])
+        self.assertEqual(b[uid(13)]["subscription"],p[uid(13)]["subscription"])
+        lab["members"]=[]
+        self.assertEqual(snap(rev=4)["panels"][uid(10)]["state"],"missing_members")
+        with self.assertRaises(ValueError):snap(stamp="2026-12-01T10:00:00")
+        with self.assertRaises(ValueError):snap(lid=3)
