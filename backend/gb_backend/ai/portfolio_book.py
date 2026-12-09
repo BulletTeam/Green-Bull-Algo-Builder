@@ -93,8 +93,8 @@ def validated_close_history(result,member):
     """Exact selected identity and strictly ordered stored price observations."""
     if (not isinstance(result,dict) or result.get("exchange")!=member["exchange"]
             or result.get("symbol")!=member["symbol"]
-            or result.get("live") not in (None,False)
-            or result.get("execution_eligible") not in (None,False)):
+            or any(result.get(k) is not None and result.get(k) is not False
+                   for k in ("live","execution_eligible"))):
         raise ValueError("portfolio price evidence scope mismatch")
     bars=result.get("bars")
     if not isinstance(bars,list) or len(bars)>MAX_BARS:
@@ -103,7 +103,12 @@ def validated_close_history(result,member):
     for bar in bars:
         try:
             day=bar["day"];parsed=date.fromisoformat(day)
-            value=Decimal(str(bar["close"]))
+            raw=bar["close"]
+            if type(raw) not in (str,int,float,Decimal):raise ValueError("invalid price type")
+            raw=str(raw)
+            if len(raw)>64 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?",raw):
+                raise ValueError("invalid price representation")
+            value=Decimal(raw)
         except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
             raise ValueError("invalid stored price evidence") from exc
         if (parsed.isoformat()!=day or (last is not None and day<=last)
@@ -111,6 +116,18 @@ def validated_close_history(result,member):
             raise ValueError("invalid stored price evidence")
         out[day]=value;last=day
     return out
+
+
+def interval_coverage(days):
+    """Calendar durations of observed intervals, never inferred trading sessions."""
+    parsed=[date.fromisoformat(d) for d in days]
+    gaps=[(b-a).days for a,b in zip(parsed,parsed[1:])]
+    if any(g<=0 for g in gaps):raise ValueError("invalid observation chronology")
+    return dict(first_day=days[0] if days else None,last_day=days[-1] if days else None,
+                observed_intervals=len(gaps),elapsed_calendar_days=sum(gaps) if gaps else None,
+                shortest_calendar_days=min(gaps) if gaps else None,
+                longest_calendar_days=max(gaps) if gaps else None,
+                equal_duration=len(set(gaps))==1 if gaps else None)
 
 
 def imported_book(evidence):
