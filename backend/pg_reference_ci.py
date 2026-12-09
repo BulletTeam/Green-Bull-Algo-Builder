@@ -132,6 +132,74 @@ def exercise_reference(pools,root):
             assert c.post("/api/auth/logout",json={}).status_code==200
     print("MARKET REFERENCE PASS: immutable calendar/actions/membership, actual gap classification, receipts and owner-only reads",flush=True)
     exercise_universe_identity(pools)
+    exercise_live_minute_recovery(pools)
+
+
+def exercise_live_minute_recovery(pools):
+    """Real disposable PG: exact gaps, lease fencing and partial repair commits."""
+    from contextlib import contextmanager
+    from zoneinfo import ZoneInfo
+    from gap_recovery import enqueue_live_gaps,claim_live_gaps,settle_live_repair
+    from gb_backend.database.pg_market import instrument
+    ingest,reader=pools['ingest'],pools['reader']
+    iid=instrument(ISIN_A,'FIXTUREA')['instrument_id']
+    day=dt.date.fromisoformat(DAY)
+    first=dt.datetime.combine(day,dt.time(9,15),ZoneInfo('Asia/Kolkata'))
+    second=first+dt.timedelta(minutes=1)
+    key='NSE_EQ|'+ISIN_A
+    evidence='a'*64
+    with reader.transaction() as c:
+        assert c.execute(text('SELECT count(*) FROM gb_market.minute_observations')).scalar_one()==0
+    for pool,sql in ((reader,'DELETE FROM gb_market.minute_gap_queue WHERE false'),
+                     (ingest,'DELETE FROM gb_market.minute_observations WHERE false'),
+                     (ingest,'UPDATE gb_market.minute_observations SET close=1 WHERE false')):
+        try:
+            with pool.transaction() as c:c.execute(text(sql))
+        except DBAPIError as exc:assert exc.orig.sqlstate in ('42501','25006')
+        else:raise AssertionError('unexpected minute evidence mutation privilege')
+    with ingest.transaction() as conn:
+        outer=conn.begin_nested()
+        class FixturePool:
+            @contextmanager
+            def transaction(self):
+                with conn.begin_nested():
+                    yield conn
+        scoped=FixturePool()
+        def run(sql,**params):return conn.execute(text(sql),params)
+        try:
+            run("""INSERT INTO gb_market.minute_instrument_terms(instrument_id,segment,kind,identity_digest)
+                 VALUES(CAST(:iid AS uuid),'NSE_EQ','equity',:digest)""",iid=iid,digest=evidence)
+            run("""INSERT INTO gb_market.minute_source_mapping(instrument_id,segment,trade_day,provider,source_key,mapping_digest)
+                 VALUES(CAST(:iid AS uuid),'NSE_EQ',:day,'upstox',:key,:digest)""",iid=iid,day=day,key=key,digest=evidence)
+            # The actual connection transaction clock is used for deterministic receipt chronology.
+            now=run('SELECT now()').scalar_one()
+            assert enqueue_live_gaps(scoped,iid,'NSE_EQ',day,[first,second],evidence,now=now)==2
+            assert enqueue_live_gaps(scoped,iid,'NSE_EQ',day,[first,second],evidence,now=now)==0
+            try:
+                enqueue_live_gaps(scoped,iid,'NSE_EQ',day,[first-dt.timedelta(minutes=1)],evidence,now=now)
+            except DBAPIError:pass
+            else:raise AssertionError('out-of-session gap accepted')
+            claim=claim_live_gaps(scoped,'upstox',day)
+            assert claim and set(claim['slots'])=={first,second}
+            assert claim_live_gaps(scoped,'upstox',day) is None
+            raw=[[first.isoformat(),100,101,99,100,12,0]]
+            assert settle_live_repair(scoped,claim,raw,now)==dict(requested=2,recovered=1,pending=1)
+            check_failure(lambda:settle_live_repair(scoped,claim,raw,now))
+            assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==1
+            states=run("SELECT state FROM gb_market.minute_gap_queue WHERE instrument_id=CAST(:iid AS uuid) ORDER BY minute_start",iid=iid).scalars().all()
+            assert states==['recovered','unavailable'],states
+            assert run("SELECT count(*) FROM gb_market.minute_gap_attempts WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==2
+            assert claim_live_gaps(scoped,'upstox',day) is None
+            run("UPDATE gb_market.minute_gap_queue SET next_at=now() WHERE instrument_id=CAST(:iid AS uuid) AND state='unavailable'",iid=iid)
+            retry=claim_live_gaps(scoped,'upstox',day)
+            assert retry and set(retry['slots'])=={second}
+            assert retry['lease_token']!=claim['lease_token']
+            assert settle_live_repair(scoped,retry,[],now,outcome='rate_limited')==dict(requested=1,recovered=0,pending=1)
+            assert run("SELECT count(*) FROM gb_market.minute_observations WHERE instrument_id=CAST(:iid AS uuid)",iid=iid).scalar_one()==1
+        finally:
+            outer.rollback()
+    print('LIVE MINUTE RECOVERY PASS: real PG queue, exact source, leases, partial and rate-limited evidence',flush=True)
+
 
 
 def exercise_universe_snapshot(pools,root):
@@ -528,7 +596,8 @@ def exercise_universe_identity(pools):
         raw=plans.canonical(rows).encode()
         return store.universe_snapshot_plan(rows,day+'T18:00:00+05:30',sha256(raw).hexdigest())
     with reader.transaction() as c:
-        assert c.execute(text('SELECT version_num FROM public.alembic_version')).scalar_one()=='market_011'
+        from pg_migrate import HEADS
+        assert c.execute(text('SELECT version_num FROM public.alembic_version')).scalar_one()==HEADS['market']
         for table in ('instrument_symbol_history','instrument_listing_intervals','instrument_exchange_metadata'):
             assert c.execute(text('SELECT count(*) FROM gb_market.'+table)).scalar_one()==0
     for sql in ('UPDATE gb_market.instrument_symbol_history SET valid_to=NULL WHERE false',
