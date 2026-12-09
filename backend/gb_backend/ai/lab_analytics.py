@@ -399,9 +399,110 @@ def _scenario_receipt(result, source_as_of):
     return result
 
 
+def _option_branch(base, assumptions):
+    """Apply explicitly hypothetical strike/size edits; never reuse changed identity."""
+    changed=deepcopy(base)
+    changed["spot"]*=1+number(assumptions["spot_shift_pct"],-90,200)/100
+    changed["rate_pct"]+=number(assumptions["rate_shift_pp"],-20,20)
+    changed["valuation_day"]=(date.fromisoformat(base["valuation_day"])+
+                              timedelta(days=assumptions["elapsed_days"])).isoformat()
+    for leg in changed["legs"]:
+        leg["iv_pct"]+=number(assumptions["iv_shift_pp"],-100,100)
+    overrides=assumptions.get("option_overrides",[])
+    if not isinstance(overrides,list) or len(overrides)>len(changed["legs"]):
+        raise ValueError("invalid option overrides")
+    seen=set()
+    for override in overrides:
+        if (not isinstance(override,dict) or "leg" not in override or
+                not set(override)-{"leg"} or set(override)-{"leg","strike","quantity","entry"}):
+            raise ValueError("invalid option override")
+        idx=override["leg"]
+        if type(idx) is not int or not 1<=idx<=len(changed["legs"]) or idx in seen:
+            raise ValueError("invalid or duplicate leg override")
+        seen.add(idx)
+        leg=changed["legs"][idx-1]
+        if "strike" in override and number(override["strike"],.01,10000000)!=leg["strike"]:
+            if "entry" not in override:
+                raise ValueError("changed strike requires explicit hypothetical entry premium")
+            leg["strike"]=override["strike"]
+            leg["exchange_token"]=None
+        for field in ("quantity","entry"):
+            if field in override:
+                leg[field]=override[field]
+    return validate_draft(changed)
+
+
+def _equity_branch(selected, shift, inputs):
+    """EPS × multiple is an explicit valuation scenario, not a price prediction."""
+    allowed={"eps","pe","volume","earnings_shift_pct","multiple_shift_pct","volume_shift_pct"}
+    if not isinstance(inputs,dict) or set(inputs)-allowed or len(selected)!=1:
+        raise ValueError("equity valuation scenario requires exactly one selected instrument")
+    eps=number(inputs["eps"],.000001,10000000) if "eps" in inputs else None
+    pe=number(inputs["pe"],.000001,10000000) if "pe" in inputs else None
+    volume=number(inputs["volume"],0,1000000000000) if "volume" in inputs else None
+    es=number(inputs.get("earnings_shift_pct",0),-90,200)
+    vs=number(inputs.get("multiple_shift_pct",0),-90,200)
+    vol_shift=number(inputs.get("volume_shift_pct",0),-100,1000)
+    if (es or vs) and (eps is None or pe is None):
+        raise ValueError("earnings and valuation shocks require explicit positive EPS and PE")
+    if vol_shift and volume is None:
+        raise ValueError("volume shock requires explicit baseline volume")
+    if shift and (es or vs):
+        raise ValueError("direct price shock and valuation-derived price shock cannot be combined")
+    before=eps*pe if eps is not None and pe is not None else None
+    after_eps=eps*(1+es/100) if eps is not None else None
+    after_pe=pe*(1+vs/100) if pe is not None else None
+    change=100*((1+es/100)*(1+vs/100)-1) if (es or vs) else shift
+    return dict(before_return_pct=0,after_return_pct=round(change,8),delta_return_pct=round(change,8),
+                valuation=dict(baseline_eps=eps,scenario_eps=after_eps,baseline_pe=pe,scenario_pe=after_pe,
+                               baseline_model_price=before,scenario_model_price=before*(1+change/100) if before is not None else None,
+                               baseline_volume=volume,scenario_volume=volume*(1+vol_shift/100) if volume is not None else None,
+                               source="user_assumptions",currency="INR",volume_unit="units",
+                               price_method="EPS times PE" if es or vs else "explicit price shock",
+                               volume_affects_price=False),
+                method="Positive EPS and PE valuation model or direct price shock; volume is independent, not causal; no forecast.")
+
+
+def _portfolio_branch(selected, shift, inputs):
+    allowed={"member_shocks","member_weights","cash_weight_pct","cash_shock_pct"}
+    if not isinstance(inputs,dict) or set(inputs)-allowed:
+        raise ValueError("invalid portfolio scenario inputs")
+    keys=[m["exchange"]+":"+m["symbol"] for m in selected]
+    shocks=inputs.get("member_shocks",{})
+    weights=inputs.get("member_weights",{})
+    if (not isinstance(shocks,dict) or set(shocks)-set(keys) or
+            not isinstance(weights,dict) or set(weights)-set(keys)):
+        raise ValueError("scenario member outside selected portfolio")
+    cash=Decimal(str(number(inputs.get("cash_weight_pct",0),0,100)))/100
+    cash_shock=Decimal(str(number(inputs.get("cash_shock_pct",0),-100,200)))
+    with localcontext() as ctx:
+        ctx.prec=40
+        w=[Decimal(str(number(weights[k],0,100))) if k in weights else Decimal(m["weight"])
+           for k,m in zip(keys,selected)]
+        total=sum(w)
+        if total==0 and cash!=1:
+            raise ValueError("noncash allocation requires positive member weight")
+        parts=[]
+        for key,weight in zip(keys,w):
+            fraction=weight/total*(1-cash) if total else Decimal(0)
+            shock=Decimal(str(number(shocks.get(key,shift),-90,200)))
+            parts.append(dict(instrument=key,weight_pct=float(fraction*100),shock_pct=float(shock),
+                              contribution_pp=float(fraction*shock)))
+        parts.append(dict(instrument="CASH",weight_pct=float(cash*100),shock_pct=float(cash_shock),
+                          contribution_pp=float(cash*cash_shock)))
+        change=sum(p["contribution_pp"] for p in parts)
+    return dict(before_return_pct=0,after_return_pct=round(change,8),delta_return_pct=round(change,8),
+                contributions=parts,rebalance="none; hypothetical initial allocation only",
+                correlation_state="unavailable_without_synchronized_return_or_covariance_inputs",
+                method="Independent instantaneous member shocks and explicit cash weight; no actual portfolio changes, correlation forecast or rebalancing.")
+
+
 def scenario_compare(kind, members, draft, assumptions, engine=None, *, source_as_of=None):
     """Explicit bounded what-if; independent of the master selection."""
-    if kind not in ("stock","portfolio","options") or not isinstance(assumptions,dict) or set(assumptions)!={"spot_shift_pct","iv_shift_pp","elapsed_days","rate_shift_pp","cost"}:
+    required={"spot_shift_pct","iv_shift_pp","elapsed_days","rate_shift_pp","cost"}
+    extra={"option_overrides"} if kind=="options" else {"equity_inputs"} if kind=="stock" else {"portfolio_inputs"}
+    if (kind not in ("stock","portfolio","options") or not isinstance(assumptions,dict)
+            or not required<=set(assumptions) or set(assumptions)-required-extra):
         raise ValueError("invalid scenario fields")
     shift=number(assumptions["spot_shift_pct"],-90,200)
     iv=number(assumptions["iv_shift_pp"],-100,100)
@@ -412,25 +513,35 @@ def scenario_compare(kind, members, draft, assumptions, engine=None, *, source_a
     if kind=="options":
         base=validate_draft(draft)
         if members or not base["legs"]:raise ValueError("select option legs")
-        changed=deepcopy(base);changed["spot"]*=1+shift/100;changed["rate_pct"]+=rate
-        changed["valuation_day"]=(date.fromisoformat(base["valuation_day"])+timedelta(days=elapsed)).isoformat()
-        for leg in changed["legs"]:leg["iv_pct"]+=iv
-        changed=validate_draft(changed)
+        changed=_option_branch(base,assumptions)
         old,new=model(base,engine),model(changed,engine)
         before,after=old["model_pnl"],new["model_pnl"]-cost
+        waterfall=[dict(leg=i+1,before_pnl=a["model_pnl"],after_pnl=b["model_pnl"],
+                        delta_pnl=round(b["model_pnl"]-a["model_pnl"],4),
+                        before_quantity=a["quantity"],after_quantity=b["quantity"],
+                        before_strike=a["strike"],after_strike=b["strike"])
+                   for i,(a,b) in enumerate(zip(old["legs"],new["legs"]))]
+        waterfall.append(dict(leg=None,component="scenario_cost",delta_pnl=-cost))
         return _scenario_receipt(dict(kind=kind,baseline=base,scenario=changed,assumptions=assumptions,
                     before_pnl=before,after_pnl=round(after,4),delta_pnl=round(after-before,4),
-                    before_greeks=old["greeks"],after_greeks=new["greeks"],
-                    method="Existing European model; scenario costs only; no quotes, fills or trade.",
+                    before_greeks=old["greeks"],after_greeks=new["greeks"],waterfall=waterfall,
+                    sensitivity=dict(spot=new["curve"],iv=new["iv_scenarios"],time=new["time_scenarios"],
+                                     cost_included=False),
+                    method="Existing European model; altered legs are hypothetical positions at explicit entry assumptions, not trades; scenario costs only; no quotes, fills or forecast.",
                     live=False,execution_eligible=False),source_as_of)
     from .lab_layout import selection
     selected,_=selection(kind,members,None)
     if draft is not None or not selected or iv or elapsed or rate or cost:
-        raise ValueError("equity scenario supports only explicit uniform price shock; use capital stress for INR")
+        raise ValueError("equity scenario supports price shocks only; use capital stress for INR")
+    result=dict(before_return_pct=0,after_return_pct=shift,delta_return_pct=shift,
+                method="Fixed initial research weights; uniform instantaneous price shock; no trades or actual holdings.")
+    if "equity_inputs" in assumptions:
+        result=_equity_branch(selected,shift,assumptions["equity_inputs"])
+    if "portfolio_inputs" in assumptions:
+        result=_portfolio_branch(selected,shift,assumptions["portfolio_inputs"])
     return _scenario_receipt(dict(kind=kind,baseline=deepcopy(selected),scenario=deepcopy(selected),assumptions=assumptions,
-                before_return_pct=0,after_return_pct=shift,delta_return_pct=shift,
-                method="Fixed initial research weights; uniform instantaneous price shock; no trades or actual holdings.",
-                live=False,execution_eligible=False),source_as_of)
+                                  **result,live=False,execution_eligible=False),source_as_of)
+
 
 def _aligned_histories(members,results):
     """Never zip different instrument identities or silently discard missing members.
