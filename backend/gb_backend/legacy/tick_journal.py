@@ -16,7 +16,7 @@ FIELDS = frozenset(('source','segment','index','token','value','ltp','last_trade
     'exchange_update_time_raw','bids','asks'))
 
 
-def _normalize(row):
+def _normalize(row,*,now):
     if not isinstance(row,dict) or set(row)-FIELDS:
         raise ValueError('invalid_tick_fields')
     if row.get('segment') not in SEGMENTS or row.get('execution_eligible') is not False:
@@ -30,7 +30,8 @@ def _normalize(row):
     if not isinstance(stamp,str) or len(stamp)>64:
         raise ValueError('invalid_receipt_time')
     try:
-        if datetime.fromisoformat(stamp).utcoffset() is None:raise ValueError('invalid_receipt_time')
+        received=datetime.fromisoformat(stamp)
+        if received.utcoffset() is None or received>now:raise ValueError('invalid_receipt_time')
     except (ValueError,OverflowError):raise ValueError('invalid_receipt_time') from None
     price=row.get('ltp',row.get('value'))
     try:
@@ -55,7 +56,7 @@ def _normalize(row):
                 except InvalidOperation:raise ValueError('invalid_depth') from None
         elif type(value) not in (str,int,bool) or isinstance(value,str) and len(value)>128:
             raise ValueError('invalid_tick_field')
-    return {**row,'source':'kotak_native_batch','continuity_verified':False,'execution_eligible':False}
+    return {**row,'source':'kotak_native_batch','continuity_verified':False,'execution_eligible':False},received
 
 
 class TickJournal:
@@ -73,6 +74,7 @@ class TickJournal:
         self.count=0
         self.attempt=None
         self.state='idle'
+        self._last_received=None
         try:
             self.db.execute('CREATE TABLE events (seq INTEGER PRIMARY KEY, attempt INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
             self.db.commit()
@@ -101,8 +103,21 @@ class TickJournal:
 
     def ticks(self,rows):
         if self.state!='authenticated':raise ValueError('feed_not_authenticated')
-        if not isinstance(rows,list) or len(rows)>MAX_BATCH:raise ValueError('invalid_tick_batch')
-        self._write(self.attempt,'tick',[_normalize(row) for row in rows])
+        if not isinstance(rows,list) or not 1<=len(rows)<=MAX_BATCH:
+            raise ValueError('invalid_tick_batch')
+        # Compare actual receipt instants, not raw exchange timestamps or
+        # local sequence numbers. Equal batch timestamps are legitimate.
+        now=datetime.now(timezone.utc)
+        previous=self._last_received
+        payload=[]
+        for row in rows:
+            item,received=_normalize(row,now=now)
+            if previous is not None and received<previous:
+                raise ValueError('invalid_receipt_time: local chronology regressed')
+            previous=received
+            payload.append(item)
+        self._write(self.attempt,'tick',payload)
+        self._last_received=previous
 
     def read_after(self,seq=0,limit=1000):
         if type(seq) is not int or seq<0 or type(limit) is not int or not 1<=limit<=1000:
