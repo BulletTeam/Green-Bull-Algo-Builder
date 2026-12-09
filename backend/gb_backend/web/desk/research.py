@@ -82,6 +82,12 @@ function renderDNAValidation(host,d){
 function renderRelationship(host,r){
  host.append(node('p',r.method),node('p','Separate stored snapshots; corporate actions and calendar not verified.'));
  labTable(host,['Lag (matched observations)','Pairs','Correlation'],r.lags.map(x=>[x.lag,x.pairs,x.correlation]));
+ if(r.matched_fit){
+  host.append(node('h4','Observed return relationships'),node('p','Left return fitted on right return. The slope is descriptive sensitivity to the selected comparison, not a market beta unless the reference represents that market.'));
+  const fitRows=[['All exact matched intervals',r.matched_fit],...(r.trailing_fits||[]).map(x=>[x.window+' contiguous intervals',x])];
+  labTable(host,['Scope','Start','End','Matched pairs','Correlation','Slope','Intercept (pp)','R²','Residual std (pp)','Same direction pairs','State'],
+   fitRows.map(([name,x])=>[name,x.start??null,x.end??null,x.pairs,x.correlation,x.slope_left_on_right,x.intercept_pp,x.r_squared,x.residual_std_pp,x.same_direction_pairs,x.state]));
+ }
  labTable(host,['Matched observations','Start','End','Left (%)','Right (%)','Relative strength (%)'],r.relative_strength.map(x=>[x.observations,x.start,x.end,x.left_pct,x.right_pct,x.relative_pct]));
  labTable(host,['Start','End','Left return (%)','Right return (%)'],r.observations.map(x=>[x.start,x.end,x.left_pct,x.right_pct]));
 }
