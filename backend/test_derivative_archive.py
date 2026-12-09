@@ -453,6 +453,47 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(day["oi_changes"]["comparison_basis"],"archived_option_contract")
         self.assertFalse(day["oi_changes"]["contract_certified"])
 
+    def test_reader_option_master_evidence_is_cutoff_scoped_and_not_certified(self):
+        from unittest.mock import Mock,patch
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        exact,endpoint,raw=dhan_spec('intraday',securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1")
+        identity=ident.dhan_identity(exact,endpoint,raw)
+        evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        changed=dict(evidence,lot_size=75,source=dict(evidence["source"],sha256="b"*64,
+                                                   observed_at="2026-11-27T02:00:00+00:00"))
+        rows=[dict(digest=evidence_digest(v),evidence=v) for v in (evidence,changed)]
+        conn=Mock()
+        with patch.object(reader,"q") as query:
+            query.return_value.scalar_one_or_none.return_value=rows
+            result=reader._option_evidence(conn,identity,dict(as_of="2026-11-26T12:00:00+00:00"),now=NOW)
+            self.assertEqual([e["evidence"]["lot_size"] for e in result["items"]],[65])
+            self.assertEqual(result["state"],"provider_master_observed")
+            self.assertFalse(result["exchange_verified"])
+            self.assertFalse(result["execution_eligible"])
+            self.assertIn("LIMIT 1",query.call_args.args[1])
+            self.assertEqual(query.call_args.kwargs["sid"],identity["series_id"])
+            empty=reader._option_evidence(conn,identity,dict(as_of="2026-11-25T12:00:00+00:00"),now=NOW)
+            self.assertEqual(empty["state"],"not_observed_at_cutoff")
+            tampered=deepcopy(rows)
+            tampered[0]["evidence"]["lot_size"]=1
+            query.return_value.scalar_one_or_none.return_value=tampered
+            with self.assertRaisesRegex(ValueError,"digest"):
+                reader._option_evidence(conn,identity,dict(as_of=None),now=NOW)
+
+    def test_reader_never_looks_up_exact_option_metadata_for_rolling_series(self):
+        from unittest.mock import Mock,patch
+        k,endpoint,raw=dhan_spec('rollingoption',securityId="13",exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                 interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM",drvOptionType="CALL")
+        identity=ident.dhan_identity(k,endpoint,raw)
+        with patch.object(reader,"q") as query:
+            r=reader._option_evidence(Mock(),identity,dict(as_of=None),now=NOW)
+        query.assert_not_called()
+        self.assertEqual(r["state"],"not_applicable")
+        self.assertFalse(r["exchange_verified"])
+
     def test_reader_scope_validation_and_legacy_cutoff(self):
         scope=dict(series_id="a"*64,first=FIRST,last=LAST,as_of="2026-11-26T18:00:00+05:30")
         normalized=reader.read_scope(scope,today=TODAY,now=NOW)
