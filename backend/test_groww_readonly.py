@@ -571,3 +571,22 @@ class TestHistoricalReceiptScope(unittest.TestCase):
             self.assertEqual(result["contracts"],[{"strike":"24600"}])
         self.assertEqual(host._lab_historical_read.call_count,2)
         host._lab_archived_read.assert_not_called()
+
+    def test_empty_archive_receipts_are_not_interchangeable_between_pages(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_reader
+        from gb_backend.workspace.groww import GrowwMixin
+        host=GrowwMixin();host.market_reader=object()
+        host.workspace=Mock(side_effect=lambda _:nullcontext((object(),"owner-fixture")))
+        host._lab_historical_read=Mock(side_effect=AssertionError("unexpected broker fallback"))
+        base=dict(account_id=None,underlying="N50",expiry="2026-11-10",prefix="24")
+        with patch.object(derivative_reader,"lab_contracts",return_value={"contracts":[],"next":None}) as listing:
+            a=host.lab_historical_contracts("owner-token",dict(base,after=0))
+            b=host.lab_historical_contracts("owner-token",dict(base,after=100))
+        self.assertNotEqual(a["evidence_sha256"],b["evidence_sha256"])
+        for i,receipt in enumerate((a,b)):
+            self._check_receipt(receipt,{"prefix":"24","after":100*i})
+            self.assertEqual(receipt["contracts"],[])
+        self.assertEqual([call.args[-1] for call in listing.call_args_list],[0,100])
+        host._lab_historical_read.assert_not_called()
