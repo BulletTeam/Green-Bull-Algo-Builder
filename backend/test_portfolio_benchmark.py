@@ -59,3 +59,29 @@ class PortfolioBenchmarkTests(TestCase):
                 comparison([m],[evidence],None,None)
         with self.assertRaises(ValueError):comparison([m],[a],ref,a)
         with self.assertRaises(ValueError):comparison([m],[a],None,a)
+
+    def test_aligned_benchmark_drawdown_and_active_intervals(self):
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110),("2025-01-03",99),("2025-01-06",99)])
+        b=result([("2025-01-01",100),("2025-01-02",100),("2025-01-03",80),("2025-01-06",80)],"B")
+        ref=dict(exchange="NSE",symbol="B")
+        r=comparison([m],[a],ref,b)
+        self.assertEqual(r["benchmark_max_drawdown_pct"],"-20.0000")
+        self.assertEqual(r["active_return_intervals"],dict(above=2,equal=1,below=0))
+        self.assertEqual(r["mean_active_return_pp"],"6.6667")
+        self.assertEqual(r["matched_return_fit"]["state"],"insufficient_pairs")
+        missing=comparison([m],[a],ref,None)
+        self.assertIsNone(missing["active_return_intervals"])
+        self.assertIsNone(missing["benchmark_max_drawdown_pct"])
+        self.assertIsNone(missing["matched_return_fit"])
+
+    def test_identical_nonconstant_benchmark_shared_fit(self):
+        from datetime import date,timedelta
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([((date(2025,1,1)+timedelta(days=i)).isoformat(),100+i%3)
+                  for i in range(21)])
+        r=comparison([m],[a],dict(exchange="NSE",symbol="A"),a)
+        self.assertEqual(r["matched_return_fit"]["slope_left_on_right"],"1.0000")
+        self.assertEqual(r["matched_return_fit"]["correlation"],"1.0000")
+        self.assertEqual(r["matched_return_fit"]["residual_std_pp"],"0.0000")
+        self.assertEqual(r["active_return_intervals"],dict(above=0,equal=20,below=0))
