@@ -225,3 +225,53 @@ class SelectedContractEvidenceTests(TestCase):
         with self.assertRaises(ValueError):resolve(age=-1)
         self.assertEqual(model(draft)["contract_evidence"]["legs"][0]["state"],"missing")
         self.assertEqual(model(draft,catalog=catalog,catalog_acquired_at=now.isoformat(),as_of=now)["contract_evidence"]["legs"][0]["state"],"catalog_matched")
+
+
+class ExtendedScenarioTests(TestCase):
+    def setUp(self):
+        self.a=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        self.members=[dict(exchange="NSE",symbol="ABC",weight="1"),dict(exchange="NSE",symbol="XYZ",weight="3")]
+
+    def test_equity_valuation_and_volume_are_independent(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        e=dict(eps=10,pe=20,volume=1000,earnings_shift_pct=10,multiple_shift_pct=-20,volume_shift_pct=50)
+        out=scenario_compare("stock",self.members[:1],None,dict(self.a,equity_inputs=e))
+        self.assertAlmostEqual(out["after_return_pct"],-12)
+        self.assertAlmostEqual(out["valuation"]["scenario_model_price"],176)
+        self.assertEqual(out["valuation"]["scenario_volume"],1500)
+        self.assertFalse(out["valuation"]["volume_affects_price"])
+        self.assertFalse(out["execution_eligible"])
+        for a in (dict(self.a,spot_shift_pct=10,equity_inputs=e),
+                  dict(self.a,equity_inputs=dict(earnings_shift_pct=10)),
+                  dict(self.a,equity_inputs=dict(volume_shift_pct=5))):
+            with self.assertRaises(ValueError):
+                scenario_compare("stock",self.members[:1],None,a)
+
+    def test_portfolio_cash_weights_member_scope_and_no_mutation(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        p=dict(cash_weight_pct=20,member_shocks={"NSE:ABC":10,"NSE:XYZ":-10},cash_shock_pct=0)
+        out=scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=p))
+        self.assertAlmostEqual(out["after_return_pct"],-4)
+        self.assertAlmostEqual(sum(x["weight_pct"] for x in out["contributions"]),100)
+        self.assertAlmostEqual(sum(x["contribution_pp"] for x in out["contributions"]),-4)
+        self.assertEqual(self.members[0]["weight"],"1")
+        out=scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=dict(p,member_weights={"NSE:ABC":3,"NSE:XYZ":1})))
+        self.assertAlmostEqual(out["after_return_pct"],4)
+        with self.assertRaises(ValueError):
+            scenario_compare("portfolio",self.members,None,dict(self.a,portfolio_inputs=dict(member_shocks={"BSE:ABC":20})))
+
+    def test_options_changed_strike_drops_identity_and_reconciles_waterfall(self):
+        from gb_backend.ai.lab_analytics import scenario_compare
+        leg=dict(expiry="2026-12-31",option_type="CE",strike=26000,quantity=65,side="BUY",entry=100,iv_pct=20,exchange_token="2")
+        draft=dict(underlying="NIFTY",spot=26000,valuation_day="2026-12-01",rate_pct=7,legs=[leg])
+        a=dict(self.a,cost=30,option_overrides=[dict(leg=1,strike=26100,entry=90,quantity=130)])
+        out=scenario_compare("options",[],draft,a)
+        self.assertEqual(out["baseline"]["legs"][0]["exchange_token"],"2")
+        self.assertIsNone(out["scenario"]["legs"][0]["exchange_token"])
+        self.assertEqual(draft["legs"][0]["quantity"],65)
+        self.assertEqual(out["scenario"]["legs"][0]["quantity"],130)
+        self.assertAlmostEqual(sum(x["delta_pnl"] for x in out["waterfall"]),out["delta_pnl"],places=3)
+        self.assertTrue(out["sensitivity"]["spot"])
+        self.assertFalse(out["execution_eligible"])
+        with self.assertRaises(ValueError):
+            scenario_compare("options",[],draft,dict(self.a,option_overrides=[dict(leg=1,strike=26100)]))
