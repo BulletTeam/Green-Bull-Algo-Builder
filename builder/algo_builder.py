@@ -12810,6 +12810,51 @@ def _mem_tokens(text):
     return [t.lower() for t in _MEM_TOK.findall(str(text or "")) if len(t) >= 2]
 
 
+_AI_CONTEXT_KEYS={k.replace("_","").casefold() for k in SECRET_FIELDS} | {
+    "password","passphrase","authorization","apikey","credential","credentials",
+    "ownerid","userid","chathistory","imagebytes","chartimage",
+}
+_AI_INLINE_KEY=re.compile(r"(?<![A-Za-z0-9_-])(?:AIza[A-Za-z0-9_-]{25,}|sk-ant-[A-Za-z0-9_-]{15,})")
+
+
+def _ai_store_id(value):
+    if (not isinstance(value,str) or not 0<len(value)<=128
+            or any(c.isspace() or not c.isprintable() for c in value)):
+        raise ValueError("AI data requires an explicit owner/thread")
+    return value
+
+
+def _ai_store_limit(limit,maximum):
+    if type(limit) is not int or not 1<=limit<=maximum:
+        raise ValueError("AI data limit is outside bounds")
+    return limit
+
+
+def _ai_store_context(value,limit):
+    """Private lightweight context only; broker credentials stay in the vault."""
+    def safe(x,depth=0):
+        if depth>8:raise ValueError("AI context nesting is too deep")
+        if isinstance(x,dict):
+            return {k:safe(v,depth+1) for k,v in x.items() if isinstance(k,str)
+                    and re.sub(r"[^a-z0-9]","",k.casefold()) not in _AI_CONTEXT_KEYS}
+        if isinstance(x,(tuple,list)):
+            return [safe(v,depth+1) for v in x]
+        return _AI_INLINE_KEY.sub("[redacted]",x) if isinstance(x,str) else x
+    if value is None:value={}
+    if not isinstance(value,dict):raise ValueError("AI context must be a mapping")
+    encoded=json.dumps(clean(safe(value)),ensure_ascii=False,allow_nan=False)
+    if len(encoded)>limit:raise ValueError("AI context exceeds storage bounds")
+    return encoded
+
+
+def _ai_read_context(encoded,limit):
+    try:
+        decoded=json.loads(encoded or "{}")
+        return json.loads(_ai_store_context(decoded,limit))
+    except (ValueError,TypeError):
+        return {}
+
+
 class StoreCommon:
     """AppStore-এর সব ব্যাকএন্ডের সাধারণ লজিক — শুধু ছোট primitive (_profile_row/_profile_write/_wipe_user_data…) ব্যাকএন্ড দেয়"""
     # ---- AI এপিসোডিক মেমরি: primitive _mem_insert/_mem_fetch (ব্যাকএন্ড) + এখানে রেঙ্কিং ----
@@ -12817,22 +12862,25 @@ class StoreCommon:
 
     def save_ai_memory(self, uid, kind, symbol, regime_tag, summary_dict, keywords=""):
         """স্মৃতি সংরক্ষণ। summary_dict JSON-যোগ্য হতে হবে। ফেরত: mem_id"""
+        uid=_ai_store_id(uid)
         kind = str(kind or "note")
         if kind not in self.MEM_KINDS:
             raise ValueError("অজানা মেমরি-ধরন: %s" % kind)
         row = {"mem_id": "m" + secrets.token_hex(8), "user_id": uid, "kind": kind, "symbol": str(symbol or "").upper(),
-               "regime_tag": str(regime_tag or ""), "summary_json": json.dumps(clean(summary_dict or {}), ensure_ascii=False),
+               "regime_tag": str(regime_tag or ""), "summary_json":_ai_store_context(summary_dict,60000),
                "keywords": str(keywords or "")[:400], "created_at": _now_us()}
         self._mem_insert(row)
         return row["mem_id"]
 
     def search_ai_memory(self, uid, symbol="", regime_tag="", query="", limit=6):
         """রেঙ্কিং = সিম্বল-মিল(3) + রেজিম-মিল(2) + TF-IDF কোসাইন(4) + সাম্প্রতিকতা(১ → ৩০-দিনে অর্ধেক)। কোনো ফিল্টার না দিলে সাম্প্রতিকতমগুলো"""
-        rows = self._mem_fetch(uid, 400)
+        uid=_ai_store_id(uid)
+        limit=_ai_store_limit(limit,50)
+        rows=[r for r in self._mem_fetch(uid,400) if isinstance(r,dict) and r.get("user_id")==uid]
         if not rows:
             return []
         symbol = str(symbol or "").upper()
-        qt = _mem_tokens(query)
+        qt = _mem_tokens(str(query or "")[:2000])
         docs = [_mem_tokens(r["keywords"] + " " + r["summary_json"] + " " + r["kind"] + " " + r["symbol"]) for r in rows]
         df = {}
         for d in docs:
@@ -12871,33 +12919,33 @@ class StoreCommon:
             res.append((sc + rec, r))
         res.sort(key=lambda x: -x[0])
         out = []
-        for sc, r in res[:max(1, int(limit))]:
-            try:
-                sm = json.loads(r["summary_json"] or "{}")
-            except ValueError:
-                sm = {}
+        for sc,r in res[:limit]:
+            sm=_ai_read_context(r["summary_json"],60000)
             out.append({"mem_id": r["mem_id"], "kind": r["kind"], "symbol": r["symbol"], "regime_tag": r["regime_tag"], "summary": sm,
                         "keywords": r["keywords"], "created_at": r["created_at"], "score": round(sc, 3)})
         return out
 
-    def append_ai_chat(self, uid, thread_key, tab, role, content, meta=None):
-        if role not in ("user", "assistant", "system"):
+    def append_ai_chat(self,uid,thread_key,tab,role,content,meta=None):
+        uid=_ai_store_id(uid)
+        thread=_ai_store_id("global" if thread_key is None else thread_key)
+        if role not in ("user","assistant","system"):
             raise ValueError("অবৈধ রোল")
-        row = {"msg_id": "c" + secrets.token_hex(8), "user_id": uid, "thread_key": str(thread_key or "global"), "tab": str(tab or ""), "role": role,
-               "content": str(content or "")[:12000], "meta_json": json.dumps(clean(meta or {}), ensure_ascii=False)[:60000], "created_at": _now_us()}
+        row={"msg_id":"c"+secrets.token_hex(8),"user_id":uid,"thread_key":thread,
+             "tab":str(tab or "")[:48],"role":role,
+             "content":_AI_INLINE_KEY.sub("[redacted]",str(content or "")[:12000]),
+             "meta_json":_ai_store_context(meta,60000),"created_at":_now_us()}
         self._chat_insert(row)
         return row["msg_id"]
 
-    def list_ai_chat(self, uid, thread_key="global", limit=24):
-        rows = self._chat_fetch(uid, str(thread_key or "global"), int(limit))
-        out = []
-        for r in rows:
-            try:
-                mt = json.loads(r["meta_json"] or "{}")
-            except ValueError:
-                mt = {}
-            out.append({"msg_id": r["msg_id"], "thread_key": r["thread_key"], "tab": r["tab"], "role": r["role"], "content": r["content"], "meta": mt, "created_at": r["created_at"]})
-        return out
+    def list_ai_chat(self,uid,thread_key="global",limit=24):
+        uid=_ai_store_id(uid)
+        thread=_ai_store_id("global" if thread_key is None else thread_key)
+        limit=_ai_store_limit(limit,100)
+        rows=[r for r in self._chat_fetch(uid,thread,limit) if isinstance(r,dict)
+              and r.get("user_id")==uid and r.get("thread_key")==thread]
+        return [{"msg_id":r["msg_id"],"thread_key":thread,"tab":r["tab"],"role":r["role"],
+                 "content":_AI_INLINE_KEY.sub("[redacted]",r["content"]),
+                 "meta":_ai_read_context(r["meta_json"],60000),"created_at":r["created_at"]} for r in rows[-limit:]]
 
 
     def get_profile_secret(self, uid):
@@ -12998,6 +13046,7 @@ class StoreCommon:
         return self.save_strategy(uid, s["name"] + " (কপি)", s["settings"], s.get("folder"), s["note"], s["stats"], s["inst"], tags=s["tags"])
 
     def export_user_bundle(self, uid, include_secrets=False):
+        uid=_ai_store_id(uid)
         prof = self.get_profile_secret(uid)
         if not include_secrets:
             prof = {k: (_walk_secrets(v, lambda kk, vv: "") if isinstance(v, dict) else v) for k, v in prof.items()}
@@ -13009,12 +13058,14 @@ class StoreCommon:
         return {"kind": "greenbull_user_bundle", "schema_ver": STORE_SCHEMA, "exported_at": _now_iso(), "secrets_included": bool(include_secrets),
                 "user": self.get_user(uid), "profile": prof, "folders": self.list_folders(uid), "strategies": strats, "portfolios": self.list_holdings(uid),
                 "watchlists": self.list_watchlists(uid), "sessions": [self.get_session(uid, s["id"]) for s in self.list_sessions(uid, 50)],
-                "ai_memory": self._mem_fetch(uid, 5000)}
+                "ai_memory":[dict(r,summary_json=_ai_store_context(_ai_read_context(r.get("summary_json"),60000),60000))
+                             for r in self._mem_fetch(uid,5000) if isinstance(r,dict) and r.get("user_id")==uid]}
 
     def import_user_bundle(self, uid, bundle, mode="merge"):
         if not isinstance(bundle, dict) or bundle.get("kind") != "greenbull_user_bundle":
             raise ValueError("এটা Green Bull ব্যাকআপ ফাইল নয়")
-        n = {"strategies": 0, "holdings": 0, "watchlists": 0, "sessions": 0, "ai_memory": 0}
+        uid=_ai_store_id(uid)
+        n = {"strategies":0,"holdings":0,"watchlists":0,"sessions":0,"ai_memory":0}
         if mode == "replace":
             self._wipe_user_data(uid)
         prof = bundle.get("profile") or {}
@@ -13055,11 +13106,15 @@ class StoreCommon:
                 w["list_id"] = None
                 self.save_watchlist(uid, w)
                 n["watchlists"] += 1
-        have_m = {r["mem_id"] for r in self._mem_fetch(uid, 100000)}
+        have_m={r["mem_id"] for r in self._mem_fetch(uid,100000) if r.get("user_id")==uid}
+        source=bundle.get("user")
+        source_uid=source.get("user_id") if isinstance(source,dict) else None
         for m in bundle.get("ai_memory") or []:
-            if isinstance(m, dict) and m.get("mem_id") and m["mem_id"] not in have_m and m.get("kind") in self.MEM_KINDS:
+            if (isinstance(m,dict) and isinstance(source_uid,str) and m.get("user_id")==source_uid
+                    and m.get("mem_id") and m["mem_id"] not in have_m and m.get("kind") in self.MEM_KINDS):
                 self._mem_insert({"mem_id": m["mem_id"], "user_id": uid, "kind": m["kind"], "symbol": m.get("symbol", ""), "regime_tag": m.get("regime_tag", ""),
-                                  "summary_json": m.get("summary_json") or "{}", "keywords": m.get("keywords", ""), "created_at": m.get("created_at") or _now_iso()})
+                                  "summary_json":_ai_store_context(_ai_read_context(m.get("summary_json"),60000),60000),
+                                  "keywords":m.get("keywords",""),"created_at":m.get("created_at") or _now_iso()})
                 n["ai_memory"] += 1
         for s in bundle.get("sessions") or []:
             if s and not self.get_session(uid, s["id"]):
@@ -13193,7 +13248,8 @@ class AuthSessionStore:
 
     def issue(self, user_id, ttl=3600):
         import time
-        if not isinstance(user_id, str) or not user_id or not isinstance(ttl, int) or not 1 <= ttl <= 86400:
+        user_id=_ai_store_id(user_id)
+        if type(ttl) is not int or not 1<=ttl<=86400:
             raise ValueError("Invalid session parameters")
         token = auth_new_session_token()
         now = int(time.time())
@@ -13208,7 +13264,10 @@ class AuthSessionStore:
             return None
         with _auth_closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute("SELECT user_id FROM auth_sessions WHERE digest = ? AND expires > ?", (auth_session_digest(token), int(time.time()))).fetchone()
-        return row[0] if row else None
+        try:
+            return _ai_store_id(row[0]) if row else None
+        except ValueError:
+            return None
 
     def revoke(self, token):
         if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
@@ -13216,6 +13275,7 @@ class AuthSessionStore:
                 db.execute("DELETE FROM auth_sessions WHERE digest = ?", (auth_session_digest(token),))
 
     def revoke_user(self, user_id):
+        user_id=_ai_store_id(user_id)
         with _auth_closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
 
@@ -13230,14 +13290,15 @@ class AuthAccountStore:
             db.execute("CREATE TABLE IF NOT EXISTS auth_accounts (user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL)")
 
     def provision(self, user_id, password):
-        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
-            raise ValueError("Invalid user ID")
+        user_id=_ai_store_id(user_id)
         encoded = auth_hash_password(password)
         with _auth_closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT INTO auth_accounts(user_id, password_hash) VALUES (?, ?)", (user_id, encoded))
 
     def authenticate(self, user_id, password):
-        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+        try:
+            user_id=_ai_store_id(user_id)
+        except ValueError:
             return None
         with _auth_closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute("SELECT password_hash FROM auth_accounts WHERE user_id = ?", (user_id,)).fetchone()

@@ -230,5 +230,39 @@ class UnifiedAIRequestTests(unittest.TestCase):
                     store.search_ai_memory.assert_not_called()
 
 
+class LocalAIMemoryTests(unittest.TestCase):
+    def test_store_drops_secret_fields_and_requires_owner_scope(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            store=gb.SQLiteStore(str(Path(tmp)/"store.db"),master_key="local-fixture")
+            self.addCleanup(store.db.close)
+            alice=store.create_user("Alice",user_id="alice")
+            bob=store.create_user("Bob",user_id="bob")
+            store.save_ai_memory(alice,"note","FIXTURE","",{"text":"typed note","extra":{"api_key":"sentinel"}})
+            self.assertEqual(store.search_ai_memory(bob),[])
+            memory=store.search_ai_memory(alice)[0]
+            self.assertEqual(memory["summary"],{"text":"typed note","extra":{}})
+            for invalid in (None,"",{},["alice"]):
+                with self.assertRaises(ValueError):store.search_ai_memory(invalid)
+
+    def test_owner_and_thread_filters_survive_incorrect_adapter_output(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            store=gb.SQLiteStore(str(Path(tmp)/"store.db"),master_key="local-fixture")
+            self.addCleanup(store.db.close)
+            alice=store.create_user("Alice",user_id="alice")
+            bob=store.create_user("Bob",user_id="bob")
+            store.append_ai_chat(alice,"global","ai","user","own",{"nested":{"access_token":"sentinel"}})
+            store.append_ai_chat(bob,"global","ai","user","private")
+            store.append_ai_chat(alice,"other","ai","user","wrong thread")
+            rows=store._chat_fetch(alice,"global",12)+store._chat_fetch(bob,"global",12)+store._chat_fetch(alice,"other",12)
+            with patch.object(store,"_chat_fetch",return_value=rows):
+                current=store.list_ai_chat(alice)
+            self.assertEqual([r["content"] for r in current],["own"])
+            self.assertEqual(current[0]["meta"],{"nested":{}})
+            with self.assertRaises(ValueError):store.list_ai_chat(alice,limit=-1)
+
+
 if __name__ == "__main__":
     unittest.main()
