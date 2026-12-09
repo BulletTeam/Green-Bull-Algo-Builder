@@ -33,3 +33,14 @@ class SetupOperandTests(TestCase):
         known,values=known_slots(engine,sources,[slot],2)
         self.assertEqual(known.tolist(),[False,True])
         self.assertEqual(sample_conditions(engine,sources,values,1,2)[0]["state"],"match")
+
+    def test_condition_groups_are_preserved_in_scan_receipt(self):
+        engine=engine_module()
+        base=engine.slot('close','above','number',100.0)
+        flat=[slot_definition(base),slot_definition(base)]
+        grouped=[slot_definition(dict(base,group_open=1)),slot_definition(dict(base,group_close=1))]
+        self.assertEqual([(v['group_open'],v['group_close']) for v in grouped],[(1,0),(0,1)])
+        self.assertNotEqual(seal_page({'slots':flat})['evidence_sha256'],
+                            seal_page({'slots':grouped})['evidence_sha256'])
+        with self.assertRaises(ValueError):
+            slot_definition(dict(base,group_open=True))
