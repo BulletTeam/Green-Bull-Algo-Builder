@@ -258,14 +258,29 @@ def validate(layout):
     if ident(layout["active"]) not in seen:raise ValueError("invalid active lab")
     return dict(active=layout["active"],labs=result)
 
+def _portfolio_histories(members,results):
+    """Exact selected histories; preserve the internal close-only adapter."""
+    from .portfolio_book import validated_close_history
+    if not isinstance(results,list) or len(members)!=len(results):
+        raise ValueError("portfolio evidence mismatch")
+    histories=[]
+    for member,result in zip(members,results):
+        if not isinstance(result,dict):raise ValueError("invalid portfolio evidence")
+        scoped=dict(exchange=member["exchange"],symbol=member["symbol"])
+        scoped.update(result)
+        histories.append(validated_close_history(scoped,member))
+    return histories
+
+
 def portfolio(members,results):
     """Fixed initial research weights, no rebalance; common exact observation dates only."""
+    members,_=selection("portfolio",members,None)
+    histories=_portfolio_histories(members,results)
     with localcontext() as ctx:
         ctx.prec=40
         total=sum(Decimal(m["weight"]) for m in members)
         if not total:return dict(allocation=[],series=[],return_pct=None,drawdown_pct=None,common_days=0)
         allocation=[dict(exchange=m["exchange"],symbol=m["symbol"],weight_pct=format(100*Decimal(m["weight"])/total,".4f")) for m in members]
-        histories=[{r["day"]:Decimal(r["close"]) for r in d["bars"]} for d in results]
         days=sorted(set.intersection(*(set(h) for h in histories))) if histories else []
         if len(days)<2:return dict(allocation=allocation,series=[],return_pct=None,drawdown_pct=None,common_days=len(days))
         first=days[0];peak=Decimal(100);drawdown=Decimal(0);series=[]
