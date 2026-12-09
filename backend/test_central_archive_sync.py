@@ -204,6 +204,62 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(plan)
         self.assertIsNone(nxt)
 
+    def test_derivative_cursor_loop_is_rejected_before_import(self):
+        lane="upstox_options_recent"
+        self.settings=sync.config(dict(self.settings,datasets=[lane]),TODAY)
+        self.state=sync.initial_state(self.settings)
+        original=sync.first_cursor(lane,self.settings,TODAY)
+        plan=Mock(return_value=({"fixture":True},{},dict(original)))
+        result=self.cycle(plan)
+        self.assertEqual(plan.call_count,1)
+        self.apply.assert_not_called()
+        self.assertEqual(result[0]["state"],"failed")
+        self.assertEqual(result[0]["error_code"],"cursor_stalled")
+        self.assertEqual(self.state["lanes"][lane]["cursor"],original)
+        self.assertGreater(self.state["lanes"][lane]["next_at"],int(NOW.timestamp()))
+
+    def test_derivative_metadata_only_does_not_report_market_observations(self):
+        from test_derivative_archive import fixture_options
+        lane="upstox_options_recent"
+        fixture_options(self.home/"gb_opt.db")
+        self.settings=sync.config(dict(self.settings,datasets=[lane]),TODAY)
+        self.state=sync.initial_state(self.settings)
+        original=sync.first_cursor(lane,self.settings,TODAY)
+        _,_,following=sync.step_plan(self.home,lane,original,self.settings,TODAY)
+        self.state["lanes"][lane]=dict(cursor=following,next_at=0,failures=0,last_state="imported")
+        self.apply.side_effect=sync.apply
+        def commit(pool,plan,expected):
+            return dict(sync.derivative_plans.report(plan),state="already_imported")
+        with unittest.mock.patch.object(sync.derivative_store,"apply_plan",side_effect=commit) as written:
+            receipts=self.cycle(sync.step_plan)
+        self.assertEqual(written.call_count,1)
+        self.assertEqual(receipts[0]["state"],"source_empty")
+        self.assertEqual(receipts[0]["observations"],0)
+        self.assertIsNotNone(receipts[0]["source_digest"])
+        self.assertEqual(receipts[0]["scope"]["archive_evidence"]["coverage"],"no_observations")
+        self.assertFalse(receipts[0]["scope"]["archive_evidence"]["coverage_verified"])
+        self.assertIsNone(receipts[0]["scope"]["archive_evidence"]["observed_through"])
+
+    def test_dhan_cursor_receipt_does_not_infer_expired_contract_for_roll(self):
+        from test_derivative_archive import fixture_dhan
+        lane="dhan_history_recent"
+        fixture_dhan(self.home/"gb_dhan.db")
+        settings=sync.config(dict(self.settings,datasets=[lane]),TODAY)
+        cursor=sync.first_cursor(lane,settings,TODAY)
+        found={}
+        while cursor is not None:
+            plan,scope,cursor=sync.step_plan(self.home,lane,cursor,settings,TODAY)
+            if plan is not None:
+                found[plan["identity"]["identity_kind"]]=scope["archive_evidence"]
+        rolling=found["rolling_relative"]
+        self.assertEqual(rolling["provider"],"dhan")
+        self.assertIsNone(rolling["expiry"])
+        self.assertIsNone(rolling["lot_size"])
+        self.assertEqual(rolling["contract_mapping"],"rolling_relative_only")
+        self.assertFalse(rolling["coverage_verified"])
+        self.assertIsNotNone(rolling["observed_through"])
+        self.assertEqual(found["provider_security"]["contract_mapping"],"provider_security_only")
+
     def test_missing_derivative_source_not_complete(self):
         settings=sync.config(dict(self.settings,datasets=["dhan_history_recent"]),TODAY)
         cursor=sync.first_cursor("dhan_history_recent",settings,TODAY)
