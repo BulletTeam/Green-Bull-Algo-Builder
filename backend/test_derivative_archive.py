@@ -381,6 +381,100 @@ class ArchivePlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):plans.verify_plan(p,now=NOW)
 
 
+class OptionStoreTests(unittest.TestCase):
+    def setUp(self):
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        path=Path(self.temp.name)/"exact-options.db"
+        self.key,endpoint,raw=dhan_spec("intraday",securityId="70",exchangeSegment="NSE_FNO",
+                                         instrument="OPTIDX",interval="1",oi=True)
+        old=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry=LAST,lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        newer=dict(old,lot_size=75,source=dict(old["source"],sha256="b"*64,
+                                             observed_at="2026-11-27T02:00:00+00:00"))
+        self.entries=[dict(digest=evidence_digest(v),evidence=v) for v in (old,newer)]
+        with dhan_ingest.connect(path) as c:
+            spec=dict(securityId="13",exchangeSegment="IDX_I",instrument="INDEX",interval="1")
+            dhan_ingest.persist_manifest_evidence(c,[dict(endpoint="intraday",spec=spec,start=FIRST,
+                                                           option_contract_evidence=[old,newer])])
+            c.execute("INSERT INTO series VALUES(?,?,?)",(self.key,endpoint,raw))
+            t=epoch(FIRST,555)
+            c.execute("INSERT INTO bars VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (self.key,t,10,12,9,11,2,3,100,24000,None,t+60))
+        cursor=None
+        for _ in range(8):
+            page,cursor=plans.read_page(path,"dhan",FIRST,LAST,cursor,today=TODAY,now=NOW)
+            if page is None:
+                self.fail("exact option source not present")
+            if page["identity"]["source_key"]==self.key:
+                self.plan=page
+                break
+        else:
+            self.fail("exact option source page not found")
+        self.series=self.plan["identity"]
+        self.assertEqual(self.plan["scope"]["option_contract_evidence"],self.entries)
+
+    def _apply(self, plan, evidence, retained=None, *, expect_error=None):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_store as storage
+        retained=retained or self.series
+        rows=[dict(series_id=retained["series_id"],source_key=retained["source_key"],
+                   metadata=retained["metadata"],evidence=evidence)] if evidence else []
+        queries=[]
+        def sql(conn,statement,**params):
+            self.assertIs(conn,c)
+            queries.append((statement,params))
+            result=Mock()
+            if "SELECT 1 FROM gb_market.derivative_batches" in statement:
+                result.scalar.return_value=None
+            if "DISTINCT ON" in statement:
+                result.mappings.return_value.all.return_value=rows
+            if "SELECT count(*)" in statement:
+                result.scalar_one.return_value=len(json.loads(params["rows"]))
+            return result
+        c=object()
+        pool=Mock(service="ingest")
+        pool.transaction.return_value=nullcontext(c)
+        sha=plans.verify_plan(plan,now=NOW,today=TODAY)["sha256"]
+        with patch.object(storage,"q",side_effect=sql),patch.object(storage,"datetime") as clock, \
+                patch.object(storage,"verify_plan",side_effect=lambda p:plans.verify_plan(p,now=NOW,today=TODAY)):
+            clock.now.return_value=NOW
+            if expect_error:
+                with self.assertRaisesRegex(ValueError,expect_error):
+                    storage.apply_plan(pool,plan,sha)
+                self.assertFalse(any("INSERT INTO" in statement for statement,_ in queries))
+            else:
+                self.assertEqual(storage.apply_plan(pool,plan,sha)["state"],"imported")
+        return queries
+
+    def test_option_store_cannot_replace_retained_revision(self):
+        p=deepcopy(self.plan)
+        p["scope"]["option_contract_evidence"]=self.entries[1:]
+        self._apply(p,self.entries[:1],expect_error="option contract evidence history is not append-only")
+
+    def test_option_store_rejects_conflicting_alternate_series(self):
+        from gb_backend.brokers.dhan.dhan_manifest import evidence_digest
+        other=ident.dhan_identity(*dhan_spec("intraday",securityId="70",exchangeSegment="NSE_FNO",
+                                            instrument="OPTIDX",interval="5",oi=True))
+        conflict=dict(self.entries[0]["evidence"],strike_price="24100")
+        self._apply(self.plan,[dict(digest=evidence_digest(conflict),evidence=conflict)],
+                    other,expect_error="conflicting retained option contract identity")
+
+    def test_option_store_allows_append_after_lock_and_preserves_receipt(self):
+        queries=self._apply(self.plan,self.entries[:1])
+        i=next(i for i,(s,_) in enumerate(queries) if "DISTINCT ON" in s)
+        self.assertIn("pg_advisory_xact_lock",queries[0][0])
+        self.assertIn("LIMIT 65",queries[i][0])
+        self.assertEqual(queries[i][1],dict(seg="NSE_FNO",sid="70"))
+        insert=next((i,p) for i,(s,p) in enumerate(queries) if "INSERT INTO gb_market.derivative_batches" in s)
+        self.assertGreater(insert[0],i)
+        self.assertEqual(json.loads(insert[1]["scope"])["option_contract_evidence"],self.entries)
+
+
 class QualityTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
