@@ -119,3 +119,47 @@ class LabTests(TestCase):
         with self.assertRaises(ValueError):validate(state)
         a["benchmark"]=reference;a["kind"]="stock"
         with self.assertRaises(ValueError):validate(state)
+
+    def test_validated_saved_layout_detaches_authored_cells_and_revisions(self):
+        from gb_backend.ai.lab_layout import strategy_references
+        a=lab("stock")
+        cells={"A1":"=1+2"}
+        a["panels"].append(dict(id=str(uuid4()),tool="sheet",wide=True,note="",cells=cells))
+        b=lab("options")
+        strategy=dict(strategy_id=str(uuid4()),snapshot_hash="a"*64)
+        b["strategy"]=strategy
+        state=dict(active=a["id"],labs=[a,b])
+        saved=validate(state)
+        cells["A1"]="changed"
+        strategy["snapshot_hash"]="b"*64
+        self.assertEqual(saved["labs"][0]["panels"][1]["cells"]["A1"],"=1+2")
+        self.assertEqual(saved["labs"][1]["strategy"]["snapshot_hash"],"a"*64)
+        refs=list(strategy_references(saved))
+        refs[0]["snapshot_hash"]="c"*64
+        self.assertEqual(saved["labs"][1]["strategy"]["snapshot_hash"],"a"*64)
+
+    def test_invalid_json_identifier_and_tool_types_are_rejected(self):
+        a=lab("stock");state=dict(active=a["id"],labs=[a])
+        for invalid in ([],{},None,True,"abc"):
+            state["active"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+        state["active"]=a["id"]
+        for invalid in ([],{},None,True):
+            a["panels"][0]["tool"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+        a["panels"][0]["tool"]="notes"
+        for invalid in (True,[],{},"1"*100):
+            a["members"][0]["weight"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+
+    def test_tool_registry_requirements_do_not_claim_data_or_execution(self):
+        from gb_backend.ai.lab_layout import tool_registry
+        registry=tool_registry()
+        self.assertEqual(registry["sheet"]["context_binding"],"explicit_reference")
+        self.assertEqual(registry["strategy"]["required_inputs"],["authorized_strategy_revision"])
+        self.assertIn("exact_contract_identity",registry["depth"]["required_inputs"])
+        for tool in registry.values():
+            self.assertEqual(tool["availability"],"conditional_on_authorized_inputs")
+            self.assertEqual(tool["max_panels_per_lab"],8)
+            self.assertFalse(tool["execution_eligible"])
+
