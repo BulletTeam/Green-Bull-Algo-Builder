@@ -30,7 +30,7 @@ def integer(v,lo=0,hi=MAX_COUNT):
 
 def decimal_number(value,*,nullable=False,positive=False):
     if value is None and nullable:return None
-    if isinstance(value,bool) or value is None:
+    if type(value) not in (str,int,float,Decimal) or len(str(value))>96:
         raise ValueError("invalid archive number")
     try:d=Decimal(str(value))
     except (ValueError,InvalidOperation,TypeError):
@@ -47,7 +47,7 @@ def decimal_number(value,*,nullable=False,positive=False):
 
 def count(value):
     if value is None:return None
-    if isinstance(value,bool):raise ValueError("invalid volume or OI")
+    if type(value) not in (str,int,float,Decimal) or len(str(value))>96:raise ValueError("invalid volume or OI")
     try:v=Decimal(str(value))
     except (ValueError,InvalidOperation,TypeError):
         raise ValueError("invalid volume or OI") from None
@@ -193,6 +193,8 @@ def upstox_future_identity(code):
 
 
 def verify_identity(row):
+    if not isinstance(row,dict) or not isinstance(row.get("metadata"),dict):
+        raise ValueError("invalid archive identity")
     archive=row["archive"]
     if archive=="dhan":
         meta=row["metadata"]
@@ -208,5 +210,8 @@ def verify_identity(row):
     elif archive=="upstox_future_proxy":
         expected=upstox_future_identity(row["source_key"])
     else:raise ValueError("invalid source identity")
-    if expected!=row:raise ValueError("archive identity mismatch")
+    # Python equality treats booleans and integer values as interchangeable.
+    # The retained digest and import schema do not: verify the actual canonical
+    # bytes, including nested metadata and exact integer/boolean types.
+    if canonical(expected)!=canonical(row):raise ValueError("archive identity mismatch")
     return row
