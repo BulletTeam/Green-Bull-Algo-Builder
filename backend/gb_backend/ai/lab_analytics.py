@@ -599,3 +599,82 @@ def portfolio_extras(members,results):
                 coverage_state="available" if base["common_days"]>=2 else "insufficient_common_history",
                 common_days=base["common_days"],isolated_stress=isolated,correlation=pairs,concentration=dict(hhi=str(hhi),effective_members=str(round(1/hhi,4)) if hhi else None),
                 scenarios=scenarios if weights else [],method="Normalized initial weight concentration, exact matched observed returns, and user-independent uniform stress illustrations")
+
+def context_snapshot(layout, *, owner_id, lab_id, revision, timeframe, as_of=None,
+                     scenario_version=None):
+    """Resolve a single authorized Lab to immutable, generation-fenced read scopes.
+
+    Caller must authenticate the owner and authorize saved references before
+    supplying the layout. This function neither fetches data nor grants access.
+    Links form a bounded star (Lab/group to panel), never panel-to-panel edges.
+    The revision fence is separate from the semantic subscription key so equal
+    contexts can reuse computation, but obsolete responses cannot be accepted.
+    """
+    from .lab_layout import validate,context,ident
+    import re
+    ident(owner_id);ident(lab_id)
+    if type(revision) is not int or not 0<=revision<2**63:
+        raise ValueError("invalid context revision")
+    if timeframe not in ("1m","3m","5m","10m","15m","30m","1h","2h","4h","1d","1w","1mo"):
+        raise ValueError("invalid context timeframe")
+    if as_of is not None:
+        if not isinstance(as_of,str):raise ValueError("invalid context clock")
+        stamp=datetime.fromisoformat(as_of.replace("Z","+00:00"))
+        if stamp.utcoffset() is None:raise ValueError("context clock requires timezone")
+        as_of=stamp.astimezone(timezone.utc).isoformat()
+    if scenario_version is not None and (not isinstance(scenario_version,str) or
+            not re.fullmatch("[a-f0-9]{64}",scenario_version)):
+        raise ValueError("invalid scenario version")
+    labs=validate(layout)["labs"]
+    lab=next((v for v in labs if v["id"]==lab_id),None)
+    if lab is None:raise ValueError("lab outside authorized layout")
+    def digest(value):
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),
+                                         allow_nan=False).encode("utf-8")).hexdigest()
+    fields={"members","strategy","draft","engine_scope","benchmark","book"}
+    master=context(lab["kind"],{k:v for k,v in lab.items() if k in fields})
+    groups={g["id"]:g["context"] for g in lab.get("groups",[])}
+    panels={}
+    subscriptions={}
+    for panel in lab["panels"]:
+        pid=panel["id"];tool=panel["tool"]
+        if tool=="notes":
+            panels[pid]=dict(tool=tool,mode="explicit_reference",state="not_subscribed",
+                             subscription=None,ticket=None)
+            continue
+        selected=panel.get("context",groups.get(panel.get("group_id"),master))
+        mode="pinned" if "context" in panel else "group" if "group_id" in panel else "follow"
+        state="ready"
+        if lab["kind"]=="options":
+            if tool=="strategy":
+                if selected["strategy"] is None:state="missing_strategy"
+            elif not selected.get("draft",{}).get("legs"):
+                state="missing_contracts"
+        elif not selected["members"]:
+            state="missing_members"
+        scope=dict(kind=lab["kind"],selection=deepcopy(selected),timeframe=timeframe,
+                   as_of=as_of,scenario_version=scenario_version,
+                   units=dict(price="INR",quantity="units",weight="relative",iv="percent"),
+                   mode="historical_request" if as_of else "current_request")
+        # Owner and Lab boundaries are part of every reusable key.
+        # Different tools may share a scope; the computation itself must
+        # additionally key by canonical tool/operation and source revision.
+        key=digest(dict(owner=owner_id,lab=lab_id,scope=scope)) if state=="ready" else None
+        ticket=digest(dict(owner=owner_id,lab=lab_id,revision=revision,panel=pid,
+                           tool=tool,mode=mode,subscription=key,state=state,scope=scope))
+        panels[pid]=dict(tool=tool,mode=mode,state=state,scope=scope,
+                         subscription=key,ticket=ticket)
+        if key is not None:
+            subscriptions.setdefault(key,[]).append(pid)
+    return dict(lab_id=lab_id,revision=revision,panels=panels,subscriptions=subscriptions,
+                context_version=digest(dict(owner=owner_id,lab=lab_id,revision=revision,
+                                            panels=panels)),
+                live=False,execution_eligible=False)
+
+
+def accepts_context_result(snapshot, panel_id, ticket):
+    """Only the current ready panel generation may display an async result."""
+    panel=snapshot["panels"].get(panel_id)
+    return bool(panel and panel["state"]=="ready" and isinstance(ticket,str)
+                and ticket==panel["ticket"])
+
