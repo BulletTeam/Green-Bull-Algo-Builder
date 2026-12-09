@@ -84,6 +84,50 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Conflicting financial observations'):
             read()
 
+class FinancialWriteEvidence(unittest.TestCase):
+    def fact(self, **fields):
+        return dict(dict(isin="INE000A01001",source="yahoo",dataset="income_stmt",metric="Net Income",
+                         period="2025-03-31",published_day="2025-05-01",
+                         observed_at="2025-05-01T17:00:00+05:30",version="a"*64,value="0",unit=None),
+                    **fields)
+
+    def assert_not_written(self, rows, error):
+        from gb_backend.database.financial_facts import insert_facts
+        from unittest.mock import Mock
+        connection=Mock()
+        connection.execute.return_value.scalar_one.return_value=len(rows)
+        with self.assertRaisesRegex(ValueError,error):
+            insert_facts(connection,rows)
+        connection.execute.assert_not_called()
+
+    def test_writes_reject_acquisition_before_reported_filing(self):
+        self.assert_not_written([self.fact(published_day="2025-05-02")],"financial observation timestamp")
+
+    def test_duplicate_acquisition_instants_cannot_inflate_receipt(self):
+        self.assert_not_written([self.fact(),self.fact(observed_at="2025-05-01T11:30:00Z",
+                                  version="b"*64)],"Duplicate financial observation")
+
+    def test_writes_reject_empty_or_impossible_ownership(self):
+        self.assert_not_written([],"nonempty")
+        fact=self.fact(source="nse",dataset="ownership",metric="promoter_pct",value="100.01",unit="percent")
+        self.assert_not_written([fact],"Invalid ownership percentage")
+
+    def test_batch_validation_keeps_unpublished_and_zero_without_inventing_unit(self):
+        from gb_backend.database.financial_facts import insert_facts
+        from unittest.mock import Mock
+        connection=Mock()
+        connection.execute.return_value.scalar_one.return_value=1
+        original=self.fact(published_day=None)
+        insert_facts(connection,[original])
+        write=connection.execute.call_args_list[0].args[1]
+        (row,)=json.loads(write["batch"])
+        self.assertEqual(row["observed_at"],"2025-05-01T11:30:00+00:00")
+        self.assertIsNone(row["published_day"])
+        self.assertIsNone(row["unit"])
+        self.assertEqual(row["value"],"0")
+        self.assertEqual(original["observed_at"],"2025-05-01T17:00:00+05:30")
+
+
 class FilingDates(unittest.TestCase):
     def setUp(self):
         self.c = m.connect(':memory:')
