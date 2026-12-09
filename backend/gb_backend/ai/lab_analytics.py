@@ -350,7 +350,6 @@ def scenario_compare(kind, members, draft, assumptions, engine=None, *, source_a
     elapsed=assumptions["elapsed_days"]
     if type(elapsed) is not int or not 0<=elapsed<=365:raise ValueError("invalid elapsed days")
     if kind=="options":
-        from copy import deepcopy
         base=validate_draft(draft)
         if members or not base["legs"]:raise ValueError("select option legs")
         changed=deepcopy(base);changed["spot"]*=1+shift/100;changed["rate_pct"]+=rate
