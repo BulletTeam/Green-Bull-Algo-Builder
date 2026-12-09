@@ -87,5 +87,75 @@ class AdvisorEvidenceTests(unittest.TestCase):
         self.assertIn("perturb_complete", {f["id"] for f in gb.promotion_gate(a)["failed"]})
 
 
+class ConditionalPlanTests(unittest.TestCase):
+    def equity(self):
+        return {"c":[100+i/3 for i in range(60)],
+                "h":[101+i/3 for i in range(60)],
+                "l":[99+i/3 for i in range(60)]}
+
+    def option(self):
+        return {"ok":True,"regime":"TREND_EXPANSION","direction":"BULL","spot":1000,
+                "lot":10,"dte":3,"T_years":0.01,"time":"11:00","strike_step":10,
+                "vol_surface":{"available":True,"atm_iv":20,"expected_move":20,
+                               "atm_strike":1000,"ce_prem":15,"pe_prem":14}}
+
+    def test_equity_bad_history_and_risk_do_not_emit_plan(self):
+        bars=self.equity()
+        for field,bad in (("h",[101]),("l",[0]*60),("c",[math.nan]+bars["c"][1:])):
+            with self.subTest(field=field):
+                result=gb.build_equity_plan("FIXTURE",dict(bars,**{field:bad}),{},{},{})
+                self.assertFalse(result["ok"])
+                self.assertNotIn("sizing",result)
+        for risk in (0,-1,101,math.inf,"bad"):
+            with self.subTest(risk=risk):
+                self.assertFalse(gb.build_equity_plan("FIXTURE",bars,{},{},{},risk_pct=risk)["ok"])
+
+    def test_equity_ordered_conditional_levels_and_no_execution(self):
+        r=gb.build_equity_plan("FIXTURE",self.equity(),{},{},{})
+        self.assertTrue(r["ok"])
+        self.assertLess(r["sl"],r["entry"])
+        self.assertLess(r["entry"],r["t1"])
+        self.assertLessEqual(r["t1"],r["t2"])
+        self.assertFalse(r["execution_eligible"])
+        self.assertEqual(r["evidence_state"],"historical_unverified")
+        self.assertTrue(r["hold_conditions"] and r["exit_triggers"])
+
+    def test_option_rejects_incomplete_or_invalid_inputs(self):
+        st=self.option()
+        for edit in ({"regime":"UNKNOWN"},{"lot":1.5},{"time":"09:95"},{"dte":-1},
+                     {"vol_surface":dict(st["vol_surface"],ce_prem=0)},
+                     {"vol_surface":dict(st["vol_surface"],atm_iv=math.nan)}):
+            with self.subTest(edit=edit):
+                r=gb.build_fno_plan("FIXTURE",dict(st,**edit))
+                self.assertEqual(r["verdict"],"NO_TRADE")
+                self.assertNotIn("sizing",r)
+        self.assertEqual(gb.build_fno_plan("FIXTURE",st,style="nonsense")["verdict"],"NO_TRADE")
+        good=gb.build_fno_plan("FIXTURE",st)
+        self.assertTrue(good["ok"])
+        self.assertFalse(good["execution_eligible"])
+        self.assertEqual(good["evidence_state"],"model_only")
+
+    def test_short_risk_is_not_a_stop_sized_maximum(self):
+        st=dict(self.option(),regime="MEAN_REVERT_RANGE",dte=1)
+        naked=gb.build_fno_plan("FIXTURE",st,style="sell")
+        self.assertEqual(naked["strategy"],"SHORT_STRADDLE")
+        self.assertEqual(naked["loss_bound_state"],"unbounded")
+        self.assertIsNone(naked["max_loss_per_lot"])
+        self.assertEqual(naked["sizing"]["lots"],0)
+        self.assertFalse(naked["execution_eligible"])
+
+    def test_hedged_loss_handles_asymmetric_wings(self):
+        from unittest.mock import patch
+        st=dict(self.option(),regime="VOL_SHOCK")
+        strikes={("CE",0.20):1020,("PE",0.20):980,("CE",0.08):1040,("PE",0.08):940}
+        with patch.object(gb,"_ai_strike_for_delta",side_effect=lambda _,__,___,side,target,____:strikes[(side,target)]):
+            with patch.object(gb,"bs_price",side_effect=lambda _,strike,*args:16 if strike in (1020,980) else 10):
+                r=gb.build_fno_plan("FIXTURE",st,style="sell")
+        self.assertEqual(r["strategy"],"IRON_CONDOR")
+        self.assertEqual(r["max_loss_per_lot"],280.0)
+        self.assertEqual(r["loss_bound_state"],"modeled_defined_risk")
+        self.assertLessEqual(r["sizing"]["lots"]*280,r["sizing"]["risk_budget"])
+
+
 if __name__ == "__main__":
     unittest.main()
