@@ -224,3 +224,28 @@ class Tests(unittest.TestCase):
             self.start(Feed([(T,100)]),attempts=1,retry_ms=retry)
             self.assertTrue(until(self.chart))
             self.assertTrue(self.e.stop(self.key,REV))
+
+    def test_stale_callback_during_startup_never_reaches_chart_or_consumer(self):
+        clock=[T+1900]
+        seen=[]
+        closed=Event()
+        class SDK:
+            def get_ltp(self):
+                return {'ltp':{'NSE':{'CASH':{'2885':{'tsInMillis':T,'ltp':100}}}}}
+            def subscribe_ltp(self,instruments,on_data_received):
+                on_data_received(None)
+        def factory(inbox):
+            inbox.subscribe(SDK())
+            # The callback arrived within budget, but startup held it long
+            # enough to expire on the broker clock before publishing.
+            clock[0]=T+2001
+            return closed.set
+        self.assertTrue(self.e.start_groww(self.key,REV,INSTR,factory,callback_mode=True,
+                          wall_clock=lambda:clock[0],strategy_handlers={'fixture':seen.extend}))
+        def outcome():
+            return seen or (self.e.status(self.key,REV) or {}).get('state')=='failed'
+        self.assertTrue(until(outcome))
+        self.assertEqual(seen,[])
+        self.assertTrue(closed.wait(1))
+        self.assertIsNone(self.chart())
+        self.assertIsNone(self.e.latest(self.key,REV,'nse_cm','2885',60000))
