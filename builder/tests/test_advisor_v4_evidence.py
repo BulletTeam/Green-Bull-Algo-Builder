@@ -187,5 +187,48 @@ class ConditionalPlanTests(unittest.TestCase):
         self.assertLessEqual(r["sizing"]["lots"]*280,r["sizing"]["risk_budget"])
 
 
+class UnifiedAIRequestTests(unittest.TestCase):
+    def test_chart_upload_uses_same_entry_without_memory_or_fabricated_data(self):
+        import base64,struct,zlib
+        from unittest.mock import patch
+        def chunk(kind,data):
+            return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data))
+        blob=(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",64,64,8,2,0,0,0))
+              +chunk(b"IDAT",zlib.compress(bytes((64*3+1)*64)))+chunk(b"IEND",b""))
+        b64=base64.b64encode(blob).decode()
+        with patch.object(gb,"STORE") as store:
+            result,code=gb.ai_api("/api/ai/chat",{"chart_image":{"mime":"image/png","data":b64},
+                                                  "ui_context":{"owner_id":"other"}},"fixture")
+            self.assertEqual(code,200)
+            self.assertEqual(result["quant_xray"]["chart_vision"]["status"],"image_received_unmatched")
+            self.assertIsNone(result["execution_plan"])
+            self.assertFalse(result["execution_eligible"])
+            store.append_ai_chat.assert_not_called()
+            self.assertNotIn(b64,str(result))
+        self.assertEqual(gb.ai_api("/api/ai/chat",{"chart_image":{"mime":"image/png","data":"bad"}},"fixture")[1],400)
+
+    def test_auth_is_required_and_llm_has_no_ambient_key(self):
+        from unittest.mock import patch
+        with patch.object(gb,"llm_key",side_effect=AssertionError("ambient key used")):
+            self.assertEqual(gb.ai_api("/api/ai/chat",{},"")[1],401)
+            with patch.object(gb.UnifiedGreenBullAI,"run",return_value={"ok":True}) as run:
+                self.assertEqual(gb.ai_api("/api/ai/chat",{"message":"Guide","key":"not-for-logs"},"fixture")[1],200)
+                self.assertIsNone(run.call_args.kwargs.get("key"))
+        self.assertIsNone(gb.parse_order_intent("do not buy 10 shares order","FIXTURE"))
+
+    def test_private_request_does_not_call_provider_or_recall_when_disabled(self):
+        from unittest.mock import patch
+        with patch.object(gb,"route_intent",return_value={"lenses":["PORTFOLIO_MANAGER"],"primary":"PORTFOLIO_MANAGER","symbol":None}):
+            with patch.object(gb,"analyze_equity_portfolio_quant",return_value={"ok":True,"holdings_action":{"rows":[]}}):
+                with patch.object(gb,"STORE") as store:
+                    from unittest.mock import Mock
+                    caller=Mock(return_value="private")
+                    result=gb.UnifiedGreenBullAI("fixture").run("portfolio",key="fixture",caller=caller,remember=False)
+                    caller.assert_not_called()
+                    self.assertFalse(result["llm_used"])
+                    store.append_ai_chat.assert_not_called()
+                    store.search_ai_memory.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10573,7 +10573,7 @@ def parse_order_intent(message, symbol):
     if not symbol:
         return None
     low = str(message or "").lower().translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
-    if "?" in low or "নাকি" in low:
+    if "?" in low or "নাকি" in low or re.search(r"\b(?:not|never|cancel|don.t)\b",low) or "করো না" in low or "দিয়ো না" in low:
         return None
     side = "BUY" if any(w in low for w in _AI_ORDER_BUY) else ("SELL" if any(w in low for w in _AI_ORDER_SELL) else None)
     if side is None or not any(w in low for w in _AI_ORDER_ACT):
@@ -10690,7 +10690,7 @@ def _ai_numbers(s):
     return set(re.findall(r"\d+(?:\.\d+)?", str(s)))
 
 
-def _ai_polish(summary, facts, key, caller):
+def _ai_polish(summary, facts, key, caller, model=None):
     """LLM শুধু ভাষা মার্জিত করে; তথ্যে নেই এমন কোনো সংখ্যা এলে বাতিল। ফেরত: (text, used)"""
     if not key and caller is None:
         return summary, False
@@ -10698,19 +10698,91 @@ def _ai_polish(summary, facts, key, caller):
               "কোনো ইমোজি বা সম্বোধন নয়। শুধু প্রদত্ত তথ্যের সংখ্যাই ব্যবহার করো; নতুন সংখ্যা, ভবিষ্যদ্বাণী বা নিশ্চয়তা যোগ করবে না। ২–৪ বাক্য।")
     user = "সারাংশ:\n%s\n\nতথ্য:\n%s" % (summary, json.dumps(clean(facts), ensure_ascii=False)[:3500])
     try:
-        txt = caller(system, user, key) if caller is not None else llm_chat(system, [{"role": "user", "content": user}], key, max_tokens=500)
+        txt = caller(system, user, key) if caller is not None else llm_chat(system, [{"role": "user", "content": user}], key, max_tokens=500, model=model)
     except Exception:
         return summary, False
     txt = str(txt or "").strip()
-    allowed = _ai_numbers(summary) | _ai_numbers(json.dumps(clean(facts), ensure_ascii=False))
-    if not txt or len(txt) > 900 or not _ai_numbers(txt) <= allowed:
+    # A presentation change cannot rearrange facts or drop warnings about unverified inputs.
+    raw_numbers=lambda value:re.findall(r"[-−]?\d+(?:\.\d+)?",str(value))
+    if (not txt or len(txt)>900 or raw_numbers(txt)!=raw_numbers(summary)
+            or re.search(r"(?:guarantee|risk.free|place order|নিশ্চিত লাভ|ঝুঁকিমুক্ত)",txt,re.I)):
         return summary, False
     return txt, True
 
 
 def _ai_blank(lens, lenses):
-    return {"ok": True, "lens": lens, "lenses": lenses, "verdict": None, "demo_blocked": False, "summary_bn": "", "execution_plan": None, "quant_xray": {},
+    return {"ok":True,"assistant_name":"GB AI","execution_eligible":False,"lens":lens,"lenses":lenses,"verdict":None,"demo_blocked":False, "summary_bn": "", "execution_plan": None, "quant_xray": {},
             "behavioral_note": None, "memory_recall": [], "ui_actions": [], "llm_used": False, "disclaimer": AI_DISCLAIMER}
+
+
+def _ai_chart_input(image):
+    """Validate a bounded raw PNG container without sending/storing bytes."""
+    import base64,binascii,struct,zlib
+    max_bytes=1536*1024
+    if not isinstance(image,dict) or set(image)!={"mime","data"} or image["mime"]!="image/png":
+        raise ValueError("চার্টের জন্য PNG ছবি দিন")
+    encoded=image["data"]
+    if not isinstance(encoded,str) or not 0<len(encoded)<=((max_bytes+2)//3)*4:
+        raise ValueError("চার্ট ছবির আকার অবৈধ")
+    try:
+        raw=base64.b64decode(encoded,validate=True)
+    except (binascii.Error,ValueError):
+        raise ValueError("চার্ট ছবির ফরম্যাট অবৈধ") from None
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>max_bytes:
+        raise ValueError("চার্ট ছবির ফরম্যাট অবৈধ")
+    p=8;dimensions=None;pixels=False;chunks=0
+    while p+12<=len(raw) and chunks<512:
+        n=struct.unpack_from(">I",raw,p)[0]
+        kind=raw[p+4:p+8];end=p+12+n
+        if end>len(raw):
+            break
+        payload=raw[p+8:end-4]
+        if zlib.crc32(kind+payload)!=struct.unpack_from(">I",raw,end-4)[0]:
+            break
+        if chunks==0:
+            if kind!=b"IHDR" or n!=13:break
+            w,h,depth,colour,compression,filter_,interlace=struct.unpack(">IIBBBBB",payload)
+            modes={0:(1,2,4,8,16),2:(8,16),3:(1,2,4,8),4:(8,16),6:(8,16)}
+            if (not 32<=w<=4096 or not 32<=h<=4096 or w*h>8_000_000
+                    or depth not in modes.get(colour,()) or compression!=0
+                    or filter_!=0 or interlace not in (0,1)):
+                raise ValueError("চার্ট ছবির মাত্রা বা ফরম্যাট অবৈধ")
+            dimensions=(w,h)
+        elif kind==b"IHDR":
+            break
+        elif kind==b"IDAT" and n:
+            pixels=True
+        elif kind==b"IEND":
+            if n==0 and dimensions and pixels and end==len(raw):
+                return {"status":"image_received_unmatched","mime":"image/png",
+                        "width":dimensions[0],"height":dimensions[1],"data_verified":False,
+                        "indicators":None,"annotations":[],"execution_eligible":False}
+            break
+        p=end;chunks+=1
+    raise ValueError("চার্ট PNG অসম্পূর্ণ বা ক্ষতিগ্রস্ত")
+
+
+def _ai_owner_provider(uid,body):
+    """Explicit per-request opt-in; never use another profile or ambient key."""
+    if body.get("allow_llm") is not True or not uid:
+        return None,None
+    try:
+        private=STORE.get_profile_secret(uid)
+        llm=private.get("llm") if isinstance(private,dict) else None
+        if not isinstance(llm,dict):return None,None
+        preference=llm.get("provider")
+        candidates={"gemini":("gemini_key",),"anthropic":("anthropic_key",)}.get(
+            preference,("gemini_key","anthropic_key"))
+        key=next((llm[k].strip() for k in candidates if isinstance(llm.get(k),str) and llm[k].strip()),None)
+        if not key:return None,None
+        provider=llm_provider(key)
+        model=llm.get("model")
+        prefix="gemini" if provider=="gemini" else "claude"
+        if not isinstance(model,str) or len(model)>80 or not re.fullmatch(prefix+r"[a-zA-Z0-9._-]*",model):
+            model=GEMINI_DEFAULT if provider=="gemini" else LLM_MODEL
+        return key,model
+    except Exception:
+        return None,None
 
 
 class UnifiedGreenBullAI:
@@ -10734,8 +10806,15 @@ class UnifiedGreenBullAI:
         except Exception:
             return 500000.0
 
-    def run(self, message, ui_context=None, key=None, caller=None, data_override=None, remember=True):
-        ctx = dict(ui_context or {})
+    def run(self,message,ui_context=None,key=None,caller=None,data_override=None,remember=True,
+            model=None,chart_image=None):
+        ctx=dict(ui_context) if isinstance(ui_context,dict) else {}
+        if chart_image is not None:
+            receipt=_ai_chart_input(chart_image)
+            out=_ai_blank("CHART_VISION",["CHART_VISION"])
+            out.update(verdict="GUIDE",summary_bn="চার্ট ছবি গ্রহণ করেছি। মেলা বাজার ডেটা যাচাই হয়নি, তাই ইন্ডিকেটর বা অর্ডারের রায় দিচ্ছি না।",
+                       quant_xray={"chart_vision":receipt})
+            return out
         message = str(message or "")[:2000]
         R = route_intent(message, ctx)
         lenses = R["lenses"]
@@ -10794,7 +10873,7 @@ class UnifiedGreenBullAI:
                     oi = parse_order_intent(message, sym)
                     if oi:
                         ep_ = out.get("execution_plan") or {}
-                        qty_ = oi["qty"] or ep_.get("qty")
+                        qty_ = oi["qty"]
                         warns = []
                         if (_AI_VERDICT_MAP.get(p.get("verdict") or A.get("verdict")) or "AVOID") in ("AVOID", "NO_TRADE"):
                             warns.append("মডেল-রায় এই মুহূর্তে অনুকূল নয়; প্রস্তাবটি শুধু আপনার স্পষ্ট নির্দেশে তৈরি।")
@@ -10893,10 +10972,11 @@ class UnifiedGreenBullAI:
                     verdicts.append("AUDIT")
                     actions += build_ui_actions("navigate:paper", tab)
             except Exception as e:
-                xr.setdefault("errors", []).append({"lens": lens, "error": str(e)[:160]})
-                summary.append("%s লেন্সে অভ্যন্তরীণ ত্রুটি: %s" % (lens, str(e)[:120]))
+                xr.setdefault("errors", []).append({"lens":lens,"error":"analysis_failed"})
+                summary.append("%s লেন্সে বিশ্লেষণ সম্পূর্ণ হয়নি।"%lens)
 
         if demo:                                            # কঠোর ডেমো-ব্লক: কোনো রায়/প্ল্যান নয়
+            out.pop("order_proposal",None)
             out.update({"demo_blocked": True, "verdict": None, "execution_plan": None, "execution_plans": None, "summary_bn": AI_DEMO_MSG, "ui_actions": build_ui_actions("navigate:data", tab, {"label": "Data Manager খুলুন"}),
                         "quant_xray": {"guide": xr.get("manual_hits")} if xr.get("manual_hits") else {}})
             if remember:
@@ -10908,14 +10988,25 @@ class UnifiedGreenBullAI:
         pri = [v for v in verdicts if v not in ("GUIDE", "AUDIT")]
         verdict = pri[0] if pri else (verdicts[0] if verdicts else "GUIDE")
         if note and out.get("order_proposal") is not None and psy and psy.get("cooldown_active"):
-            out["order_proposal"]["warnings"].append("কুলডাউন সক্রিয়: আচরণগত শিল্ড নতুন এন্ট্রির আগে বিরতি নিতে বলছে।")
+            out.pop("order_proposal",None)
+            actions=[a for a in actions if a.get("type")!="propose_order"]
         if note and verdict in ("BUY_NOW", "SELL_NOW", "BUY_ON_PULLBACK") and psy and psy.get("cooldown_active"):
             verdict = "NO_TRADE"
             note += " এন্ট্রি-রায় কুলডাউনের কারণে স্থগিত।"
         base_sum = " ".join(summary) or "উত্তর তৈরি করা যায়নি।"
-        text, used = _ai_polish(base_sum, facts or xr, key if key is not None else None, caller) if (facts and lenses and lenses[0] != "APP_GUIDE") else (base_sum, False)
+        public_only=(lenses==["EQUITY_QUANT"] and "equity" in facts and not ctx.get("holding")
+                     and "order_proposal" not in out and note is None and (key or caller is not None)
+                     and sym in {ticker for ticker,_ in UNIVERSE})
+        text,used=base_sum,False
+        if public_only:
+            # Only a neutral public-data note leaves the device. Generated plans can
+            # include the account's sizing and remain entirely on the local side.
+            public_note="%s: পর্যালোচনা সংরক্ষিত বাজার ডেটায় সীমাবদ্ধ।"%sym
+            polished,used=_ai_polish(public_note,{"symbol":sym,"source":"stored_market_data"},
+                                     key,caller,model)
+            if used:text=base_sum+" "+polished
         out.update({"verdict": verdict, "summary_bn": text, "quant_xray": clean(xr), "behavioral_note": note, "ui_actions": actions[:8], "llm_used": used,
-                    "memory_recall": _ai_mem_recall(self.uid, sym, regime, message) if (trading or "STRATEGY_ARCHITECT" in lenses) else []})
+                    "memory_recall": _ai_mem_recall(self.uid, sym, regime, message) if remember and (trading or "STRATEGY_ARCHITECT" in lenses) else []})
         if out.get("execution_plan") is not None:
             out["execution_plan"] = clean(out["execution_plan"])
         if remember:
@@ -10932,7 +11023,7 @@ class UnifiedGreenBullAI:
             pass
 
 
-def ai_analyze(body, uid=None, key=None):
+def ai_analyze(body, uid=None, key=None, model=None):
     """/api/ai/analyze: kind ∈ equity | scan | fno | portfolio"""
     kind = str(body.get("kind") or "equity")
     uid = uid or get_current_user()
@@ -10944,29 +11035,36 @@ def ai_analyze(body, uid=None, key=None):
         return analyze_equity_portfolio_quant(uid, cap)
     if kind == "fno":
         ctx = {"instrument_type": "FNO", "capital": cap, "style": body.get("style")}
-        return UnifiedGreenBullAI(uid).run(body.get("message") or "nifty option plan", ctx, key=key, remember=False)
+        return UnifiedGreenBullAI(uid).run(body.get("message") or "nifty option plan", ctx, key=key, model=model, remember=False)
     sym = str(body.get("symbol") or "").upper()
     return analyze_equity_full(sym, body.get("horizon") or "both", cap or 500000.0, float(body.get("risk_pct") or 1.0), body.get("holding") if isinstance(body.get("holding"), dict) else None)
 
 
 def ai_api(path, body, uid):
     """/api/ai/{chat,analyze,psychology,manual} — ফেরত (json, http_code); ব্যর্থতায় ({error}, 400/500)"""
+    if not uid:
+        return {"error":"authentication_required"},401
+    if not isinstance(body,dict):
+        return {"error":"invalid_ai_request"},400
     try:
-        key = llm_key(body.get("key"))
-        if key:
-            LLM_OPTS["model"] = (body.get("model") or "").strip() or profile_model(key)
-        if path == "/api/ai/chat":
-            return UnifiedGreenBullAI(uid).run(body.get("message", ""), body.get("ui_context") or {}, key=key or None), 200
-        if path == "/api/ai/analyze":
-            return clean(ai_analyze(body, uid, key or None)), 200
+        if path=="/api/ai/chat":
+            chart=body.get("chart_image")
+            key,model=(None,None) if chart is not None else _ai_owner_provider(uid,body)
+            return UnifiedGreenBullAI(uid).run(body.get("message",""),body.get("ui_context"),
+                key=key,model=model,remember=body.get("remember",True) is True,chart_image=chart),200
+        if path=="/api/ai/analyze":
+            key,model=_ai_owner_provider(uid,body)
+            return clean(ai_analyze(body,uid,key,model)),200
         if path == "/api/ai/psychology":
             return clean(analyze_psychology(uid, log_alert=bool(body.get("log_alert", False)))), 200
         if path == "/api/ai/manual":
             return {"results": search_manual(body.get("query", ""), body.get("active_tab"), int(body.get("top_k") or 3)),
                     "tabs": [{"id": e["id"], "title_bn": e["title_bn"], "title_en": e["title_en"], "group": e["group"]} for e in AI_MANUAL]}, 200
         return {"error": "অজানা AI রুট"}, 404
-    except Exception as e:
-        return {"error": str(e)[:200]}, 500
+    except (ValueError,TypeError):
+        return {"error":"invalid_ai_request"},400
+    except Exception:
+        return {"error":"analysis_failed"},500
 # Local equity data adapter. This fragment is concatenated by builder/make.py.
 import datetime as _db_dt
 import json as _db_json
