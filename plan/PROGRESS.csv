@@ -341,10 +341,10 @@ A339,flutter_app/android_src/NotificationService.kt,,,
 A340,builder/src_py/97d_store_alerts.py,,,
 A341,builder/ui/js/89_alerts.js,,,
 A342,flutter_app/android_src/MainActivity.kt,,,
-A343,backend/pg_migrations/core/versions/089_stress_policy.py,,,
-A344,backend/test_stress_replay.py,,,
+A343,backend/pg_migrations/core/versions/089_stress_policy.py,7d05616,Integrated 48284008815 (head 1394c7c) success,PG CI: migration applied; no dedicated policy test yet
+A344,backend/test_stress_replay.py,ad67b15,Integrated 48284008815 (head 1394c7c) success,unit tests
 A345,backend/gb_backend/workspace/execution.py,,,
-A346,backend/gb_backend/reliability/playbooks.py,,,
+A346,backend/gb_backend/reliability/playbooks.py,b816d55,Integrated 48284008815 (head 1394c7c) success,unit tests
 A347,backend/test_fault_injection.py,,,
-A348,backend/test_playbooks.py,,,
+A348,backend/test_playbooks.py,b816d55,Integrated 48284008815 (head 1394c7c) success,unit tests
 A349,builder/ui/js/89a_reliability_centre.js,,,
