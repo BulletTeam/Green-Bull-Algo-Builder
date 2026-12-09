@@ -203,5 +203,42 @@ class Tests(unittest.TestCase):
                 runpy.run_path(str(ROOT/name/'versions'/'001_initial.py'))['downgrade']()
 
 
+
+class LegacySnapshotValidationTests(unittest.TestCase):
+    def _snapshot(self):
+        return dict(version=1,source_id=str(uuid4()),legacy_user="old_fixture",target_username="alice",
+                    records=dict(portfolios=[],watchlists=[dict(list_id="w1",folder_id=None,
+                       name="Watch",symbols_json='[{"symbol":"TEST","exchange":"NSE"}]',
+                       updated_at="2026-01-02")]))
+
+    def test_legacy_archive_plan_checks_exact_supported_fields(self):
+        from copy import deepcopy
+        from legacy_import import plan
+        original=self._snapshot()
+        self.assertEqual(plan(original)["counts"],{"portfolios":0,"watchlists":1})
+        for mutate in (
+            lambda s:s.update(version=True),
+            lambda s:s.update(target_username=" Alice "),
+            lambda s:s.update(source_id="not-a-uuid"),
+            lambda s:s["records"].update(profiles=[]),
+            lambda s:s["records"].get("watchlists")[0].update(profile_fixture="exclude"),
+            lambda s:s["records"]["watchlists"].append(s["records"]["watchlists"][0]),
+            lambda s:s["records"]["watchlists"][0].update(symbols_json="{}"),
+        ):
+            sample=deepcopy(original);mutate(sample)
+            with self.subTest(mutation=mutate),self.assertRaises(ValueError):plan(sample)
+
+    def test_confirmation_hash_does_not_authorize_unreviewed_record_shape(self):
+        from hashlib import sha256
+        from legacy_import import canonical,write_snapshot
+        sample=self._snapshot()
+        sample["records"]["watchlists"][0]["unrecognized_data"]="fixture"
+        expected=sha256(canonical(sample)).hexdigest()
+        connection=Mock()
+        with self.assertRaisesRegex(ValueError,"Invalid legacy record fields"):
+            write_snapshot(connection,uuid4(),sample,expected)
+        connection.execute.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
