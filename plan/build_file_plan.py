@@ -47,20 +47,20 @@ for p in sorted(set(base_files)|set(NEW)):
 rows.sort(key=lambda r:(r['section'], 0 if r['new'] else 1, r['path']))
 n=0
 for r in rows:
-    if r['status']=='COMPLETE': r['attempt']=''
+    if r['status']=='COMPLETE': r['attempt']=''; r['batch']=''
     else:
-        n+=1; r['attempt']=f"A{n:03d}"
+        n+=1; r['attempt']=f"A{n:03d}"; r['batch']=f"B{(n-1)//10+1:02d}"
 c = collections.Counter(r['status'] for r in rows)
 out = f'{ROOT}/plan'
 with open(f'{out}/FILE_LEDGER.csv','w',newline='') as f:
-    w=csv.writer(f); w.writerow(['attempt','path','kind','status','open_items_to_prove','section'])
-    for r in rows: w.writerow([r['attempt'],r['path'],r['kind'],r['status'],r['items'],r['section']])
+    w=csv.writer(f); w.writerow(['batch','attempt','path','kind','status','open_items_to_prove','section'])
+    for r in rows: w.writerow([r['batch'],r['attempt'],r['path'],r['kind'],r['status'],r['items'],r['section']])
 with open(f'{out}/ITEM_FILE_MATRIX.csv','w',newline='') as f:
     w=csv.writer(f); w.writerow(['item','title','files_total','attempts','file_list'])
     for i in OPEN:
         fl=[r for r in rows if i in r['items'].split(';')]
         w.writerow([i,items[i][1],len(fl),' '.join(r['attempt'] for r in fl),' '.join(r['path'] for r in fl)])
-summary = dict(baseline=BASELINE, total=len(rows), complete=c['COMPLETE'], partial=c['PARTIAL'], not_started=c['NOT_STARTED'], attempts=n, open_items=len(OPEN), done_items=len(items)-len(OPEN), items=len(items))
+summary = dict(baseline=BASELINE, total=len(rows), complete=c['COMPLETE'], partial=c['PARTIAL'], not_started=c['NOT_STARTED'], attempts=n, batches=(n+9)//10, open_items=len(OPEN), done_items=len(items)-len(OPEN), items=len(items))
 json.dump(summary, open(f'{out}/FROZEN_COUNTS.json','w'), indent=1)
 print(summary)
 noowner=[i for i in OPEN if not any(i in r['items'].split(';') for r in rows)]
@@ -91,3 +91,21 @@ if not os.path.exists(prog):
         w=csv.writer(f); w.writerow(['attempt','path','done_commit','ci_run','evidence_test'])
         for r in rows:
             if r['attempt']: w.writerow([r['attempt'],r['path'],'','',''])
+
+# ---- self-contained batch briefs (the ONLY thing an implementer reads) -------------------
+import shutil, glob
+bd=f'{out}/batches'
+shutil.rmtree(bd, ignore_errors=True); os.makedirs(bd)
+byb=collections.defaultdict(list)
+for r in rows:
+    if r['batch']: byb[r['batch']].append(r)
+for b,rs in sorted(byb.items()):
+    with open(f'{bd}/{b}.md','w') as f:
+        f.write(f"# Batch {b} - {len(rs)} files (do in this order; finish a file fully, validate, commit, push, then the next)\n\n")
+        f.write("Rules: touch only these files + their paired tests + `python builder/make.py` outputs + migration head lists. PARTIAL = read the file, complete every check below in one pass. NEW = create it. Do not read any .md document. Each file needs tests that fail on old main and pass now; explicit missing/stale/failed states; no stubs; live gates closed. Last step: open ONE PR with 10 commits; PR description max 10 lines (file -> test, CI head). Mark nothing done yourself.\n\n")
+        for i,r in enumerate(rs,1):
+            f.write(f"## {i}. {r['attempt']} `{r['path']}` [{r['status']}]\n")
+            if r['new']: f.write(f"- CREATE: {NEW[r['path']]['purpose']}\n")
+            for it in r['items'].split(';'):
+                if it: f.write(f"- {it}: {items[it][1]}\n")
+            f.write("\n")

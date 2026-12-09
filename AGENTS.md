@@ -3,9 +3,10 @@
 ## CONTROLLING FILE PLAN (owner, 2026-12-09) — beats every section below, including lane mode
 
 The work queue is [plan/FILE_PLAN.md](plan/FILE_PLAN.md): **688 files = 339 complete + 318 partial + 31 not started; 349 attempts**, frozen at main `0b339c7`. Work is by file, never by feature.
-1. Take the lowest-numbered attempt in `plan/PROGRESS.csv` whose `done_commit` is empty (order = `plan/FILE_LEDGER.csv`). Do not choose files yourself, do not skip, do not reorder.
-2. One file = one attempt = one PR: finish every check listed for it in `plan/FILE_CHECKS.md`, plus only its paired test, generated builder outputs (`python builder/make.py`) and migration head lists. Never touch a second plan file.
-3. DONE = each check has a test failing on baseline and passing on the head, end-to-end path, explicit missing/stale/failed states, no stubs, exact-head CI green. Record commit, CI run and test name in `plan/PROGRESS.csv` (the only document an attempt may edit).
+0. **Do NOT read plans, ledgers or any .md. Your whole job is code.** You are given one batch file `plan/batches/Bnn.md`: 10 files with their checks inline. Open the repo, read that batch file only, then code.
+1. Do the batch files in listed order (= `plan/FILE_LEDGER.csv`). Do not choose files, skip or reorder. PARTIAL file: complete all its checks. NEW file: create it.
+2. One batch = one PR, one commit per file, each file finished in one pass, validated and pushed before the next: finish every check listed for it in the batch file, plus only its paired test, generated builder outputs (`python builder/make.py`) and migration head lists. Never touch a second plan file.
+3. DONE = each check has a test failing on baseline and passing on the head, end-to-end path, explicit missing/stale/failed states, no stubs, exact-head CI green. The maintainer records commit, CI run and test name in `plan/PROGRESS.csv`; implementers edit no document.
 4. No file outside `plan/FILE_LEDGER.csv` may be created. A needed extra file or a defect in a DONE file = an amendment request in the PR description (owner approval, `AMD-n` in FILE_PLAN.md), never a silent edit.
 5. Numbers change only by amendment. `python plan/verify_file_plan.py` must exit 0.
 6. Blueprint ticks are applied by the maintainer only when every file of the item (`plan/ITEM_FILE_MATRIX.csv`) is DONE and the item's end-to-end acceptance passes.
@@ -13,7 +14,7 @@ The work queue is [plan/FILE_PLAN.md](plan/FILE_PLAN.md): **688 files = 339 comp
 ### Agent blueprint (who does what)
 | Role | Who | Does | Never |
 |---|---|---|---|
-| Implementer | Codex, ChatGPT (parallel sessions, disjoint attempts) | one attempt per PR, in ledger order; PR description = evidence (max 10 lines: checks -> tests, CI head SHA, what remains) | edit any .md file, pick files, loosen live gates, claim batches done |
+| Implementer | Codex, ChatGPT (parallel sessions, disjoint attempts) | one batch of 10 files per PR, in ledger order; PR description = evidence (max 10 lines: checks -> tests, CI head SHA, what remains) | edit any .md file, pick files, loosen live gates, claim batches done |
 | Auditor / maintainer | Claude | verifies each PR against FILE_CHECKS (old-main-fails test, CI on exact head), merges, updates PROGRESS.csv and Blueprint ticks, regenerates plan docs, writes prompts | merge unverified work, tick on partial evidence |
 | Certifier | Owner | live broker and device certification (`[~]` -> `[x]`), amendments | — |
 Parallel sessions take different attempts of different files; a second session never starts a file already open in a PR. Live and broker work: fixture tests behind fail-closed gates; `GB_LIVE_EXECUTION`, `LIVE_MUTATIONS_CERTIFIED`, `certified_live_account_risk` and paper warm-up stay closed.

@@ -10,7 +10,8 @@ Baseline: main `0b339c7`. Owner instruction 2026-12-09: work goes file by file, 
 | COMPLETE (no open obligation, baseline CI green) | **339** |
 | PARTIAL (exists, must still prove >=1 open feature) | **318** |
 | NOT STARTED (new files, reserved) | **31** |
-| Attempts to finish (PARTIAL + NOT STARTED, one each) | **349** |
+| File-attempts (PARTIAL + NOT STARTED, one each) | **349** |
+| **Batches of 10 files (the unit an AI is given)** | **35** (34 x 10 + 1 x 9) |
 | Blueprint items | 181 (54 verified, 127 open) |
 
 657 existing files + 31 reserved new files = 688. Every one of the 127 open items maps to >=1 file (`plan/ITEM_FILE_MATRIX.csv`).
@@ -22,9 +23,12 @@ Baseline: main `0b339c7`. Owner instruction 2026-12-09: work goes file by file, 
 - `plan/PROGRESS.csv` — the only mutable file: done commit, CI run, evidence test per attempt.
 - `plan/build_file_plan.py`, `plan/verify_file_plan.py` — generator and guard (files outside plan = fail).
 
+## AMD-1 (owner, 2026-12-09): batch of 10 files per run
+An AI run = one batch (`plan/batches/B01.md` ... `B35.md`, 10 consecutive ledger files, self-contained, with the checks inline). Inside the batch: files one at a time, each finished fully, validated, committed and pushed before the next; PARTIAL files are completed, NEW files are created. Totals are unchanged (688 files; 349 files to work = 35 batches). COMPLETE files (339) need no work, so the count is 35 batches, not 70. Implementers read ONLY their batch file, no .md documents.
+
 ## Rules for every AI (Codex, ChatGPT, Claude)
-1. Take the lowest-numbered attempt in `PROGRESS.csv` with an empty `done_commit`. Work ONLY on that file (plus its test file and the generated outputs `builder/algo_builder.py`/`builder/ui.html` via `python builder/make.py`, and the migration head list when the file is a migration).
-2. One file, one attempt, one PR: all of that file's checks in `FILE_CHECKS.md` must be finished in this attempt. No partial pushes, no touching a second plan file except its paired test.
+1. Take the lowest-numbered batch that is not done (`PROGRESS.csv` has empty `done_commit` for its files; ask the maintainer if two sessions run, each gets a different batch). Work ONLY on the files of that batch, one at a time (plus its test file and the generated outputs `builder/algo_builder.py`/`builder/ui.html` via `python builder/make.py`, and the migration head list when the file is a migration).
+2. One batch = one PR with one commit per file. Each file's checks (inline in the batch file) are finished in that file's single pass; no revisiting, no touching a plan file outside the batch except a paired test.
 3. A file is DONE only when each listed check has a test that fails on baseline and passes on the head, the universal clauses hold, and exact-head CI is green. Then fill `PROGRESS.csv` (commit, CI run, test name).
 4. Do not create any file not in `FILE_LEDGER.csv`. Do not re-open a DONE file; a defect found later is a new amendment, not a silent edit.
 5. Never enable live gates; broker work is fixture-tested and fail-closed; the owner certifies live.
@@ -68,4 +72,4 @@ Order inside `FILE_LEDGER.csv`: section ascending; new files before the existing
 - Migration numbers: lane blocks in AGENTS.md apply (067-076, 077-086, 087-096).
 
 ## Amendment log
-(none)
+- AMD-1 | 2026-12-09 | owner: AI unit = batch of 10 files, less reading | no files added/removed | totals unchanged; 35 batches added as the dispatch unit
