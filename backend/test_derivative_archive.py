@@ -432,6 +432,27 @@ class QualityTests(unittest.TestCase):
         self.assertIsNone(unknown["grid"]["expected_minutes"])
         self.assertIsNone(unknown["grid"]["missing_ranges"])
 
+    def test_quality_rejects_unrequested_days_and_timestamp_mismatches(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        with self.assertRaisesRegex(ValueError,"scope"):
+            quality.summarize(p["identity"],[LAST],p["observations"],self.calendar)
+        with self.assertRaisesRegex(ValueError,"scope"):
+            quality.summarize(p["identity"],[FIRST,FIRST],p["observations"],self.calendar)
+        row=dict(p["observations"][0],ts=epoch(LAST,555))
+        with self.assertRaisesRegex(ValueError,"timestamp.*day"):
+            quality.summarize_day(p["identity"],FIRST,[row],self.calendar)
+
+    def test_partial_prices_are_unknown_and_oi_basis_is_explicit(self):
+        path=self.root/"option.db";fixture_options(path)
+        p=pages(path,"upstox_option")[0]
+        rows=[dict(p["observations"][0],low=None)]
+        day=quality.summarize_day(p["identity"],FIRST,rows,self.calendar)
+        self.assertIsNone(day["prices"]["close"])
+        self.assertEqual(day["prices"]["unknown_observations"],1)
+        self.assertEqual(day["oi_changes"]["comparison_basis"],"archived_option_contract")
+        self.assertFalse(day["oi_changes"]["contract_certified"])
+
     def test_reader_scope_validation_and_legacy_cutoff(self):
         scope=dict(series_id="a"*64,first=FIRST,last=LAST,as_of="2026-11-26T18:00:00+05:30")
         normalized=reader.read_scope(scope,today=TODAY,now=NOW)
