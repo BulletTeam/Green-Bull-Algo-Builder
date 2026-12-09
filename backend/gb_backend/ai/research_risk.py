@@ -44,11 +44,30 @@ def _calculate(close,high,low):
             v = returns[-20:]
             m = mean(v)
             vol = (sum((x-m)**2 for x in v)/19).sqrt()*100
+        # Use observed closes, not interpolated sessions or intrabar extrema.
+        # Equal highs reset the underwater duration; a new peak closes recovery.
         peak = None
         drawdown = D(0)
+        underwater = longest = 0
+        drawdowns = []
         for p in close:
-            peak = p if peak is None else max(peak,p)
-            drawdown = max(drawdown,1-p/peak)
+            if peak is None or p >= peak:
+                peak = p
+                underwater = 0
+            else:
+                underwater += 1
+                longest = max(longest, underwater)
+            depth = 1-p/peak
+            drawdowns.append(depth)
+            drawdown = max(drawdown, depth)
+        # Historical lower-tail statistics on simple observed returns, without
+        # distribution assumptions. Require at least 20 intervals, and disclose
+        # the actual tail size (only one observation at the minimum sample).
+        tail = sorted(returns)[:(len(returns)+19)//20] if len(returns)>=20 else []
+        downside = (mean([min(r,D(0))**2 for r in returns]).sqrt()*100
+                    if len(returns)>=2 else None)
+        ulcer = (mean([d*d for d in drawdowns]).sqrt()*100
+                 if len(close)>=2 else None)
         atr = None
         if len(close) >= 15:
             tr = [max(high[i]-low[i],abs(high[i]-close[i-1]),abs(low[i]-close[i-1])) for i in range(1,len(close))]
@@ -63,4 +82,13 @@ def _calculate(close,high,low):
             upper,lower = mid+2*sigma,mid-2*sigma
         return dict(atr14=fmt(atr),bollinger20_mid=fmt(mid),bollinger20_upper=fmt(upper),
                     bollinger20_lower=fmt(lower),return_volatility20_pct=fmt(vol),
-                    sample_max_drawdown_pct=fmt(drawdown*100) if len(close)>=2 else None)
+                    sample_max_drawdown_pct=fmt(drawdown*100) if len(close)>=2 else None,
+                    current_drawdown_pct=fmt(drawdowns[-1]*100) if len(close)>=2 else None,
+                    current_underwater_observations=underwater if len(close)>=2 else None,
+                    longest_underwater_observations=longest if len(close)>=2 else None,
+                    ulcer_index_pct=fmt(ulcer),
+                    downside_deviation_pct=fmt(downside),
+                    lower_tail_5pct_boundary_return_pct=fmt(tail[-1]*100) if tail else None,
+                    lower_tail_5pct_mean_return_pct=fmt(mean(tail)*100) if tail else None,
+                    lower_tail_observations=len(tail) if tail else None,
+                    return_observations=len(returns) if returns else None)
