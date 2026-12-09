@@ -15,8 +15,8 @@ class MarketFixture(Fixture):
             return seal(dict(report=financial_history(rows,[fact] if not cutoff or cutoff>='2025-01-05' else []),truncated=[],through_day=cutoff))
         if path.endswith('/cost'):return transaction_cost(b['assumptions'])
         if path.endswith('/brokers'):return dict(items=[dict(provider='groww',configured=True,account='fixture',id=ID)])
-        if path.endswith('/history/expiries'):return dict(expiries=[EXP])
-        if path.endswith('/history/contracts'):return dict(contracts=[x['contract'] for x in bundle()['items']],next=None)
+        if path.endswith('/history/expiries'):return seal(dict(b,expiries=[EXP]))
+        if path.endswith('/history/contracts'):return seal(dict(b,contracts=[x['contract'] for x in bundle()['items']],next=None))
         if path.endswith('/history/read'):
             assert b['contracts']==[CE,PE] and b['account_id']==ID
             return seal(dict(account_id=ID,acquired_at='2025-02-01T00:00:00Z',report=historical_research(bundle(),b['assumptions'])))
