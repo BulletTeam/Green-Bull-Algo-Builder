@@ -96,4 +96,38 @@ def exercise_minutes(pools,root):
     try:setup_scan_minutes(pools["reader"],"FIN",days[0],days[0]);raise AssertionError("Unverified extended strategy session accepted")
     except ValueError:pass
     assert research_minutes(pools["reader"],"FIN",5,today)["observations"]==1
+    exercise_index_gap_receipts(pools['reader'],r,today,days[0])
     print("INDEX MINUTE PASS: explicit import, idempotence, conflict rollback, reader isolation and complete warm-up",flush=True)
+
+
+
+def exercise_index_gap_receipts(pool,nifty,today,extended_day):
+    from pg_index_minutes import research_minutes,setup_scan_minutes
+
+    observed=nifty["session_coverage"]
+    assert observed["anchor"]=="archived_day"
+    assert observed["uncovered_recent_calendar_days"]==0
+    days=observed["days"]
+    assert len(days)==5 and days[-1]["day"]=="2026-12-02"
+    assert sum(d["observed_minutes"] for d in days)==nifty["observations"]
+    assert any(d["observed_minutes"]==0 for d in days)
+
+    extended=research_minutes(pool,"FIN",5,today)
+    coverage=extended["session_coverage"]
+    assert coverage["days"][-1]["day"]==extended_day.isoformat()
+    assert coverage["uncovered_recent_calendar_days"]==(today-extended_day).days-1
+    assert sum(d["observed_minutes"] for d in coverage["days"])==1
+    assert not extended["execution_eligible"]
+
+    absent=research_minutes(pool,"SEN",5,date(2001,1,6))
+    assert absent["status"]=="no_history" and absent["bars"]==[]
+    coverage=absent["session_coverage"]
+    assert coverage["anchor"]=="last_completed_day_no_archive"
+    assert all(d["state"]=="calendar_unknown" and d["expected_minutes"] is None
+               for d in coverage["days"])
+
+    current=datetime.now(IST).date()
+    try:setup_scan_minutes(pool,"N50",current,current)
+    except ValueError as exc:assert "closed date window" in str(exc)
+    else:raise AssertionError("Uncompleted session accepted")
+    print("INDEX GAP RECEIPTS PASS: no synthetic rows, reviewed-day coverage and closed-only cutoff",flush=True)
