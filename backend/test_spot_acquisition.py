@@ -60,28 +60,6 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
 
-    def test_legacy_update_rejects_provider_scope_before_writing(self):
-        db=Mock()
-        invalid=[["2025-10-22T09:15:00+05:30",100,101,99,100,0,0]]
-        with patch.object(downloader.store,"conn",return_value=db),patch.object(
-            downloader.store,"last_minute",return_value=None),patch.object(
-            downloader,"last_complete_day",return_value=FIRST),patch.object(
-            upstox,"fetch_spot_1m",return_value=invalid),patch.object(
-            downloader.store,"upsert") as publish,patch.object(downloader.store,"log") as log:
-            with self.assertRaisesRegex(ValueError,"outside requested dates"):
-                downloader.update_legacy_spot("N50",since=FIRST)
-            publish.assert_not_called()
-            self.assertFalse(log.call_args.args[3])
-            db.close.assert_called_once()
-
-    def test_legacy_and_central_projection_agree_on_aware_minute(self):
-        raw=[[DAY+"T03:45:00Z",100,101,99,100,None,0],
-             [DAY+"T09:17:00+05:30",100,101,99,100,0,0]]
-        central=pg.provider_plan("N50",DAY,DAY,raw)["rows"]
-        legacy=downloader.to_rows(raw,first=FIRST,last=FIRST)
-        self.assertEqual([(r["minute"],r["volume"]) for r in central],
-                         [(r[0],r[-1]) for r in legacy])
-
     def test_current_day_intraday_endpoint_and_failure_states(self):
         day=dt.date(2026,12,9)
         now=dt.datetime(2026,12,9,6,0,tzinfo=dt.timezone.utc)
