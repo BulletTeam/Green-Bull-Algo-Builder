@@ -155,6 +155,37 @@ class FuturesProxyTests(unittest.TestCase):
 
 
 class IdentityTests(unittest.TestCase):
+    def test_dhan_option_master_identity_is_exact_metadata_not_candle_certification(self):
+        spec=dict(securityId="70",exchangeSegment="NSE_FNO",instrument="OPTIDX",interval="1")
+        evidence=dict(exchange_segment="NSE_FNO",security_id="70",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry="2026-12-31",lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        exact,endpoint,raw=dhan_spec('intraday',**spec)
+        series=ident.dhan_identity(exact,endpoint,raw)
+        result=ident.dhan_contract_master(evidence,source_series=series,now=NOW)
+        self.assertEqual((result["source_series_id"],result["expiry"],result["strike"],result["lot_size"]),
+                         (series["series_id"],"2026-12-31","24000",65))
+        self.assertFalse(result["bars_verified"])
+        self.assertFalse(result["order_authority"])
+        self.assertIsNone(result["tick_size"])
+        revised=dict(evidence,lot_size=75)
+        self.assertEqual(ident.dhan_contract_master(revised,now=NOW)["contract_id"],result["contract_id"])
+        self.assertNotEqual(ident.dhan_contract_master(revised,now=NOW)["evidence_digest"],result["evidence_digest"])
+        with self.assertRaisesRegex(ValueError,"scope"):
+            ident.dhan_contract_master(dict(evidence,security_id="71"),source_series=series,now=NOW)
+
+    def test_rolling_candle_cannot_bind_exact_dhan_option_terms(self):
+        k,endpoint,raw=dhan_spec('rollingoption',securityId="13",exchangeSegment="NSE_FNO",instrument="OPTIDX",
+                 interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM",drvOptionType="CALL")
+        rolling=ident.dhan_identity(k,endpoint,raw)
+        evidence=dict(exchange_segment="NSE_FNO",security_id="13",instrument="OPTIDX",
+            underlying_security_id="13",underlying_symbol="NIFTY",symbol="NIFTY 24000 CE",
+            expiry="2026-12-31",lot_size=65,strike_price="24000",option_type="CE",
+            source=dict(kind="local_csv",url=None,sha256="a"*64,observed_at="2026-11-26T02:00:00+00:00"))
+        with self.assertRaisesRegex(ValueError,"proxy|rolling"):
+            ident.dhan_contract_master(evidence,source_series=rolling,now=NOW)
+
     def test_dhan_digest_and_role(self):
         raw=dhan_spec("rollingoption",securityId=13,exchangeSegment="NSE_FNO",instrument="OPTIDX",
                       interval="1",expiryFlag="WEEK",expiryCode=1,strike="ATM-3",drvOptionType="PUT")
