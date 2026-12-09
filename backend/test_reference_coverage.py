@@ -66,7 +66,7 @@ class ReferencePlanTests(unittest.TestCase):
 
     def test_action_page_cannot_move_or_skip_cursor(self):
         from copy import deepcopy
-        p=plans.actions_plan(self.actions(),limit=1,now=NOW)
+        p=plans.actions_plan(self.actions(),limit=1)
         store._verify_plan(p)
         row=p["observations"][0]
         key=[row["report_digest"],row["event_digest"]]
@@ -79,7 +79,7 @@ class ReferencePlanTests(unittest.TestCase):
 
     def test_duplicate_action_payload_fields_rejected(self):
         import hashlib
-        p=plans.actions_plan(self.actions(),limit=1,now=NOW)
+        p=plans.actions_plan(self.actions(),limit=1)
         row=p["observations"][0]
         raw=row["raw_payload"]
         # Preserve the apparent value and valid hash while introducing
@@ -88,7 +88,7 @@ class ReferencePlanTests(unittest.TestCase):
         args=[row[x] for x in ("report_digest","event_digest","source_url","observed_at","symbol","series","ex_day","record_day","purpose")]
         args[1]=hashlib.sha256(altered.encode()).hexdigest()
         with self.assertRaisesRegex(ValueError,"duplicate reference field"):
-            plans.action_row(*args,json.dumps(row["categories"]),altered,now=NOW)
+            plans.action_row(*args,json.dumps(row["categories"]),altered,now=dt.datetime.fromisoformat(row["observed_at"]))
 
     def test_official_calendar_subset_and_unknown_days(self):
         path=self.root/"official.db"
