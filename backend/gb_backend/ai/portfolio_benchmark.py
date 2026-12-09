@@ -4,7 +4,7 @@ No assumed benchmark membership, filled bars, annualization, or trading authorit
 """
 from decimal import Decimal, localcontext
 from .lab_layout import portfolio,selection,benchmark_selection
-from .portfolio_book import validated_close_history
+from .portfolio_book import validated_close_history,interval_coverage
 from .research_evidence import canonical,paired_return_statistics
 
 
@@ -71,7 +71,8 @@ def comparison(members, results, reference, benchmark):
             matched_return_fit=fit,
             active_return_intervals=dict(above=positive_active,equal=zero_active,below=negative_active) if active else None,
             mean_active_return_pp=fmt(100*sum(active)/len(active)) if active else None,
-            intervals=len(returns),series=series if ready else [],coverage=coverage,
+            intervals=len(returns),interval_coverage=interval_coverage(common),
+            series=series if ready else [],coverage=coverage,
             method="Fixed initial research weights, aligned price-only observations; unequal interval durations may occur. Volatility and tracking error are sample deviations per observed interval, not annualized. Active return counts compare aligned intervals, not win probability. Matched-return fit describes basket on the selected reference, with at least ten pairs.",
             live=False,execution_eligible=False,calendar_verified=False,corporate_actions_verified=False,snapshot_atomic=False)
         report["input_sha256"]=canonical([members,[r["bars"] for r in results],reference,benchmark["bars"] if benchmark is not None else None])[1]
