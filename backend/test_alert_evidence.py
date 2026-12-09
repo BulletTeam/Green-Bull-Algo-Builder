@@ -11,7 +11,8 @@ class T(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.demo, self.last_age, self.price = False, 0, 150.0
-        today = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        local_date = dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date()
+        today = dt.datetime.combine(local_date,dt.time.min,dt.timezone.utc)
         def md_daily(sym):
             end = int(today.timestamp()) - self.last_age * DAY
             rows = [(end - (89 - i) * DAY, 100, 101, 99, 100.0 if i < 89 else self.price, 1000) for i in range(90)]
@@ -41,7 +42,7 @@ class T(unittest.TestCase):
         self.assertTrue(r['fired'])
         ev = self.api('events')['items'][0]['evidence']
         self.assertEqual(ev['rule']['cond'], {'op': '>', 'value': 120})
-        self.assertEqual((ev['bars'], ev['bar_age_days'], ev['source'], ev['demo']), (90, 0, 'yahoo', False))
+        self.assertEqual((ev['bars'], ev['bar_age_days'], ev['source'], ev['demo']), (90, 0, 'stored_daily', False))
         self.assertIn('150.00', ev['observation'])
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.api('run')['results'][0]['fired'])   # no re-fire while condition stays true
@@ -115,6 +116,45 @@ vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),c);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """,str(ui)],input=fixture,text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_trigger_and_evidence_share_one_snapshot_and_outage_does_not_rearm(self):
+        provider=self.ns["md_daily"]
+        calls=[]
+        def once(symbol):
+            calls.append(symbol)
+            return provider(symbol) if len(calls)==1 else ([],False,"unavailable")
+        self.ns["md_daily"]=once
+        self.rule()
+        self.assertTrue(self.api("run")["results"][0]["fired"])
+        self.assertEqual(calls,["ABC"])
+        event,=self.api("events")["items"]
+        self.assertEqual(event["evidence"]["bars"],90)
+        self.assertEqual(event["evidence"]["bar_close"],"150.0")
+        self.assertEqual(self.api("run")["results"][0]["status"],"error")
+        self.ns["md_daily"]=provider
+        self.assertFalse(self.api("run")["results"][0]["fired"])
+        self.assertEqual([e["id"] for e in self.api("events")["items"]],[event["id"]])
+        self.price=100
+        self.assertFalse(self.api("run")["results"][0]["fired"])
+        self.price=150
+        self.assertTrue(self.api("run")["results"][0]["fired"])
+        self.assertEqual(len(self.sent),2)
+
+    def test_simultaneous_evaluations_commit_one_owner_event(self):
+        from concurrent.futures import ThreadPoolExecutor
+        provider=self.ns["md_daily"]
+        gate=threading.Barrier(2,timeout=2)
+        def sync_price(symbol):
+            gate.wait()
+            return provider(symbol)
+        self.ns["md_daily"]=sync_price
+        self.rule()
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results=list(workers.map(lambda _:self.api("run")["results"][0],range(2)))
+        self.assertEqual(sum(bool(r["fired"]) for r in results),1)
+        self.assertEqual(len(self.api("events")["items"]),1)
+        self.assertEqual(self.api("events",uid="other")["items"],[])
+        self.assertEqual(len(self.sent),1)
 
     def test_legacy_events_without_evidence_load(self):
         db = self.ns['ALERTS']['db']
