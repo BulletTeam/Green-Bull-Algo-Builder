@@ -85,3 +85,20 @@ class PortfolioBenchmarkTests(TestCase):
         self.assertEqual(r["matched_return_fit"]["correlation"],"1.0000")
         self.assertEqual(r["matched_return_fit"]["residual_std_pp"],"0.0000")
         self.assertEqual(r["active_return_intervals"],dict(above=0,equal=20,below=0))
+
+    def test_interval_coverage_uses_only_shared_dates(self):
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([("2025-01-01",100),("2025-01-02",110),("2025-01-03",120),("2025-01-06",130)])
+        b=result([("2025-01-01",100),("2025-01-03",110),("2025-01-06",120)],"B")
+        ref=dict(exchange="NSE",symbol="B")
+        r=comparison([m],[a],ref,b)
+        coverage=r["interval_coverage"]
+        self.assertEqual(coverage["observed_intervals"],2)
+        self.assertEqual(coverage["elapsed_calendar_days"],5)
+        self.assertEqual(coverage["shortest_calendar_days"],2)
+        self.assertEqual(coverage["longest_calendar_days"],3)
+        self.assertFalse(coverage["equal_duration"])
+        missing=comparison([m],[a],ref,result([],"B"))["interval_coverage"]
+        self.assertIsNone(missing["elapsed_calendar_days"])
+        self.assertIsNone(missing["equal_duration"])
+        self.assertEqual(missing["observed_intervals"],0)
