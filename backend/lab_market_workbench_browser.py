@@ -28,6 +28,18 @@ def run():
         page=browser.new_page(viewport=dict(width=390,height=844),has_touch=True);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         page.expose_function('fixtureApi',MarketFixture().api);page.set_content(HTML)
         page.locator('#dockKind').select_option('portfolio');page.locator('#dockNew').click();page.get_by_role('button',name='Find instruments',exact=True).click();page.get_by_role('button',name='Add FIXTURE',exact=True).click()
+        page.evaluate("""() => {
+          const original=window.fixtureApi;
+          window.fixtureApi=(path,body)=>path.endsWith('/labs/save')
+            ? new Promise(resolve=>{window.releaseDockSave=()=>resolve(original(path,body));})
+            : original(path,body);
+        }""")
+        page.locator('#dockSave').click()
+        expect(page.locator('#dockLoad')).to_be_disabled()
+        expect(page.locator('#dockSaveAs')).to_be_disabled()
+        page.evaluate("window.releaseDockSave()")
+        expect(page.locator('#dockStatus')).to_contain_text('Saved revision')
+        expect(page.locator('#dockLoad')).to_be_enabled()
         def add(name):
             page.locator('#dockTools').get_by_role('button',name=name,exact=True).click();return page.locator('#dockCanvas .dock-panel').filter(has=page.get_by_text(name,exact=True))
         eq=add('Market Equation Workbench');eq.get_by_role('button',name='Calculate market equation').click();expect(eq).to_contain_text('112.00000000');expect(eq.locator('svg')).to_be_visible()
