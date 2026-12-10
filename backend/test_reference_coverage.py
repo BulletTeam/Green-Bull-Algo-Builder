@@ -538,3 +538,19 @@ class UniverseRefreshTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 refresh_fixture(self.c,fixture_csv(self.rows[:-1]),"2025-12-02",self.pool)
         self.assertEqual(self.snapshot(),before)
+
+
+class SyncOverviewEvidenceTests(unittest.TestCase):
+    def test_latest_receipt_only_not_verified_health(self):
+        recent=NOW-dt.timedelta(seconds=45)
+        rows=[dict(dataset="equity",state="failed",finished_at=recent),
+              dict(dataset="equity",state="complete",finished_at=recent-dt.timedelta(days=1)),
+              dict(dataset="index",state="complete",finished_at=NOW+dt.timedelta(seconds=1))]
+        out=inspector.sync_observation_summary(rows,NOW)
+        self.assertEqual(out["items"][0]["last_state"],"failed")
+        self.assertEqual(out["items"][0]["age_seconds"],45)
+        self.assertEqual(out["items"][1]["freshness"],"unknown")
+        self.assertIsNone(out["items"][1]["age_seconds"])
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["execution_eligible"])
+        self.assertEqual(inspector.sync_observation_summary([],NOW)["state"],"unavailable")

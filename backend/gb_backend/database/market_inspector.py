@@ -296,6 +296,26 @@ def inspect(pool,body):
     return dict(report,evidence_sha256=digest(report))
 
 
+def sync_observation_summary(receipts,now):
+    """Bounded receipt-window evidence, not full history, provider health or uptime."""
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware observation time required")
+    latest={}
+    for row in receipts:
+        dataset=row["dataset"]
+        if dataset not in latest:latest[dataset]=row
+    items=[]
+    for dataset,row in sorted(latest.items()):
+        finished=row["finished_at"]
+        age=(now-finished).total_seconds() if isinstance(finished,datetime) and finished.utcoffset() is not None else None
+        items.append(dict(dataset=dataset,last_state=row["state"],
+            age_seconds=int(age) if age is not None and age>=0 else None,
+            freshness="unknown" if age is None or age<0 else "receipt_age_only",
+            source="stored_sync_receipt",health_verified=False))
+    return dict(scope="latest_30_receipts",items=items,complete=False,
+                state="observed" if items else "unavailable",execution_eligible=False)
+
+
 def overview(pool):
     """Bounded aggregate counts for the existing Admin data center."""
     if pool.service!="reader":raise ValueError("reader service required")
@@ -314,8 +334,17 @@ def overview(pool):
         receipts=q(c,"""SELECT run_id,sequence,dataset,scope - 'checkpoint' AS scope,state,observations,source_digest,error_code,
             started_at,finished_at FROM gb_market.sync_run_receipts
             WHERE scope->>'kind' IS DISTINCT FROM 'daily_request_evidence' ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
+        observed_at=q(c,"SELECT now()").scalar_one()
     from central_sync import source_health
-    return dict(source_health=source_health(),
+    try:
+        health=source_health()
+    except (OSError,ValueError,TypeError):
+        health=dict(state="unavailable",reason="scheduler_journal_unavailable")
+    return dict(source_health=health,
+                sync_observation=sync_observation_summary(receipts,observed_at),
+                health_scope=dict(database="stored_reader_snapshot",scheduler="local_journal",
+                    execution="unavailable",broker_sessions="unavailable",worker_readiness="unavailable",
+                    ai="unavailable",storage="unavailable",live_feed="unavailable"),
                 reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],
                 calendars=[dict(r,first=stamp(r["first"]),last=stamp(r["last"])) for r in calendars],
                 latest_catalog_snapshots=[dict(r) for r in latest],
