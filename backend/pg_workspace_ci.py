@@ -740,6 +740,52 @@ def exercise_workspace(pools,directory):
         post(b,report_path,payload,404)
         with client() as anonymous:post(anonymous,report_path,payload,401)
         print("EXECUTION REPORT PASS: authorized PostgreSQL ledger clocks, confirmed provider fill, no guessed latency or slippage",flush=True)
+        assert timing["lifecycle"]["phase"]=="entry" and timing["lifecycle"]["transport_state"]=="acknowledged"
+        assert timing["lifecycle"]["broker_state"]=="partially_filled" and timing["lifecycle"]["provider_remaining_quantity"]==1
+        assert timing["lifecycle"]["computation_inputs_state"]=="not_recorded"
+        # Separate disposable fixture: neither unknown dispatch nor a confirmed
+        # rejection identifies a timeout or a specific broker rejection reason.
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state,record_live_review_checkpoint
+        errors_run,rejected,unknown=uuid4(),uuid4(),uuid4()
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            register_live_observation_run(c,owner,errors_run,strategy_id=UUID(original["strategy_id"]),
+                strategy_revision=original["snapshot_hash"],dataset_digest="e"*64,instrument="N50",
+                name="Execution report fail-closed fixtures",route=diag_route,session_day="2026-12-03")
+            reject_terms=dict(terms,reference="GBREJECTEDFIXTURE")
+            reject_bound=execution_binding(dict(reject_terms,order_id="BROKERFIXTUREREJECTED"))
+            stage_live_order_attempt(c,owner,errors_run,rejected,uuid4(),0,reject_terms,catalog)
+            bind_observed_order(c,owner,UUID(diag_account),rejected,reject_bound)
+            record_observed_order(c,owner,rejected,UUID(diag_account),dict(
+                source="groww_order_trade_observation",account_ucc_matched=True,account_id=diag_account,
+                order_binding=reject_bound,order_id=reject_bound["order_id"],reference=reject_terms["reference"],
+                broker_status="REJECTED",state="rejected",quantity=2,filled_quantity=0,remaining_quantity=2,
+                filled_notional="0",fills=[],observed_at=ob_stamp,atomic_snapshot=False,
+                execution_eligible=False,live_orders_enabled=False))
+            unknown_terms=dict(terms,reference="GBUNKNOWNFIXTURE")
+            stage_live_order_attempt(c,owner,errors_run,unknown,uuid4(),0,unknown_terms,catalog)
+            unknown_claim=uuid4()
+            c.execute(text("""INSERT INTO gb_private.broker_dispatch_claims(owner_id,attempt_id,claim_id,claimed_at)
+                SELECT owner_id,attempt_id,:claim,recorded_at FROM gb_private.broker_run_attempts
+                WHERE owner_id=:u AND attempt_id=:a"""),{"u":owner,"a":unknown,"claim":unknown_claim})
+            record_dispatch_outcome(c,owner,unknown,unknown_claim,None)
+            evidence=read_live_run_state(c,owner,errors_run)
+            assert record_live_review_checkpoint(c,owner,errors_run,evidence,dict(run_id=str(errors_run),
+                account_id=diag_account,session_day="2026-12-03",reviewed_at=ob_stamp,state="pending_reconciliation",
+                candidates=[],execution_eligible=False,live_orders_enabled=False))
+        error_payload={"run_id":str(errors_run),"reference_prices":{}}
+        failure=post(a,report_path,error_payload)["timing_receipt"]
+        by_id={x["attempt_id"]:x["lifecycle"] for x in failure["attempts"]}
+        assert by_id[str(rejected)]["broker_state"]=="rejected" and by_id[str(rejected)]["broker_reason_state"]=="not_recorded"
+        assert by_id[str(unknown)]["transport_state"]=="outcome_unknown" and by_id[str(unknown)]["broker_state"]=="not_observed"
+        assert failure["decision_review"]["decision_code"]=="pending_reconciliation"
+        assert failure["decision_review"]["condition_results_state"]=="not_recorded"
+        assert "BROKERFIXTUREREJECTED" not in str(failure) and diag_account not in str(failure)
+        post(b,report_path,error_payload,404)
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            stage_live_order_attempt(c,owner,errors_run,uuid4(),uuid4(),0,dict(terms,reference="GBUNCLAIMEDFIXTURE"),catalog)
+        changed=post(a,report_path,error_payload)["timing_receipt"]["decision_review"]
+        assert changed["state"]=="evidence_changed" and changed["decision_code"] is None
+        print("EXECUTION REPORT LIFECYCLE PASS: broker rejection vs unknown dispatch, separate fenced review, no guessed reasons",flush=True)
         shares="/api/workspace/run-shares"
         post(b,shares+"/create",{"run_id":str(diag_run),"recipient":"alice"},404)
         grant=post(a,shares+"/create",{"run_id":str(diag_run),"recipient":"bob"})
@@ -1361,7 +1407,7 @@ def exercise_workspace(pools,directory):
                 assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
                 assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
                 alice_runs=a.get(runs).json()["items"]
-                assert {x["run_id"] for x in alice_runs}=={str(diag_run)}
+                assert {x["run_id"] for x in alice_runs}=={str(diag_run),str(errors_run)}
                 assert all(x["execution_mode"]=="live" for x in alice_runs)
                 post(a,cp,{"run_id":started["run_id"]},404)
                 post(new,cp,{"run_id":started["run_id"],"owner_id":"forged"},400)

@@ -273,7 +273,9 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         self.rows=[dict(attempt_id=self.attempt,symbol="TEST",side="sell",
             reserved_at=at(0),claimed_at=at(25),outcome="acknowledged",outcome_recorded_at=at(270),
             gb_fetch_completed_at=at(400).isoformat(),observation_saved_at=at(470),
-            adapter_started_at=at(32),adapter_returned_at=at(88),adapter_elapsed_us=56000,submitted_limit_price="103"),
+            adapter_started_at=at(32),adapter_returned_at=at(88),adapter_elapsed_us=56000,submitted_limit_price="103",
+            requested_quantity=5,event_index=2,target_tag="T2",target_quantity=5,
+            broker_observation_state="partially_filled",provider_filled_quantity=3,provider_remaining_quantity=2),
             dict(attempt_id=self.other,symbol="OTHER",side="buy",reserved_at=at(0),
                  claimed_at=at(-10),outcome="unknown",outcome_recorded_at=at(20),
                  gb_fetch_completed_at=None,observation_saved_at=None)]
@@ -314,6 +316,16 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         self.assertIsNone(actual["market_wait_ms"])
         self.assertIsNone(actual["measured_slippage"])
         self.assertEqual(actual["measured_slippage_state"],"decision_quote_not_persisted")
+        lifecycle=actual["lifecycle"]
+        self.assertEqual((lifecycle["phase"],lifecycle["transport_state"],lifecycle["broker_state"]),
+                         ("exit","acknowledged","partially_filled"))
+        self.assertEqual((lifecycle["requested_quantity"],lifecycle["provider_filled_quantity"],
+                          lifecycle["provider_remaining_quantity"]),(5,3,2))
+        self.assertEqual((lifecycle["target_tag"],lifecycle["target_plan_quantity"]),("T2",5))
+        self.assertEqual(unconfirmed["lifecycle"]["transport_state"],"outcome_unknown")
+        self.assertEqual(unconfirmed["lifecycle"]["broker_state"],"not_observed")
+        self.assertEqual(unconfirmed["lifecycle"]["transport_failure_reason_state"],"not_recorded")
+        self.assertEqual(reply["decision_review"]["state"],"not_recorded")
         self.assertFalse(reply["execution_eligible"])
 
     def test_existing_owner_report_seals_timing_separate_from_manual_benchmark(self):
@@ -327,7 +339,9 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         chart=dict(run_id=str(self.run),execution_mode="live",version=1,
             marker_source="groww_order_trade_observation",markers_truncated=False,markers=[
                 dict(id=marker_id,quantity=2,premium="101",contract_label="TEST",time_ms=1000,
-                     source="groww_order_trade_observation")],execution_evidence=self.evidence)
+                     source="groww_order_trade_observation")],execution_evidence=self.evidence,
+            server_review=dict(state="last_review_recorded",reviewed_at=self.base.isoformat(),
+                               decision_state="awaiting_entry_signal",candidate_count=0))
         connection=object()
         host=SimpleNamespace(workspace=lambda _:nullcontext((connection,self.owner)))
         with patch("pg_paper_checkpoints.read_chart",return_value=chart) as read, \
@@ -340,5 +354,21 @@ class DurableExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(result["rows"][0]["reference_source"],"user_authored")
         self.assertEqual(Decimal(result["rows"][0]["slippage"]),4)
         self.assertIsNone(result["timing_receipt"]["attempts"][0]["measured_slippage"])
+        self.assertEqual(result["timing_receipt"]["decision_review"]["classification"],"no_entry_candidate")
+        self.assertEqual(result["timing_receipt"]["decision_review"]["condition_results_state"],"not_recorded")
         sha=result.pop("evidence_sha256")
         self.assertEqual(seal(result)["evidence_sha256"],sha)
+
+    def test_unrecognized_and_stale_review_never_release_raw_reason_or_operands(self):
+        from gb_backend.workspace.run_diagnostics import execution_review_projection
+        raw=dict(state="last_review_recorded",reviewed_at=self.base.isoformat(),decision_state="private_backend_text",
+                 candidate_count=3,computed_operands=["secret"],broker_message="raw")
+        result=execution_review_projection(raw)
+        self.assertEqual(result["classification"],"unclassified")
+        self.assertIsNone(result["decision_code"])
+        self.assertNotIn("secret",str(result))
+        self.assertNotIn("raw",str(result))
+        stale=execution_review_projection(dict(raw,state="evidence_changed",decision_state="candidate_ready"))
+        self.assertEqual(stale["state"],"evidence_changed")
+        self.assertIsNone(stale["decision_code"])
+        self.assertIsNone(stale["candidate_count"])

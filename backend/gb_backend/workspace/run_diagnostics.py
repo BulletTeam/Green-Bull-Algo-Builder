@@ -106,7 +106,82 @@ def _clock_delta_ms(start,end):
     return delta.days*86400000+delta.seconds*1000+delta.microseconds//1000
 
 
-def read_owner_execution_timing(c,owner,run_id,evidence):
+# Explicit presentation names, never raw provider text or a catch-all error
+# payload. Waiting states are not evidence that an indicator evaluated false.
+_REVIEW_CLASSES={
+    "awaiting_entry_signal":"no_entry_candidate",
+    "awaiting_exit_signal":"no_exit_trigger",
+    "awaiting_basket_exit_signal":"no_exit_trigger",
+    "builder_entry_observed":"rule_observed",
+    "initial_entry_signal_review":"entry_candidate",
+    "exit_signal_review":"exit_candidate",
+    "basket_exit_signal_review":"exit_candidate",
+    "basket_reentry_signal_review":"entry_candidate",
+    "basket_adjustment_signal_review":"adjustment_candidate",
+    "candidate_ready":"candidate_observed",
+    "pending_reconciliation":"reconciliation_required",
+    "builder_signal_unavailable":"evidence_unavailable",
+    "flat":"flat",
+}
+_REVIEW_BLOCKERS=frozenset((
+    "saved_revision_unavailable","outside_regular_session","session_changed",
+    "one_case_required","initial_fixed_case_required","case_leg_mapping_unavailable",
+    "condition_history_incomplete","condition_volume_unavailable",
+    "condition_source_requires_warmup","condition_prior_session_required",
+    "condition_timeframe_unavailable","condition_exit_evidence_required",
+    "execution_evidence_changed","market_bundle_unavailable","route_binding_changed",
+    "account_risk_blocked","execution_preflight_unavailable","broker_evidence_after_review",
+    "incomplete_post_fill_bars","incomplete_basket_marks","basket_premium_condition_mapping_unavailable",
+    "historical_or_competing_model_trade","initial_entry_model_evidence_unavailable",
+))
+_BROKER_STATES=frozenset(("accepted","partially_filled","filled","cancelled","rejected","unknown"))
+
+
+def execution_review_projection(projected):
+    """An existing fenced review is run-level; it is never an attempt explanation."""
+    out=dict(scope="latest_run_review_not_attempt",state="not_recorded",classification=None,decision_code=None,
+             reviewed_at=None,candidate_count=None,condition_results_state="not_recorded",
+             computation_inputs_state="not_recorded")
+    if not isinstance(projected,dict):return out
+    stamp=_execution_stamp(projected.get("reviewed_at"))
+    if projected.get("state")=="evidence_changed":
+        return dict(out,state="evidence_changed",reviewed_at=stamp.isoformat() if stamp else None)
+    if projected.get("state")!="last_review_recorded" or stamp is None:return out
+    code=projected.get("decision_state")
+    cat=(_REVIEW_CLASSES.get(code,"blocked" if code in _REVIEW_BLOCKERS else None)
+         if isinstance(code,str) else None)
+    count=projected.get("candidate_count")
+    return dict(out,state="recorded",classification=cat or "unclassified",decision_code=code if cat else None,
+                candidate_count=count if type(count) is int and 0<=count<=32 else None,
+                reviewed_at=stamp.isoformat())
+
+
+def _attempt_lifecycle(row,claimed):
+    outcome=row.get("outcome")
+    transport=("acknowledged" if outcome=="acknowledged" else "outcome_unknown" if outcome=="unknown"
+               else "outcome_not_recorded" if claimed is not None else "not_claimed")
+    broker=row.get("broker_observation_state")
+    requested,filled,remaining=(row.get(k) for k in ("requested_quantity","provider_filled_quantity","provider_remaining_quantity"))
+    if type(requested) is not int or requested<1:requested=None
+    if (not isinstance(broker,str) or broker not in _BROKER_STATES or requested is None
+            or type(filled) is not int or type(remaining) is not int
+            or not 0<=filled<=requested or remaining!=requested-filled):
+        broker="not_observed";filled=remaining=None
+    index=row.get("event_index")
+    phase=("entry" if index==0 else "exit") if type(index) is int and index>=0 else None
+    target=row.get("target_tag")
+    plan=row.get("target_quantity")
+    if not (phase=="exit" and target in ("T1","T2") and type(plan) is int and requested is not None and 0<requested<=plan):
+        target=plan=None
+    return dict(phase=phase,transport_state=transport,broker_state=broker,
+                requested_quantity=requested,provider_filled_quantity=filled,provider_remaining_quantity=remaining,
+                target_tag=target,target_plan_quantity=plan,
+                target_source="recorded_reservation" if target is not None else None,
+                broker_reason_state="not_recorded",transport_failure_reason_state="not_recorded",
+                condition_results_state="not_recorded",computation_inputs_state="not_recorded")
+
+
+def read_owner_execution_timing(c,owner,run_id,evidence,*,review_checkpoint=None):
     """Use the validated owner run ledger and stored clocks only, never route I/O."""
     if (evidence.get("run_id")!=str(run_id) or evidence.get("execution_mode")!="live"
             or evidence.get("source")!="live_run_broker_evidence"):
@@ -114,14 +189,19 @@ def read_owner_execution_timing(c,owner,run_id,evidence):
     rows=q(c,"""SELECT a.attempt_id,a.terms->>'symbol' AS symbol,a.terms->>'side' AS side,
                    a.recorded_at AS reserved_at,d.claimed_at AS claimed_at,
                    o.outcome AS outcome,o.recorded_at AS outcome_recorded_at,
-                   a.terms->>'limit_price' AS submitted_limit_price,
+                   a.terms->>'limit_price' AS submitted_limit_price,a.terms->'quantity' AS requested_quantity,
+                   a.event_index,a.target_tag,a.target_quantity,latest.broker_observation_state,
+                   latest.provider_filled_quantity,latest.provider_remaining_quantity,
                    o.adapter_started_at,o.adapter_returned_at,o.adapter_elapsed_us,
                    latest.observed_at AS gb_fetch_completed_at,latest.recorded_at AS observation_saved_at
         FROM gb_private.broker_run_attempts a
         LEFT JOIN gb_private.broker_dispatch_claims d ON d.owner_id=a.owner_id AND d.attempt_id=a.attempt_id
         LEFT JOIN gb_private.broker_dispatch_outcomes o ON o.owner_id=a.owner_id
           AND o.attempt_id=a.attempt_id AND o.claim_id=d.claim_id
-        LEFT JOIN LATERAL (SELECT x.observation->>'observed_at' AS observed_at,x.recorded_at
+        LEFT JOIN LATERAL (SELECT x.observation->>'observed_at' AS observed_at,x.recorded_at,
+                 x.observation->>'state' AS broker_observation_state,
+                 x.observation->'filled_quantity' AS provider_filled_quantity,
+                 x.observation->'remaining_quantity' AS provider_remaining_quantity
           FROM gb_private.broker_order_observations x
           WHERE x.owner_id=a.owner_id AND x.binding_id=a.attempt_id
           ORDER BY x.version DESC LIMIT 1) latest ON true
@@ -164,6 +244,7 @@ def read_owner_execution_timing(c,owner,run_id,evidence):
             gb_latest_fetch_completed_at=iso(fetched),gb_latest_observation_saved_at=iso(saved),
             gb_reservation_to_claim_ms=reserve_claim_ms,
             submitted_limit_price=row.get("submitted_limit_price"),largest_measured_segment=largest,
+            lifecycle=_attempt_lifecycle(row,claimed),
             gb_claim_to_outcome_persisted_ms=_clock_delta_ms(claimed,outcome),
             provider_first_confirmed_fill_at=iso(min(provider_times)) if provider_times else None,
             provider_last_confirmed_fill_at=iso(max(provider_times)) if provider_times else None,
@@ -177,6 +258,7 @@ def read_owner_execution_timing(c,owner,run_id,evidence):
             measured_slippage_state="decision_quote_not_persisted"))
     return dict(state="observed" if items else "unavailable",attempts=items,
         truncated=len(rows)>len(selected),slippage_state="decision_quote_not_persisted",
+        decision_review=execution_review_projection(review_checkpoint),
         stage_availability={
             "ui_submit_and_server_receive":"not_persisted",
             "gb_processing_before_reservation":"not_measured",

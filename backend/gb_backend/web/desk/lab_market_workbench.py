@@ -58,13 +58,64 @@ function dockFinancialHistory(host,l,tool){
  if(tool==='valuation_history'){labTable(out,['Ratio','Observations','Comparable','Positive sample','Lower quartile','Median','Upper quartile','Status'],a.bands.map(b=>[b.metric,b.observations,b.comparable_observations,b.positive_observations,b.low,b.median,b.high,b.reason]));for(const b of a.bands){const groups=dockValuationGroups(a.valuations,b.metric);for(const group of groups){const lines=[[b.metric,x=>x.value]];if(groups.length===1&&!b.reason)lines.push(['Lower',()=>b.low],['Median',()=>b.median],['Upper',()=>b.high]);dockNumericChart(out,group.rows,lines,'Reported '+b.metric+' · '+(group.source??'Unknown source')+' · '+(group.unit??'Unknown unit')+' · acquisition observations');}}labTable(out,['Dataset','Period','Reported metric','Value','Unit','Acquired'],a.earnings.flatMap(e=>e.facts.map(v=>[e.dataset,e.period,v.metric,v.value,v.unit,v.observed_at])));}
  else{const [label,pick]=dockChoice('Historical event',a.events.map((e,i)=>[String(i),e.event_day+' · '+e.kind+' · '+e.dataset+' '+e.period]),'0'),view=node('div','');function render(){view.replaceChildren();const e=a.events[Number(pick.value)];if(!e){view.textContent='No verified event date available.';return;}view.append(node('p',e.kind+' · '+e.event_day+' · '+e.status));labTable(view,['Source','Metric','Value','Period','Published','Acquired'],e.references.map(v=>[v.source,v.metric,v.value,v.period,v.published_day,v.observed_at]));labTable(view,['Before date','Before close','Same day close (timing unknown)'],[[e.pre_event?.day,e.pre_event?.close,e.same_day?.close]]);dockNumericChart(view,e.after,[['Return from prior close (%)',x=>x.relative_pct]],'Strictly after event day');labTable(view,['Day','Close','Relative %','Acquired'],e.after.map(x=>[x.day,x.close,x.relative_pct,x.fetched_at]));}pick.onchange=render;out.append(label,view);render();}dockResearchExport(out,r);});f.finish();
 }
+function dockExecutionDecisionReview(out,review){
+ const section=node('section','');
+ section.append(node('h5','Latest strategy review'),node('p','Run-level evidence, not linked to an order attempt.'));
+ const labels={no_entry_candidate:'No entry candidate recorded',no_exit_trigger:'No exit trigger recorded',
+  rule_observed:'Builder rule observed',entry_candidate:'Entry candidate observed',exit_candidate:'Exit candidate observed',
+  adjustment_candidate:'Adjustment candidate observed',candidate_observed:'Candidate observed',
+  reconciliation_required:'Reconciliation required',evidence_unavailable:'Evidence unavailable',flat:'No remaining position',
+  unclassified:'Decision recorded; explanation not recorded'};
+ let text='No strategy review recorded.';
+ if(review?.scope==='latest_run_review_not_attempt'){
+  if(review.state==='evidence_changed')text='Run evidence changed after the last review. The old decision does not explain the current run.';
+  if(review.state==='recorded'){
+   const code=review.decision_code;
+   text=review.classification==='blocked'?
+     (typeof code==='string'&&/^[a-z][a-z0-9_]{0,79}$/.test(code)?'Blocked: '+code.replaceAll('_',' '):'Block reason not recorded'):
+     (Object.hasOwn(labels,review.classification)?labels[review.classification]:'Decision recorded; explanation not recorded');
+   if(review.classification==='no_entry_candidate')text+='; this does not show which conditions passed or failed';
+   if(Number.isSafeInteger(review.candidate_count)&&review.candidate_count>=0&&review.candidate_count<=32)
+    text+=' · Candidates: '+review.candidate_count;
+   if(typeof review.reviewed_at==='string'&&review.reviewed_at.length<=64)
+    text+=' · Reviewed '+review.reviewed_at;
+   text+='.';
+  }
+ }
+ section.append(node('p',text),node('p','Condition results and calculation inputs: not recorded in this report.'));
+ out.append(section);
+}
+function dockExecutionAttemptEvidence(out,attempts){
+ const details=node('details','');
+ details.append(node('summary','Entry and exit attempts'));
+ const transport={acknowledged:'Transport acknowledged',outcome_unknown:'Transport outcome unknown',
+  outcome_not_recorded:'Transport outcome not recorded',not_claimed:'Dispatch not claimed'};
+ const broker={accepted:'Broker accepted',partially_filled:'Broker partially filled',filled:'Broker filled',
+  cancelled:'Broker cancelled',rejected:'Broker rejected',unknown:'Broker state unknown',not_observed:'Broker state not observed'};
+ const label=(choices,key,fallback)=>Object.hasOwn(choices,key)?choices[key]:fallback;
+ const units=n=>Number.isSafeInteger(n)&&n>=0?String(n):'Not recorded';
+ labTable(details,['Contract','Phase','Transport','Broker observation','Units: requested / filled / remaining','Reserved target'],
+  attempts.map(x=>{
+   const a=x.lifecycle||{},phase=a.phase==='entry'?'Entry':a.phase==='exit'?'Exit':'Not recorded';
+   const target=phase==='Exit'&&a.target_source==='recorded_reservation'&&['T1','T2'].includes(a.target_tag)&&
+    Number.isSafeInteger(a.target_plan_quantity)&&a.target_plan_quantity>0?
+    a.target_tag+' · plan '+a.target_plan_quantity+' units':'Not recorded';
+   return [x.symbol,phase,label(transport,a.transport_state,'Transport state not recorded'),
+    label(broker,a.broker_state,'Broker state not recorded'),
+    [a.requested_quantity,a.provider_filled_quantity,a.provider_remaining_quantity].map(units).join(' / '),target];
+  }));
+ details.append(node('p','Transport failure cause, broker reason and per-attempt rule calculations: not recorded. An unknown transport outcome is not a broker rejection.'));
+ out.append(details);
+}
 function dockExecutionTiming(out,receipt){
  if(!receipt)return;
  out.append(node('h4','Execution Report'),node('p',receipt.method),
    node('p','UI submission, pre-reservation processing, on-wire send and provider acceptance/market wait are unavailable. Adapter timing includes SDK, network and broker/API time together.'));
+ dockExecutionDecisionReview(out,receipt.decision_review);
  if(!receipt.attempts.length){
   const empty=node('p','');empty.append(node('strong','Where did the delay happen? '),node('span','Unavailable: no recorded order attempts.'));out.append(empty);return;
  }
+ dockExecutionAttemptEvidence(out,receipt.attempts);
  const seen=x=>x??'Unavailable',ms=x=>x==null?'Unavailable':x+' ms';
  const last=receipt.attempts[0];
  const delayed=node('p','');delayed.append(node('strong','Where did the delay happen? '));

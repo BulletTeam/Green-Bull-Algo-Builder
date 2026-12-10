@@ -359,7 +359,8 @@ class TradingMixin:
         run_id=uid(body["run_id"])
         with self.workspace(token) as (c,owner):
             chart=read_chart(c,owner,run_id)
-            timing=(read_owner_execution_timing(c,owner,run_id,chart["execution_evidence"])
+            timing=(read_owner_execution_timing(c,owner,run_id,chart["execution_evidence"],
+                                                 review_checkpoint=chart.get("server_review"))
                     if chart["execution_mode"]=="live" else None)
         return execution_quality(chart,body["reference_prices"],timing_receipt=timing)
 

@@ -1699,6 +1699,15 @@ def exercise_browser(pools,directory,root):
             expect(live).to_be_visible()
             live.get_by_role("button",name="Execution Report",exact=True).click()
             timing=live.get_by_role("region",name="Live execution report")
+            expect(timing).to_contain_text("Latest strategy review")
+            expect(timing).to_contain_text("Run-level evidence, not linked to an order attempt.")
+            expect(timing).to_contain_text("No strategy review recorded.")
+            expect(timing).to_contain_text("Condition results and calculation inputs: not recorded in this report.")
+            timing.get_by_text("Entry and exit attempts",exact=True).click()
+            for label in ("Entry","Transport acknowledged","Broker partially filled","2 / 1 / 1"):
+                expect(timing.get_by_role("cell",name=label,exact=True)).to_be_visible()
+            expect(timing).to_contain_text("Transport failure cause, broker reason and per-attempt rule calculations: not recorded")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             expect(timing).to_contain_text("Where did the delay happen?")
             expect(timing).to_contain_text("32.000 ms")
             expect(timing).to_contain_text("Largest measured span: broker API + network + SDK")
@@ -1709,6 +1718,35 @@ def exercise_browser(pools,directory,root):
             expect(timing).to_contain_text("2026-12-03T04:00:00.070Z")
             live.get_by_role("button",name="Hide execution report",exact=True).click()
             expect(timing).to_be_hidden()
+            # Presentation-only fixture for uncommon states, separate from the
+            # authenticated PostgreSQL partial-fill receipt above.
+            page.evaluate(r"""()=>{
+              const host=document.createElement('section');host.id='executionPresentationFixture';
+              document.querySelector('#tradingRuns').append(host);
+              const scope='latest_run_review_not_attempt';
+              const review=(classification,decision_code)=>({scope,state:'recorded',classification,decision_code,candidate_count:0});
+              const attempts=[
+                {symbol:'UNKNOWN',lifecycle:{phase:'entry',transport_state:'outcome_unknown',broker_state:'not_observed',requested_quantity:2}},
+                {symbol:'REJECTED',lifecycle:{phase:'exit',transport_state:'acknowledged',broker_state:'rejected',
+                  requested_quantity:2,provider_filled_quantity:0,provider_remaining_quantity:2,
+                  target_tag:'T2',target_plan_quantity:3,target_source:'recorded_reservation'}}];
+              dockExecutionDecisionReview(host,review('no_entry_candidate','awaiting_entry_signal'));
+              dockExecutionDecisionReview(host,review('blocked','condition_source_requires_warmup'));
+              dockExecutionDecisionReview(host,{scope,state:'evidence_changed',classification:'blocked',decision_code:'must_not_surface'});
+              dockExecutionAttemptEvidence(host,attempts);
+            }""")
+            fixture=page.locator("#executionPresentationFixture")
+            expect(fixture).to_contain_text("No entry candidate recorded; this does not show which conditions passed or failed")
+            expect(fixture).to_contain_text("Blocked: condition source requires warmup")
+            expect(fixture).to_contain_text("Run evidence changed after the last review.")
+            expect(fixture).not_to_contain_text("must not surface")
+            fixture.get_by_text("Entry and exit attempts",exact=True).click()
+            for symbol,labels in (("UNKNOWN",("Transport outcome unknown","Broker state not observed")),
+                                  ("REJECTED",("Transport acknowledged","Broker rejected","2 / 0 / 2","T2 · plan 3 units"))):
+                row=fixture.get_by_role("row").filter(has_text=symbol)
+                for label in labels:expect(row.get_by_role("cell",name=label,exact=True)).to_be_visible()
+            expect(fixture.get_by_role("row").filter(has_text="UNKNOWN")).not_to_contain_text("Broker rejected")
+            page.evaluate("document.getElementById('executionPresentationFixture').remove()")
             def share_dialog(d):
                 if d.type=="prompt":d.accept("bob")
                 else:d.accept()
@@ -1880,7 +1918,10 @@ def exercise_browser(pools,directory,root):
               } catch(error) { return error.message==='Chart identity changed'; }
             }"""), "Chart scope must not switch inside an existing authorized read"
             page.locator("#tradingMode").select_option("live")
-            expect(page.locator("#tradingStatus")).to_contain_text("Live execution disabled")
+            # A loading status also says Live is disabled. Wait for the fresh
+            # templates and run list before selecting a route for the fixture.
+            expect(page.locator("#tradingStatus")).to_contain_text("read-only observations")
+            expect(page.locator("#tradingRefresh")).to_be_enabled()
             expect(page.locator("#tradingRuns")).to_be_empty()
             expect(page.locator("#tradingStartPanel")).to_be_visible()
             expect(page.locator("#paperFeedCheck")).to_be_visible()
