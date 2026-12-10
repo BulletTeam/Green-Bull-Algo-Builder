@@ -334,11 +334,11 @@ A332,flutter_app/build.sh,,,
 A333,flutter_app/lib/builder_launcher.dart,,,
 A334,flutter_app/lib/local_api.dart,,,
 A335,flutter_app/lib/main.dart,,,
-A336,backend/pg_migrations/core/versions/087_notification_delivery.py,,,
-A337,backend/pg_migrations/core/versions/088_notification_prefs.py,,,
-A338,backend/test_notification_delivery.py,,,
-A339,flutter_app/android_src/NotificationService.kt,,,
-A340,builder/src_py/97d_store_alerts.py,,,
+A336,backend/pg_migrations/core/versions/087_notification_delivery.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A337,backend/pg_migrations/core/versions/088_notification_prefs.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A338,backend/test_notification_delivery.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A339,flutter_app/android_src/NotificationService.kt,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
+A340,builder/src_py/97d_store_alerts.py,0ee9da6,Integrated 48484299033 + Android CI,test_notification_delivery.py (contract); DB fns not yet called by a worker; device unverified
 A341,builder/ui/js/89_alerts.js,,,
 A342,flutter_app/android_src/MainActivity.kt,,,
 A343,backend/pg_migrations/core/versions/089_stress_policy.py,7d05616,Integrated 48284008815 (head 1394c7c) success,PG CI: migration applied; no dedicated policy test yet
