@@ -49,3 +49,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(r["fill_id"],"fill1")
         self.assertEqual(r["filled_quantity"],3)
         self.assertEqual(r["side"],"B")
+
+
+    def test_partial_books_never_reconcile_as_empty(self):
+        for changes in ({"complete":False},{"truncated":True},{"data":None}):
+            f=fixture();f["reports"]["trades"].update(changes)
+            result=inspect(f)
+            self.assertEqual(result["state"],"incomplete")
+            self.assertIn("trades",result["missing_reports"])
+            self.assertNotIn("order_trade_quantity_difference",result["issue_counts"])
+
+    def test_duplicate_order_and_malformed_fill_are_not_reconciled(self):
+        f=fixture();f["reports"]["orders"]["data"]*=2
+        f["reports"]["trades"]["data"][0]["filled_quantity"]=True
+        result=inspect(f)
+        self.assertEqual(result["state"],"review_required")
+        self.assertEqual(result["issue_counts"]["duplicate_order_identity"],1)
+        self.assertEqual(result["issue_counts"]["invalid_fill_quantity"],1)
+        self.assertFalse(result["execution_eligible"])
