@@ -1,5 +1,6 @@
 """Initial Live entry review uses the real bound-feed Builder evaluator, no broker transport."""
 import unittest
+import json
 from datetime import datetime,timedelta
 from unittest.mock import patch,MagicMock
 from uuid import uuid4
@@ -29,10 +30,12 @@ class InitialEntryReviewTests(unittest.TestCase):
         self.dataset=fixture.state.build(history,fixture.minute)
         self.now=datetime(2026,12,3,9,17,tzinfo=IST)
         self.minute=fixture.minute
-        self.owner,self.run=uuid4(),uuid4()
+        self.owner,self.run,self.account,self.strategy=uuid4(),uuid4(),uuid4(),uuid4()
         self.route={"scope":"fixture"}
-        self.row=dict(instrument="N50",route_binding=self.route,settings=self.raw)
-        self.state=dict(pending_bindings=[],recorded_attempts=0,legs=[],session_day="2026-12-03")
+        self.row=dict(instrument="N50",route_binding=self.route,settings=self.raw,
+                      strategy_id=self.strategy,strategy_revision="a"*64)
+        self.state=dict(pending_bindings=[],recorded_attempts=0,legs=[],session_day="2026-12-03",
+                        account_id=str(self.account))
         self.contracts=[dict(expiry="2026-12-10",option_type="CE",strike="24000",
             lot_size=65,tick_size=".05",groww_symbol="NSE-FIXTURE-CE",exchange_token="100")]
         self.db=MagicMock()
@@ -61,6 +64,7 @@ class InitialEntryReviewTests(unittest.TestCase):
         self.assertEqual(candidate["contract"]["strike"],"24000")
         self.assertEqual(candidate["signal_minute"],self.minute-1)
         self.assertNotIn("price",candidate)
+        self.assertNotIn("_case_binding",result)
         self.assertEqual(result,self.review())
 
     def test_missing_history_route_and_existing_attempts_block(self):
@@ -82,7 +86,7 @@ class InitialEntryReviewTests(unittest.TestCase):
 
 
     def test_reservation_uses_independent_fresh_limit_and_exact_catalog(self):
-        account=uuid4()
+        account=self.account
         model=self.review()["candidates"][0]
         limit=dict(account_id=str(account),contract=model["contract"],side=model["side"],
                    quantity=model["quantity"],product="MIS",limit_price="101.05",observed_at=self.now)
@@ -116,3 +120,93 @@ class InitialEntryReviewTests(unittest.TestCase):
             self.state["pending_bindings"]=[result["attempt_id"]]
             self.assertEqual(reserve(limit)["state"],"pending_reconciliation")
             self.assertEqual(stage.call_count,1)
+
+
+    def test_initial_case_pin_follows_staging_in_the_same_owner_revision_transaction(self):
+        preview=self.review()["candidates"][0]
+        master=runtime.catalog()
+        limit=dict(account_id=str(self.account),contract=preview["contract"],side=preview["side"],
+                   quantity=preview["quantity"],product="MIS",limit_price="101.05",observed_at=self.now)
+        connection=object()
+        timeline=[]
+        def query(c,statement,**kw):
+            self.assertIs(c,connection)
+            if "UPDATE gb_private.strategy_runs" in statement:
+                timeline.append("pin")
+                self.assertIn("execution_account_id=CAST(:a AS uuid)",statement)
+                self.assertIn("strategy_revision=:revision",statement)
+                self.assertIn("a.attempt_id=CAST(:attempt AS uuid)",statement)
+                self.assertIn("a.event_index=0",statement)
+                self.assertIn("NOT (snapshot ? '_confirmed_case_binding')",statement)
+                self.assertEqual((kw["u"],kw["r"],kw["a"],kw["s"],kw["revision"]),
+                    (self.owner,self.run,str(self.account),str(self.strategy),self.row["strategy_revision"]))
+                binding=json.loads(kw["binding"])
+                self.assertEqual((binding["version"],binding["owner_id"],binding["run_id"],
+                                  binding["account_id"],binding["case_index"]),
+                    (1,str(self.owner),str(self.run),str(self.account),0))
+                self.assertEqual(binding["strategy_revision"],self.row["strategy_revision"])
+                leg_id,=binding["legs"]
+                self.assertEqual(kw["leg"],leg_id)
+                leg=binding["legs"][leg_id]
+                self.assertEqual((leg["contract"],leg["side"],leg["quantity"],leg["signal_minute"]),
+                                 (preview["contract"],preview["side"],preview["quantity"],self.minute-1))
+                self.assertEqual(json.loads(leg["trade_key"])[:2],[self.minute-1,0])
+            return self.db
+        def stage(c,owner,run,*args):
+            self.assertIs(c,connection)
+            self.assertEqual((owner,run),(self.owner,self.run))
+            timeline.append("stage")
+            return dict(terms=args[3])
+        def reserve():
+            return reserve_initial_live_entry(connection,self.owner,self.run,
+                engine=gb,dataset=self.dataset,route=self.route,contracts=self.contracts,
+                now=self.now,limit_evidence=limit,catalog=master)
+        run=dict(execution_account_id=self.account,instrument="N50",snapshot={})
+        with patch.object(ledger,"_live_run",return_value=run), \
+                patch.object(ledger,"q",side_effect=query), \
+                patch.object(ledger,"_confirmed_review_state",return_value=self.state), \
+                patch.object(ledger,"stage_live_order_attempt",side_effect=stage):
+            self.assertEqual(reserve()["state"],"reserved_for_review")
+            self.assertEqual(timeline,["stage","pin"])
+            self.db.scalar.return_value=None
+            with self.assertRaisesRegex(ValueError,"initial case checkpoint conflict"):
+                reserve()
+            self.assertEqual(timeline,["stage","pin","stage","pin"])
+
+    def test_legacy_or_malformed_basket_case_binding_cannot_continue(self):
+        minute=self.minute
+        old=dict(decision_minute=minute,reserved_at=self.now.isoformat(),digest="old",total_legs=2)
+        run=dict(execution_account_id=self.account,instrument="N50",snapshot={"_initial_basket_plan":old})
+        with patch.object(ledger,"_live_run",return_value=run), \
+                patch.object(ledger,"q",return_value=self.db), \
+                patch.object(ledger,"_confirmed_review_state",return_value=self.state), \
+                patch.object(ledger,"stage_live_order_attempt") as stage:
+            def reserve():
+                return reserve_initial_live_entry(None,self.owner,self.run,engine=gb,dataset=self.dataset,
+                    route=self.route,contracts=self.contracts,now=self.now,limit_evidence={},catalog={})
+            self.assertEqual(reserve()["state"],"legacy_case_binding_unavailable")
+            run["snapshot"]["_confirmed_case_binding"]={"version":True,"owner":str(uuid4())}
+            self.assertEqual(reserve()["state"],"initial_case_binding_changed")
+            run["snapshot"]["_initial_basket_plan"]={"reserved_at":"no-timezone-or-valid-time"}
+            self.assertEqual(reserve()["state"],"initial_case_binding_changed")
+            stage.assert_not_called()
+
+    def test_multiple_enabled_cases_still_cannot_reserve(self):
+        self.raw["cases"].append(dict(self.raw["cases"][0],name="Other case"))
+        self.assertEqual(self.review()["state"],"initial_fixed_case_required")
+
+
+    def test_case_binding_keeps_original_index_when_earlier_case_is_disabled(self):
+        from gb_backend.execution.strategy_model_orders import _review_initial_live_entry
+
+        self.raw["cases"].insert(0,dict(self.raw["cases"][0],on=False,name="Disabled"))
+        with patch.object(ledger,"_live_run"),patch.object(ledger,"q",return_value=self.db), \
+                patch.object(ledger,"_confirmed_review_state",return_value=self.state):
+            review=_review_initial_live_entry(None,self.owner,self.run,engine=gb,
+                dataset=self.dataset,route=self.route,contracts=self.contracts,
+                now=self.now,include_case_binding=True)
+        self.assertEqual(review["state"],"initial_entry_signal_review")
+        binding=review["_case_binding"]
+        self.assertEqual(binding["case_index"],1)
+        leg,=binding["legs"].values()
+        self.assertEqual(json.loads(leg["trade_key"])[1],1)
