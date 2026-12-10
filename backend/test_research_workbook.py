@@ -79,3 +79,18 @@ class WorkbookTests(TestCase):
                 import_workbook(replace_cell(cell))
         self.assertEqual(import_workbook(replace_cell(b'<c r="A1" t="n"><v>-1.25E+2</v></c>')),{"A1":"-125"})
         self.assertEqual(import_workbook(replace_cell(b'<c r="A1" t="n"><v>0</v></c>')),{"A1":"0"})
+
+    def test_export_closes_calculation_graph_into_plain_values(self):
+        import xml.etree.ElementTree as ET
+        cells={"A1":"17","A2":"13","B1":"=SUM(A1:A2)","C1":"=B1*2"}
+        result=evaluate_sheet(cells,[])
+        packet=export_workbook(cells,result)
+        self.assertEqual(import_workbook(packet),{"A1":"17","A2":"13","B1":"30","C1":"60"})
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(packet))) as package:
+            for member in package.namelist():
+                if not member.endswith(".xml"):
+                    continue
+                contents=ET.fromstring(package.read(member))
+                self.assertFalse(any(x.tag.rsplit("}",1)[-1] in ("f","externalLink","macroSheet") for x in contents.iter()))
+        cells["A1"]="18"
+        self.assertEqual(import_workbook(packet)["C1"],"60")
