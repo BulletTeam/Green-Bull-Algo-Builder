@@ -1,4 +1,5 @@
 """Immutable saved strategy revisions. Public codes expose settings only to signed-in users."""
+from copy import deepcopy
 import hashlib
 import json
 import secrets
@@ -53,6 +54,21 @@ def _validate(name,instrument,settings):
     if len(raw.encode("utf-8"))>128*1024:raise Denied("invalid_strategy")
     return name.strip(),raw,hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+
+def revision_hash_valid(value):
+    return (isinstance(value,str) and len(value)==64
+            and all(ch in "0123456789abcdef" for ch in value))
+
+
+def verify_saved_revision(row):
+    """Fail closed if the retained settings no longer hash to their immutable revision."""
+    _,_,actual=_validate(row["name"],row["instrument"],row["settings"])
+    expected=row["revision_hash"]
+    if not revision_hash_valid(expected) or actual!=expected:
+        raise Denied("strategy_revision_conflict")
+    return row
+
+
 def own_items(c,owner):
     rows=_q(c,f"""SELECT {FIELDS} FROM gb_private.strategy_library WHERE owner_id=:u AND archived_at IS NULL
         ORDER BY created_at DESC,strategy_id LIMIT 101""",u=owner).mappings().all()
@@ -97,9 +113,10 @@ def visibility(c,owner,strategy_id,public,revision):
 def import_code(c,owner,code):
     if not isinstance(code,str) or len(code)!=24 or not code.isascii() or not code.isdigit() or code[0]=="0":
         raise Denied("invalid_strategy_code")
-    row=_q(c,"""SELECT name,instrument,settings FROM gb_private.strategy_library
+    row=_q(c,"""SELECT name,instrument,settings,revision_hash FROM gb_private.strategy_library
          WHERE code=:code AND is_public AND archived_at IS NULL""",code=code).mappings().first()
     if row is None:raise Denied("not_found")
+    verify_saved_revision(row)
     return save(c,owner,row["name"],row["instrument"],row["settings"])
 
 def export_owned(c,owner,strategy_id):
@@ -108,18 +125,20 @@ def export_owned(c,owner,strategy_id):
     row=_q(c,f"""SELECT {FIELDS},settings FROM gb_private.strategy_library
        WHERE owner_id=:u AND strategy_id=:sid AND archived_at IS NULL""",u=owner,sid=sid).mappings().first()
     if row is None:raise Denied("not_found")
+    verify_saved_revision(row)
     return {**_public(row),"settings":row["settings"]}
 
 def own_selected(c,owner,source_id,strategy_id,snapshot_hash):
-    if source_id!=strategy_id:return None
+    if source_id!=strategy_id or not revision_hash_valid(snapshot_hash):return None
     try:sid=UUID(source_id)
     except (TypeError,ValueError,AttributeError):return None
-    row=_q(c,"""SELECT strategy_id,name,instrument,settings FROM gb_private.strategy_library
+    row=_q(c,"""SELECT strategy_id,name,instrument,settings,revision_hash FROM gb_private.strategy_library
        WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h AND archived_at IS NULL""",
        u=owner,sid=sid,h=snapshot_hash).mappings().first()
     if row is None:return None
+    verify_saved_revision(row)
     return {"strategy_id":str(row["strategy_id"]),"name":row["name"],
-            "instrument":row["instrument"],"settings":row["settings"]}
+            "instrument":row["instrument"],"settings":deepcopy(row["settings"])}
 
 
 def archive(c,owner,strategy_id,revision):
@@ -138,8 +157,10 @@ def archive(c,owner,strategy_id,revision):
 
 def lock_active_revision(c,owner,strategy_id,revision_hash,*,instrument=None):
     """Linearize HTTP run creation with archive in the checkpoint transaction."""
-    row=_q(c,"""SELECT strategy_id FROM gb_private.strategy_library
+    if not revision_hash_valid(revision_hash):raise Denied("invalid_strategy")
+    row=_q(c,"""SELECT strategy_id,name,instrument,settings,revision_hash FROM gb_private.strategy_library
         WHERE owner_id=:u AND strategy_id=:sid AND revision_hash=:h AND archived_at IS NULL
         AND (CAST(:inst AS text) IS NULL OR instrument=:inst)
-        FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash,inst=instrument).scalar()
+        FOR SHARE""",u=owner,sid=strategy_id,h=revision_hash,inst=instrument).mappings().first()
     if row is None:raise Denied("not_found")
+    verify_saved_revision(row)

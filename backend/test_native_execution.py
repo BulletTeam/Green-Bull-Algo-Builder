@@ -109,3 +109,40 @@ class NativeExecutionTests(unittest.TestCase):
         with patch(MOD) as req:
             with self.assertRaises(NeoError):adapter.submit(self.original,self.contract("kotak"))
             req.assert_not_called()
+
+
+    def test_invalid_native_size_tick_expiry_and_session_never_use_transport(self):
+        for provider in ("dhan","upstox","kotak"):
+            adapter=self.adapter(provider,lambda *args:True)
+            contract=self.contract(provider)
+            for terms,mapping in (
+                (dict(self.original,quantity=1050),contract),
+                (dict(self.original,limit_price="100.03"),contract),
+                (dict(self.original,quantity=49),contract),
+                (self.original,dict(contract,expiry="2026-12-03")),
+                (dict(self.original,session_day="2026-12-03"),contract),
+            ):
+                with self.subTest(provider=provider,terms=terms),patch(MOD) as request:
+                    with self.assertRaises(NeoError):adapter.submit(terms,mapping)
+                    request.assert_not_called()
+
+    def test_ambiguous_ack_and_timeout_are_not_retried(self):
+        for provider,ack in (("dhan",{"orderId":"","orderStatus":"PENDING"}),
+            ("upstox",{"status":"success","data":{"order_ids":["ONE","TWO"]}}),
+            ("kotak",{"stat":"Not_Ok"})):
+            for failure in (ack,NeoError("fixture timeout")):
+                with self.subTest(provider=provider,failure=type(failure).__name__):
+                    responses=[failure] if provider=="kotak" else [self.profile(provider),failure]
+                    permit=Mock(return_value=True)
+                    with patch(MOD,side_effect=responses) as request:
+                        with self.assertRaises((NeoError,ValueError)):
+                            self.adapter(provider,permit).submit(self.original,self.contract(provider))
+                        self.assertEqual(sum(c.args[1]=="POST" for c in request.call_args_list),1)
+                        permit.assert_called_once()
+
+    def test_provider_is_explicit_not_fallback(self):
+        with patch(MOD) as request:
+            with self.assertRaises(NeoError):self.adapter("groww")
+            with self.assertRaises(NeoError):
+                self.adapter("dhan",lambda *a:True).submit(self.original,self.contract("upstox"))
+            request.assert_not_called()

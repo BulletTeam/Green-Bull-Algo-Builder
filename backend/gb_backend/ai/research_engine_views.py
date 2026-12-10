@@ -4,6 +4,7 @@ No independent indicator, price, broker or trading engine. The projections
 preserve the canonical report hash and distinguish missing data from zero.
 """
 from decimal import Decimal as D, localcontext
+import json
 from .research_evidence import canonical
 from .workspace_research import selection
 
@@ -18,16 +19,24 @@ def engine_scope(value):
 
 def project(report):
     """A compact read-only view with the exact source report identity."""
-    if canonical({k:v for k,v in report.items() if k!="evidence_sha256"})[1]!=report["evidence_sha256"]:
+    if not isinstance(report,dict) or report.get("live") is not False or report.get("execution_eligible") is not False:
+        raise ValueError("research report must be read-only stored evidence")
+    raw,digest=canonical({k:v for k,v in report.items() if k!="evidence_sha256"})
+    if digest!=report.get("evidence_sha256"):
         raise ValueError("research source evidence digest mismatch")
+    # Detach the projection from the caller/cache before returning nested data.
+    report=dict(json.loads(raw),evidence_sha256=digest)
+    selection(report["timeframe"],report["window"])
     facts=report["financial"]
     bars=report["bars"]
+    if len(bars)>report["window"] or report["as_of"]!=(bars[-1]["day"] if bars else None):
+        raise ValueError("research source observation scope mismatch")
     genesis=report.get("trend_genesis")
     # The complete bounded raw history remains in the canonical report, not
     # duplicated into every dock projection. The source hash binds that report.
     if genesis is not None:
         genesis=dict((k,v) for k,v in genesis.items() if k!="source_history")
-        genesis["source_history_in_canonical_report"]=True
+        genesis["source_history_in_canonical_report"]="source_history" in report["trend_genesis"]
     financial_groups={}
     for f in facts:
         financial_groups.setdefault(f["dataset"],[]).append(f)
@@ -38,7 +47,8 @@ def project(report):
         turnover=sum((D(b["volume"])*D(b["close"]) for b in known),D(0))
         volumes=sorted((D(b["volume"]) for b in known),reverse=True)
         concentration=100*sum(volumes[:5])/total if total else None
-        volume=dict(report["volume"],known_observations=len(known),
+        volume=dict(report["volume"],known_observations=len(known),missing_observations=len(bars)-len(known),
+                    volume_coverage_pct=format(100*D(len(known))/len(bars),".4f") if bars else None,
                     observed_volume=str(total) if known else None,
                     close_times_volume_proxy=format(turnover,".4f") if known else None,
                     top5_observation_volume_share_pct=format(concentration,".4f") if concentration is not None else None,

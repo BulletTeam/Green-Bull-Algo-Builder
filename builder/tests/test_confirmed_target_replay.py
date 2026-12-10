@@ -54,3 +54,23 @@ class ConfirmedTargetReplayTests(unittest.TestCase):
         self.rows[1]=(602,85,112,84,111)
         self.assertEqual(self.review(3,{"T1":20},[(602,"T1",20)])["state"],
                          "confirmed_target_timeline_conflict")
+
+    def test_nested_exit_needs_observed_cross_and_keeps_actual_target_remainder(self):
+        self.cs["tg"]["t2"]["on"]=False
+        source={"close":gb.np.array([98.,101.,98.,103.,102.]),
+                "ma1":gb.np.array([float("nan"),100.,100.,100.,100.]),
+                "volume":gb.np.array([0.,100.,100.,100.,0.])}
+        rule=[dict(gb.slot("close","cross_above","ma1"),group_open=1),
+              dict(gb.slot("volume","above","number",50),group_close=1)]
+        active=gb.eval_cond(source,rule,5)
+        completed={m for (m,*_),passed in zip(self.rows,active) if passed}
+        self.assertEqual(completed,{604})
+        bars=tuple(gb.np.array(col,dtype="int64" if i==0 else "float64")
+                   for i,col in enumerate(zip(*self.rows)))
+        result=gb.evaluate_leg_trade(self.cs,completed,bars,0,600,1440,10,{},None,606,
+                                     920,0,True,confirmed_entry=(100,40),
+                                     confirmed_targets={"allocations":{"T1":20},"fills":[(602,"T1",20)]})
+        self.assertEqual((result["state"],result["reason"],result["trigger_minute"],
+                          result["quantity"],result["stop"]),
+                         ("exit_signal_review","Signal Exit",604,20,100.))
+        self.assertNotIn("filled_quantity",result)
