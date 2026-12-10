@@ -110,9 +110,31 @@ class Tests(unittest.TestCase):
                 call("SET LOCAL lock_timeout='5s'"), call('SET LOCAL search_path=public'),
                 call('SELECT pg_advisory_xact_lock(573418681)')])
             upgrade.assert_called_once()
+            self.assertEqual(upgrade.call_args.args[1], HEADS['core'])
             config.return_value.get_current_revision.return_value = 'core_035'
             with self.assertRaisesRegex(RuntimeError, 'Unexpected schema revision'):
                 migrate(conn, 'core')
+
+    def test_unregistered_disk_head_cannot_open_migration_transaction(self):
+        conn=Mock()
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.ScriptDirectory.from_config',create=True) as scripts, \
+                patch('pg_migrate.command.upgrade') as upgrade:
+            scripts.return_value.get_heads.return_value=['unreviewed_fixture']
+            with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                migrate(conn,'core')
+        conn.exec_driver_sql.assert_not_called()
+        upgrade.assert_not_called()
+
+    def test_migration_requires_caller_controlled_transaction(self):
+        conn=Mock()
+        conn.in_transaction.return_value=False
+        conn.exec_driver_sql.return_value.scalar_one.return_value='gb_core'
+        with patch('pg_migrate.command.upgrade') as upgrade:
+            with self.assertRaisesRegex(RuntimeError,'Migration requires an active transaction'):
+                migrate(conn,'core')
+        upgrade.assert_not_called()
+        conn.exec_driver_sql.assert_not_called()
 
     def test_runtime_checkout_rejects_schema_and_scope_drift(self):
         # Capture the actual SQLAlchemy checkout listener; no substitute implementation.
@@ -215,6 +237,43 @@ class Tests(unittest.TestCase):
         for name in ('core', 'market'):
             with self.assertRaisesRegex(RuntimeError, 'Destructive downgrade disabled'):
                 runpy.run_path(str(ROOT/name/'versions'/'001_initial.py'))['downgrade']()
+
+
+
+class LegacySnapshotValidationTests(unittest.TestCase):
+    def _snapshot(self):
+        return dict(version=1,source_id=str(uuid4()),legacy_user="old_fixture",target_username="alice",
+                    records=dict(portfolios=[],watchlists=[dict(list_id="w1",folder_id=None,
+                       name="Watch",symbols_json='[{"symbol":"TEST","exchange":"NSE"}]',
+                       updated_at="2026-01-02")]))
+
+    def test_legacy_archive_plan_checks_exact_supported_fields(self):
+        from copy import deepcopy
+        from legacy_import import plan
+        original=self._snapshot()
+        self.assertEqual(plan(original)["counts"],{"portfolios":0,"watchlists":1})
+        for mutate in (
+            lambda s:s.update(version=True),
+            lambda s:s.update(target_username=" Alice "),
+            lambda s:s.update(source_id="not-a-uuid"),
+            lambda s:s["records"].update(profiles=[]),
+            lambda s:s["records"].get("watchlists")[0].update(profile_fixture="exclude"),
+            lambda s:s["records"]["watchlists"].append(s["records"]["watchlists"][0]),
+            lambda s:s["records"]["watchlists"][0].update(symbols_json="{}"),
+        ):
+            sample=deepcopy(original);mutate(sample)
+            with self.subTest(mutation=mutate),self.assertRaises(ValueError):plan(sample)
+
+    def test_confirmation_hash_does_not_authorize_unreviewed_record_shape(self):
+        from hashlib import sha256
+        from legacy_import import canonical,write_snapshot
+        sample=self._snapshot()
+        sample["records"]["watchlists"][0]["unrecognized_data"]="fixture"
+        expected=sha256(canonical(sample)).hexdigest()
+        connection=Mock()
+        with self.assertRaisesRegex(ValueError,"Invalid legacy record fields"):
+            write_snapshot(connection,uuid4(),sample,expected)
+        connection.execute.assert_not_called()
 
 
 if __name__ == '__main__':
