@@ -7,7 +7,7 @@ from datetime import date
 import re
 from .instrument_research import MAX_BARS
 from .lab_layout import portfolio,selection,benchmark_selection
-from .research_evidence import canonical
+from .research_evidence import canonical,paired_return_statistics
 
 
 def validated_close_history(result,member):
@@ -103,6 +103,7 @@ def comparison(members, results, reference, benchmark):
                 observations=None,first_day=None,last_day=None,status="unavailable"))
         benchmark_state=("not_selected" if reference is None else "unavailable" if benchmark is None
                          else "available" if ready else "insufficient_common_observations")
+        fit=paired_return_statistics([100*r for r in returns],[100*r for r in bench_returns]) if benchmark is not None else None
         report=dict(reference=reference,benchmark_state=benchmark_state,state="available" if ready else "insufficient_common_observations",
             common_days=len(common),return_pct=base["return_pct"],
             benchmark_return_pct=fmt(prior[1]-100) if ready and benchmark is not None else None,
@@ -110,11 +111,12 @@ def comparison(members, results, reference, benchmark):
             drawdown_pct=base["drawdown_pct"],observed_interval_volatility_pct=sd(returns),
             benchmark_interval_volatility_pct=sd(bench_returns),tracking_error_per_interval_pct=sd(active),
             benchmark_max_drawdown_pct=fmt(benchmark_drawdown) if ready and benchmark is not None else None,
+            matched_return_fit=fit,
             active_return_intervals=dict(above=positive_active,equal=zero_active,below=negative_active) if active else None,
             mean_active_return_pp=fmt(100*sum(active)/len(active)) if active else None,
             intervals=len(returns),interval_coverage=interval_coverage(common),
             series=series if ready else [],coverage=coverage,
-            method="Fixed initial research weights, aligned price-only observations; unequal interval durations may occur. Volatility and tracking error are sample deviations per observed interval, not annualized. Active return counts compare aligned intervals, not win probability.",
+            method="Fixed initial research weights, aligned price-only observations; unequal interval durations may occur. Volatility and tracking error are sample deviations per observed interval, not annualized. Active return counts compare aligned intervals, not win probability. Fit describes basket return on the selected reference, with at least ten matched intervals.",
             live=False,execution_eligible=False,calendar_verified=False,corporate_actions_verified=False,snapshot_atomic=False)
         report["input_sha256"]=canonical([members,[r["bars"] for r in results],reference,benchmark["bars"] if benchmark is not None else None])[1]
         report["evidence_sha256"]=canonical(report)[1]

@@ -7,6 +7,17 @@ def result(values,symbol="A"):
                 bars=[dict(day=d,close=str(v)) for d,v in values])
 
 class PortfolioBenchmarkTests(TestCase):
+    def test_identical_nonconstant_benchmark_shared_fit(self):
+        from datetime import date,timedelta
+        m=dict(exchange="NSE",symbol="A",weight="1")
+        a=result([((date(2025,1,1)+timedelta(days=i)).isoformat(),100+i%3)
+                  for i in range(21)])
+        r=comparison([m],[a],dict(exchange="NSE",symbol="A"),a)
+        self.assertEqual(r["matched_return_fit"]["slope_left_on_right"],"1.0000")
+        self.assertEqual(r["matched_return_fit"]["correlation"],"1.0000")
+        self.assertEqual(r["matched_return_fit"]["residual_std_pp"],"0.0000")
+        self.assertEqual(r["active_return_intervals"],dict(above=0,equal=20,below=0))
+
     def test_common_dates_fixed_weights_and_missing_benchmark(self):
         members=[dict(exchange="NSE",symbol="A",weight="1"),dict(exchange="NSE",symbol="B",weight="3")]
         ref=dict(exchange="NSE",symbol="C")

@@ -159,7 +159,44 @@ def _pearson(xs,ys):
     if len(xs)<10 or len(xs)!=len(ys):return None
     x,y=mean(xs),mean(ys)
     xx=sum((v-x)**2 for v in xs);yy=sum((v-y)**2 for v in ys)
-    return None if not xx or not yy else sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()
+    return None if not xx or not yy else max(D(-1),min(D(1),sum((i-x)*(j-y) for i,j in zip(xs,ys))/(xx*yy).sqrt()))
+
+def paired_return_statistics(left_pct,right_pct):
+    """OLS left observed return on right observed return, both in percent.
+
+    This is a descriptive fit over matched endpoints, not a forecast,
+    causal attribution, market beta or annualized alpha. Constant right
+    returns cannot identify a slope. Require ten pairs, as for Pearson.
+    """
+    if (not isinstance(left_pct,(list,tuple)) or not isinstance(right_pct,(list,tuple))
+            or len(left_pct)!=len(right_pct) or len(left_pct)>MAX_BARS):
+        raise ValueError("invalid paired return scope")
+    if any(not isinstance(x,D) or not x.is_finite() or x<=-100 or x>=D("1e22")
+           for series in (left_pct,right_pct) for x in series):
+        raise ValueError("invalid paired return evidence")
+    n=len(left_pct)
+    result=dict(pairs=n,correlation=None,slope_left_on_right=None,
+                intercept_pp=None,r_squared=None,residual_std_pp=None,
+                same_direction_pairs=None,state="insufficient_pairs")
+    if n<10:return result
+    with localcontext() as ctx:
+        ctx.prec=48
+        x,y=left_pct,right_pct
+        xm,ym=mean(x),mean(y)
+        xx=sum((v-xm)**2 for v in x);yy=sum((v-ym)**2 for v in y)
+        cross=sum((a-xm)*(b-ym) for a,b in zip(x,y))
+        corr=_pearson(x,y)
+        result.update(correlation=fmt(corr),same_direction_pairs=sum(
+            (a>0 and b>0) or (a<0 and b<0) for a,b in zip(x,y)),
+            state="constant_reference" if not yy else "descriptive_fit")
+        if yy:
+            slope=cross/yy;intercept=xm-slope*ym
+            residuals=[a-intercept-slope*b for a,b in zip(x,y)]
+            result.update(slope_left_on_right=fmt(slope),intercept_pp=fmt(intercept),
+                r_squared=fmt(corr*corr) if corr is not None else None,
+                residual_std_pp=fmt((sum(v*v for v in residuals)/(n-2)).sqrt()))
+        return result
+
 
 def relationships(left,right):
     """Match exact adjacent observation endpoints; do not forward-fill gaps."""
@@ -196,9 +233,18 @@ def relationships(left,right):
             relative.append(dict(observations=n,start=selected[0][0] if selected else None,end=selected[-1][1] if selected else None,
                 left_pct=fmt(100*(lv-1)) if selected else None,right_pct=fmt(100*(rv-1)) if selected else None,
                 relative_pct=fmt(100*(lv/rv-1)) if selected else None,reverse_relative_pct=fmt(100*(rv/lv-1)) if selected else None))
+        # Full-sample matched fit and trailing contiguous fits, without bridging
+        # an unmatched interval or silently shortening the requested window.
+        fits=[]
+        for n in (20,60):
+            selected=chain[-n:] if len(chain)>=n else []
+            fit=paired_return_statistics([a[k] for k in selected],[b[k] for k in selected])
+            fits.append(dict(window=n,start=selected[0][0] if selected else None,
+                end=selected[-1][1] if selected else None,available_contiguous_pairs=len(chain),**fit))
         return dict(pairs=len(keys),left_returns=len(a),right_returns=len(b),correlation=fmt(corr),lags=lags,relative_strength=relative,
+                    matched_fit=paired_return_statistics(xs,ys),trailing_fits=fits,
                     observations=[dict(start=k[0],end=k[1],left_pct=fmt(a[k]),right_pct=fmt(b[k])) for k in keys],
-                    method="Pearson correlation of exact matched observed return intervals; minimum 10 nonconstant pairs. Positive lag means left earlier; shifts require contiguous matched endpoints. Descriptive multiple comparisons, not causal or predictive.",
+                    method="Pearson correlation of exact matched observed return intervals; minimum 10 nonconstant pairs. Positive lag means left earlier; shifts require contiguous matched endpoints. Trailing fits require 20 or 60 contiguous matched intervals. Slope and intercept describe left return on right return; no annualization, causality or prediction.",
                     live=False,execution_eligible=False)
 
 def financial_ratios(facts):
