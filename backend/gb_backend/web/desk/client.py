@@ -730,7 +730,9 @@ async function refreshGuardian(){
   for(const rule of r.playbooks||[]){
    const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
    article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
-    (rule.runtime?' · isolated Guardian watchdog only':' · no production action is registered')));
+    (({guardian_watchdog:' · isolated Guardian watchdog only',
+       guardian_notice_journal:' · one retry of the private incident notice journal only'})[rule.runtime]||
+       ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
    $('guardianPlaybooks').append(article);
   }
