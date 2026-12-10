@@ -315,7 +315,7 @@ async function loadInstrumentResearch(useWarm=false){
   const fields=[['last_observation_change_pct','Last observed change %'],['change_5_observations_pct','5-observation return %'],['change_20_observations_pct','20-observation return %'],['sma20','SMA 20'],['sma50','SMA 50'],['rsi14','RSI 14'],['range20_high','20-observation high'],['range20_low','20-observation low']];
   for(const [key,label] of fields){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchMetrics').append(box);}
   for(const [key,label] of [['atr14','ATR 14'],['bollinger20_upper','BB 20 upper'],['bollinger20_mid','BB 20 middle'],['bollinger20_lower','BB 20 lower'],['return_volatility20_pct','20-return volatility %'],['sample_max_drawdown_pct','Sample max drawdown %']]){const box=node('div','');box.className='research-metric';box.append(node('span',label),node('strong',r.metrics?.[key]??'Unavailable'));$('researchRiskMetrics').append(box);}
-  researchChart();renderStoredHistory();preloadStoredDrawings(r,gen,rev);
+  researchChart();renderStoredHistory();preloadStoredDrawings(r,gen,rev);gbPopupUseContext(r);
  }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
 }
 $('researchDNA').onclick=async()=>{
@@ -379,6 +379,8 @@ function showInstrumentPage(id){
  if(id!=='instrumentAdvanced')clearChart();
  ticketRevision++;hideInstrumentPages();$(id).hidden=false;
  $('workspace').classList.add('instrument-open');
+ if(id==='instrumentAdvanced'&&researchData)gbPopupUseContext(researchData);
+ gbPopupRenderAlert();
  if(id==='instrumentAdvanced'){$('advancedChartMount').append($('chartDiagnostic'));$('advancedTitle').textContent='Advanced Chart · '+instrumentSelection.symbol;renderStoredHistory();$('advancedBuy').textContent='Buy '+instrumentSelection.symbol+' (preview)';$('advancedSell').textContent='Sell '+instrumentSelection.symbol+' (preview)';}
  else restoreChartMount();
 }

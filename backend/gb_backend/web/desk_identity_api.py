@@ -136,7 +136,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     desk_ai={}
     if operational and all(hasattr(auth,k) for k in ('workspace','gb_ai_command','instrument_research')):
         from .desk_gb_ai import desk_ai_request
-        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget')}
+        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget','popup-settings','popup-settings-save')}
         if hasattr(auth,'_stored_instrument_research'):
             desk_ai.update({f'/api/workspace/gb-ai/{op}':op for op in ('blind-lock','blind-reveal','blind-forget')})
             desk_ai['/api/admin/gb-ai/blind-research']='blind-audit'

@@ -1194,6 +1194,7 @@ async function loadNotifications(append=false,badgeOnly=false){
   if(gen!==epoch||rev!==notificationRevision)return;
   if(!Array.isArray(result.items)||!Number.isSafeInteger(result.unread)||result.unread<0)throw Error('Invalid notification response');
   $('notificationBadge').textContent=String(result.unread);
+  if(!append)gbPopupSetNotices(result.items,gen);
   if(!badgeOnly){
    if(!append){$('notificationItems').replaceChildren();notificationHistory=false;}
    else notificationHistory=true;
@@ -1220,6 +1221,7 @@ async function loadNoticePrefs(){
    label.append(box);host.append(label);
   }
   host.append(node('p','Critical notices are always delivered. Android background: '+p.channels.android_background.replaceAll('_',' ')+' · external channels: '+p.channels.external.replaceAll('_',' ')+'.'));
+  gbPopupQuiet=p.quiet_hours;gbPopupRenderAlert();
   $('quietStart').value=p.quiet_hours?hhmm(p.quiet_hours.start_minute):'';$('quietEnd').value=p.quiet_hours?hhmm(p.quiet_hours.end_minute):'';
   const a=await api('/api/announcements');if(gen!==epoch)return;
   $('announcementItems').replaceChildren();
@@ -1244,8 +1246,8 @@ async function loadNoticePrefs(){
 $('noticePrefs').addEventListener('toggle',()=>{if($('noticePrefs').open)loadNoticePrefs();});
 $('quietSave').onclick=async()=>{const s=minutes($('quietStart').value),e=minutes($('quietEnd').value);
  if(s===null||e===null||s===e){$('noticePrefStatus').textContent='Enter two different times.';return;}
- try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:s,end_minute:e});$('noticePrefStatus').textContent='Quiet hours saved (IST); critical notices still arrive.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
-$('quietClear').onclick=async()=>{try{await api('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null});$('quietStart').value='';$('quietEnd').value='';$('noticePrefStatus').textContent='Quiet hours cleared.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+ try{const r=await api('/api/workspace/notifications/quiet-hours/save',{start_minute:s,end_minute:e});gbPopupQuiet=r.quiet_hours;gbPopupRenderAlert();$('noticePrefStatus').textContent='Quiet hours saved (IST); critical notices still arrive.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
+$('quietClear').onclick=async()=>{try{const r=await api('/api/workspace/notifications/quiet-hours/save',{start_minute:null,end_minute:null});gbPopupQuiet=r.quiet_hours;gbPopupRenderAlert();$('quietStart').value='';$('quietEnd').value='';$('noticePrefStatus').textContent='Quiet hours cleared.';}catch(x){$('noticePrefStatus').textContent=x.message;}};
 $('announceForm').onsubmit=async ev=>{ev.preventDefault();const f=new FormData($('announceForm')),h=f.get('hours');
  try{await api('/api/admin/announcements/create',{message:String(f.get('message')),severity:String(f.get('severity')),expires_hours:h===''?null:Number(h)});$('announceForm').reset();await loadNoticePrefs();}catch(x){$('noticePrefStatus').textContent=x.message;}};
 $('notificationRefresh').onclick=()=>loadNotifications();
@@ -1255,7 +1257,7 @@ async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
  $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
  deskOwner=me.role==='owner';$('deskAdminOpen').hidden=!deskOwner;
- loadNotifications();refreshProfileSharing();
+ loadNotifications();refreshProfileSharing();gbPopupLoadSettings();
  // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
  const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
