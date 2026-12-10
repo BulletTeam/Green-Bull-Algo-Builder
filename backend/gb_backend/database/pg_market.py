@@ -1551,6 +1551,54 @@ class MarketMixin:
         self._admin_market_reader(token)
         return result
 
+    def data_scheduler_status(self,token):
+        from .market_inspector import scheduler_status
+        with self.identity.transaction() as c:
+            if self.principal(c,token)["role"]!="owner":raise Denied("forbidden")
+            return scheduler_status()
+
+    def data_scheduler_control(self,token,body):
+        from .market_inspector import scheduler_control
+        request_id=str(uuid.uuid4())
+        try:
+            with self.mutate() as c:
+                actor=self.principal(c,token)
+                if actor["role"]!="owner":raise Denied("forbidden")
+                if (not isinstance(body,dict) or set(body)!={"action"}
+                        or body["action"] not in ("start","pause","resume")):
+                    raise Denied("invalid_scheduler_action")
+                action=body["action"]
+                self.audit(c,actor["uid"],"central_scheduler_request",request_id+":"+action)
+        except SQLAlchemyError:
+            raise Denied("scheduler_audit_unavailable") from None
+
+        # The authorization is durable before touching the host. Recheck the
+        # active owner under the existing lock before applying the request.
+        result=None
+        blocked=None
+        try:
+            with self.mutate() as c:
+                actor=self.principal(c,token)
+                if actor["role"]!="owner":raise Denied("forbidden")
+                try:
+                    result=scheduler_control(None,action)
+                except ValueError as exc:
+                    code=str(exc)
+                    blocked=code if code in {"resume_required","scheduler_busy","legacy_scheduler_running",
+                        "archive_paused","low_storage","scheduler_start_unavailable","scheduler_state_unavailable"} else "scheduler_state_unavailable"
+                self.audit(c,actor["uid"],"central_scheduler_result",
+                           request_id+":"+(result["result"] if result is not None else blocked))
+        except SQLAlchemyError:
+            if result is not None:
+                # The filesystem/process operation cannot be rolled back with
+                # PostgreSQL. Return what happened and avoid inviting a retry.
+                return dict(result,request_id=request_id,audit_state="request_recorded_outcome_unavailable")
+            if blocked is None:
+                raise Denied("scheduler_audit_unavailable") from None
+        if blocked is not None:
+            raise Denied(blocked)
+        return dict(result,request_id=request_id,audit_state="recorded")
+
     def market_reference_status(self,token):
         from .market_inspector import overview
         result=overview(self._admin_market_reader(token))

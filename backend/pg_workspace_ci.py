@@ -1304,4 +1304,42 @@ def exercise_workspace(pools,directory):
     with pools["workspace"]._engine.begin() as c:
         for t in ("manual_holdings","watch_items","broker_credentials"):
             assert c.execute(text("SELECT count(*) FROM gb_private."+t)).scalar_one()==0
+        # Controls use a separate private fixture directory and the real owner
+        # session; only the process creation and storage facts are simulated.
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        scheduler="/api/admin/data-center/scheduler"
+        with TemporaryDirectory() as storage, patch("central_sync.HOME",Path(storage)), patch(
+                "gb_backend.database.market_inspector._run_scheduler",return_value=True) as start, patch(
+                "gb_backend.database.market_inspector.shutil",SimpleNamespace(
+                    disk_usage=lambda _:SimpleNamespace(free=9_000_000_000))):
+            with client() as anonymous:
+                assert anonymous.get(scheduler).status_code==401
+                post(anonymous,scheduler,{"action":"start"},401)
+            for other in (a,b):
+                assert other.get(scheduler).status_code==403
+                post(other,scheduler,{"action":"pause"},403)
+            assert o.post(scheduler,headers={"Origin":"https://external.example"},json={"action":"start"}).status_code==403
+            assert o.get(scheduler).json()["state"]=="idle"
+            post(o,scheduler,{"action":"start","argv":["unexpected"]},400)
+            post(o,scheduler,{"action":"not-approved"},400)
+            start.assert_not_called()
+            began=post(o,scheduler,{"action":"start"})
+            assert began["result"]=="start_requested" and began["audit_state"]=="recorded"
+            paused=post(o,scheduler,{"action":"pause"})
+            assert paused["status"]["state"]=="paused"
+            assert post(o,scheduler,{"action":"start"},400)["error"]=="resume_required"
+            resumed=post(o,scheduler,{"action":"resume"})
+            assert resumed["status"]["paused"] is False
+            assert start.call_count==2
+            with pools["identity"].transaction() as c:
+                entries=c.execute(text("SELECT action,target FROM gb_identity.audit WHERE action LIKE 'central_scheduler_%'")).all()
+            assert len(entries)==8
+            for result,action,outcome in ((began,"start","start_requested"),(paused,"pause","pause_requested"),
+                                          (resumed,"resume","start_requested")):
+                assert ("central_scheduler_request",result["request_id"]+":"+action) in entries
+                assert ("central_scheduler_result",result["request_id"]+":"+outcome) in entries
+            assert any(act=="central_scheduler_result" and value.endswith(":resume_required") for act,value in entries)
     print("WORKSPACE VAULT PASS: manual holdings CRUD, optimistic revision, watchlist, owner assignment, duplicate denial, encrypted scoped token, no live routes",flush=True)

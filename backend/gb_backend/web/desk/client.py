@@ -837,6 +837,7 @@ let marketReferenceRev=0;
 async function marketReferenceStatus(){
  const gen=epoch,rev=++marketReferenceRev,host=$('marketReferenceStatus');
  if($('admin').hidden)return;
+ refreshSchedulerControls();
  host.textContent='Checking reference archives…';
  try{
   const r=await api('/api/admin/data-center/reference');
