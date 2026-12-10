@@ -32,13 +32,7 @@ SECURITY_HEADERS={
 }
 
 _BUILDER_ROOT = Path(__file__).resolve().parents[4] / "builder"
-_BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Strategy Builder · Green Bull</title><link rel="stylesheet" href="/desk.css">
-<link rel="stylesheet" href="/strategy-builder.css"><script defer src="/strategy-builder.js"></script>
-<main class="gb-builder"><header class="desk-brand"><div><span class="desk-brand-kicker">GREEN BULL</span>
-<h1>Strategy Builder</h1></div><a href="/">Workspace</a><a href="/#deskLibrary">Strategy Library</a></header>
-<p id="status" role="status" aria-live="polite">সেশন যাচাই চলছে…</p>
+BUILDER_CONTENT = """<p id="status" role="status" aria-live="polite">সেশন যাচাই চলছে…</p>
 <section id="builderEditor" hidden><p id="builderPrincipal"></p>
 <div class="builder-toolbar"><label>স্ট্র্যাটেজির নাম<input id="builderName" maxlength="100" autocomplete="off" required></label>
 <label>ইন্সট্রুমেন্ট<select id="builderInstrument"><option value="N50">Nifty 50</option><option value="BN">Bank Nifty</option>
@@ -51,8 +45,17 @@ _BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
 """ + CHAT_HEADER_HTML + """
 <form id="gbForm"><label>GB AI-কে জিজ্ঞেস করো<input id="gbCommand" maxlength="160" autocomplete="off" required placeholder="আমার স্ট্র্যাটেজিটা চেক করো"></label><button type="submit" id="gbSubmit">Send</button></form>
 <div class="gb-ai-quick"><button type="button" id="gbReviewDraft">বর্তমান স্ট্র্যাটেজি দেখো</button><button type="button" id="gbTuneDraft">রিপোর্ট দেখে টিউনিং প্রস্তাব</button></div>
-<div id="gbResult" role="status" aria-live="polite"></div></section></section></main></html>"""
-_BUILDER_CSS = """
+<div id="gbResult" role="status" aria-live="polite"></div></section></section>"""
+
+_BUILDER_PAGE = """<!doctype html><html lang="bn"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy Builder · Green Bull</title><link rel="stylesheet" href="/desk.css">
+<link rel="stylesheet" href="/strategy-builder.css"><script defer src="/strategy-builder.js"></script>
+<main class="gb-builder"><header class="desk-brand"><div><span class="desk-brand-kicker">GREEN BULL</span>
+<h1>Strategy Builder</h1></div><a href="/">Workspace</a><a href="/#deskLibrary">Strategy Library</a></header>
+""" + BUILDER_CONTENT + "</main></html>"
+
+BUILDER_CSS = """
 .gb-builder{--tx:#e4efe8;max-width:1120px;margin:0 auto;line-height:1.45}
 .gb-builder .desk-brand{flex-wrap:wrap}.gb-builder .desk-brand a{color:#9eeaca;margin-left:auto}
 .gb-builder .builder-toolbar,.gb-builder .body,.gb-builder .r1{display:flex;align-items:flex-start;flex-wrap:wrap;gap:.7rem}
@@ -74,6 +77,7 @@ _BUILDER_CSS = """
 # data or job mutations are mapped from the desktop Builder onto public HTTPS.
 _BUILDER_APP = r"""
 const localStorage=null,sessionStorage=null;
+let builderScope=null,scopeRevision=0;
 const names={N50:'Nifty 50',BN:'Bank Nifty',FIN:'Fin Nifty',SEN:'Sensex'};
 const editor=document.getElementById('builderEditor'),status=document.getElementById('status');
 const label=document.getElementById('builderName'),instrument=document.getElementById('builderInstrument');
@@ -91,14 +95,22 @@ const clear=()=>{
   document.getElementById('t-build').replaceChildren();clearSavedActions();
 };
 async function api(path,body){
-  const response=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',
-    cache:'no-store',redirect:'error',...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  if(managedBuilder&&!builderScope)throw Error('Workspace-এ ফিরে সাইন ইন করো।');
+  const requestScope=scopeRevision;
+  const headers={...(managedBuilder?{'X-GB-Principal':builderScope}:{}),
+    ...(body===undefined?{}:{'Content-Type':'application/json'})};
+  const response=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',mode:'same-origin',
+    cache:'no-store',redirect:'error',headers,...(body===undefined?{}:{body:JSON.stringify(body)})});
   let out;
   try{out=JSON.parse(await response.text(),(key,value)=>{
     if(['__proto__','constructor','prototype'].includes(key))throw Error('Invalid strategy field');
     return value;
   });}catch(e){throw Error('সার্ভারের উত্তর পড়া যায়নি।');}
-  if(response.status===401){clear();throw Error('Workspace-এ ফিরে সাইন ইন করো।');}
+  if(managedBuilder&&requestScope!==scopeRevision)throw Error('অ্যাকাউন্ট বদলেছে।');
+  if(response.status===401||out?.error==='profile_session_changed'){
+    if(managedBuilder)clearQuantSession();else clear();
+    throw Error('Workspace-এ ফিরে সাইন ইন করো।');
+  }
   if(!response.ok||out?.error)throw Error(out?.error||'Workspace service unavailable');
   return out;
 }
@@ -115,8 +127,10 @@ async function refreshLibrary(gen){
   if(gen!==epoch)return;
   if(!Array.isArray(reply.items))throw Error('Strategy Library পড়া যায়নি।');
   items=new Map(reply.items.filter(x=>Object.hasOwn(names,x.instrument)).map(x=>[x.strategy_id,x]));
+  const previous=library.value;
   library.replaceChildren(new Option('কোনো স্ট্র্যাটেজি বাছা হয়নি',''),...Array.from(items.values(),
       row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
+  if(items.has(previous))library.value=previous;
   load.disabled=!items.size;
 }
 async function check(){
@@ -275,12 +289,14 @@ window.addEventListener('beforeunload',event=>{
 });
 async function boot(){
   try{
-    const me=await identity();user=me;
+    const me=await identity();
+    if(managedBuilder&&me.uid!==builderScope){clearQuantSession();return;}
+    user=me;
     const gen=epoch;setBase(1);instrumentState();S=fixSettings(null);renderBuild();
     document.getElementById('builderPrincipal').textContent=me.username+' · '+me.role;
     editor.hidden=false;toastMsg('স্ট্র্যাটেজি তৈরি করো, অথবা Strategy Library থেকে লোড করো।');
     await refreshLibrary(gen);
-    if(gen!==epoch||!window.location.hash)return;
+    if(managedBuilder||gen!==epoch||!window.location.hash)return;
     const requested=new URLSearchParams(window.location.hash.slice(1));
     const row=items.get(requested.get('revision'));
     if(!row||requested.get('snapshot')!==row.snapshot_hash){
@@ -291,13 +307,13 @@ async function boot(){
   }catch(e){toastMsg(e.message);}
 }
 document.addEventListener('visibilitychange',async()=>{
-  if(!user)return;
+  if(managedBuilder||!user)return;
   editor.hidden=true;
   if(document.visibilityState!=='visible')return;
   try{await check();editor.hidden=false;}catch(e){toastMsg(e.message);}
 });
 window.addEventListener('pageshow',async e=>{
-  if(!e.persisted||!user)return;
+  if(managedBuilder||!e.persisted||!user)return;
   editor.hidden=true;
   try{await check();editor.hidden=false;}catch(err){toastMsg(err.message);}
 });
@@ -418,6 +434,70 @@ gbChatEl('gbForm').onsubmit=async event=>{
 };
 """
 
+_QUANT_BUILDER_HOST = r"""
+const resultsChoice=document.getElementById('quantResultsChoice'),resultsReport=document.getElementById('quantResultsReport');
+const resultsStatus=document.getElementById('quantResultsStatus');
+let resultRevision=0,bootTask=null,resultRow=null;
+function resetQuantBacktest(){
+ ++resultRevision;resultsChoice.replaceChildren(new Option('Choose a saved revision',''));
+ resultsChoice.disabled=true;resultsReport.replaceChildren();resultsStatus.textContent='';resultRow=null;
+}
+function quantBacktestChoice(){
+ const row=items.get(resultsChoice.value);resultsReport.replaceChildren();resultRow=row||null;
+ if(!row||!builderScope){resultsStatus.textContent='Choose a saved Strategy Library revision.';return;}
+ resultsStatus.textContent=row.name+' · '+row.instrument+' · '+row.snapshot_hash;
+ const receipt= savedBacktestPanel(row,resultsReport);receipt.open=true;resultsReport.append(receipt);
+}
+resultsChoice.onchange=quantBacktestChoice;
+async function readyEditor(){
+ if(!builderScope)return false;
+ if(user?.uid===builderScope){editor.hidden=false;return true;}
+ if(!bootTask){
+  const task=boot();bootTask=task;
+  task.finally(()=>{if(bootTask===task)bootTask=null;});
+ }
+ await bootTask;
+ return Boolean(builderScope&&user?.uid===builderScope);
+}
+async function showResults(){
+ if(!builderScope)return;
+ const next=++resultRevision,gen=epoch,previous=resultRow;
+ if(!await readyEditor()||next!==resultRevision)return;
+ resultsStatus.textContent='Checking saved revisions…';
+ try{
+  await refreshLibrary(gen);
+  if(next!==resultRevision||gen!==epoch)return;
+  resultsChoice.replaceChildren(new Option('Choose a saved revision',''),...Array.from(items.values(),
+    row=>new Option(row.name+' · '+names[row.instrument],row.strategy_id)));
+  resultsChoice.disabled=!items.size;
+  const savedKey=previous||savedRevision;
+  if(savedKey&&items.get(savedKey.strategy_id)?.snapshot_hash===savedKey.snapshot_hash){
+   resultsChoice.value=savedKey.strategy_id;
+   if(!previous)quantBacktestChoice();
+   else resultsStatus.textContent=previous.name+' · '+previous.instrument+' · '+previous.snapshot_hash;
+  }else{resultsReport.replaceChildren();resultRow=null;resultsStatus.textContent='Choose a saved Strategy Library revision.';}
+ }catch(e){if(next===resultRevision&&gen===epoch){resetQuantBacktest();resultsStatus.textContent=e.message;}}
+}
+document.getElementById('quantResultsRefresh').onclick=showResults;
+return {
+ bind(uid){
+  if(uid===builderScope)return;
+  if(!uid||user&&user.uid!==uid){clear();resetQuantBacktest();}
+  builderScope=uid;++scopeRevision;bootTask=null;
+ },
+ suspend(){
+  ++scopeRevision;++resultRevision;bootTask=null;editor.hidden=true;gbCloseBuilderChat();
+ },
+ show(page){
+  if(page==='quant-builder')readyEditor();
+  else{gbCloseBuilderChat();if(page==='res')showResults();}
+ }
+};
+"""
+
+
+
+
 @lru_cache(maxsize=1)
 def builder_rule_metadata():
     """Use one copy of the original Quant Analysis Lab rule definitions."""
@@ -434,20 +514,21 @@ def builder_rule_metadata():
                 slot=settings["slot"](), case_templates=settings["case_templates"]())
 
 
-@lru_cache(maxsize=1)
-def builder_javascript():
-    """Serve the exact inputs and controls used by the existing Builder."""
+@lru_cache(maxsize=2)
+def builder_javascript(managed=False):
+    """Serve the exact controls, either standalone or managed by Quant Lab."""
     metadata = builder_rule_metadata()
     core = (_BUILDER_ROOT / "ui/js/00_core.js").read_text(encoding="utf-8")
     controls = (_BUILDER_ROOT / "ui/js/10_build.js").read_text(encoding="utf-8")
     # Document-local draft tracking; platform mutation remains owner-scoped.
     core += "\npersist = markDraftChanged;\n"
     payoff = (_BUILDER_ROOT / "ui/js/50_sell_lab.js").read_text(encoding="utf-8")
-    return ("(() => {\n" + _BUILDER_APP + core + "\n" + controls + "\n" + payoff +
+    prefix="const quantBuilder=(()=>{\nconst managedBuilder=true;\n" if managed else "(()=>{\nconst managedBuilder=false;\n"
+    return (prefix + _BUILDER_APP + core + "\n" + controls + "\n" + payoff +
             "\n" + LAB_TABLE_JS + BACKTEST_JS + CHAT_CORE_JS + PROMPT_JS + _BUILDER_GB_AI_JS + "\nMETA=" +
             json.dumps(metadata, ensure_ascii=True) + ";\n" +
             "openPayoff=savedPayoff;\n" +
-            "boot();\n})();\n")
+            (_QUANT_BUILDER_HOST if managed else "boot();\n") + "})();\n")
 
 
 def panel_routes(origin):
@@ -469,7 +550,7 @@ def panel_routes(origin):
             if path == "/strategy-builder.js":
                 body,media_type=builder_javascript(),"application/javascript"
             elif path == "/strategy-builder.css":
-                body,media_type=_BUILDER_CSS,"text/css"
+                body,media_type=BUILDER_CSS,"text/css"
             else:
                 body,media_type=DESK_ASSETS[path]
             return Response(body,media_type=media_type,headers=SECURITY_HEADERS)

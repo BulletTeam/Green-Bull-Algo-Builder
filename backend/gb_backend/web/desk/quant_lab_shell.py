@@ -10,6 +10,8 @@ from pathlib import Path
 import base64
 
 from ..desk_chart_view import CHART_CSS, CHART_JS, RESEARCH_CLOSE_CHART_JS
+from ..desk_gb_ai import AI_CSS
+from .routes import BUILDER_CONTENT, BUILDER_CSS, builder_javascript
 from .research import (
     ANALYSIS_JS, CSS as RESEARCH_CSS, DETAIL_HTML, INSTRUMENT_ANALYSIS_HTML,
     SCAN_HTML, SCAN_JS, WORKSPACE_HTML,
@@ -160,7 +162,7 @@ const quantResearch=(()=>{
  };
 })();
 const quantPageIds=Object.freeze({home:'Home',scan:'Scan',stock:'Instrument',mchart:'Chart',
- 'quant-labs':'Labs','quant-analysis':'Analysis'});
+ 'quant-labs':'Labs','quant-analysis':'Analysis','quant-builder':'Builder',res:'Results'});
 let gbQuantPage='home',quantInstrumentReport=null,quantInstrumentChart=null,quantInstrumentRev=0;
 function clearQuantChart(){
  quantInstrumentChart?.dispose();quantInstrumentChart=null;$('#quantChartPlot').replaceChildren();
@@ -177,7 +179,7 @@ function showQuantPage(page,loadLibrary=false){
  if(gbQuantPage==='mchart'&&page!=='mchart')clearQuantChart();
  gbQuantPage=page;
  for(const id of Object.keys(quantPageIds))$('#t-'+id).hidden=page!==id;
- quantResearch.show(page);
+ quantResearch.show(page);quantBuilder.show(page);
  for(const [name,id] of Object.entries(quantPageIds))
   $('#quantNav'+id).setAttribute('aria-pressed',String(page===name));
  if(changed)window.scrollTo({top:0,behavior:'instant'});
@@ -250,16 +252,18 @@ $('#quantSwingOpen').onclick=()=>openQuantAnalysis(quantInstrumentReport,'daily'
 $('#quantLongOpen').onclick=()=>openQuantAnalysis(quantInstrumentReport,'weekly');
 $('#quantNavLabs').onclick=()=>showQuantPage('quant-labs');
 $('#quantNavAnalysis').onclick=()=>showQuantPage('quant-analysis');
+$('#quantNavBuilder').onclick=()=>showQuantPage('quant-builder');
+$('#quantNavResults').onclick=()=>showQuantPage('res');
 $('#quantNavInstrument').onclick=()=>showQuantPage('stock');
 $('#quantNavChart').onclick=openQuantChart;
 function suspendQuantSession(){
  $('#quantNav').hidden=true;$('#t-home').hidden=false;
  for(const tab of Object.keys(quantPageIds))if(tab!=='home')$('#t-'+tab).hidden=true;
- quantSession.suspend();clearQuantChart();
+ quantSession.suspend();quantBuilder.suspend();clearQuantChart();
  quantResearch.suspend();quantResearch.show(null);
 }
 function clearQuantSession(){
- gbHomeGeneration++;suspendQuantSession();quantSession.enable(null);quantResearch.enable(null);clearQuantInstrument();
+ gbHomeGeneration++;suspendQuantSession();quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);clearQuantInstrument();
  $('#t-home').replaceChildren(ptitle('সাইন ইন দরকার','আগের অ্যাকাউন্ট দিয়ে সাইন ইন করো।'));
  $('#dinfo').replaceChildren();
 }
@@ -268,9 +272,9 @@ async function bootQuantShell(){
  const generation=gbHomeGeneration+1;
  const snapshot=await bootQuantHome();
  if(generation!==gbHomeGeneration||document.hidden)return;
- if(!snapshot){quantSession.enable(null);quantResearch.enable(null);clearQuantInstrument();return;}
+ if(!snapshot){quantSession.enable(null);quantResearch.enable(null);quantBuilder.bind(null);clearQuantInstrument();return;}
  if(snapshot.uid!==quantSession.account()){clearQuantInstrument();gbQuantPage='home';}
- quantSession.enable(snapshot.uid);quantResearch.enable(snapshot.uid);
+ quantSession.enable(snapshot.uid);quantResearch.enable(snapshot.uid);quantBuilder.bind(snapshot.uid);
  $('#quantNav').hidden=false;
  if(gbQuantPage==='mchart')openQuantChart();else showQuantPage(gbQuantPage,gbQuantPage==='scan');
 }
@@ -302,12 +306,12 @@ def quant_lab_preview_document():
     css=assets+"\n".join(p.read_text(encoding="utf-8") for p in sorted((_ROOT/"css").glob("*.css")))
     js="\n".join((_ROOT/"js"/name).read_text(encoding="utf-8") for name in _HOME_LIBRARIES)
     # Only integrated destinations are visible in the private preview.
-    js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+"\n"+HOME_JS+"\n"+SCAN_BRIDGE_JS
+    js+="\n"+CHART_JS+RESEARCH_CLOSE_CHART_JS+builder_javascript(managed=True)+"\n"+HOME_JS+"\n"+SCAN_BRIDGE_JS
     if "</script" in js.lower():
         raise RuntimeError("Unexpected script element terminator in native assets")
     css+="\n#gs,#menubtn,#bellbtn,#fsbtn,#avatar,#gbQuickBar,#side,#bnav,#drawer,.bar{display:none!important}"
-    css+=RESEARCH_CSS+CHART_CSS+"""
-#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-scan #workspace[hidden]{display:none!important}
+    css+=RESEARCH_CSS+CHART_CSS+BUILDER_CSS+AI_CSS+"""
+#quantNav[hidden],#t-home[hidden],#t-scan[hidden],#t-stock[hidden],#t-mchart[hidden],#t-quant-labs[hidden],#t-quant-analysis[hidden],#t-quant-builder[hidden],#t-res[hidden],#t-scan #workspace[hidden]{display:none!important}
 #quantNav:not([hidden]){position:relative;inset:auto;display:flex;gap:.45rem;flex-flow:row wrap;justify-content:flex-start;width:100%;height:auto;box-sizing:border-box;margin:0 0 .65rem;z-index:1}
 #quantNav .btn{flex:0 1 auto;min-height:2.65rem}
 #quantNav button[aria-pressed=true]{border-color:#3fe49d}
@@ -338,7 +342,9 @@ def quant_lab_preview_document():
          '<button class="btn" id="quantNavInstrument" type="button">Instrument Home</button>'
           '<button class="btn" id="quantNavChart" type="button">Advanced Charts</button>'
          '<button class="btn" id="quantNavLabs" type="button">Research Workspace</button>'
-         '<button class="btn" id="quantNavAnalysis" type="button">Instrument AI Analysis</button></nav>')
+         '<button class="btn" id="quantNavAnalysis" type="button">Instrument AI Analysis</button>'
+         '<button class="btn" id="quantNavBuilder" type="button">Strategy Builder</button>'
+         '<button class="btn" id="quantNavResults" type="button">Backtest Results</button></nav>')
     template=template.replace(home,nav+home,1).replace(
         tag,'<section id="t-scan" aria-label="Scanner" hidden><div id="workspace" hidden>'+
         SCAN_HTML+'</div></section>',1)
@@ -367,6 +373,19 @@ def quant_lab_preview_document():
         '<section id="t-quant-analysis" aria-label="Instrument AI Analysis" hidden>'
         '<h2>Instrument AI Analysis</h2><p>Stored research evidence, not live signals or forecast accuracy.</p>'+
         INSTRUMENT_ANALYSIS_HTML+'</section>'+DETAIL_HTML+marker,1)
+    native_build='<section id="t-build" hidden></section>'
+    native_results='<section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>'
+    native_footer='<div class="bar"><button class="btn p" id="run">▶ Run</button><div id="status">প্রস্তুত</div></div>'
+    if any(template.count(slot)!=1 for slot in (native_build,native_results,native_footer)):
+        raise RuntimeError("Original Builder section markers changed")
+    template=template.replace(native_footer,"",1).replace(native_build,
+        '<section id="t-quant-builder" class="gb-builder" aria-label="Strategy Builder" hidden>'
+        '<h2>Strategy Builder</h2>'+BUILDER_CONTENT+'</section>',1).replace(native_results,
+        '<section id="t-res" class="gb-builder" aria-label="Backtest Results" hidden><h2>Backtest Results</h2>'
+        '<p>Uses the archive already on the server. Only an exact saved strategy revision can be tested.</p>'
+        '<label>Saved strategy <select id="quantResultsChoice" disabled><option>Choose a saved revision</option></select></label>'
+        '<button class="btn" type="button" id="quantResultsRefresh">Refresh saved revisions</button>'
+        '<p id="quantResultsStatus" role="status"></p><div id="quantResultsReport"></div></section>',1)
     template=template.replace("<title>Green Bull Algo Builder</title>",
                               "<title>Green Bull The Quant Analysis Lab</title>",1)
     template=template.replace("@@CSS@@",css,1).replace("@@JS@@",js,1)

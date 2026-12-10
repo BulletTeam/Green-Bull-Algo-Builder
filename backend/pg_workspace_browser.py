@@ -125,6 +125,45 @@ def _quant_scanner(browser, origin, alice, bob):
         p.locator("#dockTools").get_by_role("button",name="Portfolio Allocation",exact=True).click()
         expect(p.locator("#dockCanvas")).to_contain_text("100.0000")
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.locator("#quantNavBuilder").click()
+        expect(p.locator("#builderPrincipal")).to_contain_text("alice")
+        label="Quant Lab native Editor"
+        p.locator("#builderName").fill(label)
+        p.locator("#builderInstrument").select_option("BN")
+        # The original shell renders the decorative plus as an aria-hidden SVG.
+        p.locator("#t-build").get_by_role("button",name="লেগ যোগ করুন (মাল্টি-লেগ বানান)",exact=True).click()
+        expect(p.locator("#t-build")).to_contain_text("লেগ 2:")
+        with p.expect_response(lambda r:r.url==origin+"/api/workspace/strategies/save") as save_strategy:
+            p.get_by_role("button",name="Save to Secure Library",exact=True).click()
+        assert save_strategy.value.ok,save_strategy.value.text()
+        saved_strategy=save_strategy.value.json()
+        assert save_strategy.value.request.header_value("x-gb-principal")==alice_uid
+        assert not saved_strategy["is_public"] and saved_strategy["instrument"]=="BN"
+        expect(p.locator("#status")).to_contain_text("সেভ হয়েছে")
+        with p.expect_response(lambda r:r.url.endswith("/api/workspace/backtest/coverage")) as coverage:
+            p.locator("#quantNavResults").click()
+        assert coverage.value.ok,coverage.value.text()
+        bound=coverage.value.json()
+        assert coverage.value.request.header_value("x-gb-principal")==alice_uid
+        assert (bound["strategy_id"],bound["snapshot_hash"])==(saved_strategy["strategy_id"],saved_strategy["snapshot_hash"])
+        assert bound["execution_eligible"] is False and bound["live_orders_enabled"] is False
+        expect(p.locator("#t-res")).to_be_visible()
+        expect(p.locator("#quantResultsStatus")).to_contain_text(saved_strategy["snapshot_hash"])
+        expect(p.locator("#t-quant-builder")).to_be_hidden()
+        if bound["state"]!="verified":
+            expect(p.locator("#quantResultsReport")).to_contain_text("Available trading days: unavailable")
+            expect(p.locator("#quantResultsReport").get_by_role("button",name="Run historical backtest")).to_be_disabled()
+        p.locator("#quantNavBuilder").click()
+        p.locator("#builderName").fill("Local draft edit")
+        p.locator("#builderLibrary").select_option(saved_strategy["strategy_id"])
+        p.get_by_role("button",name="Load into Builder",exact=True).click()
+        expect(p.locator("#builderName")).to_have_value(label)
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert all(row["strategy_id"]!=saved_strategy["strategy_id"] for row in
+                   bob.request.get(origin+"/api/workspace/strategies").json()["items"])
+        archived_strategy=alice.request.post(origin+"/api/workspace/strategies/archive",headers={"Origin":origin},
+            data={"strategy_id":saved_strategy["strategy_id"],"visibility_revision":saved_strategy["visibility_revision"]})
+        assert archived_strategy.ok,archived_strategy.text()
         p.locator("#quantNavHome").click()
         p.locator("#quantNavScan").click()
         expect(p.locator("#scanSymbols")).to_have_value("FIXTUREB")
@@ -157,6 +196,8 @@ def _quant_scanner(browser, origin, alice, bob):
         expect(p.locator("#labSymbol")).to_have_value("")
         expect(p.locator("#labPanels")).to_be_empty()
         expect(p.locator("#dockSelection")).to_be_empty()
+        expect(p.locator("#builderName")).to_have_value("")
+        expect(p.locator("#quantResultsReport")).to_be_empty()
         assert all(x["name"]!="Must not be saved under the changed session" for x in
                    bob.request.get(origin+path+"/library").json()["items"])
         assert not errors,errors
@@ -166,7 +207,7 @@ def _quant_scanner(browser, origin, alice, bob):
         p.close()
     archived=alice.request.post(origin+path+"/archive",headers={"Origin":origin},data={"scan_id":saved["scan_id"]})
     assert archived.ok,archived.text()
-    print("QUANT LAB WORKSPACE BROWSER PASS: stored Scanner, Instrument, Chart, Swing and Long-term evidence, and Portfolio Lab share one session; stale account denied",flush=True)
+    print("QUANT LAB WORKSPACE BROWSER PASS: stored Scanner, Instrument, Chart, Swing and Long-term evidence, Portfolio Lab, Builder and archive Results share one session; stale account denied",flush=True)
 
 
 def _signed_in_strategy_builder(browser, origin):

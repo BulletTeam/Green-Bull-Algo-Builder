@@ -55,6 +55,17 @@ class QuantLabHomeShellTests(unittest.TestCase):
         self.assertNotIn("options/history",allowlist)
         self.assertNotIn("orders",allowlist)
 
+    def test_embeds_existing_native_editor_and_exact_results_ui(self):
+        from gb_backend.web.desk.routes import BUILDER_CONTENT
+        doc,_=quant_lab_preview_document()
+        self.assertIn(BUILDER_CONTENT,doc)
+        for key in ("status","t-build","t-quant-builder","t-res","quantResultsChoice"):
+            self.assertEqual(doc.count(f'id="{key}"'),1,key)
+        self.assertIn("const managedBuilder=true",doc)
+        self.assertIn("function savedBacktestPanel",doc)
+        self.assertIn("quantBuilder.bind(snapshot.uid)",doc)
+        self.assertNotIn('<a href="/strategy-builder"',doc)
+
     @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
     def test_requires_current_session_and_real_archived_receipts(self):
         script=HOME_JS+r"""
