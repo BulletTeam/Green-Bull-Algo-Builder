@@ -1,11 +1,12 @@
 """Actual read-only SQLite to PostgreSQL archive integration in disposable CI."""
+from copy import deepcopy
 import hashlib
 import sqlite3
 import uuid
 from sqlalchemy import text
 from pg_identity import PgIdentity
 from desk_auth import Denied
-from legacy_import import read_snapshot,plan,apply_snapshot
+from legacy_import import read_snapshot,plan,apply_snapshot,canonical
 
 def exercise_import(pools,root):
     path=root/"legacy.db"
@@ -27,6 +28,14 @@ def exercise_import(pools,root):
     r=plan(s)
     assert r["counts"]=={"portfolios":1,"watchlists":1}
     assert "secret-fixture" not in str(s) and "OTHER" not in str(s)
+    # Even a correctly calculated hash must not authorize an archive shape
+    # outside the holdings/watchlist allowlist.
+    unexpected=deepcopy(s)
+    unexpected["records"]["watchlists"][0]["unreviewed_fixture_field"]="excluded"
+    unchecked_hash=hashlib.sha256(canonical(unexpected)).hexdigest()
+    try:apply_snapshot(auth,unexpected,unchecked_hash)
+    except ValueError as exc:assert "Invalid legacy record fields" in str(exc)
+    else:raise AssertionError("Unreviewed archive field accepted")
     try:apply_snapshot(auth,s,"wrong");raise AssertionError("Bad confirmation accepted")
     except ValueError:pass
     assert apply_snapshot(auth,s,r["sha256"])["state"]=="imported"
@@ -60,6 +69,13 @@ def exercise_import(pools,root):
         c.cookies.set(COOKIE,b)
         assert c.post(endpoint,json=request,headers=headers).status_code==404
         c.cookies.set(COOKIE,a)
+        missing=dict(request,holding_ids=["h1","h2"])
+        assert c.post(endpoint,json=missing,headers=headers).status_code==404
+        with auth.workspace(a) as (db,owner):
+            assert db.execute(text("SELECT count(*) FROM gb_private.manual_holdings WHERE owner_id=:u"),
+                              {"u":owner}).scalar_one()==0
+            assert db.execute(text("SELECT count(*) FROM gb_private.watch_items WHERE owner_id=:u"),
+                              {"u":owner}).scalar_one()==0
         result=c.post(endpoint,json=request,headers=headers)
         assert result.status_code==200,result.text
         adopted=result.json()

@@ -28,6 +28,41 @@ class BuilderHistoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     h.request_scope(dict(BASE,**changes),today=TODAY)
 
+    def test_automatic_reader_never_stitches_two_partial_spot_sources(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.database.reference_plans import session_row
+        first=date.fromisoformat(FIRST);url="https://www.nseindia.com/market-data/holiday-calendar"
+        spans=[("09:15","15:30",url)]
+        calendar={(segment,FIRST):session_row(segment,FIRST,"open",url,spans)
+                  for segment in ("NSE_EQ","NSE_FNO")}
+        opening=(first-EPOCH).days*1440+555
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(Mock()))
+        spot=[dict(minute=opening+i) for i in range(375)]
+        body=dict(instrument="N50",first=FIRST,last=FIRST)
+        def partial(c,scope,*args):
+            return spot[:-1] if scope["spot_source"]==h.UPSTOX_SOURCE else spot[1:]
+        with patch("gb_backend.database.market_inspector.calendar_rows",return_value=calendar), \
+                patch.object(h,"_spot_rows",side_effect=partial),patch.object(h,"_option_rows") as options:
+            dataset,receipt=h._automatic_history(pool,body,first,first,TODAY)
+        self.assertIsNone(dataset)
+        self.assertEqual(receipt["gaps"],[dict(date=FIRST,reason="missing_archived_spot_minutes",missing_minutes=1)])
+        self.assertIsNone(receipt["scope"]["spot_source"])
+        options.assert_not_called()
+
+    def test_today_requires_distinct_archive_publication_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        date_iso=TODAY.isoformat()
+        body=dict(instrument="N50",first=date_iso,last=date_iso)
+        self.assertEqual(h._saved_window(body,TODAY),(TODAY,TODAY))
+        pool=SimpleNamespace(service="reader",transaction=Mock())
+        raw,receipt=h._automatic_history(pool,body,TODAY,TODAY,TODAY)
+        self.assertIsNone(raw)
+        self.assertEqual(receipt["gaps"],[dict(date=date_iso,reason="same_day_archive_publication_unverified")])
+        pool.transaction.assert_not_called()
+
     def test_engine_mapping_preserves_unknown_and_exact_source_identity(self):
         minute=(date.fromisoformat(FIRST)-EPOCH).days*1440+555
         spot=dict(minute=minute,open="24000",high="24002",low="23998",close="24001",volume=None)

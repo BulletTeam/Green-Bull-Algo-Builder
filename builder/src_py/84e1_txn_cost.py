@@ -115,3 +115,49 @@ def tc_round_trip_drag(gross_pnl, total_cost):
     """Cost as share of gross P&L; None when gross P&L is not positive."""
     g, c = tc_d(gross_pnl, 'gross_pnl', _TcD('-1e30')), tc_d(total_cost, 'total_cost')
     return {'net_pnl': g - c, 'cost_drag_pct': (c / g * 100) if g > 0 else None}
+
+
+def tc_backtest_scenarios(D, raw, scenarios, progress=None):
+    """Re-run the shared evaluator on user-selected model assumptions, never optimize."""
+    if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= 6:
+        raise ValueError("Select one to six cost scenarios")
+    baseline = norm_settings(raw, source_interval=D.base)
+    g = baseline["general"]
+    seen = {"baseline"}
+    specs = [("Baseline", 1.0, 1.0, 1.0, 0)]
+    keys = {"name", "slippage_multiplier", "brokerage_multiplier", "charges_multiplier", "extra_delay_bars"}
+    for item in scenarios:
+        if not isinstance(item, dict) or set(item) - keys:
+            raise ValueError("Invalid cost scenario fields")
+        name = item.get("name")
+        if not isinstance(name, str) or not (0 < len(name.strip()) <= 60) or not name.isprintable():
+            raise ValueError("Invalid cost scenario name")
+        name = name.strip()
+        if name.casefold() in seen:
+            raise ValueError("Duplicate cost scenario name")
+        seen.add(name.casefold())
+        multipliers = []
+        for key in ("slippage_multiplier", "brokerage_multiplier", "charges_multiplier"):
+            n = tc_d(item.get(key, 1), key)
+            if n > 10:
+                raise ValueError(key + " must be between 0 and 10")
+            multipliers.append(float(n))
+        extra = item.get("extra_delay_bars", 0)
+        if type(extra) is not int or not 0 <= extra <= 5 - g["delay"]:
+            raise ValueError("Total delay must be between 0 and 5 source bars")
+        specs.append((name, *multipliers, extra))
+
+    rows = []
+    for i, (name, slip, brokerage, charges, extra) in enumerate(specs):
+        setting = copy.deepcopy(baseline)
+        assumed = dict(slip=g["slip"]*slip, brokerage=g["brokerage"]*brokerage,
+                       charges_pct=g["charges_pct"]*charges, delay=g["delay"]+extra)
+        setting["general"].update(assumed)
+        stats = backtest(D, setting, light=True)["stats"]["all"]
+        row = {k: stats[k] for k in ("n", "gross", "costs", "net", "dd", "win", "pf", "profit_factor_state", "exp")}
+        row.update(k=name, assumptions=assumed,
+                   delta_net=round(row["net"]-rows[0]["net"],2) if rows else 0.0)
+        rows.append(row)
+        if progress:
+            progress((i+1)/len(specs))
+    return dict(rows=rows, basis="same_archive_shared_backtest_model", live_certified=False)

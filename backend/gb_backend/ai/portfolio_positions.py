@@ -5,7 +5,8 @@ a reconstructed account ledger: quantities and cash are held constant at each
 sampled date. Fees, cash flows, dividends and corporate actions are unavailable.
 """
 from decimal import Decimal, localcontext
-from .portfolio_book import key,validate_book
+from .portfolio_book import key,validate_book,validated_close_history,interval_coverage
+from .lab_layout import selection,benchmark_selection
 from .research_evidence import canonical
 
 ZERO=Decimal(0)
@@ -34,20 +35,6 @@ def correlation(a,b):
     return max(-Decimal(1),min(Decimal(1),sum(x*y for x,y in zip(av,bv))/denominator)) if denominator else None
 
 
-def _history(result):
-    bars=result["bars"]
-    out={}
-    last=None
-    for bar in bars:
-        d=bar["day"]
-        value=Decimal(bar["close"])
-        if last is not None and d<=last or not value.is_finite() or value<=0:
-            raise ValueError("invalid stored price evidence")
-        last=d
-        out[d]=value
-    return out
-
-
 def _coverage(members,results,book):
     by_key={p["instrument"]:p for p in book["positions"]}
     rows=[]
@@ -69,7 +56,7 @@ def _coverage(members,results,book):
 
 
 def _aligned(members,results,book):
-    histories={key(m):_history(r) for m,r in zip(members,results)}
+    histories={key(m):validated_close_history(r,m) for m,r in zip(members,results)}
     if not histories or len(book["positions"])!=len(members):
         return histories,[]
     return histories,sorted(set.intersection(*(set(h) for h in histories.values())))
@@ -123,6 +110,7 @@ def _concentration(values,total,cash):
 
 def _performance(positions,histories,days,cash):
     if len(days)<2:return dict(state="insufficient_common_observations",series=[],intervals=0,
+                               interval_coverage=interval_coverage(days),
                                return_pct=None,drawdown_pct=None,volatility_pct=None,
                                contributions=[],risk_contributions=[],pairs=[])
     totals=[]
@@ -168,6 +156,7 @@ def _performance(positions,histories,days,cash):
             pairs.append(dict(left=k,right=other,intervals=len(returns),
                               correlation=money(correlation(raw_returns[k],raw_returns[other]))))
     return dict(state="available",series=series,intervals=len(returns),
+                interval_coverage=interval_coverage(days),
                 return_pct=money(percentage(totals[-1]-first,first)),drawdown_pct=money(drawdown),
                 volatility_pct=money(volatility*HUNDRED) if volatility is not None else None,
                 contributions=contributions,risk_contributions=risk,pairs=pairs)
@@ -175,20 +164,24 @@ def _performance(positions,histories,days,cash):
 
 def _benchmark(positions,histories,days,cash,reference,result):
     if reference is None:return None
-    bh=_history(result) if result is not None else {}
+    bh=validated_close_history(result,reference) if result is not None else {}
     common=[d for d in days if d in bh]
     output=dict(reference=reference,observations=len(bh),common_days=len(common),
-                state="insufficient_common_observations",series=[],basket_return_pct=None,
-                benchmark_return_pct=None,excess_return_pp=None,tracking_error_pct=None)
+                state="unavailable" if result is None else "insufficient_common_observations",series=[],basket_return_pct=None,
+                benchmark_return_pct=None,excess_return_pp=None,tracking_error_pct=None,benchmark_drawdown_pct=None,
+                active_return_intervals=None,interval_coverage=interval_coverage(common))
     if len(common)<2:return output
     basket=_performance(positions,histories,common,cash)
     first=bh[common[0]]
+    benchmark_peak=first;benchmark_drawdown=ZERO
     series=[]
     totals=[]
     for row,d in zip(basket["series"],common):
         # Recompute exact values; never derive risk from rounded display values.
         total=cash+sum(Decimal(p["quantity"])*histories[p["instrument"]][d] for p in positions)
         totals.append(total)
+        benchmark_peak=max(benchmark_peak,bh[d])
+        benchmark_drawdown=min(benchmark_drawdown,percentage(bh[d]-benchmark_peak,benchmark_peak))
         index=HUNDRED*bh[d]/first
         bindex=HUNDRED*total/totals[0]
         series.append(dict(day=d,basket=money(bindex),benchmark=money(index),
@@ -199,7 +192,10 @@ def _benchmark(positions,histories,days,cash,reference,result):
     pr=percentage(totals[-1]-totals[0],totals[0])
     output.update(state="available",series=series,basket_return_pct=money(pr),
                   benchmark_return_pct=money(br),excess_return_pp=money(pr-br),
-                  tracking_error_pct=money(te*HUNDRED) if te is not None else None)
+                  tracking_error_pct=money(te*HUNDRED) if te is not None else None,
+                  benchmark_drawdown_pct=money(benchmark_drawdown),
+                  active_return_intervals=dict(above=sum(x>0 for x in active),
+                      equal=sum(x==0 for x in active),below=sum(x<0 for x in active)))
     return output
 
 
@@ -229,9 +225,14 @@ def _scenarios(book,values,total):
 
 
 def analyze(members,results,book,reference=None,benchmark=None):
+    members,_=selection("portfolio",members,None)
+    reference=benchmark_selection("portfolio",reference)
     book=validate_book("portfolio",members,book)
     if book is None:raise ValueError("position book required")
-    if len(members)!=len(results):raise ValueError("portfolio evidence mismatch")
+    if not isinstance(results,list) or len(members)!=len(results) or (benchmark is not None and reference is None):
+        raise ValueError("portfolio evidence mismatch")
+    # Validate the benchmark even when the portfolio has no common dates.
+    if benchmark is not None:validated_close_history(benchmark,reference)
     with localcontext() as ctx:
         ctx.prec=48
         cash=Decimal(book["cash"])

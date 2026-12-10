@@ -66,9 +66,12 @@ def _chart_meta(source, ts, tf, now=None):
     epoch = dt.datetime(1970, 1, 1)
     latest = epoch + dt.timedelta(minutes=int(ts[-1])) if ts else None
     age = (now.replace(tzinfo=None) - latest).total_seconds() / 60 if latest else None
+    stale = age is None or age < 0 or (_chart_session(now) and age > max(15, tf * 3)) or age > 1440 * 4
     return {"source": source, "asof": latest.strftime("%Y-%m-%d %H:%M") if latest else None,
             "market_status": "REGULAR HOURS (calendar unverified)" if _chart_session(now) else "MARKET CLOSED (regular hours)",
-            "stale": age is None or age < 0 or (_chart_session(now) and age > max(15, tf * 3)) or age > 1440 * 4}
+            "stale": stale, "data_state": "missing" if latest is None else ("stale" if stale else "available"),
+            "source_age_ms": int(age * 60000) if age is not None and age >= 0 else None,
+            "execution_eligible": False}
 
 
 def _chart_db_rows(symbol, days):
@@ -174,7 +177,11 @@ class UpstoxChartFeed(DBChartFeed):
             self.note = "⚠ Upstox status %s %s" % (st, UpstoxFeed.why(self.feed.last_body))
             return None
         self.note = ""
-        sig = (len(rows), rows[-1] if rows else None)
+        # Revisions to earlier minutes must invalidate the snapshot too.
+        if len(rows)>1000:
+            self.note="Upstox candle snapshot exceeds the session budget"
+            return None
+        sig = tuple(tuple(row) for row in rows)
         if sig == self.sig:
             return None
         self.sig = sig
@@ -194,11 +201,28 @@ def _bucket(tmin, tf):
 
 def _agg(rows, tf, into=None):
     """বেস-সারি → tf-মিনিটের বার; ফেরত: {bucket: [o,h,l,c,v]}"""
+    if type(tf) is not int or not 1<=tf<=1440:
+        raise ValueError("invalid chart timeframe")
     out = {} if into is None else into
-    for t, o, h_, l, c, v in rows:
-        if any(x is None or not math.isfinite(x) or x <= 0 for x in (o,h_,l,c)) or h_ < max(o,l,c) or l > min(o,c):
+    # Normalize exact minute identities before OHLC aggregation. A conflicting
+    # duplicate is an unavailable observation, not an invented revision.
+    by_time,conflicts={},set()
+    for row in rows:
+        if not isinstance(row,(list,tuple)) or len(row)!=6:
             continue
-        if v is None or not math.isfinite(v) or v < 0:
+        t=row[0]
+        if type(t) is not int or not OPEN_MIN<=t%1440<OPEN_MIN+375 or t in conflicts:
+            continue
+        current=tuple(row)
+        if t in by_time and by_time[t]!=current:
+            conflicts.add(t)
+            del by_time[t]
+        elif t not in by_time:
+            by_time[t]=current
+    for t, o, h_, l, c, v in (by_time[t] for t in sorted(by_time)):
+        if any(type(x) not in (int,float) or not math.isfinite(x) or x <= 0 for x in (o,h_,l,c)) or h_ < max(o,l,c) or l > min(o,c):
+            continue
+        if type(v) not in (int,float) or not math.isfinite(v) or v < 0:
             v = None  # Missing index volume must not discard a valid price candle.
         b = _bucket(t, tf)
         x = out.get(b)

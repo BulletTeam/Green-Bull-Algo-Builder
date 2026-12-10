@@ -51,3 +51,28 @@ class Tests(unittest.TestCase):
         self.assertTrue(r["complete"])
         self.assertEqual(r["market_quotes"]["error"],"quote_report_unavailable")
         self.assertNotIn("private-message",str(r))
+
+
+    def test_quotes_skipped_for_failed_account_transport_coverage(self):
+        import kotak_readonly as k
+        from test_kotak_readonly import Response as BookResponse
+        session=Mock()
+        session.request.side_effect=[BookResponse({"data":[]}),RuntimeError("fixture transport")]
+        account=k.fetch_reports(session,"https://cis.kotaksecurities.com",{})
+        self.assertEqual(account["coverage"]["orders"],"not_fetched")
+        self.assertEqual(session.request.call_count,2)
+        result=attach_quotes(session,"https://cis.kotaksecurities.com","fixture",account)
+        self.assertEqual(session.request.call_count,2)
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["market_quotes"]["execution_eligible"])
+        self.assertEqual(result["market_quotes"]["error"],"skipped_after_broker_failure")
+
+    def test_reverse_response_order_preserves_exact_index_identity(self):
+        result=normalize([row(2),row(0),row(1)],NOW)
+        self.assertEqual([(x["segment"],x["index"]) for x in result["items"]],list(INDICES))
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["execution_eligible"])
+        for stamp in (str(STAMP*1000),True,"",str(STAMP+1)):
+            result=normalize([row(lstup_time=stamp)],NOW)
+            self.assertEqual(result["items"][0]["freshness"],"unknown")
+            self.assertIsNone(result["items"][0]["broker_time"])

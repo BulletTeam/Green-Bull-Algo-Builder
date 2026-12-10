@@ -1,3 +1,7 @@
+## Frozen file-first plan — 2026-12-09
+
+Owner instruction: file-based work, one file one attempt, numbers frozen, all AIs follow it. [plan/FILE_PLAN.md](plan/FILE_PLAN.md): 688 files = 339 complete + 318 partial + 31 not started; 349 attempts; baseline main `0b339c7` (54/181 verified, 127 open). Progress counter: `plan/PROGRESS.csv` (0/349 file-attempts done at freeze; AMD-1: dispatched as 35 batches of 10 in plan/batches/). The 31 new files and the inferred file mappings are design decisions from read-only audits; COMPLETE means no open item mapped and baseline CI green, not a fresh audit. Lane mode is superseded by the plan (migration blocks retained). Prior batch counts claimed by agents (for example "16/21 batches") are void; only PROGRESS.csv counts.
+
 ## Canonical database legacy archive completion — PR #206 (2026-12-06)
 
 PR #205 merged at `0005fe2486239074722c68167fa0888ae6a3e9da`; exact reconciled head `e044300010bbdda0bdcd776ec2fe5c4381962567` passed Integrated 47673339938 and Android 47673339681, preserving the owner file-first instructions.

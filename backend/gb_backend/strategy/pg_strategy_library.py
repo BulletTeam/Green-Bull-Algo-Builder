@@ -1,4 +1,5 @@
 """Immutable saved strategy revisions. Public codes expose settings only to signed-in users."""
+from copy import deepcopy
 import hashlib
 import json
 import secrets
@@ -137,7 +138,7 @@ def own_selected(c,owner,source_id,strategy_id,snapshot_hash):
     if row is None:return None
     verify_saved_revision(row)
     return {"strategy_id":str(row["strategy_id"]),"name":row["name"],
-            "instrument":row["instrument"],"settings":row["settings"]}
+            "instrument":row["instrument"],"settings":deepcopy(row["settings"])}
 
 
 def archive(c,owner,strategy_id,revision):

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 from legacy_import import read_snapshot, plan, canonical, resolve_owner, write_snapshot
@@ -21,6 +22,8 @@ def prepare(app_backup, paper_backup, legacy_user, source_id, target, *, alerts_
     if len(set(sources.values()))!=len(sources):
         raise ValueError("Separate source snapshots required")
     before=verify_sources(sources)
+    if len({manifest["sha256"] for manifest in before.values()})!=len(sources):
+        raise ValueError("Separate source snapshots required: identical backup content")
     app=sources["app"]/"snapshot.db";paper=sources["paper"]/"snapshot.db"
     mapping=read_snapshot(app,legacy_user,source_id,target)
     scopes=[("app_history",app),("paper_history",paper),("app_auxiliary",app),("paper_auxiliary",paper)]
@@ -47,10 +50,23 @@ def apply(auth,app_backup,paper_backup,legacy_user,source_id,target,expected,*,c
     evidence only. Nothing is reactivated; passwords, broker credentials and
     order request replay caches are never imported.
     """
-    if confirm_dev is not True or not isinstance(expected,str):
+    packet=_confirmed_packet(app_backup,paper_backup,legacy_user,source_id,target,expected,
+                             confirm_dev=confirm_dev,alerts_backup=alerts_backup)
+    return _apply_prepared(auth,packet)
+
+
+def _confirmed_packet(app_backup,paper_backup,legacy_user,source_id,target,expected,*,confirm_dev=False,alerts_backup=None):
+    if confirm_dev is not True or not isinstance(expected,str) or not re.fullmatch("[0-9a-f]{64}",expected):
         raise ValueError("Explicit development confirmation and reviewed plan digest required")
-    report,(mapping,archives,sources)=prepare(app_backup,paper_backup,legacy_user,source_id,target,alerts_backup=alerts_backup)
-    if expected!=report["sha256"]:raise ValueError("Coordinated plan digest mismatch")
+    packet=prepare(app_backup,paper_backup,legacy_user,source_id,target,alerts_backup=alerts_backup)
+    if expected!=packet[0]["sha256"]:raise ValueError("Coordinated plan digest mismatch")
+    return packet
+
+
+def _apply_prepared(auth,packet):
+    report,(mapping,archives,sources)=packet
+    if report["snapshot_manifests"]!=verify_sources(sources):
+        raise ValueError("Snapshot changed before coordinated apply")
     with auth.identity.transaction() as identity:
         owner=resolve_owner(identity,mapping["target_username"])
         try:
@@ -88,8 +104,10 @@ def main(argv=None):
         if args.apply:
             from pg_identity import from_vault
             from pg_provision import DEFAULT_DIR
+            packet=_confirmed_packet(*inputs,args.expected_sha256,confirm_dev=args.confirm_dev,
+                                     alerts_backup=args.alerts_backup)
             auth=from_vault(args.directory or DEFAULT_DIR,args.port)
-            result=apply(auth,*inputs,args.expected_sha256,confirm_dev=True,alerts_backup=args.alerts_backup)
+            result=_apply_prepared(auth,packet)
         else:
             result=preflight(*inputs,alerts_backup=args.alerts_backup)
         print(json.dumps(result, sort_keys=True))

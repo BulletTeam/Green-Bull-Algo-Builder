@@ -1,5 +1,5 @@
 """Bounded process-local Kotak read-only sessions; no disk persistence."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import time
 from threading import Lock
 from desk_auth import Denied,digest
@@ -103,12 +103,17 @@ class KotakSessions:
             k=self.key(token,account)
             if k not in self.entries:k=self.auto_key(owner,account)
             v=self.entries.get(k)
-            if not v or v.owner!=owner or v.credential!=sha256(envelope).digest():
+            if not v or v.owner!=owner:
+                raise Denied("kotak_session_required")
+            if v.credential!=sha256(envelope).digest():
                 self.entries.pop(k,None)
                 raise Denied("kotak_session_required")
             if now<v.next_fetch:raise Denied("rate_limited")
             v.next_fetch=now+COOLDOWN
-            return v
+            # Return an isolated lease. Caller mutation cannot alter cached headers.
+            lease=replace(v,headers=dict(v.headers))
+            lease._entry=v
+            return lease
 
     def _verified_worker_entry(self,owner,account,envelope):
         if not isinstance(owner,UUID) or not isinstance(account,UUID) or not isinstance(envelope,bytes):
@@ -146,8 +151,9 @@ class KotakSessions:
     def valid(self,token,account,entry):
         with self.lock:
             self.prune(self.clock())
-            return (self.entries.get(self.key(token,account)) is entry or
-                    self.entries.get(self.auto_key(entry.owner,account)) is entry)
+            original=getattr(entry,"_entry",None)
+            return original is not None and (self.entries.get(self.key(token,account)) is original or
+                    self.entries.get(self.auto_key(original.owner,account)) is original)
 
     def discard(self,token=None,account=None,owner=None):
         with self.lock:
