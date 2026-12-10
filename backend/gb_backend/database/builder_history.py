@@ -1,0 +1,455 @@
+"""Canonical, bounded historical input for the existing Builder engine.
+
+GB-01-11: no SQLite runtime connection, no provider requests, no data writes.
+The admin inspector can select an exact source; saved backtests use reviewed archives automatically.
+The result is research/backtest input only, never a live quote or order binding.
+"""
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+import sys
+
+from sqlalchemy import text
+from .pg_index_minutes import INSTRUMENTS, SOURCES, SOURCE, UPSTOX_SOURCE, EPOCH
+from .derivative_plans import IST, WALL_EPOCH, completed_range, wall_bounds, epoch_bounds
+from .derivative_identity import verify_identity
+from .derivative_reader import series_row
+from .reference_plans import digest
+
+MAX_DAYS = 31
+MAX_OPTION_ROWS = 250000
+MAX_CONTRACTS = 1000
+MAX_EXACT_FLOAT_INT = 2**53
+
+
+def q(c,statement,**params):
+    return c.execute(text(statement),params)
+
+
+def request_scope(body,*,today=None):
+    if not isinstance(body,dict) or set(body)!={"instrument","first","last","spot_source","option_archive"}:
+        raise ValueError("invalid historical dataset scope")
+    if body["instrument"] not in INSTRUMENTS or body["spot_source"] not in SOURCES:
+        raise ValueError("explicit supported instrument and spot source required")
+    if body["option_archive"] not in (None,"upstox_option"):
+        raise ValueError("only retained exact option keys supported; no rolling-strike substitution")
+    first,last=completed_range(body["first"],body["last"],today)
+    if (last-first).days>=MAX_DAYS:
+        raise ValueError("historical dataset window exceeds 31 calendar days")
+    return dict(body),first,last
+
+
+def _spot_rows(c,scope,first,last):
+    lo,hi=wall_bounds(first,last)
+    cap=((last-first).days+1)*375
+    rows=q(c,"""SELECT minute,open,high,low,close,volume
+        FROM gb_market.index_minute_bars WHERE instrument=:instrument AND source=:source
+        AND minute>=:lo AND minute<:hi ORDER BY minute LIMIT :cap""",
+        instrument=scope["instrument"],source=scope["spot_source"],lo=lo,hi=hi,cap=cap+1).mappings().all()
+    if len(rows)>cap or any(not 555<=r["minute"]%1440<930 for r in rows):
+        raise ValueError("historical window includes unsupported non-nominal session minutes")
+    return [dict(r) for r in rows]
+
+
+def _option_rows(c,scope,first,last):
+    if scope["option_archive"] is None:return [],[]
+    lo,hi=epoch_bounds(first,last)
+    # Selection mirrors the existing Builder expiry horizon, but reads only
+    # exact retained source keys, never Dhan rolling or nearest-future proxies.
+    params=dict(instrument=scope["instrument"],first=first,expiry_limit=last+timedelta(days=45),lo=lo,hi=hi)
+    raw=q(c,"""SELECT s.* FROM gb_market.derivative_series s
+        WHERE s.archive='upstox_option' AND s.identity_kind='expired_option'
+          AND s.underlying=:instrument AND s.interval_minutes=1
+          AND s.expiry BETWEEN :first AND :expiry_limit
+          AND EXISTS(SELECT 1 FROM gb_market.derivative_observations b
+            WHERE b.series_id=s.series_id AND b.ts>=:lo AND b.ts<:hi)
+        ORDER BY s.expiry,s.option_type,s.strike,s.series_id LIMIT :cap""",
+        **params,cap=MAX_CONTRACTS+1).mappings().all()
+    if len(raw)>MAX_CONTRACTS:raise ValueError("historical contract budget exceeded")
+    contracts=[verify_identity(series_row(r)) for r in raw]
+    keys=set()
+    for item in contracts:
+        key=(item["expiry"],item["option_type"],Decimal(item["strike"]))
+        if key in keys:raise ValueError("ambiguous retained option identity for Builder strike key")
+        keys.add(key)
+    if not contracts:return [],[]
+    rows=q(c,"""SELECT b.series_id,b.ts,b.trade_day,b.open,b.high,b.low,b.close,b.volume,b.oi,
+            b.volume_zero_ambiguous,b.oi_zero_ambiguous,b.revision_epoch,b.batch_digest
+        FROM gb_market.derivative_observations b
+        WHERE b.series_id=ANY(:ids) AND b.ts>=:lo AND b.ts<:hi
+        ORDER BY b.series_id,b.ts,b.revision_epoch LIMIT :cap""",
+        ids=[r["series_id"] for r in contracts],lo=lo,hi=hi,cap=MAX_OPTION_ROWS+1).mappings().all()
+    if len(rows)>MAX_OPTION_ROWS:raise ValueError("historical option candle budget exceeded")
+    previous=None
+    for r in rows:
+        local=datetime.fromtimestamp(r["ts"],IST)
+        identity=(r["series_id"],r["ts"])
+        if (r["revision_epoch"]!=0 or identity==previous or local.second or local.microsecond
+                or local.date()!=r["trade_day"] or not 555<=local.hour*60+local.minute<930):
+            raise ValueError("unsupported exact archived option observation")
+        previous=identity
+    return contracts,[dict(r) for r in rows]
+
+
+def _canonical_row(row):
+    return {k:(str(v) if isinstance(v,Decimal) else v.isoformat() if isinstance(v,date) else v)
+            for k,v in row.items()}
+
+
+def read_dataset(pool,body,*,today=None):
+    if pool.service!="reader":raise ValueError("market reader required")
+    scope,first,last=request_scope(body,today=today)
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        spot=_spot_rows(c,scope,first,last)
+        contracts,options=_option_rows(c,scope,first,last)
+    return _dataset_receipt(scope,spot,contracts,options)
+
+
+def _dataset_receipt(scope,spot,contracts,options,**coverage):
+    # Preserve exact integers and unknown fields in the evidence digest, even
+    # when the existing numeric engine cannot exactly represent those values.
+    data=dict(scope=scope,spot=[_canonical_row(r) for r in spot],
+              contracts=contracts,options=[_canonical_row(r) for r in options])
+    receipt=dict(scope=scope,spot_rows=len(spot),option_contracts=len(contracts),option_rows=len(options),
+                 state="no_spot_history" if not spot else "no_option_history" if scope["option_archive"] and not options else "stored_history",
+                 dataset_sha256=digest(dict(data,coverage=coverage)) if coverage else digest(data),spot_volume_unknown=sum(r["volume"] is None for r in spot),
+                 option_volume_unknown=sum(r["volume"] is None or r["volume_zero_ambiguous"] for r in options),
+                 option_oi_unknown=sum(r["oi"] is None or r["oi_zero_ambiguous"] for r in options),
+                 option_volume_precision_limited=sum(r["volume"] is not None and r["volume"]>MAX_EXACT_FLOAT_INT for r in options),
+                 option_oi_precision_limited=sum(r["oi"] is not None and r["oi"]>MAX_EXACT_FLOAT_INT for r in options),
+                 live=False,execution_eligible=False,coverage_verified=False,calendar_verified=False)
+    return data,{**receipt,**coverage}
+
+
+def _saved_window(body,today):
+    if not isinstance(body,dict) or set(body)!={"instrument","first","last"} or body["instrument"] not in INSTRUMENTS:
+        raise ValueError("invalid historical dataset scope")
+    if not all(isinstance(body[k],str) for k in ("first","last")):
+        raise ValueError("invalid archive date scope")
+    first,last=(date.fromisoformat(body[k]) for k in ("first","last"))
+    if ((first.isoformat(),last.isoformat())!=(body["first"],body["last"])
+            or not date(1990,1,1)<=first<=last<=today or (last-first).days>=MAX_DAYS):
+        raise ValueError("choose a historical window of 1 to 31 calendar days")
+    return first,last
+
+
+def _automatic_history(pool,body,first,last,today):
+    """Resolve a single complete spot stream and exact archived option bars.
+
+    Calendar and both archives are read from one repeatable snapshot. Never
+    return a result for a silently truncated/synthetic set of sessions.
+    """
+    from .market_inspector import calendar_rows,INDEX_SEGMENTS
+    from ..market_data.chart_sessions import reviewed_calendar_day
+
+    if pool.service!="reader":raise ValueError("market reader required")
+    scope=dict(body,spot_source=None,option_archive="upstox_option")
+    days=[first+timedelta(days=i) for i in range((last-first).days+1)]
+    expected=set();expected_days=set();gaps=[];witness={};candidates={}
+    def unavailable(state):
+        return None,dict(scope=scope,state=state,gaps=gaps,source_policy="one_complete_spot_archive",
+                         spot_rows=0,option_rows=0,coverage_verified=False,calendar_verified=False,
+                         live=False,execution_eligible=False)
+    if last==today:
+        gaps.append(dict(date=last.isoformat(),reason="same_day_archive_publication_unverified"))
+        return unavailable("history_unavailable")
+
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        calendar=calendar_rows(c,body["first"],body["last"])
+        segment=INDEX_SEGMENTS[scope["instrument"]]
+        for day in days:
+            stamp=day.isoformat()
+            equity=reviewed_calendar_day(calendar,segment,stamp)
+            fno=reviewed_calendar_day(calendar,segment.replace("_EQ","_FNO"),stamp)
+            witness[stamp]=[equity.get("evidence_digest"),fno.get("evidence_digest")]
+            states=(equity["status"],fno["status"])
+            if states==("closed","closed"):continue
+            if "unknown" in states:
+                gaps.append(dict(date=stamp,reason="reviewed_calendar_unavailable"));continue
+            if states!=("open","open") or any(r["spans"]!=[[555,930]] for r in (equity,fno)):
+                gaps.append(dict(date=stamp,reason="unsupported_or_conflicting_session"));continue
+            day_num=(day-EPOCH).days
+            expected_days.add(day)
+            expected.update(range(day_num*1440+555,day_num*1440+930))
+        if gaps:return unavailable("history_unavailable")
+        if not expected:return unavailable("no_reviewed_open_sessions")
+        # Stable tie break prefers the canonical Upstox acquisition evidence.
+        # A partial provider never fills holes in another provider's history.
+        for source in (UPSTOX_SOURCE,SOURCE):
+            try:rows=_spot_rows(c,dict(scope,spot_source=source),first,last)
+            except ValueError:
+                candidates[source]=dict(rows=[],seen=set(),invalid=True)
+                continue
+            selected=[r for r in rows if r["minute"] in expected]
+            seen={r["minute"] for r in selected}
+            candidates[source]=dict(rows=selected,seen=seen,invalid=False)
+            if expected==seen:
+                scope["spot_source"]=source;spot=selected;break
+        else:
+            best=max(candidates,key=lambda key:len(candidates[key]["seen"]))
+            missing=expected-candidates[best]["seen"]
+            for day in sorted(expected_days):
+                n=sum(m//1440==(day-EPOCH).days for m in missing)
+                if n:gaps.append(dict(date=day.isoformat(),reason="missing_archived_spot_minutes",missing_minutes=n))
+            return unavailable("history_unavailable")
+        try:contracts,options=_option_rows(c,scope,first,last)
+        except ValueError:
+            gaps.extend(dict(date=day.isoformat(),reason="unsupported_archived_option_evidence")
+                        for day in sorted(expected_days))
+            return unavailable("history_unavailable")
+        options=[r for r in options if r["trade_day"] in expected_days]
+        present={r["trade_day"] for r in options}
+        for day in sorted(expected_days-present):
+            gaps.append(dict(date=day.isoformat(),reason="missing_exact_archived_options"))
+        if gaps:return unavailable("history_unavailable")
+        retained={r["series_id"] for r in options}
+        contracts=[r for r in contracts if r["series_id"] in retained]
+    return _dataset_receipt(scope,spot,contracts,options,calendar_verified=True,
+        source_policy="one_complete_spot_archive",reviewed_open_dates=sorted(day.isoformat() for day in expected_days),
+        calendar_evidence=witness,reviewed_spot_minutes=len(expected),gaps=[])
+
+
+def saved_backtest_availability(pool,saved,*,today=None):
+    """A bounded, conservative proof of selectable completed trading days."""
+    from .market_inspector import calendar_rows,INDEX_SEGMENTS
+    from ..market_data.chart_sessions import reviewed_calendar_day
+    today=today or datetime.now(IST).date()
+    end=today-timedelta(days=1)
+    general=saved["settings"]["general"]
+    if general.get("to"):end=min(end,date.fromisoformat(general["to"]))
+    begin=end-timedelta(days=MAX_DAYS-1)
+    if general.get("from"):begin=max(begin,date.fromisoformat(general["from"]))
+    identity=dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                  instrument=saved["instrument"],engine_calendar_cap=MAX_DAYS,
+                  checked_first=begin.isoformat(),checked_last=end.isoformat(),
+                  same_day_archive="publication_unverified",execution_eligible=False,live_orders_enabled=False)
+    def unavailable(reason):
+        return dict(identity,state="unavailable",reason=reason,through_date=None,max_days=None,
+                    covered_dates=[],coverage_token=None,spot_source=None)
+    if pool.service!="reader":raise ValueError("market reader required")
+    if begin>end:return unavailable("saved_revision_outside_completed_archive_window")
+    window=dict(instrument=saved["instrument"],first=begin.isoformat(),last=end.isoformat(),option_archive="upstox_option")
+    segment=INDEX_SEGMENTS[saved["instrument"]]
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        calendar=calendar_rows(c,window["first"],window["last"])
+        try:contracts,options=_option_rows(c,window,begin,end)
+        except ValueError:return unavailable("exact_option_archive_proof_unavailable")
+        # Require complete option-minute evidence for each right used by the
+        # revision, not merely a row count or a different option side.
+        required={leg.get("opt",case.get("opt","CE"))
+                  for case in saved["settings"]["cases"] if case.get("on",True)
+                  for leg in case.get("legs") or (case,)}
+        if not required or not required.issubset({"CE","PE"}):
+            return unavailable("saved_strategy_option_scope_unverified")
+        by_id={r["series_id"]:r["option_type"] for r in contracts}
+        counts={}
+        for bar in options:
+            key=(bar["trade_day"],bar["series_id"])
+            counts[key]=counts.get(key,0)+1
+        rights={}
+        for (day,series),n in counts.items():
+            if n==375:rights.setdefault(day,set()).add(by_id[series])
+        option_dates={day for day,known in rights.items() if required.issubset(known)}
+        if not option_dates:return unavailable("no_complete_exact_option_archive_in_checked_window")
+        spot={}
+        for source in (UPSTOX_SOURCE,SOURCE):
+            try:spot[source]={r["minute"] for r in _spot_rows(c,dict(window,spot_source=source),begin,end)}
+            except ValueError:spot[source]=set()
+        eligible=[];start=end;possible=set(spot)
+        while start>=begin:
+            eq=reviewed_calendar_day(calendar,segment,start.isoformat())
+            fno=reviewed_calendar_day(calendar,segment.replace("_EQ","_FNO"),start.isoformat())
+            if eq["status"]==fno["status"]=="closed":start-=timedelta(days=1);continue
+            opening=(start-EPOCH).days*1440+555
+            exact_regular=(eq["status"]==fno["status"]=="open" and
+                           eq["spans"]==fno["spans"]==[[555,930]])
+            suitable={source for source in possible
+                      if all(m in spot[source] for m in range(opening,opening+375))}
+            if exact_regular and suitable and start in option_dates:
+                eligible.append(start.isoformat());possible=suitable
+            elif eligible:break
+            start-=timedelta(days=1)
+    if not eligible:return unavailable("no_reviewed_fully_covered_session")
+    # Prove the engine can evaluate the exact saved strategy over this whole
+    # trailing window, rather than treating any archived option as a match.
+    candidate=dict(instrument=window["instrument"],first=eligible[-1],last=eligible[0])
+    try:proof=run_saved_backtest(pool,saved,candidate,today=today)
+    except ValueError:return unavailable("saved_strategy_archive_fit_unverified")
+    if not proof["backtest_performed"]:return unavailable("saved_strategy_archive_fit_unverified")
+    result=dict(identity,state="verified",reason=None,through_date=eligible[0],max_days=len(eligible),
+                covered_dates=eligible,spot_source=proof["dataset"]["scope"]["spot_source"],
+                dataset_sha256=proof["dataset"]["dataset_sha256"])
+    return dict(result,coverage_token=digest(result))
+
+
+def _saved_result(saved,receipt,*,result=None):
+    return dict(strategy_id=saved["strategy_id"],snapshot_hash=saved["snapshot_hash"],
+                instrument=saved["instrument"],dataset=receipt,result=result,
+                backtest_performed=result is not None,coverage_verified=False,
+                execution_eligible=False,live_orders_enabled=False,
+                limitations=["Historical simulation only. The stored data scope is not a certification of every option contract or fill.",
+                             "No broker order or live readiness is inferred."])
+
+
+def engine_count(value,ambiguous=False):
+    # Do not round bigint volume/OI or encode unknown as observed zero.
+    if value is None or ambiguous or value>MAX_EXACT_FLOAT_INT:return float("nan")
+    return float(value)
+
+
+def builder_input(data,engine):
+    """Construct the existing Data object without a SQLite file or another engine.
+
+    No global timeframe mutation. Caller uses the existing RUN_LOCK and normal
+    engine timeframe handling for evaluation. No completeness/validity claims.
+    """
+    np=engine.np
+    if not data["spot"]:raise ValueError("historical spot data unavailable")
+    D=engine.Data()
+    D._bars,D._cache={},{}
+    D.t=np.array([r["minute"] for r in data["spot"]],dtype="int64")
+    D.o,D.h,D.l,D.c=(np.array([float(r[k]) for r in data["spot"]],dtype="float64")
+                      for k in ("open","high","low","close"))
+    D.v=np.array([engine_count(r["volume"]) for r in data["spot"]],dtype="float64")
+    D.opt,D.opt_liq,D.opt_contract_lot,D.strikes,D.exp_lot,D.exp_range={},{},{},{},{},{}
+    D.expiries=[]
+    grouped={}
+    for row in data["options"]:grouped.setdefault(row["series_id"],[]).append(row)
+    expiry_lots={}
+    for contract in data["contracts"]:
+        rows=grouped[contract["series_id"]]
+        ex=engine.day_int(contract["expiry"])
+        key=(ex,contract["option_type"],float(contract["strike"]))
+        if key in D.opt:raise ValueError("option strike precision collision")
+        times=np.array([int((datetime.fromtimestamp(r["ts"],IST)-WALL_EPOCH).total_seconds()//60)
+                        for r in rows],dtype="int64")
+        D.opt[key]=(times,*(np.array([float(r[k]) for r in rows],dtype="float64")
+                             for k in ("open","high","low","close")))
+        D.opt_liq[key]=(np.array([engine_count(r["volume"],r["volume_zero_ambiguous"]) for r in rows]),
+                        np.array([engine_count(r["oi"],r["oi_zero_ambiguous"]) for r in rows]),1)
+        lot=contract["lot_size"]
+        if lot is not None:D.opt_contract_lot[key]=lot
+        expiry_lots.setdefault(ex,set()).add(lot)
+        lo,hi=int(times[0]),int(times[-1])
+        if ex in D.exp_range:lo,hi=min(lo,D.exp_range[ex][0]),max(hi,D.exp_range[ex][1])
+        D.exp_range[ex]=(lo,hi)
+    for ex,lots in expiry_lots.items():
+        if len(lots)==1 and None not in lots:D.exp_lot[ex]=next(iter(lots))
+    engine._spot_finish(D,lambda *args:None,view=True)
+    D.base=1
+    engine._opt_finish(D,lambda *args:None)
+    return D
+
+
+def load_builder_dataset(pool,body,*,today=None,engine=None):
+    data,receipt=read_dataset(pool,body,today=today)
+    if engine is None:
+        builder=str(Path(__file__).resolve().parents[3]/"builder")
+        if builder not in sys.path:sys.path.insert(0,builder)
+        import algo_builder as engine
+    return engine,builder_input(data,engine),receipt
+
+
+def run_saved_backtest(pool, saved, scope, *, today=None):
+    """Run the actual Builder engine against an exact, bounded central dataset.
+
+    The caller resolves the active owner-owned revision. This function never
+    starts trading, modifies settings or substitutes missing lot sizes.
+    """
+    import json
+    from copy import deepcopy
+    from desk_auth import Denied
+
+    today=today or datetime.now(IST).date()
+    auto=isinstance(scope,dict) and set(scope)=={"instrument","first","last"}
+    if auto:
+        first,last=_saved_window(scope,today)
+        validated=scope
+    else:
+        validated,first,last=request_scope(scope,today=today)
+        if validated["option_archive"]!="upstox_option":
+            raise ValueError("exact archived option history required")
+    if saved["instrument"]!=validated["instrument"]:
+        raise ValueError("saved strategy instrument differs from historical scope")
+    raw=deepcopy(saved["settings"])
+    if not raw["cases"]:
+        raise ValueError("saved strategy has no cases")
+    for field,chosen in (("from",first),("to",last)):
+        value=raw["general"].get(field)
+        if value:
+            bound=date.fromisoformat(value)
+            if (field=="from" and chosen<bound) or (field=="to" and chosen>bound):
+                raise ValueError("requested history outside saved strategy date bounds")
+
+    if auto:
+        data,receipt=_automatic_history(pool,validated,first,last,today)
+        if data is None:return _saved_result(saved,receipt)
+    builder=str(Path(__file__).resolve().parents[3]/"builder")
+    if builder not in sys.path:sys.path.insert(0,builder)
+    import algo_builder as engine
+    if not engine.RUN_LOCK.acquire(blocking=False):
+        raise Denied("rate_limited")
+    previous=engine.BASE_TF
+    old_src=dict(engine.SRC_CACHE)
+    old_adv=dict(engine.ADV_CACHE)
+    try:
+        engine.BASE_TF=1
+        normalized=engine.norm_settings(raw)
+        enabled=[c for c in normalized["cases"] if c["on"]]
+        if not enabled:
+            raise ValueError("saved strategy has no enabled cases")
+        if not 1<=normalized["general"]["max_trades"]<=100:
+            raise ValueError("historical run trade limit must be 1 to 100 per day")
+        for case in enabled:
+            if case["trigger"]!="time" and not any(s["on"] for s in case["entry"]):
+                raise ValueError("enabled conditional case has no entry conditions")
+        if auto:
+            D=builder_input(data,engine)
+            from bisect import bisect_left
+            expiries=D.expiries
+            by_id={r["series_id"]:engine.day_int(r["expiry"]) for r in data["contracts"]}
+            expiry_dates={(by_id[r["series_id"]],r["trade_day"]) for r in data["options"]}
+            settings=normalized["general"];expiry_gaps=[]
+            for day in receipt["reviewed_open_dates"]:
+                d=engine.day_int(day)
+                if ((d+3)%7) not in settings["dows"]:continue
+                k=bisect_left(expiries,d+settings["min_dte"])
+                if k<len(expiries) and expiries[k]==d and settings["skip_expiry_day"]:continue
+                if (k>=len(expiries) or expiries[k]-d>settings["max_dte"]
+                        or (expiries[k],day) not in expiry_dates):
+                    expiry_gaps.append(dict(date=day,reason="missing_strategy_expiry_archive"))
+            if expiry_gaps:
+                return _saved_result(saved,dict(receipt,state="history_unavailable",gaps=expiry_gaps))
+            # The engine applies all other saved settings unchanged.
+            raw["general"].update({"from":first.isoformat(),"to":last.isoformat()})
+        else:
+            _,D,receipt=load_builder_dataset(pool,validated,today=today,engine=engine)
+        if receipt["state"]!="stored_history" or not D.opt:
+            raise ValueError("exact historical option data unavailable")
+        # The legacy single-leg evaluator uses an expiry-wide lot. Refuse
+        # unknown or inconsistent lots rather than accepting its fallback of 1.
+        if any(ex not in D.exp_lot for ex in D.expiries) or any(
+                key not in D.opt_contract_lot or D.opt_contract_lot[key]!=D.exp_lot[key[0]]
+                for key in D.opt):
+            raise ValueError("exact consistent archived contract lots required")
+        result=engine.clean(engine.backtest(D,raw))
+        if len(json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8"))>4_000_000:
+            raise ValueError("backtest result exceeds response budget; narrow the date range")
+        if auto:
+            skipped=result.get("meta",{}).get("skipped",{})
+            # An IV/gap strategy filter intentionally removes sessions. The
+            # other known skips denote missing or unsupported model inputs.
+            unsafe={reason:count for reason,count in skipped.items()
+                    if count and reason.split("] ")[-1] not in ("IV ফিল্টার","গ্যাপ ফিল্টার")}
+            if unsafe:return _saved_result(saved,dict(receipt,state="strategy_inputs_incomplete",engine_skips=unsafe))
+        return _saved_result(saved,receipt,result=result)
+    finally:
+        engine.BASE_TF=previous
+        engine.SRC_CACHE.clear()
+        engine.SRC_CACHE.update(old_src)
+        engine.ADV_CACHE.clear()
+        engine.ADV_CACHE.update(old_adv)
+        engine.RUN_LOCK.release()

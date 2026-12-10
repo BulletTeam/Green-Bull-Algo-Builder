@@ -6,6 +6,7 @@
 # =====================================================================
 
 import datetime as _ai_dt
+from zoneinfo import ZoneInfo as _ai_zone
 
 AI_DISCLAIMER = "নিয়ম-ভিত্তিক পরিমাণগত পরিকল্পনা; রিটার্নের নিশ্চয়তা নয়। এটি বিনিয়োগ পরামর্শ নয়, অর্ডার স্বয়ংক্রিয়ভাবে পাঠানো হয় না।"
 
@@ -13,7 +14,7 @@ AI_DISCLAIMER = "নিয়ম-ভিত্তিক পরিমাণগত 
 def _ai_px(x, tick=0.05):
     try:
         x = float(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(x):
         return None
@@ -22,17 +23,50 @@ def _ai_px(x, tick=0.05):
 
 def _ai_num(d, k, default=None):
     try:
-        v = float(d.get(k))
+        raw=d.get(k)
+        if isinstance(raw,bool):return default
+        v=float(raw)
         return v if math.isfinite(v) else default
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, OverflowError, AttributeError):
         return default
+
+
+def _ai_risk_budget(capital,risk_pct):
+    capital=_ai_num({"v":capital},"v")
+    risk_pct=_ai_num({"v":risk_pct},"v")
+    return (capital,risk_pct) if capital is not None and 0<capital<=1e15 and risk_pct is not None and 0<risk_pct<=100 else (None,None)
+
+
+def _ai_advisory_meta(state):
+    return {"analysis_only":True,"execution_eligible":False,"live":False,"evidence_state":state}
+
+
+def _ai_positive_sequence(bars):
+    return (all(v.ndim==1 and np.all(np.isfinite(v)) and np.all((v>0)&(v<1e12)) for v in bars)
+            and len({len(v) for v in bars})==1)
+
+
+def _ai_levels(smc,key):
+    values=smc.get(key)
+    levels=(_ai_num(value,"p") for value in values) if isinstance(values,(list,tuple)) else ()
+    return [v for v in levels if v is not None and 0<v<1e12]
+
+
+def _ai_local_ema(rows,key,closes,n):
+    try:
+        values=np.asarray(rows.get(key,()),float)
+        if values.shape==closes.shape and np.isfinite(values[-1]) and 0<values[-1]<1e12:
+            return float(values[-1])
+    except (ValueError,TypeError,OverflowError):
+        pass
+    return float(closes[-n:].mean()) if len(closes)>=n else None
 
 
 def _ai_bar_date(ts):
     ts = float(ts)
     if ts > 1e11:
         ts /= 1000.0
-    return _ai_dt.date.fromtimestamp(ts)
+    return _ai_dt.datetime.fromtimestamp(ts,_ai_zone("Asia/Kolkata")).date()
 
 
 def _ai_weekly_atr(h, l, c, n=14):
@@ -52,38 +86,42 @@ def build_equity_plan(symbol, rows_a, smc, stats, quant_scores, horizon="swing",
     """ইকুইটির সম্পূর্ণ প্ল্যান। rows_a = analyze_rows(..), smc = smc_zones(..), stats = stock_stats(..),
     quant_scores = {ou_half_life, vcp, regime, ...}। holding দিলে চলমান পজিশনের লাইভ রায়।"""
     horizon = "longterm" if str(horizon).lower().startswith("l") else "swing"
-    out = {"ok": False, "symbol": symbol, "horizon": horizon, "disclaimer": AI_DISCLAIMER}
+    out = {"ok":False,"symbol":symbol,"horizon":horizon,"disclaimer":AI_DISCLAIMER,
+           **_ai_advisory_meta("unavailable")}
     try:
         c = np.asarray(rows_a["c"], float)
         h = np.asarray(rows_a["h"], float)
         l = np.asarray(rows_a["l"], float)
-    except (KeyError, TypeError, ValueError):
+    except (KeyError,TypeError,ValueError,OverflowError):
         out["error"] = "দৈনিক বার অনুপস্থিত"
         return out
-    n = len(c)
-    if n < 30 or not np.isfinite(c[-1]) or c[-1] <= 0:
+    if not _ai_positive_sequence((c,h,l)) or len(c)<30 or np.any(l>c) or np.any(c>h):
         out["error"] = "প্ল্যানের জন্য অন্তত ৩০টি বৈধ দৈনিক বার দরকার"
         return out
-    capital = float(capital) if capital and capital > 0 else 500000.0
-    risk_pct = float(risk_pct) if risk_pct and risk_pct > 0 else 1.0
-    quant_scores = quant_scores or {}
-    stats = stats or {}
-    smc = smc or {}
+    n=len(c)
+    capital,risk_pct=_ai_risk_budget(capital,risk_pct)
+    if capital is None:
+        out["error"]="মূলধন বা ঝুঁকি-সীমা অবৈধ"
+        return out
+    quant_scores=quant_scores if isinstance(quant_scores,dict) else {}
+    stats=stats if isinstance(stats,dict) else {}
+    smc=smc if isinstance(smc,dict) else {}
     px = float(c[-1])
-    atr = _ai_num(stats, "atr") or float(tr_calc(h, l, c)[-14:].mean())
+    atr = float(tr_calc(h,l,c)[-14:].mean())
     if not atr or atr <= 0:
         out["error"] = "ATR নির্ণয় করা যায়নি"
         return out
-    e20 = float(rows_a["e20"][-1]) if "e20" in rows_a and np.isfinite(rows_a["e20"][-1]) else float(c[-20:].mean())
-    e50 = float(rows_a["e50"][-1]) if "e50" in rows_a and np.isfinite(rows_a["e50"][-1]) else float(c[-50:].mean())
+    e20 = _ai_local_ema(rows_a,"e20",c,20)
+    e50 = _ai_local_ema(rows_a,"e50",c,50)
     sma200 = float(c[-200:].mean()) if n >= 200 else None
     t_half = _ai_num(quant_scores, "ou_half_life")
     vcp = _ai_num(quant_scores, "vcp")
     vol_ratio = _ai_num(stats, "vol_ratio")
     regime = quant_scores.get("regime") or "UNKNOWN"
-    sup = [float(x["p"]) for x in smc.get("support", [])]
-    res = [float(x["p"]) for x in smc.get("resistance", [])]
-    bull_fvg = [x for x in smc.get("fvg", []) if x.get("dir") == "bull" and x["hi"] <= px * 1.002]
+    sup,res=_ai_levels(smc,"support"),_ai_levels(smc,"resistance")
+    fvg=smc.get("fvg")
+    bull_fvg=[v for x in fvg if isinstance(x,dict) and x.get("dir")=="bull"
+              and (v:=_ai_num(x,"hi")) is not None and 0<v<=px*1.002] if isinstance(fvg,(list,tuple)) else []
 
     hh20 = float(h[-21:-1].max()) if n > 21 else float(h[:-1].max())
     lvl = min(res) if res else hh20
@@ -97,8 +135,8 @@ def build_equity_plan(symbol, rows_a, smc, stats, quant_scores, horizon="swing",
         notes.append("ভলিউম-সমর্থিত ব্রেকআউট (VCP %.2f, RVOL %.2f)" % (vcp, vol_ratio))
     elif t_half is not None and 3 <= t_half <= 18:
         mode = "PULLBACK"
-        cand = [v for v in (e20, e50) if v <= px * 1.002]
-        cand += [x["hi"] for x in bull_fvg]
+        cand = [v for v in (e20,e50) if v is not None and v<=px*1.002]
+        cand += bull_fvg
         cand += [v for v in sup if v <= px and px - v <= 3.0 * atr]
         cand = [v for v in cand if px - v <= 3.0 * atr]
         if cand:
@@ -109,14 +147,14 @@ def build_equity_plan(symbol, rows_a, smc, stats, quant_scores, horizon="swing",
             entry = px
             zone = [px - 0.3 * atr, px + 0.3 * atr]
             notes.append("পুলব্যাক-জোন পাওয়া যায়নি; বর্তমান দামই রেফারেন্স")
-    elif e20 > e50 and px > e20:
+    elif e50 is not None and e20>e50 and px>e20:
         mode = "TREND_CONTINUATION"
         entry = px
         zone = [e20, px]
         notes.append("EMA20 > EMA50 এবং দাম EMA20-এর উপরে: ট্রেন্ড-কন্টিনিউয়েশন")
     else:
         mode = "NO_SETUP"
-        entry = max([v for v in (e20, e50) if v <= px] or [px])
+        entry = max([v for v in (e20,e50) if v is not None and v<=px] or [px])
         zone = [entry - 0.3 * atr, entry + 0.3 * atr]
         notes.append("সেটআপ অনুপস্থিত: ট্রেন্ড/ব্রেকআউট/পুলব্যাক কোনো শর্তই পূর্ণ নয়")
     entry = float(entry)
@@ -149,6 +187,10 @@ def build_equity_plan(symbol, rows_a, smc, stats, quant_scores, horizon="swing",
     t2 = entry + 2.5 * R
     tg = entry + 4.0 * R if horizon == "swing" else None
     tg_ref = entry + 6.0 * R if horizon == "longterm" else None
+    rounded=[_ai_px(v) for v in (sl,entry,t1,t2)]
+    if not (0<rounded[0]<rounded[1]<rounded[2]<=rounded[3]):
+        out["error"]="টিক-সাইজে এন্ট্রি, স্টপ ও টার্গেট আলাদা নয়"
+        return out
     rr1 = (t1 - entry) / R
     rr2 = (t2 - entry) / R
     gate_ok = (rr1 >= 1.5 - 1e-9) if horizon == "swing" else (rr2 >= 2.5 - 1e-9)
@@ -197,7 +239,8 @@ def build_equity_plan(symbol, rows_a, smc, stats, quant_scores, horizon="swing",
 
     book = [35, 35, 30]
     plan = {
-        "ok": True, "symbol": symbol, "horizon": horizon, "disclaimer": AI_DISCLAIMER, "verdict": verdict, "mode": mode,
+        "ok":True,"symbol":symbol,"horizon":horizon,"disclaimer":AI_DISCLAIMER,"verdict":verdict,"mode":mode,
+        **_ai_advisory_meta("historical_unverified"),"basis":"stored_history_not_current_quote",
         "ltp": _ai_px(px), "entry": _ai_px(entry), "entry_zone": [_ai_px(zone[0]), _ai_px(zone[1])], "sl": _ai_px(sl),
         "risk_per_share": _f(R, 2), "atr": _f(atr, 2),
         "t1": _ai_px(t1), "t1_book_pct": book[0], "t2": _ai_px(t2), "t2_book_pct": book[1],
@@ -224,7 +267,7 @@ def _ai_equity_holding(plan, hd, px, c, h, l, atr14, e20, time_stop, rows_a):
     """চলমান হোল্ডিংয়ের লাইভ রায় — সংখ্যাসহ"""
     avg = _ai_num(hd, "avg_price")
     qty = _ai_num(hd, "qty", 0.0)
-    if not avg or avg <= 0:
+    if not avg or avg<=0 or qty<=0:
         return {"verdict": "INSUFFICIENT_DATA", "reason": "গড় ক্রয়মূল্য অনুপস্থিত"}
     sl_in = _ai_num(hd, "sl")
     tgt_in = _ai_num(hd, "target")
@@ -246,7 +289,7 @@ def _ai_equity_holding(plan, hd, px, c, h, l, atr14, e20, time_stop, rows_a):
         try:
             d0 = _ai_dt.date.fromisoformat(str(bd)[:10])
             days = int(np.busday_count(d0, _ai_bar_date(rows_a["t"][-1])))
-        except (ValueError, TypeError):
+        except (ValueError,TypeError,KeyError,IndexError,OverflowError,OSError):
             days = None
     hh = float(h[-22:].max()) if plan["horizon"] == "swing" else float(h[-60:].max())
     trail = hh - (2.5 if plan["horizon"] == "swing" else 3.5) * atr14
@@ -291,47 +334,55 @@ def _ai_strike_for_delta(S, T, sig, typ, target, step):
 def _ai_hm(s, default=0):
     try:
         a, b = str(s).split(":")
-        return int(a) * 60 + int(b)
+        h,m=int(a),int(b)
+        return h*60+m if 0<=h<24 and 0<=m<60 else default
     except (ValueError, AttributeError):
         return default
 
 
 def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", bt_diag=None, open_pos=None):
     """F&O প্ল্যান: regime ∈ {TREND_EXPANSION, MEAN_REVERT_RANGE, VOL_SHOCK, DEAD_CHOP}"""
-    out = {"ok": False, "inst": inst, "disclaimer": AI_DISCLAIMER}
-    st = fno_state or {}
-    if not st.get("ok"):
-        out["verdict"] = "NO_TRADE"
-        out["error"] = st.get("error") or "F&O অবস্থা অনুপলব্ধ"
-        return out
-    regime = st.get("regime")
-    surf = st.get("vol_surface") or {}
-    feat = st.get("features") or {}
-    bt = bt_diag or {}
-    capital = float(capital) if capital and capital > 0 else 500000.0
-    risk_pct = float(risk_pct) if risk_pct and risk_pct > 0 else 1.0
-    spot = _ai_num(st, "spot")
-    dte = st.get("dte")
-    lot = int(st.get("lot") or 0)
-    now_m = _ai_hm(st.get("time"), 0)
-    sq = int(st.get("sqoff_min", 915))
-    base = {"ok": True, "inst": inst, "regime": regime, "disclaimer": AI_DISCLAIMER, "spot": spot, "dte": dte, "lot": lot,
-            "data_tier": st.get("data_tier"), "price_basis": "অপশন প্রিমিয়াম ভোল-সারফেসের ATM IV থেকে BS-মডেল অনুমান; অর্ডার-পূর্বে লাইভ কোট মিলিয়ে নিন"}
-    if regime == "DEAD_CHOP":
-        base.update({"verdict": "NO_TRADE", "reason": "ডেড-চপ রেজিমে প্রান্তিক সুবিধা নেই; অপেক্ষা করুন", "strategy": None})
-        if open_pos:
-            base["position"] = {"verdict": "EXIT_NOW", "reason": "রেজিম ডেড-চপে নেমেছে; খোলা পজিশন বন্ধ করুন"}
-        return base
-    if not surf.get("available") or spot is None or lot <= 0:
-        base.update({"verdict": "NO_TRADE", "reason": "ভোল-সারফেস/লট-সাইজ অনুপলব্ধ হওয়ায় প্রিমিয়াম-ভিত্তিক প্ল্যান করা যায়নি (%s)" % (surf.get("reason") or "লট অজানা")})
-        return base
-    T = float(st.get("T_years") or 0.0) or max((dte or 0) * 1440 + 930 - now_m, 1) / 525600.0
-    atm_iv = float(surf["atm_iv"]) / 100.0
-    step = float(st.get("strike_step") or 50.0)
-    em = float(surf["expected_move"])
-    atm_k = float(surf["atm_strike"])
-    kill = _ai_num(bt, "kill_switch") or 0.02 * capital
-    risk_amt = capital * risk_pct / 100.0
+    out={"ok":False,"inst":inst,"disclaimer":AI_DISCLAIMER,"verdict":"NO_TRADE",
+         **_ai_advisory_meta("unavailable")}
+    st=fno_state if isinstance(fno_state,dict) else {}
+    if st.get("ok") is not True:
+        return dict(out,error=st.get("error") or "F&O অবস্থা অনুপলব্ধ")
+    regime=st.get("regime")
+    if regime not in ("TREND_EXPANSION","MEAN_REVERT_RANGE","VOL_SHOCK","DEAD_CHOP"):
+        return dict(out,error="রেজিম অনুপলব্ধ")
+    if style not in ("auto","buy","buying","scalp","sell","selling"):
+        return dict(out,error="স্টাইল অবৈধ")
+    if regime=="DEAD_CHOP":
+        return dict(out,regime=regime,reason="ডেড-চপ রেজিমে অপেক্ষা করুন")
+    surf=st.get("vol_surface")
+    if not isinstance(surf,dict) or surf.get("available") is not True:
+        return dict(out,error="ভোল-সারফেস অনুপলব্ধ")
+    feat=st.get("features") if isinstance(st.get("features"),dict) else {}
+    bt=bt_diag if isinstance(bt_diag,dict) else {}
+    capital,risk_pct=_ai_risk_budget(capital,risk_pct)
+    spot,lot,dte,T,step=(_ai_num(st,k) for k in ("spot","lot","dte","T_years","strike_step"))
+    atm_iv,em,atm_k=(_ai_num(surf,k) for k in ("atm_iv","expected_move","atm_strike"))
+    now_m=_ai_hm(st.get("time"),None)
+    sq=_ai_num(st,"sqoff_min",915.0)
+    if (capital is None or spot is None or not 0<spot<1e12
+            or lot is None or not lot.is_integer() or not 1<=lot<=1e6
+            or dte is None or not dte.is_integer() or not 0<=dte<=366
+            or T is None or not 0<T<=2 or step is None or not 0<step<spot
+            or atm_iv is None or not 0<atm_iv<=1000 or em is None or not 0<em<1e12
+            or atm_k is None or not 0<atm_k<1e12 or now_m is None or not 0<sq<1440
+            or not sq.is_integer()):
+        return dict(out,error="সঠিক বাজারদর, মেয়াদ, সময়, লট বা ঝুঁকির তথ্য অনুপলব্ধ")
+    lot,dte,sq=int(lot),int(dte),int(sq)
+    if now_m>=sq:
+        return dict(out,regime=regime,reason="স্কয়ার-অফ সময় পেরিয়েছে")
+    base={"ok":True,"inst":inst,"regime":regime,"disclaimer":AI_DISCLAIMER,
+          "spot":spot,"dte":dte,"lot":lot,"data_tier":st.get("data_tier"),
+          **_ai_advisory_meta("model_only"),
+          "price_basis":"ATM IV / BS-মডেল; বর্তমান কোট বা পূরণমূল্য যাচাই হয়নি"}
+    atm_iv/=100.0
+    kill=_ai_num(bt,"kill_switch")
+    if kill is None or kill<=0:kill=0.02*capital
+    risk_amt=capital*risk_pct/100.0
     if regime == "VOL_SHOCK":
         risk_amt *= 0.5
     is_sell = style in ("sell", "selling") or (style == "auto" and regime in ("MEAN_REVERT_RANGE", "VOL_SHOCK"))
@@ -341,6 +392,7 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
     direction = st.get("direction")
     plan = dict(base)
     kq = _ai_num(bt, "kelly_q")
+    if kq is not None and not 0<kq<=1:kq=None
 
     if is_buy and not is_sell:
         if direction not in ("BULL", "BEAR"):
@@ -356,10 +408,12 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
             if 0.55 <= d2 <= 0.65:
                 K = K2
         if K == atm_k:
-            entry = float(surf["ce_prem"] if typ == "CE" else surf["pe_prem"])
+            entry = _ai_num(surf,"ce_prem" if typ=="CE" else "pe_prem")
         else:
             entry = float(bs_price(spot, K, T, atm_iv, typ))
-        delta = abs(float(bs_greeks(spot, K, T, atm_iv, typ)["delta"]))
+        delta = abs(float(bs_greeks(spot,K,T,atm_iv,typ)["delta"]))
+        if entry is None or not math.isfinite(entry) or not 0<entry<1e12 or not 0<delta<=1:
+            return dict(out,regime=regime,error="বৈধ প্রিমিয়াম বা ডেল্টা অনুপলব্ধ")
         atr_s = _ai_num(feat, "atr", 0.0) or 0.0
         slp = min(0.25 * entry, delta * 1.2 * atr_s) if atr_s > 0 else 0.25 * entry
         slp = max(slp, 0.05 * entry)
@@ -411,12 +465,13 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         return plan
 
     # ---- সেলিং ----
-    calm = (surf.get("bf_25d") is None) or (surf["bf_25d"] < 1.0)
-    if style == "sell" or style == "selling":
-        pass
+    bf=_ai_num(surf,"bf_25d")
+    calm=bf is None or bf<1.0
     ic = regime == "VOL_SHOCK" or not calm
-    ivc = (surf.get("iv_25d_ce") or surf["atm_iv"]) / 100.0
-    ivp = (surf.get("iv_25d_pe") or surf["atm_iv"]) / 100.0
+    ivc=_ai_num(surf,"iv_25d_ce")
+    ivp=_ai_num(surf,"iv_25d_pe")
+    ivc=ivc/100.0 if ivc is not None and 0<ivc<=1000 else atm_iv
+    ivp=ivp/100.0 if ivp is not None and 0<ivp<=1000 else atm_iv
     legs = []
     if ic:
         kc = _ai_strike_for_delta(spot, T, ivc, "CE", 0.20, step)
@@ -438,7 +493,10 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
     lg = []
     for a, typ, K, iv in legs:
         pr = float(bs_price(spot, K, T, iv, typ))
-        lg.append({"action": a, "opt": typ, "strike": K, "premium_model": _ai_px(pr), "delta": _f(float(bs_greeks(spot, K, T, iv, typ)["delta"]), 3)})
+        if not 0<K<1e12 or not 0<pr<1e12:
+            return dict(out,regime=regime,error="বৈধ লেগ-মডেল অনুপলব্ধ")
+        lg.append({"action":a,"opt":typ,"strike":K,"premium_model":_ai_px(pr),
+                   "delta":_f(float(bs_greeks(spot,K,T,iv,typ)["delta"]),3)})
     credit = sum(x["premium_model"] * (1 if x["action"] == "SELL" else -1) for x in lg)
     if credit <= 0:
         plan.update({"verdict": "NO_TRADE", "reason": "নেট ক্রেডিট ধনাত্মক নয়; স্ট্রাকচার অকার্যকর"})
@@ -467,11 +525,16 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
     lots = min(lots, lots_m)
     if kq:
         lots = min(lots, max(0, int(math.floor(kq * capital / per_lot_risk)))) if per_lot_risk > 0 else lots
-    if regime == "VOL_SHOCK":
-        lots = int(lots)             # basket_sl আগেই অর্ধেক; লট দ্বিগুণ-কাটা এড়ানো
-    ccred = credit * lot
+    ccred=credit*lot
+    widths=[abs(h["strike"]-s_["strike"]) for s_ in shorts for h in long_ if h["opt"]==s_["opt"]]
+    max_loss=(max(widths)-credit)*lot if len(widths)==len(shorts)==2 else None
+    if max_loss is not None and max_loss<=0:
+        return dict(out,regime=regime,error="মডেল ক্রেডিট ও হেজের প্রস্থ মেলে না")
+    lots=min(lots,int(math.floor(basket_sl/max_loss))) if max_loss is not None else 0
     t1c, t2c, tgc = 0.40, 0.65, 0.80
     notes = []
+    if max_loss is None:
+        notes.append("সর্বোচ্চ ক্ষতি সীমাবদ্ধ নয়; স্টপকে ক্ষতির গ্যারান্টি ধরা হয়নি")
     if lots < 1:
         notes.append("মূলধন/মার্জিনে ১ লটও হয় না (অনুমানিক মার্জিন/লট ₹%s)" % format(int(margin_lot), ","))
     plan.update({
@@ -489,7 +552,7 @@ def build_fno_plan(inst, fno_state, capital=500000, risk_pct=1.0, style="auto", 
         "hold_conditions": ["রেজিম MEAN_REVERT_RANGE / ক্যাম রেঞ্জ বহাল", "স্পট ব্রেকইভেন-সীমার মধ্যে", "বাস্কেট MTM SL-এর উপরে"],
         "exit_triggers": ["বাস্কেট MTM SL", "রেজিম TREND_EXPANSION + VOL_SHOCK-এ ফ্লিপ", "%02d:%02d স্কয়ার-অফ" % divmod(sq, 60), "স্পট শর্ট স্ট্রাইকের ০.২Δ সীমা ছুঁলে হেজ/বন্ধ"],
         "breakevens": [_ai_px(min(x["strike"] for x in shorts) - credit), _ai_px(max(x["strike"] for x in shorts) + credit)],
-        "max_loss_per_lot": _f((abs(long_[0]["strike"] - shorts[0]["strike"]) * lot - ccred), 0) if long_ else None,
+        "max_loss_per_lot":_f(max_loss,2),"loss_bound_state":"modeled_defined_risk" if max_loss is not None else "unbounded",
         "sizing": {"lots": lots, "qty": lots * lot, "margin_per_lot_est": _f(margin_lot, 0), "margin_used_est": _f(lots * margin_lot, 0), "risk_budget": _f(basket_sl, 0),
                    "cut_vol_shock": regime == "VOL_SHOCK", "quarter_kelly_applied": bool(kq), "margin_note": "মার্জিন অনুমানিক (নোশনালের 13%); ব্রোকারের SPAN মার্জিন মিলিয়ে নিন"},
         "notes": notes,

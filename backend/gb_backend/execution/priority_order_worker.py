@@ -1,7 +1,7 @@
 """Bounded priority worker for simulated intent decisions only; never sends orders."""
 from collections import deque
 from dataclasses import dataclass, asdict
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from heapq import heappop, heappush
 from threading import Condition, Thread
 from time import monotonic_ns
@@ -115,6 +115,36 @@ class _DurableSimulation:
     def typed(cls, raw, keys):
         return cls(**{k:UUID(v) if k in keys else v for k,v in raw.items()})
 
+    @staticmethod
+    def _audit_snapshot(record,intent,events):
+        version=record.get("version")
+        quantity=record.get("filled_quantity")
+        state=record.get("state")
+        states={"queued","blocked","simulated_accepted","simulated_partially_filled",
+                "simulated_filled","simulated_unknown","simulated_cancelled","simulated_rejected"}
+        if (state not in states or type(version) is not int or not 0<=version<=1024
+                or type(quantity) is not int or not 0<=quantity<=intent.quantity or len(events)>128):
+            raise ValueError("invalid simulation journal state")
+        versions=[e.expected_version for e in events.values()]
+        if versions!=sorted(set(versions)) or any(v>=version for v in versions):
+            raise ValueError("invalid simulation journal event version")
+        fills=[e for e in events.values() if e.kind in ("fill","reconcile_fill")]
+        with localcontext() as ctx:
+            ctx.prec=60
+            try:
+                notional=Decimal(record["filled_notional"])
+            except (KeyError,InvalidOperation,TypeError,ValueError):
+                raise ValueError("journal fill evidence mismatch") from None
+            if (not notional.is_finite() or notional<0
+                    or sum(e.quantity for e in fills)!=quantity
+                    or sum((Decimal(e.price)*e.quantity for e in fills),Decimal(0))!=notional):
+                raise ValueError("journal fill evidence mismatch")
+        if ((state in ("queued","blocked","simulated_accepted","simulated_rejected") and quantity)
+                or (state=="simulated_filled" and quantity!=intent.quantity)
+                or (state=="simulated_partially_filled" and not 0<quantity<intent.quantity)):
+            raise ValueError("journal fill state mismatch")
+        return notional
+
     def restore(self, owner, account, limit):
         records = {}
         changed = []
@@ -132,7 +162,8 @@ class _DurableSimulation:
                 if (e.owner,e.account,e.request_id)!=(owner,account,i.request_id) or e.event_id in events:
                     raise ValueError('invalid journal event scope')
                 events[e.event_id]=e
-            r.update(intent=i,events=events,filled_notional=Decimal(r['filled_notional']))
+            notional=self._audit_snapshot(r,i,events)
+            r.update(intent=i,events=events,filled_notional=notional)
             if r['state']=='queued':
                 r.update(state='blocked',reason='restart_pending_not_replayed')
                 changed.append(r)
@@ -307,12 +338,25 @@ class PriorityOrderWorker:
                     return
                 _, _, request_id = heappop(self.queue)
                 record = self.records[request_id]
-                now = self.clock()
                 try:
-                    reason = self._decide(record, now)
+                    now = self.clock()
+                    if type(now) is not int:
+                        raise ValueError("invalid worker clock")
                 except Exception:
-                    reason = 'simulation_failed'
-                end = self.clock()
+                    now=end=record["enqueued"]
+                    reason="simulation_clock_unavailable"
+                else:
+                    try:
+                        reason = self._decide(record, now)
+                    except Exception:
+                        reason = 'simulation_failed'
+                    try:
+                        end = self.clock()
+                        if type(end) is not int:
+                            raise ValueError("invalid worker clock")
+                    except Exception:
+                        end=now
+                        reason="simulation_clock_unavailable"
                 updated=dict(record,state='simulated_accepted' if reason is None else 'blocked', reason=reason,
                              queue_ms=max(0, now-record['enqueued'])/1e6, decision_ms=max(0, end-now)/1e6)
                 try:

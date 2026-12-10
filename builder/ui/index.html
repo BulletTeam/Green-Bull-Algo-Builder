@@ -18,6 +18,8 @@
 #gbQuickTabs button:hover,#gbQuickTabs button:focus-visible{color:#fff;border-color:#efc06a;outline:1px solid #efc06a}
 @media(max-width:700px){.gb-quick-bar{display:block;padding:5px 6px}#gbQuickContext{display:block;margin-bottom:4px}#gbQuickTabs button{min-height:40px}}
 header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{width:100%}
+/* The fixed desktop sidebar must follow the expanded sticky header. */
+@media(min-width:900px){header.top:has(#gbQuickBar){z-index:25}#side{top:calc(var(--gb-header-height, 110px) + 12px)}}
 </style>
 </head>
 <body>
@@ -43,7 +45,6 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
-  <section id="t-ai" hidden></section>
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>

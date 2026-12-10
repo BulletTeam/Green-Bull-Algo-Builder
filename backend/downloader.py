@@ -8,7 +8,7 @@
 import datetime as dt
 import sys
 
-from config import INSTR, START_DAY, SESSION_START, SESSION_END, CLOSE_AFTER
+from config import HOME, INSTR, START_DAY, SESSION_START, SESSION_END, CLOSE_AFTER
 import store
 import upstox
 
@@ -44,7 +44,7 @@ def to_rows(candles):
     return out
 
 
-def update_spot(code, since=None):
+def update_legacy_spot(code, since=None):
     """একটি ইনডেক্সের স্পট ১-মিনিট আপডেট করে। ফেরত দেয় একটি বাংলা লাইন।
     since (date) দিলে ওই দিন থেকে আবার নামায় (পুরনো ডেটা শুধরাতে)।"""
     info = INSTR[code]
@@ -77,14 +77,70 @@ def update_spot(code, since=None):
         store.log(c, code, "spot", True, msg)
         return msg
     except upstox.TokenError as e:
-        store.log(c, code, "spot", False, str(e))
+        store.log(c, code, "spot", False, type(e).__name__)
         raise
     except Exception as e:
-        store.log(c, code, "spot", False, str(e))
+        store.log(c, code, "spot", False, type(e).__name__)
         raise
     finally:
         c.close()
 
+
+
+def acquire_spot(code,*,pool,first,reserve_bytes=1_000_000_000,volumes=(),since=None,max_windows=12,fetch=None,guard=None):
+    """Existing Upstox acquisition, with durable bounded PostgreSQL progress."""
+    from gb_backend.database import pg_index_minutes as pg
+    from gb_backend.reliability.guardian import ingestion_guard
+    if code not in INSTR or type(max_windows) is not int or not 1<=max_windows<=64:
+        raise ValueError("invalid spot acquisition scope")
+    fetch=fetch or upstox.fetch_spot_1m
+    today=dt.datetime.now(IST).date()
+    first=max(dt.date.fromisoformat(first),pg.UPSTOX_FIRST)
+    if first>=today:raise ValueError("no completed provider window")
+    if since is not None and not first<=since<today:raise ValueError("invalid manual acquisition start")
+    def check():
+        reason=guard() if guard is not None else ingestion_guard(HOME,reserve_bytes,volumes=volumes)
+        if reason:raise InterruptedError(reason)
+    def run_window(a,b,repair):
+        started=dt.datetime.now(dt.timezone.utc);a,b=a.isoformat(),b.isoformat();count=0;digest=None
+        def receipt(state,error=None):
+            pg.record_spot_attempt(pool,code,a,b,repair,started,state,count,digest,error)
+        try:
+            check()
+            raw=fetch(INSTR[code]["key"],dt.date.fromisoformat(a),dt.date.fromisoformat(b),check=check)
+            plan=pg.provider_plan(code,a,b,raw)
+            check()
+            if not plan['rows']:
+                receipt('source_empty');return 0
+            digest=pg.report(plan)['sha256']
+            result=pg.apply_plan(pool,plan,digest,check=check)
+            count=len(plan['rows']);receipt(result['state']);return count
+        except InterruptedError as exc:
+            receipt('low_storage' if str(exc)=='low_storage' else 'paused');raise
+        except Exception as exc:
+            receipt('failed',type(exc).__name__[:80]);raise
+    state=pg.spot_acquisition_state(pool,code,first,today)
+    start=since if since is not None else state['last']+dt.timedelta(days=1) if state['last'] else first
+    count=windows=0;last=today-dt.timedelta(days=1)
+    while start<=last and windows<max_windows:
+        end=min(last,start+dt.timedelta(days=27))
+        count+=run_window(start,end,False);windows+=1;start=end+dt.timedelta(days=1)
+    # Missing reviewed minutes are retried even if ordinary history has reached yesterday.
+    if since is None:
+        state=pg.spot_acquisition_state(pool,code,first,today)
+        if state['repair'] is not None:
+            count+=run_window(state['repair'],state['repair'],True);windows+=1
+    return dict(source=pg.UPSTOX_SOURCE,observations=count,windows=windows,coverage_verified=False,
+                next_day=start.isoformat() if start<=last else None)
+
+
+def update_spot(code,since=None):
+    from equity_ingest import configured_price_runtime
+    with configured_price_runtime(HOME,lanes=("index_minute",),include_first=True) as runtime:
+        if not runtime:return update_legacy_spot(code,since)
+        r=acquire_spot(code,since=since,**runtime)
+        return ("PostgreSQL %s: %d observed bars in %d attempted windows; next: %s; coverage not certified" %
+                (r['source'],r['observations'],r['windows'],r['next_day'] or 'incremental/repair'))
 
 def main():
     args = sys.argv[1:]
@@ -99,13 +155,19 @@ def main():
     for code in codes:
         if code not in INSTR:
             sys.exit("অজানা ইনডেক্স: %s (বেছে নিন: %s)" % (code, ", ".join(INSTR)))
+    failed=False
     for code in codes:
         print("[%s] %s" % (code, INSTR[code]["name"]))
         try:
             print("  ", update_spot(code, since))
+        except InterruptedError:
+            return 3
+        except upstox.TokenError:
+            return 2
         except Exception as e:
-            print("   ত্রুটি:", e)
+            print("   ত্রুটি:", type(e).__name__);failed=True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

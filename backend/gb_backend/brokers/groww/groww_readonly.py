@@ -73,13 +73,16 @@ def holdings(body):
     return out
 
 def positions(body,segment):
-    out=[]
+    out=[];seen=set()
     for r in records(body,"positions"):
         if r.get("segment",segment)!=segment or r.get("exchange") not in ("NSE","BSE"):
             raise NeoError("unexpected_position_scope")
         item={"symbol":text_field(r.get("trading_symbol")),"segment":segment,
               "exchange":r["exchange"],"product":text_field(r.get("product")),
               "quantity":number(r.get("quantity"),True)}
+        key=(item["exchange"],item["symbol"],item["product"])
+        if key in seen:raise NeoError("duplicate_position_scope")
+        seen.add(key)
         for k in ("net_price","realised_pnl"):
             if r.get(k) is not None:item[k]=number(r[k])
         out.append(item)
@@ -88,7 +91,7 @@ def positions(body,segment):
 def margin(body):
     fields=("clear_cash","net_margin_used","brokerage_and_charges","collateral_used",
             "collateral_available","adhoc_margin")
-    if "clear_cash" not in body:raise NeoError("missing_clear_cash")
+    if body.get("clear_cash") is None:raise NeoError("missing_clear_cash")
     out={k:number(body[k]) for k in fields if body.get(k) is not None}
     for section,keys in (
         ("fno_margin_details",("net_fno_margin_used","span_margin_used","exposure_margin_used","future_balance_available","option_buy_balance_available","option_sell_balance_available")),
@@ -115,6 +118,7 @@ def orders(session,headers,segment):
                         "status":text_field(r.get("order_status")),
                         "quantity":number(r.get("quantity"),True,True),
                         "filled_quantity":number(r.get("filled_quantity"),True,True)})
+        if any(r["filled_quantity"]>r["quantity"] for r in out):raise NeoError("invalid_order_fill_quantity")
         if len(rows)<ORDER_PAGE_SIZE:return out,True
     return out,False
 
@@ -129,6 +133,7 @@ def trades(session,headers,order_rows,orders_complete):
         for r in rows:
             if r.get("groww_order_id")!=oid or r.get("segment")!=segment:
                 raise NeoError("unexpected_trade_scope")
+            if r.get("trading_symbol")!=order["symbol"]:raise NeoError("unexpected_trade_scope")
             tid=text_field(r.get("groww_trade_id"))
             if tid in seen:raise NeoError("duplicate_trade_id")
             seen.add(tid)
@@ -136,6 +141,7 @@ def trades(session,headers,order_rows,orders_complete):
                         "symbol":text_field(r.get("trading_symbol")),
                         "quantity":number(r.get("quantity"),True,True),
                         "price":number(r.get("price"),nonnegative=True)})
+    if any(r["quantity"]<=0 or Decimal(r["price"])<=0 for r in out):raise NeoError("invalid_trade_fill")
     return out,complete
 
 
@@ -454,7 +460,10 @@ def fetch_reports(session,token,expected_ucc):
     complete=all(r.get("applicable") is False or (r["ok"] and r["complete"]) for r in reports.values())
     return {"provider":"groww","account_ucc_matched":True,"complete":complete,
             "observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),"atomic_snapshot":False,
-            "execution_eligible":False,"live_orders_enabled":False,"reports":reports}
+            "execution_eligible":False,"live_orders_enabled":False,"reports":reports,
+            "source":"groww_account_observation","coverage":{k:("not_applicable" if r.get("applicable") is False else
+                "complete" if r.get("ok") and r.get("complete") else "partial" if r.get("ok") else "unavailable")
+                for k,r in reports.items()}}
 
 def redact(report):
     for key,item in report["reports"].items():

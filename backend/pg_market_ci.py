@@ -8,7 +8,7 @@ from sqlalchemy import text
 from starlette.testclient import TestClient
 from pg_identity import PgIdentity
 from desk_identity_api import create_app
-from pg_market import read_plan,report,apply_plan,coverage
+from pg_market import read_plan,report,apply_plan,coverage,_insert_market_observations,daily_request_evidence,write_daily_request_evidence
 from gb_ai_journal import snapshot
 from gb_history_batch import prepare as prepare_history, execute as execute_history
 from equity_ingest import SCHEMA
@@ -19,7 +19,7 @@ def exercise_market(pools,root):
     with sqlite3.connect(path) as c:
         c.executescript(SCHEMA)
         c.executemany("INSERT INTO universe VALUES(?,?,NULL,'EQ',NULL,1,'2026-01-01','{}')",[("INE000A01001","FIXTUREA"),("INE000B01002","FIXTUREB")])
-        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,NULL,NULL,NULL,'2026-01-06T18:00:00+05:30')",
+        c.executemany("INSERT INTO daily_bars VALUES(?,?,'yahoo',100,110,90,105,?,104,0,0,'2026-01-06T18:00:00+05:30')",
                       [("INE000A01001","2026-01-05",1000),("INE000A01001","2026-01-06",None)])
     original=hashlib.sha256(path.read_bytes()).digest()
     pool=pools["ingest"];reader=pools["reader"]
@@ -28,6 +28,7 @@ def exercise_market(pools,root):
     daily=read_plan(path,"daily",["INE000A01001","INE000B01002"],"2026-01-01","2026-01-06")
     r=report(daily)
     assert r["observations"]==2 and r["instruments_with_history"]==1
+    assert daily["observations"][0]["source_fields"]==dict(adjusted_close="104.00000000",dividends="0.00000000",stock_splits="0.00000000")
     try:apply_plan(pool,daily,"wrong");raise AssertionError("Wrong plan accepted")
     except ValueError:pass
     assert apply_plan(pool,daily,r["sha256"])["state"]=="imported"
@@ -43,6 +44,50 @@ def exercise_market(pools,root):
     assert coverage(reader)["observations"]==2 and len(coverage(reader)["batches"])==2
     with reader.transaction() as c:
         assert c.execute(text("SELECT volume FROM gb_market.daily_observations WHERE trade_day='2026-01-06'")).scalar_one() is None
+        assert c.execute(text("SELECT count(*) FROM gb_market.daily_source_fields")).scalar_one()==2
+    # Exercise new exact evidence in a rollback-only disposable savepoint, so
+    # subsequent independent schema/reference fixtures keep their baseline.
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO daily_price_basis VALUES(?,'2026-01-05','yahoo','2026-01-06T18:00:00+05:30','auto_adjust_false')",('INE000A01001',))
+        window=dict(period="max",interval="1d",auto_adjust=False)
+        c.execute("INSERT INTO daily_fetch_requests VALUES(?,'2026-01-05','yahoo','2026-01-06T18:00:00+05:30',?)",('INE000A01001',json.dumps(window)))
+    plan=read_plan(path,'daily',['INE000A01001'],'2026-01-05','2026-01-05')
+    source=report(plan)['sha256'];row=plan['observations'][0]
+    with pool.transaction() as c:
+        nested=c.begin_nested()
+        try:
+            for _ in range(2):
+                _insert_market_observations(c,plan);write_daily_request_evidence(c,plan,source)
+            assert c.execute(text("SELECT count(*) FROM gb_market.daily_price_basis")).scalar_one()==1
+            evidence=daily_request_evidence(c,[uuid.UUID(row['instrument_id'])],'2026-01-05','2026-01-05')
+            assert evidence[(row['instrument_id'],row['trade_day'],row['observed_at'])]==dict(request_window=window,source_digest=source)
+            assert c.execute(text("SELECT count(*) FROM gb_market.sync_run_receipts WHERE source_digest=:d"),dict(d=source)).scalar_one()==1
+            assert c.execute(text("SELECT d.close,f.adjusted_close FROM gb_market.daily_observations d JOIN gb_market.daily_source_fields f USING(instrument_id,trade_day,provider,observed_at) WHERE d.trade_day='2026-01-05'")).one()==(105,104)
+            from gb_backend.database.market_inspector import _read_equities
+            items=_read_equities(c,dict(first='2026-01-05',last='2026-01-05',isins=['INE000A01001']),{})
+            observed=items[0]['days'][0]['observation']
+            assert observed['price_basis']=='auto_adjust_false' and observed['acquisition_request']['request_window']==window
+            assert observed['close']!=observed['adjusted_close']
+            from central_archive_sync import config,initial_state,cycle,restore_checkpoint
+            from contextlib import contextmanager
+            from datetime import datetime,timezone
+            from pathlib import Path
+            class TransactionFixture:
+                service='ingest'
+                @contextmanager
+                def transaction(self):yield c
+            fixture=TransactionFixture();settings=config(dict(version=1,first='2026-01-01',datasets=['catalog'],reserve_bytes=10**9,steps_per_cycle=1),date(2026,12,6))
+            checkpoint=root/'a02-pg-checkpoint.json';state=initial_state(settings)
+            result=cycle(root,fixture,settings,state,checkpoint,clock=lambda:datetime(2026,12,6,tzinfo=timezone.utc),free=lambda:10**12,paused=lambda:False,plan_fn=lambda *a:({}, {},None),apply_fn=lambda *a:dict(state='already_imported',observations=1,sha256=source))
+            assert result[0]['state']=='already_imported';checkpoint.unlink();assert restore_checkpoint(fixture,settings)==state
+            # Guard before the write stops the real receipt/cursor path.
+            blocked=initial_state(settings);free=iter([10**12,0])
+            result=cycle(root,fixture,settings,blocked,checkpoint,clock=lambda:datetime(2026,12,6,0,1,tzinfo=timezone.utc),free=lambda:next(free),paused=lambda:False,plan_fn=lambda *a:({}, {},None),apply_fn=lambda *a:(_ for _ in ()).throw(AssertionError('guard bypass')))
+            assert result[0]['state']=='low_storage' and restore_checkpoint(fixture,settings)==blocked
+            checkpoint.unlink()
+        finally:nested.rollback()
+    assert coverage(reader)['explicit_price_basis_observations']==0
+    print('A02 DAILY EVIDENCE PASS: basis, request, idempotency, PostgreSQL resume, storage stop, inspector',flush=True)
     auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
     origin="https://desk.example"
     with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
@@ -60,6 +105,9 @@ def exercise_market(pools,root):
             assert data["status"]=="stored_history" and len(data["bars"])==2
             assert data["instrument"]["isin"]=="INE000A01001"
             assert data["bars"][1]["volume"] is None and data["metrics"]["bar_count"]==2
+            assert data["bars"][0]["adjusted_close"]=="104.00000000" and data["bars"][0]["close"]=="105.00000000"
+            assert data["price_basis"]=="unknown" and not data["adjusted_prices_reconstructed"]
+            assert data["explicit_price_basis_observations"]==0
             assert data["live"] is False and data["ai_status"]=="not_connected"
             assert data["metrics"]["sample_max_drawdown_pct"]=="0.0000"
             assert data["metrics"]["atr14"] is None and data["metrics"]["return_volatility20_pct"] is None
@@ -143,6 +191,15 @@ def exercise_market(pools,root):
         v=c.get(get).json()["valuation"]
         assert v["covered"]==1 and v["total"]==2 and v["market_value"] is None and v["unrealized_difference"] is None
         assert {x["state"] for x in v["items"]}=={"stored_close","no_history"}
+        imported=c.post("/api/workspace/labs/portfolio/import",json={"holding_ids":[holding.json()["id"],missing.json()["id"]]})
+        assert imported.status_code==200,imported.text
+        assert imported.json()["members"]==[dict(exchange="NSE",symbol="FIXTUREA",weight="71.43"),dict(exchange="NSE",symbol="FIXTUREB",weight="28.57")]
+        assert imported.json()["source"]=="manual_unverified" and imported.json()["execution_eligible"] is False
+        assert imported.json()["book"]==dict(cash="0",positions=[
+            dict(instrument="NSE:FIXTUREA",quantity="2",entry_price="100",sector=None),
+            dict(instrument="NSE:FIXTUREB",quantity="1",entry_price="80",sector=None)],scenarios=[])
+        assert c.get(get).json()["valuation"]==v
+        assert c.post("/api/workspace/labs/portfolio/import",json={"holding_ids":[holding.json()["id"]]*2}).status_code==400
         for response in (holding,missing):
             assert c.post("/api/workspace/holdings/delete",json={"id":response.json()["id"],"revision":response.json()["revision"]}).status_code==200
         assert c.post("/api/auth/logout",json={}).status_code==200
@@ -216,6 +273,80 @@ def exercise_market(pools,root):
         assert {f["metric"]:f["value"] for f in lab_data["financial"]}=={"pe":"12.5","debt_equity_percent":"0.0"}
         assert all(f["version"]==version and f["published_day"] is None for f in lab_data["financial"])
         assert lab_data["quality"]["observations"]==120 and not lab_data["live"] and not lab_data["execution_eligible"]
+        from gb_backend.ai.research_evidence import canonical as evidence_canonical
+        genesis=lab_data["trend_genesis"]
+        assert genesis["history_count"]==266 and len(genesis["channels"])==30
+        raw=genesis["source_history"]
+        restored=[{k:v for j,(k,v) in enumerate(zip(raw["columns"],values))
+                    if j not in raw["absent_columns"].get(str(i),[])} for i,values in enumerate(raw["rows"])]
+        assert evidence_canonical(restored)[1]==genesis["source_history_sha256"]
+        assert restored[-120:]==lab_data["bars"]
+        assert lab_data["fundamental_evidence"]["status"]=="historical_facts"
+        assert any(x["metric"]=="pe" and Decimal(x["value"])==Decimal("12.5")
+                   for x in lab_data["fundamental_evidence"]["valuations"])
+        assert sum(x["observations"] for x in lab_data["volume"]["direction_groups"])==120
+        assert sum(x["count"] for x in lab_data["time"]["seasonality"])==120
+        assert lab_data["volatility"]["risk"]["atr14"] is not None
+        assert lab_data["volatility"]["implied_volatility"] is None
+        assert len(lab_data["fusion"]["engine_states"])==5
+        assert len(evidence_canonical(lab_data)[0].encode())<524288
+        engines=c.post('/api/workspace/labs/engines',json=dict(kind='stock',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+        assert engines.status_code==200,engines.text
+        er=engines.json();assert er['items'][0]['source_evidence_sha256']==lab_data['evidence_sha256']
+        assert er['items'][0]['financial']['groups']['info'] and not er['execution_eligible']
+        projected=er["items"][0]
+        assert projected["trend"]["genesis"]["source_history_sha256"]==genesis["source_history_sha256"]
+        assert projected["trend"]["genesis"]["source_history_in_canonical_report"]
+        assert "source_history" not in projected["trend"]["genesis"]
+        assert projected["financial"]["analysis"]==lab_data["fundamental_evidence"]
+        assert projected["cycle"]==lab_data["time"] and projected["regime"]==lab_data["volatility"]
+        assert projected["fusion"]==lab_data["fusion"]
+        print("DEEP RESEARCH ENGINES PASS: extended canonical history, thirty channels, financial periods, participation, cycle, regime, fusion and evidence digest",flush=True)
+        # Same canonical reader, no login/token or user-private records needed
+        # for the server's public stored-market sweep.
+        monitor=auth.make_research_monitor(batch=8)
+        auth.research_monitor=monitor
+        target=lab_data["instrument"]["id"]
+        try:
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]:break
+            first=monitor.snapshot([target])
+            assert first["completed_sweeps"]==1 and len(first["items"])==1,first
+            item=first["items"][0]
+            assert item["state"]=="checked" and item["result"]["report_sha256"]==lab_data["evidence_sha256"],item
+            assert item["result"]["history_count"]==266
+            assert item["result"]["engine_states"]==lab_data["fusion"]["engine_states"]
+            monitored=c.post('/api/workspace/labs/engines',json=dict(kind='stock',
+                members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],scope=dict(timeframe='daily',window=120)))
+            assert monitored.status_code==200,monitored.text
+            receipt=monitored.json()
+            assert receipt["monitor"]["items"]==first["items"]
+            assert receipt["items"][0]["source_evidence_sha256"]==lab_data["evidence_sha256"]
+            assert not receipt["monitor"]["execution_eligible"] and not receipt["monitor"]["live"]
+            for _ in range(20):
+                monitor.cycle()
+                if monitor.snapshot([target])["completed_sweeps"]==2:break
+            repeat=monitor.snapshot([target])
+            assert repeat["completed_sweeps"]==2 and repeat["counters"]["unchanged"]>=1,repeat
+            assert repeat["items"][0]["source_sha256"]==item["source_sha256"]
+            print("CONTINUOUS RESEARCH PASS: canonical five-engine receipt, keyset sweep, unchanged evidence and authorized monitor projection",flush=True)
+        finally:
+            monitor.close()
+            del auth.research_monitor
+
+        assert c.post('/api/workspace/labs/engines',json=dict(kind='options',members=[],scope=dict(timeframe='daily',window=120))).status_code==400
+        eq=c.post('/api/workspace/labs/equation',json=dict(kind='portfolio',members=[dict(exchange='NSE',symbol='FIXTUREB',weight='1')],assumptions=dict(mode='linear',coefficients={'NSE:FIXTUREB':'2'},offset='1',solve_for=None,target=None)))
+        assert eq.status_code==200,eq.text
+        eq=eq.json();assert eq['common_days']==120 and eq['execution_eligible'] is False
+        assert Decimal(eq['rows'][-1]['value'])==2*Decimal(chart_sample['bars'][-1]['close'])+1
+        financial=c.post('/api/workspace/labs/financial-history',json=dict(member=dict(exchange='NSE',symbol='FIXTUREB',weight='1')))
+        assert financial.status_code==200,financial.text
+        financial=financial.json()['report'];assert Decimal(financial['valuations'][0]['value'])==Decimal('12.5') and financial['bands'][0]['median'] is None
+        assert all(e['kind']=='acquisition' for e in financial['events'])
+        cost=c.post('/api/workspace/labs/cost',json=dict(assumptions=dict(side='BUY',quantity=2,reference_price='10',fill_price='11',brokerage='1',charges_pct='0',extra_cost='0')))
+        assert cost.status_code==200,cost.text
+        assert Decimal(cost.json()['total_cost'])==3 and cost.json()['actual_fill'] is None
         from gb_backend.ai.research_evidence import canonical
         digest=lab_data["evidence_sha256"]
         payload={k:v for k,v in lab_data.items() if k!="evidence_sha256"}
@@ -233,6 +364,15 @@ def exercise_market(pools,root):
         assert len(c.get(library).json()["items"])==1
         stored=c.post(read,json={"report_id":saved["report_id"]}).json()
         assert stored["report"]==payload and stored["canonical_json"]==canonical(payload)[0]
+        shares=lab+"/shares"
+        share_body={"report_id":saved["report_id"],"recipient":"bob"}
+        assert c.post(shares+"/create",json={**share_body,"recipient":"alice"}).status_code==404
+        grant=c.post(shares+"/create",json=share_body)
+        assert grant.status_code==200,grant.text
+        grant=grant.json()
+        assert c.post(shares+"/create",json=share_body).json()==grant
+        assert c.get(shares).json()["items"][0]["direction"]=="outgoing"
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
         comparison=c.post(compare,json={"left":{"symbol":"FIXTUREA","exchange":"NSE"},"right":{"symbol":"FIXTUREB","exchange":"NSE"}})
         assert comparison.status_code==200,comparison.text
         assert not comparison.json()["execution_eligible"]
@@ -242,6 +382,24 @@ def exercise_market(pools,root):
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(library).json()["items"]==[]
         assert c.post(read,json={"report_id":saved["report_id"]}).status_code==404
+        assert c.get(shares).json()["items"][0]["direction"]=="incoming"
+        received=c.post(shares+"/read",json={"share_id":grant["share_id"]})
+        assert received.status_code==200,received.text
+        assert received.json()["report"]==payload and received.json()["evidence_sha256"]==digest
+        assert received.json()["execution_eligible"] is False
+        assert c.post(shares+"/revoke",json={"share_id":grant["share_id"]}).status_code==404
+        assert c.post(shares+"/create",json={**share_body,"recipient":"owner"}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"owner","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(shares).json()["items"]==[]
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(shares+"/revoke",json={"share_id":grant["share_id"]}).status_code==200
+        assert c.post("/api/auth/logout",json={}).status_code==200
+        assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
+        assert c.get(shares).json()["items"]==[]
+        assert c.post(shares+"/read",json={"share_id":grant["share_id"]}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
         from uuid import uuid4
@@ -257,6 +415,38 @@ def exercise_market(pools,root):
         assert result.json()["portfolio"]["common_days"]==120 and not result.json()["execution_eligible"]
         assert result.json()["portfolio"]["allocation"][0]["weight_pct"]=="100.0000"
         assert float(result.json()["extras"]["concentration"]["hhi"])==1
+        benchmark=dict(exchange="NSE",symbol="FIXTUREB")
+        bench_body={"kind":"portfolio","members":members,"strategy":None,"benchmark":benchmark}
+        benchmark_result=c.post(dock+"/data",json=bench_body)
+        assert benchmark_result.status_code==200,benchmark_result.text
+        comparison=benchmark_result.json()["comparison"]
+        assert comparison["reference"]==benchmark and comparison["common_days"]==120
+        assert comparison["excess_return_pp"]=="0.0000" and comparison["tracking_error_per_interval_pct"]=="0.0000"
+        assert c.post(dock+"/data",json={**bench_body,"kind":"stock"}).status_code==400
+        missing=c.post(dock+"/data",json={**bench_body,"benchmark":dict(exchange="NSE",symbol="NOTFOUND")})
+        assert missing.status_code==200 and missing.json()["comparison"]["return_pct"] is None
+        state["labs"][0]["benchmark"]=benchmark
+        position=dict(instrument="NSE:FIXTUREB",quantity="2",entry_price="100",sector="Finance")
+        book=dict(cash="100",positions=[position],scenarios=[
+            dict(name="Stress",shocks={"NSE:FIXTUREB":"-10"},cost="5")])
+        book_body=dict(bench_body,book=book)
+        book_response=c.post(dock+"/data",json=book_body)
+        assert book_response.status_code==200,book_response.text
+        book_report=book_response.json()["position_book"]
+        from gb_backend.ai.scan_receipts import seal_page
+        assert book_report==seal_page(book_report) and not book_report["execution_eligible"]
+        assert book_report["valuation"]["total_value"]=="830.0000"
+        assert book_report["valuation"]["unrealized_pnl"]=="530.0000"
+        assert book_report["scenarios"]["custom"][0]["net_change"]=="-78.0000"
+        assert book_report["common_days"]==120
+        assert book_report["concentration"]["sectors"][0]["classification"]=="user_assumption"
+        assert not book_report["classification_verified"]
+        assert c.post(dock+"/data",json=dict(book_body,kind="stock")).status_code==400
+        invalid_book=dict(book,positions=[dict(position,instrument="NSE:OTHER")])
+        assert c.post(dock+"/data",json=dict(book_body,book=invalid_book)).status_code==400
+        no_position=c.post(dock+"/data",json=dict(book_body,book=dict(book,positions=[],scenarios=[])))
+        assert no_position.status_code==200 and no_position.json()["position_book"]["valuation"] is None
+        state["labs"][0]["book"]=book
         sheet_body={"kind":"portfolio","members":members,"cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)","B2":"=B1*2","C1":"=D1","D1":"=C1"}}
         sheet=c.post(dock+"/sheet",json=sheet_body)
         assert sheet.status_code==200,sheet.text
@@ -272,12 +462,27 @@ def exercise_market(pools,root):
         model=modeled.json()
         assert model["model_only"] and not model["execution_eligible"] and not model["quotes_available"]
         assert model["model_pnl"]==0 and model["net_entry_cash"]==0
+        assert set(model["greeks"])=={"delta","gamma","vega","theta","rho"}
         assert all(v==0 for v in model["greeks"].values())
+        assert model["signed_model_value"]==0 and model["exposure"][0]["ce_units"]==0
+        assert model["comparisons"][0]["state"]=="unavailable"
+        assert model["surface"]["points"][0]["observed_iv_pct"] is None
+        assert model["strike_comparison"]["rows"][0]["moneyness"]=="ATM"
+        depth_request=dict(account_id=str(uuid4()),underlying="NIFTY",expiry=leg["expiry"],option_type="CE",strike="26000",exchange_token="2",side="BUY",quantity=65)
+        assert c.post(dock+"/options/depth",json=depth_request).status_code==404
+        assert c.post(dock+"/options/depth",json=dict(depth_request,quantity=True)).status_code==400
         assert all(x["model_pnl"]==0 and x["expiry_pnl"]==0 for x in model["curve"])
         assert all(x["pnl"]==0 for x in model["iv_scenarios"])
         mixed=c.post(dock+"/options/model",json={"draft":{**draft,"legs":[leg,{**leg,"expiry":"2027-01-07","side":"SELL"}]}}).json()
         assert not mixed["same_expiry"] and all(x["expiry_pnl"] is None for x in mixed["curve"])
         assert c.post(dock+"/options/model",json={"draft":{**draft,"spot":"NaN"}}).status_code==400
+        ev=c.post(dock+"/evidence",json={"kind":"stock","members":[{"exchange":"NSE","symbol":"FIXTUREB","weight":"1"}]})
+        assert ev.status_code==200,ev.text
+        item=ev.json()["items"][0]
+        assert len(item["evidence_sha256"])==64 and item["report"]["timeline"] and not ev.json()["execution_eligible"]
+        assumptions=dict(spot_shift_pct=-10,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0)
+        compare=c.post(dock+"/scenario",json={"kind":"options","members":[],"draft":draft,"assumptions":assumptions})
+        assert compare.status_code==200 and compare.json()["delta_pnl"]==0,compare.text
         state["labs"][0]["panels"].append({"id":str(uuid4()),"tool":"sheet","wide":True,"note":"","cells":{"A1":"FIXTUREB","B1":"=GB.PRICE(A1)"}})
 
         saved=c.post(dock+"/save",json={"revision":0,"layout":state})
@@ -285,14 +490,127 @@ def exercise_market(pools,root):
         assert saved.json()=={"revision":1,"layout":state}
         assert c.post(dock+"/save",json={"revision":0,"layout":state}).status_code==400
         assert c.get(dock+"/layout").json()==saved.json()
+        import base64
+        attachment_api=dock+"/attachments"
+        file_scope=dict(project_id=None,lab_id=lab_id,panel_id=state["labs"][0]["panels"][0]["id"])
+        file_body=dict(file_scope,revision=1,attachment_id=str(uuid4()),filename="evidence.txt",
+                       content_type="text/plain",data=base64.b64encode(b"fixture research evidence").decode())
+        attached=c.post(attachment_api+"/create",json=file_body)
+        assert attached.status_code==200,attached.text
+        meta=attached.json()
+        assert meta["size_bytes"]==25 and meta["layout_revision"]==1
+        assert c.post(attachment_api+"/create",json=file_body).json()==meta
+        assert c.post(attachment_api+"/create",json=dict(file_body,filename="changed.txt")).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),revision=2)).status_code==400
+        assert c.post(attachment_api+"/create",json=dict(file_body,attachment_id=str(uuid4()),panel_id=state["labs"][0]["panels"][1]["id"])).status_code==404
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
+        downloaded=c.post(attachment_api+"/read",json={"attachment_id":meta["attachment_id"]})
+        assert downloaded.status_code==200 and downloaded.json()["data"]==file_body["data"] and downloaded.json()["download_only"]
+        assert downloaded.headers["cache-control"]=="no-store"
+        assert c.post(attachment_api+"/create",json=dict(file_body,data="x"*360000)).status_code==413
+        day=stored["report"]["bars"][-1]["day"]
+        ds=c.post(dock+"/dataset",json={"report_id":stored["report_id"],"start":day,"end":day})
+        assert ds.status_code==200,ds.text
+        ds=ds.json();member=[dict(exchange="NSE",symbol="FIXTUREB",weight="1")]
+        args=dict(kind="stock",members=member,cells=ds["cells"],report_ids=[ds["report_id"]])
+        pinned=c.post(dock+"/sheet/snapshot",json=args)
+        assert pinned.status_code==200,pinned.text
+        from decimal import Decimal
+        assert Decimal(pinned.json()["cells"]["C1"]["value"])==Decimal(ds["rows"][0]["close"])
+        assert pinned.json()["lineage"]["C1"][0]["evidence_sha256"]==ds["evidence_sha256"]
+        assert c.post(dock+"/sheet/snapshot",json={**args,"members":[]}).status_code==400
+        assert c.post(dock+"/sheet/import",json={"csv":"=1+2"}).status_code==400
+        assert c.post(dock+"/sheet/import",json={"csv":"A,12"}).json()["cells"]=={"A1":"A","B1":"12"}
+        xlsx=c.post(dock+"/sheet/xlsx/export",json=args)
+        assert xlsx.status_code==200,xlsx.text
+        from gb_backend.ai.research_workbook import import_workbook
+        values=import_workbook(xlsx.json()["workbook"])
+        assert Decimal(values["C1"])==Decimal(ds["rows"][0]["close"])
+        imported=c.post(dock+"/sheet/xlsx/import",json={"workbook":xlsx.json()["workbook"]})
+        assert imported.status_code==200 and imported.json()["cells"]==values,imported.text
+        branch=dict(name="Stress",assumptions=dict(spot_shift_pct=0,iv_shift_pp=0,elapsed_days=0,rate_shift_pp=0,cost=0),shocks={"NSE:FIXTUREB":-10})
+        board=c.post(dock+"/scenario/board",json=dict(kind="portfolio",members=member,draft=None,branches=[branch]))
+        assert board.status_code==200,board.text
+        assert board.json()["branches"][0]["result"]["after_return_pct"]=="-10.000000"
+        pid=str(uuid4())
+        named={"project_id":pid,"name":"Alice research project","revision":0,"layout":state}
+        first=c.post(dock+"/projects/save",json=named)
+        assert first.status_code==200,first.text
+        assert first.json()["revision"]==1
+        assert c.post(dock+"/projects/save",json=named).status_code==400
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).json()==first.json()
+        assert c.get(dock+"/projects").json()["items"][0]["project_id"]==pid
+        project_scope=dict(file_scope,project_id=pid)
+        project_file=dict(file_body,project_id=pid,attachment_id=str(uuid4()))
+        project_upload=c.post(attachment_api+"/create",json=project_file)
+        assert project_upload.status_code==200,project_upload.text
+        project_meta=project_upload.json()
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[project_meta]
+        assert c.post(attachment_api+"/list",json=file_scope).json()["items"]==[meta]
+        second=c.post(dock+"/projects/save",json={**named,"revision":1,"name":"Renamed research"})
+        assert second.status_code==200 and second.json()["revision"]==2,second.text
+        assert c.post(dock+"/projects/save",json={**named,"revision":1}).status_code==400
+        history=c.post(dock+"/projects/history",json={"project_id":pid})
+        assert history.status_code==200,history.text
+        assert [(x["revision"],x["current"]) for x in history.json()["items"]]==[(2,True),(1,False)]
+        old=c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1})
+        assert old.status_code==200,old.text
+        payload=old.json()
+        assert payload["layout"]==first.json()["layout"] and payload["name"]==named["name"]
+        assert payload["evidence_sha256"]==canonical({k:v for k,v in payload.items() if k not in ("current","evidence_sha256")})[1]
+        assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":99}).status_code==404
+        large_layout={"active":lab_id,"labs":[{**state["labs"][0],"panels":[{"id":str(uuid4()),"tool":"notes","wide":False,"note":"x"*1000} for _ in range(8)]}]}
+        large=c.post(dock+"/projects/save",json={**named,"project_id":str(uuid4()),"name":"Large private layout","layout":large_layout})
+        assert large.status_code==200,large.text
+        assert c.post(dock+"/projects/save",json={**named,"layout":{"padding":"x"*33000}}).status_code==413
+        assert c.post(dock+"/save",json={"revision":1,"layout":large_layout}).status_code==413
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.get(dock+"/layout").status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(dock+"/layout").json()=={"revision":0,"layout":None}
+        assert c.get(dock+"/projects").json()=={"items":[]}
+        assert c.post(dock+"/projects/read",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/projects/history",json={"project_id":pid}).status_code==404
+        assert c.post(dock+"/projects/revision",json={"project_id":pid,"revision":1}).status_code==404
+        assert c.post(attachment_api+"/list",json=project_scope).json()["items"]==[]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).status_code==404
+        assert c.post(attachment_api+"/create",json=project_file).status_code==400
+        assert c.post(dock+"/sheet/snapshot",json=args).status_code==404
+        assert c.post(dock+"/sheet/xlsx/export",json=args).status_code==404
+        assert c.post(dock+"/dataset",json={"report_id":ds["report_id"],"start":day,"end":day}).status_code==404
+        assert c.post(dock+"/projects/save",json={**named,"revision":2}).status_code==400
         assert c.post(dock+"/save",json={"revision":1,"layout":state}).status_code==400
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).json()["layout_revision"]==1
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":"0"*64}).status_code==404
+        assert c.post(attachment_api+"/delete",json={"attachment_id":project_meta["attachment_id"],"sha256":project_meta["sha256"]}).json()["deleted"]
+        assert c.post(attachment_api+"/read",json={"attachment_id":project_meta["attachment_id"]}).status_code==404
+        # Leave the default-layout attachment for the actual backup rehearsal.
         scan="/api/workspace/scans"
+        strategy_scope="/api/workspace/strategies"
+        setup=scan+"/strategy-setup"
+        setup_settings={"general":{"tf":5,"fresh":False},"ind":{},"cases":[{"name":"CI spot","entry":[{"l":"close","op":"above","r":"number","num":100}]}]}
+        setup_saved=c.post(strategy_scope+"/save",json={"name":"CI setup evidence","instrument":"FIN","settings":setup_settings})
+        assert setup_saved.status_code==200,setup_saved.text
+        setup_item=setup_saved.json()
+        setup_body={k:setup_item[k] for k in ("strategy_id","snapshot_hash")}
+        setup_body.update(start="2025-10-01",end="2025-10-01")
+        setup_response=c.post(setup,json=setup_body)
+        assert setup_response.status_code==200,setup_response.text
+        setup_result=setup_response.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert setup_result==seal_page(setup_result) and not setup_result["execution_eligible"]
+        assert setup_result["instrument"]=="FIN" and setup_result["scope"]=="spot_entry_condition_only"
+        assert setup_result["method"]=="builder_session_local_v2"
+        assert setup_result["cases"][0]["entry_conditions"][0]["num"]=="100.0"
+        assert setup_result["cases"][0]["entry_conditions"][0]["mul"]=="1.0"
+        assert c.post(setup,json={**setup_body,"snapshot_hash":"z"*64}).status_code==400
+        assert c.post(setup,json={**setup_body,"end":"2025-10-08"}).status_code==400
+        assert setup_result["days"][0]["cases"][0]["state"]=="missing_or_incomplete_nominal_session"
+        assert c.post(setup,json={**setup_body,"snapshot_hash":"0"*64}).status_code==404
+        assert c.post(setup,json={**setup_body,"instrument":"N50"}).status_code==400
         criteria={"exchange":"NSE","as_of":None,"filters":{"group":"all","children":[
             {"left":{"field":"close","offset":0},"op":"gt","right":{"number":"200"}},
             {"left":{"field":"sma20","offset":0},"op":"lt","right":{"field":"close","offset":0}}]}}
@@ -300,8 +618,78 @@ def exercise_market(pools,root):
         response=c.post(scan+"/run",json=body)
         assert response.status_code==200,response.text
         scanned=response.json()
+        from gb_backend.ai.scan_receipts import seal_page
+        assert scanned==seal_page(scanned)
+        assert all(len(r["observation_sha256"])==64 for r in scanned["items"])
         assert sum(scanned["counts"].values())==scanned["scanned"] and not scanned["execution_eligible"]
         assert next(r for r in scanned["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        view=dict(tags=["Momentum"],columns=["symbol","state","volume"],sort="volume",state="all")
+        arithmetic={"left":{"math":"multiply","left":{"field":"close","offset":0},"right":{"number":"2"}},"op":"gt","right":{"number":"400"}}
+        extra_criteria={**criteria,"view":view,"filters":{"group":"all","children":[arithmetic,dict(criteria["filters"]["children"][0],enabled=False)]}}
+        extra=c.post(scan+"/run",json={**body,"criteria":extra_criteria})
+        assert extra.status_code==200,extra.text
+        assert next(r for r in extra.json()["items"] if r["symbol"]=="FIXTUREB")["state"]=="match"
+        extra_saved=c.post(scan+"/save",json={"name":"CI arithmetic scan","criteria":extra_criteria})
+        assert extra_saved.status_code==200,extra_saved.text
+        assert extra_saved.json()["criteria"]["view"]==view
+        assert c.post(scan+"/run",json={"criteria":None,"scan_id":extra_saved.json()["scan_id"],"after":None}).json()["items"]==extra.json()["items"]
+        assert c.post(scan+"/archive",json={"scan_id":extra_saved.json()["scan_id"]}).status_code==200
+        scope={**criteria,"timeframe":"weekly","symbols":["FIXTUREB","UNKNOWN"]}
+        weekly_scan=c.post(scan+"/run",json={**body,"criteria":scope})
+        assert weekly_scan.status_code==200,weekly_scan.text
+        assert weekly_scan.json()["timeframe"]=="weekly"
+        assert [r["symbol"] for r in weekly_scan.json()["items"]]==["FIXTUREB"]
+        assert weekly_scan.json()["missing_catalog_symbols"]==["UNKNOWN"]
+        assert weekly_scan.json()["items"][0]["observations"]<120
+        configured=dict(exchange="NSE",as_of=None,timeframe="daily",symbols=["FIXTUREB"],filters=dict(left=dict(indicator="rsi",params={"period":7},offset=0),op="gt",right={"number":"50"}))
+        custom=c.post(scan+"/run",json={**body,"criteria":configured})
+        assert custom.status_code==200,custom.text
+        assert custom.json()["items"][0]["state"]=="match"
+        assert custom.json()["items"][0]["conditions"][0]["left_operand"]["params"]=={"period":7}
+        assert c.post(scan+"/run",json={**body,"criteria":{**configured,"filters":dict(configured["filters"],left=dict(indicator="rsi",params={"period":0},offset=0))}}).status_code==400
+        assert c.post(scan+"/run",json={**body,"criteria":{**scope,"symbols":["FIXTUREB","FIXTUREB"]}}).status_code==400
+        scope_saved=c.post(scan+"/save",json={"name":"CI weekly scope","criteria":scope})
+        assert scope_saved.status_code==200,scope_saved.text
+        scope_id=scope_saved.json()["scan_id"]
+        assert c.post(scan+"/run",json={"criteria":None,"scan_id":scope_id,"after":None}).json()["items"]==weekly_scan.json()["items"]
+        # Preserve the full historical/weekly scope, including view and tags, across a new session.
+        scoped_historical={**scope,"as_of":"2025-10-01","view":view}
+        saved_historical=c.post(scan+"/save",json={"name":"CI immutable historical weekly scope","criteria":scoped_historical})
+        assert saved_historical.status_code==200,saved_historical.text
+        historical_id=saved_historical.json()["scan_id"]
+        assert c.post(scan+"/archive",json={"scan_id":scope_id}).status_code==200
+        history_body={**body,"criteria":{**criteria,"symbols":["FIXTUREB"]},"start":"2025-09-29","end":"2025-10-01"}
+        hist=c.post(scan+"/history",json=history_body)
+        assert hist.status_code==200,hist.text
+        days=hist.json()["days"]
+        assert len(days)==3 and days[0]["items"][0]["state"]=="unknown" and days[1]["items"][0]["state"]=="unknown"
+        assert all(r["fetched_at"] is None or r["fetched_at"][:10]<=d["cutoff_day"] for d in days for r in d["items"])
+        assert all(sum(d["coverage"][k] for k in ("observed_on_cutoff","older_observation","unavailable"))==d["scanned"] for d in days)
+        assert all(d["coverage"]["matched_on_cutoff"]+d["coverage"]["matched_older"]==d["counts"]["match"] for d in days)
+        assert hist.json()["next_start"] is None
+        from gb_backend.ai.research_evidence import canonical
+        receipt=hist.json();assert receipt["evidence_sha256"]==canonical({k:v for k,v in receipt.items() if k!="evidence_sha256"})[1]
+        for d in days:
+            assert sum(d["transition_counts"].values())==d["scanned"]
+            assert d["evidence_sha256"]==canonical({k:v for k,v in d.items() if k!="evidence_sha256"})[1]
+            assert all(r["transition"]["prior_observation_day"] is None or r["transition"]["prior_observation_day"]<d["cutoff_day"] for r in d["items"])
+            for r in d["items"]:
+                transition=r["transition"]
+                prior=transition["prior_observation_day"]
+                assert transition["observation_advanced"]==bool(r["day"] and (not prior or r["day"]>prior))
+                assert transition["on_cutoff_observation"]==(r["day"]==d["cutoff_day"])
+                if transition["state"]=="new_observation_match":
+                    assert transition["observation_advanced"] and transition["prior_state"]=="no_match"
+        long_body={**history_body,"end":"2025-10-08"}
+        first=c.post(scan+"/history",json=long_body)
+        assert first.status_code==200,first.text
+        window=first.json()
+        assert len(window["days"])==7 and window["window_end"]=="2025-10-05" and window["next_start"]=="2025-10-06"
+        second=c.post(scan+"/history",json={**long_body,"start":window["next_start"]})
+        assert second.status_code==200,second.text
+        assert [d["cutoff_day"] for d in second.json()["days"]]==["2025-10-06","2025-10-07","2025-10-08"]
+        assert second.json()["next_start"] is None
+        assert c.post(scan+"/history",json={**history_body,"start":"2024-01-01"}).status_code==400
         saved_scan=c.post(scan+"/save",json={"name":"CI daily scan","criteria":criteria})
         assert saved_scan.status_code==200,saved_scan.text
         scan_id=saved_scan.json()["scan_id"]
@@ -313,20 +701,35 @@ def exercise_market(pools,root):
         assert next(r for r in historical["items"] if r["symbol"]=="FIXTUREB")["state"]=="unknown"
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.get(scan+"/library").status_code==401
+        assert c.post(setup,json=setup_body).status_code==401
         assert c.post("/api/auth/login",json={"username":"bob","password":"ci-fixture-password-123"}).status_code==200
         assert c.get(scan+"/library").json()["items"]==[]
+        assert c.post(setup,json=setup_body).status_code==404
         assert c.post(scan+"/run",json=saved_body).status_code==404
+        assert c.post(scan+"/history",json={**saved_body,"start":"2025-09-29","end":"2025-10-01"}).status_code==404
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).status_code==404
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post("/api/auth/login",json={"username":"alice","password":"ci-fixture-password-123"}).status_code==200
+        assert c.post(strategy_scope+"/archive",json={"strategy_id":setup_item["strategy_id"],"visibility_revision":setup_item["visibility_revision"]}).status_code==200
+        assert c.post(setup,json=setup_body).status_code==404
+        recovered=next(r for r in c.get(scan+"/library").json()["items"] if r["scan_id"]==historical_id)
+        assert recovered["criteria"]==saved_historical.json()["criteria"]
+        assert recovered["digest"]==saved_historical.json()["digest"]
+        rerun=c.post(scan+"/run",json={"criteria":None,"scan_id":historical_id,"after":None})
+        assert rerun.status_code==200,rerun.text
+        assert rerun.json()["criteria"]==recovered["criteria"]
+        assert rerun.json()["timeframe"]=="weekly"
+        assert rerun.json()["as_of_cutoff_exclusive"]=="2025-10-02"
+        assert c.post(scan+"/archive",json={"scan_id":historical_id}).status_code==200
         assert c.post(scan+"/archive",json={"scan_id":scan_id}).json()["archived"]
         assert c.post(scan+"/run",json=saved_body).status_code==404
         assert c.post(lab,json={**selection,"owner_id":"other"}).status_code==400
         assert c.post(lab,json={**selection,"window":21}).status_code==400
         weekly=c.post(lab,json={**selection,"timeframe":"weekly","window":20}).json()
-        assert len(weekly["bars"])==20 and weekly["bars"][-1]["source_bars"]>0
+        assert weekly["bars"]==[] and weekly["period_quality"]["rejected"]
         missing=c.post(lab,json={**selection,"symbol":"MISSING"}).json()
         assert missing["financial"]==[] and missing["status"]=="catalog_unavailable"
+
 
         assert c.post("/api/auth/logout",json={}).status_code==200
         assert c.post(lab,json=selection).status_code==401
@@ -383,5 +786,223 @@ def exercise_market(pools,root):
         assert result["active_profit_rate_pct"]=="100.0000"
         assert result["mean_rule_return_pct"]==outcome["metrics"]["rule_return_pct"]
         assert result["mean_excess_return_pp"]==outcome["metrics"]["excess_return_pp"]
+        # Filing-qualified snapshots: later acquisition, later filing and unknown
+        # statement publication are excluded independently. Disposable data only.
+        from gb_backend.database.financial_facts import latest_facts,research_history
+        instrument=uuid.UUID(c.post(research,json=dict(symbol='FIXTUREA',exchange='NSE')).json()['instrument']['id'])
+        def fact(dataset,metric,observed,published,value,source='yahoo'):
+            return dict(isin='INE000A01001',source=source,dataset=dataset,metric=metric,
+                        period='2025-09-30',observed_at=observed,published_day=published,
+                        version='a'*64,value=str(value),unit=None)
+        from gb_backend.database.financial_facts import insert_facts
+        with pool.transaction() as conn:
+            insert_facts(conn,[fact('info','pe','2025-10-01T18:00:00+05:30',None,12.5),fact('income_stmt','Net Income','2025-10-03T00:00:00+05:30','2025-10-02',100),
+                fact('income_stmt','Net Income','2025-10-05T00:00:00+05:30','2025-10-02',120),
+                fact('balance_sheet','Total Assets','2025-10-04T00:00:00+05:30',None,500),
+                fact('cashflow','Operating Cash Flow','2025-10-04T00:00:00+05:30','2025-10-03',50),
+                fact('ownership','promoter_pct','2025-10-04T00:00:00+05:30','2025-10-04',60,'nse')])
+        with reader.transaction() as conn:
+            assert not latest_facts(conn,instrument,through_day=date(2025,9,30))
+            first=latest_facts(conn,instrument,through_day=date(2025,10,2))
+            assert {x['dataset'] for x in first}=={'info'},first
+            middle=latest_facts(conn,instrument,through_day=date(2025,10,4))
+            assert {x['dataset'] for x in middle}=={'info','income_stmt','cashflow','ownership'},middle
+            assert next(x for x in middle if x['dataset']=='income_stmt')['value']=='100'
+            end=research_history(conn,instrument,through_day=date(2025,10,5))['facts']
+            assert {x['value'] for x in end if x['dataset']=='income_stmt'}=={'100','120'}
+            assert not any(x['dataset']=='balance_sheet' for x in end)
+        payload=dict(member=dict(exchange='NSE',symbol='FIXTUREA',weight='1'),through_day='2025-10-02')
+        result=c.post('/api/workspace/labs/financial-history',json=payload)
+        assert result.status_code==200,result.text
+        assert result.json()['through_day']=='2025-10-02' and not result.json()['report']['earnings']
+        assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day=None)).status_code==400
+        assert c.post('/api/workspace/labs/financial-history',json=dict(payload,through_day='9999-12-31')).status_code==400
+        print('A03 FINANCIAL CUTOFF PASS: filing and acquisition, unknown statement dates, authenticated query',flush=True)
         assert c.post("/api/auth/logout",json={}).status_code==200
+    exercise_scoped_financial_import(pools)
     print("CENTRAL MARKET PASS: production SQLite schema, append-only OHLCV, exact retry, conflict rollback, coverage, owner-only HTTP",flush=True)
+
+
+def exercise_universe_catalog(pool, identity, first, renamed, absent, relisted, digests):
+    """Assert point-in-time reads and retained prices from the real market fixture."""
+    from gb_backend.database.pg_market import instrument_catalog,instrument_history
+    def catalog(day,include=False):
+        return {r['instrument_id']:r for r in instrument_catalog(pool,day,include)}
+    assert identity not in catalog((date.fromisoformat(first)-timedelta(days=1)).isoformat(),True)
+    old=catalog(first)[identity];new=catalog(renamed)[identity]
+    assert old['symbol']=='FIXTUREA' and new['symbol']=='FIXTUREA-NEW'
+    assert old['active'] and old['absent_from'] is None and old['symbol_valid_to'] is None
+    assert old['symbol_source_digest']==digests[0] and new['symbol_source_digest']==digests[1]
+    assert old['snapshot_digest']==digests[0] and new['snapshot_digest']==digests[1]
+    assert old['metadata_source_digest']==new['metadata_source_digest']==digests[0]
+    assert old['paid_up_value']=='5' and old['market_lot']==1 and old['face_value'] is None
+    assert identity not in catalog(absent)
+    gone=catalog(absent,True)[identity]
+    assert not gone['active'] and gone['listing_state']=='inactive_snapshot'
+    assert gone['symbol']=='FIXTUREA-NEW' and gone['absent_from']==absent
+    assert gone['evidence_digest_from']==digests[0] and gone['evidence_digest_to']==digests[2]
+    assert gone['snapshot_digest']==digests[2] and gone['symbol_valid_to']==absent
+    current=catalog(relisted)[identity]
+    assert current['active'] and current['listed_from']==relisted and current['evidence_digest_from']==digests[3]
+    assert current['symbol']=='FIXTUREA-NEW' and current['market_lot']==2
+    assert current['metadata_source_digest']==digests[3] and current['face_value'] is None
+    history=instrument_history(pool,identity)
+    assert history['instrument']['isin']=='INE000A01001'
+    intervals=history['listing_intervals'];symbols=history['symbol_history'];metadata=history['exchange_metadata']
+    assert [(r['listed_from'],r['absent_from']) for r in intervals]==[(first,absent),(relisted,None)]
+    assert [(r['symbol'],r['valid_from'],r['valid_to']) for r in symbols]==[
+        ('FIXTUREA',first,renamed),('FIXTUREA-NEW',renamed,absent),('FIXTUREA-NEW',relisted,None)]
+    assert [r['source_digest'] for r in metadata]==[digests[0],digests[3]]
+    assert [r['trade_day'] for r in history['daily_observations']]==['2026-01-05','2026-01-06']
+    assert history['daily_next'] is None
+    page=instrument_history(pool,identity,daily_limit=1)
+    assert page['daily_next'] is not None
+    next_page=instrument_history(pool,identity,daily_limit=1,daily_after=page['daily_next'])
+    assert next_page['daily_observations']==history['daily_observations'][1:] and next_page['daily_next'] is None
+
+
+
+def exercise_scoped_financial_import(pools):
+    """Persist only exact financial scope and verify real archive cutoff and HTTP."""
+    from copy import deepcopy
+    from gb_backend.database.financial_facts import latest_facts
+    from gb_backend.database.pg_market import instrument
+
+    ingest,reader=pools["ingest"],pools["reader"]
+    isin="INE777Z01009"
+    identity=instrument(isin,"FIN-FIXTURE")
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments
+                          (instrument_id,exchange,canonical_key,symbol,isin)
+                          VALUES(:instrument_id,:exchange,:canonical_key,:symbol,:isin)"""),identity)
+
+    fact=dict(isin=isin,source="nse",dataset="ownership",metric="promoter_pct",
+              period="2025-03-31",published_day="2025-05-02",observed_at="2025-05-01T20:00:00+00:00",
+              value="0",unit="percent",version="a"*64)
+    approved=dict(version=1,kind="financial",instruments=[isin],start="2025-03-01",
+                  end="2025-03-31",observations=[fact])
+    wrong=deepcopy(approved)
+    wrong["observations"][0]["period"]="2025-04-01"
+    duplicated=deepcopy(approved)
+    duplicated["observations"].append(dict(fact,observed_at="2025-05-02T01:30:00+05:30"))
+    for candidate,reason in ((wrong,"Invalid financial import scope"),(duplicated,"Duplicate financial observation")):
+        checksum=report(candidate)["sha256"]
+        try:apply_plan(ingest,candidate,checksum)
+        except ValueError as exc:assert reason in str(exc),str(exc)
+        else:raise AssertionError("Out-of-scope or duplicate financial observation accepted")
+        with reader.transaction() as c:
+            assert not c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":checksum}).scalar()
+            assert not c.execute(text("SELECT 1 FROM gb_market.financial_facts WHERE instrument_id=:i"),
+                                 {"i":uuid.UUID(identity["instrument_id"])}).scalar()
+
+    checksum=report(approved)["sha256"]
+    assert apply_plan(ingest,approved,checksum)["state"]=="imported"
+    assert apply_plan(ingest,approved,checksum)["state"]=="already_imported"
+    with reader.transaction() as c:
+        key=uuid.UUID(identity["instrument_id"])
+        assert not latest_facts(c,key,through_day=date(2025,5,1))
+        (actual,)=latest_facts(c,key,through_day=date(2025,5,2))
+        assert actual["value"]=="0" and actual["published_day"]=="2025-05-02"
+
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=reader)
+    origin="https://desk.example"
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as c:
+        endpoint="/api/workspace/labs/financial-history"
+        payload=dict(member=dict(exchange="NSE",symbol=identity["symbol"],weight="1"),through_day="2025-05-02")
+        assert c.post(endpoint,json=payload).status_code==401
+        assert c.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        response=c.post(endpoint,json=payload)
+        assert response.status_code==200,response.text
+        measured=response.json()
+        assert measured["snapshot_atomic"] and measured["through_day"]=="2025-05-02"
+        assert not measured["live"] and not measured["execution_eligible"]
+        assert c.post("/api/auth/logout",json={}).status_code==200
+    print("SCOPED FINANCIAL IMPORT PASS: hash-bound writes, UTC-equivalent duplicates, IST filing cutoff and atomic HTTP snapshot",flush=True)
+
+def exercise_calendar_chart(pools):
+    origin="https://desk.example"
+    auth=PgIdentity(pools["identity"],pools["workspace"],market_reader=pools["reader"])
+    with TestClient(create_app(None,origin,auth=auth),base_url=origin,headers={"Origin":origin}) as client:
+        scope=dict(symbol="PERIODFIXTURE",exchange="BSE",timeframe="monthly",window=20)
+        assert client.post("/api/workspace/research",json=scope).status_code==401
+        assert client.post("/api/auth/login",json=dict(username="alice",password="ci-fixture-password-123")).status_code==200
+        _exercise_calendar_chart(pools,client)
+
+
+def _exercise_calendar_chart(pools,client):
+    """Real authorized PG/HTTPS reads over controlled calendar/bars, no providers."""
+    from gb_backend.database.reference_plans import session_row,calendar_source_review,report
+    from gb_backend.database.reference_store import apply_reference
+    start,finish=date(2024,2,1),date(2024,4,1)
+    days=[start+timedelta(days=i) for i in range((finish-start).days)]
+    symbol,ident="PERIODFIXTURE",uuid.uuid4()
+    source="https://www.bseindia.com/calendar"
+    acquired="2024-04-01T08:00:00+00:00"
+    sessions=[]
+    ingest=pools["ingest"]
+    with ingest.transaction() as c:
+        c.execute(text("""INSERT INTO gb_market.instruments(instrument_id,exchange,canonical_key,symbol,isin)
+             VALUES(:i,'BSE','BSE:PERIODFIXTURE',:s,'INE123Z01001')"""),dict(i=ident,s=symbol))
+        for day in days:
+            opened=day.weekday()<5 and day!=date(2024,2,20)
+            key=day.isoformat()
+            row=session_row("BSE_EQ",key,"open" if opened else "closed",source,
+                            [("09:15","15:30",source)] if opened else [])
+            row["source_review"]=calendar_source_review(key,dict(fetched_at=acquired,valid_from=start.isoformat(),valid_through=days[-1].isoformat()))
+            sessions.append(row)
+            if not opened or day==date(2024,3,18):continue
+            c.execute(text("""INSERT INTO gb_market.daily_observations(instrument_id,trade_day,provider,observed_at,open,high,low,close,volume)
+                 VALUES(:i,:day,'yahoo',:at,100,115,90,110,25)"""),dict(i=ident,day=day,at=acquired))
+            c.execute(text("""INSERT INTO gb_market.daily_price_basis(instrument_id,trade_day,provider,observed_at,basis)
+                 VALUES(:i,:day,'yahoo',:at,'auto_adjust_false')"""),dict(i=ident,day=day,at=acquired))
+    plan=dict(version=1,kind="calendar",source="official_exchange_circular",
+              scope=dict(first=start.isoformat(),last=days[-1].isoformat()),observations=sessions)
+    assert apply_reference(ingest,plan,report(plan)["sha256"])["state"]=="imported"
+    member=dict(exchange="BSE",symbol=symbol)
+    history=client.post("/api/workspace/labs/data",json=dict(kind="stock",members=[dict(member,weight="1")],strategy=None))
+    assert history.status_code==200,history.text
+    chart=history.json()["results"][0]
+    assert chart["chart_period_quality"]["daily"]=="stored_observations_only"
+    assert [b["period_start"] for b in chart["chart_months"]]==["2024-02-01"]
+    feb=chart["chart_months"][0]
+    assert feb["period_end"]=="2024-03-01" and feb["day"]=="2024-02-29"
+    assert feb["source_bars"]==feb["expected_sessions"]==20 and feb["volume"]=="500"
+    assert (feb["open"],feb["high"],feb["low"],feb["close"])==("100.00000000","115.00000000","90.00000000","110.00000000")
+    assert chart["chart_period_quality"]["monthly"]["rejected"]==[dict(period_start="2024-03-01",reason="session_observations_mismatch")]
+    report=client.post("/api/workspace/research",json=dict(member,timeframe="monthly",window=20))
+    assert report.status_code==200,report.text
+    monthly=report.json()
+    assert monthly["bars"]==chart["chart_months"] and monthly["quality"]["observations"]==1
+    assert not monthly["live"] and not monthly["execution_eligible"]
+    weekly=client.post("/api/workspace/research",json=dict(member,timeframe="weekly",window=20)).json()
+    assert [w["period_start"] for w in weekly["bars"]]==["2024-03-25"]
+    assert weekly["period_quality"]["completed"]>len(weekly["bars"]) and weekly["period_quality"]["current_period_excluded"]
+    assert len(chart["chart_weeks"])==weekly["period_quality"]["completed"]
+    print("CALENDAR CHART PASS: daily observed vs reviewed week/month, leap date, explicit holiday, missing session, same scoped research bars",flush=True)
+    from gb_backend.database.pg_index_minutes import research_calendar_periods, EPOCH
+    with ingest.transaction() as c:
+        sql=text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
+              SELECT 'SEN',:source,:base+m,100,115,90,110,0 FROM generate_series(555,:last) m""")
+        for row in sessions:
+            if row["status"]!="open":continue
+            key=date.fromisoformat(row["trade_day"])
+            base=(key-EPOCH).days*1440
+            c.execute(sql,dict(source="legacy_gb_spot",base=base,last=928 if key==date(2024,3,18) else 929))
+            if key==date(2024,3,18):
+                c.execute(sql,dict(source="upstox_spot",base=base,last=929))
+    today=date(2024,4,1)
+    reader=pools["reader"]
+    monthly=research_calendar_periods(reader,"SEN","monthly",20,today)
+    assert monthly["source"]=="legacy_gb_spot" and monthly["chart_periods"]==monthly["bars"]
+    assert [b["period_start"] for b in monthly["bars"]]==["2024-02-01"] and monthly["bars"][0]["source_bars"]==20
+    assert monthly["period_quality"]["rejected_day_counts"]["minute_grid_incomplete"]==1
+    assert monthly["technical"]["bar_count"]==1 and monthly["bars"][0]["fetched_at"] is None
+    daily=research_calendar_periods(reader,"SEN","daily",60,today)
+    assert all(b["source_bars"]==375 and b["expected_minutes"]==375 and b["fetched_at"] is None for b in daily["chart_periods"])
+    assert "2024-03-18" not in [b["day"] for b in daily["chart_periods"]]
+    assert daily["bars"][0]["day"]=="2024-03-19" and daily["as_of"]=="2024-03-29"
+    route="/api/workspace/research"
+    result=client.post(route,json=dict(symbol="SEN",exchange="INDEX",timeframe="monthly",window=20))
+    assert result.status_code==200 and not result.json()["live"] and not result.json()["execution_eligible"],result.text
+    assert client.post(route,json=dict(symbol="OPT:123",exchange="INDEX",timeframe="monthly",window=20)).status_code==400
+    print("INDEX CALENDAR CHART PASS: 375 exact legacy source minutes, no alternate fill, read-only and honest acquisition clock",flush=True)

@@ -167,6 +167,36 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
+    def backtest_saved_strategy(self,token,b,*,coverage_only=False):
+        """Only days within the exact saved revision's verified archive window."""
+        from ..strategy.revision_review import owned_revision
+        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        keys={"strategy_id","snapshot_hash"}
+        required=keys if coverage_only else keys|{"days","coverage_token"}
+        if not isinstance(b,dict) or set(b)!=required:
+            raise ValueError("invalid saved backtest scope")
+        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+                or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
+            raise ValueError("invalid saved backtest duration")
+        with self.workspace(token) as (c,owner):
+            saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+        if self.market_reader is None:raise Denied("market_service_unavailable")
+        coverage=saved_backtest_availability(self.market_reader,saved)
+        if coverage_only:
+            result=coverage
+        else:
+            if coverage["state"]!="verified":raise Denied("archive_coverage_unavailable")
+            if b["days"]>coverage["max_days"]:raise Denied("backtest_duration_exceeds_archive")
+            if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
+            scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
+                       last=coverage["through_date"])
+            result=run_saved_backtest(self.market_reader,saved,scope)
+        with self.workspace(token) as (c,principal):
+            if principal!=owner:raise Denied("not_found")
+            owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
+        return result
+
+
     def paper_strategy_templates(self,token):
         from pg_paper_start import templates
         from gb_backend.execution.live_dispatch import live_runtime_available
@@ -295,10 +325,44 @@ class TradingMixin:
 
 
     def bound_paper_chart(self,token,b):
+        """Return an exact historical run projection; never resolve today's route."""
         from pg_paper_checkpoints import read_chart
+        run_id=uid(b["run_id"])
         with self.workspace(token) as (c,owner):
-            return read_chart(c,owner,uid(b["run_id"]))
+            chart=read_chart(c,owner,run_id)
+            route=chart.get("route_binding")
+            mode=chart.get("execution_mode")
+            if (chart.get("run_id")!=str(run_id) or mode not in ("paper","live")
+                    or not isinstance(route,dict) or route.get("source_role") not in ("primary","backup")):
+                raise Denied("stale_or_missing")
+            role=route["source_role"]
+            account=route.get("data_account_id" if role=="primary" else "backup_account_id")
+            execution=route.get("execution_account_id")
+            try:
+                data_id=str(uid(account))
+                execution_id=str(uid(execution))
+            except (TypeError,ValueError,AttributeError,Denied):
+                raise Denied("stale_or_missing") from None
+            if mode=="live":
+                evidence=chart.get("execution_evidence")
+                if (not isinstance(evidence,dict) or evidence.get("account_id")!=execution_id):
+                    raise Denied("stale_or_missing")
+            return {**chart,"data_account_id":data_id,"execution_account_id":execution_id,
+                    "markers_simulated":mode=="paper","execution_eligible":False,
+                    "live_orders_enabled":False}
 
+
+    def lab_execution_quality(self,token,body):
+        from gb_backend.ai.market_workbench import execution_quality
+        from pg_paper_checkpoints import read_chart
+        from .run_diagnostics import read_owner_execution_timing
+        run_id=uid(body["run_id"])
+        with self.workspace(token) as (c,owner):
+            chart=read_chart(c,owner,run_id)
+            timing=(read_owner_execution_timing(c,owner,run_id,chart["execution_evidence"],
+                                                 review_checkpoint=chart.get("server_review"))
+                    if chart["execution_mode"]=="live" else None)
+        return execution_quality(chart,body["reference_prices"],timing_receipt=timing)
 
     def bound_paper_run(self,token,run_id):
         from pg_paper_checkpoints import read_run

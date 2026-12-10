@@ -57,8 +57,18 @@ def create_private(path,data):
         finally:tmp.unlink(missing_ok=True)
     finally:os.close(dfd)
 
+def _unique_json(pairs):
+    out={}
+    for k,v in pairs:
+        if k in out:raise ValueError("Duplicate vault field")
+        out[k]=v
+    return out
+
+def _reject_constant(value):
+    raise ValueError("Invalid vault number")
+
 def _aad(scope):
-    if not isinstance(scope,str) or not 1<=len(scope)<=256:raise ValueError("Invalid vault scope")
+    if not isinstance(scope,str) or not 1<=len(scope)<=256 or any(ord(c)<32 for c in scope):raise ValueError("Invalid vault scope")
     return b"greenbull:vault:v1:"+scope.encode("utf-8")
 
 def seal(key,scope,value):
@@ -73,14 +83,14 @@ def unseal(key,scope,envelope):
     if not isinstance(key,bytes) or len(key)!=32:raise ValueError("AES-256 key required")
     if not isinstance(envelope,bytes) or len(envelope)>MAX_FILE:raise ValueError("Invalid vault envelope")
     try:
-        obj=json.loads(envelope)
+        obj=json.loads(envelope,object_pairs_hook=_unique_json,parse_constant=_reject_constant)
         if type(obj.get("v")) is not int or obj["v"]!=1 or obj["alg"]!="AES-256-GCM" or set(obj)!={"v","alg","nonce","ciphertext"}:
             raise ValueError("Unsupported envelope")
         nonce=base64.b64decode(obj["nonce"],validate=True)
         cipher=base64.b64decode(obj["ciphertext"],validate=True)
         if len(nonce)!=12 or len(cipher)<16:raise ValueError("Invalid envelope")
-        return json.loads(AESGCM(key).decrypt(nonce,cipher,_aad(scope)))
-    except (InvalidTag,ValueError,TypeError,KeyError,AttributeError) as exc:
+        return json.loads(AESGCM(key).decrypt(nonce,cipher,_aad(scope)),object_pairs_hook=_unique_json,parse_constant=_reject_constant)
+    except (InvalidTag,ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc:
         raise ValueError("Vault authentication or format failed") from None
 
 class LocalVault:
@@ -101,3 +111,11 @@ class LocalVault:
         create_private(self.data_path,seal(self._key,"postgres-runtime",value))
     def load(self):
         return unseal(self._key,"postgres-runtime",read_private(self.data_path))
+
+    def verify_backup(self,directory):
+        """Read and authenticate an existing private backup without writing either vault."""
+        import hmac
+        backup=LocalVault(directory)
+        if not hmac.compare_digest(self._key,backup._key):raise ValueError("Backup key mismatch")
+        if self.load()!=backup.load():raise ValueError("Backup contents differ")
+        return True

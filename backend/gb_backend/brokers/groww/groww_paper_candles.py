@@ -18,7 +18,7 @@ def bounds(now):
     return start, end
 
 
-def normalize(body, start, end, *, segment):
+def normalize(body, start, end, *, segment, include_oi=False):
     if segment not in ('CASH', 'FNO'):
         raise ValueError('invalid_segment')
     if not isinstance(body, dict) or type(body.get('interval_in_minutes')) is not int or body['interval_in_minutes'] != 1:
@@ -53,7 +53,15 @@ def normalize(body, start, end, *, segment):
         if stamp == end:
             continue  # API may include the requested boundary candle; not completed.
         minute = (stamp - EPOCH) // timedelta(minutes=1)
-        result.append((minute, float(o), float(h), float(l), float(c), volume))
+        normalized=(minute, float(o), float(h), float(l), float(c), volume)
+        if include_oi:
+            # Groww historical/backtesting candle column seven is FNO open
+            # interest; six-column or null observations stay unavailable.
+            oi=row[6] if len(row)==7 and segment=='FNO' else None
+            if oi is not None and (type(oi) is not int or not 0<=oi<=10**15):
+                raise ValueError('invalid_open_interest')
+            normalized=(*normalized,oi)
+        result.append(normalized)
     expected = (end-start) // timedelta(minutes=1)
     return {'rows': result, 'expected_minutes': expected, 'missing_minutes': expected-len(result),
             'execution_eligible': False, 'continuity_verified': False}
@@ -75,7 +83,7 @@ def _request_bounds(exchange,segment,groww_symbol,now):
     return bounds(now)
 
 
-def _fetch_verified(session, token, *, exchange, segment, groww_symbol, now):
+def _fetch_verified(session, token, *, exchange, segment, groww_symbol, now, include_oi=False):
     """Internal transport only; caller must establish the account for this sample."""
     from groww_readonly import payload
     start,end = _request_bounds(exchange,segment,groww_symbol,now)
@@ -84,4 +92,4 @@ def _fetch_verified(session, token, *, exchange, segment, groww_symbol, now):
         'exchange':exchange,'segment':segment,'groww_symbol':groww_symbol,
         'start_time':start.strftime('%Y-%m-%d %H:%M:%S'),
         'end_time':end.strftime('%Y-%m-%d %H:%M:%S'),'candle_interval':'1minute'})
-    return normalize(data,start,end,segment=segment)
+    return normalize(data,start,end,segment=segment,include_oi=include_oi)

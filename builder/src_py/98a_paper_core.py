@@ -37,7 +37,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now, *, closed=()):
+def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -57,7 +57,9 @@ def paper_eval(D, settings, now, *, closed=()):
                 if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
                     ci=trade["case_index"]
                     prior[ci]=prior.get(ci,0)+trade["net"]
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
+            audit=({"closed_rule_observations":closed_rule_observations}
+                   if closed_rule_observations is not None else {})
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -117,7 +119,12 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
+    # Only a PostgreSQL-owned saved Paper worker may carry an observation out
+    # of the engine. Legacy/replay sessions are not evidence for a live chart.
+    receipt=([] if "_checkpoint_store" in sess and getattr(D,"_strict_paper",False) is True
+             and sess["settings"]["general"]["chart"]=="spot" else None)
+    audit={"closed_rule_observations":receipt} if receipt is not None else {}
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"],**audit)
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
@@ -128,6 +135,10 @@ def paper_tick(sess, D, now):
     dpnl = float(sum(t["net"] for t in today))
     with PLOCK:
         sess["now"] = int(now)
+        if receipt is not None:
+            sess["_closed_builder_entry_rules"]=receipt
+        else:
+            sess.pop("_closed_builder_entry_rules",None)
         sess["day"] = day_str(day)
         sess["today"] = [t for t in today]
         sess["open"] = next((t for t in today if t["open"]), None)
@@ -161,16 +172,27 @@ def tg_send(sess_or_cfg, text):
 
 
 def paper_kill_finish(sess, today, why):
-    """Kill-Switch: খোলা ট্রেড বর্তমান MTM-এ বন্ধ ধরে সেশন থামানো"""
+    """Stop model evaluation without inventing fills from a last mark.
+
+    A loss limit or lost feed is a stop request, not exit-price evidence.
+    Preserve unresolved paper positions and already observed closed trades.
+    """
     with PLOCK:
-        for t in today:
-            if t["open"]:
-                t["open"] = False
-                t["reason"] = "Kill-Switch"
+        unresolved = [t for t in today if t["open"]]
         sess["killed"] = True
         sess["kill_why"] = why
-    paper_event(sess, sess.get("now", 0), "KILL", "⛔ Kill-Switch: %s — সব ট্রেড বন্ধ, সেশন থামল" % why)
-    paper_finalize_day(sess, today)
+        if unresolved:
+            sess.update(status="interrupted", today=list(today), open=unresolved[0],
+                        msg="Paper stop requested; open model position retained for review",
+                        stop_disposition="unresolved_model_position")
+        else:
+            sess["stop_disposition"] = "no_open_model_position"
+    paper_event(sess, sess.get("now", 0), "KILL",
+                "Paper stop: %s — %s" % (why, sess["stop_disposition"]))
+    if not unresolved:
+        paper_finalize_day(sess, today)
+    elif "_slot" not in sess:
+        paper_save(sess)
     sess.get("_slot", PAPER)["stop"] = True
 
 

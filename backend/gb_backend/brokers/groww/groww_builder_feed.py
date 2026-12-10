@@ -5,7 +5,7 @@ No orders, central sharing, secret persistence or automatic account substitution
 """
 from datetime import datetime, timedelta, timezone
 from contextlib import nullcontext
-from threading import Lock
+from threading import Lock, RLock
 from collections import OrderedDict
 from hashlib import sha256
 import hmac
@@ -51,7 +51,8 @@ class PaperMinuteCache:
         with self.lock:
             item=self.rows.get(key)
             if item is None:return None
-            if self.clock()-item[0]>=self.ttl:
+            age=self.clock()-item[0]
+            if not 0<=age<self.ttl:
                 self.rows.pop(key,None)
                 return None
             self.rows.move_to_end(key)
@@ -80,7 +81,7 @@ class GrowwPaperFeed:
         if (minute_cache is None)!=(cache_scope is None):
             raise ValueError('private cache scope required')
         self.minute_cache,self.cache_scope=minute_cache,cache_scope
-        self.lock = Lock()
+        self.lock = RLock()
         self.now = None
         self._sample_digest = None
         self._sample_verified = False
@@ -113,6 +114,11 @@ class GrowwPaperFeed:
             if self.now is not None and now < self.now:
                 raise ValueError('Groww paper minute moved backwards')
             if now != self.now:
+                if self.now is not None and now.date()!=self.now.date():
+                    self.mapping = None
+                    self.catalog = None
+                    self.catalog_day = None
+                    self.exchange = None
                 self.now = now
                 self._sample_digest = None
                 self._sample_verified = False
@@ -134,6 +140,12 @@ class GrowwPaperFeed:
             return parse(download(session))[0]
 
     def contracts(self, key, *, min_dte=0, expiry_count=1):
+        # Select identities under the same lock as a candle sample; never
+        # mix an old symbol with the newly selected exchange or minute.
+        with self.lock:
+            return self._select_contracts(key,min_dte=min_dte,expiry_count=expiry_count)
+
+    def _select_contracts(self,key,*,min_dte,expiry_count):
         # Failed selection must not leave old contracts eligible for reads.
         self.mapping = None
         if key not in INDEX_KEYS:
@@ -166,9 +178,9 @@ class GrowwPaperFeed:
                      'instrument_key':o['groww_symbol'],'lot_size':o['lot_size']} for o in options]
 
     def _read(self, segment, symbol):
-        if self.mapping is None:
-            raise ValueError('Groww contract mapping required')
         with self.lock, self.transport_guard():
+            if self.mapping is None or self.now is None or self.catalog_day!=self.now.date():
+                raise ValueError('Groww contract mapping required for current session')
             token,ucc=self._sample_credential()
             cache_key=(self.cache_scope,self._sample_digest,ucc,self.now,self.exchange,segment,symbol)
             if self.minute_cache is not None and self.candle_reader is None:
@@ -213,20 +225,23 @@ class GrowwPaperFeed:
             return 200,rows
 
     def spot_identity(self):
-        if self.mapping is None or self.catalog is None:raise ValueError("Groww spot mapping required")
-        row=self.catalog.get(self.mapping["spot_groww_symbol"])
-        if row is None or row["segment"]!="CASH" or row["instrument_type"]!="INDEX":
-            raise ValueError("Groww index identity unavailable")
-        return {k:row[k] for k in ("exchange","segment","exchange_token","trading_symbol","groww_symbol")}
+        with self.lock:
+            if self.mapping is None or self.catalog is None:raise ValueError("Groww spot mapping required")
+            row=self.catalog.get(self.mapping["spot_groww_symbol"])
+            if row is None or row["segment"]!="CASH" or row["instrument_type"]!="INDEX":
+                raise ValueError("Groww index identity unavailable")
+            return {k:row[k] for k in ("exchange","segment","exchange_token","trading_symbol","groww_symbol")}
 
     def spot_today(self,key):
-        if key not in INDEX_KEYS or INDEX_KEYS[key][0]!=self.exchange or self.mapping is None:
-            raise ValueError('Groww spot mapping mismatch')
-        if self.mapping['spot_groww_symbol'] != self.exchange+'-'+INDEX_KEYS[key][1]:
-            raise ValueError('Groww spot symbol mismatch')
-        return self._read('CASH',self.mapping['spot_groww_symbol'])
+        with self.lock:
+            if key not in INDEX_KEYS or INDEX_KEYS[key][0]!=self.exchange or self.mapping is None:
+                raise ValueError('Groww spot mapping mismatch')
+            if self.mapping['spot_groww_symbol'] != self.exchange+'-'+INDEX_KEYS[key][1]:
+                raise ValueError('Groww spot symbol mismatch')
+            return self._read('CASH',self.mapping['spot_groww_symbol'])
 
     def option_today(self,key):
-        if self.mapping is None or key not in {o['groww_symbol'] for o in self.mapping['options']}:
-            raise ValueError('Groww option mapping mismatch')
-        return self._read('FNO',key)
+        with self.lock:
+            if self.mapping is None or key not in {o['groww_symbol'] for o in self.mapping['options']}:
+                raise ValueError('Groww option mapping mismatch')
+            return self._read('FNO',key)

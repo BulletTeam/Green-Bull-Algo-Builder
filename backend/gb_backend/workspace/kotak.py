@@ -65,9 +65,11 @@ class KotakMixin:
                     if (after!=owner or current is None or
                         current["canonical_account_id"]!=ucc or bytes(current["envelope"])!=envelope):
                         raise Denied("stale_or_missing")
-                    remaining=self.kotak_sessions.auto_remaining(owner,mid,envelope)
-                    if remaining is not None:
-                        return {"session_retained":True,"remaining_seconds":remaining,"refresh_available":True}
+                    retained=self.kotak_sessions.auto_status(owner,mid,envelope)
+                    if retained is not None:
+                        remaining,verified=retained
+                        return {"session_retained":True,"remaining_seconds":remaining,"refresh_available":True,
+                                "account_independently_verified":verified}
             if mode=="refresh":
                 try:entry=self.kotak_sessions.take(token,mid,owner,envelope)
                 except Denied as exc:
@@ -124,12 +126,16 @@ class KotakMixin:
                         raise Denied("stale_or_missing")
                     if mode=="refresh" and not self.kotak_sessions.valid(token,mid,entry):
                         raise Denied("kotak_session_required")
+                    verified=(entry.account_verified if mode=="refresh" else
+                              report.get("account_independently_verified") is True) and session_ok
                     if mode in ("start","auto") and session_ok:
-                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers,auto=mode=="auto")
+                        self.kotak_sessions.put(token,mid,owner,envelope,base,headers,auto=mode=="auto",
+                                               account_verified=verified)
             except Exception:
                 self.kotak_sessions.discard(owner=owner,account=mid)
                 raise
             if not session_ok:self.kotak_sessions.discard(owner=owner,account=mid)
+            report["account_independently_verified"]=verified
             report["refresh_available"]=mode in ("start","refresh","auto") and session_ok
             report["session_renewed"]=renewed and session_ok
             report["account_id"]=str(mid)

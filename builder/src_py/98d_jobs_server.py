@@ -21,16 +21,76 @@ def run_update(backend_dir, db_dir):
         UPD["running"] = False
 
 
+
+def backtest_job_report(D, raw, src, result):
+    """Replay receipt for a result. Never put workspace paths or auth in exports."""
+    import hashlib
+    normalized = norm_settings(raw, source_interval=D.base)
+
+    # Retain only settings consumed by the engine. The web form's deep
+    # merger preserves extra fields, which are not report inputs.
+    def select(values, schema):
+        return {key: (select(values[key], shape) if isinstance(shape, dict)
+                      and isinstance(values[key], dict) else values[key])
+                for key, shape in schema.items() if key in values}
+
+    settings = select(normalized, {k:v for k,v in default_settings().items() if k!="cases"})
+    settings["cases"] = []
+    case_schema = {k:v for k,v in default_case(1).items() if k not in ("entry","exit","legs")}
+    leg_schema = leg_from_case(default_case(1))
+    for case in normalized["cases"]:
+        kept = select(case, case_schema)
+        for name in ("entry","exit"):
+            kept[name] = [select(row,slot()) for row in case[name]]
+        kept["legs"] = [select(leg,leg_schema) for leg in case["legs"]]
+        settings["cases"].append(kept)
+    settings = clean(settings)
+    raw_settings = json.dumps(settings, ensure_ascii=False, sort_keys=True, separators=(",",":"), allow_nan=False)
+    try:
+        with open(__file__, "rb") as f:
+            engine_sha = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        engine_sha = None
+    m = result.get("meta") or {}
+    return dict(
+        schema_version=1, engine_sha256=engine_sha,
+        settings=settings, settings_sha256=hashlib.sha256(raw_settings.encode("utf-8")).hexdigest(),
+        archive=dict(instrument=src.get("inst") or None, base_minutes=D.base,
+                     dataset_sha256=replay_dataset_digest(D),
+                     coverage=getattr(D,"historical_input",None)),
+        outcome={k:m[k] for k in ("days","from","to","split_date","skipped","warn") if k in m},
+        coverage_certified=False, live_certified=False,
+        limitations=["hash_identifies_loaded_archive_not_embedded_candles",
+                     "no_point_in_time_exchange_universe_attestation",
+                     "historical_fill_model_not_broker_execution"],
+    )
+
+
+_JOB_LOCK = threading.Lock()
+_BACKTEST_JOB_KINDS = {"run","sell","sellprev","portfolio","stress","advise_v4","advise2","advise","multi","sweep"}
+
+
+class BacktestQueueFull(Exception):
+    pass
+
+
 def start_job(kind, payload):
-    # Capture the workspace identity, never silently run a queued mobile
-    # job against a different dataset if another client switches it.
-    job_src=DATA.get("src") or {}
-    expected_data=DATA["D"] if job_src.get("mobile_runtime") else None
-    JOB_N[0] += 1
-    jid = str(JOB_N[0])
-    JOBS[jid] = {"status": "queued", "progress": 0.0}
-    for old in list(JOBS.keys())[:-20]:
-        JOBS.pop(old, None)
+    if kind not in _BACKTEST_JOB_KINDS:
+        raise ValueError("Unknown backtest job")
+    # Reject a workspace switch rather than quietly replaying a different
+    # dataset, even when running outside the mobile deployment.
+    expected_data = DATA["D"]
+    job_src = dict(DATA.get("src") or {})
+    payload = copy.deepcopy(payload)
+    with _JOB_LOCK:
+        while len(JOBS) >= 20:
+            terminal = next((jid for jid,job in JOBS.items() if job["status"] in ("done","error")),None)
+            if terminal is None:
+                raise BacktestQueueFull("Backtest queue is full; retry after jobs finish")
+            JOBS.pop(terminal)
+        JOB_N[0] += 1
+        jid = str(JOB_N[0])
+        JOBS[jid] = {"status": "queued", "progress": 0.0}
 
     def work():
         with RUN_LOCK:
@@ -40,13 +100,16 @@ def start_job(kind, payload):
                 prog = lambda p: JOBS[jid].__setitem__("progress", float(p))
                 if (DATA.get("src") or {}).get("market_only"):
                     raise ValueError("Backtest workspace is not loaded")
-                if expected_data is not None and expected_data is not DATA["D"]:
+                if expected_data is not DATA["D"]:
                     raise ValueError("Workspace changed before job started; rerun")
                 if (DATA.get("src") or {}).get("mobile_runtime") and kind=="multi":
                     raise ValueError("Multi-dataset job requires standard mode")
                 D = DATA["D"]
+                if D is None:
+                    raise ValueError("Backtest workspace is not loaded")
                 if kind == "run":
                     res = backtest(D, payload["settings"], progress=prog)
+                    res["report"] = backtest_job_report(D, payload["settings"], job_src, res)
                     try:
                         a_ = ((res.get("stats") or {}).get("all") or {})
                         LAST_RUN_SUMMARY["txt"] = "ট্রেড %s, নেট %s, উইন%% %s, PF %s, MaxDD%% %s" % (a_.get("n"), a_.get("net"), a_.get("win"), a_.get("pf"), a_.get("dd_pct"))
@@ -66,7 +129,9 @@ def start_job(kind, payload):
                 elif kind == "portfolio":
                     res = portfolio_run(D, payload["settings"], progress=prog)
                 elif kind == "stress":
-                    res = stress_test(D, payload["settings"])
+                    opts = payload.get("opts") or {}
+                    res = (tc_backtest_scenarios(D, payload["settings"], opts["scenarios"], progress=prog)
+                           if "scenarios" in opts else stress_test(D, payload["settings"]))
                 elif kind == "advise_v4":
                     res = advise_v4(D, payload["settings"], payload.get("opts", {}), progress=prog)
                 elif kind == "advise2":
@@ -253,7 +318,12 @@ class BuilderRequestHandler(BaseHTTPRequestHandler):
                     return self._json({"error":"Load a bounded backtest workspace in Data Manager first"},409)
                 if src.get("mobile_runtime") and body.get("kind")=="multi":
                     return self._json({"error":"Multi-dataset job requires standard mode"},409)
-                return self._json({"id": start_job(body["kind"], body)})
+                try:
+                    return self._json({"id": start_job(body.get("kind"), body)})
+                except ValueError as exc:
+                    return self._json({"error":str(exc)},400)
+                except BacktestQueueFull as exc:
+                    return self._json({"error":str(exc)},429)
             if u.path == "/api/update":
                 src = DATA.get("src")
                 bd = DATA.get("backend") or ""
