@@ -22,7 +22,13 @@ def classify_reviewed_gap(calendar, observed, *, unit="minute", provider_empty=F
     if state=="unknown":
         return dict(kind="unknown",unit=unit,expected=None,covered=None,missing_ranges=None,extra_ranges=None)
     if state not in ("open","closed"):raise ValueError("invalid reviewed session status")
-    spans=calendar["spans"] if unit=="minute" else ([[0,1]] if state=="open" else [])
+    reviewed=calendar.get("spans")
+    if (not isinstance(reviewed,(list,tuple)) or len(reviewed)>1440
+            or bool(reviewed)!=(state=="open")):
+        raise ValueError("invalid reviewed session spans")
+    if unit=="session":
+        compare_grid(reviewed,())
+    spans=reviewed if unit=="minute" else ([[0,1]] if state=="open" else [])
     grid=compare_grid(spans,got)
     missing=grid["missing"];extra=grid["extra"];covered=grid["covered"]
     kind=("unexpected" if extra else "closed") if state=="closed" else (
@@ -60,8 +66,8 @@ class ObservationGaps:
                     previous_broker_time_ms=old_stamp, next_broker_time_ms=stamp,
                     unobserved_buckets=missing if stamp >= old_stamp else None,
                     clock_regression=stamp < old_stamp,
-                    start_ms=(old_stamp // self.interval + 1) * self.interval,
-                    end_ms=stamp // self.interval * self.interval,
+                    start_ms=(old_stamp // self.interval + 1) * self.interval if missing else None,
+                    end_ms=stamp // self.interval * self.interval if missing else None,
                     backfill_status='unfilled', backfill_reason='not_requested',
                     backfill_evidence=[])
                 self.items.append(gap)

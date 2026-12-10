@@ -38,6 +38,11 @@ def apply_event_plan(pool, plan, expected_digest, *, check=lambda: None, now=Non
         instrument_id = identities[0]
         _q(c, "SELECT pg_advisory_xact_lock(hashtextextended(:key,573418708))",
            key=str(instrument_id))
+        existing=_q(c,"""SELECT plan_digest FROM gb_market.equity_event_imports
+            WHERE instrument_id=:instrument_id AND captured_at=:captured_at""",
+            instrument_id=instrument_id,captured_at=captured).scalar_one_or_none()
+        if existing is not None and existing!=digest:
+            raise ValueError('conflicting event capture receipt')
         receipt = dict(digest=digest, instrument_id=instrument_id, captured_at=captured,
                        coverage=json.dumps(plan['coverage'], sort_keys=True),
                        observations=len(rows))
@@ -56,6 +61,17 @@ def apply_event_plan(pool, plan, expected_digest, *, check=lambda: None, now=Non
             check()
             batch = json.dumps(rows[offset:offset+100], ensure_ascii=False, allow_nan=False)
             params = dict(instrument_id=instrument_id, rows=batch, digest=digest)
+            # A later receipt may repeat an old acquisition, but never attach
+            # a different original payload to that same source and instant.
+            conflict=_q(c,"""SELECT EXISTS (
+                SELECT 1 FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
+                    dataset text,source text,observed_at timestamptz,raw_payload text)
+                JOIN gb_market.equity_event_observations o
+                  ON o.instrument_id=:instrument_id AND o.dataset=r.dataset
+                  AND o.source=r.source AND o.observed_at=r.observed_at
+                WHERE o.raw_payload IS DISTINCT FROM r.raw_payload
+            )""",instrument_id=instrument_id,rows=batch).scalar_one()
+            if conflict:raise ValueError('conflicting event acquisition payload')
             new_observations += _q(c, """WITH incoming AS (
                 SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(
                     dataset text, source text, category text, date_kind text,

@@ -11,6 +11,12 @@ from kotak_readonly import NeoError,number,secret
 INDICES=(("NSE","NIFTY"),("NSE","BANKNIFTY"),("BSE","SENSEX"))
 
 def normalize(body,exchange,symbol,now):
+    if (not isinstance(body,dict) or exchange not in ("NSE","BSE")
+            or not isinstance(symbol,str) or not 1<=len(symbol)<=128
+            or not isinstance(now,dt.datetime) or now.utcoffset() is None):
+        raise NeoError("invalid_quote_scope")
+    if any(k in body and body[k]!=v for k,v in (("exchange",exchange),("trading_symbol",symbol))):
+        raise NeoError("quote_identity_mismatch")
     px=number(body.get("last_price"),nonnegative=True)
     if Decimal(px)<=0:raise NeoError("invalid_quote_price")
     stamp=body.get("last_trade_time")
@@ -20,7 +26,7 @@ def normalize(body,exchange,symbol,now):
         if 946684800000<=ms<=now.timestamp()*1000:
             observed=dt.datetime.fromtimestamp(ms/1000,dt.timezone.utc).isoformat()
             age=int(now.timestamp()-ms/1000)
-            state="recent_at_fetch" if age<=60 else "stale_at_fetch"
+            state="recent_at_fetch" if now.timestamp()*1000-ms<=60000 else "stale_at_fetch"
     return {"exchange":exchange,"symbol":symbol,"ltp":px,"broker_time":observed,
             "age_seconds_at_fetch":age,"freshness":state}
 
@@ -36,7 +42,8 @@ def attach(session,token,report,clock=lambda:dt.datetime.now(dt.timezone.utc)):
         except NeoError as e:
             errors[symbol]=str(e);blocked=str(e) in FATAL
     report["market_quotes"]={"items":items,"errors":errors,"complete":not errors,
-        "received_at":clock().isoformat(),"source":"groww_rest","live":False,"execution_eligible":False}
+        "received_at":clock().isoformat(),"source":"groww_rest","live":False,"execution_eligible":False,
+        "freshness_complete":not errors and all(x["freshness"]=="recent_at_fetch" for x in items)}
     return report
 
 

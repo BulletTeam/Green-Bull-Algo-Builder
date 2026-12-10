@@ -122,7 +122,7 @@ def number(value,integer=False,nonnegative=False):
         raise NeoError("invalid_number")
     try:n=Decimal(str(value))
     except InvalidOperation:raise NeoError("invalid_number") from None
-    if not n.is_finite() or abs(n)>Decimal("1e15") or (integer and n!=n.to_integral_value()) or (nonnegative and n<0):
+    if not n.is_finite() or abs(n)>Decimal("1e15") or not -18<=n.as_tuple().exponent<=18 or (integer and n!=n.to_integral_value()) or (nonnegative and n<0):
         raise NeoError("invalid_number")
     return int(n) if integer else str(n)
 
@@ -150,6 +150,7 @@ def read_rows(value,kind):
     return data
 
 def normalize(value,kind):
+    if not isinstance(value,dict) or kind not in PATHS:raise NeoError("invalid_report")
     if kind=="limits":
         if value.get("stCode")==1003:
             raise NeoError("authentication_denied")
@@ -184,6 +185,11 @@ def normalize(value,kind):
                 if r.get(field) not in (None,""):
                     item[key]=number(r[field],True,True)
         output.append(item)
+    if kind=="orders" and any(r.get("filled_quantity",0)>r["quantity"] for r in output):
+        raise NeoError("invalid_order_fill_quantity")
+    if kind in ("holdings","positions"):
+        fields=("segment","symbol") if kind=="holdings" else ("segment","symbol","product")
+        if len({tuple(r[k] for k in fields) for r in output})!=len(output):raise NeoError("duplicate_report_scope")
     if kind=="orders" and len({r["order_id"] for r in output})!=len(output):
         raise NeoError("duplicate_order_id")
     return output
@@ -209,12 +215,13 @@ def fetch_reports(session,base,headers):
                 code=response.get("stCode")
                 if type(code) is int and 0<=code<=999999999:
                     reports[kind]["broker_code"]=code
-            if str(e) in ("authentication_denied","rate_limited"):
+            if str(e) in ("authentication_denied","rate_limited","transport_or_response_failure","response_timeout","broker_http_failure"):
                 break
     report={"provider":"kotak","observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),
             "complete":len(reports)==len(PATHS) and all(r["ok"] for r in reports.values()),
             "atomic_snapshot":False,"account_independently_verified":False,
-            "live_orders_enabled":False,"reports":reports}
+            "live_orders_enabled":False,"execution_eligible":False,"reports":reports,
+            "source":"kotak_account_observation","coverage":{k:("reported" if reports.get(k,{}).get("ok") is True else "unavailable" if k in reports else "not_fetched") for k in PATHS}}
     from kotak_reconcile import inspect
     report["reconciliation"]=inspect(report)
     return report

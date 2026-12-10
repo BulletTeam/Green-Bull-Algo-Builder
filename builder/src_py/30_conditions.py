@@ -3,33 +3,35 @@
 # =====================================================================
 
 def eval_slot(S, sl, n):
-    l, r = sl["l"], sl["r"]
-    if l not in S:
-        raise ValueError("অজানা বাম সোর্স: %s" % l)
-    lv = shift_arr(S[l], sl.get("ls", 0))
-    if r == "number":
-        rv = np.full(n, float(sl.get("num", 0)))
-    else:
-        if r not in S:
-            raise ValueError("অজানা ডান সোর্স: %s" % r)
-        rv = shift_arr(S[r], sl.get("rs", 0)) * float(sl.get("mul", 1))
-    op = sl["op"]
-    with np.errstate(invalid="ignore"):
-        if op == "above":
-            return lv > rv
-        if op == "below":
-            return lv < rv
-        lp = shift_arr(lv, 1)
-        if op == "rising":
-            return lv > lp
-        if op == "falling":
-            return lv < lp
-        rp = shift_arr(rv, 1)
-        rp = np.where(np.isnan(rp), rv, rp)     # লেভেল সবে তৈরি হলে (যেমন ORB) আগের মান = বর্তমান ধরা হয়
-        if op == "cross_above":
-            return (lv > rv) & (lp <= rp)
-        if op == "cross_below":
-            return (lv < rv) & (lp >= rp)
+    """Use only observed finite samples; a newly available line cannot cross
+    retrospectively. This evaluator is shared by historical and runtime review.
+    """
+    def series(key, lag):
+        if key not in S:
+            raise ValueError("অজানা কন্ডিশন সোর্স: %s" % key)
+        if type(lag) is not int or lag<0:
+            raise ValueError("Condition shift must be a nonnegative integer")
+        values=np.asarray(S[key],dtype=float)
+        if values.shape!=(n,):
+            raise ValueError("Condition series length mismatch")
+        return shift_arr(values,lag)
+    l,r,op=sl["l"],sl["r"],sl["op"]
+    lv=series(l,sl.get("ls",0))
+    with np.errstate(invalid="ignore",over="ignore"):
+        if op in ("rising","falling"):
+            lp=shift_arr(lv,1)
+            return np.isfinite(lv)&np.isfinite(lp)&(lv>lp if op=="rising" else lv<lp)
+        if r=="number":
+            rv=np.full(n,float(sl.get("num",0)),dtype=float)
+        else:
+            rv=series(r,sl.get("rs",0))*float(sl.get("mul",1))
+        finite=np.isfinite(lv)&np.isfinite(rv)
+        if op=="above":return finite&(lv>rv)
+        if op=="below":return finite&(lv<rv)
+        lp,rp=shift_arr(lv,1),shift_arr(rv,1)
+        known=finite&np.isfinite(lp)&np.isfinite(rp)
+        if op=="cross_above":return known&(lv>rv)&(lp<=rp)
+        if op=="cross_below":return known&(lv<rv)&(lp>=rp)
     raise ValueError("অজানা অপারেটর: %s" % op)
 
 

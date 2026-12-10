@@ -8,6 +8,7 @@ from decimal import Decimal,InvalidOperation,localcontext
 from hashlib import sha256
 import logging
 from threading import Event,Thread
+from time import time_ns
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -18,6 +19,53 @@ WINDOWS=(1,5)
 DEFAULT_WARNING=Decimal("0.75")
 DEFAULT_CRITICAL=Decimal("1.50")
 LOG=logging.getLogger(__name__)
+
+STRESS_MODES=("alert_only","block_new_orders")
+
+
+def stress_gate(policy,evidence):
+    """Shared prospective-entry review; never authority to trade or close."""
+    policy=policy or {}
+    mode=policy.get("mode","alert_only")
+    authorized=policy.get("authorized") is True
+    if mode not in STRESS_MODES:
+        raise ValueError("invalid stress mode")
+    state=evidence if evidence in ("normal","warning","critical") else "unavailable"
+    result=dict(mode=mode,authorized=authorized,state=state,action="none",blockers=[],
+                note="alert_only_default" if mode=="alert_only" else None)
+    if mode=="block_new_orders" and authorized:
+        if state in ("unavailable","critical"):
+            blocker="stress_protection_block" if state=="critical" else "stress_evidence_unavailable"
+            return dict(result,action="block",blockers=[blocker])
+        if state=="warning":
+            return dict(result,action="alert_only",note="warning_does_not_block")
+    if state in ("warning","critical"):
+        return dict(result,action="alert_only",note=result["note"] or "policy_not_authorized")
+    return result
+
+
+def run_stress_evidence(snapshot,*,route,data_account,instrument,now_ms):
+    """Only current, exact run-scoped observations from the selected account.
+
+    A data account may differ from the execution account. Today's observer
+    cannot certify that relationship for protection, so do not transfer stress
+    evidence across accounts, even when both belong to the same owner.
+    """
+    if not isinstance(route,dict):
+        return dict(state="unavailable",reason="unverified_execution_route")
+    role=route.get("source_role")
+    selected={"primary":"data_account_id","backup":"backup_account_id"}.get(role)
+    providers=route.get("providers")
+    if (selected is None or not isinstance(providers,dict) or
+            not data_account or route.get(selected)!=data_account or
+            route.get("execution_account_id")!=data_account or
+            providers.get(selected)!="groww" or providers.get("execution_account_id")!="groww"):
+        return dict(state="unavailable",reason="unverified_execution_route")
+    if (not isinstance(snapshot,dict) or snapshot.get("mode")!="strategy_run_observation" or
+            snapshot.get("execution_eligible") is not False):
+        return dict(state="unavailable",reason="missing_pinned_run_observation")
+    return evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=now_ms)
+
 
 def policy(warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     try:
@@ -32,12 +80,18 @@ def _session(t):
     return (when.date(), when.weekday()<5 and 555<=when.hour*60+when.minute<930)
 
 def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
-    """Compare first observed open to last observed close over 1/5 minute buckets."""
+    """Compare observed excursions from the first open over 1/5 minute buckets."""
     w,c=policy(warning,critical)
     output=dict(state="unavailable",direction=None,severity=None,windows=[],
                 policy="alert_only",warning_pct=str(w),critical_pct=str(c),
-                coverage_verified=False,execution_eligible=False)
-    if not rows:return output
+                coverage_verified=False,execution_eligible=False,
+                coverage=dict(benchmark="unavailable",sector="unavailable",breadth="unavailable",
+                              depth="unavailable",exchange_halt="unavailable",account_exposure="unavailable"),
+                observed_gap=dict(state="unavailable",reason="no_contiguous_same_session_previous_close",
+                                  policy="diagnostic_only",execution_eligible=False))
+    if not isinstance(rows,(list,tuple)):
+        return dict(output,reason="invalid_observations")
+    if not rows:return dict(output,reason="missing_observations")
     valid=[]
     try:
         for r in rows[-5:]:
@@ -46,7 +100,7 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
             if valid and t<=valid[-1][0]:raise ValueError()
             o,h,l,p=(Decimal(str(r[k])) for k in ("open","high","low","close"))
             if not all(x.is_finite() and 0<x<Decimal("1e12") for x in (o,h,l,p)) or not l<=min(o,p)<=max(o,p)<=h:raise ValueError()
-            valid.append((t,o,p))
+            valid.append((t,o,p,h,l))
     except (KeyError,ValueError,TypeError,InvalidOperation,OverflowError,OSError):
         return dict(output,reason="invalid_observations")
     t=valid[-1][0];session,inside=_session(t)
@@ -54,45 +108,123 @@ def evaluate(rows,*,warning=DEFAULT_WARNING,critical=DEFAULT_CRITICAL):
     readings=[]
     with localcontext() as ctx:
         ctx.prec=40
+        # A price discontinuity is not a missing observation. Only compare
+        # consecutive nominal-session buckets; do not infer an overnight gap
+        # or a move across a missing bucket without reviewed session evidence.
+        if len(valid)>=2 and valid[-1][0]-valid[-2][0]==MINUTE and _session(valid[-2][0])==(session,True):
+            previous,current=valid[-2:]
+            gap=100*(current[1]/previous[2]-1)
+            output["observed_gap"]=dict(state="critical" if abs(gap)>=c else "warning" if abs(gap)>=w else "normal",
+                direction="down" if gap<0 else "up" if gap>0 else "flat",return_pct=format(gap,".4f"),
+                previous_ms=previous[0],current_ms=current[0],previous_close=str(previous[2]),current_open=str(current[1]),
+                policy="diagnostic_only",execution_eligible=False)
         for n in WINDOWS:
             bars=valid[-n:]
             if len(bars)!=n or any(_session(r[0])!=(session,True) for r in bars) or any(b[0]-a[0]!=MINUTE for a,b in zip(bars,bars[1:])):
                 output["windows"].append(dict(minutes=n,state="unavailable",reason="insufficient_or_gapped_buckets"))
                 continue
-            change=100*(bars[-1][2]/bars[0][1]-1)
-            severity="critical" if abs(change)>=c else "warning" if abs(change)>=w else "normal"
+            opening=bars[0][1]
+            close_change=100*(bars[-1][2]/opening-1)
+            up=100*(max(r[3] for r in bars)/opening-1)
+            down=100*(min(r[4] for r in bars)/opening-1)
+            def level(value):
+                return "critical" if abs(value)>=c else "warning" if abs(value)>=w else "normal"
+            # Prefer close evidence on a tie; otherwise retain the largest
+            # observed excursion, even if the close has already recovered.
+            change=max((close_change,up,down),key=abs)
+            severity=level(change)
+            kind="close_return" if change==close_change else "observed_excursion"
             row=dict(minutes=n,state=severity,direction="down" if change<0 else "up" if change>0 else "flat",
-                     return_pct=format(change,".4f"),first_ms=bars[0][0],last_ms=t,
-                     first_price=str(bars[0][1]),last_price=str(bars[-1][2]))
+                     return_pct=format(change,".4f"),close_return_pct=format(close_change,".4f"),
+                     up_pct=format(up,".4f"),down_pct=format(down,".4f"),
+                     up_state=level(up),down_state=level(down),trigger_kind=kind,
+                     first_ms=bars[0][0],last_ms=t,first_price=str(opening),last_price=str(bars[-1][2]))
             readings.append((change,row));output["windows"].append(row)
     if not readings:return output
     change,row=max(readings,key=lambda pair:abs(pair[0]))
     return dict(output,state=row["state"],severity=row["state"],direction=row["direction"],
-                return_pct=row["return_pct"],minutes=row["minutes"],last_ms=t)
+                return_pct=row["return_pct"],close_return_pct=row["close_return_pct"],
+                trigger_kind=row["trigger_kind"],minutes=row["minutes"],last_ms=t)
 
-def evaluate_snapshot(snapshot,**kwargs):
+def evaluate_snapshot(snapshot,*,expected_instrument=None,now_ms=None,**kwargs):
+    """Check chart identity and, for live callers, the current minute bucket.
+
+    A bucket timestamp is not a tick timestamp; the chart service separately
+    checks the latest broker observation age before returning the snapshot.
+    """
+    def unavailable(reason):
+        return dict(evaluate([],**kwargs),reason=reason)
     if not isinstance(snapshot,dict) or snapshot.get("state")!="receiving" or snapshot.get("interval_seconds")!=60:
-        return dict(evaluate([],**kwargs),reason="inactive_or_non_minute_feed")
+        return unavailable("inactive_or_non_minute_feed")
     chart=snapshot.get("chart")
-    if not chart or not chart.get("current"):
-        return dict(evaluate([],**kwargs),reason="stale_or_missing_observation")
-    rows=[*chart.get("closed",[])[-4:],chart["current"]]
+    if not isinstance(chart,dict) or not chart.get("current"):
+        return unavailable("stale_or_missing_observation")
+    closed=chart.get("closed",[])
+    if not isinstance(closed,list) or not isinstance(chart["current"],dict):
+        return unavailable("invalid_observations")
+    rows=[*closed[-4:],chart["current"]]
+    if any(not isinstance(b,dict) for b in rows):
+        return unavailable("invalid_observations")
     identity=tuple(rows[-1].get(k) for k in ("source","segment","token"))
     if not all(isinstance(v,str) and v for v in identity) or any(tuple(b.get(k) for k in ("source","segment","token"))!=identity for b in rows):
-        return dict(evaluate([],**kwargs),reason="observation_identity_changed")
+        return unavailable("observation_identity_changed")
     if chart.get("execution_eligible") is not False:
-        return dict(evaluate([],**kwargs),reason="unverified_observation_scope")
-    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart.get("generation"))
+        return unavailable("unverified_observation_scope")
+    if expected_instrument is not None:
+        if not isinstance(expected_instrument,(tuple,list)) or len(expected_instrument)!=3:
+            return unavailable("invalid_expected_instrument")
+        ex,seg,token=expected_instrument
+        if ex not in ("NSE","BSE") or seg not in ("CASH","FNO") or not isinstance(token,str) or not token:
+            return unavailable("invalid_expected_instrument")
+        if snapshot.get("instrument")!=list(expected_instrument) or identity[1:]!=(ex.lower()+("_cm" if seg=="CASH" else "_fo"),token):
+            return unavailable("observation_instrument_mismatch")
+    if now_ms is not None:
+        stamp=rows[-1].get("start_ms")
+        if type(now_ms) is not int or type(stamp) is not int or not 946684800000<=now_ms<=4102444800000:
+            return unavailable("invalid_observation_clock")
+        if stamp>now_ms+2000 or now_ms-stamp>=MINUTE+2000:
+            return unavailable("stale_or_future_bucket")
+    return dict(evaluate(rows,**kwargs),source="authorized_observed_price",generation=chart.get("generation"),
+                observation_source=identity[0],observation_segment=identity[1],observation_token=identity[2],
+                scope="instrument_observation")
+
+def additional_alerts(evidence):
+    """Supplement the primary excursion without authorizing execution."""
+    if evidence.get("state") not in ("normal","warning","critical"):
+        return []
+    best={}
+    for window in evidence.get("windows",[]):
+        for direction in ("up","down"):
+            state=window.get(direction+"_state")
+            if state not in ("warning","critical"):continue
+            item=dict(kind="observed_excursion",direction=direction,state=state,
+                      return_pct=window[direction+"_pct"],last_ms=window["last_ms"],
+                      minutes=window["minutes"])
+            previous=best.get(direction)
+            if previous is None or abs(Decimal(item["return_pct"]))>abs(Decimal(previous["return_pct"])):
+                best[direction]=item
+    primary=evidence.get("direction")
+    alerts=[v for k,v in best.items() if k!=primary or v["state"]!=evidence.get("state")]
+    gap=evidence.get("observed_gap",{})
+    if gap.get("state") in ("warning","critical"):
+        alerts.append(dict(kind="observed_opening_gap",direction=gap["direction"],
+                           state=gap["state"],return_pct=gap["return_pct"],
+                           last_ms=gap["current_ms"],minutes=1))
+    return alerts
+
 
 def replay(rows,**kwargs):
     """Bounded archive replay. Never use it to announce a current crash."""
-    samples=list(rows[-480:]);events=[];counts={"normal":0,"warning":0,"critical":0,"unavailable":0}
+    if not isinstance(rows,(list,tuple)):
+        raise ValueError("invalid replay observations")
+    samples=list(rows[-480:]);events=[];diagnostics=[];counts={"normal":0,"warning":0,"critical":0,"unavailable":0}
     for i in range(len(samples)):
         r=evaluate(samples[max(0,i-4):i+1],**kwargs)
         counts[r["state"]]+=1
+        diagnostics.extend(additional_alerts(r))
         if r["state"] in ("warning","critical"):
             events.append({k:r[k] for k in ("state","direction","return_pct","minutes","last_ms")})
-    return dict(samples=len(samples),counts=counts,events=events[-50:],live=False,
+    return dict(samples=len(samples),counts=counts,events=events[-50:],diagnostic_events=diagnostics[-50:],live=False,
                 coverage_verified=False,execution_eligible=False,policy="historical_replay_only")
 
 class StressObserver:
@@ -118,17 +250,26 @@ class StressObserver:
             if row is None:return
             if self.auth.groww_sessions.revision(bytes(row["groww_session"] or row["envelope"]))!=revision:return
             snapshot=sessions.snapshot(key,revision,expected=lease)
-            evidence=evaluate_snapshot(snapshot,warning=self.warning,critical=self.critical)
-            if evidence["state"] not in ("warning","critical"):return
-            bucket=evidence["last_ms"]//300000
+            evidence=evaluate_snapshot(snapshot,expected_instrument=instrument,now_ms=time_ns()//1000000,
+                                       warning=self.warning,critical=self.critical)
+            if evidence["state"] not in ("normal","warning","critical"):return
             scope=sha256(repr((key.owner,key.account,instrument,revision)).encode()).hexdigest()
-            eid="stress:"+scope+":"+str(bucket)+":"+evidence["direction"]+":"+evidence["state"]
-            label=" ".join(instrument)
-            msg=("Observed "+label+" "+evidence["direction"]+" price stress: "+evidence["return_pct"]+
-                 "% / "+str(evidence["minutes"])+" minute bucket(s). Groww diagnostic; alert only, incomplete observations.")
-            c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
-                VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
-                dict(u=key.owner,e=eid,s=evidence["state"],m=msg))
+            alerts=additional_alerts(evidence)
+            if evidence["state"] in ("warning","critical"):
+                alerts.insert(0,dict(kind="primary",**{k:evidence[k] for k in
+                    ("direction","state","return_pct","minutes","last_ms")}))
+            for alert in alerts:
+                bucket=alert["last_ms"]//300000
+                prefix="stress:" if alert["kind"]=="primary" else "stress_diagnostic:"+alert["kind"]+":"
+                eid=prefix+scope+":"+str(bucket)+":"+alert["direction"]+":"+alert["state"]
+                threshold=evidence["critical_pct"] if alert["state"]=="critical" else evidence["warning_pct"]
+                msg=("Observed "+" ".join(instrument)+" "+alert["direction"]+" "+alert["kind"]+": "+
+                     alert["return_pct"]+"% / "+str(alert["minutes"])+" minute bucket(s); threshold "+
+                     threshold+"%; observation "+str(alert["last_ms"])+" ms UTC. Groww diagnostic; "+
+                     "alert only, market-wide and account exposure unverified.")
+                c.execute(text("""INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    VALUES(:u,:e,'market',:s,'informational',:m) ON CONFLICT DO NOTHING"""),
+                    dict(u=key.owner,e=eid,s=alert["state"],m=msg))
 
     def _loop(self):
         while not self.stop.is_set():

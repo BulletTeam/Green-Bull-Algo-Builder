@@ -92,4 +92,22 @@ class Tests(unittest.TestCase):
         self.assertTrue(engine.stop(key,REV));self.assertTrue(closed.is_set());self.assertIsNone(chart())
         sdk.emit(T+1000,120)
 
+
+    def test_provider_age_cannot_be_extended_by_the_queue(self):
+        wall=[T+1900];clock=[1000000000]
+        b=GrowwCallbackInbox(INSTR,wall_clock=lambda:wall[0],clock=lambda:clock[0])
+        self.addCleanup(b.close)
+        sdk=SDK();b.subscribe(sdk);sdk.emit(T,100)
+        wall[0]+=101;clock[0]+=101000000
+        with self.assertRaisesRegex(RuntimeError,'stale_batch'):b.take(Event())
+        self.assertEqual(len(b.pending),0)
+
+    def test_provider_clock_rollback_rejects_queued_snapshot(self):
+        wall=[T+1]
+        b=GrowwCallbackInbox(INSTR,wall_clock=lambda:wall[0])
+        self.addCleanup(b.close)
+        sdk=SDK();b.subscribe(sdk);sdk.emit(T,100)
+        wall[0]=T-1
+        with self.assertRaisesRegex(RuntimeError,'stale_batch'):b.take(Event())
+
 if __name__=='__main__':unittest.main()

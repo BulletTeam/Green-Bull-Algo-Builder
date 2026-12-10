@@ -2,7 +2,8 @@
 
 A reviewed calendar defines the expected grid. Missing calendars or listing
 status are unknown, not automatically weekends or missing data. This module
-does not repair, synthesize, delete, trade or fetch provider data.
+does not repair, synthesize, delete, trade or fetch provider data directly.
+The separate owner-gated controller requests the existing scheduler only.
 """
 from datetime import date,datetime,timedelta,timezone
 from collections import Counter
@@ -10,6 +11,14 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 import uuid
 import re
+import fcntl
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
 from sqlalchemy import text
 from gb_backend.market_data.chart_sessions import reviewed_calendar_day
 from gb_backend.market_data.observation_gaps import classify_reviewed_gap
@@ -296,6 +305,203 @@ def inspect(pool,body):
     return dict(report,evidence_sha256=digest(report))
 
 
+def sync_observation_summary(receipts,now):
+    """Bounded receipt-window evidence, not full history, provider health or uptime."""
+    if not isinstance(now,datetime) or now.utcoffset() is None:
+        raise ValueError("aware observation time required")
+    latest={}
+    for row in receipts:
+        dataset=row["dataset"]
+        if dataset not in latest:latest[dataset]=row
+    items=[]
+    for dataset,row in sorted(latest.items()):
+        finished=row["finished_at"]
+        age=(now-finished).total_seconds() if isinstance(finished,datetime) and finished.utcoffset() is not None else None
+        items.append(dict(dataset=dataset,last_state=row["state"],
+            age_seconds=int(age) if age is not None and age>=0 else None,
+            freshness="unknown" if age is None or age<0 else "receipt_age_only",
+            source="stored_sync_receipt",health_verified=False))
+    return dict(scope="latest_30_receipts",items=items,complete=False,
+                state="observed" if items else "unavailable",execution_eligible=False)
+
+
+# Keep these file names and the worker argv in sync with central_sync.py.
+_SYNC_PAUSE=".central_sync.pause"
+_ARCHIVE_PAUSE=".pg_archive_sync.pause"
+_ARCHIVE_ENABLED=".pg_archive_sync.enabled"
+_SYNC_LOCK=".central_sync.lock"
+_LEGACY_LOCK=".market_sync.lock"
+_CONTROL_LOCK=".central_sync.control.lock"
+_LAUNCH_LOCK=".central_sync.api-launch.lock"
+_SYNC_RESERVE_BYTES=5_000_000_000
+
+
+def _sync_home(home):
+    if home is None:
+        from central_sync import HOME
+        home=HOME
+    home=Path(home).resolve(strict=True)
+    info=home.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o022:
+        raise OSError("unsafe scheduler directory")
+    return home
+
+
+def _safe_sync_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+            or info.st_nlink!=1 or info.st_mode&0o022):
+        raise OSError("unsafe scheduler state")
+
+
+def _sync_present(path):
+    try:
+        _safe_sync_file(path.lstat())
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _sync_fd(path,create=False):
+    flags=os.O_NOFOLLOW|os.O_CLOEXEC|(os.O_RDWR|os.O_CREAT if create else os.O_RDONLY)
+    fd=os.open(path,flags,0o600)
+    try:
+        _safe_sync_file(os.fstat(fd))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _sync_locked(path):
+    try:
+        fd=_sync_fd(path)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+    finally:
+        os.close(fd)
+
+
+def _set_sync_pause(flag):
+    try:
+        fd=os.open(flag,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    except FileExistsError:
+        _sync_present(flag)
+    else:
+        os.close(fd)
+
+
+def _observed_sync_status(home):
+    paused=_sync_present(home/_SYNC_PAUSE)
+    running=_sync_locked(home/_SYNC_LOCK)
+    launching=_sync_locked(home/_LAUNCH_LOCK)
+    legacy=_sync_locked(home/_LEGACY_LOCK)
+    archive_paused=_sync_present(home/_ARCHIVE_PAUSE)
+    archive_enabled=_sync_present(home/_ARCHIVE_ENABLED)
+    state="paused" if paused else "active" if running else "starting" if launching else "idle"
+    return dict(state=state,paused=paused,running=running,launching=launching,
+                legacy_running=legacy,archive_paused=archive_paused,archive_enabled=archive_enabled,
+                provider_verified=False,live=False)
+
+
+def scheduler_status(home=None):
+    """Inspection without creating lock files or launching a provider process."""
+    try:
+        return _observed_sync_status(_sync_home(home))
+    except (OSError,RuntimeError):
+        return dict(state="unavailable",reason="scheduler_state_unavailable",
+                    provider_verified=False,live=False)
+
+
+def _run_scheduler(home):
+    from central_sync import ROOT
+    script=ROOT/"central_sync.py"
+    if not script.is_file():
+        raise ValueError("scheduler_start_unavailable")
+    lease=_sync_fd(home/_LAUNCH_LOCK,True)
+    try:
+        try:
+            fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        # The child inherits the same open file description. It keeps this
+        # lease until exit, including the interval before its canonical lock.
+        # Only the fixed scheduler command can be run; request data is not argv.
+        try:
+            child=subprocess.Popen([sys.executable,str(script),"loop"],cwd=str(ROOT),
+                env=dict(os.environ,GB_HOME=str(home)),pass_fds=(lease,),
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,start_new_session=True)
+        except OSError:
+            raise ValueError("scheduler_start_unavailable") from None
+        try:
+            threading.Thread(target=child.wait,daemon=True).start()
+        except RuntimeError:
+            # The child is already running and still has the lease.
+            pass
+        return True
+    finally:
+        # Do not explicitly unlock a lease handed to the child.
+        os.close(lease)
+
+
+def scheduler_control(home,action):
+    """Apply one owner-authorized operation using the canonical scheduler gate."""
+    if action not in ("start","pause","resume"):
+        raise ValueError("invalid_scheduler_action")
+    try:
+        home=_sync_home(home)
+        control=_sync_fd(home/_CONTROL_LOCK,True)
+        try:
+            try:
+                fcntl.flock(control,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("scheduler_busy") from None
+            observed=_observed_sync_status(home)
+            flag=home/_SYNC_PAUSE
+            if action=="pause":
+                _set_sync_pause(flag)
+                outcome="pause_requested"
+            else:
+                was_paused=observed["paused"]
+                if action=="start" and was_paused:
+                    raise ValueError("resume_required")
+                if observed["legacy_running"]:
+                    raise ValueError("legacy_scheduler_running")
+                archive=observed["archive_enabled"]
+                if archive and observed["archive_paused"]:
+                    raise ValueError("archive_paused")
+                volumes=[home]
+                if archive:
+                    volumes.append(Path(os.environ.get("GB_PG_DATA",str(Path.home()/"greenbull-pg/data"))))
+                try:
+                    enough=all(shutil.disk_usage(volume).free>=_SYNC_RESERVE_BYTES for volume in volumes)
+                except OSError:
+                    enough=False
+                if not enough:
+                    raise ValueError("low_storage")
+                try:
+                    if was_paused:flag.unlink()
+                    started=not (observed["running"] or observed["launching"]) and _run_scheduler(home)
+                except Exception:
+                    if was_paused:_set_sync_pause(flag)
+                    raise
+                outcome=("start_requested" if started else
+                         "resume_requested" if action=="resume" else "already_requested")
+            # An accepted host change is still accepted if this follow-up
+            # observation cannot identify the scheduler state.
+            return dict(result=outcome,status=scheduler_status(home))
+        finally:
+            os.close(control)
+    except (OSError,RuntimeError):
+        raise ValueError("scheduler_state_unavailable") from None
+
+
 def overview(pool):
     """Bounded aggregate counts for the existing Admin data center."""
     if pool.service!="reader":raise ValueError("reader service required")
@@ -314,8 +520,17 @@ def overview(pool):
         receipts=q(c,"""SELECT run_id,sequence,dataset,scope - 'checkpoint' AS scope,state,observations,source_digest,error_code,
             started_at,finished_at FROM gb_market.sync_run_receipts
             WHERE scope->>'kind' IS DISTINCT FROM 'daily_request_evidence' ORDER BY finished_at DESC,run_id,sequence LIMIT 30""").mappings().all()
+        observed_at=q(c,"SELECT now()").scalar_one()
     from central_sync import source_health
-    return dict(source_health=source_health(),
+    try:
+        health=source_health()
+    except (OSError,ValueError,TypeError):
+        health=dict(state="unavailable",reason="scheduler_journal_unavailable")
+    return dict(source_health=health,
+                sync_observation=sync_observation_summary(receipts,observed_at),
+                health_scope=dict(database="stored_reader_snapshot",scheduler="local_journal",
+                    execution="unavailable",broker_sessions="unavailable",worker_readiness="unavailable",
+                    ai="unavailable",storage="unavailable",live_feed="unavailable"),
                 reference_batches=[dict(r,last_import=stamp(r["last_import"])) for r in ref],
                 calendars=[dict(r,first=stamp(r["first"]),last=stamp(r["last"])) for r in calendars],
                 latest_catalog_snapshots=[dict(r) for r in latest],

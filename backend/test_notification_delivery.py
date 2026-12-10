@@ -85,7 +85,7 @@ class AndroidDelivery(unittest.TestCase):
         self.assertIn("instanceFollowRedirects = false", SERVICE)
 
     def test_fixed_loopback_https_origin_only(self):
-        self.assertIn('"https://127.0.0.1:8443/api/workspace/notifications/list"', SERVICE)
+        self.assertIn('"https://127.0.0.1:8443/api/workspace/notifications/delivery"', SERVICE)
         self.assertEqual(len(re.findall(r"https?://", SERVICE)), 2)
 
     def test_critical_has_high_importance_channel_and_is_not_deduped_away_by_rate_limit(self):
@@ -94,6 +94,16 @@ class AndroidDelivery(unittest.TestCase):
 
     def test_seen_set_is_bounded(self):
         self.assertIn("takeLast(MAX_SEEN)", SERVICE)
+        self.assertIn("bytes.size() + read > MAX_REPLY", SERVICE)
+        self.assertIn("sessionCookie() != cookie", SERVICE)
+        self.assertNotIn("putString(SEEN, remember(seen, fresh)", SERVICE)
+
+    def test_android_posts_before_receipt_and_persists_scoped_dedupe(self):
+        poll=SERVICE[SERVICE.index("private fun poll()"):SERVICE.index("private fun post(")]
+        self.assertLess(poll.index('request("claim"'),poll.index("post(fresh.size, critical)"))
+        self.assertLess(poll.index("post(fresh.size, critical)"),poll.index(".commit()"))
+        self.assertLess(poll.index(".commit()"),poll.index('request("receipt"'))
+        self.assertIn("prefs.getString(SCOPE, null) == scope", poll)
 
     def test_permission_flow_and_manifest(self):
         for token in ("POST_NOTIFICATIONS", "enableNotifications", "disableNotifications", "notificationState"):
@@ -118,6 +128,8 @@ class DeskWiring(unittest.TestCase):
         for route, method in [("/api/workspace/notifications/preferences", "notice_preferences"),
                               ("/api/workspace/notifications/preferences/save", "save_notice_preference"),
                               ("/api/workspace/notifications/quiet-hours/save", "save_quiet_hours"),
+                              ("/api/workspace/notifications/delivery/claim", "notification_delivery_claim"),
+                              ("/api/workspace/notifications/delivery/receipt", "notification_delivery_receipt"),
                               ("/api/announcements", "announcements"),
                               ("/api/admin/announcements/create", "announcement_create"),
                               ("/api/admin/announcements/withdraw", "announcement_withdraw"),
@@ -130,6 +142,26 @@ class DeskWiring(unittest.TestCase):
         self.assertEqual(self.IDENT.count('if actor["role"]!="owner":raise Denied("forbidden")') >= 1, True)
         self.assertIn("1<=len(message.strip())<=500", self.IDENT)
         self.assertIn("1<=hours<=720", self.IDENT)
+
+    def test_owner_announcement_uses_native_principal_uuid(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        import uuid
+
+        from gb_backend.database import pg_identity
+        identity=object.__new__(pg_identity.PgIdentity)
+        uid=uuid.uuid4()
+        transaction=object()
+        identity.mutate=lambda: nullcontext(transaction)
+        identity.principal=lambda conn,token: {"uid":uid,"role":"owner"}
+        with patch.object(pg_identity,"query") as query:
+            result=identity.announcement_create("disposable-session",{
+                "message":"  Scheduled desk maintenance  ", "severity":"warning", "expires_hours":2})
+        conn,sql=query.call_args.args
+        self.assertIs(conn,transaction)
+        self.assertIn("INSERT INTO gb_identity.announcements",sql)
+        self.assertEqual(query.call_args.kwargs,dict(
+            i=uuid.UUID(result["id"]),u=uid,m="Scheduled desk maintenance",s="warning",h=2))
 
     def test_quiet_hours_validation_rejects_equal_or_out_of_range(self):
         self.assertIn("if start==end:raise ValueError", self.IDENT)
@@ -209,3 +241,87 @@ class ExternalChannels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def exercise_delivery(pools, directory):
+    """Real migrated PG18 + authenticated HTTPS transport with synthetic notices."""
+    from uuid import UUID
+    from sqlalchemy import text
+    from starlette.testclient import TestClient
+    from broker_vault import load_key
+    from desk_identity_api import create_app
+    from pg_identity import PgIdentity
+
+    auth=PgIdentity(pools["identity"],pools["workspace"],pools["account"],load_key(directory),pools["reader"])
+    origin="https://desk.example"
+    app=create_app(None,origin,auth=auth)
+    def client():
+        return TestClient(app,base_url=origin,headers={"Origin":origin})
+    def request(client,path,body,status=200):
+        response=client.post(path,json=body)
+        assert response.status_code==status,(path,response.status_code,response.text)
+        return response.json()
+    password="ci-fixture-password-123"
+    prefix="/api/workspace/notifications"
+    claim=prefix+"/delivery/claim"
+    receipt=prefix+"/delivery/receipt"
+    with client() as admin,client() as a,client() as b,client() as guest:
+        request(admin,"/api/auth/login",dict(username="owner",password=password))
+        for username,person in (("delivery_alice",a),("delivery_bob",b)):
+            invite=request(admin,"/api/admin/invites",dict(username=username,role="trader"),201)["invite"]
+            request(person,"/api/auth/signup",dict(username=username,password=password,invite=invite),201)
+        owner=UUID(request(a,"/api/auth/login",dict(username="delivery_alice",password=password))["uid"])
+        request(b,"/api/auth/login",dict(username="delivery_bob",password=password))
+        request(guest,claim,{},401)
+        request(a,claim,{"owner_id":str(owner)},400)
+
+        with pools["workspace"].workspace(owner) as c:
+            c.execute(text("""INSERT INTO gb_private.notifications
+                (owner_id,event_id,category,severity,execution_mode,message,recorded_at)
+                VALUES(:u,'critical-fixture','system','critical','informational','Private receipt fixture',
+                    clock_timestamp()-interval '1 hour'),
+                (:u,'quiet-fixture','market','info','informational','Not for background delivery',clock_timestamp())
+                ON CONFLICT DO NOTHING"""),dict(u=owner))
+            c.execute(text("""INSERT INTO gb_private.notifications
+                (owner_id,event_id,category,severity,execution_mode,message)
+                SELECT :u,'ordinary-'||n,'order','warning','paper','Private test notice'
+                FROM generate_series(1,9) n"""),dict(u=owner))
+        request(a,prefix+"/preferences/save",dict(category="market",enabled=False))
+        first=request(a,claim,{})
+        items=first["items"]
+        original=next(i for i in items if i["event_id"]=="critical-fixture")
+        reminders=[i for i in items if i["event_id"].startswith("delivery-reminder:")]
+        assert len(reminders)==1 and reminders[0]["severity"]=="critical",items
+        assert len(items)==8 and len([i for i in items if i["severity"]=="warning"])==6,items
+        assert original["attempt"]==1 and set(original)=={"event_id","severity","attempt"}
+        assert request(a,claim,{})["items"]==[]
+        other=request(b,claim,{})
+        assert other["items"]==[] and other["scope"]!=first["scope"]
+        def only(item):
+            return {key:item[key] for key in ("event_id","attempt")}
+        assert request(b,receipt,{"items":[only(original)]})=={"accepted":[]}
+        request(a,receipt,{"items":[dict(event_id="critical-fixture",attempt=True)]},400)
+        request(a,receipt,{"items":[only(original),only(original)]},400)
+        with pools["workspace"].workspace(owner) as c:
+            c.execute(text("""UPDATE gb_private.notifications
+                SET delivery_attempts=7,next_attempt_at=clock_timestamp()-interval '1 second'
+                WHERE event_id='critical-fixture'"""))
+        final=request(a,claim,{})["items"]
+        assert final==[dict(event_id="critical-fixture",severity="critical",attempt=8)],final
+        assert request(a,claim,{})["items"]==[]
+        assert request(a,receipt,{"items":[only(original)]})=={"accepted":[]}
+        assert request(a,receipt,{"items":[only(final[0])]})=={"accepted":["critical-fixture"]}
+        assert request(a,receipt,{"items":[only(final[0])]})=={"accepted":["critical-fixture"]}
+        # Device delivery is not human acknowledgement: only the user action marks read.
+        with pools["workspace"].workspace(owner) as c:
+            state=c.execute(text("""SELECT delivered_at,acknowledged_at,read_at,escalated_at,delivery_attempts
+                FROM gb_private.notifications WHERE event_id='critical-fixture'""")).one()
+            assert state.delivered_at and state.escalated_at and not state.acknowledged_at and not state.read_at
+            assert state.delivery_attempts==8
+        request(a,prefix+"/mark",{"event_id":"critical-fixture","read":True})
+        request(a,prefix+"/mark",{"event_id":"critical-fixture","read":False})
+        with pools["workspace"].workspace(owner) as c:
+            row=c.execute(text("""SELECT acknowledged_at,read_at FROM gb_private.notifications
+                WHERE event_id='critical-fixture'""")).one()
+            assert row.acknowledged_at and row.read_at is None
+    print("ANDROID DELIVERY PG PASS: scoped claims, rate/debounce, escalation, bounded retry, stale/duplicate receipt, explicit acknowledgement",flush=True)

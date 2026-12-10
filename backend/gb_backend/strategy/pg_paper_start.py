@@ -2,13 +2,14 @@
 PostgreSQL remains the sole runtime authority. Archived sessions are never resumed.
 """
 import json
+from copy import deepcopy
 from datetime import datetime
 from uuid import UUID,uuid5
 from sqlalchemy import text
 from desk_auth import Denied
 from groww_paper_candles import IST
 from pg_index_minutes import SOURCE
-from .pg_strategy_library import own_items,own_selected
+from .pg_strategy_library import own_items,own_selected,revision_hash_valid,verify_saved_revision
 
 INSTRUMENTS=("N50","BN","SEN")
 
@@ -31,13 +32,32 @@ def templates(c,owner):
             "archived_items":archived["items"],"truncated":saved["truncated"] or archived["truncated"]}
 
 def selected_template(c,owner,source_id,strategy_id,snapshot_hash):
-    if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128
-            or not isinstance(snapshot_hash,str) or len(snapshot_hash)!=64):
+    """Resolve only a canonical owner-owned immutable Library revision.
+
+    Route selection and account authorization remain in the authenticated
+    trading service; this function never chooses or changes any account.
+    """
+    if (not isinstance(owner,UUID) or not isinstance(strategy_id,str)
+            or not 1<=len(strategy_id)<=128 or not isinstance(snapshot_hash,str)
+            or len(snapshot_hash)!=64):
         raise Denied("invalid_strategy")
+    # Preserve the existing indistinguishable not-found response for archive,
+    # unknown and mismatched IDs/revisions; never reveal resource existence.
+    if not isinstance(source_id,str) or source_id!=strategy_id or not revision_hash_valid(snapshot_hash):
+        raise Denied("not_found")
+    try:
+        if str(UUID(strategy_id))!=strategy_id:raise ValueError("noncanonical ID")
+    except (TypeError,ValueError,AttributeError):
+        raise Denied("not_found") from None
     saved=own_selected(c,owner,source_id,strategy_id,snapshot_hash)
-    if saved is None:raise Denied("not_found")
-    if saved['instrument'] not in INSTRUMENTS:raise Denied('invalid_instrument')
-    return saved
+    if not isinstance(saved,dict) or saved.get("strategy_id")!=strategy_id:
+        raise Denied("not_found")
+    if saved.get("instrument") not in INSTRUMENTS:raise Denied("invalid_instrument")
+    # The immutable content is checked again at this start boundary, then copied
+    # so a mutable caller cannot modify the selected settings by aliasing them.
+    verify_saved_revision(dict(saved,revision_hash=snapshot_hash))
+    return deepcopy(saved)
+
 
 def archive_selected(c,owner,source_id,strategy_id,snapshot_hash):
     if (not isinstance(strategy_id,str) or not 1<=len(strategy_id)<=128

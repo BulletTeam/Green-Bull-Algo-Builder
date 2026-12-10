@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def supervise(commands, *, restart_attempts=0, restart_delay=2):
+def supervise(commands, *, restart_attempts=0, restart_delay=2, observer_spec=None):
     """Own only launched children; bounded opt-in pair restart after a failure.
 
     The local market, Builder and optional authenticated desk share this
@@ -19,13 +19,15 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2):
         raise ValueError("restart attempts must be 0–5")
     if type(restart_delay) is not int or not 1 <= restart_delay <= 30:
         raise ValueError("restart delay must be 1–30 seconds")
+    if not commands:raise ValueError("at least one service required")
     stopping = False
+    observer = None
 
     def request_stop(signum, frame):
         nonlocal stopping
         stopping = True
 
-    def cleanup(children):
+    def cleanup(children, timeout=5):
         for child in children:
             if child.poll() is None:
                 try:
@@ -34,13 +36,20 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2):
                     pass
         for child in children:
             try:
-                child.wait(timeout=5)
+                child.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
 
     previous = signal.signal(signal.SIGTERM, request_stop)
     try:
+        # The existing watchdog owns only Guardian. Its failure is reported
+        # separately and must not trigger a restart of trading services.
+        if observer_spec is not None:
+            try:
+                observer=subprocess.Popen(observer_spec[0],cwd=observer_spec[1])
+            except OSError:
+                print("Guardian watchdog unavailable; monitoring not active",file=sys.stderr,flush=True)
         for attempt in range(restart_attempts + 1):
             children = []
             code = None
@@ -52,6 +61,10 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2):
                     options = {"env": spec[2]} if len(spec) == 3 else {}
                     children.append(subprocess.Popen(command, cwd=cwd, **options))
                 while not stopping and code is None:
+                    if observer is not None and observer.poll() is not None:
+                        observer.wait()
+                        observer=None
+                        print("Guardian watchdog exited; monitoring unavailable",file=sys.stderr,flush=True)
                     for child in children:
                         code = child.poll()
                         if code is not None:
@@ -78,7 +91,10 @@ def supervise(commands, *, restart_attempts=0, restart_delay=2):
     except KeyboardInterrupt:
         return 130
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        try:
+            if observer is not None:cleanup([observer],timeout=15)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def main(argv=None):
@@ -95,7 +111,16 @@ def main(argv=None):
     parser.add_argument("--key", type=Path, help="Existing private TLS key (app only)")
     parser.add_argument("--runtime-dir", type=Path, help="Provisioned desk runtime (app only)")
     parser.add_argument("--pg-port", type=int, help="Existing PostgreSQL port (app only)")
+    parser.add_argument("--guardian", action="store_true",
+                        help="Run the existing isolated Guardian watchdog (app only)")
+    parser.add_argument("--guardian-interval",type=int,default=None)
+    parser.add_argument("--guardian-restart-budget",type=int,choices=range(6),default=None)
     args = parser.parse_args(argv)
+    if args.guardian and args.service!="app":parser.error("--guardian requires app")
+    if not args.guardian and any(x is not None for x in (args.guardian_interval,args.guardian_restart_budget)):
+        parser.error("Guardian options require --guardian")
+    if args.guardian_interval is not None and not 15<=args.guardian_interval<=300:
+        parser.error("Guardian interval must be 15–300 seconds")
     if args.restart_attempts and args.service not in ("both", "app"):
         parser.error("--restart-attempts requires both or app")
     desk_spec = None
@@ -131,9 +156,16 @@ def main(argv=None):
         commands = [(market, ROOT / "backend"), (command, cwd)]
         if desk_spec is not None:
             commands.append(desk_spec)
-        if args.restart_attempts:
-            return supervise(commands, restart_attempts=args.restart_attempts)
-        return supervise(commands)
+        options={}
+        if args.restart_attempts:options["restart_attempts"]=args.restart_attempts
+        if args.guardian:
+            env=desk_spec[2]
+            observer=[sys.executable,"-m","gb_backend.reliability.watchdog","supervise",
+                      "--runtime-dir",env["GB_RUNTIME_DIR"],"--pg-port",env["GB_PG_PORT"],
+                      "--desk-port","8443","--interval",str(args.guardian_interval or 30),
+                      "--restart-budget",str(3 if args.guardian_restart_budget is None else args.guardian_restart_budget)]
+            options["observer_spec"]=(observer,ROOT/"backend")
+        return supervise(commands,**options)
     return subprocess.call(command, cwd=cwd)
 
 

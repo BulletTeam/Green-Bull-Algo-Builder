@@ -59,3 +59,77 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[4] for x in record.call_args_list],[False,True])
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
+
+
+    def test_scoped_upstox_portfolio_rechecks_profile(self):
+        from uuid import uuid4
+        from kotak_readonly import NeoError
+        profile=dict(status="success",data=dict(user_id="TEST",is_active=True,broker="UPSTOX"))
+        from test_kotak_readonly import Response
+        session=Mock()
+        session.request.side_effect=[Response(profile)]+[Response(dict(status="success",data=[]))]*4+[Response(dict(status="success",data={"equity":{"available_margin":100}})),Response(profile)]
+        out=upstox.account_snapshot(session,uuid4(),uuid4(),"TEST","fixture")
+        self.assertTrue(out["complete"])
+        self.assertFalse(out["execution_eligible"])
+        self.assertEqual(out["reports"]["limits"]["data"]["equity"]["available_margin"],"100")
+        self.assertTrue(all(c.args[0]=="GET" for c in session.request.call_args_list))
+        with patch.object(upstox,"_session_obj") as transport:
+            with self.assertRaises(upstox.SpotFetchError):upstox.get("https://evil.example/")
+            transport.assert_not_called()
+
+
+class IndexArchiveCoverageTests(unittest.TestCase):
+    def _read(self, today, rows, calendar):
+        from contextlib import nullcontext
+        connection=Mock()
+        connection.execute.return_value.scalar_one.return_value=rows[-1]["minute"] if rows else None
+        connection.execute.return_value.mappings.return_value.all.return_value=rows
+        pool=Mock()
+        pool.transaction.return_value=nullcontext(connection)
+        with patch.object(inspector,"calendar_rows",return_value=calendar) as reviewed:
+            result=pg.research_minutes(pool,"N50",5,today)
+        return result,reviewed
+
+    def test_reviewed_and_unknown_gaps_stay_distinct(self):
+        from gb_backend.database.reference_plans import session_row
+        url="https://www.nseindia.com/market-data/holiday-calendar"
+        closed=(FIRST-dt.timedelta(days=1)).isoformat()
+        reviewed=session_row("NSE_EQ",DAY,"open",url,[("09:15","09:18",url)])
+        holiday=session_row("NSE_EQ",closed,"closed",url,[])
+        day_minute=(FIRST-pg.EPOCH).days*1440
+        rows=[dict(minute=day_minute+offset,open=100,high=101,low=99,close=100,volume=v)
+              for offset,v in ((555,None),(557,0))]
+        today=FIRST+dt.timedelta(days=3)
+        result,calendar=self._read(today,rows,{("NSE_EQ",DAY):reviewed,("NSE_EQ",closed):holiday})
+        calendar.assert_called_once()
+        coverage=result["session_coverage"]
+        calendar_days={r["day"]:r for r in coverage["days"]}
+        self.assertEqual(len(calendar_days),5)
+        self.assertEqual(coverage["anchor"],"archived_day")
+        self.assertEqual(coverage["uncovered_recent_calendar_days"],2)
+        self.assertEqual(calendar_days[DAY]["missing_ranges"],[[556,557]])
+        self.assertEqual(calendar_days[DAY]["unknown_volume_minutes"],1)
+        self.assertEqual(calendar_days[DAY]["zero_volume_minutes"],1)
+        self.assertEqual(calendar_days[closed]["state"],"closed")
+        unknown=next(d for d in calendar_days.values() if d["state"]=="calendar_unknown")
+        self.assertIsNone(unknown["expected_minutes"])
+        self.assertFalse(result["execution_eligible"])
+
+    def test_no_archive_does_not_synthesize_candles_or_a_last_session(self):
+        today=FIRST+dt.timedelta(days=1)
+        result,calendar=self._read(today,[],{})
+        calendar.assert_called_once()
+        self.assertEqual(result["status"],"no_history")
+        self.assertEqual(result["chart_minutes"],[])
+        coverage=result["session_coverage"]
+        self.assertEqual(coverage["anchor"],"last_completed_day_no_archive")
+        self.assertIsNone(coverage["uncovered_recent_calendar_days"])
+        self.assertEqual(coverage["days"][-1]["day"],DAY)
+        self.assertTrue(all(d["state"]=="calendar_unknown" for d in coverage["days"]))
+
+    def test_setup_scan_rejects_uncompleted_day_before_reading(self):
+        today=dt.datetime.now(pg.IST).date()
+        pool=Mock()
+        with self.assertRaisesRegex(ValueError,"closed date window"):
+            pg.setup_scan_minutes(pool,"N50",today,today)
+        pool.transaction.assert_not_called()

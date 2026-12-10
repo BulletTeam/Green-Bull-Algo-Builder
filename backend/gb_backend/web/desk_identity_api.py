@@ -3,8 +3,11 @@ import asyncio
 import json
 from time import monotonic
 import os
+import re
+from uuid import UUID
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -30,6 +33,47 @@ def reject_json_constant(value):
     raise ValueError('Invalid JSON constant')
 
 
+# This is the Desk contract; the PostgreSQL grant store is delivered by core_068.
+# Until that store is present, do not reuse the note vault or object-share grants.
+PROFILE_PATH = '/api/workspace/profile/sharing'
+PROFILE_CATEGORIES = frozenset(('strategies', 'paper_runs', 'research', 'watchlist', 'portfolio'))
+PROFILE_COMMANDS = {
+    PROFILE_PATH + '/search': ('profile_sharing_search', {'prefix'}),
+    PROFILE_PATH + '/toggle': ('profile_sharing_toggle', {'enabled', 'revision'}),
+    PROFILE_PATH + '/grant': ('profile_sharing_grant', {'recipient', 'categories', 'revision'}),
+    PROFILE_PATH + '/revoke': ('profile_sharing_revoke', {'grant_id', 'revision'}),
+}
+NOTIFICATION_PATH = '/api/workspace/notifications/preferences'
+NOTICE_COMMANDS = {
+    NOTIFICATION_PATH + '/save': ('save_notice_preference', {'category', 'enabled'}),
+    '/api/workspace/notifications/quiet-hours/save': ('save_quiet_hours', {'start_minute', 'end_minute'}),
+    '/api/admin/announcements/create': ('announcement_create', {'message', 'severity', 'expires_hours'}),
+    '/api/admin/announcements/withdraw': ('announcement_withdraw', {'announcement_id'}),
+}
+
+
+def _sharing_body(method, body):
+    if 'revision' in body and (type(body['revision']) is not int or not 0 <= body['revision'] < 2**53-1):
+        raise ValueError("invalid sharing revision")
+    part = body.get('recipient', body.get('prefix'))
+    if method in ('profile_sharing_search', 'profile_sharing_grant'):
+        if type(part) is not str or not re.fullmatch(r'[a-zA-Z0-9_]{3,32}', part, re.ASCII):
+            raise ValueError("invalid recipient search")
+    if method == 'profile_sharing_toggle' and type(body['enabled']) is not bool:
+        raise ValueError("invalid sharing toggle")
+    if method == 'profile_sharing_grant':
+        cats = body['categories']
+        if (type(cats) is not list or not 1 <= len(cats) <= len(PROFILE_CATEGORIES)
+                or any(type(x) is not str or x not in PROFILE_CATEGORIES for x in cats)
+                or len(set(cats)) != len(cats)):
+            raise ValueError("invalid sharing categories")
+    if method == 'profile_sharing_revoke':
+        key = body['grant_id']
+        if type(key) is not str or len(key) != 36 or str(UUID(key)) != key:
+            raise ValueError("invalid sharing grant")
+    return {k: v.lower() if k in ('prefix', 'recipient') else v for k, v in body.items()}
+
+
 def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     parsed = urlsplit(origin)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -39,6 +83,13 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     admin_panel=private_workspace and all(hasattr(auth,k) for k in ('admin_users','reactivate','imports','import_snapshot'))
 
     operational=admin_panel and hasattr(auth,'holdings')
+    share_ready=operational and all(callable(getattr(auth, k, None))
+        for k in ('profile_sharing_state', *(method for method, _ in PROFILE_COMMANDS.values())))
+    notice_ready=operational and all(callable(getattr(auth, k, None))
+        for k in ('notice_preferences', 'announcements', *(method for method, _ in NOTICE_COMMANDS.values())))
+    # These routes don't register a legacy bypass when a plugin is absent.
+    # Capability discovery is authenticated and doesn't count device delivery.
+    feature_get=(PROFILE_PATH,NOTIFICATION_PATH,'/api/announcements','/api/admin/features')
     get_ops={'/api/workspace/holdings':'holdings','/api/workspace/watchlist':'watchlist','/api/workspace/brokers':'broker_accounts','/api/admin/data-center':'market_status'}
     post_ops={'/api/workspace/orders/preview':('preview_order',{'account_id','symbol','exchange','side','quantity','limit_price'}),
               '/api/workspace/holdings/save':('save_holding',{'symbol','exchange','quantity','average_price'}),
@@ -49,10 +100,29 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
               '/api/workspace/brokers/token':('set_broker_token',{'id','access_token'}),
               '/api/workspace/brokers/clear':('clear_broker_token',{'id'})}
 
+    if operational and all(hasattr(auth,method) for method in (
+            'profile_sharing_status','profile_sharing_toggle','profile_sharing_search','profile_sharing_grant','profile_sharing_revoke')):
+        sharing='/api/workspace/profile-sharing'
+        get_ops[sharing]='profile_sharing_status'
+        post_ops[sharing+'/list']=('profile_sharing_status',{'after'})
+        post_ops[sharing+'/toggle']=('profile_sharing_toggle',{'enabled'})
+        post_ops[sharing+'/search']=('profile_sharing_search',{'prefix'})
+        post_ops[sharing+'/grant']=('profile_sharing_grant',{'recipient_id','categories'})
+        post_ops[sharing+'/revoke']=('profile_sharing_revoke',{'grant_id'})
+        if all(hasattr(auth,method) for method in (
+                'profile_sharing_publish','profile_sharing_incoming','profile_sharing_read')):
+            post_ops[sharing+'/publish']=('profile_sharing_publish',{'grant_id','consent_version'})
+            post_ops[sharing+'/incoming']=('profile_sharing_incoming',{'after'})
+            post_ops[sharing+'/read']=('profile_sharing_read',{'grant_id','offset'})
+
     if operational and hasattr(auth,'market_reference_status'):
         get_ops['/api/admin/data-center/reference']='market_reference_status'
         post_ops['/api/admin/data-center/inspect']=('market_inspection',{'first','last','isins','indices'})
         post_ops['/api/admin/data-center/actions']=('market_action_search',{'symbol','first','last','after'})
+
+    if operational and hasattr(auth,'data_scheduler_status') and hasattr(auth,'data_scheduler_control'):
+        get_ops['/api/admin/data-center/scheduler']='data_scheduler_status'
+        post_ops['/api/admin/data-center/scheduler']=('data_scheduler_control',{'action'})
 
     if operational and hasattr(auth,'derivative_archive_status'):
         get_ops['/api/admin/data-center/derivatives']='derivative_archive_status'
@@ -60,6 +130,14 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/admin/data-center/derivatives/inspect']=('derivative_archive_inspect',{'series_id','first','last','as_of'})
         post_ops['/api/admin/data-center/derivatives/bars']=('derivative_archive_bars',{'series_id','first','last','as_of','after'})
         post_ops['/api/admin/data-center/derivatives/receipt']=('derivative_archive_receipt',{'digest'})
+
+    desk_ai={}
+    if operational and all(hasattr(auth,k) for k in ('workspace','gb_ai_command','instrument_research')):
+        from .desk_gb_ai import desk_ai_request
+        desk_ai={f'/api/workspace/gb-ai/{op}':op for op in ('query','history','forget')}
+        if hasattr(auth,'_stored_instrument_research'):
+            desk_ai.update({f'/api/workspace/gb-ai/{op}':op for op in ('blind-lock','blind-reveal','blind-forget')})
+            desk_ai['/api/admin/gb-ai/blind-research']='blind-audit'
 
     if operational and hasattr(auth,'gb_ai_command'):
         post_ops['/api/workspace/gb-ai/command']=('gb_ai_command',{'command','context'})
@@ -79,10 +157,17 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'guardian_status'):
         get_ops['/api/admin/guardian']='guardian_status'
         post_ops['/api/admin/guardian/acknowledge']=('guardian_acknowledge',{'incident_id'})
+        if all(hasattr(auth,method) for method in ('guardian_assign','guardian_resolve','guardian_playbook_policy')):
+            post_ops['/api/admin/guardian/assign']=('guardian_assign',{'incident_id','username'})
+            post_ops['/api/admin/guardian/resolve']=('guardian_resolve',{'incident_id'})
+            post_ops['/api/admin/guardian/playbook-policy']=('guardian_playbook_policy',{'playbook','enabled'})
 
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})
         post_ops['/api/workspace/notifications/mark']=('notification_mark',{'event_id','read'})
+        if hasattr(auth,'notification_delivery_claim') and hasattr(auth,'notification_delivery_receipt'):
+            post_ops['/api/workspace/notifications/delivery/claim']=('notification_delivery_claim',set())
+            post_ops['/api/workspace/notifications/delivery/receipt']=('notification_delivery_receipt',{'items'})
 
     if operational and hasattr(auth,'notice_preferences'):
         get_ops['/api/workspace/notifications/preferences']='notice_preferences'
@@ -108,6 +193,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/labs/projects']='lab_projects'
         post_ops['/api/workspace/labs/projects/read']=('read_lab_project',{'project_id'})
         post_ops['/api/workspace/labs/projects/save']=('save_lab_project',{'project_id','name','revision','layout'})
+        if hasattr(auth,'save_lab_chart_preferences'):
+            post_ops['/api/workspace/labs/projects/chart-preferences']=(
+                'save_lab_chart_preferences',{'project_id','mode','crosshair','timeframe'})
         if hasattr(auth,'lab_project_history'):
             post_ops['/api/workspace/labs/projects/history']=('lab_project_history',{'project_id'})
             post_ops['/api/workspace/labs/projects/revision']=('read_lab_project_revision',{'project_id','revision'})
@@ -171,6 +259,14 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
 
     if operational and hasattr(auth,'workspace_research'):
         post_ops['/api/workspace/research']=('workspace_research',{'symbol','exchange','timeframe','window'})
+    if operational and hasattr(auth,'workspace_calendar_chart_studies'):
+        post_ops['/api/workspace/research/chart/calendar-studies']=('workspace_calendar_chart_studies',
+            {'symbol','exchange','timeframe','window','evidence_sha256','studies'})
+    if operational and hasattr(auth,'workspace_chart_research'):
+        if hasattr(auth,'workspace_chart_indicator_catalog'):
+            get_ops['/api/workspace/research/chart/indicators']='workspace_chart_indicator_catalog'
+        post_ops['/api/workspace/research/chart']=('workspace_chart_research',
+            {'source','instrument','timeframe_seconds','window','anchor_ms','generation'})
 
     if operational and hasattr(auth,'order_intents'):
         get_ops['/api/workspace/orders/intents']='order_intents'
@@ -191,7 +287,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'builder_history'):
         post_ops['/api/workspace/backtest/history/inspect']=('builder_history',{'instrument','first','last','spot_source','option_archive'})
     if operational and hasattr(auth,'backtest_saved_strategy'):
-        post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','first','last','spot_source','option_archive'})
+        post_ops['/api/workspace/backtest/saved']=('backtest_saved_strategy',{'strategy_id','snapshot_hash','days','coverage_token'})
+        post_ops['/api/workspace/backtest/coverage']=('backtest_saved_strategy',{'strategy_id','snapshot_hash'})
     if operational and hasattr(auth,'strategy_library'):
         get_ops['/api/workspace/strategies']='strategy_library'
         post_ops['/api/workspace/strategies/save']=('save_library_strategy',{'name','instrument','settings'})
@@ -216,6 +313,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             post_ops['/api/workspace/trading/reconcile']=('reconcile_live_run_attempt',{'run_id','attempt_id'})
         if hasattr(auth,'read_live_run_history'):
             post_ops['/api/workspace/trading/history']=('read_live_run_history',{'run_id'})
+        if hasattr(auth,'create_strategy_chart_observation'):
+            post_ops['/api/workspace/trading/observe']=('create_strategy_chart_observation',
+                {'source_id','strategy_id','snapshot_hash','route','confirm_observation'})
         if hasattr(auth,'start_run_observation'):
             post_ops['/api/workspace/trading/stream/start']=('start_run_observation',{'run_id'})
             post_ops['/api/workspace/trading/stream/read']=('read_run_observation',{'run_id'})
@@ -236,6 +336,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         get_ops['/api/workspace/safety']='safety_policies'
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
         post_ops['/api/workspace/safety/latch']=('latch_emergency',{'id'})
+
+    broker_portfolio_path='/api/workspace/brokers/portfolio'
+    broker_portfolio_enabled=operational and callable(getattr(auth,'broker_portfolio',None))
+    broker_portfolio_slots=asyncio.Semaphore(2)
 
     if operational and hasattr(auth,'save_broker_profile'):
         post_ops['/api/workspace/brokers/profile']=('save_broker_profile',{'id','access_token','totp_secret','mobile','mpin','auto_connect'})
@@ -302,6 +406,22 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         token = request.cookies.get(COOKIE, '')
         try:
             if request.method == 'GET':
+                if path in feature_get:
+                    me=await run_in_threadpool(auth.me,token)
+                    if path=='/api/admin/features':
+                        if me.get('role')!='owner':raise Denied('forbidden')
+                        return response({'community':bool(admin_panel),'data_center':bool(operational),
+                            'broker_admin':bool(operational and callable(getattr(auth,'assign_broker',None))),
+                            'blind_research': '/api/admin/gb-ai/blind-research' in desk_ai,
+                            'profile_sharing':'available' if share_ready else 'schema_unavailable',
+                            'notification_settings':'available' if notice_ready else 'schema_unavailable',
+                            'android_delivery':'unverified_device', 'execution_eligible':False})
+                    if path==PROFILE_PATH:
+                        if not share_ready:return response({'error':'profile_sharing_unavailable'},503)
+                        return response(await run_in_threadpool(auth.profile_sharing_state,token))
+                    if not notice_ready:return response({'error':'notification_settings_unavailable'},503)
+                    method=auth.notice_preferences if path==NOTIFICATION_PATH else auth.announcements
+                    return response(await run_in_threadpool(method,token))
                 if operational and path in get_ops:return response(await run_in_threadpool(getattr(auth,get_ops[path]),token))
                 if admin_panel:
                     if path=='/api/admin/users':
@@ -324,6 +444,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             raw = bytearray()
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
@@ -351,6 +472,21 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if broker_portfolio_enabled and path==broker_portfolio_path:
+                if not token:return response({'error':'authentication_required'},401)
+                ids=body.get('account_ids')
+                if (set(body)!={'account_ids'} or not isinstance(ids,list) or not 1<=len(ids)<=6
+                        or any(not isinstance(i,str) or len(i)!=36 for i in ids)):
+                    return response({'error':'invalid_request'},400)
+                canonical=[str(UUID(i)) for i in ids]
+                if len(set(canonical))!=len(canonical):
+                    return response({'error':'invalid_request'},400)
+                # A report may contact multiple read-only adapters. Reject overload
+                # before entering their owner-scoped DB check and bounded I/O.
+                if broker_portfolio_slots.locked():return response({'error':'rate_limited'},429)
+                async with broker_portfolio_slots:
+                    report=await run_in_threadpool(auth.broker_portfolio,token,{'account_ids':canonical})
+                return response(report)
             if chart_stream_enabled and path==chart_stream_path:
                 if set(body)!={'id'}:return response({'error':'invalid_request'},400)
                 # No waiting queue for expensive readers; fail closed.
@@ -377,17 +513,35 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                         finally:stream_slots.release()
                 return BoundedChartResponse(frames(),media_type='application/x-ndjson',
                     headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'})
+            if path in PROFILE_COMMANDS or path in NOTICE_COMMANDS:
+                me=await run_in_threadpool(auth.me,token)
+                if path.startswith('/api/admin/') and me.get('role')!='owner':
+                    raise Denied('forbidden')
+                sharing=path in PROFILE_COMMANDS
+                method,keys=(PROFILE_COMMANDS if sharing else NOTICE_COMMANDS)[path]
+                if set(body)!=keys:return response({'error':'invalid_request'},400)
+                if sharing:body=_sharing_body(method,body)
+                if sharing and not share_ready:return response({'error':'profile_sharing_unavailable'},503)
+                if not sharing and not notice_ready:return response({'error':'notification_settings_unavailable'},503)
+                return response(await run_in_threadpool(getattr(auth,method),token,body))
+            if path in desk_ai:
+                return response(await run_in_threadpool(desk_ai_request,auth,token,desk_ai[path],body))
             if operational and path in post_ops:
                 method,keys=post_ops[path]
                 allowed=(set(body)==keys or (method=='save_holding' and set(body)==keys|{'id','revision'})
                          or (method=='gb_ai_command' and set(body)==keys|{'through_day'})
                          or (method=='lab_financial_history' and set(body)==keys|{'through_day'})
                          or (method=='market_inspection' and set(body)==keys|{'index_source'})
+                         or (method=='workspace_chart_research' and set(body)==keys|{'studies'})
+                         or (method=='workspace_calendar_chart_studies' and set(body)==keys|{'view'})
                          or (method=='lab_data' and keys<=set(body)<=keys|{'benchmark','book'} and body.get('kind')=='portfolio')
                          or (method=='groww_snapshot' and set(body)==keys|{'valuation_exchange'})
+                         or (method=='preview_order' and keys<=set(body)<=keys|{'protection','asset_kind'})
                          or (method=='save_safety_policy' and set(body)==keys|{'max_account_gross','max_daily_loss','daily_cost_reserve','max_spread_bps'})
                          or (method=='paper_feed_probe' and keys<=set(body)<=keys|{'source_role','route_override'}))
                 if not allowed:return response({'error':'invalid_request'},400)
+                if path=='/api/workspace/backtest/coverage':
+                    return response(await run_in_threadpool(auth.backtest_saved_strategy,token,body,coverage_only=True))
                 return response(await run_in_threadpool(getattr(auth,method),token,body))
             if admin_panel and path=='/api/admin/reactivate' and set(body)=={'username'}:
                 return response(await run_in_threadpool(auth.reactivate,token,body['username']))
@@ -410,6 +564,8 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             return response({'error':'identity_service_unavailable'},503)
 
     routes = [Route('/api/auth/me',dispatch,methods=['GET'])]
+    routes += [Route(p,dispatch,methods=['GET']) for p in feature_get]
+    routes += [Route(p,dispatch,methods=['POST']) for p in (*PROFILE_COMMANDS,*NOTICE_COMMANDS)]
     routes += [Route(p,dispatch,methods=['POST']) for p in ('/api/auth/login','/api/auth/signup','/api/auth/logout','/api/auth/logout-all','/api/admin/invites')]
     if private_workspace:
         routes.extend([Route('/api/workspace/notes',dispatch,methods=['GET','POST']),Route('/api/workspace/notes/delete',dispatch,methods=['POST']),Route('/api/admin/deactivate',dispatch,methods=['POST'])])
@@ -420,8 +576,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         routes.extend([Route('/api/workspace/history',dispatch,methods=['GET']),Route('/api/workspace/history/snapshot',dispatch,methods=['GET'])])
         if operational:
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
-            routes.extend(Route(p,dispatch,methods=['POST']) for p in post_ops)
+            routes.extend(Route(p,dispatch,methods=['POST']) for p in (*post_ops,*desk_ai))
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
+            if broker_portfolio_enabled:routes.append(Route(broker_portfolio_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
