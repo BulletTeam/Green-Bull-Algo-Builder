@@ -48,7 +48,7 @@ def dividers(data):
 
 def decode(frame,scales,received_at):
     if not isinstance(frame,bytes) or not 0<len(frame)<=MAX_FRAME:raise NeoError("invalid_feed_frame")
-    offset=0;result=[]
+    offset=0;result=[];index_tokens={};token_indices={}
     while offset<len(frame):
         if len(frame)-offset<9:raise NeoError("truncated_feed_packet")
         size,code,exchange,level,_,seq,mask=struct.unpack_from("<HHbBBBB",frame,offset)
@@ -64,6 +64,12 @@ def decode(frame,scales,received_at):
         scale=scales.get(ex)
         if type(scale) is not int or not 1<=scale<=100000000:raise NeoError("missing_feed_divider")
         token=struct.unpack_from("<I",p,9)[0]
+        if token==0:raise NeoError("invalid_index_token")
+        identity=(ex,matches[0]);key=(ex,token)
+        if (identity in index_tokens and index_tokens[identity]!=token or
+                key in token_indices and token_indices[key]!=identity):
+            raise NeoError("ambiguous_index_identity")
+        index_tokens[identity]=token;token_indices[key]=identity
         raw=struct.unpack_from("<i",p,29)[0]
         stamp=struct.unpack_from("<Q",p,33)[0]
         if token==0:raise NeoError("invalid_index_token")

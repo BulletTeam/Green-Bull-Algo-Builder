@@ -1,12 +1,13 @@
 import json
+from io import StringIO
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 
-from database_inventory import build_report, inventory
+from database_inventory import build_report, inventory, main
 
 
 class Tests(unittest.TestCase):
@@ -114,6 +115,30 @@ class Tests(unittest.TestCase):
         factory.assert_not_called()
         self.assertEqual(report['status'], 'credentials_unavailable')
         self.assertFalse(report['migration_verified'])
+
+    def test_cli_fails_closed_if_ready_role_cannot_clean_up(self):
+        from pg_runtime import SERVICES
+        self.create()
+        pools={name:Mock(name=name) for name in SERVICES}
+        for pool in pools.values():pool.check_ready.return_value=True
+        pools['ingest'].dispose.side_effect=RuntimeError('fixture-private-detail')
+        argv=['database_inventory.py','--market-dir',str(self.home),'--app-db',str(self.home/'app.db'),
+              '--auth-db',str(self.home/'auth.db'),'--pg-directory',str(self.home)]
+        out=StringIO()
+        with patch('sys.argv',argv), patch('credential_vault.LocalVault'), \
+                patch('pg_provision.credentials',return_value=dict.fromkeys(SERVICES,'fixture')), \
+                patch('pg_runtime.RuntimePool',side_effect=lambda role,*args,**kw:pools[role]), \
+                redirect_stdout(out):
+            self.assertEqual(main(),1)
+        report=json.loads(out.getvalue())
+        self.assertEqual(report['market']['gb.db']['status'],'ok')
+        self.assertEqual(report['postgresql']['services']['ingest'],'unavailable')
+        self.assertEqual(report['postgresql']['services']['reader'],'ready')
+        self.assertEqual(report['postgresql']['status'],'degraded')
+        self.assertFalse(report['postgresql']['migration_verified'])
+        self.assertFalse(report['postgresql']['coverage_verified'])
+        self.assertNotIn('fixture-private-detail',out.getvalue())
+        for pool in pools.values():pool.dispose.assert_called_once_with()
 
     def test_wal_visible(self):
         with closing(sqlite3.connect(self.path)) as db:

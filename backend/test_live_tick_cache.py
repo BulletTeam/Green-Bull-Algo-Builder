@@ -75,3 +75,15 @@ class Tests(unittest.TestCase):
             self.cache.publish(self.gen,[tick("2"),tick("3")],self.now+1)
         self.assertTrue(self.cache.metrics()["connected"])
         self.assertIsNotNone(self.cache.latest("nse_cm","1",1))
+
+    def test_coalesced_batch_keeps_newer_quote_per_instrument(self):
+        self.cache.publish(self.gen,[{**tick('1'),'ltp':'105'}],self.now)
+        self.cache.publish(self.gen,[{**tick('1'),'ltp':'90'},
+                                     {**tick('2'),'ltp':'199'},
+                                     {**tick('2'),'ltp':'200'}],self.now-500000)
+        latest=self.cache.latest('nse_cm','1',1)
+        second=self.cache.latest('nse_cm','2',1)
+        self.assertEqual((latest['ltp'],latest['local_receipt_age_ms']),('105',0))
+        self.assertEqual((second['ltp'],second['local_receipt_age_ms']),('200',0.5))
+        self.assertEqual(self.cache.metrics()['superseded_ticks'],1)
+        self.assertFalse(latest['execution_eligible'] or second['execution_eligible'])

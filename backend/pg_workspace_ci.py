@@ -6,6 +6,46 @@ from desk_identity_api import create_app
 from pg_identity import PgIdentity
 from broker_vault import init_key,load_key,decrypt_token
 
+def exercise_setup_receipt(auth,reader,post,alice,bob,client):
+    """Check the private saved revision through HTTP against synthetic spot input."""
+    from datetime import date
+    from unittest.mock import patch
+    from gb_backend.ai.research_evidence import canonical
+
+    day=date(2025,10,1)
+    minute0=(day-date(1970,1,1)).days*1440
+    rows=[dict(minute=minute0+m,open="101",high="102",low="100",close="101",
+               volume="9007199254740993") for m in range(555,930)]
+    library="/api/workspace/strategies"
+    path="/api/workspace/scans/strategy-setup"
+    saved=post(alice,library+"/save",{"name":"Setup receipt fixture","instrument":"N50",
+        "settings":{"general":{"tf":5,"fresh":False,"win_from":"09:20","win_to":"09:30"},"ind":{},
+                    "cases":[{"name":"Observed volume","entry":[
+                        {"l":"volume","op":"above","r":"number","num":1}]}]}})
+    body={k:saved[k] for k in ("strategy_id","snapshot_hash")}
+    body.update(start=day.isoformat(),end=day.isoformat())
+    with patch.object(auth,"market_reader",reader),patch(
+            "gb_backend.database.pg_index_minutes.setup_scan_minutes",return_value=rows) as minutes:
+        with client() as anonymous:
+            post(anonymous,path,body,401)
+        post(bob,path,body,404)
+        post(alice,path,{**body,"snapshot_hash":"0"*64},404)
+        minutes.assert_not_called()
+        result=post(alice,path,body)
+        minutes.assert_called_once_with(reader,"N50",day,day)
+        assert all(result[k]==v for k,v in body.items())
+        assert not result["execution_eligible"] and not result["live"] and not result["contract_mapping_verified"]
+        assert canonical({k:v for k,v in result.items() if k!="evidence_sha256"})[1]==result["evidence_sha256"]
+        evidence,=result["days"]
+        assert evidence["nominal_grid_complete"] and evidence["minute_count"]==375
+        assert evidence["observation_sha256"]==canonical(rows)[1]
+        case,=evidence["cases"]
+        assert (case["state"],case["matches"],case["unknown_bars"],case["samples"])==("unknown",0,3,[]),case
+        post(alice,library+"/archive",{"strategy_id":saved["strategy_id"],"visibility_revision":1})
+        post(alice,path,body,404)
+        minutes.assert_called_once()
+    print("PRIVATE SETUP RECEIPT PASS: exact revision and input digest, owner scope, unknown volume, no execution",flush=True)
+
 def exercise_workspace(pools,directory):
     init_key(directory)
     key=load_key(directory)
@@ -217,23 +257,29 @@ def exercise_workspace(pools,directory):
         assert reviewed["cases"][0]["legs"][0]["lots"]==1
         assert reviewed["cases"][0]["normalization_notes"]
         assert not reviewed["backtest_performed"] and not reviewed["execution_eligible"] and not reviewed["live_orders_enabled"]
+        exercise_setup_receipt(auth,pools["reader"],post,a,b,client)
         # Actual authenticated HTTP and owner RLS, with no market reader in
         # this workspace fixture. The simulation may not start without it.
         backtest_path="/api/workspace/backtest/saved"
-        history={**review_body,"first":"2026-11-26","last":"2026-11-27",
-                 "spot_source":"upstox","option_archive":"upstox_option"}
+        coverage_path="/api/workspace/backtest/coverage"
+        history={**review_body,"days":1,"coverage_token":"a"*64}
         with client() as anonymous:
+            post(anonymous,coverage_path,review_body,401)
             post(anonymous,backtest_path,history,401)
+        post(b,coverage_path,review_body,404)
         post(b,backtest_path,history,404)
         post(a,backtest_path,{**history,"snapshot_hash":"0"*64},404)
         post(a,backtest_path,{**history,"settings":settings},400)
         post(a,backtest_path,{**history,"instrument":"BN"},400)
-        assert post(a,backtest_path,history,400)["error"]=="market_service_unavailable"
-        # Reader connected but an unbound spot-only archive cannot be used
-        # as a fabricated option backtest; no database or broker mutation.
+        assert post(a,coverage_path,review_body,400)["error"]=="market_service_unavailable"
         auth.market_reader=pools["reader"]
         try:
             post(a,backtest_path,{**history,"option_archive":None},400)
+            post(a,backtest_path,{**history,"spot_source":"upstox_spot"},400)
+            missing=post(a,coverage_path,review_body)
+            assert missing["state"]=="unavailable" and missing["max_days"] is None
+            assert missing["through_date"] is None and missing["coverage_token"] is None
+            assert post(a,backtest_path,history,400)["error"]=="archive_coverage_unavailable"
         finally:
             auth.market_reader=None
         assert a.get(library).json()["items"]==[original]
@@ -375,6 +421,34 @@ def exercise_workspace(pools,directory):
         post(a, preview_path, dict(preview, quantity=True), 400)
         with client() as anonymous:
             post(anonymous, preview_path, preview, 401)
+        protection={"stop_loss":"095.500","target1":"110.25","target2":"120.250000",
+                    "trail_distance":"4.000","break_even_trigger":"105"}
+        payload=dict(preview,asset_kind="cash",protection=protection)
+        normalized=dict(protection,stop_loss="95.5",target2="120.25",trail_distance="4")
+        assert post(a,preview_path,payload)==dict(result,protection_preview=normalized)
+        optional_fields=dict.fromkeys(protection)
+        assert post(a,preview_path,dict(preview,protection=optional_fields))["protection_preview"]==optional_fields
+        assert post(a,preview_path,dict(preview,asset_kind="cash"))==result
+        sell=dict(payload,side="sell",protection={"stop_loss":"104","target1":"95","target2":"90",
+                    "trail_distance":None,"break_even_trigger":"98"})
+        assert post(a,preview_path,sell)["protection_preview"]==sell["protection"]
+        post(b,preview_path,payload,404)
+        with client() as anonymous:post(anonymous,preview_path,payload,401)
+        assert post(a,preview_path,dict(payload,asset_kind="options"),400)["error"]=="unsupported_asset_kind"
+        assert post(a,preview_path,dict(payload,asset_kind=None),400)["error"]=="unsupported_asset_kind"
+        post(a,preview_path,dict(payload,execution_mode="live"),400)
+        for invalid in (None,list(protection),{"stop_loss":"95"},dict(protection,risk_override=True),
+                        dict(protection,stop_loss="100.125"),dict(protection,target1="99"),
+                        dict(protection,target2="109"),dict(protection,target1=None),
+                        dict(protection,trail_distance="100.125"),dict(protection,break_even_trigger="90"),
+                        dict(protection,stop_loss="NaN"),dict(protection,target1="1e20"),
+                        dict(protection,target1=110.25),dict(protection,target1=True)):
+            assert post(a,preview_path,dict(payload,protection=invalid),400)["error"]=="invalid_protection"
+        assert post(a,preview_path,dict(sell,protection=dict(sell["protection"],stop_loss="99")),400)["error"]=="invalid_protection"
+        assert post(a,preview_path,dict(sell,protection=dict(sell["protection"],target2="96")),400)["error"]=="invalid_protection"
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,u):
+            for table in ("order_intents","order_execution_events","execution_safety"):
+                assert c.execute(text("SELECT count(*) FROM gb_private."+table)).scalar_one()==0
         assert result["safety"]["policy_blockers"]==["risk_limits_unconfigured"]
         limits="/api/workspace/safety/limits"
         latch="/api/workspace/safety/latch"
@@ -418,6 +492,8 @@ def exercise_workspace(pools,directory):
         from uuid import uuid4
         intent_path="/api/workspace/orders/intents"
         intent={**preview,"request_id":str(uuid4())}
+        post(a,intent_path,dict(intent,protection=protection),400)
+        post(a,intent_path,dict(intent,asset_kind="cash"),400)
         post(b,intent_path,intent,404)
         with client() as anonymous:post(anonymous,intent_path,intent,401)
         first=post(a,intent_path,intent)
@@ -605,6 +681,111 @@ def exercise_workspace(pools,directory):
         with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
             c.execute(text("UPDATE gb_private.strategy_runs SET status=status WHERE owner_id=:u AND run_id=:r"),{"u":owner,"r":diag_run})
         assert sum(x["run_id"]==str(diag_run) for x in post(a,notices,{"before":None})["items"])==1
+        # Read the Execution Report through authenticated HTTPS and real PG/RLS.
+        # These are fixture observations through ledger writers, never a transport.
+        from gb_backend.execution.pg_order_lifecycle import (stage_live_order_attempt,
+            bind_observed_order,record_observed_order)
+        from gb_backend.execution.live_dispatch import record_dispatch_outcome
+        from groww_readonly import execution_binding
+        attempt,leg,claim=uuid4(),uuid4(),uuid4()
+        terms=dict(reference="GBTIMINGFIXTURE",symbol="NIFTYTIMING",exchange="NSE",segment="FNO",
+                   product="MIS",side="buy",quantity=2,limit_price="101",session_day="2026-12-03")
+        terms_bound=execution_binding(dict(terms,order_id="TIMINGFIXTUREORDER"))
+        catalog={"NSE-NIFTY":dict(exchange="NSE",segment="CASH",exchange_token="1",
+            trading_symbol="NIFTY",groww_symbol="NSE-NIFTY",instrument_type="INDEX"),
+            "NSE-NIFTYTIMING":dict(exchange="NSE",segment="FNO",exchange_token="2",
+            trading_symbol="NIFTYTIMING",groww_symbol="NSE-NIFTYTIMING",instrument_type="CE",
+            underlying_symbol_raw="NIFTY",underlying_exchange_token_raw="1",expiry_date_raw="2026-12-10",
+            strike_price_raw="25000",lot_size_raw="1",tick_size_raw="0.05")}
+        broker_fill_stamp="2026-12-03T09:30:00.070+05:30"
+        ob_stamp="2026-12-03T09:30:00.210+05:30"
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            stage_live_order_attempt(c,owner,diag_run,attempt,leg,0,terms,catalog)
+            c.execute(text("""INSERT INTO gb_private.broker_dispatch_claims(owner_id,attempt_id,claim_id,claimed_at)
+                SELECT owner_id,attempt_id,:claim,recorded_at+interval '7 milliseconds'
+                FROM gb_private.broker_run_attempts WHERE owner_id=:u AND attempt_id=:a"""),
+                {"claim":claim,"u":owner,"a":attempt})
+            from datetime import datetime
+            record_dispatch_outcome(c,owner,attempt,claim,dict(reference=terms["reference"],
+                order_id=terms_bound["order_id"],broker_status="OPEN",state="awaiting_reconciliation",
+                confirmed_fill=False,execution_eligible=False),transport=dict(
+                    adapter_started_at=datetime.fromisoformat("2026-12-03T09:30:00.001+05:30"),
+                    adapter_returned_at=datetime.fromisoformat("2026-12-03T09:30:00.033+05:30"),
+                    adapter_elapsed_us=32000))
+            bind_observed_order(c,owner,UUID(diag_account),attempt,terms_bound)
+            record_observed_order(c,owner,attempt,UUID(diag_account),dict(
+                source="groww_order_trade_observation",account_ucc_matched=True,account_id=diag_account,
+                order_binding=terms_bound,order_id=terms_bound["order_id"],reference=terms["reference"],
+                broker_status="OPEN",state="partially_filled",quantity=2,filled_quantity=1,
+                remaining_quantity=1,filled_notional="99",fills=[dict(fill_id="TIMINGFILL",
+                exchange_trade_id="TIMINGTRADE",exchange_order_id="TIMINGEXCHANGE",quantity=1,price="99",
+                timestamp=broker_fill_stamp)],observed_at=ob_stamp,atomic_snapshot=False,
+                execution_eligible=False,live_orders_enabled=False))
+        report_path="/api/workspace/labs/execution-quality"
+        payload={"run_id":str(diag_run),"reference_prices":{}}
+        timing_result=post(a,report_path,payload)
+        timing,=timing_result["timing_receipt"]["attempts"]
+        assert timing["gb_reservation_to_claim_ms"]==7
+        assert timing["provider_first_confirmed_fill_at"].startswith("2026-12-03T09:30:00.070")
+        assert timing["gb_latest_fetch_completed_at"].startswith("2026-12-03T09:30:00.210")
+        assert timing["confirmed_fill_quantity"]==1 and timing["confirmed_fill_vwap"]=="99"
+        assert timing["broker_accepted_at"] is None and timing["market_wait_ms"] is None
+        assert timing["transport_roundtrip_ms"]=="32.000"
+        assert timing["largest_measured_segment"]=="broker_adapter_roundtrip"
+        assert timing["submitted_limit_price"]=="101"
+        assert timing["comparable_decision_quote"] is None and timing["measured_slippage"] is None
+        assert timing["measured_slippage_state"]=="decision_quote_not_persisted"
+        assert timing_result["signed_slippage"] is None and timing_result["execution_eligible"] is False
+        assert diag_account not in str(timing_result) and terms_bound["order_id"] not in str(timing_result)
+        post(b,report_path,payload,404)
+        with client() as anonymous:post(anonymous,report_path,payload,401)
+        print("EXECUTION REPORT PASS: authorized PostgreSQL ledger clocks, confirmed provider fill, no guessed latency or slippage",flush=True)
+        assert timing["lifecycle"]["phase"]=="entry" and timing["lifecycle"]["transport_state"]=="acknowledged"
+        assert timing["lifecycle"]["broker_state"]=="partially_filled" and timing["lifecycle"]["provider_remaining_quantity"]==1
+        assert timing["lifecycle"]["computation_inputs_state"]=="not_recorded"
+        # Separate disposable fixture: neither unknown dispatch nor a confirmed
+        # rejection identifies a timeout or a specific broker rejection reason.
+        from gb_backend.execution.pg_order_lifecycle import read_live_run_state,record_live_review_checkpoint
+        errors_run,rejected,unknown=uuid4(),uuid4(),uuid4()
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            register_live_observation_run(c,owner,errors_run,strategy_id=UUID(original["strategy_id"]),
+                strategy_revision=original["snapshot_hash"],dataset_digest="e"*64,instrument="N50",
+                name="Execution report fail-closed fixtures",route=diag_route,session_day="2026-12-03")
+            reject_terms=dict(terms,reference="GBREJECTEDFIXTURE")
+            reject_bound=execution_binding(dict(reject_terms,order_id="BROKERFIXTUREREJECTED"))
+            stage_live_order_attempt(c,owner,errors_run,rejected,uuid4(),0,reject_terms,catalog)
+            bind_observed_order(c,owner,UUID(diag_account),rejected,reject_bound)
+            record_observed_order(c,owner,rejected,UUID(diag_account),dict(
+                source="groww_order_trade_observation",account_ucc_matched=True,account_id=diag_account,
+                order_binding=reject_bound,order_id=reject_bound["order_id"],reference=reject_terms["reference"],
+                broker_status="REJECTED",state="rejected",quantity=2,filled_quantity=0,remaining_quantity=2,
+                filled_notional="0",fills=[],observed_at=ob_stamp,atomic_snapshot=False,
+                execution_eligible=False,live_orders_enabled=False))
+            unknown_terms=dict(terms,reference="GBUNKNOWNFIXTURE")
+            stage_live_order_attempt(c,owner,errors_run,unknown,uuid4(),0,unknown_terms,catalog)
+            unknown_claim=uuid4()
+            c.execute(text("""INSERT INTO gb_private.broker_dispatch_claims(owner_id,attempt_id,claim_id,claimed_at)
+                SELECT owner_id,attempt_id,:claim,recorded_at FROM gb_private.broker_run_attempts
+                WHERE owner_id=:u AND attempt_id=:a"""),{"u":owner,"a":unknown,"claim":unknown_claim})
+            record_dispatch_outcome(c,owner,unknown,unknown_claim,None)
+            evidence=read_live_run_state(c,owner,errors_run)
+            assert record_live_review_checkpoint(c,owner,errors_run,evidence,dict(run_id=str(errors_run),
+                account_id=diag_account,session_day="2026-12-03",reviewed_at=ob_stamp,state="pending_reconciliation",
+                candidates=[],execution_eligible=False,live_orders_enabled=False))
+        error_payload={"run_id":str(errors_run),"reference_prices":{}}
+        failure=post(a,report_path,error_payload)["timing_receipt"]
+        by_id={x["attempt_id"]:x["lifecycle"] for x in failure["attempts"]}
+        assert by_id[str(rejected)]["broker_state"]=="rejected" and by_id[str(rejected)]["broker_reason_state"]=="not_recorded"
+        assert by_id[str(unknown)]["transport_state"]=="outcome_unknown" and by_id[str(unknown)]["broker_state"]=="not_observed"
+        assert failure["decision_review"]["decision_code"]=="pending_reconciliation"
+        assert failure["decision_review"]["condition_results_state"]=="not_recorded"
+        assert "BROKERFIXTUREREJECTED" not in str(failure) and diag_account not in str(failure)
+        post(b,report_path,error_payload,404)
+        with auth.workspace(a.cookies["__Host-gb_session"]) as (c,owner):
+            stage_live_order_attempt(c,owner,errors_run,uuid4(),uuid4(),0,dict(terms,reference="GBUNCLAIMEDFIXTURE"),catalog)
+        changed=post(a,report_path,error_payload)["timing_receipt"]["decision_review"]
+        assert changed["state"]=="evidence_changed" and changed["decision_code"] is None
+        print("EXECUTION REPORT LIFECYCLE PASS: broker rejection vs unknown dispatch, separate fenced review, no guessed reasons",flush=True)
         shares="/api/workspace/run-shares"
         post(b,shares+"/create",{"run_id":str(diag_run),"recipient":"alice"},404)
         grant=post(a,shares+"/create",{"run_id":str(diag_run),"recipient":"bob"})
@@ -616,6 +797,8 @@ def exercise_workspace(pools,directory):
         assert len(b.get(shares).json()["incoming"])==1
         private=post(b,shares+"/read",ref)
         assert private["strategy"] is None and private["permission"]=="read_only"
+        assert "timing_receipt" not in private
+        post(b,report_path,payload,404)  # chart share cannot grant private timing receipt
         assert private["execution_eligible"] is False and private["signals"]["state"]=="unavailable"
         assert "PRIVATE DIAGNOSTIC NAME" not in str(private) and diag_account not in str(private)
         assert private["feed"]["bars"]==[]
@@ -801,6 +984,66 @@ def exercise_workspace(pools,directory):
             assert snapshot["chart"]["current"]["close"]=="101"
             assert snapshot["interval_seconds"]==60 and snapshot["chart"]["current"]["interval_ms"]==60000
             assert not snapshot["execution_eligible"] and "synthetic-issued-token" not in str(snapshot)
+            # Real account, role, session and HTTPS checks, with an exact frozen
+            # in-memory chart feed fixture rather than a live broker call.
+            from datetime import datetime,timezone
+            ai_url="/api/workspace/research/chart"
+            midnight=(int(time.time())//86400)*86400000-19800000
+            first=midnight+555*60000
+            selected=[dict(source="groww_sdk_snapshot",segment="nse_cm",token="2885",
+                           interval_ms=60000,start_ms=first+i*60000,open=str(100+i),
+                           high=str(102+i),low=str(99+i),close=str(101+i),volume=None,
+                           execution_eligible=False) for i in range(72)]
+            anchor=selected[-1]["start_ms"]
+            stamp=anchor+61000
+            fixture_chart=dict(snapshot["chart"],generation=2,closed=selected,
+                  current=dict(selected[-1],start_ms=anchor+60000,close="9999"),
+                  last_observed_second=dict(selected[-1],last_observed_ms=stamp))
+            body=dict(source="groww_chart",instrument={"account_id":ga,"exchange":"NSE","segment":"CASH","exchange_token":"2885"},
+                      generation=2,anchor_ms=anchor,window=20,timeframe_seconds=180)
+            with patch.object(auth.chart_sessions,"snapshot",return_value={**snapshot,"chart":fixture_chart}) as ai_snapshot,                     patch.object(auth.groww_sessions,"clock",return_value=datetime.fromtimestamp((stamp+100)/1000,timezone.utc)):
+                post(a,ai_url,body,404)
+                with client() as anonymous:post(anonymous,ai_url,body,401)
+                post(o,ai_url,dict(body,owner_id="forged"),400)
+                ai_snapshot.assert_not_called()
+                catalog_url=ai_url+"/indicators"
+                with client() as anonymous:
+                    assert anonymous.get(catalog_url).status_code==401
+                catalog=o.get(catalog_url)
+                assert catalog.status_code==200,catalog.text
+                ids={i["id"] for i in catalog.json()["indicators"]}
+                assert {"sma","vwap","pivots","cpr","smc"}<=ids
+                research=post(o,ai_url,body)
+                assert "studies" not in research
+                requested=[dict(id="sma",params=dict(period=2,source="close")),dict(id="sma",params=dict(period=200)),
+                           dict(id="vwap"),dict(id="pivots"),dict(id="cpr")]
+                studies=post(o,ai_url,dict(body,studies=requested))["studies"]
+                assert studies["timestamps_ms"]==[i["start_ms"] for i in research["bars"]]
+                assert studies["indicators"][0]["series"]["value"][-1]==170.5
+                assert all(item["state"]=="unavailable" for item in studies["indicators"][1:])
+                assert all(value is None for value in studies["indicators"][1]["series"]["value"])
+                assert post(o,ai_url,dict(body,studies=requested,generation=1))["studies"]["timestamps_ms"]==[]
+                post(o,ai_url,dict(body,studies=[dict(id="sma",params=dict(color="red"))]),400)
+                post(o,ai_url,dict(body,studies=None),400)
+                post(o,ai_url,dict(body,studies=requested,candles=selected[:1]),400)
+                post(o,ai_url,dict(body,studies=requested,candles=selected),413)
+                post(a,ai_url,dict(body,studies=requested),404)
+                key_ai,_=ai_snapshot.call_args.args
+                assert key_ai.account==UUID(ga) and key_ai.provider=="groww"
+                assert research["quality"]["bars_used"]==20 and research["quality"]["source_age_ms"]==100
+                assert research["engines"]["volume"]["state"]=="unavailable"
+                assert not research["execution_eligible"] and not research["live_orders_enabled"]
+                assert research["bars"][-1]["close"]=="172" and all(x["close"]!="9999" for x in research["bars"])
+                assert research["signal"]["state"]=="observed_condition" and research["signal"]["authority"]=="read_only"
+                revised=post(o,ai_url,dict(body,timeframe_seconds=60))
+                assert revised["engines"]["technical"]["metrics"]["sma20"]!=research["engines"]["technical"]["metrics"]["sma20"]
+                assert post(o,ai_url,dict(body,generation=1))["quality"]["reason"]=="chart_generation_changed"
+                assert post(o,ai_url,dict(body,anchor_ms=anchor-60000))["quality"]["reason"]=="chart_anchor_changed"
+                assert post(o,ai_url,dict(body,instrument=dict(body["instrument"],exchange_token="2886")))["quality"]["reason"]=="different_chart_scope"
+                fixture_chart["last_observed_second"]["last_observed_ms"]=stamp-2100
+                assert post(o,ai_url,body)["state"]=="stale"
+            print("LIVE CHART RESEARCH HTTPS PG PASS: saved-account RLS, exact closed candle timeframe, stale/no fallback and separate signal",flush=True)
+
             stress_path="/api/workspace/charts/stress"
             post(a,stress_path,{"id":ga},404)
             post(o,stress_path,{"id":ga,"owner_id":"forged"},400)
@@ -1164,7 +1407,7 @@ def exercise_workspace(pools,directory):
                 assert chart["markers"]==[] and chart["source"]=="checkpoint_completed_spot"
                 assert not chart["live_orders_enabled"] and "synthetic-issued-token" not in str(chart)
                 alice_runs=a.get(runs).json()["items"]
-                assert {x["run_id"] for x in alice_runs}=={str(diag_run)}
+                assert {x["run_id"] for x in alice_runs}=={str(diag_run),str(errors_run)}
                 assert all(x["execution_mode"]=="live" for x in alice_runs)
                 post(a,cp,{"run_id":started["run_id"]},404)
                 post(new,cp,{"run_id":started["run_id"],"owner_id":"forged"},400)

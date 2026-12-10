@@ -73,3 +73,53 @@ class SavedSetupScanTests(TestCase):
     def test_oversized_condition_budget(self):
         self.settings["cases"][0]["entry"]=[self.engine.slot()]*17
         with self.assertRaises(ValueError):scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+
+    def test_setup_scan_never_rounds_or_invents_volume_evidence(self):
+        self.settings['cases'][0]['entry']=[self.engine.slot('volume','above','number',1)]
+        for row in self.rows:
+            row['volume']='9007199254740993'
+        result=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        case=result['days'][0]['cases'][0]
+        self.assertEqual((case['state'],case['matches'],case['unknown_bars']),('unknown',0,3))
+        for raw in ('NaN','1.5',True):
+            with self.subTest(raw=raw):
+                self.rows[0]['volume']=raw
+                with self.assertRaisesRegex(ValueError,'invalid archived volume'):
+                    scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+
+    def test_volume_gap_is_local_to_dependent_windows_but_breaks_session_vwap(self):
+        from gb_backend.strategy.setup_scan import complete_data
+        from gb_backend.strategy.setup_sources import session_sources,source_plan
+        np=self.engine.np
+        self.settings['ind']['vol']['len']=2
+        for row in self.rows:
+            row['volume']='1'
+        self.rows[5]['volume']=None
+        data=complete_data(self.engine,self.rows,self.day)
+        params,available=source_plan(self.engine,self.settings)
+        sources,_=session_sources(self.engine,data,5,params,available)
+        self.assertEqual(sources['volume'][0],5)
+        self.assertTrue(np.isnan(sources['volume'][1]))
+        self.assertEqual(sources['volume'][2],5)
+        self.assertTrue(np.isnan(sources['volsma'][2]))
+        self.assertEqual(sources['volsma'][3],5)
+        self.assertTrue(np.isfinite(sources['vwap'][0]))
+        self.assertTrue(np.isnan(sources['vwap'][1:]).all())
+
+    def test_inexact_volume_marks_only_affected_observation_unknown_in_receipt(self):
+        from gb_backend.ai.scan_receipts import observation_digest
+
+        self.settings["cases"][0]["entry"]=[self.engine.slot("volume","above","number",1)]
+        for row in self.rows:
+            row["volume"]="1"
+        self.rows[5]["volume"]="9007199254740993"
+        receipt=scan(self.saved,self.rows,self.day,self.day,engine=self.engine)
+        day=receipt["days"][0]
+        case=day["cases"][0]
+        self.assertEqual((case["state"],case["matches"],case["unknown_bars"]),("spot_condition_matches",2,1))
+        self.assertEqual([s["closed_at"][-14:-6] for s in case["samples"]],["09:20:00","09:30:00"])
+        self.assertEqual([s["conditions"][0]["left"] for s in case["samples"]],["5.0","5.0"])
+        self.assertTrue(day["nominal_grid_complete"])
+        self.assertEqual(day["observation_sha256"],observation_digest(self.rows))
+        self.assertEqual(case["full_setup_state"],"unknown_contract_and_execution_evidence")
+        self.assertFalse(receipt["execution_eligible"])

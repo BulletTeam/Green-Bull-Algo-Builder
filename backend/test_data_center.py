@@ -113,4 +113,48 @@ class Tests(unittest.TestCase):
             self.assertFalse((self.home/'.central_sync.pause').exists())
         finally: server.shutdown(); server.server_close(); thread.join()
 
+
+class AuthenticatedDataCenterTests(unittest.TestCase):
+    def test_global_coverage_requires_admin_and_rechecks_after_read(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gb_backend.database.pg_market import MarketMixin, Denied
+        class Host(MarketMixin):
+            pass
+        host=Host()
+        host.identity=SimpleNamespace(transaction=lambda:nullcontext(None))
+        host.principal=Mock(return_value={'role':'trader'})
+        host.market_reader=object()
+        with patch('gb_backend.database.pg_market.coverage',return_value={'coverage':'fixture'}) as read:
+            with self.assertRaises(Denied):host.market_status('token')
+            read.assert_not_called()
+            host.principal.side_effect=[{'role':'owner'},{'role':'trader'}]
+            with self.assertRaises(Denied):host.market_status('token')
+            read.assert_called_once_with(host.market_reader)
+            host.principal.side_effect=None
+            host.principal.return_value={'role':'owner'}
+            self.assertEqual(host.market_status('token'),{'coverage':'fixture'})
+            host.market_reader=None
+            with self.assertRaises(Denied):host.market_status('token')
+
+    def test_session_gap_is_not_fabricated_as_market_data(self):
+        from observation_candles import ObservationCandles
+        start=1796200123000
+        end=start+750000
+        c=ObservationCandles('verified_fixture','nse_cm','2885',300,
+                             session_bounds=lambda _: (start,end))
+        def row(t,p):
+            return dict(source='verified_fixture',segment='nse_cm',token='2885',
+                        broker_time_ms=t,ltp=p,execution_eligible=False)
+        c.push(row(start+1000,'100'))
+        first=c.push(row(start+601000,'110'))
+        current=c.snapshot()
+        self.assertEqual(first['end_ms'],start+300000)
+        self.assertEqual(current['unobserved_buckets_before'],1)
+        self.assertEqual(current['end_ms'],end)
+        self.assertFalse(current['continuity_verified'])
+        self.assertFalse(current['execution_eligible'])
+        self.assertIsNone(current['volume'])
+
 if __name__=='__main__': unittest.main()

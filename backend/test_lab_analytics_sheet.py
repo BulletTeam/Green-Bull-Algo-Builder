@@ -314,3 +314,54 @@ class ContextGenerationTests(TestCase):
         self.assertEqual(snap(rev=4)["panels"][uid(10)]["state"],"missing_members")
         with self.assertRaises(ValueError):snap(stamp="2026-12-01T10:00:00")
         with self.assertRaises(ValueError):snap(lid=3)
+
+
+class DeskResearchRenderReceipts(__import__("unittest").TestCase):
+    def test_research_model_and_sheet_require_bounded_matching_receipts(self):
+        import shutil,subprocess
+        from pathlib import Path
+        node=shutil.which("node")
+        if not node:self.skipTest("Node unavailable")
+        src=Path(__file__).parent/"gb_backend"/"web"/"desk"/"lab_tools.py"
+        code=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const raw=fs.readFileSync(process.argv[1],'utf8'),a=raw.indexOf('function modelDraftMatches('),b=raw.indexOf('function dockOptionMaster(',a);
+assert.ok(a>=0&&b>a,'Model and sheet UI receipt checks missing');
+const c=vm.createContext({});vm.runInContext(raw.slice(a,b),c);
+const model=vm.runInContext('modelDraftMatches',c),sheet=vm.runInContext('sheetEvidenceForGrid',c);
+const leg={option_type:'CE',side:'SELL',strike:'26000',expiry:'2026-12-30',quantity:65,exchange_token:'fixture'};
+const draft={legs:[leg]},base={model_only:true,execution_eligible:false,quotes_available:false,legs:[{...leg,strike:26000,signed_units:-65}]};
+assert.equal(model(base,draft),true);
+assert.equal(model({...base,legs:[{...leg,signed_units:65}]},draft),false);
+assert.equal(model({...base,quotes_available:true},draft),false);
+const result={execution_eligible:false,live:false,cells:{A1:{value:'0'}},lineage:{}};
+assert.equal(Object.keys(sheet(result,{A1:{}})).length,0);
+assert.throws(()=>sheet({...result,lineage:{B1:[]}},{A1:{}}));
+assert.throws(()=>sheet({...result,lineage:{A1:[null]}},{A1:{}}));
+"""
+        result=subprocess.run([node,"-e",code,str(src)],capture_output=True,text=True,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+class WorkspaceScenarioBoundaryTests(TestCase):
+    def test_context_tickets_bind_scenario_selection_and_signed_modeled_legs(self):
+        from uuid import uuid4
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        owner,lid,first,second=(str(uuid4()) for _ in range(4))
+        leg=dict(expiry="2026-12-31",option_type="CE",strike="26000",quantity=130,side="SELL",entry="100",iv_pct="20",exchange_token="20")
+        draft=dict(underlying="NIFTY",spot="26100",valuation_day="2026-12-01",rate_pct="7",
+                   legs=[leg,dict(leg,option_type="PE",side="BUY",quantity=65,exchange_token="21")])
+        panels=[dict(id=pid,tool=tool,wide=False,note="") for pid,tool in ((first,"payoff"),(second,"greeks"))]
+        state=dict(active=lid,labs=[dict(id=lid,name="Options",kind="options",members=[],strategy=None,draft=draft,panels=panels)])
+        def snapshot(version):
+            return context_snapshot(state,owner_id=owner,lab_id=lid,revision=1,timeframe="1d",
+                                    as_of="2026-12-01T10:00:00+05:30",scenario_version=version)
+        a,b=(snapshot(x*64) for x in ("a","b"))
+        self.assertEqual(len(a["subscriptions"]),1)
+        self.assertEqual(a["panels"][first]["scope"]["selection"],a["panels"][second]["scope"]["selection"])
+        self.assertFalse(accepts_context_result(b,first,a["panels"][first]["ticket"]))
+        self.assertTrue(accepts_context_result(b,first,b["panels"][first]["ticket"]))
+        observed=model(a["panels"][first]["scope"]["selection"]["draft"])
+        self.assertEqual([x["signed_units"] for x in observed["legs"]],[-130,65])
+        self.assertFalse(observed["execution_eligible"])
+        self.assertFalse(observed["quotes_available"])
+        self.assertEqual(observed["contract_evidence"]["catalog_state"],"missing")

@@ -77,6 +77,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(s['orders'],[])
         self.assertEqual(s['positions'],[])
         self.assertEqual(s['account']['cash'],1000)
+    def test_quality_write_failure_rolls_back_fee_trade_and_request_then_retry_once(self):
+        schedule=dict(source="fixture",effective_from="2026-01-01",gst_pct=10,
+                      rules={"brokerage":{"flat":6,"gst":True}})
+        self.assertTrue(self.call("costsched",{"schedule":schedule})["ok"])
+        self.assertTrue(self.order(qty=2,request_id="b22-buy-000000001")["ok"])
+        self.price=110
+        before=self.call("status")
+        quality=self.call("execq")
+        original=self.ns["_x"]
+        def fail(sql,params=()):
+            if "INSERT OR REPLACE INTO mp_exec_quality" in sql:
+                raise RuntimeError("fixture cost evidence failure")
+            return original(sql,params)
+        self.ns["_x"]=fail
+        rid="b22-sell-00000001"
+        try:
+            with self.assertRaisesRegex(RuntimeError,"fixture cost evidence failure"):
+                self.order(side="SELL",qty=1,request_id=rid)
+        finally:
+            self.ns["_x"]=original
+        after=self.call("status")
+        self.assertEqual(after["positions"],before["positions"])
+        self.assertEqual(after["trades"],before["trades"])
+        self.assertEqual(after["orders"],before["orders"])
+        self.assertEqual(after["account"]["cash"],before["account"]["cash"])
+        self.assertEqual(self.call("execq"),quality)
+        receipt=self.order(side="SELL",qty=1,request_id=rid)
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt,self.order(side="SELL",qty=1,request_id=rid))
+        final=self.call("status")
+        self.assertEqual(len(final["trades"]),1)
+        self.assertAlmostEqual(final["trades"][0]["charges"],9.9)
+        self.assertAlmostEqual(final["account"]["cash"],996.8)
+        self.assertAlmostEqual(final["account"]["open_entry_fees"],3.3)
+        self.assertTrue(final["accounting"]["complete"])
+        self.assertAlmostEqual(self.call("execq")["total_explicit_cost"],13.2)
+
     def test_margin_includes_fees(self):
         self.assertFalse(self.order(qty=10)['ok'])
         self.assertEqual(self.call('status')['positions'],[])

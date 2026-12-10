@@ -5,7 +5,8 @@ fallback. Explicit service configuration enables this worker; all existing
 Live execution gates remain unchanged. PostgreSQL is the durable source.
 """
 from datetime import datetime,timezone
-from threading import Event,Thread
+from threading import Event,Lock,Thread,current_thread
+from time import monotonic
 from uuid import UUID
 from sqlalchemy import text
 from desk_auth import Denied
@@ -52,7 +53,7 @@ def _saved_action_scope(c,owner,run_id,route):
 
 def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
                                    samples,spot_samples=None,dataset=None,contracts=None,
-                                   limit_evidence=None):
+                                   limit_evidence=None,closed_rule_observations=None):
     """Trusted-host next-action coordination for the existing stopped run ledger.
 
     Empty limit evidence previews the exact candidate without a reservation.
@@ -92,7 +93,7 @@ def reserve_next_saved_live_action(c,owner,run_id,*,engine,route,now,catalog,
     if not state["recorded_attempts"] or initial is not None and len(state["legs"])<expected:
         if dataset is None or contracts is None:return result("entry_dataset_required")
         return reserve_initial_live_entry(c,owner,run_id,engine=engine,dataset=dataset,
-            route=route,contracts=contracts,**common)
+            route=route,contracts=contracts,closed_rule_observations=closed_rule_observations,**common)
     roll=snap.get("_first_basket_roll")
     if roll and not any(l["leg_id"]==roll["replacement_leg_id"] for l in state["legs"]):
         # A pinned close must be terminal before its original replacement.
@@ -171,7 +172,7 @@ def coordinate_saved_live_action(workspace,owner,run_id,*,clock,read_limit,engin
 
 def _saved_market_scope(c,owner,run_id):
     from .pg_order_lifecycle import q
-    row=q(c,"""SELECT instrument,route_binding,dataset_digest FROM gb_private.strategy_runs
+    row=q(c,"""SELECT instrument,route_binding,dataset_digest,snapshot->'chart_only' AS chart_only FROM gb_private.strategy_runs
         WHERE owner_id=:u AND run_id=:r AND execution_mode='live'""",u=owner,r=run_id).mappings().first()
     if row is None:raise Denied("not_found")
     run,settings,state,fence=_saved_action_scope(c,owner,run_id,row["route_binding"])
@@ -200,7 +201,7 @@ def _minute(now):
 
 
 def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revision,route,
-                                   active=False,session_token=None):
+                                   active=False,session_token=None,chart_only=False):
     """Trusted-host registration of an explicitly selected review-only run.
 
     This uses the same active owner-owned strategy library selection and
@@ -211,7 +212,9 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
     from .pg_order_lifecycle import register_live_observation_run,_normalized_review_settings
     from .live_dispatch import live_runtime_available
     from gb_backend.strategy.pg_strategy_library import lock_active_revision
-    if type(active) is not bool:raise ValueError("invalid live run mode")
+    if type(active) is not bool or type(chart_only) is not bool or (active and chart_only):
+        raise ValueError("invalid live run mode")
+    if chart_only and session_token is None:raise Denied("authentication_required")
     if active and (session_token is None or not live_runtime_available(auth)):raise Denied("live_mutations_disabled")
     if not all(isinstance(x,UUID) for x in (owner,run_id,strategy_id)):
         raise ValueError("invalid supervisor registration")
@@ -239,8 +242,8 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
                 if principal!=owner:raise Denied("not_found")
                 yield c
     with registration_scope() as c:
-        if active:
-            if not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+        if active and not live_runtime_available(auth):raise Denied("live_mutations_disabled")
+        if active or chart_only:
             lock_active_revision(c,owner,strategy_id,strategy_revision,instrument=template["instrument"])
         latest=selected_template(c,owner,str(strategy_id),str(strategy_id),strategy_revision)
         if latest!=template or _bound_live_data(auth,c,owner,route)!=binding:
@@ -251,10 +254,10 @@ def register_saved_live_supervisor(auth,owner,run_id,*,strategy_id,strategy_revi
         return register_live_observation_run(c,owner,run_id,strategy_id=strategy_id,
             strategy_revision=strategy_revision,dataset_digest=digest,
             instrument=template["instrument"],name=template["name"],route=route,
-            session_day=session_day.isoformat(),active=active)
+            session_day=session_day.isoformat(),active=active,chart_only=chart_only)
 
 
-def prepare_saved_live_bundle(auth,owner,run_id,now):
+def prepare_saved_live_bundle(auth,owner,run_id,now,*,audit_market_scope=None):
     """Build a complete same-minute input with the very same Paper feed and builder.
 
     The original route, warmup digest, historical contracts and session must
@@ -320,6 +323,14 @@ def prepare_saved_live_bundle(auth,owner,run_id,now):
         latest,_,_,current=_saved_market_scope(c,owner,run_id)
         if latest!=row or current!=fence:raise Denied("execution_evidence_changed")
         if _bound_live_data(auth,c,owner,row["route_binding"])!=binding:raise Denied("stale_or_missing")
+    if type(audit_market_scope) is dict and st["general"]["chart"]=="spot":
+        from hashlib import sha256
+        try:instrument=feed.spot_identity()
+        except (AttributeError,ValueError,KeyError,TypeError):instrument=None
+        if isinstance(instrument,dict) and isinstance(issued,bytes):
+            audit_market_scope.update(route=row["route_binding"],spot=instrument,
+                                      route_generation=sha256(issued+run_id.bytes).hexdigest(),
+                                      observed_minute=minute,completed_minutes=expected)
     return dict(engine=engine,route=row["route_binding"],catalog=feed.catalog,
         samples=samples,spot_samples=spot,dataset=dataset,contracts=feed.mapping["options"]),fence,minute
 
@@ -345,8 +356,9 @@ def supervise_saved_live_run(auth,owner,run_id):
         attempt=UUID(state["pending_bindings"][0])
         auth.reconcile_saved_live_attempt(owner,run_id,attempt)
         return dict(base,state="pending_reconciliation_observed")
+    audit_market_scope={}
     try:
-        bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now)
+        bundle,sampled,sample_minute=prepare_saved_live_bundle(auth,owner,run_id,now,audit_market_scope=audit_market_scope)
     except Denied as exc:
         decision=str(exc)
         if decision not in ("outside_regular_session","saved_revision_unavailable","session_changed",
@@ -365,17 +377,35 @@ def supervise_saved_live_run(auth,owner,run_id):
         if latest!=row or version!=fence:return dict(base,state="execution_evidence_changed")
         if after<now or after.astimezone(IST).date().isoformat()!=state["session_day"]:
             return dict(base,state="session_changed")
-        count=0
+        count=0;closed_rules=[]
         if bundle is not None:
             if sampled!=fence or _minute(after)!=sample_minute:
                 return dict(base,state="decision_window_changed")
-            action=reserve_next_saved_live_action(c,owner,run_id,now=after,**bundle)
-            if action["state"]=="reserved_for_review":
-                raise ValueError("read-only supervisor cannot reserve an order")
-            count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
-            decision="candidate_ready" if count else action["state"]
+            if row.get("chart_only") is True:
+                # Browser-created observation runs never enter any reservation
+                # or execution coordinator. Ignore modeled trades entirely.
+                action={}
+                decision="builder_signal_unavailable"
+                if audit_market_scope and not current["recorded_attempts"] and not current["legs"]:
+                    try:
+                        from .pg_order_lifecycle import _normalized_review_settings
+                        revision,_=_normalized_review_settings(bundle["engine"],settings)
+                        bundle["engine"].paper_eval(bundle["dataset"],revision,sample_minute,
+                            closed_rule_observations=closed_rules)
+                    except (ValueError,KeyError,TypeError,OverflowError,IndexError):
+                        pass
+                    if closed_rules:decision="builder_entry_observed"
+            else:
+                action=reserve_next_saved_live_action(c,owner,run_id,now=after,
+                    closed_rule_observations=closed_rules if audit_market_scope else None,**bundle)
+                if action["state"]=="reserved_for_review":
+                    raise ValueError("read-only supervisor cannot reserve an order")
+                count=int(action["state"]=="fresh_execution_limit_required" and isinstance(action.get("candidate"),dict))
+                decision="candidate_ready" if count else action["state"]
         review=dict(base,account_id=current["account_id"],session_day=current["session_day"],
             state=decision,reviewed_at=after.isoformat(),candidates=[{} for _ in range(count)])
+        if audit_market_scope and (closed_rules or row.get("chart_only") is True):
+            review["_builder_signal_audit"]=dict(audit_market_scope,events=[list(e) for e in closed_rules])
         # Optional actual execution-account preflight runs outside owner lock.
         # Never persist quote prices, margins, or a reservation in this cycle.
         candidate=action.get("candidate") if bundle is not None and count else None
@@ -583,6 +613,10 @@ class LiveReconciliation:
         self.day=None
         self.stop=Event()
         self.thread=None
+        self._cycle_lock=Lock()
+        self._health_lock=Lock()
+        self._monotonic=monotonic
+        self._heartbeat=dict(phase=None,started=None,finished=None,last_outcome=None,failures=0)
 
     def _active_page(self,after):
         with self.auth.identity.transaction() as c:
@@ -739,32 +773,62 @@ class LiveReconciliation:
             return "processed"
         return "idle"
 
-    def _loop(self):
+    def health(self):
+        """Process health, not proof that a broker or a ledger is available."""
+        with self._health_lock:
+            status=dict(self._heartbeat)
+        now=self._monotonic()
+        running=status["started"] is not None and status["finished"] is None
+        age=now-status["started"] if running else None
+        stopped=self.stop.is_set() and (self.thread is None or not self.thread.is_alive())
+        state=("stopped" if stopped else "stalled" if running and age>self.interval+60 else
+               "processing" if running else "idle" if status["finished"] is not None else "not_started")
+        return dict(state=state,phase=status["phase"],cycle_age_seconds=age,
+                    last_outcome=status["last_outcome"],failures=status["failures"],
+                    live_orders_enabled=False,execution_eligible=False)
+
+    def _supervised_cycle(self,phase,callback):
+        """Serialize cycles and never retry an ambiguous operation in-place."""
         import logging
-        logger=logging.getLogger(__name__)
-        cycles=[fn for enabled,fn in ((self.reconcile_live,self.cycle),
-            (self.recover_paper,self.paper_cycle),(self.review_live,self.review_cycle)) if enabled]
-        if self.active_execution:
-            # Keep readonly recovery pacing independent of active run rotation.
-            from time import monotonic
-            due=monotonic();turn=0
-            while not self.stop.is_set():
-                try:self.active_cycle()
-                except Exception:logger.warning("Server active cycle unavailable")
-                if monotonic()>=due:
-                    try:cycles[turn]()
-                    except Exception:logger.warning("Server recovery cycle unavailable")
-                    turn=(turn+1)%len(cycles);due=monotonic()+self.interval
-                self.stop.wait(2)
-            return
+        if self.stop.is_set():
+            return "stopped"
+        if not self._cycle_lock.acquire(blocking=False):
+            return "busy"
+        try:
+            with self._health_lock:
+                self._heartbeat.update(phase=phase,started=self._monotonic(),finished=None)
+            try:
+                result=callback()
+            except Exception:
+                logging.getLogger(__name__).warning("Server recovery cycle unavailable")
+                result="unavailable"
+            # Never copy callback dicts, credentials, account identifiers or
+            # private error text into a process health response.
+            known={"stopped","idle","observed","recovered","unavailable","reviewed","processed","disabled","outside_regular_session"}
+            label=result if isinstance(result,str) and result in known else "unavailable"
+            with self._health_lock:
+                self._heartbeat.update(finished=self._monotonic(),last_outcome=label,
+                    failures=self._heartbeat["failures"]+int(label=="unavailable"))
+            return label
+        finally:
+            self._cycle_lock.release()
+
+    def _loop(self):
+        cycles=[(name,fn) for enabled,name,fn in (
+            (self.reconcile_live,"readonly",self.cycle),
+            (self.recover_paper,"paper",self.paper_cycle),
+            (self.review_live,"review",self.review_cycle)) if enabled]
+        due=self._monotonic()
         turn=0
         while not self.stop.is_set():
-            try:cycles[turn]()
-            except Exception:
-                # Never log credentials, owner IDs, raw broker errors or terms.
-                logger.warning("Server recovery cycle unavailable")
-            turn=(turn+1)%len(cycles)
-            self.stop.wait(self.interval)
+            if self.active_execution:
+                self._supervised_cycle("active",self.active_cycle)
+            if not self.active_execution or self._monotonic()>=due:
+                phase,fn=cycles[turn]
+                self._supervised_cycle(phase,fn)
+                turn=(turn+1)%len(cycles)
+                due=self._monotonic()+self.interval
+            self.stop.wait(2 if self.active_execution else self.interval)
 
     def start(self):
         if self.thread is not None or self.stop.is_set():
@@ -772,6 +836,10 @@ class LiveReconciliation:
         self.thread=Thread(target=self._loop,name="gb-live-reconciliation",daemon=True)
         self.thread.start()
 
-    def close(self):
+    def close(self,timeout=5):
+        if type(timeout) not in (int,float) or not 0<=timeout<=60:
+            raise ValueError("invalid shutdown timeout")
         self.stop.set()
-        if self.thread is not None:self.thread.join()
+        if self.thread is not None and self.thread is not current_thread():
+            self.thread.join(timeout)
+        return self.thread is None or not self.thread.is_alive()

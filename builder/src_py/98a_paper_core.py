@@ -37,7 +37,7 @@ def paper_view(D, now, tf, warm=25):
     return V
 
 
-def paper_eval(D, settings, now, *, closed=()):
+def paper_eval(D, settings, now, *, closed=(), closed_rule_observations=None):
     """আজকের (now-এর দিনের) ট্রেড-তালিকা, এখন পর্যন্ত জানা তথ্যে।"""
     st = copy.deepcopy(settings)
     G = st["general"]
@@ -57,7 +57,9 @@ def paper_eval(D, settings, now, *, closed=()):
                 if trade.get("basket") and not trade.get("open") and trade["date"]<G["from"]:
                     ci=trade["case_index"]
                     prior[ci]=prior.get(ci,0)+trade["net"]
-            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior)["trades"]
+            audit=({"closed_rule_observations":closed_rule_observations}
+                   if closed_rule_observations is not None else {})
+            return backtest(V, st, light="trades", now=now,prior_basket_pnl=prior,**audit)["trades"]
         finally:
             BASE_TF = previous_base
 
@@ -117,7 +119,12 @@ def paper_event(sess, now, kind, msg):
 
 
 def paper_tick(sess, D, now):
-    today = paper_eval(D, sess["settings"], now,closed=sess["closed"])
+    # Only a PostgreSQL-owned saved Paper worker may carry an observation out
+    # of the engine. Legacy/replay sessions are not evidence for a live chart.
+    receipt=([] if "_checkpoint_store" in sess and getattr(D,"_strict_paper",False) is True
+             and sess["settings"]["general"]["chart"]=="spot" else None)
+    audit={"closed_rule_observations":receipt} if receipt is not None else {}
+    today = paper_eval(D, sess["settings"], now,closed=sess["closed"],**audit)
     paper_diff(sess, today, now)
     day = now // 1440
     a = int(np.searchsorted(D.t, day * 1440, "left"))
@@ -128,6 +135,10 @@ def paper_tick(sess, D, now):
     dpnl = float(sum(t["net"] for t in today))
     with PLOCK:
         sess["now"] = int(now)
+        if receipt is not None:
+            sess["_closed_builder_entry_rules"]=receipt
+        else:
+            sess.pop("_closed_builder_entry_rules",None)
         sess["day"] = day_str(day)
         sess["today"] = [t for t in today]
         sess["open"] = next((t for t in today if t["open"]), None)

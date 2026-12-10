@@ -74,19 +74,16 @@ import json
 KOTAK_FETCH_LOCK=Lock()
 
 def kotak_fetch_once(consumer,mobile,ucc,totp,mpin):
-    import requests
-    with requests.Session() as session:
-        session.trust_env=False
-        base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
-        return attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
+    return kotak_open_read_session(consumer,mobile,ucc,totp,mpin)[2]
 
 
 def kotak_open_read_session(consumer,mobile,ucc,totp,mpin):
     import requests
     with requests.Session() as session:
         session.trust_env=False
-        base,headers=authenticate(session,consumer,mobile,ucc,totp,mpin)
-        return base,headers,attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
+        base,headers,verified=authenticate(session,consumer,mobile,ucc,totp,mpin,with_account_proof=True)
+        report=attach_quotes(session,base,consumer,fetch_reports(session,base,headers))
+        return base,headers,{**report,"account_independently_verified":verified}
 
 def kotak_refresh_read_session(base,headers,consumer):
     import requests

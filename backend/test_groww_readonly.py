@@ -515,6 +515,20 @@ class TestExecutionDepth(unittest.TestCase):
         with self.assertRaises(NeoError):attach_execution_depth(dict(quote,ask="100.10"),depth,contract,"buy",50,now)
 
 
+class PortfolioEvidenceTests(unittest.TestCase):
+    def test_duplicate_scope_null_funds_and_overfill_rejected(self):
+        from groww_readonly import positions,margin,trades
+        pos=dict(exchange="NSE",trading_symbol="TEST",product="MIS",quantity=2)
+        with self.assertRaisesRegex(NeoError,"duplicate_position_scope"):positions({"positions":[pos,pos]},"CASH")
+        with self.assertRaises(NeoError):margin({"clear_cash":None})
+        s=Mock();s.request.return_value=ok(order_list=[dict(order(),filled_quantity=3)])
+        with self.assertRaisesRegex(NeoError,"invalid_order_fill_quantity"):orders(s,{},"CASH")
+        s.request.return_value=ok(trade_list=[dict(groww_order_id="ORDER1",groww_trade_id="FILL",segment="CASH",
+                    trading_symbol="OTHER",quantity=1,price=10)])
+        with self.assertRaisesRegex(NeoError,"unexpected_trade_scope"):
+            trades(s,{},[dict(order_id="ORDER1",segment="CASH",symbol="TEST")],True)
+
+
 class TestHistoricalReceiptScope(unittest.TestCase):
     def _check_receipt(self, result, scope):
         from gb_backend.ai.research_evidence import canonical
@@ -572,16 +586,21 @@ class TestHistoricalReceiptScope(unittest.TestCase):
         self.assertEqual(host._lab_historical_read.call_count,2)
         host._lab_archived_read.assert_not_called()
 
-
-class PortfolioEvidenceTests(unittest.TestCase):
-    def test_duplicate_scope_null_funds_and_overfill_rejected(self):
-        from groww_readonly import positions,margin,trades
-        pos=dict(exchange="NSE",trading_symbol="TEST",product="MIS",quantity=2)
-        with self.assertRaisesRegex(NeoError,"duplicate_position_scope"):positions({"positions":[pos,pos]},"CASH")
-        with self.assertRaises(NeoError):margin({"clear_cash":None})
-        s=Mock();s.request.return_value=ok(order_list=[dict(order(),filled_quantity=3)])
-        with self.assertRaisesRegex(NeoError,"invalid_order_fill_quantity"):orders(s,{},"CASH")
-        s.request.return_value=ok(trade_list=[dict(groww_order_id="ORDER1",groww_trade_id="FILL",segment="CASH",
-                    trading_symbol="OTHER",quantity=1,price=10)])
-        with self.assertRaisesRegex(NeoError,"unexpected_trade_scope"):
-            trades(s,{},[dict(order_id="ORDER1",segment="CASH",symbol="TEST")],True)
+    def test_empty_archive_receipts_are_not_interchangeable_between_pages(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from gb_backend.database import derivative_reader
+        from gb_backend.workspace.groww import GrowwMixin
+        host=GrowwMixin();host.market_reader=object()
+        host.workspace=Mock(side_effect=lambda _:nullcontext((object(),"owner-fixture")))
+        host._lab_historical_read=Mock(side_effect=AssertionError("unexpected broker fallback"))
+        base=dict(account_id=None,underlying="N50",expiry="2026-11-10",prefix="24")
+        with patch.object(derivative_reader,"lab_contracts",return_value={"contracts":[],"next":None}) as listing:
+            a=host.lab_historical_contracts("owner-token",dict(base,after=0))
+            b=host.lab_historical_contracts("owner-token",dict(base,after=100))
+        self.assertNotEqual(a["evidence_sha256"],b["evidence_sha256"])
+        for i,receipt in enumerate((a,b)):
+            self._check_receipt(receipt,{"prefix":"24","after":100*i})
+            self.assertEqual(receipt["contracts"],[])
+        self.assertEqual([call.args[-1] for call in listing.call_args_list],[0,100])
+        host._lab_historical_read.assert_not_called()

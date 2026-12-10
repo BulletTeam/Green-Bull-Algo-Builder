@@ -125,15 +125,32 @@ def financial_history(rows, facts):
                 events.setdefault(k,[]).append(f)
         bands=[]
         for metric in ('pe','pb'):
-            sample=[D(v['value']) for v in vals if v['metric']==metric]
-            positive=sorted(x for x in sample if x>0)
+            observations=[v for v in vals if v['metric']==metric]
+            sources={(v['source'],v['unit']) for v in observations}
+            comparable=len(sources)==1 and all(source and unit=='ratio' for source,unit in sources)
+            # Normalized aware datetimes compare by instant, even when the
+            # inputs retain different UTC-offset spellings for provenance.
+            grouped={}
+            for v in observations:
+                grouped.setdefault(datetime.fromisoformat(v['observed_at']),[]).append(v)
+            sample=[]
+            if comparable:
+                for group in grouped.values():
+                    if len(group)!=1:continue
+                    try:value=D(str(group[0]['value']))
+                    except DecimalException:continue
+                    if value.is_finite():sample.append(value)
+            positive=sorted(value for value in sample if value>0)
             def quantile(p):
                 if not positive:return None
                 pos=D(len(positive)-1)*D(p);i=int(pos);w=pos-i
                 return positive[i]*(1-w)+positive[min(i+1,len(positive)-1)]*w
-            bands.append(dict(metric=metric,observations=len(sample),positive_observations=len(positive),
-                low=fmt(quantile('.25')) if len(positive)>=4 else None,median=fmt(median(positive)) if len(positive)>=4 else None,
-                high=fmt(quantile('.75')) if len(positive)>=4 else None,reason=None if len(positive)>=4 else 'at least four positive reported ratio observations required'))
+            enough=len(positive)>=4
+            reason=(None if enough else 'incompatible or unknown ratio units/source' if observations and not comparable
+                    else 'at least four positive unambiguous reported ratio observations required')
+            bands.append(dict(metric=metric,observations=len(observations),comparable_observations=len(sample),
+                positive_observations=len(positive),low=fmt(quantile('.25')) if enough else None,
+                median=fmt(median(positive)) if enough else None,high=fmt(quantile('.75')) if enough else None,reason=reason))
         observed={r['day']:r for r in rows};days=sorted(observed)
         timeline=[]
         for (kind,day,dataset,period),refs in sorted(events.items()):
@@ -174,7 +191,7 @@ def transaction_cost(assumptions):
         method='User-supplied hypothetical fill. Canonical schedule math computes brokerage and generic sell charge; other statutory charges are unknown, not zero. Total includes signed adverse slippage and explicit additional cost only. Not a verified fill, current statutory tariff, or broker invoice.'))
 
 
-def execution_quality(chart, reference_prices):
+def execution_quality(chart, reference_prices, *, timing_receipt=None):
     """Selected run evidence only; no external broker lookup or fabricated fees.
 
     Benchmarks are explicitly user-authored prices for each exact fill ID.
@@ -214,4 +231,5 @@ def execution_quality(chart, reference_prices):
         benchmarked_reference_notional=fmt(covered_notional) if covered_notional else None,
         signed_slippage=fmt(cost) if covered_notional else None,weighted_slippage_bps=fmt(cost/covered_notional*10000) if covered_notional else None,
         actual_fees=None,markers_truncated=chart['markers_truncated'],
+        **({'timing_receipt':timing_receipt} if actual and timing_receipt is not None else {}),
         method='Exact selected owner run fill projection. Actual and simulated evidence never mixed. Benchmarks are user-authored, not verified arrival prices. Actual fees and net execution cost unavailable; notional is not P&L. Truncated fills are not whole-run totals.'))

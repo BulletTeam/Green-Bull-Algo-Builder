@@ -3,6 +3,29 @@ from datetime import datetime,timezone
 from order_intents import same_intent,public_intent
 
 class Tests(unittest.TestCase):
+    def test_cash_protection_preview_normalizes_without_changing_intent(self):
+        from decimal import Decimal
+        from desk_auth import Denied
+        from gb_backend.workspace.execution import _protection_preview
+        partial = dict(stop_loss="095.5500",target1="110.00",target2=None,
+                       trail_distance="3.250",break_even_trigger="105.000")
+        self.assertEqual(_protection_preview(partial,"buy",Decimal("100")),dict(
+            stop_loss="95.55",target1="110",target2=None,trail_distance="3.25",break_even_trigger="105"))
+        invalid = (dict(partial,stop_loss="100"),dict(partial,target1="99"),
+                   dict(partial,target2="109"),dict(partial,target1=None,target2="120"),
+                   dict(partial,trail_distance="100"),dict(partial,trail_distance="0"),
+                   dict(partial,break_even_trigger="NaN"),dict(partial,stop_loss=95),
+                   dict(partial,stop_loss="95.1234567"),dict(partial,stop_loss="1e1"),
+                   dict(partial,target1="999999999999999"),dict(partial,execute=True),None)
+        for fields in invalid:
+            with self.subTest(fields=fields),self.assertRaisesRegex(Denied,"invalid_protection"):
+                _protection_preview(fields,"buy",Decimal("100"))
+        sell = dict(stop_loss="106",target1="95",target2="90",trail_distance="5",break_even_trigger="98")
+        self.assertEqual(_protection_preview(sell,"sell",Decimal("100")),sell)
+        for field,value in (("stop_loss","99"),("target1","101"),("target2","97"),("break_even_trigger","100")):
+            with self.subTest(field=field),self.assertRaisesRegex(Denied,"invalid_protection"):
+                _protection_preview(dict(sell,**{field:value}),"sell",Decimal("100"))
+
     def test_canonical_retry_and_changed_payload(self):
         row=dict(account_id="a",symbol="TEST",exchange="NSE",side="buy",quantity=2,limit_price="1.250000")
         self.assertTrue(same_intent(row,{**row,"limit_price":"1.25"}))
@@ -119,6 +142,7 @@ class LiveInitialCaseBindingTests(unittest.TestCase):
                                            contract=self.contract,signal_minute=555)})
         self.row=dict(execution_account_id=self.account,strategy_id=self.strategy,strategy_revision=self.revision,
             instrument="N50",execution_mode="live",status="interrupted",stop_requested=True,
+            route_binding={"providers":{"execution_account_id":"groww"}},
             snapshot=dict(source="live_observation_only",_confirmed_case_binding=self.binding))
 
     def test_live_scope_reads_only_pinned_case_owner_and_revision(self):
@@ -179,3 +203,21 @@ class LiveInitialCaseBindingTests(unittest.TestCase):
                 route=route,session_day="2026-12-10")
             self.assertEqual(result,snap)
             self.assertFalse(any("INSERT" in call.args[1] for call in q.call_args_list))
+
+    def test_basket_pin_requires_complete_distinct_model_indices(self):
+        import json
+        from uuid import uuid5
+        from gb_backend.execution import pg_order_lifecycle as ledger
+        self.binding["legs"]={}
+        def add(index,symbol):
+            key=json.dumps([555,1,"BUY",symbol,"2026-12-10","basket",555,index],separators=(",",":"))
+            lid=str(uuid5(self.run,key+":0"))
+            self.binding["legs"][lid]=dict(trade_key=key,side="buy",quantity=65,
+                contract=dict(self.contract,groww_symbol=symbol),signal_minute=555)
+            return lid
+        add(0,"NSE-A");bad=add(0,"NSE-B")
+        with self.assertRaisesRegex(ValueError,"invalid confirmed case leg indices"):
+            ledger._require_pinned_case_scope(self.row["snapshot"],self.owner,self.run,self.account,self.strategy,self.revision)
+        del self.binding["legs"][bad]
+        add(1,"NSE-B")
+        ledger._require_pinned_case_scope(self.row["snapshot"],self.owner,self.run,self.account,self.strategy,self.revision)

@@ -86,4 +86,41 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):replay(a)
         with self.assertRaises(ValueError):replay(rows(121))
 
+
+    def test_desk_requires_actual_completed_ist_cutoff(self):
+        from gb_backend.web.desk_gb_ai import _blind_day
+        self.assertEqual(_blind_day('2025-01-07'),date(2025,1,7))
+        for invalid in ('2025-02-30','2025-1-07','2025-01-07T13:00:00Z','2099-01-01',True):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                _blind_day(invalid)
+
+    def test_blind_reveal_does_not_search_without_owned_baseline(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from uuid import uuid4
+        from desk_auth import Denied
+        from gb_backend.web.desk_gb_ai import desk_blind_request
+        auth=Mock()
+        conn=Mock()
+        owner,guess=uuid4(),uuid4()
+        conn.execute.return_value.scalar_one_or_none.return_value=None
+        auth.workspace.return_value=nullcontext((conn,owner))
+        with self.assertRaises(Denied) as missing:
+            desk_blind_request(auth,'other-fixture','blind-reveal',
+                {'receipt_id':str(guess),'through_day':'2025-06-10'})
+        self.assertEqual(missing.exception.code,'not_found')
+        auth._stored_instrument_research.assert_not_called()
+        self.assertEqual(conn.execute.call_args.args[1]['owner'],owner)
+
+    def test_historical_display_never_labels_endpoint_result_as_intraday_risk(self):
+        full=rows(81)
+        expanded=[{**b,'high':str(D(b['close'])*2),'low':str(D(b['close'])/2)} for b in full]
+        a,b=replay(full),replay(expanded)
+        self.assertEqual(a['metrics'],b['metrics'])
+        for data in (a,b):
+            self.assertFalse(data['execution_eligible'])
+            self.assertFalse(data['point_in_time_verified'])
+            self.assertIn('endpoint',data['limitations'][-1].lower())
+            self.assertNotIn('mae_pct',data['metrics'])
+
 if __name__=='__main__':unittest.main()

@@ -65,3 +65,31 @@ class Tests(unittest.TestCase):
             with self.subTest(patch=patch),self.assertRaises(ValueError):
                 select_observation(registry,self.a,self.b,500)
             registry.latest.assert_called_once()
+
+    def test_backup_receives_its_own_mapping_and_freshness_budget(self):
+        from unittest.mock import Mock, call
+
+        backup_tick=dict(segment=self.b.segment,token=self.b.token,ltp='200',
+                         local_receipt_age_ms=500,feed_generation=3,execution_eligible=False)
+        primary_call=call(FeedKey(self.a.owner,self.a.account,self.a.provider),self.a.revision,
+                          self.a.segment,self.a.token,500)
+        backup_call=call(FeedKey(self.b.owner,self.b.account,self.b.provider),self.b.revision,
+                         self.b.segment,self.b.token,500)
+        # No current primary observation: use a separately mapped backup,
+        # not the primary token, account, credential revision or cache age.
+        registry=Mock()
+        registry.latest.side_effect=[None,backup_tick]
+        result=select_observation(registry,self.a,self.b,500)
+        self.assertEqual(registry.latest.call_args_list,[primary_call,backup_call])
+        self.assertEqual((result['role'],result['provider'],result['tick']['ltp']),('backup','groww','200'))
+        self.assertIs(result['continuity_verified'],False)
+        self.assertIs(result['execution_eligible'],False)
+
+        for changes in (dict(token=self.a.token),dict(local_receipt_age_ms=501),
+                        dict(feed_generation=0),dict(execution_eligible=True)):
+            with self.subTest(changes=changes):
+                registry.reset_mock()
+                registry.latest.side_effect=[None,dict(backup_tick,**changes)]
+                with self.assertRaisesRegex(ValueError,'observation provenance'):
+                    select_observation(registry,self.a,self.b,500)
+                self.assertEqual(registry.latest.call_args_list,[primary_call,backup_call])

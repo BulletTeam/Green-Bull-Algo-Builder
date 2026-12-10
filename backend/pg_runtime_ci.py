@@ -272,7 +272,18 @@ def exercise_observed_orders(pools,u,v):
     except Denied:pass
     else:raise AssertionError("live gate opened")
     assert not send_calls
-    assert _dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)["state"]=="unknown"
+    from unittest.mock import patch
+    from datetime import timedelta
+    transport_start=stamp
+    # Wall-clock reordering cannot contaminate the monotonic elapsed measurement.
+    transport_return=stamp-timedelta(seconds=1)
+    with patch("gb_backend.execution.live_dispatch._sample_adapter_clock",
+               side_effect=[(transport_start,1000000),(transport_return,15123456)]):
+        assert _dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)["state"]=="unknown"
+    with w.workspace(u) as c:
+        saved_timing=c.execute(text("""SELECT adapter_started_at,adapter_returned_at,adapter_elapsed_us
+            FROM gb_private.broker_dispatch_outcomes WHERE attempt_id=:a"""),{"a":attempt_id}).one()
+        assert saved_timing==(transport_start,transport_return,14123)
     try:_dispatch_once(w.workspace,u,attempt_id,lost_response,lambda:stamp)
     except Denied:pass
     else:raise AssertionError("duplicate submission allowed")
@@ -1093,12 +1104,75 @@ def exercise_observed_orders(pools,u,v):
         _,_,_,fence=_saved_market_scope(c,u,hedge_run)
         bundle=dict(engine=gb,route=route,catalog=hc,samples={},spot_samples=None,
             dataset=hd,contracts=hcontracts)
+        # Capture the existing canonical rule evaluation on synthetic, complete
+        # authenticated feed input. Only the transport is substituted.
+        from gb_backend.execution.pg_order_lifecycle import read_live_builder_signals
+        issued=b"fixture-auth-generation"
+        captured_generation=hashlib.sha256(issued+hedge_run.bytes).hexdigest()
+        def prepare_fixture(*args,audit_market_scope):
+            minute=_minute(decision)
+            audit_market_scope.update(route=route,spot=catalog["NSE-NIFTY"],
+                route_generation=captured_generation,observed_minute=minute,
+                completed_minutes=list(range(minute-minute%1440+555,minute)))
+            return bundle,fence,minute
         with patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",
-                   return_value=(bundle,fence,_minute(decision))):
+                   side_effect=prepare_fixture):
             supervised=supervise_saved_live_run(host,u,hedge_run)
         assert supervised["state"]=="candidate_ready" and supervised["candidate_count"]==1,supervised
         assert supervised["live_orders_enabled"] is False
         assert read_live_run_state(c,u,hedge_run)["recorded_attempts"]==0
+        spot,signals=read_live_builder_signals(c,u,hedge_run,captured_generation,instrument=("NSE","CASH","1"))
+        assert spot["exchange_token"]=="1" and signals["state"]=="observed",signals
+        assert signals["events"] and all(e["kind"]=="entry_rule"
+            and e["bar_close_ms"]<=int(decision.timestamp()*1000) for e in signals["events"]),signals
+        assert read_live_builder_signals(c,u,hedge_run,"f"*64)[1]["state"]=="unavailable"
+        assert read_live_builder_signals(c,u,hedge_run,captured_generation,instrument=("NSE","CASH","2"))[1]["state"]=="unavailable"
+        assert read_chart(c,u,hedge_run)["markers"]==[]
+        from gb_backend.workspace.charts import ChartsMixin
+        host._paper_route_selection=lambda *args:("synthetic-account",b"envelope",issued,SimpleNamespace(access="fixture"),route)
+        assert ChartsMixin._run_observation_scope(host,c,u,hedge_run)[2]==("NSE","CASH","1")
+        print("LIVE BUILDER SIGNAL PG PASS: canonical closed candle, scoped route, no order/fill or Live activation")
+        chart_run=uuid.uuid4()
+        other=register_live_observation_run(c,u,chart_run,**dict(run_args,
+            strategy_id=uuid.UUID(mixed_saved["strategy_id"]),strategy_revision=mixed_saved["snapshot_hash"],
+            chart_only=True))
+        assert other["chart_only"] and other["execution_eligible"] is False
+        _,_,_,chart_fence=_saved_market_scope(c,u,chart_run)
+        def chart_feed(*args,audit_market_scope):
+            accepted,fenced,minute=prepare_fixture(*args,audit_market_scope=audit_market_scope)
+            return accepted,chart_fence,minute
+        with patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",side_effect=chart_feed), \
+             patch("gb_backend.execution.live_reconciliation.reserve_next_saved_live_action",
+                   side_effect=AssertionError("chart must never enter the reservation coordinator")):
+            observed=supervise_saved_live_run(host,u,chart_run)
+        assert observed["state"]=="builder_entry_observed" and observed["candidate_count"]==0,observed
+        assert read_live_run_state(c,u,chart_run)["recorded_attempts"]==0
+        no_hit_run=uuid.uuid4()
+        register_live_observation_run(c,u,no_hit_run,**dict(run_args,
+            strategy_id=uuid.UUID(mixed_saved["strategy_id"]),strategy_revision=mixed_saved["snapshot_hash"],
+            chart_only=True))
+        _,_,_,no_hit_fence=_saved_market_scope(c,u,no_hit_run)
+        def clean_feed(*args,audit_market_scope):
+            accepted,_,minute=chart_feed(*args,audit_market_scope=audit_market_scope)
+            class NoHitEngine:
+                def __getattr__(self,key):return getattr(gb,key)
+                def paper_eval(self,*args,**kwargs):return []
+            return dict(accepted,engine=NoHitEngine()),no_hit_fence,minute
+        with patch("gb_backend.execution.live_reconciliation.prepare_saved_live_bundle",side_effect=clean_feed):
+            silent=supervise_saved_live_run(host,u,no_hit_run)
+        assert silent["state"]=="builder_signal_unavailable",silent
+        no_hit_spot,no_hit_markers=read_live_builder_signals(c,u,no_hit_run,captured_generation)
+        assert no_hit_spot["exchange_token"]=="1" and no_hit_markers["state"]=="unavailable"
+        assert not no_hit_markers["events"] and read_live_run_state(c,u,no_hit_run)["recorded_attempts"]==0
+        try:stage_live_order_attempt(c,u,chart_run,uuid.uuid4(),uuid.uuid4(),0,original,catalog)
+        except Denied as exc:assert str(exc)=="live_order_mutations_disabled_for_chart",exc
+        else:raise AssertionError("chart accepted an order reservation")
+        from gb_backend.execution.pg_order_lifecycle import require_active_live_run
+        try:require_active_live_run(c,u,chart_run)
+        except Denied as exc:assert str(exc)=="live_run_not_active",exc
+        else:raise AssertionError("chart accepted active order authority")
+        print("CHART-ONLY LIVE OBSERVE PG PASS: immutable chart mode, no coordinator/reservation/active authority")
+
         def next_action(when,limit=None,rows=None,spot=None,ds=None,contracts=None,selected_route=route):
             return reserve_next_saved_live_action(c,u,hedge_run,engine=gb,route=selected_route,now=when,
                 catalog=hc,samples=rows or {},spot_samples=spot,dataset=ds,contracts=contracts,
@@ -1816,6 +1890,8 @@ def main():
         exercise_browser(pools,directory,Path(tmp.name))
         with pools["identity"].transaction() as c:
             c.execute(text("DELETE FROM gb_identity.attempts"))
+        from test_fault_injection import exercise_guardian_notice_recovery
+        exercise_guardian_notice_recovery(pools,directory)
         from pg_reference_ci import exercise_a02_acquisition,exercise_a03_calendar
         exercise_a02_acquisition(pools,Path(tmp.name))
         exercise_a03_calendar(pools,Path(tmp.name))
@@ -1826,6 +1902,12 @@ def main():
         exercise_coordinated_import(pools,Path(tmp.name))
         from test_notification_delivery import exercise_delivery
         exercise_delivery(pools,directory)
+        with pools["identity"].transaction() as c:
+            c.execute(text("DELETE FROM gb_identity.attempts"))
+        from pg_market_ci import exercise_calendar_chart
+        exercise_calendar_chart(pools)
+        from pg_workspace_browser import exercise_calendar_browser
+        exercise_calendar_browser(pools,directory,Path(tmp.name))
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup

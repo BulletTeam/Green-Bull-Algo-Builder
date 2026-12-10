@@ -55,6 +55,19 @@ class ReferencePlanTests(unittest.TestCase):
         self.assertFalse(plans.report(p)["provider_verified"])
         self.assertEqual(len(plans.report(p)["sha256"]),64)
 
+    def test_calendar_plan_rejects_noncanonical_version_and_minute_types(self):
+        from copy import deepcopy
+        plan=plans.calendar_plan(self.calendar(),DAY,NEXT,today=TODAY)
+        self.assertEqual(store._verify_plan(plan),plans.report(plan))
+        for version in (True,1.0):
+            with self.subTest(version=version),self.assertRaises(ValueError):
+                store._verify_plan(dict(plan,version=version))
+        for minute in (True,555.0,"555"):
+            altered=deepcopy(plan)
+            altered["observations"][0]["spans"][0][0]=minute
+            with self.subTest(minute=minute),self.assertRaisesRegex(ValueError,"calendar row"):
+                store._verify_plan(altered)
+
     def test_official_calendar_subset_and_unknown_days(self):
         path=self.root/"official.db"
         raw=(Path(__file__).parent/"reference_data/nse_reviewed_sessions.csv").read_bytes()

@@ -118,4 +118,41 @@ class Tests(unittest.TestCase):
         forged=seal(key,scope(owner,account,"groww"),{"access_token":"bad\nheader"})
         with self.assertRaises(ValueError):decrypt_profile(key,owner,account,"groww",forged)
 
+class ChartProfileIsolationTests(unittest.TestCase):
+    def test_chart_reader_is_scoped_to_owner_account_and_revision(self):
+        from uuid import uuid4
+        from dedicated_feed_worker import FeedKey, FeedError
+        from market_data_engine import MarketDataEngine
+        registry=Mock()
+        registry.status.return_value={'state':'receiving'}
+        engine=MarketDataEngine(registry=registry)
+        owner_a,owner_b,account=uuid4(),uuid4(),uuid4()
+        a,b=FeedKey(owner_a,account,'groww'),FeedKey(owner_b,account,'groww')
+        rev_a,rev_b='a'*64,'b'*64
+        stamp=1796200000123
+        quotes={a:'101',b:'201'}
+        registry.latest.side_effect=lambda key,*args,**kwargs: {
+            'feed_generation':1,'broker_time_ms':stamp,'ltp':quotes[key]}
+        for key,rev in ((a,rev_a),(b,rev_b)):
+            history=Mock()
+            history.keys=frozenset({('nse_cm','2885')})
+            history.snapshot.return_value={'generation':1,'closed':[],
+                'last_observed_second':{'start_ms':stamp//1000*1000,'close':quotes[key]},
+                'execution_eligible':False}
+            engine.histories[key]=(rev,history)
+        for key,rev in ((a,rev_a),(b,rev_b)):
+            result=engine.chart_snapshot(key,rev,'nse_cm','2885')
+            self.assertEqual(result['state'],'available')
+            self.assertEqual(result['chart']['last_observed_second']['close'],quotes[key])
+            self.assertFalse(result['execution_eligible'])
+        with self.assertRaises(FeedError):
+            engine.chart_snapshot(a,rev_b,'nse_cm','2885')
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','999')['state'],'missing')
+        registry.latest.side_effect=None
+        registry.latest.return_value=None
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','2885')['state'],'stale_or_missing')
+        self.assertIsNone(engine.candles(a,rev_a,'nse_cm','2885'))
+        registry.status.return_value={'state':'failed'}
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','2885')['state'],'failed')
+
 if __name__=='__main__': unittest.main()

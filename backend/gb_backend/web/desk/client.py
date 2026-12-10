@@ -5,6 +5,7 @@ from . import research, quick_nav, market_inspector_view, derivative_archive_vie
 JS="""'use strict';
 const $=id=>document.getElementById(id);
 let cursor=null, epoch=0, kotakId=null, kotakTimer=null, kotakBusy=false;
+let deskOwner=false;
 let routingRevision=0,centralSharingRevision=0;
 let paperFeedSelection=null,paperFeedGeneration=0,paperFeedBusy=false,paperRouteAccounts=[],paperRouteDefault=null;
 function invalidatePaperFeed(){
@@ -327,7 +328,7 @@ $('profileShareGrant').onsubmit=e=>{
  if(confirm('Record the selected permissions? Data remains private until you separately publish each category.'))profileShareWrite('/grant',{recipient_id,categories});
 };
 
-function clear(){ epoch++;clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
+function clear(){ epoch++;deskOwner=false;$('deskAdminOpen').hidden=true;$('deskSettings').open=false;closeDeskAdmin(false);clearProfileSharing();clearDerivativeArchive();clearMarketInspector();$('marketReferenceStatus').replaceChildren();clearGuardian();clearNotifications();clearLab(true);clearTradingRuns();portfolioGeneration++;portfolioMutation=null;clearPortfolioValuation();resetPortfolioEdit();$('holdingSave').disabled=false;$('watch').querySelector('button').disabled=false;for(const id of ['holdings','watchlist'])$(id).removeAttribute('aria-busy');$('portfolioStatus').textContent='Checking manual records…';$('portfolioRefresh').disabled=false;resetInstrumentFlow();clearChart();$('chartForm').reset();$('chartForm').hidden=true;$('chartAccount').replaceChildren();clearCentralSharing();clearRouting();invalidateConnections();$('brokerProfile').reset();$('brokerProfile').hidden=true;$('profileSelect').replaceChildren();clearGroww();$('growwSelect').replaceChildren();$('growwValuationExchange').value='';$('growwFetch').hidden=true;stopKotakUI();for(const id of ['login','signup','invite','holding','watch','brokerToken','assignBroker','kotakFetch','safetyForm'])$(id).reset();for(const id of ['holdings','watchlist','brokers','brokerSelect'])$(id).replaceChildren();$('intentJournal').replaceChildren();$('safety').replaceChildren();$('safetySelect').replaceChildren();$('safetyForm').hidden=true;$('kotakResult').replaceChildren();$('kotakSelect').replaceChildren();$('kotakFetch').hidden=true;$('auth').hidden=false;$('workspace').hidden=true;$('admin').hidden=true;$('users').replaceChildren();$('marketStatus').replaceChildren();$('imports').replaceChildren();$('history').replaceChildren();$('inviteResult').textContent='';$('principal').textContent='';$('next').hidden=true;cursor=null; }
 function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
 let tradingRevision=0,tradingTemplates=[],tradingWarmup=false,tradingStarting=false,tradingCapacity=null;
 let libraryRevision=0,libraryBusy=false;
@@ -355,28 +356,69 @@ async function libraryMutation(path,payload,button){
 function savedBacktestPanel(s,row){
  const panel=node('details','');panel.append(node('summary','Backtest saved revision'));
  const form=node('form',''),output=node('div','');output.setAttribute('role','status');
- const input=(label,type,name)=>{const l=node('label',label),v=node('input','');v.type=type;v.name=name;v.required=true;l.append(v);form.append(l);return v;};
- const first=input('First historical date','date','first'),last=input('Last historical date','date','last');
- const l=node('label','Stored spot source'),source=node('select','');source.required=true;
- source.append(new Option('Select source',''),new Option('Legacy GB spot','legacy_gb_spot'),new Option('Upstox spot','upstox_spot'));l.append(source);form.append(l);
- const run=node('button','Run historical backtest');run.type='submit';
- form.append(node('p','Exact Upstox archived option contracts · up to 31 calendar days · no order authority'),run);
- panel.append(form,output);
- form.onsubmit=async e=>{
-  e.preventDefault();if(run.disabled||!row.isConnected)return;
-  const span=(Date.parse(last.value)-Date.parse(first.value))/86400000;
-  if(!source.value||!Number.isInteger(span)||span<0||span>=31){output.textContent='Select an explicit source and a date window of 1 to 31 days.';return;}
-  const gen=epoch;run.disabled=true;output.textContent='Running saved historical revision…';
+ const label=node('label','Trading days'),days=node('input','');days.type='number';days.name='days';
+ days.min='1';days.step='1';days.inputMode='numeric';days.required=true;days.disabled=true;label.append(days);
+ const coverageLine=node('p','Open to check the saved archive coverage.');coverageLine.setAttribute('role','status');
+ const run=node('button','Run historical backtest');run.type='submit';run.disabled=true;
+ const identity={strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash};
+ let availability=null,busy=false,token=0;
+ const usable=()=>availability?.state==='verified'&&days.validity.valid&&Number.isInteger(Number(days.value))
+    &&Number(days.value)>=1&&Number(days.value)<=availability.max_days;
+ days.oninput=()=>{run.disabled=busy||!usable();};
+ async function check(){
+  const gen=epoch,req=++token;availability=null;days.disabled=true;run.disabled=true;
+  coverageLine.textContent='Checking stored trading sessions…';
   try{
-   const r=await api('/api/workspace/backtest/saved',{strategy_id:s.strategy_id,snapshot_hash:s.snapshot_hash,
-     first:first.value,last:last.value,spot_source:source.value,option_archive:'upstox_option'});
+   const r=await api('/api/workspace/backtest/coverage',identity);
+   if(gen!==epoch||req!==token||!row.isConnected)return;
+   if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
+      r.execution_eligible!==false||r.live_orders_enabled!==false)throw Error('Invalid archive coverage response');
+   if(r.state!=='verified'||!Number.isInteger(r.max_days)||r.max_days<1||r.max_days>31||
+      typeof r.coverage_token!=='string'||!/^[0-9a-f]{64}$/.test(r.coverage_token)||!r.through_date){
+    coverageLine.textContent='Available trading days: unavailable. The stored archive could not verify this strategy’s window.';return;
+   }
+   availability=r;days.max=String(r.max_days);days.disabled=false;if(!days.value)days.value='1';
+   const source={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index'}[r.spot_source]||'Verified archive';
+   coverageLine.textContent='Available: '+r.max_days+' trading day'+(r.max_days===1?'':'s')+
+     ' through '+r.through_date+' (IST) · '+source+' · exact archived options. Today is excluded unless archive publication is verified.';
+   run.disabled=busy||!usable();
+  }catch(e){if(gen===epoch&&req===token&&row.isConnected)coverageLine.textContent='Available trading days: unavailable. '+e.message;}
+ }
+ panel.ontoggle=()=>{if(panel.open)check();};
+ form.append(coverageLine,label,run);panel.append(form,output);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(busy||!row.isConnected)return;
+  if(!usable()){
+   output.textContent=availability?'Choose between 1 and '+availability.max_days+' verified trading days.':'Archive coverage is unavailable.';
+   run.disabled=true;return;
+  }
+  const gen=epoch;busy=true;run.disabled=true;output.textContent='Rechecking archive coverage and running the saved revision…';
+  try{
+   const r=await api('/api/workspace/backtest/saved',{...identity,days:Number(days.value),coverage_token:availability.coverage_token});
    if(gen!==epoch||!row.isConnected)return;
    if(r.strategy_id!==s.strategy_id||r.snapshot_hash!==s.snapshot_hash||r.instrument!==s.instrument||
-      r.backtest_performed!==true||r.execution_eligible!==false||r.live_orders_enabled!==false||
-      !r.result||!r.dataset||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
-   const a=r.result.stats?.all||{},d=r.dataset,meta=r.result.meta||{};
+      r.execution_eligible!==false||r.live_orders_enabled!==false||!r.dataset)throw Error('Invalid historical result scope');
+   const d=r.dataset,spot=d.scope?.spot_source,options=d.scope?.option_archive;
+   const labels={upstox_spot:'Upstox stored index',legacy_gb_spot:'Legacy GB stored index',upstox_option:'Upstox exact archived options'};
+   if(r.backtest_performed===false&&r.result===null){
+    const reasons={reviewed_calendar_unavailable:'Reviewed exchange calendar unavailable',unsupported_or_conflicting_session:'Session is unsupported or calendars conflict',
+     missing_archived_spot_minutes:'Archived index minutes missing',missing_exact_archived_options:'Exact archived options missing',
+     same_day_archive_publication_unverified:'Today’s completed archive publication is not verified',
+     missing_strategy_expiry_archive:'No verified archived options for this strategy’s expiry on this date'};
+    output.replaceChildren(node('h4','Backtest not run: archived inputs unavailable'));
+    if(spot)output.append(node('p','Stored spot checked: '+(labels[spot]||spot)));
+    for(const gap of d.gaps||[])output.append(node('p',gap.date+' · '+(reasons[gap.reason]||'Required historical evidence unavailable')+
+     (gap.missing_minutes?(' · '+gap.missing_minutes+' minutes') : '')));
+    if(d.state==='no_reviewed_open_sessions')output.append(node('p','No reviewed open sessions in these dates.'));
+    if(d.engine_skips)output.append(node('p','The selected strategy required unavailable archive inputs: '+JSON.stringify(d.engine_skips)));
+    if(!d.gaps?.length&&!d.engine_skips&&d.state!=='no_reviewed_open_sessions')output.append(node('p','No verified historical data could be selected for this window.'));
+    return;
+   }
+   if(r.backtest_performed!==true||!r.result||!Array.isArray(r.result.trades))throw Error('Invalid historical result scope');
+   const a=r.result.stats?.all||{},meta=r.result.meta||{};
    const shown=v=>v==null?'Unavailable':String(v);
    output.replaceChildren(node('h4','Historical simulation · not a live certification'),
+    node('p','Stored sources: '+(labels[spot]||'Unavailable')+' · '+(labels[options]||'Unavailable')),
     node('p','Revision '+s.snapshot_hash.slice(0,12)+' · Spot rows '+shown(d.spot_rows)+' · Option rows '+shown(d.option_rows)),
     node('p','Trades '+shown(a.n)+' · Net ₹'+shown(a.net)+' · Win % '+shown(a.win)+' · Drawdown ₹'+shown(a.dd)),
     node('p','Observed sessions '+shown(meta.days)+' · Coverage not certified · No real orders authorized.'));
@@ -398,8 +440,11 @@ function savedBacktestPanel(s,row){
    };
    paint();output.append(tradeHost,pager);
    for(const note of r.limitations||[])output.append(node('p',String(note)));
-  }catch(error){if(gen===epoch&&row.isConnected)output.textContent='Backtest unavailable: '+error.message;}
-  finally{if(gen===epoch&&row.isConnected)run.disabled=false;}
+  }catch(error){if(gen===epoch&&row.isConnected){
+   output.textContent='Backtest unavailable: '+error.message;
+   if(['archive_coverage_changed','backtest_duration_exceeds_archive','archive_coverage_unavailable'].includes(error.message))await check();
+  }}
+  finally{if(gen===epoch&&row.isConnected){busy=false;run.disabled=!usable();}}
  };
  return panel;
 }
@@ -513,14 +558,17 @@ $('librarySave').onsubmit=e=>{
 };
 $('libraryDiscard').onclick=()=>{if(libraryBusy)return;$('librarySave').reset();builderDraftStaged=false;$('libraryStatus').textContent='Draft discarded.';};
 $('libraryRefresh').onclick=refreshTradingRuns;
-let tradingLiveAvailable=false;
+let tradingLiveAvailable=false,tradingObserving=false;
 function updateTradingStart(){
- const live=$('tradingMode').value==='live';
+ const live=$('tradingMode').value==='live',refreshing=$('tradingRefresh').disabled;
  $('tradingStart').textContent=live?(tradingLiveAvailable?'Start Live strategy':'Start Live strategy (disabled)'):'Start Paper strategy';
- $('tradingStart').disabled=(live&&!tradingLiveAvailable)||tradingStarting||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingStart').disabled=refreshing||(live&&!tradingLiveAvailable)||tradingStarting||tradingObserving||!tradingWarmup||!paperFeedSelection||!$('tradingTemplate').value||(!live&&tradingCapacity?.available===0);
+ $('tradingObservePanel').hidden=!live;
+ $('tradingObserve').disabled=refreshing||!live||tradingStarting||tradingObserving||!paperFeedSelection||!$('tradingTemplate').value;
 }
 function clearTradingTemplates(){
- tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;
+ tradingTemplates=[];tradingWarmup=false;tradingStarting=false;tradingCapacity=null;tradingLiveAvailable=false;tradingObserving=false;
+ $('tradingObservePanel').hidden=true;$('tradingObserve').disabled=true;$('tradingObserveStatus').textContent='';
  $('tradingTemplate').replaceChildren(new Option('Select strategy',''));
  $('tradingStartStatus').textContent='Select your saved strategy and data route below.';
  $('tradingStart').disabled=true;
@@ -541,6 +589,34 @@ $('tradingStart').onclick=async()=>{
   await refreshTradingRuns();
  }catch(e){if(gen===epoch)$('tradingStartStatus').textContent=e.message;}
  finally{if(gen===epoch){tradingStarting=false;updateTradingStart();}}
+};
+$('tradingObserve').onclick=async()=>{
+ const button=$('tradingObserve'),status=$('tradingObserveStatus');
+ const template=tradingTemplates[Number($('tradingTemplate').value)-1],route=paperFeedSelection;
+ if(!template||!route||button.disabled||$('tradingMode').value!=='live')return;
+ const gen=epoch,rev=tradingRevision,routeRev=paperFeedGeneration;
+ const current=()=>gen===epoch&&rev===tradingRevision&&routeRev===paperFeedGeneration&&
+  route===paperFeedSelection&&$('tradingMode').value==='live'&&!$('workspace').hidden&&
+  tradingTemplates[Number($('tradingTemplate').value)-1]===template;
+ tradingObserving=true;updateTradingStart();status.textContent='Opening read-only strategy observation…';
+ try{
+  const r=await api('/api/workspace/trading/observe',{
+   source_id:template.source_id,strategy_id:template.strategy_id,snapshot_hash:template.snapshot_hash,
+   route,confirm_observation:true,
+  });
+  if(!current())return;
+  if(typeof r.run_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(r.run_id)||
+   r.execution_mode!=='live'||r.observation_only!==true||r.execution_eligible!==false||r.live_orders_enabled!==false)
+   throw Error('Unexpected read-only observation receipt');
+  status.textContent='Read-only observation created. Real orders remain disabled.';
+  openRunChart({run_id:r.run_id,instrument:template.instrument,name:template.name,execution_mode:'live',observation_only:true});
+ }catch(e){
+  const reason={chart_readonly_review_unavailable:'This host has not enabled read-only strategy review.',
+   chart_observation_limit:'The read-only observation limit is reached. Check your existing runs.',
+   explicit_chart_observation_confirmation_required:'The server did not accept read-only observation confirmation.'};
+  if(current())status.textContent=Object.hasOwn(reason,e.message)?reason[e.message]:'Observation unavailable: '+e.message;
+ }
+ finally{if(gen===epoch){tradingObserving=false;updateTradingStart();}}
 };
 let diagnosticRevision=0,diagnosticTimer=null,diagnosticShare=null,diagnosticRenderer=null;
 function clearRunDiagnostics(){
@@ -637,8 +713,8 @@ function clearTradingRuns(){
 }
 async function refreshTradingRuns(){
  const gen=epoch,rev=++tradingRevision,mode=$('tradingMode').value,btn=$('tradingRefresh');
- $('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=false;$('tradingStartPanel').hidden=false;updateTradingStart();
- btn.disabled=true;$('tradingStatus').textContent=mode==='live'?'Live execution disabled. Loading shared strategy setup…':'Loading saved paper runs…';
+ btn.disabled=true;$('tradingRuns').replaceChildren();$('paperFeedCheck').hidden=false;$('tradingStartPanel').hidden=false;updateTradingStart();
+ $('tradingStatus').textContent=mode==='live'?'Live execution disabled. Loading shared strategy setup…':'Loading saved paper runs…';
  try{
   const r=await api('/api/workspace/trading/runs');
   if(gen!==epoch||rev!==tradingRevision)return;
@@ -665,7 +741,30 @@ async function refreshTradingRuns(){
    const row=node('article',(i.name||i.run_id)+' · '+i.instrument+' · '+i.status+' · Checkpoint '+i.version);row.dataset.runId=i.run_id;row.tabIndex=-1;
    const open=node('button','Show Trades on Chart');open.type='button';
    open.onclick=()=>{if(gen===epoch&&rev===tradingRevision)openRunChart(i);};row.append(open);
-   if(i.execution_mode==='live'){const share=node('button','Share run');share.type='button';share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);}
+   if(i.execution_mode==='live'){
+    const share=node('button','Share run');share.type='button';
+    share.onclick=()=>{if(gen===epoch&&rev===tradingRevision)createDiagnosticShare(i);};row.append(share);
+    const report=node('section',''),show=node('button','Execution Report');show.type='button';report.hidden=true;
+    report.setAttribute('aria-label','Live execution report');show.setAttribute('aria-expanded','false');
+    show.onclick=async()=>{
+     if(gen!==epoch||rev!==tradingRevision)return;
+     report.hidden=!report.hidden;show.setAttribute('aria-expanded',String(!report.hidden));
+     show.textContent=report.hidden?'Execution Report':'Hide execution report';
+     if(report.hidden)return;
+     show.disabled=true;report.replaceChildren(node('p','Loading stored execution evidence…'));
+     try{
+      const result=await api('/api/workspace/labs/execution-quality',{run_id:i.run_id,reference_prices:{}});
+      if(gen!==epoch||rev!==tradingRevision||!row.isConnected)return;
+      if(result.run_id!==i.run_id||result.execution_mode!=='live'||result.execution_eligible!==false||!result.timing_receipt)
+       throw Error('Stored execution report is unavailable');
+      report.replaceChildren();dockExecutionTiming(report,result.timing_receipt);
+      if(result.rows.length)labTable(report,['Contract','Provider fill time','Side','Quantity','Fill premium'],
+       result.rows.map(x=>[x.contract,new Date(x.time_ms).toISOString(),x.side,x.quantity,x.premium]));
+     }catch(e){if(gen===epoch&&rev===tradingRevision&&row.isConnected)report.replaceChildren(node('p','Execution Report unavailable: '+e.message));}
+     finally{if(gen===epoch&&rev===tradingRevision&&row.isConnected)show.disabled=false;}
+    };
+    row.append(show,report);
+   }
    if(i.recovery_candidate===true){
     row.append(node('p','Worker heartbeat expired · checkpoint retained. Recover only if the original inputs and minute still match.'));
     for(const [action,label,disabled] of [['recover','Recover saved Paper run',!tradingWarmup||i.stop_requested],
@@ -699,7 +798,7 @@ async function refreshTradingRuns(){
   }
   $('tradingStatus').textContent=(rows.length?rows.length+' saved '+mode+' runs':'No saved '+mode+' runs')+(r.truncated?' · list limited':'')+(mode==='live'?(tradingLiveAvailable?' · Live execution available':' · Live execution disabled; read-only observations'):(tradingCapacity?' · '+tradingCapacity.active+' / '+tradingCapacity.limit+' active Paper checkpoints':'')+' · Checkpoint state; expired heartbeat is not proof of process death');
  }catch(e){if(gen===epoch&&rev===tradingRevision)$('tradingStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===tradingRevision)btn.disabled=false;}
+ finally{if(gen===epoch&&rev===tradingRevision){btn.disabled=false;updateTradingStart();}}
 }
 $('tradingMode').onchange=refreshTradingRuns;$('tradingRefresh').onclick=refreshTradingRuns;
 async function users(after=''){
@@ -965,7 +1064,9 @@ async function refreshGuardian(){
   for(const rule of r.playbooks||[]){
    const article=node('article','');const name=rule.playbook.replaceAll('_',' ');
    article.append(node('strong',name),node('p',(rule.enabled?'Enabled':'Disabled')+
-    (rule.runtime?' · isolated Guardian watchdog only':' · no production action is registered')));
+    (({guardian_watchdog:' · isolated Guardian watchdog only',
+       guardian_notice_journal:' · one retry of the private incident notice journal only'})[rule.runtime]||
+       ' · no production action is registered')));
    article.append(control((rule.enabled?'Disable ':'Enable ')+name,'playbook-policy',()=>({playbook:rule.playbook,enabled:!rule.enabled})));
    $('guardianPlaybooks').append(article);
   }
@@ -1111,10 +1212,10 @@ async function loadNoticePrefs(){
   const a=await api('/api/announcements');if(gen!==epoch)return;
   $('announcementItems').replaceChildren();
   for(const item of a.items){const row=node('article','');row.append(node('strong',item.severity.toUpperCase()+' · '+item.message),node('p',new Date(item.created_at).toLocaleString()+(item.expires_at?' · until '+new Date(item.expires_at).toLocaleString():'')));
-   if(!$('admin').hidden){const b=node('button','Withdraw');b.type='button';b.onclick=async()=>{b.disabled=true;try{await api('/api/admin/announcements/withdraw',{announcement_id:item.id});await loadNoticePrefs();}catch(e){$('noticePrefStatus').textContent=e.message;b.disabled=false;}};row.append(b);}
+   if(deskOwner){const b=node('button','Withdraw');b.type='button';b.onclick=async()=>{b.disabled=true;try{await api('/api/admin/announcements/withdraw',{announcement_id:item.id});await loadNoticePrefs();}catch(e){$('noticePrefStatus').textContent=e.message;b.disabled=false;}};row.append(b);}
    $('announcementItems').append(row);}
   if(!a.items.length)$('announcementItems').append(node('p','No active announcements.'));
-  $('announceForm').hidden=$('admin').hidden;
+  $('announceForm').hidden=!deskOwner;
   const s=await api('/api/workspace/stress/policies');if(gen!==epoch)return;
   $('stressPolicies').replaceChildren();
   for(const acct of s.items){
@@ -1140,7 +1241,9 @@ $('notificationOlder').onclick=()=>loadNotifications(true);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(notificationTimer);else if(!$('workspace').hidden)loadNotifications(false,notificationHistory);});
 async function refresh(){
  clear();const gen=epoch;let me;try{me=await api('/api/auth/me');if(gen!==epoch)return;}catch(e){if(e.message!=='authentication_required')msg(e.message);return;}
- $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;loadNotifications();refreshProfileSharing();
+ $('auth').hidden=true;$('workspace').hidden=false;$('principal').textContent=me.username+' · '+me.role;
+ deskOwner=me.role==='owner';$('deskAdminOpen').hidden=!deskOwner;
+ loadNotifications();refreshProfileSharing();
  // Independent authorized reads warm concurrently; never start a run or broker action speculatively.
  const historyRead=api('/api/workspace/history').then(value=>({value}),error=>({error}));
  try{const r=await api('/api/workspace/imports');if(gen!==epoch)return;$('imports').replaceChildren();for(const i of r.items)$('imports').append(node('article',i.holdings+' holdings · '+i.watchlists+' watchlists · '+i.created_at));if(!r.items.length)$('imports').textContent='No imported snapshots';}catch(e){msg(e.message);}
@@ -1148,9 +1251,29 @@ async function refresh(){
  if(gen!==epoch)return;try{await operational();if(gen===epoch)connectSaved(connectItems).catch(e=>{if(gen===epoch)msg(e.message);});}catch(e){msg(e.message);}
  if(gen===epoch)await intentJournal();
  if(gen===epoch)await refreshTradingRuns();
- if(gen!==epoch)return;
- if(me.role==='owner'){$('admin').hidden=false;refreshGuardian();await centralSharing();if(gen!==epoch)return;try{await users();}catch(e){msg(e.message);}if(gen===epoch){await marketStatus();await marketReferenceStatus();}}
 }
+function closeDeskAdmin(focusSettings){
+ $('admin').hidden=true;$('deskAdminOpen').setAttribute('aria-expanded','false');
+ clearTimeout(guardianTimer);guardianTimer=null;
+ if(focusSettings&&deskOwner&&$('deskSettings').open&&!$('workspace').hidden){
+  $('deskAdminOpen').focus({preventScroll:true});
+  $('deskAdminOpen').scrollIntoView({block:'nearest'});
+ }
+}
+$('deskAdminClose').onclick=()=>closeDeskAdmin(true);
+$('deskSettings').addEventListener('toggle',()=>{if(!$('deskSettings').open)closeDeskAdmin(false);});
+$('deskAdminOpen').onclick=async()=>{
+ if(!deskOwner||$('workspace').hidden||!$('deskSettings').open)return;
+ if(!$('admin').hidden){closeDeskAdmin(false);return;}
+ const gen=epoch,active=()=>gen===epoch&&deskOwner&&!$('admin').hidden;
+ $('admin').hidden=false;$('deskAdminOpen').setAttribute('aria-expanded','true');
+ $('deskAdminClose').focus({preventScroll:true});$('admin').scrollIntoView({block:'start'});
+ refreshGuardian();
+ await centralSharing();if(!active())return;
+ try{await users();}catch(e){if(active())msg(e.message);}
+ if(active())await marketStatus();
+ if(active())await marketReferenceStatus();
+};
 function form(id,path,done){$(id).onsubmit=async e=>{e.preventDefault();const btn=$(id).querySelector('button');btn.disabled=true;try{const gen=epoch;const r=await api(path,Object.fromEntries(new FormData($(id))));if(gen!==epoch)return;$(id).reset();await done(r);}catch(e){msg(e.message);}finally{btn.disabled=false;}};}
 form('login','/api/auth/login',async()=>{msg('Signed in');await refresh();});
 form('signup','/api/auth/signup',async()=>msg('Registered. Sign in with your password.'));
@@ -1321,11 +1444,31 @@ function drawChart(result){
  chartRenderer.update(result);
  if(data&&result.interval_seconds!==60)$('chartStatus').textContent+=' · Existing '+result.interval_seconds/60+'m session; restart for local timeframe switching';
 }
+function chartFrameResult(frame,previous){
+ if(!frame||typeof frame!=='object')throw Error('Invalid chart frame');
+ const safeChart=c=>c&&c.execution_eligible===false&&Number.isSafeInteger(c.generation)&&c.generation>=1;
+ if(frame.kind==='snapshot'){
+  const r=frame.result;
+  if(!r||r.execution_eligible!==false||!['connecting','receiving','stopping','stopped','failed','inactive'].includes(r.state))
+   throw Error('Invalid chart snapshot');
+  if(r.chart!==null&&(!safeChart(r.chart)||!Array.isArray(r.chart.closed)||r.chart.closed.length>2048||
+    !Array.isArray(r.instrument)||r.instrument.length!==3||r.instrument.some(x=>typeof x!=='string'||!x)||
+    ![60,300,900,3600].includes(r.interval_seconds)))throw Error('Invalid chart scope');
+  if(previous?.chart&&r.chart&&(JSON.stringify(r.instrument)!==JSON.stringify(previous.instrument)||
+    r.interval_seconds!==previous.interval_seconds||r.mode!==previous.mode||r.chart.generation<previous.chart.generation))throw Error('Chart identity changed');
+  return r;
+ }
+ if(frame.kind==='current'&&previous?.chart&&safeChart(frame.chart)&&
+    frame.chart.generation===previous.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
+  return {...previous,chart:{...frame.chart,closed:previous.chart.closed}};
+ }
+ throw Error('Chart stream interrupted');
+}
 async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').value){
  if(gen!==epoch||rev!==chartGeneration||!id||$('workspace').hidden||document.hidden||chartRequest)return;
  chartWanted=true;clearTimeout(chartTimer);
  const controller=new AbortController();chartRequest=controller;
- const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden;
+ const current=()=>gen===epoch&&rev===chartGeneration&&chartRequest===controller&&!document.hidden&&!$('workspace').hidden&&id===$('chartAccount').value;
  const timeout=setTimeout(()=>controller.abort(),2500);
  let result=null,ended=false;
  try{
@@ -1346,13 +1489,8 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
      const line=pending.slice(0,split);pending=pending.slice(split+1);
      if(line.length>1000000||ended)throw Error('Invalid chart frame');
      const frame=JSON.parse(line);
-     if(frame.kind==='snapshot'&&frame.result&&frame.result.execution_eligible===false){
-      result=frame.result;drawChart(result);
-     }else if(frame.kind==='current'&&result?.chart&&frame.chart&&
-       frame.chart.generation===result.chart.generation&&!Object.hasOwn(frame.chart,'closed')){
-      result={...result,chart:{...frame.chart,closed:result.chart.closed}};drawChart(result);
-     }else if(frame.kind==='end'&&result){ended=true;}
-     else throw Error('Chart stream interrupted');
+     if(frame.kind==='end'&&result){ended=true;}
+     else{result=chartFrameResult(frame,result);drawChart(result);}
     }
     if(pending.length>1000000)throw Error('Chart frame too large');
    }
@@ -1362,14 +1500,14 @@ async function readChart(gen=epoch,rev=chartGeneration,id=$('chartAccount').valu
   if(['connecting','receiving'].includes(result.state))chartTimer=setTimeout(()=>readChart(gen,rev,id),50);
   else chartWanted=false;
  }catch(e){
-  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
+  if(current()){chartWanted=false;chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent=controller.signal.aborted?'Chart stream timed out':e.message;}
  }finally{
   clearTimeout(timeout);if(chartRequest===controller)chartRequest=null;
  }
 }
 document.addEventListener('visibilitychange',()=>{
  if(!chartWanted)return;
- if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStatus').textContent='Chart paused while hidden';}
+ if(document.hidden){cancelChartRead();chartRenderer?.clearData();$('chartStressStatus').textContent='';$('chartStatus').textContent='Chart paused while hidden';}
  else readChart();
 });
 $('chartAccount').onchange=clearChart;

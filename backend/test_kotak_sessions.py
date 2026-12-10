@@ -65,6 +65,23 @@ class Tests(unittest.TestCase):
         self.now=TTL
         self.assertIsNone(self.s.auto_remaining(self.owner,self.account,self.envelope))
 
+    def test_verified_account_proof_is_bounded_by_owner_envelope_and_expiry(self):
+        self.put(auto=True)
+        self.assertEqual(self.s.auto_status(self.owner,self.account,self.envelope),(TTL,False))
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},auto=True,account_verified=True)
+        self.assertEqual(self.s.auto_status(self.owner,self.account,self.envelope),(TTL,True))
+        self.assertIsNone(self.s.auto_status(uuid.uuid4(),self.account,self.envelope))
+        self.assertIsNone(self.s.auto_status(self.owner,uuid.uuid4(),self.envelope))
+        self.now=COOLDOWN
+        self.assertIs(self.take().account_verified,True)
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,b"changed"))
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,self.envelope))
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},auto=True,account_verified=True)
+        self.now+=TTL
+        self.assertIsNone(self.s.auto_status(self.owner,self.account,self.envelope))
+
     def test_expired_auto_claim_once_without_session_material(self):
         self.put(auto=True)
         self.now=TTL
@@ -73,6 +90,45 @@ class Tests(unittest.TestCase):
         self.assertNotIn("fixture",repr(self.s.expired_auto))
         self.assertTrue(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
         self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+
+    def test_worker_requires_verified_auto_and_shares_cooldown(self):
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},account_verified=True)
+        self.now=COOLDOWN
+        with self.assertRaisesRegex(Denied,"kotak_session_required"):
+            self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.put(auto=True)
+        self.now+=COOLDOWN
+        with self.assertRaisesRegex(Denied,"kotak_session_required"):
+            self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                   {"Auth":"fixture"},auto=True,account_verified=True)
+        with self.assertRaisesRegex(Denied,"rate_limited"):
+            self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.now+=COOLDOWN
+        lease=self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.assertTrue(self.s.verified_worker_valid(self.owner,self.account,self.envelope,lease))
+        self.assertNotIn("fixture",repr(lease))
+        with self.assertRaises(TypeError):lease.headers["Auth"]="mutated"
+        with self.assertRaisesRegex(Denied,"rate_limited"):
+            self.s.take("b"*43,self.account,self.owner,self.envelope)
+
+    def test_worker_lease_is_fenced_by_profile_replacement_and_expiry(self):
+        def put_verified():
+            self.s.put(self.token,self.account,self.owner,self.envelope,"https://fixture",
+                       {"Auth":"fixture"},auto=True,account_verified=True)
+        put_verified()
+        self.s.discard(token=self.token)
+        self.now=COOLDOWN
+        lease=self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.assertFalse(self.s.verified_worker_valid(self.owner,self.account,b"changed",lease))
+        self.assertFalse(self.s.verified_worker_valid(uuid.uuid4(),self.account,self.envelope,lease))
+        put_verified()
+        self.assertFalse(self.s.verified_worker_valid(self.owner,self.account,self.envelope,lease))
+        self.now+=COOLDOWN
+        renewed=self.s.borrow_verified_worker(self.owner,self.account,self.envelope)
+        self.now+=TTL
+        self.assertFalse(self.s.verified_worker_valid(self.owner,self.account,self.envelope,renewed))
 
     def test_no_renewal_after_explicit_revocation_manual_or_grace(self):
         for kind in ("manual","stop","rotation","grace"):

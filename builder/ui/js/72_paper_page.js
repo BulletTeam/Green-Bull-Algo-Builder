@@ -1,19 +1,149 @@
 /* ---------- Paper Trading ওয়ার্কস্টেশন: ম্যানুয়াল ভার্চুয়াল অ্যাকাউন্ট + স্ট্র্যাটেজি রিপ্লে/লাইভ ---------- */
-const PM = {tab: 'term', st: null, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
+const PM = {tab: 'term', generation: 0, side: 'BUY', f: {sym: 'RELIANCE', product: 'MIS', otype: 'MARKET', qty: 1, price: '', trigger: '', sl: '', target: ''}, q: null, jr: null, risk: 1};
 const PMT = [['term', 'Terminal', 'chart'], ['hist', 'Trade History', 'data'], ['jour', 'Journal', 'paper'], ['perf', 'Analytics', 'analytics'], ['cost', 'Cost & Execution', 'data'], ['strat', 'Strategy Replay / Live', 'flask']];
 const pmApi = (p, b) => homeRequest('/api/pm/' + p,b||{},20000);
 async function renderPaperPage() {
-  const root = $('#t-paper'); root.innerHTML = '';
-  if (!UNI_CACHE) { try { UNI_CACHE = (await mk('universe')).items.map(x => x.sym); } catch (e) {} }
-  const body = h('div', {});
-  root.append(h('div', {class: 'simban'}, h('span', {html: ic('shield')}), h('b', {}, 'SIMULATED'), h('span', {}, 'এটি ভার্চুয়াল অ্যাকাউন্ট — এখান থেকে কখনও আসল ব্রোকার-অর্ডার যায় না।')),
-    h('div', {class: 'seg'}, PMT.map(([k, l, i]) => h('button', {class: PM.tab === k ? 'on' : '', html: ic(i) + '<span>' + l + '</span>', on: {click: () => { PM.tab = k; renderPaperPage(); }}}))), body);
-  if (PM.tab === 'strat') { const box = h('div', {}); body.append(box); window.PP_ROOT = box; renderPaper(); paperPoll(); return; }
-  window.PP_ROOT = null;
-  body.append(aiPsychStrip());
-  body.append(h('div', {class: 'note'}, 'লোড হচ্ছে…'));
-  try { PM.st = await pmApi('status'); } catch (e) { body.innerHTML = ''; body.append(emptyState('Paper স্টোর পাওয়া যায়নি', String(e))); return; }
-  body.innerHTML = ''; ({term: pmTerm, hist: pmHist, jour: pmJour, perf: pmPerf, cost: pmCost})[PM.tab](body, PM.st);
+  const root=$('#t-paper'),generation=++PM.generation,tab=PM.tab;
+  const active=()=>PM.generation===generation&&PM.tab===tab&&CUR_TAB==='paper';
+  root.replaceChildren();
+  if(!UNI_CACHE){try{UNI_CACHE=(await mk('universe')).items.map(x=>x.sym);}catch(_){}}
+  if(!active())return;
+  const body=h('div',{}),notice=aiPsychStrip(),stage=h('div',{role:'status'});
+  root.append(h('div',{class:'simban'},h('span',{html:ic('shield')}),h('b',{},'SIMULATED'),
+      h('span',{},'এটি ভার্চুয়াল অ্যাকাউন্ট; এখান থেকে আসল ব্রোকার অর্ডার যায় না।')),
+    h('div',{class:'seg'},PMT.map(([k,l,i])=>h('button',{class:tab===k?'on':'','aria-pressed':String(tab===k),
+        html:ic(i)+'<span>'+l+'</span>',on:{click:()=>{PM.tab=k;renderPaperPage();}}}))),notice,body);
+  if(tab==='strat'){
+    const box=h('div',{}),evidence=paperRunEvidenceCard(active);body.append(evidence,box);
+    box.addEventListener('change',event=>{if(event.target.matches('#pp-active select'))evidence.clearEvidence();});
+    window.PP_ROOT=box;renderPaper();paperPoll();return;
+  }
+  window.PP_ROOT=null;
+  stage.textContent='লোড হচ্ছে…';body.append(stage);
+  try{
+    const state=await pmApi('status');
+    if(!active()||!body.isConnected)return;
+    if(!state?.account||!Array.isArray(state.orders)||!Array.isArray(state.positions)||!Array.isArray(state.trades))
+      throw new Error('Invalid status payload');
+    body.replaceChildren();
+    ({term:pmTerm,hist:pmHist,jour:pmJour,perf:pmPerf,cost:pmCost})[tab](body,state);
+  }catch(_){
+    if(active()&&body.isConnected)body.replaceChildren(emptyState('Paper স্টোর পাওয়া যায়নি','এই ট্যাবটি আবার খুলে চেষ্টা করুন।'));
+  }
+}
+function paperRunMarkers(run,id){
+  if(!run||run.id!==id||run.execution_mode!=='paper'||run.live_orders_enabled!==false||
+     !['replay','live'].includes(run.mode)||typeof run.inst!=='string'||!run.inst)
+    throw new Error('Run evidence unavailable for this Paper session');
+  const events=[];let missing=0;
+  const clock=s=>typeof s==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+  const numberMinute=s=>Number(s.slice(0,2))*60+Number(s.slice(3));
+  const price=p=>Number.isFinite(p)&&p>=0;
+  const qty=n=>Number.isSafeInteger(n)&&n>0;
+  const validDay=day=>typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&
+    Number.isFinite(Date.parse(day+'T00:00:00Z'))&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
+  const closed=Array.isArray(run.trades)?run.trades:[];
+  const data=closed.slice(-100).concat(run.open?[run.open]:[]);missing+=closed.length-Math.min(closed.length,100);
+  for(const [index,t] of data.entries()){
+    if(!t||!validDay(t.date)){missing++;continue;}
+    const legs=t.basket===true?(Array.isArray(t.legs)?t.legs:[]):[t];
+    if(!legs.length||legs.length>24){missing++;continue;}
+    for(const [j,l] of legs.entries()){
+      if(!l||!clock(l.in)||!price(l.entry)||!qty(l.qty)||!validDay(l.expiry)||l.expiry<t.date){missing++;continue;}
+      const label=t.basket===true?[l.act,l.opt,l.strike].join(' '):l.side;
+      if(typeof label!=='string'||!/^(BUY|SELL) (CE|PE) \d+(\.\d+)?$/.test(label)){missing++;continue;}
+      const entryMin=numberMinute(l.in),utc=Date.parse(t.date+'T00:00:00Z')/60000;
+      if(Number.isSafeInteger(l.entry_minute)&&l.entry_minute!==utc+entryMin){missing++;continue;}
+      const add=(kind,tm,px,units)=>events.push({day:t.date,t:tm,price:px,qty:units,kind,contract:label,
+        expiry:l.expiry,leg:(index+1)+'.'+(j+1)});
+      add('Entry',l.in,l.entry,l.qty);
+      const exits=Array.isArray(l.exit_details)?l.exit_details:[];
+      if(!exits.length){
+        // Older single-leg snapshots may contain only the aggregate terminal
+        // price. Do not turn it or open-position MTM into a fill receipt.
+        if(!t.open||l.exit!==undefined)missing++;
+        continue;
+      }
+      if(exits.length>40){missing++;continue;}
+      let units=0,prev=entryMin;
+      for(const ev of exits){
+        if(!ev||!['exit','mark'].includes(ev.kind)||!clock(ev.time)||!price(ev.price)||!qty(ev.quantity)||
+           numberMinute(ev.time)<prev||units+ev.quantity>l.qty||
+           (Number.isSafeInteger(ev.minute)&&ev.minute!==utc+numberMinute(ev.time))){missing++;continue;}
+        prev=numberMinute(ev.time);
+        if(ev.kind==='exit')units+=ev.quantity;
+        add(ev.kind==='mark'?'MTM, not a fill':units===l.qty?'Exit':'Partial exit',ev.time,ev.price,ev.quantity);
+      }
+    }
+  }
+  return {events:events.slice(-500),missing:missing+Math.max(0,events.length-500)};
+}
+function paperRunPlot(events,day){
+  const visible=events.filter(e=>e.day===day),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 520 180');svg.setAttribute('role','img');
+  svg.setAttribute('aria-label','Recorded Paper premium events for '+day);
+  svg.style.cssText='width:100%;display:block;background:#101a17;border-radius:8px';
+  const add=(tag,attrs,label)=>{
+    const e=document.createElementNS(svg.namespaceURI,tag);
+    for(const [key,val] of Object.entries(attrs))e.setAttribute(key,String(val));
+    if(label)e.textContent=label;svg.append(e);return e;
+  };
+  const values=visible.map(e=>e.price),lo=Math.min(...values),hi=Math.max(...values);
+  const left=42,right=505,top=18,bottom=146;
+  const X=t=>left+Math.max(0,Math.min(375,t-555))*(right-left)/375;
+  const Y=v=>bottom-(v-lo)*(bottom-top)/Math.max(hi-lo,.01);
+  [555,660,780,930].forEach(t=>{
+    add('line',{x1:X(t),x2:X(t),y1:top,y2:bottom,stroke:'#3e5c4d'});
+    add('text',{x:X(t),y:166,fill:'#b1c9bd','font-size':11,'text-anchor':'middle'},
+      String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0'));
+  });
+  for(const e of visible){
+    const [hh,mm]=e.t.split(':').map(Number);
+    if(hh*60+mm<555||hh*60+mm>930)continue;
+    const c=add('circle',{cx:X(hh*60+mm),cy:Y(e.price),r:4,
+      fill:e.kind==='Entry'?'#21e296':e.kind.startsWith('MTM')?'#bfa8ff':'#ffc76a'});
+    const title=document.createElementNS(svg.namespaceURI,'title');
+    title.textContent=e.t+' IST · '+e.contract+' · '+e.expiry+' · '+e.kind+' · ₹'+e.price+' × '+e.qty;c.append(title);
+  }
+  return svg;
+}
+function paperRunEvidenceCard(active){
+  const card=h('section',{class:'card','aria-label':'Paper run evidence'}),out=h('div',{role:'status'});
+  let revision=0;
+  const button=h('button',{class:'btn',on:{click:async()=>{
+    const id=typeof PP==='object'?PP.selected:'',token=++revision;
+    if(!/^[A-Za-z0-9_-]{1,64}$/.test(id)){out.textContent='আগে নির্দিষ্ট Paper session বাছুন।';return;}
+    const current=()=>active()&&card.isConnected&&token===revision&&PP.selected===id;
+    out.textContent='নির্বাচিত Paper run যাচাই হচ্ছে…';
+    try{
+      const res=await homeRequest('/api/paper/status?id='+encodeURIComponent(id),undefined,10000);
+      if(!current())return;
+      const run=res.sess,{events,missing}=paperRunMarkers(run,id);
+      const validAccount=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(x);
+      const binding=run.feed_binding||{},route=binding.route||{};
+      const account=route.source_role==='backup'?route.backup_account_id:route.data_account_id;
+      const mode=run.mode==='live'?'Paper · live market data':'Paper · historical replay';
+      out.replaceChildren(h('p',{class:'note'},id+' · '+run.inst+' · '+mode+' · '+String(run.status||'Unknown')+
+        ' · Data account '+(validAccount(account)?account:'unverified')+' · This is not broker execution.'));
+      if(!events.length){out.append(h('p',{class:'note'},'এই রানটির যাচাই করা ট্রেড-মার্কার পাওয়া যায়নি।'));return;}
+      if(missing)out.append(h('p',{class:'note'},'কিছু মার্কার বাদ গেছে: পুরনো বা অসম্পূর্ণ রেকর্ডকে ফিল হিসেবে দেখানো হয় না।'));
+      const holder=h('div',{}),days=[...new Set(events.map(e=>e.day))].sort().reverse();
+      const draw=day=>{
+        if(!current())return;
+        const trs=events.filter(e=>e.day===day).sort((a,b)=>a.t.localeCompare(b.t));
+        holder.replaceChildren(paperRunPlot(trs,day),h('p',{class:'note'},'রেকর্ড করা সিমুলেটেড প্রিমিয়াম; বাজারের ক্যান্ডেল বা আসল ফিল নয়।'),
+          h('div',{class:'scroll'},h('table',{},h('thead',{},h('tr',{},['Leg','Contract','Expiry','IST','Event','Price','Qty'].map(x=>h('th',{},x)))),
+          h('tbody',{},trs.map(e=>h('tr',{},[e.leg,e.contract,e.expiry,e.t,e.kind,e.price,e.qty].map(x=>h('td',{},x))))))));
+      };
+      out.append(h('label',{},'Session date ',h('select',{'aria-label':'Paper session chart date',on:{change:e=>draw(e.target.value)}},
+        days.map(day=>h('option',{value:day},day)))),holder);
+      draw(days[0]);
+    }catch(_){if(current())out.textContent='নির্বাচিত Paper run-এর চার্ট প্রমাণ অনুপলব্ধ।';}
+  }}},'Show selected Paper trades on chart');
+  card.append(h('h3',{},'Paper run evidence'),button,
+    h('p',{class:'note'},'Live fills ও প্রাপক-নির্দিষ্ট, মেয়াদযুক্ত read-only share: authenticated Trading workspace।'),out);
+  card.clearEvidence=()=>{revision++;out.replaceChildren();};
+  return card;
 }
 function emptyState(t, s) { return h('div', {class: 'empty'}, h('b', {}, t), h('span', {}, s || '')); }
 const pmInr = v => Number.isFinite(v)?(v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits: 0}):'—';

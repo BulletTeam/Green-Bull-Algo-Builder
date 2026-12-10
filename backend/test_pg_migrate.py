@@ -22,7 +22,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(set(merged.down_revision), {'core_091','core_092'})
         self.assertEqual(revisions.get_revision('core_091').down_revision,'core_068')
         self.assertEqual(revisions.get_revision('core_092').down_revision,'core_088')
-        self.assertEqual(set(revisions.get_revision(HEADS['core']).down_revision), {'core_093','core_095'})
+        self.assertEqual(set(revisions.get_revision('core_096').down_revision), {'core_093','core_095'})
+        self.assertEqual(set(revisions.get_revision('core_086').down_revision), {'core_096','core_077'})
+        self.assertEqual(revisions.get_revision('core_077').down_revision,'core_089')
+        self.assertEqual(revisions.get_revision('core_094').down_revision,'core_092')
+        self.assertEqual(set(revisions.get_revision('core_090').down_revision), {'core_086','core_094'})
+        self.assertEqual(revisions.get_revision('core_085').down_revision,'core_096')
+        self.assertEqual(set(revisions.get_revision('core_084').down_revision), {'core_085','core_090'})
+        self.assertEqual(revisions.get_revision('core_083').down_revision,'core_090')
+        self.assertEqual(set(revisions.get_revision('core_082').down_revision), {'core_083','core_084'})
         self.assertEqual(len(revisions.get_heads()),1)
 
     def test_offline_sql(self):
@@ -40,7 +48,7 @@ class Tests(unittest.TestCase):
                 self.assertIn("VALUES ('"+name+"_001')", sql)
 
     def test_runtime_schema_acl_migrations(self):
-        self.assertEqual(HEADS, {'core': 'core_096', 'market': 'market_011'})
+        self.assertEqual(HEADS, {'core': 'core_082', 'market': 'market_011'})
         roles = {'core': 'gb_identity_runtime,gb_core_runtime,gb_account_admin',
                  'market': 'gb_market_ingest,gb_market_reader'}
         for name in roles:
@@ -135,6 +143,22 @@ class Tests(unittest.TestCase):
                 migrate(conn,'core')
         upgrade.assert_not_called()
         conn.exec_driver_sql.assert_not_called()
+
+    def test_market_head_drift_blocks_both_database_connections(self):
+        from pg_migrate import run
+
+        for mode in ('check','apply'):
+            with self.subTest(mode=mode), \
+                 patch.object(ScriptDirectory,'from_config') as scripts, \
+                 patch('pg_migrate.getpass.getpass',side_effect=AssertionError('asked for credentials before validating both heads')) as password, \
+                 patch('sqlalchemy.create_engine') as engine:
+                scripts.side_effect=[Mock(get_heads=lambda:[HEADS['core']]),
+                                     Mock(get_heads=lambda:['unregistered_market_fixture'])]
+                with self.assertRaisesRegex(RuntimeError,'Migration directory head differs'):
+                    run(mode)
+                self.assertEqual(scripts.call_count,2)
+                password.assert_not_called()
+                engine.assert_not_called()
 
     def test_runtime_checkout_rejects_schema_and_scope_drift(self):
         # Capture the actual SQLAlchemy checkout listener; no substitute implementation.

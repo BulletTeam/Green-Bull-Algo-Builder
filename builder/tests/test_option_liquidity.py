@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import algo_builder as gb
@@ -89,6 +90,43 @@ class Tests(unittest.TestCase):
                 vol[0]=invalid
                 D.opt_liq[key]=(vol,oi,1)
                 self.assertEqual(gb.option_liquidity(D,key,start+1,65,65,.5)["state"],"unknown")
+
+
+    def test_basket_backtest_paper_and_reopened_checkpoint_share_observed_leg_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            D,key,start=self.fixture(root)
+            day=gb.day_str(start//1440)
+            for opt,closing in (("CE",102),("PE",98)):
+                for column in D.opt[(key[0],opt,key[2])][1:]:
+                    column[2]=closing
+            settings=dict(general=dict(tf=1,win_from="09:15",sqoff="09:17",
+                 **{"from":day,"to":day},max_trades=1,slip=0,brokerage=0,charges_pct=0),
+                 cases=[dict(on=True,entry=[],exit=[],trigger="time",entry_time="09:16",
+                             legs=[dict(action="BUY",opt="CE"),dict(action="SELL",opt="PE")])])
+            with patch.object(gb,"make_feed",side_effect=AssertionError("fixture must not open a broker feed")):
+                backtest,=gb.backtest(D,settings,light="trades")["trades"]
+                paper,=gb.paper_eval(D,settings,start+3)
+            self.assertEqual((backtest["net"],backtest["reason"]),(230,"Square-off"))
+            self.assertEqual(paper,backtest)
+            self.assertEqual([(l["opt"],l["qty"],l["liquidity"]["volume"]) for l in paper["legs"]],
+                             [("CE",65,100),("PE",50,200)])
+            self.assertTrue(all(not l["liquidity"]["execution_eligible"] for l in paper["legs"]))
+            self.assertFalse(D.historical_input["point_in_time_universe_verified"])
+            digest=gb.replay_dataset_digest(D)
+            checkpoint=gb.PaperReplayStore(root)
+            try:
+                checkpoint.save(dict(_uid="fixture-owner",id="one",status="running",
+                                     closed=[paper],data_digest=digest),new=True)
+            finally:
+                checkpoint.close()
+            reopened=gb.PaperReplayStore(root)
+            try:
+                (owner,state),=reopened.pending()
+                self.assertEqual(owner,"fixture-owner")
+                self.assertEqual(state["data_digest"],digest)
+                self.assertEqual(gb.clean([paper]),state["closed"])
+            finally:
+                reopened.close()
 
 
 if __name__=="__main__":unittest.main()

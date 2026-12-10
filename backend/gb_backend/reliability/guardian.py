@@ -1,8 +1,9 @@
-"""Independent local observer. No order, strategy, code or recovery authority.
+"""Independent local observer. No order, strategy, or code authority.
 
 The existing launcher owns process restart. This service only measures fixed
 loopback listener reachability, DB reads and bounded host resources. A TCP
-listener is not application readiness. Do not log raw exception messages.
+listener is not application readiness. Only its own notice journal has an
+opt-in idempotent retry. Do not log raw exception messages.
 """
 import argparse
 import json
@@ -234,38 +235,119 @@ def deliver_periodic(identity,workspace):
             c.execute(text("UPDATE gb_identity.guardian_incidents SET last_reminder_day=:day WHERE incident_id=:id"),
                       dict(day=day,id=r["incident_id"]))
 
-def deliver_notices(identity,workspace):
-    """At-least-once bounded batch; stable IDs make retries idempotent.
+_NOTICE_PHASES=("opened","critical","resolved")
+_NOTICE_RECEIPT_COLUMNS={"opened":"opened_delivery","critical":"critical_delivery","resolved":"resolved_delivery"}
+_NOTICE_RETRY_POLICY="retry_idempotent_job"
 
-    No owner details in logs. Only the active system owner gets aggregate host
-    notices; never scan trader positions, accounts, or private run payloads.
-    """
+
+def _notice_due(row,phase):
+    return not row[_NOTICE_RECEIPT_COLUMNS[phase]] and (
+        phase=="opened" or (phase=="critical" and row["critical_seen"]) or
+        (phase=="resolved" and row["resolved_at"] is not None))
+
+
+def _locked_notice(c,owner,incident,phase):
+    # Fixed owner and incident acquired in the same order for normal/recovery delivery.
+    if c.execute(text("""SELECT uid FROM gb_identity.users
+        WHERE uid=:u AND role='owner' AND active FOR SHARE"""),dict(u=owner)).scalar() is None:
+        return None
+    row=c.execute(text("""SELECT incident_id,check_id,last_seen,resolved_at,opened_delivery,resolved_delivery,
+            critical_seen,critical_delivery FROM gb_identity.guardian_incidents WHERE incident_id=:i FOR UPDATE"""),
+        dict(i=incident)).mappings().first()
+    return row if row is not None and _notice_due(row,phase) else None
+
+
+def _write_notice(c,workspace,owner,row,phase):
+    # Stable ID makes this idempotent even if the workspace insert commits
+    # and the identity transaction fails before marking the receipt.
+    event_id="guardian:"+str(row["incident_id"])+":"+phase
+    expected=dict(u=owner,id=event_id,severity={"opened":"warning","critical":"critical","resolved":"info"}[phase],
+                  message="System observation: "+row["check_id"]+" "+phase)
+    with workspace.workspace(owner) as w:
+        w.execute(text("""INSERT INTO gb_private.notifications
+            (owner_id,event_id,category,severity,execution_mode,message)
+            VALUES(:u,:id,'system',:severity,'informational',:message) ON CONFLICT DO NOTHING"""),expected)
+        verified=w.execute(text("""SELECT event_id FROM gb_private.notifications
+            WHERE owner_id=:u AND event_id=:id AND category='system' AND execution_mode='informational'
+              AND severity=:severity AND message=:message"""),expected).scalar()
+        if verified!=event_id:raise RuntimeError("notice_reconciliation_failed")
+    column=_NOTICE_RECEIPT_COLUMNS[phase]
+    matched=c.execute(text("UPDATE gb_identity.guardian_incidents SET "+column+
+        "=true WHERE incident_id=:i AND last_seen=:v RETURNING incident_id"),
+        dict(i=row["incident_id"],v=row["last_seen"])).scalar()
+    if matched!=row["incident_id"]:raise RuntimeError("notice_version_changed")
+
+
+def _recovery_permission(c):
+    return c.execute(text("""SELECT updated_at FROM gb_identity.guardian_playbook_policy
+        WHERE playbook=:p AND enabled FOR SHARE"""),dict(p=_NOTICE_RETRY_POLICY)).scalar()
+
+
+def _recovery_result(c,run,outcome):
+    c.execute(text("""INSERT INTO gb_identity.guardian_notice_recovery_result(run_id,outcome)
+        VALUES(:r,:o) ON CONFLICT DO NOTHING"""),dict(r=run,o=outcome))
+
+
+def _retry_incident_notice(identity,workspace,owner,incident,phase,version,resolved_at):
+    """The sole retry action: one fixed, verified notice write per incident phase."""
+    run=uuid4()
+    try:
+        with identity.transaction() as c:
+            policy=_recovery_permission(c)
+            if policy is None:return False
+            row=_locked_notice(c,owner,incident,phase)
+            if row is None or (row["last_seen"],row["resolved_at"])!=(version,resolved_at):return False
+            receipt=c.execute(text("""INSERT INTO gb_identity.guardian_notice_recovery
+                (run_id,incident_id,phase,incident_version,policy_version) VALUES(:r,:i,:p,:v,:pv)
+                ON CONFLICT(incident_id,phase) DO NOTHING RETURNING run_id"""),
+                dict(r=run,i=incident,p=phase,v=version,pv=policy)).scalar()
+            if receipt!=run:return False
+    except Exception:
+        return False
+    try:
+        with identity.transaction() as c:
+            # Re-read under lock at the real action boundary. A policy change,
+            # incident update, owner change or prior receipt defeats replay.
+            row=_locked_notice(c,owner,incident,phase) if _recovery_permission(c)==policy else None
+            if row is None or (row["last_seen"],row["resolved_at"])!=(version,resolved_at):
+                _recovery_result(c,run,"superseded")
+                return False
+            _write_notice(c,workspace,owner,row,phase)
+            _recovery_result(c,run,"recovered")
+    except Exception:
+        try:
+            with identity.transaction() as c:_recovery_result(c,run,"failed")
+        except Exception:
+            LOG.warning("Guardian notice retry finish unavailable")
+        return False
+    return True
+
+
+def deliver_notices(identity,workspace):
+    """Deliver a bounded private inbox batch, with an opt-in single retry."""
     with identity.transaction() as c:
         owner=c.execute(text("SELECT uid FROM gb_identity.users WHERE role='owner' AND active")).scalar_one_or_none()
         if owner is None:return
-        rows=c.execute(text("""SELECT incident_id,check_id,severity,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
+        rows=c.execute(text("""SELECT incident_id,last_seen,resolved_at,opened_delivery,resolved_delivery,critical_seen,critical_delivery
             FROM gb_identity.guardian_incidents
             WHERE NOT opened_delivery OR (critical_seen AND NOT critical_delivery) OR (resolved_at IS NOT NULL AND NOT resolved_delivery)
-            ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen LIMIT 16""")).mappings().all()
-    for r in rows:
-        for phase in ("opened","critical","resolved"):
-            if r[phase+"_delivery"] or (phase=="resolved" and r["resolved_at"] is None) or (phase=="critical" and not r["critical_seen"]):continue
-            # Owner authorization is checked again and held during the scoped insert.
-            with identity.transaction() as c:
-                active=c.execute(text("""SELECT uid FROM gb_identity.users
-                    WHERE uid=:u AND role='owner' AND active FOR SHARE"""),dict(u=owner)).scalar()
-                if active is None:return
-                with workspace.workspace(owner) as w:
-                    w.execute(text("""INSERT INTO gb_private.notifications
-                        (owner_id,event_id,category,severity,execution_mode,message)
-                        VALUES(:u,:id,'system',:severity,'informational',:message) ON CONFLICT DO NOTHING"""),
-                        dict(u=owner,id="guardian:"+str(r["incident_id"])+":"+phase,
-                             severity="info" if phase=="resolved" else ("critical" if phase=="critical" else "warning"),
-                             message="System observation: "+r["check_id"]+" "+phase))
-                # Fixed identifiers, not external input.
-                column={"opened":"opened_delivery","critical":"critical_delivery","resolved":"resolved_delivery"}[phase]
-                c.execute(text("UPDATE gb_identity.guardian_incidents SET "+column+"=true WHERE incident_id=:id"),
-                          dict(id=r["incident_id"]))
+            ORDER BY (critical_seen AND NOT critical_delivery) DESC,first_seen,incident_id LIMIT 16""")).mappings().all()
+    for row in rows:
+        for phase in _NOTICE_PHASES:
+            if not _notice_due(row,phase):continue
+            # Use the latest scoped reservation if the observation changed
+            # between selection and the regular delivery attempt.
+            attempted=row
+            try:
+                with identity.transaction() as c:
+                    current=_locked_notice(c,owner,row["incident_id"],phase)
+                    if current is None:continue
+                    attempted=current
+                    _write_notice(c,workspace,owner,current,phase)
+            except Exception:
+                if not _retry_incident_notice(identity,workspace,owner,row["incident_id"],phase,
+                    attempted["last_seen"],attempted["resolved_at"]):
+                    raise
 
 def main(argv=None):
     from pg_provision import DEFAULT_DIR,credentials

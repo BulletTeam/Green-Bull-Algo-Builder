@@ -89,3 +89,23 @@ class PortfolioBenchmarkTests(TestCase):
         self.assertIsNone(missing["elapsed_calendar_days"])
         self.assertIsNone(missing["equal_duration"])
         self.assertEqual(missing["observed_intervals"],0)
+
+    def test_pinned_benchmark_receipt_keeps_reference_and_aligned_observations(self):
+        from gb_backend.ai.research_evidence import canonical
+
+        member=dict(exchange="NSE",symbol="A",weight="1")
+        reference=dict(exchange="NSE",symbol="C")
+        a=result([("2025-01-01",100),("2025-01-03",120),("2025-01-06",150)])
+        c=result([("2025-01-01",100),("2025-01-02",110),("2025-01-06",125)],"C")
+        snapshot=seal_page(comparison([member],[a],reference,c))
+        self.assertEqual([x["day"] for x in snapshot["series"]],["2025-01-01","2025-01-06"])
+        self.assertEqual(snapshot["excess_return_pp"],"25.0000")
+        self.assertIsNone(snapshot["tracking_error_per_interval_pct"])
+        reference["symbol"]="D"
+        newer=comparison([member],[a],reference,result([("2025-01-06",99)],"D"))
+        self.assertEqual(newer["state"],"insufficient_common_observations")
+        self.assertEqual(snapshot["reference"],dict(exchange="NSE",symbol="C"))
+        self.assertNotEqual(newer["input_sha256"],snapshot["input_sha256"])
+        self.assertEqual(snapshot["evidence_sha256"],
+                         canonical({k:v for k,v in snapshot.items() if k!="evidence_sha256"})[1])
+        self.assertFalse(snapshot["execution_eligible"])

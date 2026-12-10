@@ -103,3 +103,26 @@ class ResearchArtifactsTests(TestCase):
         evaluated=evaluate_sheet(grid,pinned)["cells"]
         self.assertEqual(evaluated["D1"]["value"],"9007199254740993")
         self.assertEqual(evaluated["D2"]["error"],"UNAVAILABLE")
+
+    def test_independent_sheet_transfer_does_not_accept_newer_source_revision(self):
+        from copy import deepcopy
+        first=dataset(self.receipt,"2025-01-01","2025-01-03")
+        changed=deepcopy(self.receipt)
+        changed["report_id"]=self.ids[1]
+        changed["report"]["bars"][0]["close"]="109"
+        changed["evidence_sha256"]=canonical(changed["report"])[1]
+        self.assertNotEqual(self.receipt["evidence_sha256"],changed["evidence_sha256"])
+        from unittest.mock import MagicMock, Mock
+        from gb_backend.database.pg_market import MarketMixin
+        records={r["report_id"]:r for r in (self.receipt,changed)}
+        reads=Mock(side_effect=lambda token,body:records[body["report_id"]])
+        service=MagicMock(read_research=reads)
+        request=dict(kind="portfolio",members=self.members,cells=first["cells"],report_ids=[first["report_id"]])
+        pinned=MarketMixin.lab_sheet_snapshot(service,"fixture-session",request)
+        reads.assert_called_once_with("fixture-session",{"report_id":first["report_id"]})
+        self.assertEqual(pinned["cells"]["C1"]["value"],"101")
+        self.assertEqual(pinned["report_ids"],[self.receipt["report_id"]])
+        refreshed=MarketMixin.lab_sheet_snapshot(service,"fixture-session",dict(request,report_ids=[changed["report_id"]]))
+        self.assertEqual(refreshed["cells"]["C1"]["value"],"109")
+        self.assertTrue(pinned["snapshot_mode"])
+        self.assertFalse(pinned["execution_eligible"])

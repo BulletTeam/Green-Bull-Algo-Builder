@@ -47,11 +47,11 @@ def reply(task, selection, research=None):
     if task == 'unsupported' or task not in ('help',*RESEARCH_TASKS):
         result['task']='unsupported'
         result['instrument']=None
-        result['message'] = 'Unsupported command. GB AI cannot place orders or change settings.'
+        result['message'] = 'Unsupported command. No orders or settings changes.'
     elif task == 'help':
-        result['message'] = 'Hey! Use a supported research, risk, backtest, walkforward, regime, structure, levels or gaps command. The AI model and voice service are not connected.'
+        result['message'] = 'Choose a read-only command below. Local model review is optional; voice is unavailable.'
     elif selection is None:
-        result['message'] = 'Select an instrument or include an exact exchange:symbol.'
+        result['message'] = 'Select an instrument or enter exchange:symbol.'
     else:
         if (not isinstance(research,dict) or research.get('symbol') != selection['symbol'] or
                 research.get('exchange') != selection['exchange'] or research.get('live') is not False or
@@ -77,19 +77,19 @@ def reply(task, selection, research=None):
             result['rule_analysis'] = current_rule(bars)
             result['quant_features'] = features(bars)
         if not bars:
-            result['message'] = 'No usable stored history: '+research['status']+'.'
+            result['message'] = 'Stored history unavailable: '+research['status']+'.'
         else:
             result['as_of'] = bars[-1]['day']
             result['fetched_at'] = bars[-1]['fetched_at']
-            result['message'] = 'Historical observations only; no AI forecast or recommendation.'
+            result['message'] = 'Historical observations only. No forecast or recommendation.'
             fields = (('atr14','ATR 14'),('return_volatility20_pct','20-return volatility %'),
                       ('sample_max_drawdown_pct','Sample max drawdown %')) if task == 'risk' else (
                       ('latest_close','Stored close'),('sma20','SMA 20'),('sma50','SMA 50'),('rsi14','RSI 14'),
                       ('change_20_observations_pct','20-observation return %'))
             result['evidence'] = [{'label':label,'value':research['metrics'].get(key)} for key,label in fields]
             result['limitations'] = ['Corporate actions and session coverage unverified',
-                                     'No broker mapping or live quote verification',
-                                     'No AI model output or execution authority']
+                                     'Broker mapping and live quotes unverified',
+                                     'Deterministic result. No model output or execution authority']
     return result
 
 def workspace_copilot(context_version, authorized_panels, selected_panels, receipts):
@@ -180,4 +180,3 @@ def workspace_copilot(context_version, authorized_panels, selected_panels, recei
                 claims=claims,conflicts=conflicts,unknown=unknown,proposal=note,
                 applied=False,live=False,execution_eligible=False)
     return dict(result,evidence_sha256=canonical(result)[1])
-
