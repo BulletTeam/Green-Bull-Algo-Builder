@@ -429,6 +429,16 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         path = request.url.path
         token = request.cookies.get(COOKIE, '')
         try:
+            # The integrated shell binds each scan operation to the principal
+            # that owns the displayed draft. Another tab may switch the cookie.
+            expected=request.headers.get('x-gb-principal')
+            scan_bound=(request.method=='GET' and path in (
+                '/api/workspace/scans/library','/api/workspace/strategies')
+                or request.method=='POST' and path in post_ops and path.startswith('/api/workspace/scans/'))
+            if operational and scan_bound and expected is not None:
+                actual=await run_in_threadpool(auth.me,token)
+                if actual['uid']!=expected:
+                    return response({'error':'profile_session_changed'},409)
             if request.method == 'GET':
                 if path == QUANT_STARTUP:
                     user=await run_in_threadpool(auth.me,token)

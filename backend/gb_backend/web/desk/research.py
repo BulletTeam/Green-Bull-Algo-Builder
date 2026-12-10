@@ -1,10 +1,6 @@
 """The authenticated research panel shares Instrument Home's chart renderer."""
 from . import lab_dock, setup_scan_view
-HTML = """
-<div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
-<header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
-""" + lab_dock.HTML + """
-<h3>Standalone research and screener</h3>
+SCAN_HTML = """
 <section id="advancedScreener" class="research-card" aria-labelledby="scanHeading">
 <h3 id="scanHeading">Advanced Screener · Reverse Market Search</h3><p>Stored daily observations only. Historical dates use acquisition-time cutoff; catalog membership and exchange sessions are not historically certified. Unknown evidence is not a match. No trading action.</p>
 <div class="scan-controls"><label>Exchange<select id="scanExchange"><option>NSE</option><option>BSE</option></select></label><label>Timeframe<select id="scanTimeframe"><option value="daily">Daily</option><option value="weekly">Completed weeks</option></select></label><label>Explicit symbols (optional, comma-separated)<input id="scanSymbols" maxlength="2049" placeholder="RELIANCE, INFY"></label><label>Historical cutoff day (optional)<input type="date" id="scanDay"></label><label>Scan name<input id="scanName" maxlength="100" placeholder="Name this scan"></label></div>
@@ -12,6 +8,15 @@ HTML = """
 <div class="scan-controls"><label>Result search<input id="scanSearch" maxlength="40"></label><label>State<select id="scanState"><option value="match">Matches</option><option value="all">All states</option><option value="unknown">Unknown</option><option value="no_match">No match</option></select></label><label>Sort<select id="scanSort"><option value="symbol">Symbol</option><option value="close">Close descending</option><option value="change_pct">Change descending</option><option value="volume">Volume descending</option></select></label><button id="scanCSV" type="button" disabled>Export displayed page CSV</button><button id="scanXLSX" type="button" disabled>Export displayed page Excel</button><button id="scanEvidence" type="button" disabled>Export exact page evidence</button><button id="scanNext" type="button" disabled>Next catalog page</button></div><div id="scanResults"></div><section><h4>Historical scan snapshots</h4><p>Select up to 366 calendar days. Each request evaluates at most seven cutoff days per catalog page. The same filter runs on data acquired before each cutoff. A match is not a trade or necessarily a new occurrence.</p><div class="scan-controls"><label>From cutoff day<input type="date" id="scanHistoryStart"></label><label>Through cutoff day<input type="date" id="scanHistoryEnd"></label><button id="scanHistoryRun" type="button">Run historical scan</button><button id="scanHistoryNext" type="button" disabled>Next historical catalog page</button><button id="scanHistoryNextDates" type="button" disabled>Next date window</button><label>Historical result day<select id="scanHistoryDay"></select></label></div><p id="scanHistoryStatus" role="status"></p><div id="scanHistorySummary"></div><button id="scanHistoryEvidence" type="button" disabled>Export historical window evidence</button></section>
 """ + setup_scan_view.HTML + """
 </section>
+"""
+DETAIL_HTML = """<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>"""
+
+HTML = """
+<div class="desk-panel" id="deskResearch" role="region" aria-labelledby="labHeading">
+<header class="desk-panel-head"><h3 id="labHeading">Research Workspace</h3></header>
+""" + lab_dock.HTML + """
+<h3>Standalone research and screener</h3>
+""" + SCAN_HTML + """
 <form id="labForm"><label>Exchange<select id="labExchange"><option>NSE</option><option>BSE</option><option value="INDEX">Index-minute archive</option></select></label>
 <label>Catalog symbol<input id="labSymbol" required maxlength="40" autocapitalize="characters"></label>
 <label>Timeframe<select id="labTimeframe"><option value="daily">1D</option><option value="weekly">1W</option><option value="monthly">1M</option></select></label>
@@ -19,20 +24,24 @@ HTML = """
 <button>Run research</button></form><p id="labIndexHint" hidden>Index archive keys: N50, BN, FIN, SEN. The window covers calendar days ending at the last stored session.</p><p id="labStatus" role="status"></p>
 <div id="labChart"></div><output id="labCursor"></output><section id="labXray" aria-label="Market X-Ray" hidden></section><div id="labPanels"></div>
 <section id="labEvidence" hidden class="research-card"><h3>Market Evidence Workbench</h3><p id="labEvidenceStatus" role="status"></p><div id="labEvidenceViews"></div><button id="labSave" type="button" disabled>Save exact research snapshot</button><button id="labExport" type="button" disabled>Export saved report (JSON)</button></section>
-<dialog id="labDetail"><h3 id="labDetailTitle">Movement calculation</h3><div id="labDetailBody"></div><button id="labDetailClose" type="button">Close calculation</button></dialog>
+""" + DETAIL_HTML + """
 <section class="research-card"><h3>Instrument relationships</h3><p>Exact matched daily return intervals; no filled gaps, no causal inference.</p><form id="labCompareForm"><label>Left exchange<select id="labLeftExchange"><option>NSE</option><option>BSE</option></select></label><label>Left symbol<input id="labLeft" required maxlength="40"></label><label>Right exchange<select id="labRightExchange"><option>NSE</option><option>BSE</option></select></label><label>Right symbol<input id="labRight" required maxlength="40"></label><button>Compare observed returns</button></form><p id="labCompareStatus" role="status"></p><div id="labCompareResults"></div></section>
 <section class="research-card"><h3>Private Research Library</h3><p>Immutable server-computed snapshots · private to your account · up to 100 reports.</p><button id="labLibraryRefresh" type="button">Refresh research library</button><p id="labLibraryStatus" role="status"></p><div id="labLibrary"></div><h4>Explicit research sharing</h4><p>Recipient-bound read-only snapshots expire within 24 hours. Share only data you are permitted to redistribute; revocation prevents future access, not copies already viewed.</p><button id="labSharesRefresh" type="button">Refresh research shares</button><p id="labSharesStatus" role="status"></p><div id="labShares"></div></section>
 </div>
 """
 
-CSS = """
+SCAN_CSS = """
+#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}
+"""
+
+CSS = SCAN_CSS + """
 #deskResearch{grid-column:1/-1;min-width:0}#labForm{display:flex;align-items:end;flex-wrap:wrap;gap:8px}
 #labForm label{flex:1 1 8rem;min-width:0}#labForm input,#labForm select{width:100%;box-sizing:border-box}
 #labPanels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:8px;align-items:start}
 #labPanels details{padding:10px;margin:0;min-width:0;overflow-wrap:anywhere}#labPanels summary{cursor:pointer;font-weight:600}
 #labPanels .evidence-scroll{overflow:auto;max-height:22rem}#labPanels table{font-variant-numeric:tabular-nums}
 #labPanels th,#labPanels td{padding:5px;text-align:left}#labChart svg{display:block;width:100%;max-height:16rem}#labChart .gb-chart-plot svg{max-height:none}
-#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#advancedScreener{min-width:0;margin:10px 0}.scan-controls,.scan-condition{display:flex;gap:6px;flex-wrap:wrap;align-items:end}.scan-controls label,.scan-condition label{flex:1 1 7rem;min-width:0}.scan-controls input,.scan-controls select,.scan-condition input,.scan-condition select{width:100%;box-sizing:border-box}#scanColumns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}#scanColumns label{display:inline-flex;align-items:center;gap:4px}#scanColumns input[type=checkbox]{width:auto;min-width:16px;min-height:16px}.scan-condition>.scan-controls{min-width:0;max-width:100%;flex:1 1 12rem}.scan-group{border:1px solid currentColor;border-radius:6px;padding:6px;margin:5px 0;min-width:0}.scan-condition{border-bottom:1px solid #64748b;padding:5px 0}.scan-condition button,.scan-group button{margin:2px}.scan-results-wrap{overflow:auto;max-height:24rem}#scanLibrary article{overflow-wrap:anywhere}#labDetail pre{white-space:pre-wrap;overflow-wrap:anywhere}#labDetail{max-width:min(90vw,40rem);max-height:80vh;overflow:auto}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
+#labCursor{display:block;margin-bottom:10px}#labStatus{overflow-wrap:anywhere}#labEvidenceViews,#labCompareResults,#labLibrary{min-width:0;overflow-wrap:anywhere}#labCompareForm{display:flex;flex-wrap:wrap;gap:8px;align-items:end}#labCompareForm label{flex:1 1 7rem;min-width:0}#labCompareForm input,#labCompareForm select{width:100%;box-sizing:border-box}#labEvidenceViews .evidence-scroll,#labCompareResults .evidence-scroll{overflow:auto;max-height:18rem}
 """
 
 LAB_TABLE_JS = r"""
@@ -47,6 +56,263 @@ function labTable(panel,headers,rows){
  }
  const scroll=node('div','');scroll.className='evidence-scroll';scroll.append(table);panel.append(scroll);
 }
+"""
+
+# The same controls and evidence renderer are mounted in both shells.
+SCAN_JS = r"""
+const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change_pct','change_5_observations_pct','change_20_observations_pct','sma20','sma50','rsi14','range20_high','range20_low','atr14','bollinger20_mid','bollinger20_upper','bollinger20_lower','return_volatility20_pct'];
+const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired']];
+const SCAN_DEFAULT_COLUMNS=['symbol','state','close','change_pct','volume','day'];
+let scanColumns=[...SCAN_DEFAULT_COLUMNS];
+const SCAN_INDICATORS={rsi:{period:[14,2,60]},adx:{period:[14,2,60],smooth:[14,2,60]},bb_upper:{period:[20,2,60],width:[2,.1,5]},bb_mid:{period:[20,2,60],width:[2,.1,5]},bb_lower:{period:[20,2,60],width:[2,.1,5]},macd:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_signal:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_hist:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]}};
+const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SCAN_INDICATORS[v]).map(([k,p])=>[k,p[0]])),offset:0});
+const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
+const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
+let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
+let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
+function clearScanHistory(){
+ scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
+ if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
+ scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
+}
+const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
+const scanDefault=()=>({group:'all',children:[scanCondition()]});
+let scanTree=scanDefault();
+function scanSelect(options,value,change){
+ const e=node('select','');for(const [v,l] of options)e.append(new Option(l,v));e.value=value;e.onchange=()=>change(e.value);return e;
+}
+function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
+function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
+function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
+function editScan(){invalidateScan();renderScanFilters();}
+function scanOperand(parent,key,label,depth=0){
+ const value=parent[key],host=node('div','');host.className='scan-controls';
+ const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')]),...Object.keys(SCAN_INDICATORS).map(x=>['indicator:'+x,x.toUpperCase().replaceAll('_',' ')+' (configurable)'])];
+ if(depth<2)choices.push(['expression','Arithmetic expression']);
+ host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.indicator?'indicator:'+value.indicator:value.field||'number',v=>{
+  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:v.startsWith('indicator:')?scanIndicator(v.slice(10)):{field:v,offset:0};editScan();
+ })));
+ if('math' in value){
+  const box=node('div','');box.className='scan-controls';
+  box.append(scanOperand(value,'left','Left arithmetic operand',depth+1),scanLabel('Arithmetic operator',scanSelect(SCAN_MATH,value.math,v=>{value.math=v;invalidateScan();})),scanOperand(value,'right','Right arithmetic operand',depth+1));host.append(box);
+ }else if('number' in value){
+  const input=node('input','');input.type='number';input.step='any';input.value=value.number;input.oninput=()=>{value.number=input.value;invalidateScan();};
+  host.append(scanLabel('Value',input));
+ }else{
+  const input=node('input','');input.type='number';input.min='0';input.max='10';input.step='1';input.value=String(value.offset);input.oninput=()=>{value.offset=input.value===''?-1:Number(input.value);invalidateScan();};
+  host.append(scanLabel('Observation offset',input));
+  if(value.indicator)for(const [k,limits] of Object.entries(SCAN_INDICATORS[value.indicator])){const n=node('input','');n.type='number';n.min=String(limits[1]);n.max=String(limits[2]);n.step=k==='width'?'any':'1';n.value=String(value.params[k]);n.oninput=()=>{value.params[k]=n.value===''?null:Number(n.value);invalidateScan();};host.append(scanLabel(k+' ('+value.indicator+')',n));}
+ }return host;
+}
+function renderScanFilters(){
+ const host=$('scanFilters');host.replaceChildren();
+ function render(tree,parent,index,depth){
+  const group='group' in tree,e=node('div','');e.className=group?'scan-group':'scan-condition';
+  if(group){
+   e.append(scanLabel('Match',scanSelect([['all','ALL (AND)'],['any','ANY (OR)']],tree.group,v=>{tree.group=v;invalidateScan();})));
+   tree.children.forEach((x,i)=>e.append(render(x,tree,i,depth+1)));
+   if(tree.children.length<12&&depth<3){
+    e.append(scanButton('Add condition',()=>{tree.children.push(scanCondition());editScan();}));
+    if(depth<2)e.append(scanButton('Add group',()=>{tree.children.push(scanDefault());editScan();}));
+   }
+  }else{
+   e.append(scanOperand(tree,'left','Left operand'),scanLabel('Operator',scanSelect(SCAN_OPS,tree.op,v=>{tree.op=v;invalidateScan();})),scanOperand(tree,'right','Right operand'));
+   if(parent){e.append(scanButton(tree.enabled===false?'Enable condition':'Disable condition',()=>{if(tree.enabled===false)delete tree.enabled;else tree.enabled=false;editScan();}));if(tree.enabled===false)e.append(node('strong','Disabled · excluded from matching'));}
+  }
+  if(parent){
+   if(!group&&parent.children.length<12)e.append(scanButton('Clone',()=>{parent.children.splice(index+1,0,structuredClone(tree));editScan();}));
+   if(parent.children.length>1)e.append(scanButton('Remove',()=>{parent.children.splice(index,1);editScan();}));
+  }return e;
+ }
+ host.append(render(scanTree,null,0,0));
+}
+function scanView(){return {tags:$('scanTags').value.split(',').map(t=>t.trim()).filter(Boolean),columns:[...scanColumns],sort:$('scanSort').value,state:$('scanState').value};}
+function renderScanColumns(){
+ const host=$('scanColumns');host.replaceChildren(node('legend','Result columns'));
+ for(const [key,label] of SCAN_DISPLAY){const input=node('input','');input.type='checkbox';input.checked=scanColumns.includes(key);input.disabled=key==='symbol'||key==='state';
+  input.onchange=()=>{scanColumns=SCAN_DISPLAY.map(x=>x[0]).filter(x=>x===key?input.checked:scanColumns.includes(x));renderScanResults();};
+  const wrap=scanLabel(label,input);wrap.style.marginInlineEnd='0.7rem';host.append(wrap);}
+}
+function setScanView(view){
+ scanColumns=[...(view?.columns??SCAN_DEFAULT_COLUMNS)];$('scanTags').value=(view?.tags??[]).join(', ');$('scanSort').value=view?.sort??'symbol';$('scanState').value=view?.state??'match';renderScanColumns();
+}
+function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView(),timeframe:$('scanTimeframe').value,symbols:$('scanSymbols').value.toUpperCase().split(',').map(x=>x.trim()).filter(Boolean)};}
+function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
+function clearScan(){
+ invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
+}
+function visibleScanRows(){
+ if(!scanPage)return [];
+ const query=$('scanSearch').value.trim().toUpperCase(),state=$('scanState').value,sort=$('scanSort').value;
+ return scanPage.items.filter(r=>(state==='all'||r.state===state)&&r.symbol.includes(query)).sort((a,b)=>{
+  if(sort==='symbol')return a.symbol.localeCompare(b.symbol);
+  return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
+ });
+}
+function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
+function renderScanResults(){
+ const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;if(!scanPage)return;
+ const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
+ const table=node('table',''),head=table.createTHead().insertRow();
+ for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
+ const body=table.createTBody();for(const r of rows){
+  const tr=body.insertRow();
+  for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';
+  if(scanPage.cutoff_day)tr.insertCell().textContent=(r.transition?.state||'unknown').replaceAll('_',' ');
+  const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
+   $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
+   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
+   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
+   if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
+   if(!$('labDetail').open)$('labDetail').showModal();
+  }));
+  for(const [label,action] of scanRowActions)cell.append(scanButton(label,()=>action(r)));
+ }
+ if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
+ const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
+}
+async function runScan(after=null){
+ if(scanBusy||scanHistoryBusy||$('workspace').hidden)return;
+ const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const previousHash=after?scanPage?.criteria_sha256:null;
+ clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
+ const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
+ $('scanStatus').textContent='Scanning bounded catalog page…';
+ try{
+  const r=await api('/api/workspace/scans/run',{...request,after});
+  if(gen!==epoch||rev!==scanRevision)return;
+  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
+  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
+  scanPage=r;scanPageRequest=request;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
+  $('scanNext').disabled=!r.next;renderScanResults();
+ }catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;}}
+}
+$('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
+$('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
+$('scanBehaviorDraft').onclick=()=>{
+ const field=(field,offset=0)=>({field,offset}),rule=(left,op,right)=>({left,op,right});
+ const drafts={trend:rule(field('close'),'gt',field('sma20')),breakout:rule(field('close'),'gt',field('range20_high',1)),momentum:rule(scanIndicator('rsi'),'cross_above',{number:'50'}),expansion:rule(field('close'),'cross_above',scanIndicator('bb_upper'))};
+ scanTree={group:'all',children:[drafts[$('scanBehavior').value]]};editScan();$('scanStatus').textContent='Behavior draft loaded. Review editable conditions; no scan run yet.';
+};
+$('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
+function showScanHistoryDay(){
+ const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
+ if(!page)return;scanPage=page;$('scanNext').disabled=true;
+ const c=page.coverage;
+ $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
+}
+async function runScanHistory(after=null,windowStart=null){
+ if($('workspace').hidden||scanBusy||scanHistoryBusy)return;
+ const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
+ if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
+ const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
+ const previousHash=continuing?scanHistory?.criteria_sha256:null;
+ const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
+ $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
+ try{
+  const r=await api('/api/workspace/scans/history',{...request,after,start,end});
+  if(gen!==epoch||rev!==scanHistoryRev)return;
+  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
+  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
+  scanHistory=r;scanHistoryRequest=request;$('scanHistoryEvidence').disabled=false;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
+  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
+  const bars=node('div','');bars.setAttribute('aria-label','Select cutoff by match count');bars.className='scan-controls';
+  for(const d of r.days){const b=scanButton(d.cutoff_day+' · '+d.counts.match+' matches',()=>{$('scanHistoryDay').value=d.cutoff_day;showScanHistoryDay();});const bar=node('progress','');bar.max=Math.max(1,d.scanned);bar.value=d.counts.match;bar.setAttribute('aria-label',d.cutoff_day+' matched instruments');b.append(bar);bars.append(b);} $('scanHistorySummary').prepend(bars);
+  $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
+  $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
+ }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;}}
+}
+$('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next,scanHistory.window_start);};$('scanHistoryNextDates').onclick=()=>{if(scanHistory?.next_start)runScanHistory(null,scanHistory.next_start);};$('scanHistoryDay').onchange=showScanHistoryDay;
+$('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
+for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
+$('scanSave').onclick=async()=>{
+ const gen=epoch,rev=scanRevision;$('scanSave').disabled=true;
+ try{const r=await api('/api/workspace/scans/save',{name:$('scanName').value.trim(),criteria:scanCriteria()});
+ if(gen!==epoch||rev!==scanRevision)return;
+ $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;refreshScanLibrary();}
+ catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanRevision)$('scanSave').disabled=false;}
+};
+async function refreshScanLibrary(){
+ if($('workspace').hidden)return;
+ const gen=epoch,rev=++scanLibraryRev;$('scanLibraryRefresh').disabled=true;
+ try{
+  const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
+  const host=$('scanLibrary');host.replaceChildren();
+  for(const item of r.items){
+   const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
+   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
+   if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
+   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
+   row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
+  }
+  if(!r.items.length)host.append(node('p','No saved scan revisions.'));
+ }catch(e){if(gen===epoch&&rev===scanLibraryRev)$('scanStatus').textContent=e.message;}
+ finally{if(gen===epoch&&rev===scanLibraryRev)$('scanLibraryRefresh').disabled=false;}
+}
+$('scanLibraryRefresh').onclick=refreshScanLibrary;
+$('scanCSV').onclick=()=>{
+ if(!scanPage)return;
+ const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
+ const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])];
+ const lines=[fields.concat(['criteria_sha256','cutoff_exclusive','evidence_sha256','observation_sha256','cutoff_transition']).map(quote).join(',')];
+ for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive),quote(scanPage.evidence_sha256),quote(r.observation_sha256),quote(r.transition?.state)]).join(','));
+ const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
+ try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+};
+// Macro-free XLSX; all cell values are literal strings, never executable formulas.
+function scanWorkbook(sheets){
+ const enc=new TextEncoder(),xml=v=>Array.from(String(v??'')).filter(c=>c.charCodeAt(0)>=32||[9,10,13].includes(c.charCodeAt(0))).join('').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');
+ const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+ const col=i=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s;};
+ const files={
+  '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+sheets.map((_,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'</Types>',
+  '_rels/.rels':'<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+  'xl/workbook.xml':'<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets>'+sheets.map((s,i)=>'<sheet name="'+xml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>',
+  'xl/_rels/workbook.xml.rels':'<Relationships xmlns="'+pkg+'">'+sheets.map((_,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('')+'</Relationships>'
+ };
+ sheets.forEach((s,i)=>{files['xl/worksheets/sheet'+(i+1)+'.xml']='<worksheet xmlns="'+ns+'"><sheetData>'+s.rows.map((row,j)=>'<row r="'+(j+1)+'">'+row.map((v,k)=>'<c r="'+col(k)+(j+1)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData></worksheet>';});
+ const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
+ const header=n=>{const a=new Uint8Array(n),v=new DataView(a.buffer);return {a,u16:(o,x)=>v.setUint16(o,x,true),u32:(o,x)=>v.setUint32(o,x,true)};};
+ const local=[],central=[];let offset=0,centralSize=0;
+ for(const [name,body] of Object.entries(files)){const n=enc.encode(name),b=enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body),c=crc(b),l=header(30),d=header(46);
+  l.u32(0,0x04034b50);l.u16(4,20);l.u16(6,0x800);l.u16(12,33);l.u32(14,c);l.u32(18,b.length);l.u32(22,b.length);l.u16(26,n.length);
+  d.u32(0,0x02014b50);d.u16(4,20);d.u16(6,20);d.u16(8,0x800);d.u16(14,33);d.u32(16,c);d.u32(20,b.length);d.u32(24,b.length);d.u16(28,n.length);d.u32(42,offset);
+  local.push(l.a,n,b);central.push(d.a,n);offset+=30+n.length+b.length;centralSize+=46+n.length;
+ }
+ const e=header(22),count=Object.keys(files).length;e.u32(0,0x06054b50);e.u16(8,count);e.u16(10,count);e.u32(12,centralSize);e.u32(16,offset);
+ return new Blob([...local,...central,e.a],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function scanDownloadBlob(name,blob){
+ const url=URL.createObjectURL(blob);try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+$('scanXLSX').onclick=()=>{
+ if(!scanPage)return;
+ const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])],rows=visibleScanRows(),conditionRows=[['Symbol','Condition path','Left expression','Left','Operator','Right expression','Right','Prior left','Prior right','State']];
+ for(const r of rows)for(const c of r.conditions)conditionRows.push([r.symbol,c.path.join('.'),scanOperandText(c.left_operand),c.left,c.op,scanOperandText(c.right_operand),c.right,c.previous_left,c.previous_right,c.disabled?'disabled':c.matched===null?'unknown':c.matched?'match':'no_match']);
+ const data=[fields.concat(['Cutoff transition','Observation SHA256']),...rows.map(r=>fields.map(k=>r[k]).concat([r.transition?.state||'',r.observation_sha256||'']))];
+ const meta=[['Field','Value'],['Criteria SHA256',scanPage.criteria_sha256],['Page evidence SHA256',scanPage.evidence_sha256],['Cutoff exclusive',scanPage.as_of_cutoff_exclusive],['Source',scanPage.source],['Method',scanPage.method],['Scanned',scanPage.scanned],['Matched',scanPage.counts.match],['No match',scanPage.counts.no_match],['Unknown',scanPage.counts.unknown],['Displayed',rows.length],['Coverage','Bounded catalog page; no trade, historical catalog or session guarantee']];
+ scanDownloadBlob('greenbull-scan-page.xlsx',scanWorkbook([{name:'Results',rows:data},{name:'Conditions',rows:conditionRows},{name:'Provenance',rows:meta}]));
+};
+$('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
+$('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
+renderScanFilters();renderScanColumns();
+""" + setup_scan_view.JS
+
+DESK_SCAN_ACTIONS_JS = r"""
+const scanRowActions=[
+ ['Instrument',r=>openInstrument(r)],
+ ['Research',r=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}],
+ ['Add match to active Lab',r=>{
+  if(r.state!=='match'){ $('scanStatus').textContent='Only a matched instrument can be added from this action.';return;}
+  if(!dockState||!['stock','portfolio'].includes(dockCurrent().kind)){ $('scanStatus').textContent='Open a Stock or Portfolio Lab first.';return;}
+  const l=dockCurrent();if(l.members.some(m=>m.exchange===r.exchange&&m.symbol===r.symbol)){ $('scanStatus').textContent='Instrument already selected.';return;}
+  if(l.members.length>=8){$('scanStatus').textContent='Lab selection limit reached.';return;}
+  l.members.push({exchange:r.exchange,symbol:r.symbol,weight:'1'});dockChange();$('scanStatus').textContent='Matched instrument added to research selection; no order.';
+ }]
+];
 """
 
 JS = """
@@ -232,250 +498,7 @@ $('labCompareForm').onsubmit=async event=>{
  }catch(e){if(gen===epoch&&rev===labComparison)$('labCompareStatus').textContent=e.message;}
  finally{if(gen===epoch&&rev===labComparison)button.disabled=false;}
 };
-const SCAN_FIELDS=['open','high','low','close','volume','last_observation_change_pct','change_5_observations_pct','change_20_observations_pct','sma20','sma50','rsi14','range20_high','range20_low','atr14','bollinger20_mid','bollinger20_upper','bollinger20_lower','return_volatility20_pct'];
-const SCAN_DISPLAY=[['symbol','Symbol'],['state','State'],['exchange','Exchange'],['close','Close'],['change_pct','Change (%)'],['volume','Volume'],['day','Last observed day'],['fetched_at','Source acquired']];
-const SCAN_DEFAULT_COLUMNS=['symbol','state','close','change_pct','volume','day'];
-let scanColumns=[...SCAN_DEFAULT_COLUMNS];
-const SCAN_INDICATORS={rsi:{period:[14,2,60]},adx:{period:[14,2,60],smooth:[14,2,60]},bb_upper:{period:[20,2,60],width:[2,.1,5]},bb_mid:{period:[20,2,60],width:[2,.1,5]},bb_lower:{period:[20,2,60],width:[2,.1,5]},macd:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_signal:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]},macd_hist:{fast:[12,2,40],slow:[26,3,80],signal:[9,2,30]}};
-const scanIndicator=v=>({indicator:v,params:Object.fromEntries(Object.entries(SCAN_INDICATORS[v]).map(([k,p])=>[k,p[0]])),offset:0});
-const SCAN_MATH=[['add','+'],['subtract','−'],['multiply','×'],['divide','÷']];
-const SCAN_OPS=[['gt','>'],['gte','≥'],['lt','<'],['lte','≤'],['eq','='],['cross_above','Crosses above'],['cross_below','Crosses below']];
-let scanRevision=0,scanLibraryRev=0,scanPage=null,scanSaved=null,scanBusy=false;
-let scanHistory=null,scanHistoryRev=0,scanPageRequest=null,scanHistoryRequest=null,scanHistoryBusy=false;
-function clearScanHistory(){
- scanHistoryRev++;scanHistoryRequest=null;scanHistoryBusy=false;$('scanHistoryEvidence').disabled=true;$('scanRun').disabled=scanBusy;
- if(scanHistory?.days.includes(scanPage)){$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;$('scanResults').replaceChildren();$('scanStatus').textContent='';$('scanCSV').disabled=true;$('scanNext').disabled=true;}
- scanHistory=null;$('scanHistoryRun').disabled=false;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='';
-}
-const scanCondition=()=>({left:{field:'close',offset:0},op:'gt',right:{number:'100'}});
-const scanDefault=()=>({group:'all',children:[scanCondition()]});
-let scanTree=scanDefault();
-function scanSelect(options,value,change){
- const e=node('select','');for(const [v,l] of options)e.append(new Option(l,v));e.value=value;e.onchange=()=>change(e.value);return e;
-}
-function scanLabel(label,control){const e=node('label',label);control.setAttribute('aria-label',label);e.append(control);return e;}
-function scanButton(label,callback){const e=node('button',label);e.type='button';e.onclick=callback;return e;}
-function invalidateScan(){clearScanHistory();scanRevision++;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;scanPage=null;scanPageRequest=null;scanSaved=null;scanBusy=false;$('scanResults').replaceChildren();$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanRun').disabled=false;$('scanSave').disabled=false;$('scanStatus').textContent='';}
-function editScan(){invalidateScan();renderScanFilters();}
-function scanOperand(parent,key,label,depth=0){
- const value=parent[key],host=node('div','');host.className='scan-controls';
- const choices=[['number','Number'],...SCAN_FIELDS.map(x=>[x,x.replaceAll('_',' ')]),...Object.keys(SCAN_INDICATORS).map(x=>['indicator:'+x,x.toUpperCase().replaceAll('_',' ')+' (configurable)'])];
- if(depth<2)choices.push(['expression','Arithmetic expression']);
- host.append(scanLabel(label,scanSelect(choices,value.math?'expression':value.indicator?'indicator:'+value.indicator:value.field||'number',v=>{
-  parent[key]=v==='expression'?{math:'add',left:structuredClone(value),right:{number:'0'}}:v==='number'?{number:'0'}:v.startsWith('indicator:')?scanIndicator(v.slice(10)):{field:v,offset:0};editScan();
- })));
- if('math' in value){
-  const box=node('div','');box.className='scan-controls';
-  box.append(scanOperand(value,'left','Left arithmetic operand',depth+1),scanLabel('Arithmetic operator',scanSelect(SCAN_MATH,value.math,v=>{value.math=v;invalidateScan();})),scanOperand(value,'right','Right arithmetic operand',depth+1));host.append(box);
- }else if('number' in value){
-  const input=node('input','');input.type='number';input.step='any';input.value=value.number;input.oninput=()=>{value.number=input.value;invalidateScan();};
-  host.append(scanLabel('Value',input));
- }else{
-  const input=node('input','');input.type='number';input.min='0';input.max='10';input.step='1';input.value=String(value.offset);input.oninput=()=>{value.offset=input.value===''?-1:Number(input.value);invalidateScan();};
-  host.append(scanLabel('Observation offset',input));
-  if(value.indicator)for(const [k,limits] of Object.entries(SCAN_INDICATORS[value.indicator])){const n=node('input','');n.type='number';n.min=String(limits[1]);n.max=String(limits[2]);n.step=k==='width'?'any':'1';n.value=String(value.params[k]);n.oninput=()=>{value.params[k]=n.value===''?null:Number(n.value);invalidateScan();};host.append(scanLabel(k+' ('+value.indicator+')',n));}
- }return host;
-}
-function renderScanFilters(){
- const host=$('scanFilters');host.replaceChildren();
- function render(tree,parent,index,depth){
-  const group='group' in tree,e=node('div','');e.className=group?'scan-group':'scan-condition';
-  if(group){
-   e.append(scanLabel('Match',scanSelect([['all','ALL (AND)'],['any','ANY (OR)']],tree.group,v=>{tree.group=v;invalidateScan();})));
-   tree.children.forEach((x,i)=>e.append(render(x,tree,i,depth+1)));
-   if(tree.children.length<12&&depth<3){
-    e.append(scanButton('Add condition',()=>{tree.children.push(scanCondition());editScan();}));
-    if(depth<2)e.append(scanButton('Add group',()=>{tree.children.push(scanDefault());editScan();}));
-   }
-  }else{
-   e.append(scanOperand(tree,'left','Left operand'),scanLabel('Operator',scanSelect(SCAN_OPS,tree.op,v=>{tree.op=v;invalidateScan();})),scanOperand(tree,'right','Right operand'));
-   if(parent){e.append(scanButton(tree.enabled===false?'Enable condition':'Disable condition',()=>{if(tree.enabled===false)delete tree.enabled;else tree.enabled=false;editScan();}));if(tree.enabled===false)e.append(node('strong','Disabled · excluded from matching'));}
-  }
-  if(parent){
-   if(!group&&parent.children.length<12)e.append(scanButton('Clone',()=>{parent.children.splice(index+1,0,structuredClone(tree));editScan();}));
-   if(parent.children.length>1)e.append(scanButton('Remove',()=>{parent.children.splice(index,1);editScan();}));
-  }return e;
- }
- host.append(render(scanTree,null,0,0));
-}
-function scanView(){return {tags:$('scanTags').value.split(',').map(t=>t.trim()).filter(Boolean),columns:[...scanColumns],sort:$('scanSort').value,state:$('scanState').value};}
-function renderScanColumns(){
- const host=$('scanColumns');host.replaceChildren(node('legend','Result columns'));
- for(const [key,label] of SCAN_DISPLAY){const input=node('input','');input.type='checkbox';input.checked=scanColumns.includes(key);input.disabled=key==='symbol'||key==='state';
-  input.onchange=()=>{scanColumns=SCAN_DISPLAY.map(x=>x[0]).filter(x=>x===key?input.checked:scanColumns.includes(x));renderScanResults();};
-  const wrap=scanLabel(label,input);wrap.style.marginInlineEnd='0.7rem';host.append(wrap);}
-}
-function setScanView(view){
- scanColumns=[...(view?.columns??SCAN_DEFAULT_COLUMNS)];$('scanTags').value=(view?.tags??[]).join(', ');$('scanSort').value=view?.sort??'symbol';$('scanState').value=view?.state??'match';renderScanColumns();
-}
-function scanCriteria(){return {exchange:$('scanExchange').value,as_of:$('scanDay').value||null,filters:structuredClone(scanTree),view:scanView(),timeframe:$('scanTimeframe').value,symbols:$('scanSymbols').value.toUpperCase().split(',').map(x=>x.trim()).filter(Boolean)};}
-function setScanScope(criteria){$('scanExchange').value=criteria.exchange;$('scanDay').value=criteria.as_of||'';$('scanTimeframe').value=criteria.timeframe||'daily';$('scanSymbols').value=(criteria.symbols||[]).join(', ');}
-function clearScan(){
- invalidateScan();scanLibraryRev++;scanTree=scanDefault();setScanScope({exchange:'NSE'});$('scanHistoryStart').value='';$('scanHistoryEnd').value='';$('scanName').value='';$('scanSearch').value='';setScanView(null);$('scanLibrary').replaceChildren();$('scanLibraryRefresh').disabled=false;renderScanFilters();
-}
-function visibleScanRows(){
- if(!scanPage)return [];
- const query=$('scanSearch').value.trim().toUpperCase(),state=$('scanState').value,sort=$('scanSort').value;
- return scanPage.items.filter(r=>(state==='all'||r.state===state)&&r.symbol.includes(query)).sort((a,b)=>{
-  if(sort==='symbol')return a.symbol.localeCompare(b.symbol);
-  return (b[sort]===null?-Infinity:Number(b[sort]))-(a[sort]===null?-Infinity:Number(a[sort]))||a.symbol.localeCompare(b.symbol);
- });
-}
-function scanOperandText(value){if(!value)return 'Unavailable';if('number' in value)return value.number;if('field' in value)return value.field+' ['+value.offset+']';if('indicator' in value)return value.indicator+' '+JSON.stringify(value.params)+' ['+value.offset+']';return '('+scanOperandText(value.left)+' '+(SCAN_MATH.find(x=>x[0]===value.math)?.[1]??'?')+' '+scanOperandText(value.right)+')';}
-function renderScanResults(){
- const host=$('scanResults');host.replaceChildren();$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;if(!scanPage)return;
- const rows=visibleScanRows();$('scanCSV').disabled=!rows.length;$('scanXLSX').disabled=!rows.length;$('scanEvidence').disabled=false;
- const table=node('table',''),head=table.createTHead().insertRow();
- for(const h of [...scanColumns.map(k=>SCAN_DISPLAY.find(x=>x[0]===k)[1]),...(scanPage.cutoff_day?['Cutoff transition']:[]),'Evidence']){const th=node('th',h);th.scope='col';head.append(th);}
- const body=table.createTBody();for(const r of rows){
-  const tr=body.insertRow();
-  for(const v of scanColumns.map(k=>r[k]))tr.insertCell().textContent=v??'Unavailable';
-  if(scanPage.cutoff_day)tr.insertCell().textContent=(r.transition?.state||'unknown').replaceAll('_',' ');
-  const cell=tr.insertCell();cell.append(scanButton('Conditions',()=>{
-   $('labDetailTitle').textContent=r.exchange+' '+r.symbol+' · '+r.state;
-   const d=$('labDetailBody');d.replaceChildren(node('p','Source acquired: '+(r.fetched_at||'Unavailable')+' · Observations '+r.observations),node('p','Observation input SHA-256: '+(r.observation_sha256||'Unavailable')));
-   labTable(d,['Condition path','Left expression','Left value','Operator','Right expression','Right value','Prior left','Prior right','Result'],r.conditions.map(x=>[x.path.join('.'),scanOperandText(x.left_operand),x.left,x.op,scanOperandText(x.right_operand),x.right,x.previous_left,x.previous_right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));
-   if(r.transition){d.append(node('p','Adjacent cutoff: '+r.transition.state.replaceAll('_',' ')+' · prior state '+r.transition.prior_state+' · prior observation '+(r.transition.prior_observation_day||'Unavailable')));labTable(d,['Prior condition path','Prior left','Prior right','Prior result'],r.transition.prior_conditions.map(x=>[x.path.join('.'),x.left,x.right,x.disabled?'Disabled':x.matched===null?'Unknown':x.matched?'Match':'No match']));}
-   if(!$('labDetail').open)$('labDetail').showModal();
-  }),scanButton('Instrument',()=>openInstrument(r)),scanButton('Research',()=>{$('labExchange').value=r.exchange;labSourceControls();$('labSymbol').value=r.symbol;$('labForm').requestSubmit();}),scanButton('Add match to active Lab',()=>{
-   if(r.state!=='match'){ $('scanStatus').textContent='Only a matched instrument can be added from this action.';return;}
-   if(!dockState||!['stock','portfolio'].includes(dockCurrent().kind)){ $('scanStatus').textContent='Open a Stock or Portfolio Lab first.';return;}
-   const l=dockCurrent();if(l.members.some(m=>m.exchange===r.exchange&&m.symbol===r.symbol)){ $('scanStatus').textContent='Instrument already selected.';return;}
-   if(l.members.length>=8){$('scanStatus').textContent='Lab selection limit reached.';return;}
-   l.members.push({exchange:r.exchange,symbol:r.symbol,weight:'1'});dockChange();$('scanStatus').textContent='Matched instrument added to research selection; no order.';
-  }));
- }
- if(!rows.length)host.append(node('p','No rows in the selected display filter.'));
- const wrap=node('div','');wrap.className='scan-results-wrap';wrap.append(table);host.append(wrap);
-}
-async function runScan(after=null){
- if(scanBusy||scanHistoryBusy||$('workspace').hidden)return;
- const request=after&&scanPageRequest?scanPageRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
- const previousHash=after?scanPage?.criteria_sha256:null;
- clearScanHistory();scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;
- const gen=epoch,rev=++scanRevision;scanBusy=true;$('scanRun').disabled=true;$('scanNext').disabled=true;$('scanCSV').disabled=true;$('scanResults').replaceChildren();scanPage=null;
- $('scanStatus').textContent='Scanning bounded catalog page…';
- try{
-  const r=await api('/api/workspace/scans/run',{...request,after});
-  if(gen!==epoch||rev!==scanRevision)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.items))throw Error('Invalid scan response');
-  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Scan criteria changed; restart from the first page.');
-  scanPage=r;scanPageRequest=request;$('scanStatus').textContent='Page: '+r.scanned+' scanned · '+r.counts.match+' matched · '+r.counts.no_match+' no match · '+r.counts.unknown+' unknown · cutoff '+r.as_of_cutoff_exclusive+' exclusive · '+(r.timeframe||'daily')+'. Separate page snapshot; catalog history unverified.'+(r.missing_catalog_symbols?.length?' Unknown catalog symbols: '+r.missing_catalog_symbols.join(', '):'');
-  $('scanNext').disabled=!r.next;renderScanResults();
- }catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanRevision){scanBusy=false;$('scanRun').disabled=false;}}
-}
-$('scanRun').onclick=()=>runScan();$('scanNext').onclick=()=>{if(scanPage?.next)runScan(scanPage.next);};
-$('scanReset').onclick=()=>{scanTree=scanDefault();editScan();};
-$('scanBehaviorDraft').onclick=()=>{
- const field=(field,offset=0)=>({field,offset}),rule=(left,op,right)=>({left,op,right});
- const drafts={trend:rule(field('close'),'gt',field('sma20')),breakout:rule(field('close'),'gt',field('range20_high',1)),momentum:rule(scanIndicator('rsi'),'cross_above',{number:'50'}),expansion:rule(field('close'),'cross_above',scanIndicator('bb_upper'))};
- scanTree={group:'all',children:[drafts[$('scanBehavior').value]]};editScan();$('scanStatus').textContent='Behavior draft loaded. Review editable conditions; no scan run yet.';
-};
-$('scanExchange').onchange=invalidateScan;$('scanDay').onchange=invalidateScan;$('scanTimeframe').onchange=invalidateScan;$('scanSymbols').oninput=invalidateScan;
-function showScanHistoryDay(){
- const page=scanHistory?.days.find(x=>x.cutoff_day===$('scanHistoryDay').value);
- if(!page)return;scanPage=page;$('scanNext').disabled=true;
- const c=page.coverage;
- $('scanStatus').textContent='Historical cutoff '+page.cutoff_day+' · '+page.counts.match+' matched · '+page.counts.unknown+' unknown · '+page.scanned+' scanned. Matched cutoff observations: '+c.matched_on_cutoff+'; older matches: '+c.matched_older+'; no observations: '+c.unavailable+'. Not trades or verified new signals.'+(page.missing_catalog_symbols.length?' Missing catalog: '+page.missing_catalog_symbols.join(', '):'');renderScanResults();
-}
-async function runScanHistory(after=null,windowStart=null){
- if($('workspace').hidden||scanBusy||scanHistoryBusy)return;
- const start=windowStart||$('scanHistoryStart').value,end=$('scanHistoryEnd').value;
- if(!start||!end||start>end){$('scanHistoryStatus').textContent='Select an ordered historical date range.';return;}
- const continuing=!!(after||windowStart),request=continuing&&scanHistoryRequest?scanHistoryRequest:{criteria:scanSaved?null:scanCriteria(),scan_id:scanSaved};
- const previousHash=continuing?scanHistory?.criteria_sha256:null;
- const gen=epoch,rev=++scanHistoryRev;scanHistoryBusy=true;$('scanRun').disabled=true;scanHistory=null;scanHistoryRequest=null;scanPage=null;scanPageRequest=null;$('scanXLSX').disabled=true;$('scanEvidence').disabled=true;$('scanHistoryEvidence').disabled=true;$('scanResults').replaceChildren();$('scanCSV').disabled=true;$('scanNext').disabled=true;
- $('scanHistoryRun').disabled=true;$('scanHistoryNext').disabled=true;$('scanHistoryNextDates').disabled=true;$('scanHistoryDay').replaceChildren();$('scanHistorySummary').replaceChildren();$('scanHistoryStatus').textContent='Evaluating historical cutoff snapshots…';
- try{
-  const r=await api('/api/workspace/scans/history',{...request,after,start,end});
-  if(gen!==epoch||rev!==scanHistoryRev)return;
-  if(r.live!==false||r.execution_eligible!==false||!Array.isArray(r.days))throw Error('Invalid scan history');
-  if(previousHash&&r.criteria_sha256!==previousHash)throw Error('Historical criteria changed; restart the scan.');
-  scanHistory=r;scanHistoryRequest=request;$('scanHistoryEvidence').disabled=false;for(const day of r.days)$('scanHistoryDay').append(new Option(day.cutoff_day,day.cutoff_day));
-  labTable($('scanHistorySummary'),['Cutoff day','Scanned','Matched','No match','Unknown','Matched cutoff observation','Matched older observation','No observations','New observation match','Continuing match','Prior unknown match'],r.days.map(d=>[d.cutoff_day,d.scanned,d.counts.match,d.counts.no_match,d.counts.unknown,d.coverage.matched_on_cutoff,d.coverage.matched_older,d.coverage.unavailable,d.transition_counts?.new_observation_match,d.transition_counts?.continuing_match,d.transition_counts?.prior_unknown_match]));
-  const bars=node('div','');bars.setAttribute('aria-label','Select cutoff by match count');bars.className='scan-controls';
-  for(const d of r.days){const b=scanButton(d.cutoff_day+' · '+d.counts.match+' matches',()=>{$('scanHistoryDay').value=d.cutoff_day;showScanHistoryDay();});const bar=node('progress','');bar.max=Math.max(1,d.scanned);bar.value=d.counts.match;bar.setAttribute('aria-label',d.cutoff_day+' matched instruments');b.append(bar);bars.append(b);} $('scanHistorySummary').prepend(bars);
-  $('scanHistoryStatus').textContent='Window '+r.window_start+' to '+r.window_end+' · requested end '+r.range_end+'. '+r.method;
-  $('scanHistoryNext').disabled=!r.next;$('scanHistoryNextDates').disabled=!r.next_start;showScanHistoryDay();
- }catch(e){if(gen===epoch&&rev===scanHistoryRev)$('scanHistoryStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanHistoryRev){scanHistoryBusy=false;$('scanRun').disabled=scanBusy;$('scanHistoryRun').disabled=false;}}
-}
-$('scanHistoryRun').onclick=()=>runScanHistory();$('scanHistoryNext').onclick=()=>{if(scanHistory?.next)runScanHistory(scanHistory.next,scanHistory.window_start);};$('scanHistoryNextDates').onclick=()=>{if(scanHistory?.next_start)runScanHistory(null,scanHistory.next_start);};$('scanHistoryDay').onchange=showScanHistoryDay;
-$('scanHistoryStart').onchange=$('scanHistoryEnd').onchange=clearScanHistory;
-for(const id of ['scanSearch','scanState','scanSort'])$(id).oninput=renderScanResults;
-$('scanSave').onclick=async()=>{
- const gen=epoch,rev=scanRevision;$('scanSave').disabled=true;
- try{const r=await api('/api/workspace/scans/save',{name:$('scanName').value.trim(),criteria:scanCriteria()});
- if(gen!==epoch||rev!==scanRevision)return;
- $('scanStatus').textContent='Saved immutable scan '+r.name+' · '+r.digest;refreshScanLibrary();}
- catch(e){if(gen===epoch&&rev===scanRevision)$('scanStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanRevision)$('scanSave').disabled=false;}
-};
-async function refreshScanLibrary(){
- if($('workspace').hidden)return;
- const gen=epoch,rev=++scanLibraryRev;$('scanLibraryRefresh').disabled=true;
- try{
-  const r=await api('/api/workspace/scans/library');if(gen!==epoch||rev!==scanLibraryRev)return;
-  const host=$('scanLibrary');host.replaceChildren();
-  for(const item of r.items){
-   const row=node('article','');row.append(node('strong',item.name),node('p',item.criteria.exchange+' · '+(item.criteria.timeframe||'daily')+' · '+(item.criteria.as_of||'Latest stored')+' · '+item.created_at));
-   row.append(scanButton('Load saved scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=item.name;setScanView(item.criteria.view);scanSaved=item.scan_id;renderScanFilters();$('scanStatus').textContent='Loaded immutable saved revision';}));
-   if(item.criteria.view?.tags?.length)row.append(node('p','Tags: '+item.criteria.view.tags.join(', ')));
-   row.append(scanButton('Duplicate scan',()=>{invalidateScan();scanTree=structuredClone(item.criteria.filters);setScanScope(item.criteria);$('scanName').value=(item.name+' copy').slice(0,100);setScanView(item.criteria.view);renderScanFilters();$('scanStatus').textContent='Editable duplicate; save as a new revision.';}));
-   row.append(scanButton('Archive scan',async()=>{if(gen!==epoch||!confirm('Archive this scan revision?'))return;try{await api('/api/workspace/scans/archive',{scan_id:item.scan_id});if(gen===epoch){if(scanSaved===item.scan_id)invalidateScan();refreshScanLibrary();}}catch(e){if(gen===epoch)$('scanStatus').textContent=e.message;}}));host.append(row);
-  }
-  if(!r.items.length)host.append(node('p','No saved scan revisions.'));
- }catch(e){if(gen===epoch&&rev===scanLibraryRev)$('scanStatus').textContent=e.message;}
- finally{if(gen===epoch&&rev===scanLibraryRev)$('scanLibraryRefresh').disabled=false;}
-}
-$('scanLibraryRefresh').onclick=refreshScanLibrary;
-$('scanCSV').onclick=()=>{
- if(!scanPage)return;
- const quote=value=>{let t=String(value??'');if(('=+-@'.includes(t[0])||[9,13].includes(t.charCodeAt(0)))&&! /^-?[0-9]+([.][0-9]+)?$/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"';};
- const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])];
- const lines=[fields.concat(['criteria_sha256','cutoff_exclusive','evidence_sha256','observation_sha256','cutoff_transition']).map(quote).join(',')];
- for(const r of visibleScanRows())lines.push(fields.map(k=>quote(r[k])).concat([quote(scanPage.criteria_sha256),quote(scanPage.as_of_cutoff_exclusive),quote(scanPage.evidence_sha256),quote(r.observation_sha256),quote(r.transition?.state)]).join(','));
- const url=URL.createObjectURL(new Blob([lines.join(String.fromCharCode(13,10))],{type:'text/csv;charset=utf-8'}));
- try{const a=node('a','');a.href=url;a.download='greenbull-scan-page.csv';document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
-};
-// Macro-free XLSX; all cell values are literal strings, never executable formulas.
-function scanWorkbook(sheets){
- const enc=new TextEncoder(),xml=v=>Array.from(String(v??'')).filter(c=>c.charCodeAt(0)>=32||[9,10,13].includes(c.charCodeAt(0))).join('').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');
- const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
- const col=i=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s;};
- const files={
-  '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+sheets.map((_,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'</Types>',
-  '_rels/.rels':'<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-  'xl/workbook.xml':'<workbook xmlns="'+ns+'" xmlns:r="'+rel+'"><sheets>'+sheets.map((s,i)=>'<sheet name="'+xml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>',
-  'xl/_rels/workbook.xml.rels':'<Relationships xmlns="'+pkg+'">'+sheets.map((_,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('')+'</Relationships>'
- };
- sheets.forEach((s,i)=>{files['xl/worksheets/sheet'+(i+1)+'.xml']='<worksheet xmlns="'+ns+'"><sheetData>'+s.rows.map((row,j)=>'<row r="'+(j+1)+'">'+row.map((v,k)=>'<c r="'+col(k)+(j+1)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>').join('')+'</sheetData></worksheet>';});
- const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
- const header=n=>{const a=new Uint8Array(n),v=new DataView(a.buffer);return {a,u16:(o,x)=>v.setUint16(o,x,true),u32:(o,x)=>v.setUint32(o,x,true)};};
- const local=[],central=[];let offset=0,centralSize=0;
- for(const [name,body] of Object.entries(files)){const n=enc.encode(name),b=enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+body),c=crc(b),l=header(30),d=header(46);
-  l.u32(0,0x04034b50);l.u16(4,20);l.u16(6,0x800);l.u16(12,33);l.u32(14,c);l.u32(18,b.length);l.u32(22,b.length);l.u16(26,n.length);
-  d.u32(0,0x02014b50);d.u16(4,20);d.u16(6,20);d.u16(8,0x800);d.u16(14,33);d.u32(16,c);d.u32(20,b.length);d.u32(24,b.length);d.u16(28,n.length);d.u32(42,offset);
-  local.push(l.a,n,b);central.push(d.a,n);offset+=30+n.length+b.length;centralSize+=46+n.length;
- }
- const e=header(22),count=Object.keys(files).length;e.u32(0,0x06054b50);e.u16(8,count);e.u16(10,count);e.u32(12,centralSize);e.u32(16,offset);
- return new Blob([...local,...central,e.a],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
-}
-function scanDownloadBlob(name,blob){
- const url=URL.createObjectURL(blob);try{const a=node('a','');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
-}
-$('scanXLSX').onclick=()=>{
- if(!scanPage)return;
- const fields=[...new Set(['exchange',...scanColumns,'fetched_at'])],rows=visibleScanRows(),conditionRows=[['Symbol','Condition path','Left expression','Left','Operator','Right expression','Right','Prior left','Prior right','State']];
- for(const r of rows)for(const c of r.conditions)conditionRows.push([r.symbol,c.path.join('.'),scanOperandText(c.left_operand),c.left,c.op,scanOperandText(c.right_operand),c.right,c.previous_left,c.previous_right,c.disabled?'disabled':c.matched===null?'unknown':c.matched?'match':'no_match']);
- const data=[fields.concat(['Cutoff transition','Observation SHA256']),...rows.map(r=>fields.map(k=>r[k]).concat([r.transition?.state||'',r.observation_sha256||'']))];
- const meta=[['Field','Value'],['Criteria SHA256',scanPage.criteria_sha256],['Page evidence SHA256',scanPage.evidence_sha256],['Cutoff exclusive',scanPage.as_of_cutoff_exclusive],['Source',scanPage.source],['Method',scanPage.method],['Scanned',scanPage.scanned],['Matched',scanPage.counts.match],['No match',scanPage.counts.no_match],['Unknown',scanPage.counts.unknown],['Displayed',rows.length],['Coverage','Bounded catalog page; no trade, historical catalog or session guarantee']];
- scanDownloadBlob('greenbull-scan-page.xlsx',scanWorkbook([{name:'Results',rows:data},{name:'Conditions',rows:conditionRows},{name:'Provenance',rows:meta}]));
-};
-$('scanEvidence').onclick=()=>{if(scanPage)scanDownloadBlob('greenbull-scan-evidence.json',new Blob([JSON.stringify(scanPage,null,2)],{type:'application/json'}));};
-$('scanHistoryEvidence').onclick=()=>{if(scanHistory)scanDownloadBlob('greenbull-scan-history.json',new Blob([JSON.stringify(scanHistory,null,2)],{type:'application/json'}));};
-renderScanFilters();renderScanColumns();
+""" + DESK_SCAN_ACTIONS_JS + SCAN_JS + """
 function labWindowControls(){
  const minute=$('labTimeframe').value==='intraday';
  const choices=minute?[5,10,20]:[20,60,120];
@@ -632,4 +655,4 @@ $('researchAISwing').onclick=()=>openCurrentInstrumentResearch('daily');
 $('researchAILong').onclick=()=>openCurrentInstrumentResearch('weekly');
 """
 CSS += lab_dock.CSS
-JS += lab_dock.JS + setup_scan_view.JS
+JS += lab_dock.JS
