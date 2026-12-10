@@ -48,6 +48,53 @@ def exercise_browser(pools,directory,root):
             expect(page.locator("#connectBrokers")).to_be_enabled(timeout=15000)
             expect(page.locator("#holdings")).to_contain_text("TEST",timeout=15000)
             expect(page.locator("#admin")).to_be_hidden()
+            # Real session and PostgreSQL account registry; no provider network in CI.
+            records=page.evaluate("async()=> (await api('/api/workspace/brokers')).items")
+            account=next(i for i in records if i["provider"]=="upstox" and i["account"]=="FIXTURE123")
+            reports_seen=[]
+            portfolio_path="**/api/workspace/brokers/portfolio"
+            inventory_path="**/api/workspace/brokers"
+            def configured_for_modeled_report(route):
+                origin_response=route.fetch()
+                content=origin_response.json()
+                for item in content["items"]:
+                    if item["id"]==account["id"]:item["configured"]=True
+                route.fulfill(response=origin_response,json=content)
+            inject_wrong_account=False
+            def broker_report_fixture(route):
+                reports_seen.append(route.request.post_data_json)
+                assert route.request.post_data_json=={"account_ids":[account["id"]]}
+                observed=dict(account_id=account["id"] if not inject_wrong_account else "foreign-account",
+                    provider="upstox",state="partial",observed_at="2026-12-10T09:30:00+05:30",
+                    execution_eligible=False,live_orders_enabled=False,account_identity_verified=True,
+                    reports={"holdings":{"state":"reported","data":[{"symbol":"TESTFILL"}],"count":1},
+                             "orders":{"state":"unavailable","data":None,"count":None}})
+                route.fulfill(json=dict(source="selected_broker_observations",accounts=[observed],
+                    atomic_snapshot=False,complete=False,execution_eligible=False,live_orders_enabled=False))
+            page.route(inventory_path,configured_for_modeled_report)
+            page.route(portfolio_path,broker_report_fixture)
+            page.evaluate("()=>operational()")
+            page.get_by_role("link",name="Broker reports",exact=True).click()
+            combined=page.get_by_role("region",name="Combined read-only broker reports")
+            fetch_reports=combined.get_by_role("button",name="Fetch selected broker reports")
+            expect(fetch_reports).to_be_disabled()
+            expect(combined.get_by_role("checkbox",name="DIAGFIXTURE",exact=False)).to_be_disabled()
+            expect(combined.get_by_text("Reserved",exact=False)).to_have_count(2)
+            combined.get_by_role("checkbox",name="FIXTURE123",exact=True).check()
+            expect(fetch_reports).to_be_enabled()
+            assert not reports_seen,"selection alone contacted a broker"
+            fetch_reports.click()
+            expect(combined.locator("#combinedBrokerStatus")).to_contain_text("Some reports are incomplete")
+            expect(combined).to_contain_text("Orders · Unavailable")
+            combined.get_by_text("Holdings · Reported",exact=False).click()
+            expect(combined.get_by_label("Holdings observations")).to_contain_text("TESTFILL")
+            inject_wrong_account=True
+            fetch_reports.click()
+            expect(combined.locator("#combinedBrokerStatus")).to_contain_text("Unverified broker report response")
+            expect(combined.locator("#combinedBrokerOutput")).to_be_empty()
+            page.unroute(portfolio_path,broker_report_fixture)
+            page.unroute(inventory_path,configured_for_modeled_report)
+            page.evaluate("()=>operational()")
             # Real authenticated page: existing functional panels are grouped,
             # navigation targets stay unique, and mobile does not overflow.
             expect(page.locator("#deskQuick")).to_be_visible()

@@ -115,3 +115,110 @@ class PositionBookValidationTests(TestCase):
         self.assertEqual(out["accounts"][1]["reason"],"credentials_missing")
         self.assertIsNone(out["account_total_pnl"])
         self.assertFalse(out["execution_eligible"])
+
+
+    def test_unified_broker_portfolio_never_certifies_truncated_or_untimed_data(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.workspace.portfolio import PortfolioMixin
+        owner,account=uuid4(),uuid4()
+        stored=dict(provider="dhan",canonical_account_id="DHANFIXTURE",envelope=b"fixture")
+        def query(c,sql,**params):
+            self.assertEqual((params["u"],params["i"]),(owner,account))
+            result=Mock()
+            result.mappings.return_value.first.return_value=stored
+            return result
+        report=dict(provider="dhan",account_id=str(account),account_ucc_matched=True,
+            complete=True,live_orders_enabled=False,observed_at="2026-12-10T09:00:00+05:30",
+            reports={kind:dict(state="observed",complete=True,data=[])
+                for kind in ("holdings","positions","orders","trades")})
+        report["reports"]["limits"]=dict(state="observed",complete=True,data={"available_margin":"50000"})
+        reports=report["reports"]
+        host=SimpleNamespace(workspace=lambda _:nullcontext((object(),owner)),
+            native_account_snapshot=Mock(return_value=report))
+        def read():
+            with patch("gb_backend.workspace.portfolio.q",side_effect=query):
+                return PortfolioMixin.broker_portfolio(host,"fixture",{"account_ids":[str(account)]})["accounts"][0]
+        self.assertTrue(read()["complete"])
+        reports["orders"]["count"]=30  # few retained rows are not an empty order book
+        result=read()
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["reports"]["orders"]["state"],"partial")
+        self.assertEqual(result["reports"]["orders"]["count"],30)
+        del reports["orders"]["count"]
+        report["observed_at"]="2026-12-10T09:00:00"
+        result=read()
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["observed_at"])
+        self.assertEqual(result["reason"],"observation_time_unavailable")
+        report["observed_at"]="2026-12-10T09:00:00+05:30"
+        reports["limits"]={"applicable":False,"state":"observed","data":{"fake":"unsupported"}}
+        reports["extra"]={"state":"observed","data":{"should_not_leave_adapter":"fixture"}}
+        result=read()
+        self.assertFalse(result["complete"])
+        self.assertNotIn("extra",result["reports"])
+        self.assertEqual(result["reports"]["limits"]["state"],"unavailable")
+        self.assertIsNone(result["reports"]["limits"]["data"])
+
+
+    def test_only_verified_groww_segment_omissions_are_not_applicable(self):
+        from gb_backend.workspace.portfolio import _portfolio_book
+        inactive=dict(ok=False,error="segment_not_active",applicable=False)
+        self.assertEqual(_portfolio_book("groww","trades_fno",inactive)["state"],"not_applicable")
+        self.assertEqual(_portfolio_book("groww","holdings",inactive)["state"],"unavailable")
+        self.assertEqual(_portfolio_book("kotak","orders",inactive)["state"],"unavailable")
+        self.assertEqual(_portfolio_book("groww","trades_fno",dict(inactive,error="unavailable"))["state"],"unavailable")
+        wrong_type=dict(ok=True,complete=True,data={"orders":[]})
+        self.assertEqual(_portfolio_book("dhan","orders",wrong_type)["state"],"unavailable")
+        over_limit=dict(ok=True,complete=True,data=[{}]*201)
+        book=_portfolio_book("groww","positions_cash",over_limit)
+        self.assertEqual((book["state"],book["count"],len(book["data"])),("partial",201,200))
+
+
+class BrokerPortfolioHTTPTests(TestCase):
+    def test_report_endpoint_requires_an_explicit_same_origin_owned_selection(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from starlette.testclient import TestClient
+        from gb_backend.web.desk_identity_api import COOKIE,create_app
+        from gb_backend.security.desk_auth import Denied
+
+        origin="https://desk.example"
+        owned,other=str(uuid4()),str(uuid4())
+        endpoint="/api/workspace/brokers/portfolio"
+        unsupported=lambda *a,**kw: None
+        shape={name:unsupported for name in ("notes","add_note","delete_note","deactivate",
+               "admin_users","reactivate","imports","import_snapshot","holdings")}
+
+        def fetch(token, request):
+            if request["account_ids"] != [owned]:
+                raise Denied("not_found")
+            self.assertEqual(token,"fixture-session")
+            return {"source":"selected_broker_observations",
+                    "accounts":[{"account_id":owned,"provider":"dhan","state":"partial","reports":{}}],
+                    "complete":False,"live_orders_enabled":False}
+
+        report=Mock(side_effect=fetch)
+        app=create_app(None,origin,auth=SimpleNamespace(**shape,broker_portfolio=report))
+        with TestClient(app,base_url=origin) as client:
+            self.assertEqual(client.get(endpoint).status_code,405)
+            self.assertEqual(client.post(endpoint,headers={"Origin":"https://other.example"},
+                                         json={"account_ids":[owned]}).status_code,403)
+            self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                                         json={"account_ids":[owned]}).status_code,401)
+            client.cookies.set(COOKIE,"fixture-session",domain="desk.example")
+            for value in ([],[owned,owned],["not-a-uuid"],[owned]*7):
+                self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                                             json={"account_ids":value}).status_code,400)
+            self.assertEqual(client.post(endpoint,headers={"Origin":origin},
+                            json={"account_ids":[owned],"access_token":"not-accepted"}).status_code,400)
+            report.assert_not_called()
+            inaccessible=client.post(endpoint,headers={"Origin":origin},json={"account_ids":[other]})
+            self.assertEqual(inaccessible.status_code,404)
+            self.assertEqual(inaccessible.json(),{"error":"not_found"})
+            response=client.post(endpoint,headers={"Origin":origin},json={"account_ids":[owned]})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers["cache-control"],"no-store")
+            self.assertEqual(response.json()["accounts"][0]["account_id"],owned)
+            self.assertFalse(response.json()["live_orders_enabled"])

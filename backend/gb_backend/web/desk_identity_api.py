@@ -5,6 +5,7 @@ from time import monotonic
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -235,6 +236,10 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
         post_ops['/api/workspace/safety/limits']=('save_safety_policy',{'id','max_quantity','max_gross'})
         post_ops['/api/workspace/safety/latch']=('latch_emergency',{'id'})
 
+    broker_portfolio_path='/api/workspace/brokers/portfolio'
+    broker_portfolio_enabled=operational and callable(getattr(auth,'broker_portfolio',None))
+    broker_portfolio_slots=asyncio.Semaphore(2)
+
     if operational and hasattr(auth,'save_broker_profile'):
         post_ops['/api/workspace/brokers/profile']=('save_broker_profile',{'id','access_token','totp_secret','mobile','mpin','auto_connect'})
         post_ops['/api/workspace/brokers/connect']=('connect_saved_broker',{'id'})
@@ -349,6 +354,21 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                 res = response({'ok':True})
                 res.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
                 return res
+            if broker_portfolio_enabled and path==broker_portfolio_path:
+                if not token:return response({'error':'authentication_required'},401)
+                ids=body.get('account_ids')
+                if (set(body)!={'account_ids'} or not isinstance(ids,list) or not 1<=len(ids)<=6
+                        or any(not isinstance(i,str) or len(i)!=36 for i in ids)):
+                    return response({'error':'invalid_request'},400)
+                canonical=[str(UUID(i)) for i in ids]
+                if len(set(canonical))!=len(canonical):
+                    return response({'error':'invalid_request'},400)
+                # A report may contact multiple read-only adapters. Reject overload
+                # before entering their owner-scoped DB check and bounded I/O.
+                if broker_portfolio_slots.locked():return response({'error':'rate_limited'},429)
+                async with broker_portfolio_slots:
+                    report=await run_in_threadpool(auth.broker_portfolio,token,{'account_ids':canonical})
+                return response(report)
             if chart_stream_enabled and path==chart_stream_path:
                 if set(body)!={'id'}:return response({'error':'invalid_request'},400)
                 # No waiting queue for expensive readers; fail closed.
@@ -420,6 +440,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             routes.extend(Route(p,dispatch,methods=['GET']) for p in get_ops)
             routes.extend(Route(p,dispatch,methods=['POST']) for p in post_ops)
             if chart_stream_enabled:routes.append(Route(chart_stream_path,dispatch,methods=['POST']))
+            if broker_portfolio_enabled:routes.append(Route(broker_portfolio_path,dispatch,methods=['POST']))
         routes.extend(panel_routes(origin))
     return Starlette(routes=routes,debug=False,lifespan=lifespan)
 
