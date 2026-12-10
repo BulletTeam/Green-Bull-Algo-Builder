@@ -39,4 +39,28 @@ class StrategyLibraryIntegrityTests(unittest.TestCase):
             library.verify_saved_revision(bad)
 
 
+    def test_paper_selection_pins_owner_identity_and_revision(self):
+        from unittest.mock import patch
+        from gb_backend.strategy.pg_paper_start import selected_template
+        owner,sid=uuid4(),str(uuid4())
+        digest=self.row["revision_hash"]
+        selected={k:v for k,v in self.row.items() if k!="revision_hash"}
+        selected["strategy_id"]=sid
+        with patch("gb_backend.strategy.pg_paper_start.own_selected",return_value=selected) as read:
+            for args in ((str(owner),sid,sid,digest),(owner,str(uuid4()),sid,digest),
+                         (owner,sid,sid,"A"*64),(owner,"invalid","invalid",digest)):
+                with self.assertRaises(Denied):selected_template(object(),*args)
+            read.assert_not_called()
+            connection=object()
+            result=selected_template(connection,owner,sid,sid,digest)
+            read.assert_called_once_with(connection,owner,sid,sid,digest)
+            result["settings"]["general"]["lots"]=99
+            self.assertEqual(selected["settings"]["general"]["lots"],2)
+            read.return_value=dict(selected,strategy_id=str(uuid4()))
+            with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
+            changed=deepcopy(selected);changed["settings"]["general"]["lots"]=3
+            read.return_value=changed
+            with self.assertRaises(Denied):selected_template(connection,owner,sid,sid,digest)
+
+
 if __name__=="__main__":unittest.main()
