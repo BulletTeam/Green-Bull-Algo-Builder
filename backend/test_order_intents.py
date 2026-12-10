@@ -72,3 +72,31 @@ class Tests(unittest.TestCase):
             self.assertEqual(position_totals(flat)["remaining_quantity"],0)
         with self.assertRaisesRegex(ValueError,"exit without"):
             apply_position_fill(None,phase="exit",side="sell",quantity=1,notional=Decimal(100))
+
+
+    def test_unknown_partial_cancel_reconcile_parity_and_terminal_fence(self):
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from order_intents import reduce_execution_transition,apply_order_transition
+        intent=SimpleNamespace(quantity=5,side="sell",limit_price="100")
+        base=dict(intent=intent,filled_quantity=0,filled_notional=Decimal(0),version=0)
+        for apply,prefix in ((reduce_execution_transition,""),(apply_order_transition,"simulated_")):
+            rec=dict(base,state=prefix+"accepted")
+            for kind,quantity,price,state in (
+                ("fill",2,"101","partially_filled"),("unknown",0,None,"unknown"),
+                ("reconcile_fill",1,"102","unknown"),("confirm_cancelled",0,None,"cancelled")):
+                rec=apply(rec,SimpleNamespace(kind=kind,quantity=quantity,price=price))
+                self.assertEqual(rec["state"],prefix+state)
+            self.assertEqual((rec["filled_quantity"],rec["filled_notional"],rec["version"]),
+                             (3,Decimal("304"),4))
+            for kind in ("fill","reconcile_fill","confirm_open","unknown","cancel"):
+                with self.subTest(kind=kind,prefix=prefix),self.assertRaises(ValueError):
+                    apply(rec,SimpleNamespace(kind=kind,quantity=1,price="102"))
+            self.assertEqual(rec["filled_quantity"],3)
+
+    def test_pending_and_wrong_side_exit_are_never_eligible(self):
+        from order_intents import validate_confirmed_exit
+        for side,quantity,pending in (("buy",1,False),("sell",6,False),("sell",1,True),
+                                      ("sell",0,False),("sell",True,False)):
+            with self.subTest(side=side,quantity=quantity,pending=pending),self.assertRaises(ValueError):
+                validate_confirmed_exit("buy",5,side,quantity,pending=pending)
