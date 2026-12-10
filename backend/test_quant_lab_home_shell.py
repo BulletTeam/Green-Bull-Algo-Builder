@@ -1,0 +1,47 @@
+"""Private fixture checks for the authentic shell's canonical Home composition."""
+from hashlib import sha256
+import base64
+import shutil
+import subprocess
+import unittest
+
+from gb_backend.web.desk.quant_lab_shell import HOME_JS,quant_lab_preview_document
+
+
+class QuantLabHomeShellTests(unittest.TestCase):
+    def test_uses_original_product_template_and_one_authenticated_data_path(self):
+        doc,csp=quant_lab_preview_document()
+        self.assertIn("The Quant Analysis Lab",doc)
+        self.assertIn('id="t-home"',doc)
+        self.assertIn('/api/workspace/quant-lab/startup',doc)
+        self.assertNotIn('/api/mkt/global',doc)
+        self.assertNotIn('/api/auth/login',doc)
+        self.assertNotIn('@@CSS@@',doc)
+        self.assertNotIn('@@JS@@',doc)
+        script=doc.split('<script>',1)[1].split('</script>',1)[0]
+        digest=base64.b64encode(sha256(script.encode()).digest()).decode()
+        self.assertIn("script-src 'sha256-"+digest+"'",csp)
+        self.assertIn("connect-src 'self'",csp)
+        self.assertIn("frame-ancestors 'none'",csp)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required for Dashboard contract")
+    def test_requires_current_session_and_real_archived_receipts(self):
+        script=HOME_JS+r"""
+const assert=require('node:assert/strict');
+const fixture={product:'Green Bull The Quant Analysis Lab',execution_eligible:false,
+ session:{uid:'fixture',username:'Alice',role:'researcher'},
+ home:{market_session:'unverified',watchlist:{state:'available',items:[{exchange:'NSE',symbol:'RELIANCE'}]}},
+ spot:['BN','FIN','N50','SEN'].map(instrument=>({instrument,source:'upstox_spot',live:false,
+  coverage_verified:false,state:'stored',last_observation:{at:'2026-12-10T15:39:00+05:30',close:'26010.25'}}))};
+assert.equal(quantHomeSnapshot(fixture).watch.items[0].symbol,'RELIANCE');
+assert.equal(quantHomeSnapshot(fixture).rows.get('BN').close,'26010.25');
+for(const sample of [
+ {...fixture,session:null},
+ {...fixture,execution_eligible:true},
+ {...fixture,home:{...fixture.home,market_session:'open'}},
+ {...fixture,spot:fixture.spot.map(b=>({...b,live:true}))},
+ {...fixture,spot:fixture.spot.map(b=>({...b,state:'unavailable'}))}
+])assert.throws(()=>quantHomeSnapshot(sample));
+"""
+        run=subprocess.run(["node"],input=script,text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
