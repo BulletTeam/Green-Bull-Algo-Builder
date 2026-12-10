@@ -2,6 +2,7 @@
 import datetime as dt
 import math
 import os
+import stat
 import sqlite3
 import time
 from contextlib import closing
@@ -15,10 +16,19 @@ class RateLimited(Unavailable): pass
 
 def token(home, name):
     p = Path(home)/name
-    if not p.is_file() or p.stat().st_mode & 0o077:
-        raise Unavailable('private token missing')
-    value = p.read_text().strip()
-    if not value: raise Unavailable('empty token')
+    try:
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as f:
+            info=os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                    or info.st_mode&0o077 or info.st_nlink!=1):
+                raise Unavailable("private token missing")
+            raw=f.read(16385)
+        if len(raw)>16384:raise Unavailable("invalid token")
+        value=raw.decode("ascii").strip()
+    except (OSError,UnicodeError):raise Unavailable("private token missing") from None
+    if not value or any(not 33<=ord(ch)<=126 for ch in value):
+        raise Unavailable("invalid token")
     return value
 
 
@@ -93,3 +103,39 @@ def route(c, adapters, exchange, isin, days, clock=time.time):
 def disagreements(c, exchange, isin, day):
     rows=c.execute('SELECT source,o,h,l,c,volume FROM daily WHERE exchange=? AND isin=? AND day=? ORDER BY source',(exchange,isin,day)).fetchall()
     return [(a[0],b[0]) for i,a in enumerate(rows) for b in rows[i+1:] if a[1:]!=b[1:]]
+
+
+def resolve_account_route(owner,saved,revision,accounts,*,source_role="primary",override=None):
+    """Trusted caller supplies owner-scoped account rows, never credentials.
+
+    Resolve one explicit personal data source and independent execution account.
+    Metadata only: no automatic fallback, authentication or order authority.
+    """
+    from uuid import UUID
+    from .routing_preferences import resolve_probe_route,public
+    if not isinstance(owner,UUID) or type(revision) is not int or source_role not in ("primary","backup"):
+        raise ValueError("invalid_route_scope")
+    if not isinstance(accounts,(list,tuple)) or len(accounts)>100:
+        raise ValueError("invalid_account_inventory")
+    route=resolve_probe_route(saved,revision,override)
+    if route["data_mode"]!="own":raise ValueError("central_data_not_verified")
+    inventory={}
+    for item in accounts:
+        if not isinstance(item,dict) or item.get("owner_id")!=owner or not isinstance(item.get("account_id"),UUID):
+            raise ValueError("invalid_account_scope")
+        key=item["account_id"]
+        if key in inventory:raise ValueError("duplicate_account_identity")
+        inventory[key]=item
+    providers={}
+    for field in ("data_account_id","backup_account_id","execution_account_id"):
+        selected=route[field]
+        if selected is None:continue
+        item=inventory.get(selected)
+        if item is None:raise ValueError("account_unavailable")
+        provider=item.get("provider")
+        if provider not in ("dhan","upstox","kotak","groww"):raise ValueError("adapter_unavailable")
+        providers[field]=provider
+    field="data_account_id" if source_role=="primary" else "backup_account_id"
+    if field not in providers:raise ValueError("selected_source_unavailable")
+    return dict(public(route),source_role=source_role,scope="temporary_override" if override is not None else "saved_default",
+                selected_data_account_id=str(route[field]),providers=providers,execution_eligible=False)

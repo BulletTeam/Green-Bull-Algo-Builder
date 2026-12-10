@@ -24,6 +24,8 @@ def init_alerts(app_dir):
     CREATE TABLE IF NOT EXISTS alert_events(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, rule_id TEXT, ts TEXT, kind TEXT, severity TEXT, title TEXT, body TEXT, read INTEGER DEFAULT 0);
     CREATE INDEX IF NOT EXISTS ix_ev ON alert_events(user_id, ts);
     """)
+    if "evidence" not in {r[1] for r in db.execute("PRAGMA table_info(alert_events)")}:
+        db.execute("ALTER TABLE alert_events ADD COLUMN evidence TEXT")
     db.commit()
     try:
         os.chmod(p, 0o600)
@@ -40,13 +42,17 @@ def _now():
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def log_event(uid, kind, severity, title, body="", rule_id=""):
-    if not ALERTS["db"]:
+def _insert_alert_event(db, uid, kind, severity, title, body, rule_id, evidence):
+    db.execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read,evidence) VALUES(?,?,?,?,?,?,?,0,?)", (uid, rule_id, _now(), kind, severity, title, body, None if evidence is None else json.dumps(evidence, sort_keys=True, default=str)))
+    db.execute("DELETE FROM alert_events WHERE user_id=? AND id NOT IN (SELECT id FROM alert_events WHERE user_id=? ORDER BY id DESC LIMIT 1000)", (uid, uid))
+
+
+def log_event(uid, kind, severity, title, body="", rule_id="", evidence=None):
+    db=ALERTS["db"]
+    if db is None:
         return
-    with ALERTS["lock"]:
-        ALERTS["db"].execute("INSERT INTO alert_events(user_id,rule_id,ts,kind,severity,title,body,read) VALUES(?,?,?,?,?,?,?,0)", (uid, rule_id, _now(), kind, severity, title, body))
-        ALERTS["db"].execute("DELETE FROM alert_events WHERE user_id=? AND id NOT IN (SELECT id FROM alert_events WHERE user_id=? ORDER BY id DESC LIMIT 1000)", (uid, uid))
-        ALERTS["db"].commit()
+    with ALERTS["lock"], db:
+        _insert_alert_event(db, uid, kind, severity, title, body, rule_id, evidence)
 
 
 def _rows(q, a=()):
@@ -74,7 +80,7 @@ def _cmp(op, a, b):
     return a > b if op == ">" else a < b if op == "<" else a >= b if op == ">=" else a <= b
 
 
-def eval_rule(rule, uid):
+def eval_rule(rule, uid, *, daily):
     """→ (state: True/False/None, msg, demo). state=None = मूल्यায়ন সম্ভব নয়"""
     k, c, sym = rule["kind"], rule["cond"], rule.get("symbol") or ""
     if k == "portfolio":
@@ -86,14 +92,16 @@ def eval_rule(rule, uid):
     if k == "sl_target":
         hs = [h_ for h_ in STORE.list_holdings(uid) if (h_.get("status") or "OPEN") == "OPEN" and (not sym or h_["symbol"] == sym)]
         for h_ in hs:
-            rr, dm, _e = md_daily(h_["symbol"])
+            rr, dm, _e = daily(h_["symbol"])
+            if dm: return None, "DEMO data not evaluated", True
             ltp = rr[-1][4]
             if h_.get("sl") and ltp <= h_["sl"]:
                 return True, "%s স্টপ-লস ছুঁয়েছে: %.2f ≤ %.2f" % (h_["symbol"], ltp, h_["sl"]), dm
             if h_.get("target") and ltp >= h_["target"]:
                 return True, "%s টার্গেট ছুঁয়েছে: %.2f ≥ %.2f" % (h_["symbol"], ltp, h_["target"]), dm
         return False, "SL/টার্গেট ছোঁয়নি", False
-    rr, demo, _e = md_daily(sym)
+    rr, demo, _e = daily(sym)
+    if demo: return None, "DEMO data not evaluated", True
     if rule.get("tf") == "W":
         rr = _weekly(rr)
     t, o, h, l, cl, v = _arr(rr)
@@ -123,43 +131,95 @@ def eval_rule(rule, uid):
         return (cl[-1] > hi if d == "up" else cl[-1] < lo), "%s %d-দিনের %s %s" % (sym, n, "হাই" if d == "up" else "লো", "ভেঙেছে" if True else ""), demo
     if k == "volume":
         avg = v[-21:-1].mean()
+        if not np.isfinite(avg) or not np.isfinite(v[-1]) or avg <= 0:
+            return None, "observed volume unavailable", False
         return (avg > 0 and v[-1] > float(c.get("mult", 2)) * avg), "%s ভলিউম %.1f× গড়" % (sym, v[-1] / avg if avg else 0), demo
     return None, "অজানা ধরন", demo
 
 
+ALERT_MAX_BAR_AGE_DAYS = 7
+
+
+def _alert_observed_day(stamp):
+    if type(stamp) is not int or not 0 <= stamp < 2**40:
+        raise ValueError("invalid alert observation time")
+    return dt.date(1970,1,1) + dt.timedelta(days=stamp//86400)
+
+
+def alert_evidence(rule, msg, prev_state, rows, today):
+    """Persist evidence from the same observations used for this trigger."""
+    out = {"rule": {"kind": rule["kind"], "symbol": rule.get("symbol") or None, "tf": rule.get("tf") or None, "cond": rule["cond"]},
+           "observation": msg, "demo": False, "evaluated_at": _now(), "state_before": prev_state,
+           "bar_date": None, "bar_age_days": None, "bar_close": None, "bars": None, "source": None}
+    sym=rule.get("symbol") or ""
+    if rule["kind"] in ("portfolio","sl_target") or not sym or not rows:
+        out["bar_note"]="no single price bar; derived from holdings/stored daily quotes"
+        return out
+    if rule.get("tf")=="W":
+        rows=_weekly(rows)
+    day=_alert_observed_day(rows[-1][0])
+    out.update(bar_date=day.isoformat(),bar_age_days=(today-day).days,bars=len(rows),
+               bar_close=str(rows[-1][4]),source="stored_daily")
+    return out
+
+
 def run_rules(uid=None):
-    """সব চালু নিয়ম মূল্যায়ন; ফায়ার হলে ইভেন্ট + (ঐচ্ছিক) Telegram/WhatsApp"""
+    """Record one event per observed transition; an outage cannot rearm it."""
     q = "SELECT * FROM alert_rules WHERE enabled=1" + (" AND user_id=?" if uid else "")
     res = []
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date()
+    db=ALERTS["db"]
     for r in _rows(q, (uid,) if uid else ()):
-        r["cond"] = json.loads(r["cond"] or "{}")
+        raw_condition=r["cond"]
+        r["cond"] = json.loads(raw_condition or "{}")
+        snapshots={}
+        def daily(sym):
+            if sym not in snapshots:
+                rows,demo,error=md_daily(sym)
+                if not demo:
+                    if error or not rows:
+                        raise ValueError("price history unavailable")
+                    age=(today-_alert_observed_day(rows[-1][0])).days
+                    if not 0<=age<=ALERT_MAX_BAR_AGE_DAYS:
+                        raise ValueError("stale or future price observation")
+                    if not math.isfinite(rows[-1][4]) or rows[-1][4]<=0:
+                        raise ValueError("invalid price observation")
+                snapshots[sym]=(tuple(tuple(row) for row in rows),demo,error)
+            return snapshots[sym]
         try:
-            st, msg, demo = eval_rule(r, r["user_id"])
+            st, msg, demo = eval_rule(r, r["user_id"],daily=daily)
         except Exception as e:
             st, msg, demo = None, "ত্রুটি: %s" % str(e)[:80], False
         status = "paused_demo" if demo else ("error" if st is None else "watching")
-        fire = False
-        if not demo and st is not None:
-            prev = r.get("state") == "1"
-            fire = bool(st) and not prev
-        with ALERTS["lock"]:
-            ALERTS["db"].execute("UPDATE alert_rules SET state=?, status=? WHERE id=?", (("1" if (st and not demo) else "0"), status, r["id"]))
-            ALERTS["db"].commit()
-        if fire:
-            title = "%s — %s" % (r["name"] or ALERT_KINDS.get(r["kind"], r["kind"]), msg)
-            log_event(r["user_id"], r["kind"], r["severity"], title, "শর্ত পূর্ণ হয়েছে (দৈনিক ডেটা)", r["id"])
-            with ALERTS["lock"]:
-                ALERTS["db"].execute("UPDATE alert_rules SET last_fired=?, enabled=? WHERE id=?", (_now(), 0 if r["once"] else 1, r["id"]))
-                ALERTS["db"].commit()
-            if r["notify"]:
-                try:
-                    send_alert(r["user_id"], "alert_rule", "🔔 " + title)
-                except Exception:
-                    pass
+        fire=False
+        with ALERTS["lock"], db:
+            current=db.execute("SELECT * FROM alert_rules WHERE id=? AND user_id=?",
+                               (r["id"],r["user_id"])).fetchone()
+            if current is None or not current["enabled"] or current["cond"]!=raw_condition or any(
+                    current[k]!=r[k] for k in ("kind","symbol","tf","name","severity","notify","once")):
+                continue  # Deleted, disabled or edited while the data was fetched.
+            prev=current["state"]=="1"
+            observed=st is not None and not demo
+            fire=observed and bool(st) and not prev
+            state=("1" if st else "0") if observed else current["state"]
+            db.execute("UPDATE alert_rules SET state=?, status=? WHERE id=? AND user_id=?",
+                       (state,status,r["id"],r["user_id"]))
+            if fire:
+                title = "%s — %s" % (r["name"] or ALERT_KINDS.get(r["kind"], r["kind"]), msg)
+                rows=snapshots.get(r["symbol"],((),))[0]
+                evidence=alert_evidence(r,msg,prev,rows,today)
+                _insert_alert_event(db,r["user_id"],r["kind"],r["severity"],title,
+                                    "শর্ত পূর্ণ হয়েছে (দৈনিক ডেটা)",r["id"],evidence)
+                db.execute("UPDATE alert_rules SET last_fired=?, enabled=? WHERE id=? AND user_id=?",
+                           (_now(),0 if r["once"] else 1,r["id"],r["user_id"]))
+        if fire and r["notify"]:
+            try:
+                send_alert(r["user_id"], "alert_rule", "🔔 " + title)
+            except Exception:
+                pass
         res.append({"id": r["id"], "status": status, "state": st, "msg": msg, "fired": fire})
     ALERTS["last_run"] = _now()
     return res
-
 
 def _alert_loop():
     time.sleep(20)
@@ -214,6 +274,8 @@ def alerts_api(path, b, uid):
         if b.get("kind"):
             q += " AND kind=?"; a.append(b["kind"])
         items = _rows(q + " ORDER BY id DESC LIMIT ?", tuple(a) + (lim,))
+        for it in items:
+            it["evidence"] = json.loads(it["evidence"]) if it.get("evidence") else None
         un = _rows("SELECT COUNT(*) n FROM alert_events WHERE user_id=? AND read=0", (uid,))[0]["n"]
         return {"items": items, "unread": un}
     if path == "ack":

@@ -71,12 +71,14 @@ def _sdk_child(pipe, token, ucc, instruments):
 def run_probe(token, ucc, instruments, seconds=15, *, child=_sdk_child):
     if type(seconds) is not int or not 5 <= seconds <= 120:
         raise ValueError('invalid duration')
-    if not isinstance(token, str) or not 1 <= len(token) <= 4096:
+    if not isinstance(token, str) or not 1 <= len(token) <= 4096 or any(not 33<=ord(x)<=126 for x in token):
         raise ValueError('invalid token')
     if not isinstance(ucc, str) or not re.fullmatch('[A-Za-z0-9]{1,64}', ucc):
         raise ValueError('invalid account')
     if not isinstance(instruments, list) or not 1 <= len(instruments) <= 100:
         raise ValueError('invalid subscriptions')
+    from groww_stream import GrowwLtpSnapshots
+    instruments=GrowwLtpSnapshots(instruments).subscriptions()
     ctx = mp.get_context('spawn')
     receiver, sender = ctx.Pipe(duplex=False)
     process = ctx.Process(target=child, args=(sender, token, ucc, instruments), daemon=True)
@@ -96,15 +98,19 @@ def run_probe(token, ucc, instruments, seconds=15, *, child=_sdk_child):
                     break
                 continue
             try:
-                event, value = receiver.recv()
+                message = receiver.recv()
+                if not isinstance(message,tuple) or len(message)!=2:
+                    status='invalid_child_message'
+                    break
+                event,value=message
             except EOFError:
                 status = 'transport_ended'
                 break
-            if event == 'verified' and not verified and value == 0:
+            if event == 'verified' and not verified and type(value) is int and value == 0:
                 verified = True
             elif event == 'observed' and verified and type(value) is int and count <= value <= 100000000:
                 count = value
-            elif event in ('failed','ended'):
+            elif event in ('failed','ended') and type(value) is int and value==0:
                 status = 'transport_failed' if event == 'failed' else 'transport_ended'
                 break
             else:

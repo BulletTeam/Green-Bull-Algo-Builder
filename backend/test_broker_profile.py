@@ -84,4 +84,75 @@ class Tests(unittest.TestCase):
             self.assertEqual(req('POST',p,b,{'Origin':'http://'+host,'Content-Type':'application/json'})[1]['status'],'saved_for_data_engine')
         finally: s.shutdown(); s.server_close(); t.join()
 
+    def test_probe_rejects_header_injection_and_untrusted_status(self):
+        request=Mock()
+        for value in (None,False,"abc\nheader","a b",""):
+            self.assertEqual(probe.probe("dhan",value,request,dt.date(2026,12,1)),"probe_failed")
+        self.assertEqual(request.mock_calls,[])
+        with patch.object(probe,"dhan_probe",return_value="private-token"):
+            self.assertEqual(probe.probe("dhan","fixture",request,dt.date(2026,12,1)),"probe_failed")
+
+    def test_account_probe_is_separate_from_data_probe(self):
+        from gb_backend.brokers.common import native_execution
+        with patch.object(native_execution,"NativeExecution") as adapter:
+            adapter.return_value.verify.return_value=True
+            self.assertEqual(probe.account_probe("dhan","fixture","TEST",Mock()),"account_verified_read_only")
+            adapter.return_value.verify.side_effect=RuntimeError("private-token")
+            self.assertEqual(probe.account_probe("upstox","fixture","TEST",Mock()),"account_verification_failed")
+            self.assertEqual(probe.account_probe("groww","fixture","TEST",Mock()),"probe_failed")
+            adapter.return_value.submit.assert_not_called()
+            adapter.return_value.cancel.assert_not_called()
+
+
+    def test_broker_vault_scope_and_authenticated_invalid_payload(self):
+        from uuid import uuid4
+        from broker_vault import encrypt_token,decrypt_profile,scope
+        from credential_vault import seal
+        owner,account=uuid4(),uuid4()
+        key=b"x"*32
+        blob=encrypt_token(key,owner,account,"dhan","fixture")
+        self.assertEqual(decrypt_profile(key,owner,account,"dhan",blob),{"access_token":"fixture"})
+        for u,a,p in ((uuid4(),account,"dhan"),(owner,uuid4(),"dhan"),(owner,account,"upstox"),
+                       (owner,account,"reserved"),("bad:owner",account,"dhan")):
+            with self.assertRaises(ValueError):decrypt_profile(key,u,a,p,blob)
+        forged=seal(key,scope(owner,account,"groww"),{"access_token":"bad\nheader"})
+        with self.assertRaises(ValueError):decrypt_profile(key,owner,account,"groww",forged)
+
+class ChartProfileIsolationTests(unittest.TestCase):
+    def test_chart_reader_is_scoped_to_owner_account_and_revision(self):
+        from uuid import uuid4
+        from dedicated_feed_worker import FeedKey, FeedError
+        from market_data_engine import MarketDataEngine
+        registry=Mock()
+        registry.status.return_value={'state':'receiving'}
+        engine=MarketDataEngine(registry=registry)
+        owner_a,owner_b,account=uuid4(),uuid4(),uuid4()
+        a,b=FeedKey(owner_a,account,'groww'),FeedKey(owner_b,account,'groww')
+        rev_a,rev_b='a'*64,'b'*64
+        stamp=1796200000123
+        quotes={a:'101',b:'201'}
+        registry.latest.side_effect=lambda key,*args,**kwargs: {
+            'feed_generation':1,'broker_time_ms':stamp,'ltp':quotes[key]}
+        for key,rev in ((a,rev_a),(b,rev_b)):
+            history=Mock()
+            history.keys=frozenset({('nse_cm','2885')})
+            history.snapshot.return_value={'generation':1,'closed':[],
+                'last_observed_second':{'start_ms':stamp//1000*1000,'close':quotes[key]},
+                'execution_eligible':False}
+            engine.histories[key]=(rev,history)
+        for key,rev in ((a,rev_a),(b,rev_b)):
+            result=engine.chart_snapshot(key,rev,'nse_cm','2885')
+            self.assertEqual(result['state'],'available')
+            self.assertEqual(result['chart']['last_observed_second']['close'],quotes[key])
+            self.assertFalse(result['execution_eligible'])
+        with self.assertRaises(FeedError):
+            engine.chart_snapshot(a,rev_b,'nse_cm','2885')
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','999')['state'],'missing')
+        registry.latest.side_effect=None
+        registry.latest.return_value=None
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','2885')['state'],'stale_or_missing')
+        self.assertIsNone(engine.candles(a,rev_a,'nse_cm','2885'))
+        registry.status.return_value={'state':'failed'}
+        self.assertEqual(engine.chart_snapshot(a,rev_a,'nse_cm','2885')['state'],'failed')
+
 if __name__=='__main__': unittest.main()

@@ -11,7 +11,9 @@ import uuid
 from pathlib import Path
 import numpy as np
 
-SOURCE=Path(__file__).resolve().parent.parent/'builder/src_py/84e_paper_manual.py'
+SRC=Path(__file__).resolve().parent.parent/'builder/src_py'
+SOURCE=SRC/'84e_paper_manual.py'
+COST=SRC/'84e1_txn_cost.py'
 
 class Store:
     def get_profile_secret(self,uid):
@@ -26,6 +28,7 @@ class Tests(unittest.TestCase):
         self.ns=dict(_sq3=sqlite3,os=os,threading=threading,math=math,json=json,dt=dt,uuid=uuid,np=np,
                      STORE=Store(),_now=lambda:'2026-12-02T09:00:00',SECTOR_OF={'ABC':'Test'},
                      mdata_status=lambda:{'pref':'yahoo'},md_daily=self.quote)
+        exec(compile(COST.read_text(),str(COST),'exec'),self.ns)
         exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),self.ns)
         self.ns['init_manual_paper'](self.tmp.name)
     def tearDown(self):
@@ -74,6 +77,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(s['orders'],[])
         self.assertEqual(s['positions'],[])
         self.assertEqual(s['account']['cash'],1000)
+    def test_quality_write_failure_rolls_back_fee_trade_and_request_then_retry_once(self):
+        schedule=dict(source="fixture",effective_from="2026-01-01",gst_pct=10,
+                      rules={"brokerage":{"flat":6,"gst":True}})
+        self.assertTrue(self.call("costsched",{"schedule":schedule})["ok"])
+        self.assertTrue(self.order(qty=2,request_id="b22-buy-000000001")["ok"])
+        self.price=110
+        before=self.call("status")
+        quality=self.call("execq")
+        original=self.ns["_x"]
+        def fail(sql,params=()):
+            if "INSERT OR REPLACE INTO mp_exec_quality" in sql:
+                raise RuntimeError("fixture cost evidence failure")
+            return original(sql,params)
+        self.ns["_x"]=fail
+        rid="b22-sell-00000001"
+        try:
+            with self.assertRaisesRegex(RuntimeError,"fixture cost evidence failure"):
+                self.order(side="SELL",qty=1,request_id=rid)
+        finally:
+            self.ns["_x"]=original
+        after=self.call("status")
+        self.assertEqual(after["positions"],before["positions"])
+        self.assertEqual(after["trades"],before["trades"])
+        self.assertEqual(after["orders"],before["orders"])
+        self.assertEqual(after["account"]["cash"],before["account"]["cash"])
+        self.assertEqual(self.call("execq"),quality)
+        receipt=self.order(side="SELL",qty=1,request_id=rid)
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt,self.order(side="SELL",qty=1,request_id=rid))
+        final=self.call("status")
+        self.assertEqual(len(final["trades"]),1)
+        self.assertAlmostEqual(final["trades"][0]["charges"],9.9)
+        self.assertAlmostEqual(final["account"]["cash"],996.8)
+        self.assertAlmostEqual(final["account"]["open_entry_fees"],3.3)
+        self.assertTrue(final["accounting"]["complete"])
+        self.assertAlmostEqual(self.call("execq")["total_explicit_cost"],13.2)
+
     def test_margin_includes_fees(self):
         self.assertFalse(self.order(qty=10)['ok'])
         self.assertEqual(self.call('status')['positions'],[])

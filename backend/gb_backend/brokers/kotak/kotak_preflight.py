@@ -1,0 +1,172 @@
+"""Read-only Kotak option depth and margin evidence; never an order permit."""
+import datetime as dt
+import json
+import re
+from decimal import Decimal, localcontext
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from kotak_readonly import NeoError, base_url, request, secret
+
+IST=ZoneInfo("Asia/Kolkata")
+MAX_QUOTE_AGE=2
+MAX_PREFLIGHT_AGE=5
+
+
+def _number(value,*,signed=False):
+    pattern=r"-?[0-9]{1,14}(?:\.[0-9]{1,12})?" if signed else r"[0-9]{1,14}(?:\.[0-9]{1,12})?"
+    if not isinstance(value,str) or not re.fullmatch(pattern,value):
+        raise NeoError("invalid_kotak_preflight_number")
+    return Decimal(value)
+
+
+def _aware(clock):
+    now=clock()
+    if not isinstance(now,dt.datetime) or now.utcoffset() is None:
+        raise NeoError("invalid_kotak_preflight_clock")
+    return now
+
+
+def _scope(contract,terms,maximum_spread_bps,today):
+    if not isinstance(contract,dict) or not isinstance(terms,dict):
+        raise NeoError("invalid_kotak_preflight_scope")
+    exchange=contract.get("exchange")
+    token=contract.get("instrument_key")
+    symbol=contract.get("trading_symbol")
+    side=terms.get("side")
+    qty=terms.get("quantity")
+    lot=contract.get("lot_size")
+    freeze=contract.get("freeze_quantity")
+    reference=terms.get("reference")
+    if (contract.get("provider")!="kotak" or contract.get("segment")!="FNO"
+            or exchange not in ("NSE","BSE") or contract.get("master_day")!=today
+            or not isinstance(contract.get("expiry"),str) or contract["expiry"]<today
+            or terms.get("exchange")!=exchange or terms.get("segment")!="FNO"
+            or terms.get("session_day")!=today or terms.get("product")!="MIS"
+            or side not in ("buy","sell") or type(qty) is not int or type(lot) is not int
+            or type(freeze) is not int or not 1<=lot<=qty<=freeze<=999999999 or qty%lot
+            or not isinstance(token,str) or not re.fullmatch(r"[0-9]{1,20}",token)
+            or not isinstance(symbol,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9&._ -]{0,127}",symbol)
+            or not isinstance(reference,str) or not re.fullmatch(r"GB[A-Z0-9]{8,36}",reference)):
+        raise NeoError("invalid_kotak_preflight_scope")
+    try:
+        if dt.date.fromisoformat(contract["expiry"]).isoformat()!=contract["expiry"]:
+            raise ValueError()
+    except ValueError:
+        raise NeoError("invalid_kotak_preflight_scope") from None
+    price=_number(terms.get("limit_price"))
+    cap=_number(maximum_spread_bps)
+    if price<=0 or not 0<cap<=10000:raise NeoError("invalid_kotak_preflight_scope")
+    return exchange.lower()+"_fo",token,symbol,side,qty,price,cap,reference
+
+
+def _margin(raw):
+    if (not isinstance(raw,dict) or raw.get("stat")!="Ok"
+            or type(raw.get("stCode")) is not int or raw["stCode"]!=200
+            or raw.get("error") or raw.get("Error")):
+        raise NeoError("kotak_margin_unavailable")
+    # HTTP/API success is not permission to trade: the RMS decision is separate.
+    if raw.get("rmsVldtd")!="OK":
+        raise NeoError("kotak_margin_not_approved")
+    remaining=_number(raw.get("avlMrgn"),signed=True)
+    required=_number(raw.get("reqdMrgn"))
+    deficit=_number(raw.get("insufFund"))
+    if remaining<0 or deficit!=0:
+        raise NeoError("kotak_margin_not_approved")
+    return required,remaining
+
+
+def _levels(raw,*,descending):
+    if not isinstance(raw,list) or not 1<=len(raw)<=5:
+        raise NeoError("kotak_depth_unavailable")
+    result=[]
+    empty=False
+    for row in raw:
+        if not isinstance(row,dict):raise NeoError("kotak_depth_unavailable")
+        price=_number(row.get("price"))
+        qty=row.get("quantity")
+        if not isinstance(qty,str) or not re.fullmatch(r"[0-9]{1,9}",qty):
+            raise NeoError("kotak_depth_unavailable")
+        qty=int(qty)
+        if price==0 and qty==0:
+            empty=True
+            continue
+        if (empty or price<=0 or qty<=0 or
+                (result and (price>=result[-1][0] if descending else price<=result[-1][0]))):
+            raise NeoError("kotak_depth_unavailable")
+        result.append((price,qty))
+    if not result:raise NeoError("kotak_depth_unavailable")
+    return result
+
+
+def _depth(raw,scope,now):
+    segment,token,symbol,side,qty,limit,cap,_=scope
+    if not isinstance(raw,list) or len(raw)!=1 or not isinstance(raw[0],dict):
+        raise NeoError("kotak_quote_unavailable")
+    row=raw[0]
+    if (row.get("exchange")!=segment or row.get("exchange_token")!=token
+            or row.get("display_symbol")!=symbol):
+        raise NeoError("kotak_quote_scope_mismatch")
+    timestamp=row.get("lstup_time")
+    if not isinstance(timestamp,str) or not re.fullmatch(r"[0-9]{10}",timestamp):
+        raise NeoError("kotak_quote_stale")
+    broker_time=dt.datetime.fromtimestamp(int(timestamp),dt.timezone.utc)
+    if not 0<=(now-broker_time).total_seconds()<=MAX_QUOTE_AGE:
+        raise NeoError("kotak_quote_stale")
+    book=row.get("depth")
+    if not isinstance(book,dict):raise NeoError("kotak_depth_unavailable")
+    bids=_levels(book.get("buy"),descending=True)
+    asks=_levels(book.get("sell"),descending=False)
+    bid,ask=bids[0][0],asks[0][0]
+    with localcontext() as ctx:
+        ctx.prec=64
+        if bid>=ask:raise NeoError("kotak_depth_crossed")
+        if 20000*(ask-bid)>cap*(ask+bid):raise NeoError("kotak_depth_spread_exceeded")
+    visible=sum(n for price,n in (asks if side=="buy" else bids)
+                if (price<=limit if side=="buy" else price>=limit))
+    if visible<qty:raise NeoError("kotak_depth_insufficient_at_limit")
+    return bid,ask,visible,broker_time
+
+
+def read_limit_preflight(session,base,consumer,trade_headers,*,account,contract,terms,
+                         maximum_spread_bps,verify_account,clock):
+    """Trusted host adapter. Its margin POST only estimates; no order endpoint.
+
+    The selected account must be proven for these session headers independently.
+    Evidence here never attests tick units, account-wide exposure, or eligibility.
+    """
+    start=_aware(clock)
+    day=start.astimezone(IST).date().isoformat()
+    scope=_scope(contract,terms,maximum_spread_bps,day)
+    host=base_url(base)
+    if (not isinstance(account,str) or not re.fullmatch(r"[A-Za-z0-9]{1,32}",account)
+            or not isinstance(trade_headers,dict) or not callable(verify_account)):
+        raise NeoError("kotak_preflight_account_unverified")
+    headers={"Auth":secret(trade_headers.get("Auth")),"Sid":secret(trade_headers.get("Sid")),
+             "neo-fin-key":"neotradeapi","Content-Type":"application/x-www-form-urlencoded",
+             "Accept":"application/json"}
+    try:
+        verified=verify_account(session,host,dict(headers),account) is True
+    except Exception:
+        raise NeoError("kotak_preflight_account_unverified") from None
+    if not verified:raise NeoError("kotak_preflight_account_unverified")
+    segment,token,_,side,qty,price,_,reference=scope
+    params=dict(exSeg=segment,prc=format(price,"f"),prcTp="L",prod="MIS",
+                qty=str(qty),tok=token,trnsTp=side[0].upper())
+    cash=request(session,"POST",host+"/quick/user/check-margin",headers,
+                 data={"jData":json.dumps(params,separators=(",",":"))})
+    required,available=_margin(cash)
+    market=request(session,"GET",host+"/script-details/1.0/quotes/neosymbol/"+
+                   quote(segment+"|"+token,safe="")+"/all",{"Authorization":secret(consumer)},
+                   allow_list=True)
+    now=_aware(clock)
+    if not 0<=(now-start).total_seconds()<=MAX_PREFLIGHT_AGE or now.astimezone(IST).date().isoformat()!=day:
+        raise NeoError("kotak_preflight_stale")
+    bid,ask,visible,broker_time=_depth(market,scope,now)
+    return dict(source="kotak_rest_limit_preflight",reference=reference,exchange_segment=segment,
+                instrument_key=token,side=side,quantity=qty,limit_price=format(price,"f"),
+                best_bid=format(bid,"f"),best_ask=format(ask,"f"),visible_at_limit=visible,
+                margin_required=format(required,"f"),margin_available=format(available,"f"),
+                broker_observed_at=broker_time.isoformat(),observed_at=now.isoformat(),
+                tick_size_verified=False,account_risk_verified=False,execution_eligible=False,
+                live_orders_enabled=False)

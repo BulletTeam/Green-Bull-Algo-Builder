@@ -18,6 +18,8 @@
 #gbQuickTabs button:hover,#gbQuickTabs button:focus-visible{color:#fff;border-color:#efc06a;outline:1px solid #efc06a}
 @media(max-width:700px){.gb-quick-bar{display:block;padding:5px 6px}#gbQuickContext{display:block;margin-bottom:4px}#gbQuickTabs button{min-height:40px}}
 header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{width:100%}
+/* The fixed desktop sidebar must follow the expanded sticky header. */
+@media(min-width:900px){header.top:has(#gbQuickBar){z-index:25}#side{top:calc(var(--gb-header-height, 110px) + 12px)}}
 </style>
 </head>
 <body>
@@ -32,7 +34,7 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
   <div class="hact"><button class="ibtn" id="bellbtn" aria-label="Alerts"><b id="bellc" hidden>0</b></button><button class="ibtn desk" id="fsbtn" aria-label="Fullscreen"></button>
   <button class="avpill" id="avatar" title="প্রোফাইল"><span class="av">?</span><span class="nm">প্রোফাইল</span><span class="dot"></span></button></div>
   <div id="dinfo"><span class="pl">লোড হচ্ছে…</span></div>
-  <div id="gbQuickBar" class="gb-quick-bar"><span id="gbQuickContext"></span><nav id="gbQuickTabs" aria-label="Related page shortcuts"></nav></div>
+  <div id="gbQuickBar" class="gb-quick-bar"><span id="gbQuickContext"></span><div id="gbQuickTabs" role="navigation" aria-label="Related page shortcuts"></div></div>
 </header>
 <aside id="side"></aside>
 <nav id="bnav"></nav>
@@ -43,8 +45,6 @@ header.top:has(#gbQuickBar){height:auto;flex-wrap:wrap}header.top #gbQuickBar{wi
   <section id="t-home"></section>
   <section id="t-build" hidden></section>
   <section id="t-res" hidden><div class="note">এখনও কোনো রান হয়নি। নিচে ▶ Run চাপুন।</div></section>
-  <section id="t-tune" hidden></section>
-  <section id="t-ai" hidden></section>
   <section id="t-paper" hidden></section>
   <section id="t-pre" hidden></section>
   <section id="t-data" hidden></section>

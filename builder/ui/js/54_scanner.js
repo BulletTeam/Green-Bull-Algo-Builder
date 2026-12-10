@@ -23,7 +23,7 @@ async function renderScanner() {
         h('button', {class: 'btn', on: {click: run}}, 'স্ক্যান')));
     } else if (SC.tab === 'ai') {
       fl.append(h('div', {class: 'note'}, 'বাজারের নিয়ম-ভিত্তিক সারাংশ (গণনা-করা সংখ্যা থেকে):'), h('ul', {class: 'ins'}, ((d && d.insight) || []).map(x => h('li', {}, x))),
-        h('button', {class: 'btn', on: {click: () => openOmniAI()}}, 'Omni-AI-তে জিজ্ঞাসা করুন'));
+        h('button', {class: 'btn', on: {click: () => openOmniAI()}}, 'GB AI-তে জিজ্ঞাসা করুন'));
     } else {
       fl.append(h('div', {class: 'chips'}, ['All'].concat(d ? d.sectors.map(s => s.name) : []).map(s => h('button', {class: 'chipb' + (SC.sector === s ? ' on' : ''), on: {click: () => { SC.sector = s; run(); }}}, s))));
     }

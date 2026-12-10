@@ -1,11 +1,13 @@
 # =====================================================================
 #  GB-QAI v4 · অ্যাপ-ম্যানুয়াল ও UI-অ্যাকশন
 #  ১৯টি ট্যাবের কাঠামোবদ্ধ গাইড, বাংলা/English/Banglish সার্চ, এবং AI যে UI-অ্যাকশন পাঠাতে পারে তার যাচাই।
-#  ব্রোকার-অর্ডার সংক্রান্ত কোনো অ্যাকশন-ধরন এখানে নেই: AI কখনও অর্ডার পাঠায় না।
+#  অর্ডার: AI নিজে কখনও অর্ডার পাঠায় না। শুধু ব্যবহারকারীর স্পষ্ট অনুরোধে "propose_order" প্রস্তাব তৈরি হয়;
+#  UI-তে ব্যবহারকারী নিশ্চিত করলে বিদ্যমান পেপার-অর্ডার API (/api/pm/order, রিস্ক-গার্ড ও ডেমো-ব্লকসহ) চলে।
 # =====================================================================
 
-AI_TABS = ("home", "scan", "stock", "mchart", "intel", "sai", "fund", "pf", "pfa", "build", "res", "tune", "ai", "paper", "pre", "data", "alerts", "profile", "settings")
-AI_ACTION_TYPES = ("navigate", "open_stock", "apply_settings", "run_job", "load_case")
+AI_TABS = ("home", "scan", "stock", "mchart", "intel", "sai", "fund", "pf", "pfa", "build", "res", "tune", "paper", "pre", "data", "alerts", "profile", "settings")
+AI_ACTION_TYPES = ("navigate", "open_stock", "apply_settings", "run_job", "load_case", "propose_order")
+AI_ORDER_TYPES = ("MARKET", "LIMIT", "SL", "SL-M")
 AI_JOB_KINDS = ("run", "advise_v4", "stress", "portfolio")
 AI_PATCH_ROOTS = ("general.", "cases.", "ind.")
 
@@ -41,11 +43,11 @@ AI_MANUAL = [
        ["১. Market Intelligence খুলুন।", "২. Global Markets-এ সূচকের পরিবর্তন দেখুন।", "৩. News ট্যাবে প্রাসঙ্গিক শিরোনাম খুঁজুন।"],
        ["নিউজ খালি: নিউজ-সোর্স অনুপলব্ধ বা DEMO মোড।"],
        "intel ইন্টেলিজেন্স news নিউজ global গ্লোবাল fii dii economy অর্থনীতি sector সেক্টর", [{"type": "navigate", "tab": "intel", "label": "Market Intelligence খুলুন"}]),
-    _m("sai", "স্ক্রিন AI", "Screen AI", "Market", "পূর্ণ-পর্দার AI কথোপকথন; যেকোনো পাতা থেকে খোলা Omni-AI এখানে বড় করা যায়।",
-       ["প্রশ্ন-বক্স", "কনটেক্সট-চিপ", "ব্যাখ্যা/প্ল্যান কার্ড"],
-       ["১. Omni-AI বুল-বোতামে চাপুন।", "২. প্রশ্ন লিখুন, প্রয়োজনে কনটেক্সট-চিপ বাছুন।", "৩. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।"],
-       ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।"],
-       "screen ai স্ক্রিন এআই chat চ্যাট প্রশ্ন question omni সহকারী", [{"type": "navigate", "tab": "sai", "label": "Screen AI খুলুন"}]),
+    _m("sai", "GB AI", "GB AI", "Market", "একটিই AI: প্রশ্নোত্তর (ইকুইটি/F&O প্ল্যান, পোর্টফোলিও, আচরণ, অ্যাপ-নির্দেশিকা) এবং স্ট্র্যাটেজি অ্যাডভাইজার (TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo, Promotion Gate)। প্রতিটি পাতা থেকে বুল-বোতামে ড্রয়ার হিসেবেও খোলে।",
+       ["সহকারী ট্যাব: প্রশ্ন-বক্স ও কনটেক্সট-চিপ", "অ্যাডভাইজার ট্যাব: Case, শর্ত-বক্স, বিশ্লেষণ চালান", "Promotion Gate (VERIFIED / SANDBOX / REJECTED)", "অর্ডার-প্রস্তাব নিশ্চিতকরণ (পেপার)", "সুপারিশ প্রয়োগ"],
+       ["১. বুল-বোতাম বা GB AI পাতা খুলুন; প্রশ্ন লিখুন বা চিপ বাছুন।", "২. উত্তরের নিচের অ্যাকশন-বোতামে চাপ দিয়ে সংশ্লিষ্ট পাতায় যান।", "৩. স্ট্র্যাটেজি যাচাইয়ে আগে Algo Builder-এ একটি Case ঠিক করুন, তারপর অ্যাডভাইজার ট্যাবে শর্ত লিখে (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত) বিশ্লেষণ চালান।", "৪. VERIFIED/SANDBOX হলে সুপারিশ প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।", "৫. অর্ডার চাইলে সিম্বল ও পরিমাণসহ লিখুন (যেমন: RELIANCE ১০ শেয়ার কিনে দাও); প্রস্তাব নিশ্চিত করলেই কেবল পেপার-অর্ডার যায়।"],
+       ["উত্তর সাধারণ: LLM Key নেই; Profile > LLM-এ Key যোগ করলে ব্যাখ্যা আরও বিস্তারিত হয় (সংখ্যা সবসময় ইঞ্জিনের)।", "ডেমো ডেটায় কোনো রায় বা অর্ডার-প্রস্তাব আসে না: Data Manager-এ লাইভ উৎস চালু করুন।", "স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
+       "gb ai জিবি এআই screen ai স্ক্রিন chat চ্যাট প্রশ্ন question সহকারী advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ analysis বিশ্লেষণ order অর্ডার", [{"type": "navigate", "tab": "sai", "label": "GB AI খুলুন"}]),
     _m("fund", "ফান্ডামেন্টাল রিসার্চ", "Fundamental Research", "Market", "আর্থিক অনুপাত, সেক্টর-তুলনা ও মূল্যায়ন।",
        ["স্টক-নির্বাচন", "অনুপাত-কার্ড (ROE, D/E, P/E, রাজস্ব-বৃদ্ধি, মার্জিন)", "সেক্টর-তুলনা"],
        ["১. Fundamental Research খুলুন।", "২. স্টক বাছুন।", "৩. সেক্টর-তুলনায় নিজের স্টকের অবস্থান দেখুন।"],
@@ -76,11 +78,6 @@ AI_MANUAL = [
        ["১. Strategy Optimizer-এ প্যারামিটার ও পরিসর বাছুন।", "২. টিউনিং চালান চাপুন।", "৩. স্থিতিশীল (চারপাশের মানও ভালো) অঞ্চল বাছুন; একক সর্বোচ্চ বিন্দু নয়।"],
        ["ফল অস্থির: নমুনা কম বা অতি-সূক্ষ্ম গ্রিড; পরিসর সরল করুন।"],
        "tune optimizer অপটিমাইজার sweep সুইপ parameter প্যারামিটার walk forward optimize টিউন", [{"type": "navigate", "tab": "tune", "label": "Optimizer খুলুন"}]),
-    _m("ai", "এআই অ্যাডভাইজার", "AI Advisor", "Strategy", "TRAIN-ডেটায় নির্বাচন, TEST-ডেটায় যাচাই: Q-স্কোর, DSR, Monte-Carlo ও প্রমোশন-গেট।",
-       ["AI বিশ্লেষণ চালান", "শর্ত-বক্স (ড্রডাউন সীমা, স্থির/বন্ধ নিয়ম)", "Promotion Gate", "প্রোফাইল (Safe / Balanced / Aggressive)", "সুপারিশ প্রয়োগ"],
-       ["১. আগে Algo Builder-এ একটি Case ঠিক করুন।", "২. AI Advisor-এ শর্ত লিখুন (যেমন: ড্রডাউন ৮%-এর মধ্যে, ব্রেকইভেন অপরিবর্তিত)।", "৩. বিশ্লেষণ চালান এবং Promotion Gate দেখুন।", "৪. VERIFIED/SANDBOX হলে প্রোফাইল প্রয়োগ করে পেপার-ট্রেডে যাচাই করুন।"],
-       ["স্কোর ৬৫-তে আটকে: Deflated Sharpe ০.৯০-এর নিচে; বেশি সেটিং চেষ্টার ফলে ভাগ্য বাদ দেওয়া যায়নি।", "REJECTED: OOS বা ২× স্লিপেজে নেট ঋণাত্মক; এজ পুনর্বিবেচনা করুন।"],
-       "ai advisor অ্যাডভাইজার এআই সাজেশন suggest optimize improve উন্নতি dsr promotion gate verified sandbox rejected recommend সুপারিশ", [{"type": "navigate", "tab": "ai", "label": "AI Advisor খুলুন"}]),
     _m("paper", "পেপার ট্রেডিং", "Paper Trading", "Strategy", "ভার্চুয়াল ট্রেডিং (ম্যানুয়াল ও অ্যালগো)। আসল ব্রোকার-অর্ডার কখনও যায় না।",
        ["অর্ডার-টিকেট", "পজিশন ও P&L", "জার্নাল", "রিস্ক-সেটিং", "সাইকোলজি/টিল্ট স্ট্রিপ"],
        ["১. Paper Trading খুলে মূলধন নির্ধারণ করুন।", "২. অর্ডার-টিকেটে সিম্বল, পরিমাণ, SL ও টার্গেট দিন।", "৩. জার্নালে প্রতিটি ট্রেডের কারণ লিখুন।", "৪. টিল্ট স্ট্রিপের কুলডাউন-সতর্কতা মানুন।"],
@@ -187,6 +184,34 @@ def _ai_patch_ok(p):
     return isinstance(v, (int, float, str, bool)) or v is None
 
 
+def _ai_order_ok(p):
+    """অর্ডার-প্রস্তাব যাচাই (কার্যকর নয়): সিম্বল, দিক, পূর্ণসংখ্যা পরিমাণ, ধরন, সসীম ধনাত্মক দাম। অবৈধ হলে None"""
+    if not isinstance(p, dict):
+        return None
+    sym = str(p.get("sym") or "").upper().strip()
+    if not re.fullmatch(r"[A-Z0-9&^.\-]{1,20}", sym) or p.get("side") not in ("BUY", "SELL"):
+        return None
+    q = p.get("qty")
+    if isinstance(q, bool) or not isinstance(q, (int, float)) or q != int(q) or not 1 <= q <= 10000000:
+        return None
+    ot, prod = p.get("otype", "MARKET"), p.get("product", "MIS")
+    if ot not in AI_ORDER_TYPES or prod not in ("MIS", "CNC"):
+        return None
+    o = {"sym": sym, "side": p["side"], "qty": int(q), "otype": ot, "product": prod, "mode": "paper"}
+    for k in ("price", "trigger", "sl", "target"):
+        v = p.get(k)
+        if v in (None, "", 0):
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            return None
+        o[k] = float(v)
+    if ot in ("LIMIT", "SL") and "price" not in o or ot in ("SL", "SL-M") and "trigger" not in o:
+        return None
+    o["warnings"] = [str(w)[:200] for w in (p.get("warnings") or [])][:6]
+    o["reference_ltp"] = float(p["reference_ltp"]) if isinstance(p.get("reference_ltp"), (int, float)) and not isinstance(p.get("reference_ltp"), bool) and math.isfinite(p["reference_ltp"]) else None
+    return o
+
+
 def build_ui_actions(intent, active_tab, payload=None):
     """AI-র অনুরোধ → যাচাই-করা UI-অ্যাকশন তালিকা। শুধু navigate/open_stock/apply_settings/run_job/load_case। অর্ডার-সম্পর্কিত কিছু নেই।
     intent: 'navigate:<tab>' | 'open_stock' | 'apply_settings' | 'run_job' | 'load_case' | 'guide' (active_tab-এর default_actions)"""
@@ -195,10 +220,15 @@ def build_ui_actions(intent, active_tab, payload=None):
     kind, _, arg = intent.partition(":")
     out = []
     if kind in ("navigate", "guide"):
-        tab = arg or payload.get("tab") or active_tab
+        tab, _, sub = (arg or payload.get("tab") or active_tab or "").partition(":")
+        if tab == "ai":                                     # পুরনো নাম: অ্যাডভাইজার এখন GB AI-র উপ-ট্যাব
+            tab, sub = "sai", "advisor"
         if tab in AI_TABS:
             e = next(x for x in AI_MANUAL if x["id"] == tab)
-            out.append({"type": "navigate", "tab": tab, "highlight": payload.get("highlight") or "", "label": payload.get("label") or "%s খুলুন" % e["title_en"]})
+            act = {"type": "navigate", "tab": tab, "highlight": payload.get("highlight") or "", "label": payload.get("label") or "%s খুলুন" % e["title_en"]}
+            if tab == "sai" and sub in ("advisor", "chat"):
+                act["sub"] = sub
+            out.append(act)
     elif kind == "open_stock":
         sym = str(arg or payload.get("sym") or "").upper().strip()
         if re.fullmatch(r"[A-Z0-9&^.\-]{1,20}", sym):
@@ -211,6 +241,10 @@ def build_ui_actions(intent, active_tab, payload=None):
         k = arg or payload.get("kind")
         if k in AI_JOB_KINDS:
             out.append({"type": "run_job", "kind": k, "label": payload.get("label") or {"run": "ব্যাকটেস্ট চালান", "advise_v4": "AI Advisor চালান", "stress": "স্ট্রেস-টেস্ট চালান", "portfolio": "পোর্টফোলিও চালান"}[k]})
+    elif kind == "propose_order":
+        o = _ai_order_ok(payload)
+        if o:
+            out.append({"type": "propose_order", "order": o, "label": "%s %s × %d — অর্ডার পর্যালোচনা" % (o["side"], o["sym"], o["qty"])})
     elif kind == "load_case":
         c = payload.get("case")
         if isinstance(c, dict):
