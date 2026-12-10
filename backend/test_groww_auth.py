@@ -119,3 +119,40 @@ class Tests(unittest.TestCase):
             req.return_value=[]
             with self.assertRaisesRegex(NeoError,"invalid_token_exchange_response"):
                 exchange(Mock(),"fixture-key","totp","012345")
+
+
+    def test_saved_groww_connection_uses_cached_token_without_new_totp(self):
+        from gb_backend.workspace import shared
+        profile={"access_token":"fixture-key","totp_secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"}
+        report={"account_ucc_matched":True,"complete":True,"reports":{}}
+        with patch.object(shared,"groww_exchange") as exchange_token, \
+             patch.object(shared,"groww_reports",return_value=report) as reports, \
+             patch.object(shared,"attach_groww_quotes",side_effect=lambda s,t,r:r):
+            result,access,expiry=shared.groww_saved_fetch_once(profile,"TEST","fixture-issued")
+            exchange_token.assert_not_called()
+            self.assertEqual(reports.call_args.args[1:],("fixture-issued","TEST"))
+            self.assertIs(result,report)
+            self.assertEqual(access,"fixture-issued")
+            self.assertIsNone(expiry)
+            exchange_token.return_value=("fresh-issued","2026-12-03T06:00:00+05:30")
+            result,access,expiry=shared.groww_saved_fetch_once(profile,"TEST")
+            exchange_token.assert_called_once()
+            self.assertEqual(reports.call_args.args[1:],("fresh-issued","TEST"))
+            self.assertEqual(access,"fresh-issued")
+
+    def test_encrypted_broker_profile_is_scoped_and_invalid_seed_not_reused(self):
+        from broker_vault import encrypt_profile,decrypt_profile,scope
+        from credential_vault import seal
+        from uuid import uuid4
+        owner,account=uuid4(),uuid4()
+        key=b"x"*32
+        seed="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        for provider,mobile,mpin in (("groww","",""),("kotak","+919000000000","654321")):
+            blob=encrypt_profile(key,owner,account,provider,"fixture-key",seed,mobile,mpin)
+            self.assertNotIn(seed.encode(),blob)
+            self.assertEqual(decrypt_profile(key,owner,account,provider,blob)["totp_secret"],seed)
+            with self.assertRaises(ValueError):decrypt_profile(key,uuid4(),account,provider,blob)
+            record=decrypt_profile(key,owner,account,provider,blob)
+            record["totp_secret"]="not-a-valid-seed"
+            forged=seal(key,scope(owner,account,provider),record)
+            with self.assertRaises(ValueError):decrypt_profile(key,owner,account,provider,forged)
