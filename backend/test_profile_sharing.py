@@ -2,6 +2,7 @@
 import io
 import unittest
 from alembic import command
+from alembic.script import ScriptDirectory
 from pg_migrate import config_for,HEADS
 
 
@@ -14,7 +15,8 @@ class ProfileSharingTests(unittest.TestCase):
         cls.sharing=cls.sql[cls.sql.index("CREATE TABLE gb_private.profile_share_settings"):]
 
     def test_scope_and_default_deny(self):
-        self.assertEqual(HEADS["core"],"core_068")
+        revisions=ScriptDirectory.from_config(config_for("core")).iterate_revisions(HEADS["core"],"base")
+        self.assertIn("core_068",{r.revision for r in revisions})
         for table in ("profile_share_settings","profile_share_grants"):
             self.assertIn("ALTER TABLE gb_private."+table+" FORCE ROW LEVEL SECURITY",self.sharing)
             self.assertIn("GRANT SELECT ON gb_private."+table+" TO gb_core_runtime",self.sharing)

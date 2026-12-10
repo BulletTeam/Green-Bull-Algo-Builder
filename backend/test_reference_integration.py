@@ -71,3 +71,130 @@ class ReferenceAdminBoundaryTests(unittest.TestCase):
             read.assert_called_once_with(auth.market_reader)
 
 if __name__=='__main__': unittest.main()
+
+
+class SchedulerControlTests(unittest.TestCase):
+    def test_pause_and_resume_reuse_the_canonical_scheduler_lease(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from gb_backend.database.market_inspector import scheduler_control,scheduler_status
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            retained=[]
+            def launch(args,**kwargs):
+                self.assertEqual(Path(args[1]).name,"central_sync.py")
+                self.assertEqual(args[2:],["loop"])
+                self.assertEqual(kwargs["env"]["GB_HOME"],str(home))
+                retained.append(os.dup(kwargs["pass_fds"][0]))
+                return Mock()
+            try:
+                with patch("gb_backend.database.market_inspector.shutil.disk_usage",
+                           return_value=SimpleNamespace(free=9_000_000_000)),patch(
+                           "gb_backend.database.market_inspector.subprocess.Popen",side_effect=launch) as start:
+                    self.assertEqual(scheduler_status(home)["state"],"idle")
+                    self.assertEqual(scheduler_control(home,"start")["result"],"start_requested")
+                    self.assertEqual(scheduler_status(home)["state"],"starting")
+                    self.assertEqual(scheduler_control(home,"start")["result"],"already_requested")
+                    self.assertEqual(scheduler_control(home,"pause")["result"],"pause_requested")
+                    self.assertEqual(scheduler_status(home)["state"],"paused")
+                    with self.assertRaisesRegex(ValueError,"resume_required"):
+                        scheduler_control(home,"start")
+                    self.assertEqual(scheduler_control(home,"resume")["result"],"resume_requested")
+                    self.assertFalse((home/".central_sync.pause").exists())
+                    start.assert_called_once()
+            finally:
+                for fd in retained:os.close(fd)
+            self.assertEqual(scheduler_status(home)["state"],"idle")
+
+    def test_failed_resume_keeps_pause_and_never_bypasses_archive_guard(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gb_backend.database.market_inspector import scheduler_control,scheduler_status
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            flag=home/".central_sync.pause"
+            scheduler_control(home,"pause")
+            (home/".pg_archive_sync.enabled").touch()
+            (home/".pg_archive_sync.pause").touch()
+            with patch("gb_backend.database.market_inspector.subprocess.Popen") as start:
+                with self.assertRaisesRegex(ValueError,"archive_paused"):
+                    scheduler_control(home,"resume")
+                self.assertTrue(flag.exists())
+                self.assertTrue(scheduler_status(home)["archive_paused"])
+                (home/".pg_archive_sync.pause").unlink()
+                with patch("gb_backend.database.market_inspector.shutil.disk_usage",
+                           return_value=SimpleNamespace(free=1_000_000_000)), self.assertRaisesRegex(ValueError,"low_storage"):
+                    scheduler_control(home,"resume")
+                start.assert_not_called()
+            (home/".pg_archive_sync.enabled").unlink()
+            with patch("gb_backend.database.market_inspector.shutil.disk_usage",
+                       return_value=SimpleNamespace(free=9_000_000_000)),patch(
+                       "gb_backend.database.market_inspector.subprocess.Popen",side_effect=OSError("internal detail")):
+                with self.assertRaisesRegex(ValueError,"scheduler_start_unavailable"):
+                    scheduler_control(home,"resume")
+                self.assertTrue(flag.exists())
+
+    def test_pause_acceptance_survives_an_unavailable_follow_up_observation(self):
+        from unittest.mock import patch
+        from gb_backend.database.market_inspector import scheduler_control
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "gb_backend.database.market_inspector._observed_sync_status",
+                side_effect=[{"state":"idle"},OSError("observation lost")]):
+            result=scheduler_control(Path(tmp),"pause")
+            self.assertTrue((Path(tmp)/".central_sync.pause").is_file())
+            self.assertEqual(result["result"],"pause_requested")
+            self.assertEqual(result["status"]["state"],"unavailable")
+
+    def test_symlink_sentinel_fails_closed_and_cannot_be_removed_or_written(self):
+        from unittest.mock import patch
+        from gb_backend.database.market_inspector import scheduler_control,scheduler_status
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            foreign=home/"outside-control"
+            foreign.write_text("untouched")
+            (home/".central_sync.pause").symlink_to(foreign)
+            self.assertEqual(scheduler_status(home)["state"],"unavailable")
+            with patch("gb_backend.database.market_inspector.subprocess.Popen") as start:
+                for action in ("start","pause","resume"):
+                    with self.assertRaisesRegex(ValueError,"scheduler_state_unavailable"):
+                        scheduler_control(home,action)
+                start.assert_not_called()
+            self.assertEqual(foreign.read_text(),"untouched")
+
+
+class SchedulerAuditBoundaryTests(unittest.TestCase):
+    def test_unavailable_durable_intent_never_calls_controller(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from sqlalchemy.exc import OperationalError
+        from gb_backend.database.pg_market import MarketMixin
+        from desk_auth import Denied
+        auth=MarketMixin()
+        auth.mutate=lambda:nullcontext(object())
+        auth.principal=Mock(return_value={"role":"owner","uid":uuid4()})
+        auth.audit=Mock(side_effect=OperationalError("fixture",None,RuntimeError("offline")))
+        with patch("gb_backend.database.market_inspector.scheduler_control") as control:
+            with self.assertRaises(Denied) as denied:
+                auth.data_scheduler_control("fixture",{"action":"start"})
+            self.assertEqual(denied.exception.code,"scheduler_audit_unavailable")
+            control.assert_not_called()
+
+    def test_outcome_failure_preserves_the_actual_host_result(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock,patch
+        from uuid import uuid4
+        from sqlalchemy.exc import OperationalError
+        from gb_backend.database.pg_market import MarketMixin
+        auth=MarketMixin()
+        auth.mutate=lambda:nullcontext(object())
+        auth.principal=Mock(return_value={"role":"owner","uid":uuid4()})
+        auth.audit=Mock(side_effect=[None,OperationalError("fixture",None,RuntimeError("offline"))])
+        result={"result":"start_requested","status":{"state":"starting"}}
+        with patch("gb_backend.database.market_inspector.scheduler_control",return_value=result) as control:
+            response=auth.data_scheduler_control("fixture",{"action":"start"})
+        self.assertEqual(response["result"],"start_requested")
+        self.assertEqual(response["audit_state"],"request_recorded_outcome_unavailable")
+        control.assert_called_once_with(None,"start")
+        self.assertEqual(auth.audit.call_args_list[0].args[3],response["request_id"]+":start")
