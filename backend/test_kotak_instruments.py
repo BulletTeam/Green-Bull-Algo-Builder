@@ -1,5 +1,6 @@
 import datetime as dt
 import unittest
+import kotak_instruments as kotak
 from kotak_instruments import parse,lookup,select_link,master_link,download
 from kotak_readonly import NeoError
 from unittest.mock import MagicMock
@@ -65,3 +66,77 @@ class Tests(unittest.TestCase):
         result["token"]="changed"
         self.assertEqual(lookup(rows,"nse_fo","TESTCE")["token"],"123")
         with self.assertRaises(NeoError):parse(header+option,"bse_fo")
+
+
+class KotakIndexOptionTests(unittest.TestCase):
+    expiry=dt.date(2026,12,10)
+    fields=b"pSymbol,pExchSeg,pTrdSymbol,pSymbolName,pInstType,pOptionType,pExpiryDate,dStrikePrice;,lLotSize,lFreezeQty,dTickSize,lPrecision\n"
+    canonical=dict(exchange="NSE",segment="FNO",underlying_symbol="NIFTY",
+                   expiry="2026-12-10",strike="25000.00",option_type="CE",lot_size=65)
+
+    def line(self,**changes):
+        expiry_seconds=int(dt.datetime.combine(self.expiry,dt.time(),dt.timezone.utc).timestamp())
+        row=dict(token="321",segment="nse_fo",symbol="TEST-NATIVE-OPTION",underlying="NIFTY",
+                 kind="OPTIDX",side="CE",expiry=expiry_seconds,strike="2500000",
+                 lot="65",freeze="1800",tick="5",precision="2")
+        return (",".join(str(v) for v in {**row,**changes}.values())+"\n").encode()
+
+    def resolve(self,raw,*,today=DAY,source=None,canonical=None):
+        rows=parse(self.fields+raw,"nse_fo")
+        meta=dict(segment="nse_fo",master_day=DAY.isoformat(),same_day=True,rows=len(rows),sha256="a"*64)
+        return kotak.resolve_index_option(rows,{**meta,**(source or {})},
+            {**self.canonical,**(canonical or {})},today)
+
+    def test_matches_exact_contract_from_same_day_and_keeps_tick_unverified(self):
+        raw=self.line()+self.line(token="322",symbol="OTHER-STRIKE",strike="2505000")
+        out=self.resolve(raw)
+        self.assertEqual((out["instrument_key"],out["trading_symbol"],out["freeze_quantity"]),
+                         ("321","TEST-NATIVE-OPTION",1800))
+        self.assertEqual((out["broker_tick_raw"],out["broker_price_precision"]),("5",2))
+        self.assertNotIn("tick_size",out)
+        self.assertFalse(out["execution_eligible"])
+        self.assertFalse(out["live_orders_enabled"])
+
+    def test_duplicate_and_nearby_contracts_cannot_substitute(self):
+        for raw in (self.line(side="PE"),self.line(underlying="BANKNIFTY"),
+                    self.line(strike="2505000"),self.line()+self.line(token="322")):
+            with self.subTest(raw=raw), self.assertRaisesRegex(NeoError,"missing_or_ambiguous_kotak_option"):
+                self.resolve(raw)
+
+    def test_wrong_lot_and_missing_freeze_or_tick_are_rejected(self):
+        for attributes,error in (({"lot":"60"},"kotak_option_lot_mismatch"),
+                                 ({"freeze":"0"},"invalid_kotak_option_quantity"),
+                                 ({"freeze":"60"},"invalid_kotak_option_quantity"),
+                                 ({"tick":"NaN"},"invalid_kotak_option_value"),
+                                 ({"precision":""},"unverified_kotak_option_tick"),
+                                 ({"expiry":"2026-12-10"},"unverified_kotak_option_expiry")):
+            with self.subTest(attributes=attributes), self.assertRaisesRegex(NeoError,error):
+                self.resolve(self.line(**attributes))
+
+    def test_stale_and_expired_master_rejected_even_with_exact_symbol(self):
+        with self.assertRaisesRegex(NeoError,"unverified_kotak_option_master"):
+            self.resolve(self.line(),today=DAY+dt.timedelta(days=1))
+        with self.assertRaisesRegex(NeoError,"unverified_kotak_option_master"):
+            self.resolve(self.line(),source={"sha256":"unknown"})
+        with self.assertRaisesRegex(NeoError,"expired_kotak_option"):
+            self.resolve(self.line(),today=self.expiry+dt.timedelta(days=1))
+
+    def test_nse_option_tick_requires_sourced_contract_and_exact_grid(self):
+        reviewed=dt.date(2026,12,8)
+        identity=self.resolve(self.line(),today=reviewed,source={"master_day":reviewed.isoformat()})
+        checked=kotak.verify_nse_index_option_tick(identity,reviewed,limit_price="100.05")
+        self.assertTrue(checked["tick_size_verified"])
+        self.assertEqual(checked["tick_size"],"0.05")
+        self.assertIn("nseindia.com",checked["tick_source"])
+        self.assertFalse(checked["execution_eligible"])
+        self.assertFalse(checked["live_orders_enabled"])
+        self.assertNotIn("tick_size",identity)
+        with self.assertRaisesRegex(NeoError,"kotak_limit_off_tick"):
+            kotak.verify_nse_index_option_tick(identity,reviewed,limit_price="100.03")
+        for field,val in (("broker_tick_raw","0.05"),("broker_price_precision",3),("exchange","BSE"),
+                          ("underlying_symbol","UNKNOWN"),("master_day","2026-12-07")):
+            with self.subTest(field=field),self.assertRaises(NeoError):
+                kotak.verify_nse_index_option_tick(dict(identity,**{field:val}),reviewed)
+        future=reviewed+dt.timedelta(days=4)
+        with self.assertRaisesRegex(NeoError,"nse_option_tick_review_stale"):
+            kotak.verify_nse_index_option_tick(dict(identity,master_day=future.isoformat()),future)

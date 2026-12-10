@@ -6,6 +6,7 @@ import io
 import json
 import re
 import time
+from decimal import Decimal
 from urllib.parse import urlsplit
 from kotak_readonly import base_url,request,secret,NeoError
 
@@ -63,6 +64,12 @@ def parse(raw,segment):
             item={"segment":segment,"token":token,"trading_symbol":symbol}
             for col,out in (("pISIN","isin"),("lLotSize","lot_raw"),("lExpiryDate","expiry_raw"),("pOptionType","option_type"),("dTickSize","tick_raw"),("lFreezeQty","freeze_raw"),("dStrikePrice","strike_raw")):
                 if col in row:item[out]=row[col]
+            if segment.endswith("_fo"):
+                for col,out in (("pSymbolName","underlying_raw"),("pInstType","instrument_type"),
+                                ("pExpiryDate","expiry_epoch_raw"),("dStrikePrice;","strike_paise_raw"),
+                                ("lFreezeQty","freeze_raw"),("dTickSize","tick_raw"),
+                                ("lPrecision","precision_raw")):
+                    if col in row:item[out]=row[col]
             found[key]=item
         if not found:raise NeoError("empty_master")
         return found
@@ -73,6 +80,119 @@ def lookup(rows,segment,symbol):
     matches=[item for (ex,_),item in rows.items() if ex==segment and item["trading_symbol"]==symbol]
     if len(matches)!=1:raise NeoError("missing_or_ambiguous_symbol")
     return dict(matches[0])
+
+
+def _positive_master_decimal(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,8})?",value):
+        raise NeoError("invalid_kotak_option_value")
+    exact=Decimal(value)
+    if exact<=0:raise NeoError("invalid_kotak_option_value")
+    return exact
+
+
+def _positive_master_quantity(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,9}",value) or int(value)<=0:
+        raise NeoError("invalid_kotak_option_quantity")
+    return int(value)
+
+
+def resolve_index_option(rows,source,canonical,today):
+    """Exact same-day Kotak option identity and quantity evidence, not a send permit.
+
+    The official SDK uses UTC epoch seconds in F&O pExpiryDate and scales
+    dStrikePrice; by 100. Keep the broker tick and precision raw until price
+    increment units are independently verified. Do not substitute a data token.
+    """
+    if type(today) is not dt.date or not isinstance(canonical,dict):
+        raise NeoError("invalid_kotak_option_scope")
+    exchange=canonical.get("exchange")
+    underlying=canonical.get("underlying_symbol")
+    side=canonical.get("option_type")
+    if (exchange not in ("NSE","BSE") or canonical.get("segment")!="FNO" or side not in ("CE","PE")
+            or not isinstance(underlying,str) or not re.fullmatch(r"[A-Z][A-Z0-9]{0,31}",underlying)):
+        raise NeoError("invalid_kotak_option_scope")
+    expiry=canonical.get("expiry")
+    try:
+        if not isinstance(expiry,str) or dt.date.fromisoformat(expiry).isoformat()!=expiry:
+            raise ValueError()
+    except ValueError:raise NeoError("invalid_kotak_option_scope") from None
+    if expiry<today.isoformat():raise NeoError("expired_kotak_option")
+    strike=_positive_master_decimal(canonical.get("strike"))
+    lot=canonical.get("lot_size")
+    if type(lot) is not int or not 1<=lot<=999999999:raise NeoError("invalid_kotak_option_scope")
+    segment=exchange.lower()+"_fo"
+    if (not isinstance(rows,dict) or not isinstance(source,dict) or source.get("segment")!=segment
+            or source.get("master_day")!=today.isoformat() or source.get("same_day") is not True
+            or type(source.get("rows")) is not int or source["rows"]!=len(rows)
+            or not isinstance(source.get("sha256"),str) or not re.fullmatch(r"[0-9a-f]{64}",source["sha256"])):
+        raise NeoError("unverified_kotak_option_master")
+    matches=[]
+    for item in rows.values():
+        if (item.get("segment")!=segment or item.get("instrument_type")!="OPTIDX"
+                or item.get("underlying_raw")!=underlying or item.get("option_type")!=side):continue
+        epoch=item.get("expiry_epoch_raw")
+        if not isinstance(epoch,str) or not re.fullmatch(r"[0-9]{9,10}",epoch):
+            raise NeoError("unverified_kotak_option_expiry")
+        if dt.datetime.fromtimestamp(int(epoch),dt.timezone.utc).date().isoformat()!=expiry:
+            continue
+        raw_strike=_positive_master_decimal(item.get("strike_paise_raw"))
+        if raw_strike!=raw_strike.to_integral_value():
+            raise NeoError("unverified_kotak_option_strike")
+        if raw_strike==strike*100:matches.append(item)
+    if len(matches)!=1:raise NeoError("missing_or_ambiguous_kotak_option")
+    item=matches[0]
+    if _positive_master_quantity(item.get("lot_raw"))!=lot:raise NeoError("kotak_option_lot_mismatch")
+    freeze=_positive_master_quantity(item.get("freeze_raw"))
+    if freeze<lot:raise NeoError("invalid_kotak_option_quantity")
+    _positive_master_decimal(item.get("tick_raw"))
+    precision=item.get("precision_raw")
+    if not isinstance(precision,str) or not re.fullmatch(r"[0-8]",precision):
+        raise NeoError("unverified_kotak_option_tick")
+    return dict(provider="kotak",exchange=exchange,segment="FNO",underlying_symbol=underlying,
+                expiry=expiry,strike=format(strike,"f"),option_type=side,lot_size=lot,freeze_quantity=freeze,
+                instrument_key=item["token"],trading_symbol=item["trading_symbol"],
+                broker_tick_raw=item["tick_raw"],broker_price_precision=int(precision),
+                master_day=source["master_day"],master_sha256=source["sha256"],
+                execution_eligible=False,live_orders_enabled=False)
+
+
+# Reviewed against the exchange's index-option Price Steps sections. The
+# local review window is not an NSE effective-date or expiry assertion.
+_NSE_TICK_REVIEW=dt.date(2026,12,8)
+_NSE_INDEX_OPTION_TICK_SOURCES={
+    "NIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-nifty50",
+    "BANKNIFTY":"https://betanseapi.nseindia.com/static/products-services/equity-derivatives-banknifty",
+}
+
+
+def verify_nse_index_option_tick(mapping,today,*,limit_price=None):
+    """Verify an exact same-day NSE NIFTY/BANKNIFTY option grid, never round a price."""
+    if type(today) is not dt.date or not 0<=(today-_NSE_TICK_REVIEW).days<=3:
+        raise NeoError("nse_option_tick_review_stale")
+    if (not isinstance(mapping,dict) or mapping.get("provider")!="kotak"
+            or mapping.get("exchange")!="NSE" or mapping.get("segment")!="FNO"
+            or mapping.get("option_type") not in ("CE","PE")
+            or mapping.get("underlying_symbol") not in _NSE_INDEX_OPTION_TICK_SOURCES
+            or mapping.get("master_day")!=today.isoformat()
+            or mapping.get("execution_eligible") is not False):
+        raise NeoError("nse_option_tick_scope_unverified")
+    try:
+        expiry=dt.date.fromisoformat(mapping["expiry"])
+        if expiry.isoformat()!=mapping["expiry"] or expiry<today:raise ValueError()
+    except (KeyError,TypeError,ValueError):
+        raise NeoError("nse_option_tick_scope_unverified") from None
+    exchange_tick=Decimal("0.05")
+    # Compare, don't infer: only the two-decimal raw broker representation
+    # agreeing exactly with the independent exchange price step is accepted.
+    if (type(mapping.get("broker_price_precision")) is not int or mapping["broker_price_precision"]!=2
+            or _positive_master_decimal(mapping.get("broker_tick_raw"))!=exchange_tick*100):
+        raise NeoError("kotak_tick_broker_exchange_mismatch")
+    if limit_price is not None and _positive_master_decimal(limit_price)%exchange_tick:
+        raise NeoError("kotak_limit_off_tick")
+    return dict(mapping,tick_size="0.05",tick_size_verified=True,
+                tick_source=_NSE_INDEX_OPTION_TICK_SOURCES[mapping["underlying_symbol"]],
+                tick_reviewed=_NSE_TICK_REVIEW.isoformat(),
+                execution_eligible=False,live_orders_enabled=False)
 
 def download(session,url):
     # Validate the public file URL even when called directly, not just by fetch.
