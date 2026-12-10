@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta
 import gzip
 import json
-import sqlite3
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -62,9 +62,10 @@ class YahooArchiveTests(unittest.TestCase):
         index=datetime.combine(day,datetime.min.time(),equity.IST)
         frame=Mock(empty=False)
         frame.iterrows.return_value=[(index,{"Open":100,"High":104,"Low":98,"Close":102,"Volume":23})]
-        con=sqlite3.connect(":memory:")
+        home=self.enterContext(TemporaryDirectory())
+        with patch.object(equity,"HOME",Path(home)):
+            con=equity.connect()
         self.addCleanup(con.close)
-        con.executescript(equity.SCHEMA)
         con.execute("INSERT INTO universe VALUES (?,?,?,?,?,?,?,?)",
                     (self.source["isin"],self.source["symbol"],None,"EQ",None,1,today.isoformat(),"{}"))
         pool=Mock()
