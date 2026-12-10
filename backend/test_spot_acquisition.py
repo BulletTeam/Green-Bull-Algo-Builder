@@ -59,3 +59,20 @@ class SpotAcquisitionTests(unittest.TestCase):
             self.assertEqual([x.args[4] for x in record.call_args_list],[False,True])
             self.assertEqual([x.args[6] for x in record.call_args_list],['source_empty','source_empty'])
             publish.assert_not_called()
+
+
+    def test_scoped_upstox_portfolio_rechecks_profile(self):
+        from uuid import uuid4
+        from kotak_readonly import NeoError
+        profile=dict(status="success",data=dict(user_id="TEST",is_active=True,broker="UPSTOX"))
+        from test_kotak_readonly import Response
+        session=Mock()
+        session.request.side_effect=[Response(profile)]+[Response(dict(status="success",data=[]))]*4+[Response(dict(status="success",data={"equity":{"available_margin":100}})),Response(profile)]
+        out=upstox.account_snapshot(session,uuid4(),uuid4(),"TEST","fixture")
+        self.assertTrue(out["complete"])
+        self.assertFalse(out["execution_eligible"])
+        self.assertEqual(out["reports"]["limits"]["data"]["equity"]["available_margin"],"100")
+        self.assertTrue(all(c.args[0]=="GET" for c in session.request.call_args_list))
+        with patch.object(upstox,"_session_obj") as transport:
+            with self.assertRaises(upstox.SpotFetchError):upstox.get("https://evil.example/")
+            transport.assert_not_called()

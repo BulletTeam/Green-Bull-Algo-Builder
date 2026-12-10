@@ -97,3 +97,18 @@ class Tests(unittest.TestCase):
         self.now=TTL
         self.s.discard(owner=self.owner)
         self.assertFalse(self.s.claim_expired_auto(self.owner,self.account,self.envelope))
+
+
+    def test_unauthorized_take_does_not_revoke_owner_or_mutate_headers(self):
+        self.put()
+        self.now=COOLDOWN
+        with self.assertRaisesRegex(Denied,"kotak_session_required"):
+            self.s.take(self.token,self.account,uuid.uuid4(),self.envelope)
+        entry=self.take()
+        entry.headers["Auth"]="changed"
+        self.now+=COOLDOWN
+        fresh=self.take()
+        self.assertEqual(fresh.headers["Auth"],"fixture")
+        self.assertTrue(self.s.valid(self.token,self.account,entry))
+        self.s.discard(owner=self.owner)
+        self.assertFalse(self.s.valid(self.token,self.account,entry))
