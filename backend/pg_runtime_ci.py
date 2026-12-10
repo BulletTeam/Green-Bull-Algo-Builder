@@ -1793,6 +1793,8 @@ def main():
         exercise_universe_snapshot(pools,Path(tmp.name))
         from legacy_history_ci import exercise_coordinated_import
         exercise_coordinated_import(pools,Path(tmp.name))
+        from test_notification_delivery import exercise_delivery
+        exercise_delivery(pools,directory)
         # All suites above have stopped writing. Use the same backup CLI code
         # and PostgreSQL major-version clients on the disposable cluster.
         from gb_backend.database import pg_backup
