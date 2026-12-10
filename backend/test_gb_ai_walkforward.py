@@ -58,6 +58,41 @@ class Tests(unittest.TestCase):
                 self.assertEqual((excess > 0) - (excess < 0),
                                  {'ahead': 1, 'tied': 0, 'behind': -1}[expected])
 
+    def test_fold_source_receipts_and_embargo(self):
+        a=rows(206);b=[dict(r) for r in a]
+        b[120]["fetched_at"]="2025-01-01T18:00:00+05:30"
+        x,y=walkforward(a),walkforward(b)
+        first,changed=x["folds"][0],y["folds"][0]
+        self.assertEqual(first["train_observation_sha256"],changed["train_observation_sha256"])
+        self.assertNotEqual(first["test_observation_sha256"],changed["test_observation_sha256"])
+        self.assertLessEqual(first["train_end"],first["embargo_entry_day"])
+        self.assertEqual(first["embargo_exit_day"],first["test_entry_start"])
+        self.assertNotEqual(x["observation_sha256"],y["observation_sha256"])
+        self.assertEqual(x["metrics"]["available_periods"],31)
+        self.assertEqual(x["metrics"]["untested_periods"],13)
+
+    def test_exact_fold_input_windows_exclude_earlier_unused_rows(self):
+        from gb_ai_validation import history_digest
+        a=rows(206);folds=walkforward(a)['folds']
+        self.assertEqual(folds[0]['train_input_first_day'],a[0]['day'])
+        self.assertEqual(folds[1]['train_input_first_day'],a[30]['day'])
+        for fold in folds:
+            first=next(i for i,r in enumerate(a) if r['day']==fold['train_input_first_day'])
+            last=next(i for i,r in enumerate(a) if r['day']==fold['train_input_last_day'])
+            self.assertEqual(fold['train_input_sha256'],history_digest(a[first:last+1]))
+            self.assertLess(fold['train_input_last_day'],fold['test_entry_start'])
+            self.assertEqual(fold['test_input_last_day'],fold['test_end'])
+        changed=[dict(r) for r in a]
+        changed[0]['fetched_at']='2020-01-01T18:00:00+05:30'
+        other=walkforward(changed)['folds']
+        self.assertNotEqual(folds[0]['train_input_sha256'],other[0]['train_input_sha256'])
+        self.assertEqual(folds[1]['train_input_sha256'],other[1]['train_input_sha256'])
+        self.assertEqual(folds[1]['threshold'],other[1]['threshold'])
+
+    def test_invalid_numeric_history_and_container(self):
+        for invalid in (None,{},[dict(rows(1)[0],open="1e-21",high="1e-21",low="1e-21",close="1e-21")]):
+            with self.assertRaises(ValueError):walkforward(invalid)
+
     def test_bad_history(self):
         a=rows(146);a[120]['day']=a[119]['day']
         with self.assertRaises(ValueError):walkforward(a)
