@@ -341,3 +341,27 @@ assert.throws(()=>sheet({...result,lineage:{A1:[null]}},{A1:{}}));
 """
         result=subprocess.run([node,"-e",code,str(src)],capture_output=True,text=True,check=False)
         self.assertEqual(result.returncode,0,result.stderr)
+
+class WorkspaceScenarioBoundaryTests(TestCase):
+    def test_context_tickets_bind_scenario_selection_and_signed_modeled_legs(self):
+        from uuid import uuid4
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        owner,lid,first,second=(str(uuid4()) for _ in range(4))
+        leg=dict(expiry="2026-12-31",option_type="CE",strike="26000",quantity=130,side="SELL",entry="100",iv_pct="20",exchange_token="20")
+        draft=dict(underlying="NIFTY",spot="26100",valuation_day="2026-12-01",rate_pct="7",
+                   legs=[leg,dict(leg,option_type="PE",side="BUY",quantity=65,exchange_token="21")])
+        panels=[dict(id=pid,tool=tool,wide=False,note="") for pid,tool in ((first,"payoff"),(second,"greeks"))]
+        state=dict(active=lid,labs=[dict(id=lid,name="Options",kind="options",members=[],strategy=None,draft=draft,panels=panels)])
+        def snapshot(version):
+            return context_snapshot(state,owner_id=owner,lab_id=lid,revision=1,timeframe="1d",
+                                    as_of="2026-12-01T10:00:00+05:30",scenario_version=version)
+        a,b=(snapshot(x*64) for x in ("a","b"))
+        self.assertEqual(len(a["subscriptions"]),1)
+        self.assertEqual(a["panels"][first]["scope"]["selection"],a["panels"][second]["scope"]["selection"])
+        self.assertFalse(accepts_context_result(b,first,a["panels"][first]["ticket"]))
+        self.assertTrue(accepts_context_result(b,first,b["panels"][first]["ticket"]))
+        observed=model(a["panels"][first]["scope"]["selection"]["draft"])
+        self.assertEqual([x["signed_units"] for x in observed["legs"]],[-130,65])
+        self.assertFalse(observed["execution_eligible"])
+        self.assertFalse(observed["quotes_available"])
+        self.assertEqual(observed["contract_evidence"]["catalog_state"],"missing")

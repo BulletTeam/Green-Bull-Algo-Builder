@@ -133,6 +133,27 @@ class PositionBookValidationTests(TestCase):
         with self.assertRaises(ValueError):interval_coverage(["2025-01-02","2025-01-01"])
 
 
+    def test_pinned_book_quantities_are_detached_when_master_changes(self):
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        owner,lid,follow,pin=(str(uuid4()) for _ in range(4))
+        selection=[member("A")]
+        baseline=book(position("A","2.000001","100.50"))
+        layouts=dict(active=lid,labs=[dict(id=lid,name="Positions",kind="portfolio",members=selection,
+            strategy=None,book=deepcopy(baseline),panels=[
+                dict(id=follow,tool="allocation",wide=False,note=""),
+                dict(id=pin,tool="performance",wide=False,note="",
+                     context=dict(members=selection,strategy=None,book=deepcopy(baseline)))])])
+        settings=dict(owner_id=owner,lab_id=lid,timeframe="1d")
+        a=context_snapshot(layouts,revision=4,**settings)
+        layouts["labs"][0]["book"]["positions"][0]["quantity"]="4.125001"
+        b=context_snapshot(layouts,revision=5,**settings)
+        get=lambda snap, panel:snap["panels"][panel]["scope"]["selection"]["book"]["positions"][0]["quantity"]
+        self.assertEqual(get(b,follow),"4.125001")
+        self.assertEqual(get(a,follow),get(b,pin))
+        self.assertEqual(get(b,pin),"2.000001")
+        self.assertFalse(accepts_context_result(b,pin,a["panels"][pin]["ticket"]))
+        self.assertFalse(b["execution_eligible"])
+
 class ResearchBookBrowserChecks(TestCase):
     def test_decimal_inputs_and_missing_observations(self):
         import subprocess,shutil
