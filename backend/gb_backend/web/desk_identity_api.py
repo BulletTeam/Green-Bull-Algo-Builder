@@ -83,6 +83,9 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
     if operational and hasattr(auth,'notification_list'):
         post_ops['/api/workspace/notifications/list']=('notification_list',{'before'})
         post_ops['/api/workspace/notifications/mark']=('notification_mark',{'event_id','read'})
+        if hasattr(auth,'notification_delivery_claim') and hasattr(auth,'notification_delivery_receipt'):
+            post_ops['/api/workspace/notifications/delivery/claim']=('notification_delivery_claim',set())
+            post_ops['/api/workspace/notifications/delivery/receipt']=('notification_delivery_receipt',{'items'})
 
     if operational and hasattr(auth,'notice_preferences'):
         get_ops['/api/workspace/notifications/preferences']='notice_preferences'
@@ -324,6 +327,7 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
             raw = bytearray()
             # Only this authorized layout write accepts a larger bounded document.
             body_limit=32768 if path=='/api/workspace/labs/projects/save' and operational and hasattr(auth,'save_lab_project') else MAX_BODY
+            if path=='/api/workspace/notifications/delivery/receipt' and path in post_ops:body_limit=18432
             if path=='/api/workspace/labs/sheet/xlsx/import' and operational and hasattr(auth,'lab_sheet_xlsx_import'):body_limit=44000
             if path=='/api/workspace/labs/attachments/create' and operational and hasattr(auth,'create_lab_attachment'):
                 from gb_backend.database.lab_attachments import MAX_ENCODED
