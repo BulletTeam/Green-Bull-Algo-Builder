@@ -173,10 +173,84 @@ class PgIdentity(WorkspaceMixin,MarketMixin,AttachmentMixin):
             raise ValueError("invalid notification acknowledgement")
         with self.workspace(token) as (c,owner):
             row=query(c,"""UPDATE gb_private.notifications
-                SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END
+                SET read_at=CASE WHEN :read THEN COALESCE(read_at,clock_timestamp()) ELSE NULL END,
+                        acknowledged_at=CASE WHEN :read THEN COALESCE(acknowledged_at,clock_timestamp()) ELSE acknowledged_at END
                 WHERE owner_id=:u AND event_id=:id RETURNING read_at""",u=owner,id=event_id,read=read).mappings().first()
             if row is None:raise Denied("not_found")
         return dict(event_id=event_id,read_at=row["read_at"].isoformat() if row["read_at"] else None)
+
+    def notification_delivery_claim(self,token,body):
+        """Claim bounded due Android deliveries for the authenticated workspace only."""
+        with self.workspace(token) as (c,owner):
+            # One device per workspace owns the initial attempt. A different
+            # device may redeliver after lease expiry; the inbox always remains.
+            query(c,"SELECT pg_advisory_xact_lock(hashtextextended(CAST(:u AS text), 419087))",u=owner)
+            query(c,"""WITH due AS (
+                    SELECT event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity='critical' AND read_at IS NULL
+                      AND acknowledged_at IS NULL AND escalated_at IS NULL
+                      AND event_id NOT LIKE 'delivery-reminder:%'
+                      AND recorded_at<=statement_timestamp()-interval '30 minutes'
+                    ORDER BY recorded_at,event_id LIMIT 20 FOR UPDATE SKIP LOCKED
+                  ), flagged AS (
+                    UPDATE gb_private.notifications n SET escalated_at=statement_timestamp() FROM due
+                    WHERE n.owner_id=:u AND n.event_id=due.event_id RETURNING n.event_id
+                  )
+                  INSERT INTO gb_private.notifications(owner_id,event_id,category,severity,execution_mode,message)
+                    SELECT :u,'delivery-reminder:'||encode(sha256(convert_to(event_id,'UTF8')),'hex'),
+                    'system','critical','informational','An earlier critical notice is still unacknowledged. Check your private inbox.'
+                    FROM flagged ON CONFLICT DO NOTHING""",u=owner)
+            rows=query(c,"""WITH recent AS (
+                    SELECT count(*) AS attempts FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity<>'critical'
+                      AND (delivered_at>=statement_timestamp()-interval '10 minutes' OR
+                        (delivered_at IS NULL AND next_attempt_at-gb_private.notice_backoff(delivery_attempts)
+                           >=statement_timestamp()-interval '10 minutes'))
+                  ), ordinary AS (
+                    SELECT event_id FROM gb_private.notifications
+                    WHERE owner_id=:u AND severity<>'critical' AND read_at IS NULL
+                      AND delivered_at IS NULL AND delivery_attempts<8
+                      AND (next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp())
+                      AND gb_private.notice_allowed(category,severity,statement_timestamp())
+                    ORDER BY recorded_at,event_id LIMIT (SELECT greatest(0,6-attempts) FROM recent)
+                  ), due AS (
+                    SELECT event_id FROM gb_private.notifications n
+                    WHERE owner_id=:u AND read_at IS NULL AND delivered_at IS NULL
+                      AND delivery_attempts<8 AND (next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp())
+                      AND (severity='critical' OR event_id IN (SELECT event_id FROM ordinary))
+                    ORDER BY (severity='critical') DESC, recorded_at,event_id LIMIT 20 FOR UPDATE SKIP LOCKED
+                  )
+                  UPDATE gb_private.notifications n
+                  SET delivery_attempts=n.delivery_attempts+1,
+                      next_attempt_at=statement_timestamp()+gb_private.notice_backoff(n.delivery_attempts+1)
+                  FROM due WHERE n.owner_id=:u AND n.event_id=due.event_id
+                  RETURNING n.event_id,n.severity,n.delivery_attempts""",u=owner).mappings().all()
+        scope=hashlib.sha256(str(owner).encode("ascii")).hexdigest()
+        return dict(scope=scope,items=[dict(event_id=r["event_id"],severity=r["severity"],
+                    attempt=r["delivery_attempts"]) for r in rows])
+
+    def notification_delivery_receipt(self,token,body):
+        """Accept only the active claim generation, including idempotent repeats."""
+        items=body["items"]
+        if not isinstance(items,list) or not 1<=len(items)<=20:raise ValueError("invalid delivery receipt")
+        seen=set()
+        for row in items:
+            if not isinstance(row,dict) or set(row)!={"event_id","attempt"}:raise ValueError("invalid delivery receipt")
+            ident,attempt=row["event_id"],row["attempt"]
+            if (not isinstance(ident,str) or not 1<=len(ident)<=160 or "\x00" in ident or
+                ident in seen or type(attempt) is not int or not 1<=attempt<=8):
+                raise ValueError("invalid delivery receipt")
+            seen.add(ident)
+        accepted=[]
+        with self.workspace(token) as (c,owner):
+            for row in sorted(items,key=lambda item:item["event_id"]):
+                matched=query(c,"""UPDATE gb_private.notifications
+                    SET delivered_at=COALESCE(delivered_at,statement_timestamp()),next_attempt_at=NULL
+                    WHERE owner_id=:u AND event_id=:e AND delivery_attempts=:a
+                      AND (next_attempt_at IS NOT NULL OR delivered_at IS NOT NULL)
+                    RETURNING event_id""",u=owner,e=row["event_id"],a=row["attempt"]).scalar()
+                if matched is not None:accepted.append(matched)
+        return dict(accepted=accepted)
 
     NOTICE_CATEGORIES=("strategy","order","system","market")
 
