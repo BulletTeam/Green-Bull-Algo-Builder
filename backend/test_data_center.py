@@ -99,12 +99,18 @@ class Tests(unittest.TestCase):
             conn=http.client.HTTPConnection(host); conn.request(method,path,body,headers or {}); r=conn.getresponse(); result=r.status,json.loads(r.read()); conn.close(); return result
         try:
             self.assertEqual(request('GET','/other'),(200,{'legacy':True}))
-            self.assertEqual(request('GET','/api/data-center/status')[0],200)
+            self.assertEqual(request('GET','/api/data-center/status'),(403,m.dc_legacy_denial()))
             self.assertEqual(request('GET','/api/data-center/status',headers={'Host':'evil.com'})[0],403)
             self.assertEqual(request('POST','/api/data-center/control','{"action":"pause"}',{'Content-Type':'application/json','Origin':'http://evil.com'})[0],403)
             self.assertFalse((self.home/'.central_sync.pause').exists())
-            self.assertEqual(request('POST','/api/data-center/control','{"action":"pause"}',{'Content-Type':'application/json','Origin':'http://'+host})[0],200)
-            self.assertTrue((self.home/'.central_sync.pause').exists())
+            self.assertEqual(request('POST','/api/data-center/control','{"action":"pause"}',{'Content-Type':'application/json','Origin':'http://'+host}),(403,m.dc_legacy_denial()))
+            self.assertFalse((self.home/'.central_sync.pause').exists())
+            for path in ('/api/data-center/status?owner=true','/api/data-center/','/api/data-center'):
+                self.assertEqual(request('GET',path,headers={'X-Role':'owner','Authorization':'Bearer fixture'}),(403,m.dc_legacy_denial()))
+            with patch.dict(ns, {'dc_summary': lambda *_: self.fail('unauthorized summary'), 'dc_control': lambda *_: self.fail('unauthorized scheduler mutation')}):
+                self.assertEqual(request('GET','/api/data-center/status')[0],403)
+                self.assertEqual(request('POST','/api/data-center/control','{"action":"start"}',{'Content-Type':'application/json','Origin':'http://'+host})[0],403)
+            self.assertFalse((self.home/'.central_sync.pause').exists())
         finally: server.shutdown(); server.server_close(); thread.join()
 
 

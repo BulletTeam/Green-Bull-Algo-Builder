@@ -15,15 +15,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.webkit.CookieManager
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * Background delivery of Green Bull notices when the app is closed.
  *
- * A periodic JobScheduler job reads the signed-in owner's notice list from the
- * fixed loopback HTTPS desk using the existing WebView session cookie. It never
+ * A periodic JobScheduler job claims the signed-in owner's pending deliveries from the
+ * configured HTTPS desk using its existing WebView session cookie. It never
  * stores credentials, never posts message text or trading data to the lock
  * screen (generic public text only) and does nothing when not signed in, when
  * the permission is missing or when the desk is unreachable.
@@ -36,8 +39,8 @@ class NotificationService : JobService() {
         private const val PREFS = "gb_notice_state"
         private const val SEEN = "seen_ids"
         private const val MAX_SEEN = 200
-        private const val ENDPOINT = "https://127.0.0.1:8443/api/workspace/notifications/list"
-        private const val ORIGIN = "https://127.0.0.1:8443"
+        private const val SCOPE = "scope"
+        private const val MAX_REPLY = 32768
 
         fun canPost(context: Context): Boolean =
             Build.VERSION.SDK_INT < 33 ||
@@ -53,7 +56,6 @@ class NotificationService : JobService() {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val job = JobInfo.Builder(JOB_ID, ComponentName(context, NotificationService::class.java))
                 .setPeriodic(15 * 60 * 1000L)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .build()
             return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
@@ -72,20 +74,17 @@ class NotificationService : JobService() {
                 CHANNEL_CRITICAL, "Green Bull critical alerts", NotificationManager.IMPORTANCE_HIGH))
         }
 
-        /** Pure: choose which unread ids are new and cap the remembered set. */
-        fun newIds(unreadIds: List<String>, seen: List<String>): List<String> =
-            unreadIds.filter { it !in seen }
-
         fun remember(seen: List<String>, added: List<String>): List<String> =
             (seen + added).takeLast(MAX_SEEN)
     }
 
     @Volatile private var worker: Thread? = null
+    private val origin by lazy { SecureDeskActivity.origin(this) }
 
     override fun onStartJob(params: JobParameters): Boolean {
         val thread = Thread {
             try { poll() } catch (_: Exception) { /* silent: next period retries */ }
-            jobFinished(params, false)
+            if (!Thread.currentThread().isInterrupted) jobFinished(params, false)
         }
         worker = thread
         thread.start()
@@ -98,13 +97,11 @@ class NotificationService : JobService() {
     }
 
     private fun sessionCookie(): String? = try {
-        CookieManager.getInstance().getCookie("$ORIGIN/")?.takeIf { it.isNotBlank() }
+        CookieManager.getInstance().getCookie("$origin/")?.takeIf { it.isNotBlank() }
     } catch (_: Exception) { null }
 
-    private fun poll() {
-        if (!canPost(this)) return
-        val cookie = sessionCookie() ?: return           // not signed in: stay silent
-        val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
+    private fun request(action: String, cookie: String, payload: JSONObject): JSONObject? {
+        val connection = URL("$origin/api/workspace/notifications/delivery/$action").openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 10_000
@@ -112,36 +109,82 @@ class NotificationService : JobService() {
             connection.instanceFollowRedirects = false
             connection.doOutput = true
             connection.setRequestProperty("Cookie", cookie)
-            connection.setRequestProperty("Origin", ORIGIN)
+            connection.setRequestProperty("Origin", origin)
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write("{\"before\":null}".toByteArray(Charsets.UTF_8)) }
-            if (connection.responseCode != 200) return
-            val body = connection.inputStream.use { it.readBytes() }
-            if (body.size > 262144) return
-            val items = JSONObject(String(body, Charsets.UTF_8)).getJSONArray("items")
-            val unread = ArrayList<String>()
-            var critical = false
-            for (i in 0 until items.length()) {
-                val item = items.getJSONObject(i)
-                if (!item.isNull("read_at")) continue
-                val id = item.getString("event_id")
-                unread.add(id)
-                if (item.optString("severity") == "critical") critical = true
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            if (connection.responseCode != 200) return null
+            val bytes = ByteArrayOutputStream()
+            connection.inputStream.use { stream ->
+                val buf = ByteArray(2048)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    if (bytes.size() + read > MAX_REPLY) return null
+                    bytes.write(buf, 0, read)
+                }
             }
-            val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-            val seen = (prefs.getString(SEEN, "") ?: "").split('\n').filter { it.isNotEmpty() }
-            val fresh = newIds(unread, seen)
-            if (fresh.isEmpty()) return
-            // Critical risk notices are never rate-limited or suppressed.
-            post(fresh.size, critical)
-            prefs.edit().putString(SEEN, remember(seen, fresh).joinToString("\n")).apply()
+            return JSONObject(bytes.toString(Charsets.UTF_8.name()))
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun post(count: Int, critical: Boolean) {
+    private data class Claim(val id: String, val attempt: Int, val critical: Boolean) {
+        val fingerprint: String
+            get() = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun poll() {
+        if (!canPost(this)) return
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return
+        val cookie = sessionCookie() ?: return
+        val batch = request("claim", cookie, JSONObject()) ?: return
+        val scope = batch.getString("scope")
+        if (!scope.matches(Regex("[0-9a-f]{64}"))) return
+        val localScope = if (SecureDeskActivity.isVps(this)) "$origin|$scope" else scope
+        val entries = batch.getJSONArray("items")
+        if (entries.length() !in 1..20) return
+        val claims = (0 until entries.length()).map { index ->
+            val item = entries.getJSONObject(index)
+            Claim(item.getString("event_id"), item.getInt("attempt"), item.getString("severity") == "critical")
+        }
+        if (claims.any { it.id.isEmpty() || it.attempt !in 1..8 }) return
+        if (Thread.currentThread().isInterrupted || sessionCookie() != cookie) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        var seen = if (prefs.getString(SCOPE, null) == localScope) {
+            (prefs.getString(SEEN, "") ?: "").split('\n').filter { it.isNotEmpty() }
+        } else emptyList()
+        val accepted = JSONArray()
+        // Each channel is posted and receipted separately; a disabled normal
+        // channel does not discard or downgrade any critical claim.
         ensureChannels(this)
+        for (critical in listOf(true, false)) {
+            val group = claims.filter { it.critical == critical }
+            if (group.isEmpty()) continue
+            if (Thread.currentThread().isInterrupted || sessionCookie() != cookie) return
+            val fresh = group.filter { it.fingerprint !in seen }
+            if (fresh.isNotEmpty()) {
+                val channel = if (critical) CHANNEL_CRITICAL else CHANNEL_INFO
+                if (Build.VERSION.SDK_INT >= 26 &&
+                    manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) continue
+                post(fresh.size, critical)
+                seen = remember(seen, fresh.map { it.fingerprint })
+                // Persist before receipt; if receipt is lost, a repeat claim
+                // can be acknowledged without alerting the same device twice.
+                prefs.edit().putString(SCOPE, localScope).putString(SEEN, seen.joinToString("\n")).commit()
+            }
+            for (claim in group) {
+                accepted.put(JSONObject().put("event_id", claim.id).put("attempt", claim.attempt))
+            }
+        }
+        if (accepted.length() > 0 && !Thread.currentThread().isInterrupted && sessionCookie() == cookie) {
+            request("receipt", cookie, JSONObject().put("items", accepted))
+        }
+    }
+
+    private fun post(count: Int, critical: Boolean) {
         val channel = if (critical) CHANNEL_CRITICAL else CHANNEL_INFO
         val openDesk = PendingIntent.getActivity(
             this, 0, Intent(this, SecureDeskActivity::class.java),

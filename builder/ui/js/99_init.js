@@ -20,9 +20,19 @@ function perfReport() {
     let saved = null; try { saved = JSON.parse(localStorage.getItem('ab_S2')); } catch (e) {}
     S = fixSettings(saved || META.defaults);
     if (S.general.tf % (i.base || 5)) S.general.tf = i.base || 5;
+    const profileReady=loadProf();
+    // A slow profile read must not hold an explicitly selected local page
+    // forever. The catalog still fences any profile change at response time.
+    gbCatalogUnlock=new Promise(resolve=>{
+      const timer=setTimeout(resolve,1500);
+      const settled=()=>{clearTimeout(timer);resolve();};
+      profileReady.then(settled,settled);
+    });
     showTab((location.hash || '').slice(1) || 'home'); perfMark('firstTab');
     requestAnimationFrame(() => setTimeout(perfReport, 0));
-    loadProf(); loadTicker(); pollBell();
+    gbCatalogUnlock.then(()=>{gbCatalogUnlock=null;});
+    profileReady.then(()=>gbWarmVisibleCatalog(),()=>{});
+    loadTicker(); pollBell();
     setInterval(()=>{if(!document.hidden)loadTicker();},30000);
     setInterval(()=>{if(!document.hidden)pollBell();},60000);
   } catch (e) {

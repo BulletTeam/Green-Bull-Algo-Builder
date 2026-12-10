@@ -50,5 +50,31 @@ class ReferenceEventPlanTests(unittest.TestCase):
         self.assertEqual(coverage_at('missing',self.now,self.now,now=self.now),'missing')
 
 
+    def test_empty_newer_snapshot_does_not_discard_stale_event_history(self):
+        from unittest.mock import patch
+        from gb_backend.database.reference_event_plans import event_plan
+        later=self.now+dt.timedelta(days=8)
+        fixture=dict(coverage=self.plan["coverage"],observations=self.plan["observations"])
+        with patch("gb_backend.database.reference_event_plans.read_equity_events",return_value=fixture):
+            received=event_plan("fixture.db",self.isin,now=later)
+        self.assertEqual(received["coverage"]["calendar"],"stale")
+        self.assertEqual(fixture["coverage"]["calendar"],"available")
+        self.assertEqual(received["observations"],self.plan["observations"])
+
+    def test_conflicting_raw_snapshots_at_one_acquisition_are_not_merged(self):
+        other=parse_snapshot(self.isin,"calendar","2026-11-26","yahoo",
+                             json.dumps({"Earnings Date":"2026-12-15"}),self.stamp,now=self.now)
+        plan=dict(self.plan,observations=self.plan["observations"]+other)
+        with self.assertRaisesRegex(ValueError,"conflicting event snapshot"):
+            self.validate(plan)
+
+    def test_corrupt_receipt_chronology_is_failed_not_available(self):
+        day=dt.timedelta(days=1)
+        for observed,captured in ((self.now,self.now+day),(self.now,self.now-day),
+                                  (self.now.replace(tzinfo=None),self.now)):
+            with self.subTest(observed=observed,captured=captured):
+                self.assertEqual(coverage_at("available",observed,captured,now=self.now),"failed")
+
+
 if __name__ == '__main__':
     unittest.main()

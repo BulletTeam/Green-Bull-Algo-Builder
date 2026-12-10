@@ -120,25 +120,66 @@ class LabTests(TestCase):
         a["benchmark"]=reference;a["kind"]="stock"
         with self.assertRaises(ValueError):validate(state)
 
-    def test_restore_tracks_all_revisions_even_when_their_lab_is_inactive(self):
-        import json
+    def test_validated_saved_layout_detaches_authored_cells_and_revisions(self):
         from gb_backend.ai.lab_layout import strategy_references
+        a=lab("stock")
+        cells={"A1":"=1+2"}
+        a["panels"].append(dict(id=str(uuid4()),tool="sheet",wide=True,note="",cells=cells))
+        b=lab("options")
+        strategy=dict(strategy_id=str(uuid4()),snapshot_hash="a"*64)
+        b["strategy"]=strategy
+        state=dict(active=a["id"],labs=[a,b])
+        saved=validate(state)
+        cells["A1"]="changed"
+        strategy["snapshot_hash"]="b"*64
+        self.assertEqual(saved["labs"][0]["panels"][1]["cells"]["A1"],"=1+2")
+        self.assertEqual(saved["labs"][1]["strategy"]["snapshot_hash"],"a"*64)
+        refs=list(strategy_references(saved))
+        refs[0]["snapshot_hash"]="c"*64
+        self.assertEqual(saved["labs"][1]["strategy"]["snapshot_hash"],"a"*64)
 
-        stock, options = lab("stock"), lab("options")
-        strategy_id = str(uuid4())
-        master, pinned = [dict(strategy_id=strategy_id, snapshot_hash=digest * 64) for digest in ("1", "2")]
-        options["strategy"] = master
-        group_id = str(uuid4())
-        options["groups"] = [dict(id=group_id, name="Review", context=dict(members=[], strategy=pinned))]
-        options["panels"] += [
-            dict(id=str(uuid4()), tool="payoff", wide=False, note="", group_id=group_id),
-            dict(id=str(uuid4()), tool="strategy", wide=False, note="", context=dict(members=[], strategy=pinned)),
-        ]
-        persisted = json.dumps(dict(active=stock["id"], labs=[stock, options]))
-        restored = validate(json.loads(persisted))
-        self.assertEqual(list(strategy_references(restored)), [master, pinned])
-        self.assertEqual(restored["labs"][0], stock)
-        restored["labs"][1]["panels"][1]["group_id"] = stock["id"]
-        with self.assertRaises(ValueError):
-            validate(restored)
-        self.assertEqual(validate(json.loads(persisted))["labs"][1], options)
+    def test_invalid_json_identifier_and_tool_types_are_rejected(self):
+        a=lab("stock");state=dict(active=a["id"],labs=[a])
+        for invalid in ([],{},None,True,"abc"):
+            state["active"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+        state["active"]=a["id"]
+        for invalid in ([],{},None,True):
+            a["panels"][0]["tool"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+        a["panels"][0]["tool"]="notes"
+        for invalid in (True,[],{},"1"*100):
+            a["members"][0]["weight"]=invalid
+            with self.assertRaises(ValueError):validate(state)
+
+    def test_tool_registry_requirements_do_not_claim_data_or_execution(self):
+        from gb_backend.ai.lab_layout import tool_registry
+        registry=tool_registry()
+        self.assertEqual(registry["sheet"]["context_binding"],"explicit_reference")
+        self.assertEqual(registry["strategy"]["required_inputs"],["authorized_strategy_revision"])
+        self.assertIn("exact_contract_identity",registry["depth"]["required_inputs"])
+        for tool in registry.values():
+            self.assertEqual(tool["availability"],"conditional_on_authorized_inputs")
+            self.assertEqual(tool["max_panels_per_lab"],8)
+            self.assertFalse(tool["execution_eligible"])
+
+    def test_stock_options_portfolio_restore_keep_master_and_panel_ids_separate(self):
+        from gb_backend.ai.lab_analytics import context_snapshot, accepts_context_result
+        from copy import deepcopy
+        owner=str(uuid4())
+        stock,options,weights=lab("stock"),lab("options"),lab("portfolio")
+        chart=dict(id=str(uuid4()),tool="chart",wide=False,note="")
+        opts=dict(id=str(uuid4()),tool="payoff",wide=False,note="")
+        allocation=dict(id=str(uuid4()),tool="allocation",wide=True,note="")
+        stock["panels"].append(chart);options["panels"].append(opts);weights["panels"].append(allocation)
+        raw=dict(active=stock["id"],labs=[stock,options,weights])
+        clean=validate(raw)
+        args=dict(owner_id=owner,revision=7,timeframe="1d")
+        snaps=[context_snapshot(clean,lab_id=l["id"],**args) for l in (stock,options,weights)]
+        self.assertEqual(snaps[1]["panels"][opts["id"]]["state"],"missing_contracts")
+        self.assertFalse(accepts_context_result(snaps[2],chart["id"],snaps[0]["panels"][chart["id"]]["ticket"]))
+        self.assertFalse(snaps[2]["execution_eligible"])
+        broken=deepcopy(raw);broken["labs"][1]["panels"].append(chart)
+        with self.assertRaises(ValueError):validate(broken)
+        broken=deepcopy(raw);broken["labs"][2]["panels"][-1]["context"]={"members":[],"strategy":None,"access_token":"not-a-setting"}
+        with self.assertRaises(ValueError):validate(broken)

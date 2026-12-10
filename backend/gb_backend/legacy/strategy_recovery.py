@@ -50,6 +50,8 @@ class StrategyRecovery:
             self.db = sqlite3.connect(dbpath, timeout=2)
             self.db.row_factory = sqlite3.Row
             self.db.execute('PRAGMA synchronous=FULL')
+            if self.db.execute('PRAGMA quick_check(1)').fetchone()[0]!='ok':
+                raise RecoveryError('checkpoint integrity unavailable')
             with self.db:
                 self.db.execute('''CREATE TABLE IF NOT EXISTS runs (
                     owner TEXT NOT NULL, run_id TEXT NOT NULL, strategy_id TEXT NOT NULL,
@@ -65,8 +67,11 @@ class StrategyRecovery:
     def create(self, owner, run_id, strategy_id, revision):
         key = (_uid(owner), _uid(run_id), _uid(strategy_id), _revision(revision))
         with self.db:
-            self.db.execute("INSERT INTO runs(owner,run_id,strategy_id,revision,state) VALUES(?,?,?,?,'ready')", key)
-        return self.status(owner, run_id)
+            self.db.execute("INSERT INTO runs(owner,run_id,strategy_id,revision,state) VALUES(?,?,?,?,'ready') ON CONFLICT(owner,run_id) DO NOTHING", key)
+            row=self.status(owner,run_id)
+            if (row["strategy_id"],row["revision"])!=key[2:]:
+                raise RecoveryError("run identity conflict")
+        return row
 
     def status(self, owner, run_id):
         row = self.db.execute('SELECT owner,run_id,strategy_id,revision,state,cursor,version FROM runs WHERE owner=? AND run_id=?',
@@ -86,12 +91,48 @@ class StrategyRecovery:
                 raise RecoveryError('claim denied')
         return lease
 
-    def checkpoint(self, owner, run_id, lease, cursor):
+    def recovery_plan(self,owner,run_id,evidence):
+        """Assess a bounded paper resume without changing disk or starting work."""
+        base=dict(mode="paper",live_orders_enabled=False,eligible=False)
+        row=self.status(owner,run_id)
+        if row is None or row["state"]!="recovery_required":
+            return dict(base,state="not_recoverable")
+        if (not isinstance(evidence,dict) or evidence.get("mode")!="paper"
+                or evidence.get("dependencies_healthy") is not True
+                or evidence.get("checkpoint_verified") is not True
+                or evidence.get("pending_execution") is not False):
+            return dict(base,state="recovery_evidence_unavailable")
+        keys=("owner","run_id","revision","cursor","version")
+        if (any(evidence.get(k)!=row[k] for k in keys)
+                or any(type(evidence.get(k)) is not int for k in ("cursor","version"))):
+            return dict(base,state="recovery_checkpoint_changed")
+        failures=evidence.get("failure_count")
+        if type(failures) is not int or not 0<=failures<3:
+            return dict(base,state="retry_budget_exhausted")
+        return dict(base,state="resume_verified_checkpoint",eligible=True,cursor=row["cursor"],
+                    version=row["version"],revision=row["revision"])
+
+    def resume_verified(self,owner,run_id,evidence):
+        plan=self.recovery_plan(owner,run_id,evidence)
+        if not plan["eligible"]:
+            raise RecoveryError(plan["state"])
+        # The actual claim performs a version CAS and issues a fresh lease.
+        return self.claim(owner,run_id,plan["revision"],recover=True,expected_version=plan["version"])
+
+    def checkpoint(self, owner, run_id, lease, cursor, *, expected_version=None):
         if type(cursor) is not int or not 0 <= cursor <= 2**63-1:
             raise ValueError('invalid cursor')
+        if expected_version is not None and (type(expected_version) is not int or expected_version<0):
+            raise ValueError('invalid checkpoint version')
+        scope=(_uid(owner),_uid(run_id),_uid(lease))
         with self.db:
-            result = self.db.execute("UPDATE runs SET cursor=?,version=version+1 WHERE owner=? AND run_id=? AND lease=? AND state='running' AND cursor<=?",
-                (cursor, _uid(owner), _uid(run_id), _uid(lease), cursor))
+            r=self.db.execute("SELECT cursor,version FROM runs WHERE owner=? AND run_id=? AND lease=? AND state='running'",scope).fetchone()
+            if r is None or r["cursor"]>cursor or (expected_version is not None and r["version"]!=expected_version):
+                raise RecoveryError('checkpoint denied')
+            if r["cursor"]==cursor:
+                return self.status(owner,run_id)
+            result = self.db.execute("UPDATE runs SET cursor=?,version=version+1 WHERE owner=? AND run_id=? AND lease=? AND state='running' AND version=?",
+                (cursor,*scope,r["version"]))
             if result.rowcount != 1:
                 raise RecoveryError('checkpoint denied')
         return self.status(owner, run_id)

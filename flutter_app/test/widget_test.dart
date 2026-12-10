@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:green_bull/main.dart';
@@ -12,6 +14,44 @@ Future<void> acknowledgeRisk(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('VPS build opens only the signed-in Desk after risk acknowledgement', (tester) async {
+    var desk = 0;
+    var localCalls = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      request: (_) async { localCalls++; return <String, dynamic>{}; },
+      openBuilder: () async { localCalls++; },
+      openDesk: () async { desk++; },
+    ));
+    await tester.pumpAndSettle();
+    expect(desk, 0);
+    expect(localCalls, 0);
+    await acknowledgeRisk(tester);
+    expect(desk, 1);
+    expect(localCalls, 0);
+    expect(find.byKey(const Key('openVpsDesk')), findsOneWidget);
+    expect(find.byKey(const Key('openLocalBuilder')), findsNothing);
+    await tester.pumpAndSettle();
+    expect(desk, 1);
+  });
+
+  testWidgets('VPS Desk start failure offers retry without a local fallback', (tester) async {
+    var desk = 0;
+    await tester.pumpWidget(GreenBullApp(
+      vpsDesk: true,
+      openDesk: () async {
+        if (++desk == 1) throw StateError('offline');
+      },
+    ));
+    await acknowledgeRisk(tester);
+    expect(find.text('VPS ডেস্ক খোলা যায়নি।'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('openVpsDesk')));
+    await tester.pumpAndSettle();
+    expect(desk, 2);
+    expect(find.text('VPS ডেস্ক খোলা যায়নি।'), findsNothing);
+    expect(find.byKey(const Key('checkArchive')), findsNothing);
+  });
+
   testWidgets('fresh launch requires versioned risk acknowledgement without server effects', (tester) async {
     final calls = <bool>[];
     var launches = 0;
@@ -123,13 +163,18 @@ void main() {
       ),
     );
     await acknowledgeRisk(tester);
+    await tester.scrollUntilVisible(find.byKey(const Key('updateArchive')), 175);
     expect(find.text('42 বার'), findsOneWidget);
     expect(calls, [false]);
-    await tester.tap(find.text('ডেটা আপডেট'));
+    final update = find.byKey(const Key('updateArchive'));
+    await tester.ensureVisible(update);
+    await tester.pumpAndSettle();
+    expect(update.hitTestable(), findsOneWidget);
+    await tester.tap(update);
     await tester.pumpAndSettle();
     expect(calls, [false, true, false]);
     expect(
-      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      tester.widget<OutlinedButton>(find.byKey(const Key('updateArchive'))).onPressed,
       isNull,
     );
   });
@@ -138,7 +183,85 @@ void main() {
       GreenBullApp(request: (_) async => throw StateError('offline')),
     );
     await acknowledgeRisk(tester);
+    await tester.scrollUntilVisible(find.byKey(const Key('checkArchive')), 175);
     expect(find.textContaining('Termux'), findsOneWidget);
     expect(find.text('অবস্থা দেখুন'), findsOneWidget);
+  });
+
+
+  testWidgets('360 and 390 widths keep the Desk action visible and archive usable', (tester) async {
+    for (final width in [360.0, 390.0]) {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 760);
+      tester.platformDispatcher.platformBrightnessTestValue =
+          width == 360 ? Brightness.light : Brightness.dark;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+      final calls = <bool>[];
+      await tester.pumpWidget(GreenBullApp(
+        key: ValueKey(width),
+        request: (update) async {
+          calls.add(update);
+          return {'spot': {'BANKNIFTY': {'bars': 375, 'last_day': '2026-12-08'}},
+                  'update': {'running': false}};
+        },
+        notices: NoticeControls(state: () async => {'permission': 'denied'}),
+      ));
+      await acknowledgeRisk(tester);
+      final desk = find.byKey(const Key('openSecureDesk'));
+      expect(desk.hitTestable(), findsOneWidget);
+      expect(tester.getSize(desk).height, greaterThanOrEqualTo(48));
+      expect(tester.getTopLeft(desk).dx, greaterThanOrEqualTo(0));
+      expect(tester.getBottomRight(desk).dx, lessThanOrEqualTo(width));
+      expect(Theme.of(tester.element(desk)).brightness, Brightness.dark);
+      await tester.scrollUntilVisible(find.byKey(const Key('checkArchive')), 200);
+      expect(find.text('শেষ সংরক্ষিত দিন: 2026-12-08'), findsOneWidget);
+      expect(find.textContaining('বাজারের বর্তমান দাম নয়'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(calls, [false]);
+    }
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+    tester.platformDispatcher.clearPlatformBrightnessTestValue();
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+  });
+
+  testWidgets('refresh preserves the prior archive as unverified, never fabricated', (tester) async {
+    var calls = 0;
+    final retry = Completer<Map<String, dynamic>>();
+    await tester.pumpWidget(GreenBullApp(
+      request: (_) async {
+        if (++calls == 1) {
+          return {'spot': {'N50': {'bars': 42}}, 'update': {'running': false}};
+        }
+        return retry.future;
+      },
+    ));
+    await acknowledgeRisk(tester);
+    final check = find.byKey(const Key('checkArchive'));
+    await tester.scrollUntilVisible(check, 175);
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    expect(check.hitTestable(), findsOneWidget);
+    await tester.tap(check);
+    await tester.pump();
+    expect(find.text('আর্কাইভ যাচাই চলছে'), findsOneWidget);
+    expect(find.text('42 বার'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(check).onPressed, isNull);
+    retry.completeError(StateError('offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('আগের হিসাব · যাচাই হয়নি'), findsOneWidget);
+    expect(find.text('42 বার'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(check).onPressed, isNotNull);
+  });
+
+  testWidgets('empty inventory is distinct from offline or missing data', (tester) async {
+    await tester.pumpWidget(GreenBullApp(
+      request: (_) async => {'spot': {'N50': {'bars': 0}}, 'update': {'running': false}},
+    ));
+    await acknowledgeRisk(tester);
+    await tester.scrollUntilVisible(find.byKey(const Key('checkArchive')), 175);
+    expect(find.text('সংরক্ষিত বার নেই'), findsOneWidget);
+    expect(find.text('0 বার'), findsOneWidget);
+    expect(find.text('আর্কাইভের অবস্থা জানা যায়নি'), findsNothing);
   });
 }

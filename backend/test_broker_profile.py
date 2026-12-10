@@ -84,6 +84,39 @@ class Tests(unittest.TestCase):
             self.assertEqual(req('POST',p,b,{'Origin':'http://'+host,'Content-Type':'application/json'})[1]['status'],'saved_for_data_engine')
         finally: s.shutdown(); s.server_close(); t.join()
 
+    def test_probe_rejects_header_injection_and_untrusted_status(self):
+        request=Mock()
+        for value in (None,False,"abc\nheader","a b",""):
+            self.assertEqual(probe.probe("dhan",value,request,dt.date(2026,12,1)),"probe_failed")
+        self.assertEqual(request.mock_calls,[])
+        with patch.object(probe,"dhan_probe",return_value="private-token"):
+            self.assertEqual(probe.probe("dhan","fixture",request,dt.date(2026,12,1)),"probe_failed")
+
+    def test_account_probe_is_separate_from_data_probe(self):
+        from gb_backend.brokers.common import native_execution
+        with patch.object(native_execution,"NativeExecution") as adapter:
+            adapter.return_value.verify.return_value=True
+            self.assertEqual(probe.account_probe("dhan","fixture","TEST",Mock()),"account_verified_read_only")
+            adapter.return_value.verify.side_effect=RuntimeError("private-token")
+            self.assertEqual(probe.account_probe("upstox","fixture","TEST",Mock()),"account_verification_failed")
+            self.assertEqual(probe.account_probe("groww","fixture","TEST",Mock()),"probe_failed")
+            adapter.return_value.submit.assert_not_called()
+            adapter.return_value.cancel.assert_not_called()
+
+
+    def test_broker_vault_scope_and_authenticated_invalid_payload(self):
+        from uuid import uuid4
+        from broker_vault import encrypt_token,decrypt_profile,scope
+        from credential_vault import seal
+        owner,account=uuid4(),uuid4()
+        key=b"x"*32
+        blob=encrypt_token(key,owner,account,"dhan","fixture")
+        self.assertEqual(decrypt_profile(key,owner,account,"dhan",blob),{"access_token":"fixture"})
+        for u,a,p in ((uuid4(),account,"dhan"),(owner,uuid4(),"dhan"),(owner,account,"upstox"),
+                       (owner,account,"reserved"),("bad:owner",account,"dhan")):
+            with self.assertRaises(ValueError):decrypt_profile(key,u,a,p,blob)
+        forged=seal(key,scope(owner,account,"groww"),{"access_token":"bad\nheader"})
+        with self.assertRaises(ValueError):decrypt_profile(key,owner,account,"groww",forged)
 
 class ChartProfileIsolationTests(unittest.TestCase):
     def test_chart_reader_is_scoped_to_owner_account_and_revision(self):

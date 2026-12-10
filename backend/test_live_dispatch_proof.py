@@ -42,4 +42,30 @@ class LiveDispatchProofTests(unittest.TestCase):
             validate_certified_limit(self.report,self.account,self.candidate,self.now.replace(tzinfo=None))
 
 
+    def test_unsupported_product_cannot_reuse_intraday_margin_proof(self):
+        for product in ("NRML","CNC",None,True):
+            with self.subTest(product=product),self.assertRaisesRegex(Denied,"execution_preflight_not_certified"):
+                validate_certified_limit(self.report,self.account,dict(self.candidate,product=product),self.now)
+        self.assertEqual(validate_certified_limit(self.report,self.account,
+            dict(self.candidate,product="MIS"),self.now)["product"],"MIS")
+
+    def test_reserved_product_rejected_before_dispatch_claim(self):
+        from unittest.mock import patch
+        from gb_backend.execution.live_dispatch import _authorize_reserved_submission, _reserved_limit_candidate
+        attempt_id,owner,run_id=uuid4(),uuid4(),uuid4()
+        terms=dict(segment="FNO",product="MIS",session_day="2026-12-04",side="buy",quantity=1)
+        attempt=dict(terms=terms,contract=self.candidate["contract"],account_id=self.account,
+            run_id=run_id,event_index=0)
+        self.assertEqual(_reserved_limit_candidate(attempt),dict(self.candidate,product="MIS"))
+        for segment,product in (("FNO","NRML"),("CASH","MIS"),("CASH","CNC"),("FNO",None)):
+            wrong=dict(attempt,terms=dict(terms,segment=segment,product=product))
+            with self.subTest(segment=segment,product=product), \
+                    patch("gb_backend.execution.live_dispatch.read_live_attempt",return_value=wrong), \
+                    patch("gb_backend.execution.pg_order_lifecycle.require_active_live_run"), \
+                    patch("gb_backend.execution.live_dispatch.validate_certified_limit") as proof:
+                with self.assertRaisesRegex(Denied,"execution_product_not_certified"):
+                    _authorize_reserved_submission(object(),owner,attempt_id,self.report,self.now)
+                proof.assert_not_called()
+
+
 if __name__=="__main__":unittest.main()

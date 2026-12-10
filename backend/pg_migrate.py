@@ -7,10 +7,11 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parent / 'pg_migrations'
 DATABASES = {'core': 'gb_core', 'market': 'gb_market'}
-HEADS = {'core': 'core_088', 'market': 'market_011'}
+HEADS = {'core': 'core_082', 'market': 'market_011'}
 
 
 def config_for(name, connection=None, output=None):
@@ -23,7 +24,18 @@ def config_for(name, connection=None, output=None):
     return cfg
 
 
+def _registered_config(name,connection=None):
+    cfg=config_for(name,connection)
+    expected=HEADS[name]
+    if tuple(ScriptDirectory.from_config(cfg).get_heads())!=(expected,):
+        raise RuntimeError('Migration directory head differs from registered target')
+    return cfg,expected
+
+
 def migrate(connection, name):
+    if name not in DATABASES:raise ValueError('Unknown migration target')
+    if not connection.in_transaction():raise RuntimeError('Migration requires an active transaction')
+    cfg,expected=_registered_config(name,connection)
     if connection.exec_driver_sql('SELECT current_database()').scalar_one() != DATABASES[name]:
         raise RuntimeError('Wrong target database')
     connection.exec_driver_sql("SET LOCAL statement_timeout='30s'")
@@ -31,18 +43,21 @@ def migrate(connection, name):
     connection.exec_driver_sql('SET LOCAL search_path=public')
     # Serialize migration runners on the target database, in the same transaction.
     connection.exec_driver_sql('SELECT pg_advisory_xact_lock(573418681)')
-    command.upgrade(config_for(name, connection), 'head')
+    command.upgrade(cfg, expected)
     revision = MigrationContext.configure(connection).get_current_revision()
-    if revision != HEADS[name]:
+    if revision != expected:
         raise RuntimeError('Unexpected schema revision')
     return revision
 
 
 def run(mode):
+    if mode not in ('sql','check','apply'):raise ValueError('Unknown migration mode')
+    # Resolve every registered script target before opening either database.
+    checked={name:_registered_config(name) for name in DATABASES}
     if mode == 'sql':
-        for name in DATABASES:
+        for name,(cfg,expected) in checked.items():
             print('-- Target: ' + DATABASES[name])
-            command.upgrade(config_for(name), 'head', sql=True)
+            command.upgrade(cfg, expected, sql=True)
         return
     from sqlalchemy import URL, create_engine
     from sqlalchemy.pool import NullPool

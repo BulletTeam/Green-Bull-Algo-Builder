@@ -61,4 +61,35 @@ class Tests(unittest.TestCase):
             with zipfile.ZipFile(p,'a') as z: z.writestr('other.csv',report())
             with self.assertRaises(ValueError): e.read_report(p)
 
+
+    def test_independent_route_override_and_private_token_rotation(self):
+        from uuid import uuid4
+        from gb_backend.brokers.common.routing_preferences import parse
+        owner,primary,backup,execution=uuid4(),uuid4(),uuid4(),uuid4()
+        saved=parse(dict(data_mode="own",data_account_id=str(primary),backup_account_id=str(backup),
+                         execution_account_id=str(execution),revision=3))
+        accounts=[dict(owner_id=owner,account_id=key,provider=provider) for key,provider in
+                  ((primary,"groww"),(backup,"upstox"),(execution,"kotak"))]
+        result=b.resolve_account_route(owner,saved,3,accounts,source_role="backup")
+        self.assertEqual(result["selected_data_account_id"],str(backup))
+        self.assertEqual(result["execution_account_id"],str(execution))
+        self.assertFalse(result["execution_eligible"])
+        with self.assertRaises(ValueError):b.resolve_account_route(owner,saved,3,accounts[:2])
+        with self.assertRaises(ValueError):b.resolve_account_route(owner,saved,4,accounts)
+        override=dict(data_account_id=str(backup),backup_account_id=None,execution_account_id=str(primary))
+        result=b.resolve_account_route(owner,saved,3,accounts,override=override)
+        self.assertEqual(result["execution_account_id"],str(primary))
+        self.assertEqual(saved["execution_account_id"],execution)
+        with self.assertRaises(ValueError):b.resolve_account_route(owner,saved,3,accounts,override=override,source_role="backup")
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);p=root/"token";p.write_text("first");p.chmod(0o600)
+            self.assertEqual(b.token(directory,p.name),"first")
+            p.write_text("second")
+            self.assertEqual(b.token(directory,p.name),"second")
+            p.write_text("bad\nheader")
+            with self.assertRaises(b.Unavailable):b.token(directory,p.name)
+            p.write_text("fixture")
+            link=root/"alias";link.symlink_to(p)
+            with self.assertRaises(b.Unavailable):b.token(directory,link.name)
+
 if __name__=='__main__': unittest.main()

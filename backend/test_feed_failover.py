@@ -45,3 +45,51 @@ class Tests(unittest.TestCase):
     def test_missing_mapping_does_not_guess_token(self):
         self.start(self.a,'100')
         self.assertEqual(self.select(a=replace(self.a,token='99'))['role'],'unavailable')
+
+    def test_backup_must_have_distinct_account_and_equivalent_segment(self):
+        for backup in (replace(self.b,account=self.a.account),replace(self.b,segment='bse_cm')):
+            with self.subTest(backup=backup),self.assertRaises(ValueError):
+                self.select(b=backup)
+        for age in (True,0,60001):
+            with self.assertRaises(ValueError):select_observation(self.r,self.a,None,age)
+
+    def test_malformed_primary_provenance_never_falls_through(self):
+        from unittest.mock import Mock
+        row=dict(segment=self.a.segment,token=self.a.token,execution_eligible=False,
+                 feed_generation=1,local_receipt_age_ms=1)
+        for patch in (dict(token='999'),dict(execution_eligible=True),
+                      dict(feed_generation=None),dict(feed_generation=True),dict(feed_generation=0),
+                      dict(local_receipt_age_ms=float('nan')),
+                      dict(local_receipt_age_ms=501)):
+            registry=Mock();registry.latest.return_value=dict(row,**patch)
+            with self.subTest(patch=patch),self.assertRaises(ValueError):
+                select_observation(registry,self.a,self.b,500)
+            registry.latest.assert_called_once()
+
+    def test_backup_receives_its_own_mapping_and_freshness_budget(self):
+        from unittest.mock import Mock, call
+
+        backup_tick=dict(segment=self.b.segment,token=self.b.token,ltp='200',
+                         local_receipt_age_ms=500,feed_generation=3,execution_eligible=False)
+        primary_call=call(FeedKey(self.a.owner,self.a.account,self.a.provider),self.a.revision,
+                          self.a.segment,self.a.token,500)
+        backup_call=call(FeedKey(self.b.owner,self.b.account,self.b.provider),self.b.revision,
+                         self.b.segment,self.b.token,500)
+        # No current primary observation: use a separately mapped backup,
+        # not the primary token, account, credential revision or cache age.
+        registry=Mock()
+        registry.latest.side_effect=[None,backup_tick]
+        result=select_observation(registry,self.a,self.b,500)
+        self.assertEqual(registry.latest.call_args_list,[primary_call,backup_call])
+        self.assertEqual((result['role'],result['provider'],result['tick']['ltp']),('backup','groww','200'))
+        self.assertIs(result['continuity_verified'],False)
+        self.assertIs(result['execution_eligible'],False)
+
+        for changes in (dict(token=self.a.token),dict(local_receipt_age_ms=501),
+                        dict(feed_generation=0),dict(execution_eligible=True)):
+            with self.subTest(changes=changes):
+                registry.reset_mock()
+                registry.latest.side_effect=[None,dict(backup_tick,**changes)]
+                with self.assertRaisesRegex(ValueError,'observation provenance'):
+                    select_observation(registry,self.a,self.b,500)
+                self.assertEqual(registry.latest.call_args_list,[primary_call,backup_call])

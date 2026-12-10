@@ -10,6 +10,10 @@ on:
         description: 'Build an operator-signed release-mode test candidate (not production deployment)'
         type: boolean
         default: false
+      desk_origin:
+        description: 'Exact approved HTTPS VPS origin (leave empty for the local Desk)'
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -28,6 +32,8 @@ jobs:
         with:
           flutter-version: '3.50.1'
       - run: flutter_app/build.sh --ci-test
+        env:
+          GB_ANDROID_DESK_ORIGIN: https://gb-vps.example.test
       - name: Record release-mode build verification (no APK distribution)
         run: printf 'source_commit=%s\n' "$GITHUB_SHA" >> flutter_app/build/release-verification.txt
       - uses: actions/upload-artifact@v4
@@ -67,6 +73,7 @@ jobs:
           GB_ANDROID_STORE_PASSWORD: ${{ secrets.GB_ANDROID_STORE_PASSWORD }}
           GB_ANDROID_KEY_PASSWORD: ${{ secrets.GB_ANDROID_KEY_PASSWORD }}
           GB_ANDROID_CERT_SHA256: ${{ vars.GB_ANDROID_CERT_SHA256 }}
+          GB_ANDROID_DESK_ORIGIN: ${{ inputs.desk_origin }}
         run: |
           set -euo pipefail
           umask 077

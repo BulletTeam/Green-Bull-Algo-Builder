@@ -167,20 +167,30 @@ class TradingMixin:
         with self.workspace(token) as (c,owner):
             return import_code(c,owner,b["code"])
 
-    def backtest_saved_strategy(self,token,b):
-        """Authenticated historical simulation of one immutable library revision."""
+    def backtest_saved_strategy(self,token,b,*,coverage_only=False):
+        """Only days within the exact saved revision's verified archive window."""
         from ..strategy.revision_review import owned_revision
-        from ..database.builder_history import run_saved_backtest
-        if not isinstance(b,dict) or set(b)!={"strategy_id","snapshot_hash","first","last","spot_source","option_archive"}:
+        from ..database.builder_history import run_saved_backtest,saved_backtest_availability
+        keys={"strategy_id","snapshot_hash"}
+        required=keys if coverage_only else keys|{"days","coverage_token"}
+        if not isinstance(b,dict) or set(b)!=required:
             raise ValueError("invalid saved backtest scope")
+        if not coverage_only and (type(b["days"]) is not int or not 1<=b["days"]<=31
+                or not isinstance(b["coverage_token"],str) or len(b["coverage_token"])!=64):
+            raise ValueError("invalid saved backtest duration")
         with self.workspace(token) as (c,owner):
             saved=owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
         if self.market_reader is None:raise Denied("market_service_unavailable")
-        scope={k:b[k] for k in ("first","last","spot_source","option_archive")}
-        scope["instrument"]=saved["instrument"]
-        result=run_saved_backtest(self.market_reader,saved,scope)
-        # Recheck authentication, ownership and active revision after the
-        # simulation and before releasing private strategy or trade details.
+        coverage=saved_backtest_availability(self.market_reader,saved)
+        if coverage_only:
+            result=coverage
+        else:
+            if coverage["state"]!="verified":raise Denied("archive_coverage_unavailable")
+            if b["days"]>coverage["max_days"]:raise Denied("backtest_duration_exceeds_archive")
+            if b["coverage_token"]!=coverage["coverage_token"]:raise Denied("archive_coverage_changed")
+            scope=dict(instrument=saved["instrument"],first=coverage["covered_dates"][b["days"]-1],
+                       last=coverage["through_date"])
+            result=run_saved_backtest(self.market_reader,saved,scope)
         with self.workspace(token) as (c,principal):
             if principal!=owner:raise Denied("not_found")
             owned_revision(c,owner,b["strategy_id"],b["snapshot_hash"])
@@ -344,8 +354,15 @@ class TradingMixin:
 
     def lab_execution_quality(self,token,body):
         from gb_backend.ai.market_workbench import execution_quality
-        chart=self.bound_paper_chart(token,{'run_id':body['run_id']})
-        return execution_quality(chart,body['reference_prices'])
+        from pg_paper_checkpoints import read_chart
+        from .run_diagnostics import read_owner_execution_timing
+        run_id=uid(body["run_id"])
+        with self.workspace(token) as (c,owner):
+            chart=read_chart(c,owner,run_id)
+            timing=(read_owner_execution_timing(c,owner,run_id,chart["execution_evidence"],
+                                                 review_checkpoint=chart.get("server_review"))
+                    if chart["execution_mode"]=="live" else None)
+        return execution_quality(chart,body["reference_prices"],timing_receipt=timing)
 
     def bound_paper_run(self,token,run_id):
         from pg_paper_checkpoints import read_run

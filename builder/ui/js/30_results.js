@@ -91,6 +91,83 @@ function grpTable(root, title, arr, note) {
     arr.map(r => [r.k, r.n, r.win.toFixed(0) + '%', pn(r.net), statsRatio(r,'pf'), pn(r.exp), statsRatio(r,'rr'), inr(r.dd)])));
   if (note) root.append(h('div', {class: 'note'}, note));
 }
+function backtestReportDocument(result) {
+  const r=result?.report;
+  if(r?.schema_version!==1 || !/^[a-f0-9]{64}$/.test(r.settings_sha256||'') ||
+    !/^[a-f0-9]{64}$/.test(r.archive?.dataset_sha256||'')) return null;
+  return {receipt:r,stats:result.stats,analytics:result.an??null,
+    equity:result.equity??[],trades:result.trades??[]};
+}
+
+function backtestReportCard(result) {
+  const p=backtestReportDocument(result);
+  if(!p) return h('div',{class:'note'},'এই পুরোনো ফলের রান-রিপোর্ট নেই। নতুন ব্যাকটেস্ট চালালে সেটিং ও ডেটার পরিচয় পাওয়া যাবে।');
+  const {receipt:r}=p, a=r.archive, c=a.coverage;
+  const status={observed:'বার পাওয়া গেছে',archive_missing:'অপশন আর্কাইভ নেই',
+    no_option_rows:'এই সময়ে অপশন বার নেই',not_requested:'অপশন লোড করা হয়নি'};
+  const save=()=>{
+    const blob=new Blob([JSON.stringify(p,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const link=h('a',{href:url,download:'gb-backtest-'+r.settings_sha256.slice(0,12)+'.json'});
+    try { document.body.append(link);link.click(); } finally { link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000); }
+  };
+  return h('section',{class:'card','data-result-panel':'ov','aria-label':'Backtest report'},
+    h('h3',{},'ব্যাকটেস্ট রিপোর্ট'),
+    h('p',{},'ডেটা: '+(a.instrument||'নাম অনুপলব্ধ')+' · '+a.base_minutes+' মিনিট · '+
+      (c?((c.observed_from||'–')+' → '+(c.observed_to||'–')+' · '+(status[c.options]||'অপশন কভারেজ অজানা')):'লোড করা দিনের কভারেজ অজানা')),
+    h('p', {class:'note'},'রিপোর্টে ব্যবহৃত সেটিং ও ডেটার SHA-256 আছে। ক্যান্ডেল ফাইল এতে নেই। সম্পূর্ণ এক্সচেঞ্জ কভারেজ বা আসল অর্ডার ফিল যাচাই করা হয়নি।'),
+    h('button',{type:'button',class:'btn s',on:{click:save}},'⬇ রান রিপোর্ট JSON'));
+}
+
+function historicalBasketMarkers(leg,bars) {
+  const exact=new Set(bars.map(b=>b.time));
+  const pts=[{minute:leg.entry_minute,label:'Entry',kind:'entry'}];
+  if(Array.isArray(leg.exit_details)&&leg.exit_details.length) {
+    for(const event of leg.exit_details) pts.push({minute:event.minute,
+      label:event.kind==='mark'?'Mark (not exit)':event.why||'Exit',kind:event.kind==='mark'?'mark':'exit'});
+  } else {
+    pts.push({minute:leg.exit_minute,label:leg.exit_is_mark?'Mark (not exit)':'Exit',
+      kind:leg.exit_is_mark?'mark':'exit'});
+  }
+  return pts.filter(p=>Number.isSafeInteger(p.minute)&&exact.has(p.minute*60)).map(p=>({
+    time:p.minute*60,text:p.label,position:p.kind==='entry'?'belowBar':'aboveBar',
+    shape:p.kind==='entry'?'arrowUp':p.kind==='exit'?'arrowDown':'circle',
+    color:p.kind==='entry'?'#26c281':p.kind==='exit'?'#ff5d5d':'#f5c542'}));
+}
+
+async function openBacktestResultChart(result,index) {
+  if(LAST!==result || !Number.isSafeInteger(index) || index<0 || index>=result.trades.length) return;
+  const trade=result.trades[index], report=backtestReportDocument(result);
+  if(!trade.basket || !report || !Array.isArray(trade.legs)||!trade.legs.length) return openChart(index);
+  const dialog=h('dialog', {style:'width:min(92vw,820px);max-height:85vh;color:inherit;background:#131922'},
+    h('h3',{},'বাস্কেট লেগ রিপ্লে · '+trade.date),
+    h('p',{class:'note'},'মার্কার শুধু রেকর্ড করা সময়ের ক্যান্ডেলে দেখায়। ফাঁকা ক্যান্ডেল বা MTM-কে এক্সিট ধরা হয় না।'));
+  const legSelect=h('select',{'aria-label':'Replay basket leg'},trade.legs.map((l,i)=>h('option',{value:i},
+    [l.act,l.opt,l.strike,l.expiry,l.in].join(' · '))));
+  const status=h('div',{class:'note',role:'status'}),area=h('div',{style:'height:300px;min-width:0'});
+  dialog.append(legSelect,status,area,h('button',{type:'button',class:'btn s',on:{click:()=>dialog.close()}},'বন্ধ'));
+  let chart=null, seq=0;
+  const draw=async()=>{
+    const request=++seq, l=trade.legs[Number(legSelect.value)];
+    if(chart){chart.destroy();chart=null;}
+    status.textContent='ক্যান্ডেল লোড হচ্ছে…';
+    try {
+      const data=await api('/api/chart',{settings:report.receipt.settings,date:trade.date,case:trade.case,
+        side:[l.act,l.opt,l.strike].join(' '),expiry:l.expiry,in:l.in,out:l.out,entry:l.entry,exit:l.exit});
+      if(request!==seq||!dialog.open || LAST!==result) return;
+      const bars=(data?.prem||[]).map(b=>({time:b.t,open:b.o,high:b.h,low:b.l,close:b.c})).filter(okBar);
+      if(data?.error||!bars.length) { status.textContent='এই লেগের ক্যান্ডেল পাওয়া যায়নি।';return; }
+      const marks=historicalBasketMarkers(l,bars);
+      chart=makeChartWrap(area,false);
+      chart.setData(bars);chart.setMarkers(marks);
+      status.textContent=marks.length?marks.map(m=>m.text).join(' · '):'রেকর্ড করা মার্কারের সময়ের ক্যান্ডেল নেই।';
+    } catch(error) {if(request===seq&&dialog.open)status.textContent='লেগের ক্যান্ডেল লোড করা যায়নি।';}
+  };
+  legSelect.addEventListener('change',draw);
+  dialog.addEventListener('close',()=>{seq++;if(chart) chart.destroy();dialog.remove();},{once:true});
+  document.body.append(dialog);dialog.showModal();await draw();
+}
+
 function renderResults(res) {
   renderResultContent(res);
   try { tabifyResults(); } catch (e) { console.error(e); }
@@ -100,6 +177,7 @@ function renderResultContent(res) {
   LAST = res;
   const root = $('#t-res'); root.innerHTML = '';
   const A = res.stats.all, T = res.stats.train, E = res.stats.test, M = res.meta, N = res.an || {};
+  root.append(backtestReportCard(res));
   if (!A.n) {
     root.append(h('div', {class: 'warn'}, 'কোনো ট্রেড হয়নি। শর্ত কড়া হতে পারে, বা সময়সীমা/ডেটা মেলেনি। ' + JSON.stringify(M.skipped)));
     return;
@@ -195,7 +273,7 @@ function renderResultContent(res) {
   root.append(h('div',{style:'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},daySelect,countLabel));
   const jn = h('input', {type: 'number', inputmode: 'numeric', placeholder: 'ট্রেড নং (১ থেকে ' + res.trades.length + ')', style: 'flex:1'});
   root.append(h('div', {style: 'display:flex;gap:6px;align-items:center'}, jn,
-    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openChart(n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
+    h('button', {class: 'btn p s', on: {click: () => { const n = parseInt(jn.value); if (n >= 1 && n <= res.trades.length) openBacktestResultChart(res,n - 1); else alert('১ থেকে ' + res.trades.length + ' এর মধ্যে নম্বর দিন'); }}}, '📈 চার্ট দেখুন'),
     h('button', {class: 'btn s', on: {click: dlCsv}}, '⬇ CSV')));
   root.append(h('div', {class: 'note'}, 'যেকোনো ট্রেডের সারিতে ট্যাপ করলে স্পট ও প্রিমিয়াম চার্ট খুলবে। Volume/OI = আগের সম্পূর্ণ option candle-এর provider-reported মান; bid/ask depth অজানা হলে liquidity verified নয়। Lot mismatch বা missing data থাকলে বাস্তব execution অনুমোদিত নয়। P&L এখনও fixed slippage simulation।'));
   const tb = h('div', {class: 'scroll', style: 'margin-top:6px;max-height:520px', html: '<table><tr><th>#</th><th>তারিখ</th><th>ট্রেড</th><th>ইন</th><th>আউট</th><th>এন্ট্রি</th><th>এক্সিট</th><th>Lots × size</th><th>Qty*</th><th>Prev vol</th><th>OI</th><th>Liquidity</th><th>কারণ</th><th>MAE%</th><th>MFE%</th><th>R</th><th>নেট ₹</th></tr>' +

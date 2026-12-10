@@ -14,27 +14,22 @@ function jG(S, K, T, s, typ, r) {
 }
 // Exact piecewise-linear terminal payoff. Probability uses the full
 // lognormal distribution, not a renormalized sample inside the chart viewport.
-function payoffProxyIV(P) {
-  // The replay adapter contains a legacy default even when no IV was recorded.
-  if (P.recordedEntry && P.iv_basis !== 'mean_available_selected_leg_implied_volatility') return null;
-  return Number.isFinite(P.atm_iv) && P.atm_iv > 0 ? P.atm_iv : null;
-}
 function payoffCalc(P, w) {
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
   if(!P || !finite(P.spot) || P.spot<=0 || !finite(P.T_days) || P.T_days<0 ||
-     !finite(P.rf) || !Array.isArray(P.legs) || !P.legs.length ||
+     !finite(P.rf) || Math.abs(P.rf)>1 || P.spot>1e12 || P.T_days>3650 || !Array.isArray(P.legs) || !P.legs.length || P.legs.length>64 ||
      !w || ![w.spot,w.iv,w.day].every(finite) || w.spot<=-100 || w.iv<=-100 || w.day<0)
     throw Error('Invalid payoff scenario');
   for(const l of P.legs){
     if(!['BUY','SELL'].includes(l.act)||!['CE','PE'].includes(l.opt)||
-       !finite(l.strike)||l.strike<=0||!Number.isSafeInteger(l.qty)||l.qty<=0||
-       !finite(l.premium)||l.premium<0||!finite(l.T_days)||l.T_days<0)
+       !finite(l.strike)||l.strike<=0||l.strike>1e12||!Number.isSafeInteger(l.qty)||l.qty<=0||l.qty>1e9||
+       !finite(l.premium)||l.premium<0||l.premium>1e12||!finite(l.T_days)||l.T_days<0||l.T_days>3650)
       throw Error('Invalid payoff leg');
   }
   const sg=l=>l.act==='BUY'?1:-1, S0=P.spot;
-  const proxyIV=payoffProxyIV(P), iv0=proxyIV===null?null:proxyIV/100;
+  const iv0=finite(P.atm_iv)&&P.atm_iv>0?P.atm_iv/100:null;
   const modelIV=l=>finite(l.iv)&&l.iv>0?l.iv/100:iv0;
-  const vol=l=>modelIV(l)===null?null:modelIV(l)*(1+w.iv/100);
+  const vol=l=>{const basis=modelIV(l),scaled=basis===null?null:basis*(1+w.iv/100);return Number.isFinite(scaled)&&scaled>0&&scaled<=10?scaled:null;};
   const mixed=!!P.mixed_expiry||P.legs.some(l=>l.ex!==P.expiry);
   const horizon=Math.min(...P.legs.map(l=>l.T_days),P.T_days);
   const intrinsic=(l,S)=>Math.max(l.opt==='CE'?S-l.strike:l.strike-S,0);
@@ -109,13 +104,35 @@ function payoffCalc(P, w) {
   return {xs,ex,t0,mx,mn,mixed,unlimLoss:!mixed&&tail<0,unlimProfit:!mixed&&tail>0,
     be,flat,pop,sd,nd:greeks?nd:null,nt:greeks?nt:null,nv:greeks?nv:null,now:value(Sx,w.day),Sx};
 }
+// The historical chain endpoint may snap to a different stored minute or
+// expiry. Scope both and never label these observations as live LTP or fills.
+function payoffChainSnapshot(P, raw, time) {
+  if (!raw || raw.expiry!==P.expiry) return {error:'Archive premium unavailable for the selected expiry; no other expiry substituted.'};
+  if (raw.time!==time) return {error:'No archive premium at the selected minute; no other observation substituted.'};
+  if (!Array.isArray(raw.rows)||raw.rows.length>1000||!Number.isFinite(raw.spot)||raw.spot<=0)
+    return {error:'Archive chain response is unavailable or invalid.'};
+  const value=(n)=>typeof n==='number'&&Number.isFinite(n);
+  const key=(side,strike)=>side+':'+strike;
+  const by=new Map(),ambiguous=new Set();
+  for(const row of raw.rows){
+    if(!row||!['CE','PE'].includes(row.opt)||!value(row.strike)||row.strike<=0)continue;
+    const k=key(row.opt,row.strike);
+    if(by.has(k)){ambiguous.add(k);continue;}
+    by.set(k,{opt:row.opt,strike:row.strike,price:value(row.price)&&row.price>0?row.price:null,
+      iv:value(row.iv)&&row.iv>0?row.iv:null});
+  }
+  const rows=[...by.entries()].filter(([k])=>!ambiguous.has(k)).map(([,row])=>row)
+    .sort((a,b)=>a.strike-b.strike||a.opt.localeCompare(b.opt));
+  const legs=P.legs.map(l=>({label:l.act+' '+l.opt+' '+l.strike,
+    price:l.ex===P.expiry&&!ambiguous.has(key(l.opt,l.strike))?by.get(key(l.opt,l.strike))?.price??null:null}));
+  return {mode:'archived_minute',live:false,expiry:raw.expiry,time:raw.time,spot:raw.spot,legs,rows};
+}
 function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   if (!box || !P) return;
   box.innerHTML = '';
+  try { payoffCalc(P,scenario); }
+  catch (err) { box.append(h('p',{class:'warn',role:'alert'},err.message)); return; }
   box.append(h('h3', {}, '📉 Payoff — ' + P.date + ' এন্ট্রি, এক্সপায়ারি ' + P.expiry + ' (' + P.T_days.toFixed(2) + ' দিন বাকি)'));
-  const entrySource = P.recordedEntry ? 'ট্রেড রেকর্ডের এন্ট্রি' :
-    P.source === 'historical_dataset' ? 'ঐতিহাসিক ডেটাসেটের এন্ট্রি' : 'পর্যবেক্ষণের উৎস অজানা';
-  box.append(h('p', {class:'note'}, entrySource + ' · ' + P.date + ' ' + (P.time || 'সময় অজানা') + ' · বর্তমান LTP অনুপলব্ধ'));
   box.append(tbl(['লেগ', 'Expiry', 'স্ট্রাইক', 'লট/Qty', 'প্রিমিয়াম', 'IV%', 'Δ', 'Θ/দিন', 'ν'], P.legs.map(l => [l.act + ' ' + l.opt + (l.role === 'hedge' ? ' (হেজ)' : ''), l.ex, l.strike, l.lots + ' / ' + l.qty, '₹' + l.premium, l.iv == null ? '–' : l.iv, l.delta, l.theta, l.vega])));
   const cv = h('canvas', {style: 'width:100%;height:260px;background:#10151d;border-radius:10px;touch-action:none'}); box.append(cv);
   const out = h('div'); const mk = (lb, key, mn, mx, st) => { const i = h('input', {type: 'range', min: mn, max: mx, step: st, value: scenario[key], style: 'width:100%'}); const sp = h('span', {}, scenario[key]); i.addEventListener('input', () => { scenario[key] = parseFloat(i.value); sp.textContent = scenario[key]; redraw(); }); return h('label', {class: 'f', style: 'flex:1 1 100%'}, h('span', {}, lb + ': ', sp), i); };
@@ -142,7 +159,7 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
       ['সর্বোচ্চ লাভ (এক্সপায়ারি)', lim(C.mx, C.unlimProfit)], ['সর্বোচ্চ লস (এক্সপায়ারি)', lim(C.mn, C.unlimLoss)],
       ['ব্রেকইভেন', (C.be.length||C.flat.length)?[...C.be.map(v=>Math.round(v)),...C.flat.map(([a,b])=>Math.round(a)+'–'+(b===null?'∞':Math.round(b)))].join(' / '):'–'], ['লাভের সম্ভাবনা (POP, IV-ভিত্তিক)', C.pop==null?'Unavailable':C.pop.toFixed(0) + '%'],
       ['±1SD / ±2SD রেঞ্জ', C.sd===null?'Unavailable':Math.round(P.spot * (1 - C.sd)) + '–' + Math.round(P.spot * (1 + C.sd)) + ' / ' + Math.round(P.spot * (1 - 2 * C.sd)) + '–' + Math.round(P.spot * (1 + 2 * C.sd))],
-      ['এখনকার (T+0) P&L এই স্লাইডারে', C.now===null?'Unavailable':pn(C.now)], ['Net Δ (qty)', C.nd===null?'Unavailable':C.nd.toFixed(1)], ['Net Θ প্রতিদিন', C.nt===null?'Unavailable':pn(C.nt)], ['Net ν প্রতি ১ vol-pt', C.nv===null?'Unavailable':pn(C.nv)], ['আনুমানিক মার্জিন', C.mixed||P.margin==null?'Unavailable':inr(P.margin)]]));
+      ['এখনকার (T+0) P&L এই স্লাইডারে', C.now===null?'Unavailable':pn(C.now)], ['Net Δ (qty)', C.nd===null?'Unavailable':C.nd.toFixed(1)], ['Net Θ প্রতিদিন', C.nt===null?'Unavailable':pn(C.nt)], ['Net ν প্রতি ১ vol-pt', C.nv===null?'Unavailable':pn(C.nv)], ['আনুমানিক মার্জিন', P.margin==null?'Unavailable':inr(P.margin)]]));
     out.append(h('div', {class: 'note'}, (C.mixed?'Green = selected expiry horizon; later legs retain modeled time value. Global extrema, breakeven, POP and margin are not certified for mixed expiries. ':'Green = same-expiry intrinsic payoff; ')+'Yellow = scenario MTM (Black-Scholes). Before trading costs; fixed hypothetical quantity, not realized returns. POP uses the full zero-drift lognormal model, including tails. Missing leg IV uses the labeled scenario proxy when available; otherwise modeled marks are unavailable.'));
   }
   setTimeout(redraw, 0);
@@ -151,11 +168,11 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
   const gcv = h('canvas', {style: 'width:100%;height:200px;background:#10151d;border-radius:10px'});
   gb.append(h('h3', {}, '📐 Greeks কার্ভ — স্পট বনাম Net Δ (সবুজ) ও Net Θ/দিন (হলুদ)'), gcv);
   setTimeout(() => {
-    if(P.legs.some(l=>!(Number.isFinite(l.iv)&&l.iv>0)&&payoffProxyIV(P)===null)){gb.append(h('p',{class:'note'},'Greeks unavailable: no volatility input.'));return;}
+    if(P.legs.some(l=>!(Number.isFinite(l.iv)&&l.iv>0)&&!(Number.isFinite(P.atm_iv)&&P.atm_iv>0))){gb.append(h('p',{class:'note'},'Greeks unavailable: no volatility input.'));return;}
     if(P.legs.some(l=>l.T_days<=0)){gb.append(h('p',{class:'note'},'Greeks unavailable at expiry.'));return;}
     const W = gcv.clientWidth || 340, H = 200, dpr = Math.min(window.devicePixelRatio || 1, 2); gcv.width = W * dpr; gcv.height = H * dpr; const g = gcv.getContext('2d'); g.scale(dpr, dpr);
     const sg = l => l.act === 'BUY' ? 1 : -1, lo = P.spot * 0.9, hi = P.spot * 1.1, N = 120, xs = [], dl = [], th = [];
-    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = ((l.iv>0?l.iv:payoffProxyIV(P))/100), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
+    for (let i = 0; i <= N; i++) { const S = lo + (hi - lo) * i / N; let a = 0, b = 0; P.legs.forEach(l => { const iv = ((l.iv>0?l.iv:P.atm_iv)/100), gg = jG(S, l.strike, Math.max(l.T_days, 0.01) / 365, iv, l.opt, P.rf), q = l.qty * sg(l); a += gg.delta * q; b += gg.theta * q; }); xs.push(S); dl.push(a); th.push(b); }
     const L = 6, Rr = 6, Tp = 8, B = 20, X = v => L + (W - L - Rr) * (v - lo) / (hi - lo);
     const sc = (arr, y0, y1) => { const mn = Math.min(...arr, 0), mx = Math.max(...arr, 0), rg = Math.max(mx - mn, 1e-9); return v => y0 + (y1 - y0) * (1 - (v - mn) / rg); };
     const Yd = sc(dl, Tp, H - B), Yt = sc(th, Tp, H - B);
@@ -166,11 +183,21 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
     g.fillStyle = '#7d889b'; g.font = '10px sans-serif'; g.textAlign = 'center'; for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4; g.fillText(Math.round(v), X(v), H - 6); }
   }, 0);
   if(P.recordedEntry)return;
-  const sk = h('div'); box.append(sk);
+  const sk = h('div',{role:'status','aria-live':'polite'}); box.append(sk);
+  let archiveRevision=0;
   box.append(h('div', {class: 'card'}, h('div', {class: 'body'}, h('button', {class: 'btn s', on: {click: async () => {
-    const r = await api('/api/sell/chain', {date: P.date, time: P.time || '09:20'}); sk.innerHTML = '';
-    if(!r.error&&r.expiry!==P.expiry){sk.textContent='IV skew unavailable for the selected expiry; no other expiry substituted.';return;}
-    if (r.error) { sk.append(h('div', {class: 'warn'}, r.error)); return; }
+    const revision=++archiveRevision,time=P.time||'09:20';
+    const active=()=>archiveRevision===revision&&box.contains(sk);
+    sk.textContent='Reading stored archive premiums…';
+    let raw;
+    try { raw=await api('/api/sell/chain',{date:P.date,time}); }
+    catch(e){if(active())sk.textContent='Archive chain unavailable: '+e.message;return;}
+    if(!active())return;
+    sk.replaceChildren();
+    const r=raw?.error?{error:raw.error}:payoffChainSnapshot(P,raw,time);
+    if (r.error) { sk.append(h('p', {class: 'warn'}, r.error)); return; }
+    sk.append(h('p', {class:'note'}, 'Stored archive premium at '+P.date+' '+r.time+' IST. Live LTP is not available.'),
+      tbl(['Selected leg','Stored premium'],r.legs.map(l=>[l.label,l.price===null?'Unavailable':inr(l.price)])));
     sk.append(h('h3', {}, '📈 IV স্কিউ — ' + r.time + ' · স্পট ' + Math.round(r.spot) + ' · এক্সপায়ারি ' + r.expiry));
     const c2 = h('canvas', {style: 'width:100%;height:210px;background:#10151d;border-radius:10px'}); sk.append(c2);
     const W = c2.clientWidth || 340, H = 210, dpr = Math.min(window.devicePixelRatio || 1, 2); c2.width = W * dpr; c2.height = H * dpr; const g = c2.getContext('2d'); g.scale(dpr, dpr);
@@ -182,5 +209,5 @@ function drawPayoff(box = $('#sell_pay'), P = SELLP, scenario = SELLW) {
     [['CE', '#26c281'], ['PE', '#ff5d5d']].forEach(([t, col]) => { g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); let f = true; rows.filter(x => x.opt === t).forEach(x => { f ? g.moveTo(X(x.strike), Y(x.iv)) : g.lineTo(X(x.strike), Y(x.iv)); f = false; }); g.stroke(); g.fillStyle = col; g.textAlign = 'left'; g.fillText(t, t === 'CE' ? 44 : 70, 14); });
     g.strokeStyle = '#8b96a8'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(r.spot), 8); g.lineTo(X(r.spot), H - 20); g.stroke(); g.setLineDash([]);
     sk.append(h('div', {class: 'note'}, 'স্ট্রাইকওয়ার্ক Black-Scholes IV (সবুজ CE, লাল PE; ড্যাশ = স্পট)। ডেটাবেসে OI নেই বলে Strike-wise OI চার্ট সম্ভব নয়।'));
-  }}}, '📈 IV স্কিউ দেখুন'))));
+  }}}, '📈 Archive premiums / IV skew'))));
 }

@@ -19,6 +19,21 @@ with sync_playwright() as pw:
         assert sel.input_value()=='2026-12-15'
         page.evaluate("() => { expiries.pop(); }");page.get_by_text('Refresh catalog').click()
         assert sel.input_value()==''
+        # Corrupted master response cannot be treated as selectable dates.
+        page.evaluate("() => { expiries=['2026-12-08','2026-02-30','2026-12-08']; }")
+        page.get_by_text('Refresh catalog').click()
+        assert sel.is_disabled() and sel.input_value()==''
+        assert page.get_by_text('Current catalog unavailable; no historical expiry substituted.').is_visible()
+        assert page.evaluate("""() => {
+          const model={source:'historical_dataset',date:'2026-12-03',time:'09:20',expiry:'2026-12-10',
+            legs:[{act:'BUY',opt:'CE',ex:'2026-12-17',qty:65,premium:100}]};
+          return payoffPreviewMatches(model,'2026-12-03','2026-12-10') &&
+            !payoffPreviewMatches({...model,source:'live_quote'},'2026-12-03','2026-12-10') &&
+            !payoffPreviewMatches(model,'2026-12-03','2026-12-17') &&
+            !singleLegRepresentable({exp:'next',lots:1,role:'main'}) &&
+            !singleLegRepresentable({exp:'near',lots:2,role:'main'}) &&
+            singleLegRepresentable({exp:'near',lots:1,role:'main'});
+        }""")
         page.get_by_text('বন্ধ',exact=False).click()
         page.evaluate("""() => {const leg={act:'BUY',opt:'CE',strike:100,in:'09:30',out:'14:30',expiry:'2026-12-10',qty:10,lots:1,entry:4,exit:6,pnl:20}; LAST={trades:[{basket:true,side:'basket',date:'2026-12-03',in:leg.in,out:leg.out,spot:100,legs:[leg],expiry:leg.expiry,net:20}]};return openChart(0);}""")
         page.get_by_text('Entry payoff ·').click()

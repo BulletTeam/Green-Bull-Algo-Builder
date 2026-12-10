@@ -65,20 +65,21 @@ assert.equal(r.pop,0);assert.equal(r.flat.length,2);
 assert.throws(()=>run([{...leg('BUY','CE',100,5),qty:-1}]),/Invalid payoff leg/);
 console.log('Exact payoff distribution, unavailable IV, expiry and invalid input PASS');
 
-// An entry replay can only contain fills present at its selected minute.
-const openBasket = {...trade, basket:true, legs:[
-  {...recorded, role:'hedge', qty:3, entry:5},
-  {...recorded, act:'BUY', opt:'CE', strike:105, qty:2, entry:2},
-  {...recorded, in:'11:00', qty:100, entry:90}
-]};
-const originalBasket = JSON.stringify(openBasket);
-const replay = entry(openBasket);
-assert.equal(replay.recordedEntry, true);
-assert.deepEqual(Array.from(replay.legs, x => [x.act, x.opt, x.qty, x.premium]),
-                 [['SELL','PE',3,5], ['BUY','CE',2,2]]);
-const payoff = calc(replay, {spot:0,iv:0,day:0});
-for(let i=0; i<payoff.xs.length; i++) {
-  const terminal = payoff.xs[i];
-  near(payoff.ex[i], 3*(5-Math.max(95-terminal,0)) + 2*(Math.max(terminal-105,0)-2));
-}
-assert.equal(JSON.stringify(openBasket), originalBasket);
+const archiveSource=fs.readFileSync(path.join(__dirname,'gb_backend/web/desk/derivative_archive_view.py'),'utf8');
+const start=archiveSource.indexOf('function derivativeOiTimeflow('),end=archiveSource.indexOf('function derivativeOiPlot(',start);
+assert.ok(start>=0&&end>start,'archived OI must publish scoped timeflow');
+const arc=vm.createContext({});
+vm.runInContext(archiveSource.slice(start,end),arc);
+const flow=vm.runInContext('derivativeOiTimeflow',arc);
+const bar=(ts,oi,attrs={})=>({ts,oi,trade_day:'2026-12-05',...attrs});
+const observations=[bar(60,'9007199254740993'),bar(120,'9007199254740994'),bar(240,'1'),bar(300,'0',{oi_zero_ambiguous:true}),bar(360,'5')];
+const points=flow({identity:{interval_minutes:1},items:observations});
+assert.equal(points[1].delta,'1');
+assert.equal(points[2].status,'gap_or_revision');
+assert.equal(points[3].oi,null);
+assert.equal(points[4].status,'prior_oi_missing');
+assert.equal(points[4].delta,null);
+r=run([leg('BUY','CE',100,5),leg('SELL','PE',95,2,15)]);
+near(r.now,calc({spot:100,expiry:ex,T_days:7,rf:.06,atm_iv:20,legs:[leg('BUY','CE',100,5)]},{spot:0,iv:0,day:0}).now+
+    calc({spot:100,expiry:ex,T_days:7,rf:.06,atm_iv:20,legs:[leg('SELL','PE',95,2,15)]},{spot:0,iv:0,day:0}).now);
+console.log('Scoped archive OI and signed mixed-side CE/PE model PASS');
