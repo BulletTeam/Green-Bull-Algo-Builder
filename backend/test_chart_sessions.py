@@ -1,4 +1,6 @@
 import unittest
+import shutil
+import subprocess
 from collections import namedtuple
 from uuid import uuid4
 from chart_sessions import ChartSessions
@@ -6,6 +8,67 @@ from chart_sessions import ChartSessions
 Key=namedtuple('Key','owner account provider')
 I=('NSE','CASH','2885')
 R='a'*64
+
+class ChartProjectionTests(unittest.TestCase):
+    def _desk_javascript(self,checks):
+        from gb_backend.web.desk_chart_view import CHART_JS
+        node=shutil.which('node')
+        if not node:self.skipTest('Node is required for shared chart projection tests')
+        done=subprocess.run([node],input=CHART_JS+'\n'+checks,text=True,capture_output=True,timeout=15)
+        self.assertEqual(done.returncode,0,done.stderr)
+
+    def test_minute_projection_corrects_cache_without_claiming_unknown_calendar(self):
+        self._desk_javascript(r"""
+const assert=require('node:assert/strict');
+const start=Date.parse('2025-09-08T09:15:00+05:30'),s=60000;
+const make=(n,extra={})=>({t:start+n*s,o:100,h:102,l:99,c:101,v:'7',calendarKnown:true,sessionStart:start,sessionEnd:start+65*s,...extra});
+const original=Array.from({length:65},(_,i)=>make(i));
+const cache=prepareDeskTimeframes(null,new Map(),original,false);
+for(const changed of [[],original.slice(0,19),[...original,make(65,{sessionStart:start+65*s,sessionEnd:start+70*s})],
+ original.map((b,i)=>i<11?b:make(i,{sessionStart:start+11*s})),original.map((b,i)=>i===45?make(i,{c:100,v:'9007199254740993'}):b)]){
+ const next=prepareDeskTimeframes(original,cache,changed,true);
+ for(const [tf,bars] of next)assert.deepEqual(bars,aggregateDeskMinutes(changed,tf));
+}
+assert.equal(prepareDeskTimeframes(original,cache,original,true).get(3600),cache.get(3600));
+assert.equal(aggregateDeskMinutes([make(0,{calendarKnown:false,sessionEnd:start+s})],60)[0].coverageComplete,false);
+assert.equal(aggregateDeskMinutes([make(0,{sessionEnd:start+59999})],60)[0].calendarState,'outside_reviewed_grid');
+assert.equal(deskVolume({toString(){throw Error('coercible non-number');}}),null);
+const raw={start_ms:start,open:'101',high:104,low:99,close:100,volume:'9007199254740993'};
+assert.equal(deskDecodeBars([raw],s)[0].v,'9007199254740993');
+for(const bad of [null,[],{...raw,start_ms:'0x123'},{...raw,start_ms:true},{...raw,open:true,low:1},{...raw,open:'0x64'},{...raw,open:[]},{...raw,start_ms:-60000}]){
+ assert.equal(deskDecodeBars([bad],s),null);
+}
+""")
+
+    def test_replay_pins_evidence_and_ledger_markers_are_fail_closed(self):
+        self._desk_javascript(r"""
+const assert=require('node:assert/strict');
+const t=Date.parse('2025-09-08T09:15:00+05:30');
+const row={start_ms:t,open:100,high:105,low:99,close:101};
+const stored={instrument:['INDEX','BN'],interval_seconds:60,stored_history:true,evidence_sha256:'a'.repeat(64),
+ chart:{generation:'fixture',closed:[row,{...row,start_ms:t+60000}],current:null}};
+const p=Object.create(DeskCandleChart.prototype);
+Object.assign(p,{bars:[],markers:[],sma:[],stored:true,timeframeCache:new Map,offset:0,count:10,identity:'',
+ render(){},updateControls(){},scheduleRender(){}});
+p.update(stored);p.startReplay();
+assert.equal(p.bars.length,1);
+p.update(structuredClone(stored));
+assert.equal(p.replayAt,0);
+assert.equal(p.bars.length,1);
+p.update({...stored,evidence_sha256:'b'.repeat(64)});
+assert.equal(p.replayAt,null);
+assert.equal(p.bars.length,2);
+const checkpoint={...stored,stored_history:false,run_checkpoint:true,run_id:'fixture-run',data_account_id:'fixture-data',
+ markers:[{time_ms:t,kind:'entry',source:'paper_model_ledger',premium:'40.5',contract_label:'TEST CE',quantity:25}]};
+p.update({...checkpoint,execution_mode:'live',marker_source:'unavailable'});
+assert.deepEqual(p.markers,[]);
+p.update({...checkpoint,execution_mode:'paper',marker_source:'paper_model_ledger'});
+assert.equal(p.markers.length,1);
+p.update({...checkpoint,execution_mode:'paper',marker_source:'paper_model_ledger',markers:[null,{...checkpoint.markers[0],quantity:0}]});
+assert.deepEqual(p.markers,[]);
+p.disposed=true;
+assert.doesNotThrow(()=>p.update(null));
+""")
 
 class Engine:
     def __init__(self):self.workers={};self.stuck=False

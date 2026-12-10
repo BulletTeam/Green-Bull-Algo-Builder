@@ -63,4 +63,34 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):walkforward(a)
         with self.assertRaises(ValueError):walkforward(rows(MAX_HISTORY+1))
 
+
+    def test_bootstrap_receives_only_exact_out_of_sample_pairs(self):
+        from unittest.mock import patch
+        from gb_backend.ai.gb_ai_walkforward import COST
+        with patch('gb_backend.ai.gb_ai_walkforward.simulate',return_value={'state':'captured'}) as capture:
+            out=walkforward(rows(146))
+        capture.assert_called_once()
+        (pairs,),kwargs=capture.call_args
+        self.assertFalse(kwargs)
+        self.assertEqual(len(pairs),out['metrics']['tested_periods'])
+        self.assertEqual(len(pairs),6)
+        self.assertEqual(out['folds'][0]['test_entry_start'],rows(146)[115]['day'])
+        for i,(rule,benchmark) in enumerate(pairs):
+            left=Decimal(215+5*i)
+            expected=(left+5)*(1-COST)/(left*(1+COST))
+            self.assertEqual(rule,benchmark)
+            self.assertAlmostEqual(benchmark,expected,places=26)
+
+    def test_blind_owner_audit_never_queries_market_or_other_history(self):
+        from unittest.mock import Mock
+        from desk_auth import Denied
+        from gb_backend.web.desk_gb_ai import desk_blind_request
+        auth=Mock()
+        auth.me.return_value={'role':'researcher'}
+        with self.assertRaises(Denied) as exc:
+            desk_blind_request(auth,'research-fixture','blind-audit',{'before':None})
+        self.assertEqual(exc.exception.code,'forbidden')
+        auth.workspace.assert_not_called()
+        auth._stored_instrument_research.assert_not_called()
+
 if __name__=='__main__':unittest.main()

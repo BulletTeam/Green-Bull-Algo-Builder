@@ -3,6 +3,7 @@ import hashlib
 import re
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 from sqlalchemy import text
 from starlette.testclient import TestClient
 from desk_identity_api import create_app,COOKIE
@@ -61,8 +62,33 @@ def exercise_history(pools,root,old_path,source,a,b,o):
         c.cookies.set(COOKIE,a)
         assert len(c.get("/api/workspace/history").json()["items"])==2
         assert c.get("/api/workspace/history/snapshot",params={"source_id":str(source),"category":"app_history"}).json()==saved["app_history"]
+        c.headers["Origin"]="https://desk.example"
+        ai="/api/workspace/gb-ai"
+        frozen=c.get("/api/workspace/history/snapshot",params={"source_id":str(source),"category":"app_history"}).json()
+        # Legacy review never becomes AI chat, a live run, or a new notice.
+        assert c.post(ai+"/history",json={"before":None}).json()=={
+            "state":"history","items":[],"next":None,"execution_eligible":False}
+        turn=str(uuid4())
+        remembered=c.post(ai+"/query",json={"command":"Hey GB help","context":None,"remember_turn":turn})
+        assert remembered.status_code==200,remembered.text
+        assert remembered.json()["memory"]=={"state":"saved","turn_id":turn}
+        assert remembered.json()["execution_eligible"] is False
+        saved_memory=c.post(ai+"/history",json={"before":None}).json()["items"]
+        assert [entry["question"] for entry in saved_memory]==["Hey GB help"]
+        assert "private fixture" not in str(saved_memory) and "OTHER_PRIVATE" not in str(saved_memory)
         c.cookies.set(COOKIE,b)
         assert c.get("/api/workspace/history/snapshot",params={"source_id":str(source),"category":"app_history"}).status_code==404
+        assert c.post(ai+"/history",json={"before":None}).json()["items"]==[]
+        assert c.post(ai+"/forget",json={}).json()["deleted"]==0
+        assert c.post('/api/admin/gb-ai/blind-research',json={"before":None}).status_code==403
+        assert c.get('/api/admin/features').status_code==403
+        assert c.get('/api/admin/data-center').status_code==403
+        c.cookies.set(COOKIE,o)
+        assert c.post(ai+"/history",json={"before":None}).json()["items"]==[]
+        assert c.post('/api/admin/gb-ai/blind-research',json={"before":None}).json()["items"]==[]
+        c.cookies.set(COOKIE,a)
+        assert c.post(ai+"/forget",json={}).json()["deleted"]==1
+        assert c.get("/api/workspace/history/snapshot",params={"source_id":str(source),"category":"app_history"}).json()==frozen
     with pools["workspace"]._engine.begin() as c:
         assert c.execute(text("SELECT count(*) FROM gb_private.legacy_history")).scalar_one()==0
     print("HISTORY MIGRATION PASS: strategies, sessions, private AI archives, paper reconciliation, immutable retry, RLS HTTP",flush=True)
