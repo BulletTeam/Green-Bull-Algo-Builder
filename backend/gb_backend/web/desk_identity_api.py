@@ -22,6 +22,24 @@ STRATEGY_SAVE = '/api/workspace/strategies/save'
 QUANT_STARTUP = '/api/workspace/quant-lab/startup'
 
 
+def quant_lab_home_watchlist(auth, token):
+    """Use the canonical per-account reader; don't substitute another watchlist."""
+    read=getattr(auth,'watchlist',None)
+    if not callable(read):
+        return {'state':'unavailable','items':[]}
+    result=read(token)
+    items=result.get('items') if isinstance(result,dict) else None
+    if not isinstance(items,list):
+        return {'state':'unavailable','items':[]}
+    instruments=[]
+    for item in items[:8]:
+        if (not isinstance(item,dict) or item.get('exchange') not in ('NSE','BSE')
+                or not isinstance(item.get('symbol'),str) or not re.fullmatch(r'[A-Z0-9][A-Z0-9&._-]{0,39}',item['symbol'])):
+            return {'state':'unavailable','items':[]}
+        instruments.append({'exchange':item['exchange'],'symbol':item['symbol']})
+    return {'state':'available','items':instruments}
+
+
 def unique_json_object(pairs):
     obj = {}
     for key, value in pairs:
@@ -421,9 +439,11 @@ def create_app(db, origin, clock=None, *, auth=None, lifespan=None):
                     from gb_backend.database.builder_history import quant_lab_spot_inventory
                     rules=await run_in_threadpool(builder_rule_metadata)
                     spot=await run_in_threadpool(quant_lab_spot_inventory,reader)
+                    watchlist=await run_in_threadpool(quant_lab_home_watchlist,auth,token)
                     return response({'product':'Green Bull The Quant Analysis Lab','session':{
                         'uid':user['uid'],'username':user['username'],'role':user['role']},
-                        'metadata':rules,'spot':spot,'manual_download_required':False,
+                        'metadata':rules,'spot':spot,'home':{'watchlist':watchlist,'market_session':'unverified'},
+                        'manual_download_required':False,
                         'execution_eligible':False})
                 if path in feature_get:
                     me=await run_in_threadpool(auth.me,token)

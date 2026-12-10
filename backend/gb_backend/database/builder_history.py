@@ -26,27 +26,53 @@ def q(c,statement,**params):
     return c.execute(text(statement),params)
 
 
-def quant_lab_spot_inventory(pool):
-    """Return actual stored bounds, not a certificate of continuous coverage."""
+def quant_lab_spot_inventory(pool, *, now=None):
+    """Read exact, closed stored index observations for the original home cards."""
     if pool.service != "reader":
         raise ValueError("market reader required")
     from .market_inspector import INDEX_SEGMENTS
+    stamp=now or datetime.now(IST)
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError("observation read requires a timezone")
+    local=stamp.astimezone(IST)
+    # Stored minute indexes use exchange-local wall time. Never show a future
+    # or still-open minute merely because a provider retained it.
+    before=(local.date()-EPOCH).days*1440+local.hour*60+local.minute
     with pool.transaction() as c:
-        # Two bounded index lookups per instrument rather than scanning history
-        # at application startup. A provider is never substituted silently.
+        # The primary key starts with instrument and source. Both scans are
+        # bounded; no full-table aggregation or provider calls on sign-in.
         rows=q(c,"""SELECT u.instrument,
            (SELECT minute FROM gb_market.index_minute_bars
-            WHERE instrument=u.instrument AND source=:provider ORDER BY minute LIMIT 1) AS first_minute,
-           (SELECT minute FROM gb_market.index_minute_bars
-            WHERE instrument=u.instrument AND source=:provider ORDER BY minute DESC LIMIT 1) AS last_minute
-          FROM unnest(CAST(:instruments AS text[])) AS u(instrument) ORDER BY u.instrument""",
-          instruments=sorted(INSTRUMENTS),provider=UPSTOX_SOURCE).mappings().all()
+            WHERE instrument=u.instrument AND source=:provider AND minute<:before
+            ORDER BY minute LIMIT 1) AS first_minute,
+           COALESCE(observed.samples,'[]'::jsonb) AS samples
+          FROM unnest(CAST(:instruments AS text[])) AS u(instrument)
+          LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object('minute',b.minute,'close',cast(b.close AS text))
+                             ORDER BY b.minute) AS samples
+              FROM (SELECT minute,close FROM gb_market.index_minute_bars
+                WHERE instrument=u.instrument AND source=:provider AND minute<:before
+                ORDER BY minute DESC LIMIT 24) b
+          ) observed ON true
+          ORDER BY u.instrument""",instruments=sorted(INSTRUMENTS),provider=UPSTOX_SOURCE,before=before).mappings().all()
     def iso(minute):
         return (EPOCH+timedelta(days=minute//1440)).isoformat() if minute is not None else None
-    return [dict(instrument=row["instrument"], segment=INDEX_SEGMENTS[row["instrument"]],
-                 first=iso(row["first_minute"]), last=iso(row["last_minute"]),
-                 source=UPSTOX_SOURCE, state="stored" if row["first_minute"] is not None else "unavailable",
-                 interval_minutes=1, coverage_verified=False) for row in rows]
+    def observation(row):
+        minute=row["minute"]
+        day=iso(minute)
+        clock=f"{minute%1440//60:02d}:{minute%60:02d}"
+        return dict(at=day+"T"+clock+":00+05:30",close=row["close"])
+    out=[]
+    for row in rows:
+        samples=row["samples"]
+        latest=samples[-1] if samples else None
+        out.append(dict(instrument=row["instrument"],segment=INDEX_SEGMENTS[row["instrument"]],
+            first=iso(row["first_minute"]),last=iso(latest["minute"]) if latest else None,
+            source=UPSTOX_SOURCE,state="stored" if latest else "unavailable",
+            interval_minutes=1,coverage_verified=False,live=False,
+            last_observation=observation(latest) if latest else None,
+            recent_observations=[observation(x) for x in samples]))
+    return out
 
 
 def request_scope(body,*,today=None):

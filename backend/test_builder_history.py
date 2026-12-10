@@ -18,6 +18,38 @@ import algo_builder as gb
 
 
 class BuilderHistoryTests(unittest.TestCase):
+    def test_quant_lab_home_prices_are_bounded_stored_values_not_live_quotes(self):
+        from contextlib import nullcontext
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        c=Mock()
+        pool=SimpleNamespace(service="reader",transaction=lambda:nullcontext(c))
+        # 04:00Z = 09:30 India; the 09:30 bar is not yet complete.
+        clock=datetime(2026,12,10,4,0,30,tzinfo=timezone.utc)
+        at=(date(2026,12,10)-EPOCH).days*1440+569
+        c.execute.return_value.mappings.return_value.all.return_value=[
+            dict(instrument="N50",first_minute=at-1,samples=[dict(minute=at-1,close="26000.00000000"),
+                                                              dict(minute=at,close="26010.25000000")]),
+            dict(instrument="FIN",first_minute=None,samples=[])]
+        spot=h.quant_lab_spot_inventory(pool,now=clock)
+        query, params=c.execute.call_args.args
+        self.assertEqual(params["before"],at+1)
+        self.assertEqual(params["provider"],h.UPSTOX_SOURCE)
+        self.assertIn("minute<:before", str(query))
+        self.assertIn("ORDER BY minute DESC LIMIT 24", str(query))
+        self.assertEqual(spot[0]["last_observation"],
+                         {"at":"2026-12-10T09:29:00+05:30","close":"26010.25000000"})
+        self.assertEqual(len(spot[0]["recent_observations"]),2)
+        self.assertEqual(spot[0]["state"],"stored")
+        self.assertFalse(spot[0]["coverage_verified"])
+        self.assertFalse(spot[0]["live"])
+        self.assertIsNone(spot[1]["last_observation"])
+        self.assertEqual(spot[1]["recent_observations"],[])
+        self.assertEqual(spot[1]["state"],"unavailable")
+        with self.assertRaises(ValueError):
+            h.quant_lab_spot_inventory(SimpleNamespace(service="writer"),now=clock)
+
     def test_scope_requires_exact_sources_and_completed_bounded_window(self):
         self.assertEqual(h.request_scope(BASE,today=TODAY)[0],BASE)
         for changes in (dict(instrument="FAKE"),dict(option_archive="dhan"),
