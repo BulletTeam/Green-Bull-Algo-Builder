@@ -76,22 +76,45 @@ def case_templates():
     }
 
 
+def strategy_number(value,label,*,minimum=0,maximum=10**12,integer=False):
+    """Bad data is an explicit invalid strategy, not an option to disable risk."""
+    if isinstance(value,bool):raise ValueError("Invalid "+label)
+    try:n=float(value)
+    except (TypeError,ValueError,OverflowError):raise ValueError("Invalid "+label) from None
+    if not math.isfinite(n) or not minimum<=n<=maximum or (integer and not n.is_integer()):
+        raise ValueError("Invalid "+label)
+    return int(n) if integer else n
+
+
+def strategy_strike(raw,defaults,*,name="Case"):
+    if not isinstance(raw,dict):raise ValueError("Invalid strike settings")
+    sk=deep_merge(defaults,raw)
+    mode=sk["mode"]
+    if mode not in ("offset","prem","delta"):raise ValueError("Invalid strike mode")
+    for k in ("off","prem","delta","band"):
+        sk[k]=strategy_number(sk[k],name+" strike "+k,minimum=-10000 if k=="off" else 0,
+                              maximum=1 if k=="delta" else 10**8,integer=k=="off")
+    if mode in ("prem","delta") and sk[mode]<=0:
+        raise ValueError("Invalid dynamic strike target")
+    if mode in ("prem","delta"):sk["search_steps"]=basket_search_steps(sk["search_steps"])
+    return sk
+
+
 def _norm_leg(lg, name="Case"):
     d = default_leg()
-    lg = lg or {}
-    out = deep_merge(d, {k: v for k, v in lg.items() if k not in ("strike",)})
-    sk = deep_merge(d["strike"], lg.get("strike") or {})
-    if sk.get("mode") not in ("offset", "prem", "delta"):
-        sk["mode"] = "offset"
-    for k in ("off", "prem", "delta", "band"):
-        sk[k] = float(sk.get(k, 0) or 0)
-    sk["off"] = int(sk["off"])
-    out["strike"] = sk
-    out["action"] = "SELL" if str(out.get("action", "BUY")).upper() == "SELL" else "BUY"
-    out["opt"] = "PE" if str(out.get("opt", "CE")).upper() == "PE" else "CE"
-    out["role"] = "hedge" if out.get("role") == "hedge" else "main"
-    out["exp"] = "next" if out.get("exp") in ("next", 1) else "near"
-    out["lots"] = max(1, int(float(out.get("lots", 1) or 1)))
+    if not isinstance(lg,dict):raise ValueError("Invalid strategy leg")
+    out=deep_merge(d,{k:v for k,v in lg.items() if k!="strike"})
+    out["strike"]=strategy_strike(lg.get("strike",{}),d["strike"],name=name)
+    side,opt=str(out["action"]).upper(),str(out["opt"]).upper()
+    if side not in ("BUY","SELL") or opt not in ("CE","PE"):
+        raise ValueError("Invalid option leg identity")
+    if out["role"] not in ("main","hedge"):raise ValueError("Invalid option leg role")
+    exp=out["exp"]
+    if exp not in ("near","next",0,1) or isinstance(exp,bool):
+        raise ValueError("Invalid option leg expiry")
+    out["action"],out["opt"]=side,opt
+    out["exp"]="next" if exp in ("next",1) else "near"
+    out["lots"]=strategy_number(out["lots"],"option leg lots",minimum=1,maximum=10000,integer=True)
     return out
 
 
@@ -175,17 +198,28 @@ def entry_window_minute(value):
 def case_entry_bounds(G,cs):
     """Inclusive Case cutoff. Unset fields retain the original trigger window."""
     mode=cs["trigger"]
-    start=hm(cs["entry_time"]) if mode=="time" else hm(G["win_from"])
-    end=hm(G["sqoff"])-1 if mode=="time" else hm(G["win_to"])
-    if mode=="both":start=max(start,hm(cs["entry_time"]))
-    if mode=="cond" and cs.get("entry_start"):
-        start=max(start,entry_window_minute(cs["entry_start"]))
+    start=entry_window_minute(cs["entry_time"]) if mode=="time" else entry_window_minute(G["win_from"])
+    square=entry_window_minute(G["sqoff"])
+    end=square-1 if mode=="time" else min(entry_window_minute(G["win_to"]),square-1)
+    if mode=="both":start=max(start,entry_window_minute(cs["entry_time"]))
+    if cs.get("entry_start"):
+        specified=entry_window_minute(cs["entry_start"])
+        # A time-only trigger cannot be shifted to a different clock time.
+        if mode=="time" and start<specified:
+            return specified,min(end,start-1)
+        start=max(start,specified)
     if cs.get("entry_end"):
-        end=min(end,entry_window_minute(cs["entry_end"]),hm(G["sqoff"])-1)
+        end=min(end,entry_window_minute(cs["entry_end"]))
     return start,end
 
 
-def norm_settings(inp):
+def norm_settings(inp, *, mapped_binding=None, source_interval=None):
+    # A research draft may be evaluated only after its archive identity is
+    # resolved again. Existing Paper/Live and option-backtest callers supply none.
+    general = (inp or {}).get("general", {})
+    if "mapped_series" in general and (mapped_binding is None or general["mapped_series"] != mapped_binding):
+        raise ValueError("Use the bound mapped instrument for this strategy")
+    base_tf = BASE_TF if source_interval is None else source_interval
     d = default_settings()
     st = {"general": deep_merge(d["general"], (inp or {}).get("general", {})),
           "ind": deep_merge(d["ind"], (inp or {}).get("ind", {}))}
@@ -193,13 +227,20 @@ def norm_settings(inp):
     if cases is None:
         cases = d["cases"]
     st["cases"] = []
+    if not isinstance(cases,list) or any(not isinstance(c,dict) for c in cases):
+        raise ValueError("Invalid strategy cases")
     for i, c in enumerate(cases):
         dc = default_case(i + 1)
         m = deep_merge({k: v for k, v in dc.items() if k not in ("entry", "exit")}, {k: v for k, v in c.items() if k not in ("entry", "exit")})
-        for part in ("entry", "exit"):
-            m[part] = [deep_merge(slot(), s) for s in c.get(part, dc[part])]
+        for part in ("entry","exit"):
+            supplied=c.get(part,dc[part])
+            if not isinstance(supplied,list) or any(not isinstance(row,dict) for row in supplied):
+                raise ValueError("Invalid condition list")
+            m[part]=[deep_merge(slot(),row) for row in supplied]
+            validate_condition_groups(m[part])
         # ---- Tier-3 লেগ: পুরনো Case-এ legs না থাকলে নিজে থেকে ১-লেগে মোড়ানো (অটো-মাইগ্রেশন) ----
         raw_legs = c.get("legs")
+        if raw_legs is not None and not isinstance(raw_legs,list):raise ValueError("Invalid strategy legs")
         if raw_legs and len(raw_legs) == 1 and any(k not in c for k in LEG_KEYS):
             lg1 = _norm_leg(raw_legs[0])            # শুধু legs দেওয়া একক-লেগ (যেমন LLM আউটপুট): লেগই প্রামাণিক
             for k in LEG_KEYS:
@@ -210,36 +251,29 @@ def norm_settings(inp):
             m["action"], m["opt"] = m["legs"][0]["action"], m["legs"][0]["opt"]
         else:
             m["legs"] = [leg_from_case(m)]
-        if m.get("trigger") not in ("cond", "time", "both"):
-            m["trigger"] = "cond"
-        if not isinstance(m.get("entry_time"), str) or hm(m["entry_time"]) is None:
-            m["entry_time"] = "09:20"
+        if m.get("trigger") not in ("cond","time","both"):
+            raise ValueError("Invalid case trigger")
+        entry_window_minute(m["entry_time"])
         bk = deep_merge(dc["basket"], m.get("basket") or {})
-        bk["mtm_sl"], bk["mtm_tp"] = max(0.0, float(bk.get("mtm_sl") or 0)), max(0.0, float(bk.get("mtm_tp") or 0))
+        bk["mtm_sl"],bk["mtm_tp"]=(strategy_number(bk[k],k) for k in ("mtm_sl","mtm_tp"))
         bk["on_leg_sl"] = bk.get("on_leg_sl") if bk.get("on_leg_sl") in ("none", "cost", "exit_all") else "none"
-        bk["reentry"] = max(0, min(5, int(float(bk.get("reentry") or 0))))
-        if bk.get("reentry_mode") not in ("asap","recost"):
-            bk["reentry_mode"]="asap"
-        for _k in ("lock_at", "lock_to", "trail_step", "trail_lock", "adj_delta"):
-            try:
-                bk[_k] = max(0.0, float(bk.get(_k) or 0))
-            except (TypeError, ValueError):
-                bk[_k] = 0.0
-        try:
-            bk["adj_ratio"] = max(1.1, float(bk.get("adj_ratio") or 2.0))
-            bk["hedge_prem"] = max(0.5, float(bk.get("hedge_prem") or 10))
-            bk["adj_max"] = max(0, min(5, int(float(bk.get("adj_max") if bk.get("adj_max") is not None else 2))))
-        except (TypeError, ValueError):
-            bk["adj_ratio"], bk["hedge_prem"], bk["adj_max"] = 2.0, 10.0, 2
+        bk["reentry"]=strategy_number(bk["reentry"],"basket re-entry count",maximum=5,integer=True)
+        if bk["reentry_mode"] not in ("asap","recost"):raise ValueError("Invalid basket re-entry mode")
+        for k in ("lock_at","lock_to","trail_step","trail_lock"):
+            bk[k]=strategy_number(bk[k],k)
+        bk["adj_delta"]=strategy_number(bk["adj_delta"],"basket adjustment delta",maximum=1)
+        bk["adj_ratio"]=max(1.1,strategy_number(bk["adj_ratio"],"basket adjustment ratio") or 2.0)
+        bk["hedge_prem"]=strategy_number(bk["hedge_prem"],"hedge premium",minimum=.5)
+        bk["adj_max"]=strategy_number(bk["adj_max"],"basket adjustment count",maximum=5,integer=True)
         bk["adjust"], bk["auto_hedge"] = bool(bk.get("adjust")), bool(bk.get("auto_hedge"))
         bk["adjust_search_steps"]=basket_search_steps(bk.get("adjust_search_steps",5))
         m["basket"] = bk
         st["cases"].append(m)
     G = st["general"]
     for k in ("tf", "lots", "max_trades", "min_dte", "split"):
-        G[k] = int(float(G[k]))
+        G[k]=strategy_number(G[k],k,minimum=1 if k in ("tf","lots") else 0,maximum=10000,integer=True)
     for k in ("capital", "day_loss", "day_profit", "brokerage", "slip", "charges_pct", "risk_pct"):
-        G[k] = float(G[k])
+        G[k]=strategy_number(G[k],k,minimum=1 if k=="capital" else 0)
     G["max_lots"] = max(1, int(float(G.get("max_lots", 20) or 20)))
     G["max_dte"] = max(0, int(float(G.get("max_dte", 60) or 0)))
     G["dows"] = sorted({int(x) for x in (G.get("dows") or []) if 0 <= int(x) <= 4}) or [0, 1, 2, 3, 4]
@@ -250,22 +284,26 @@ def norm_settings(inp):
     G["delay"] = max(0, min(5, int(float(G.get("delay", 0) or 0))))
     if G.get("size_mode") not in ("fixed", "compound", "risk"):
         G["size_mode"] = "fixed"
-    if G["tf"] % BASE_TF != 0 or G["tf"] < BASE_TF:
-        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (BASE_TF, BASE_TF))
+    if type(base_tf) is not int or base_tf<1:raise ValueError("Invalid source candle interval")
+    if G["chart"] not in ("spot","prem"):raise ValueError("Invalid strategy chart basis")
+    if G["tf"] % base_tf != 0 or G["tf"] < base_tf:
+        raise ValueError("চার্ট TF %d মিনিটের গুণিতক হতে হবে (ডেটার ক্যান্ডেল %d মিনিট)" % (base_tf, base_tf))
     for c in st["cases"]:
         for field in ("entry_start","entry_end"):
             if c[field]!="":entry_window_minute(c[field])
-        if c.get("entry_start") or c.get("entry_end"):
-            start,end=case_entry_bounds(G,c)
-            if c["on"] and start>end:
-                raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
+        start,end=case_entry_bounds(G,c)
+        if c["on"] and start>end:
+            raise ValueError("%s: Entry start must be at or before entry end inside the trading window" % c["name"])
         for lg in c["legs"]:
             if lg["action"] == "SELL" and lg["tp"].get("mode") == "pct":
                 lg["tp"]["val"] = min(max(float(lg["tp"].get("val", 50) or 50), 0.05), 95.0)
         if len(c["legs"]) == 1 and c["action"] == "SELL" and c["tp"].get("mode") == "pct":
             c["tp"]["val"] = min(max(float(c["tp"].get("val", 50) or 50), 0.05), 95.0)
         if len(c["legs"]) == 1:
-            sk=c["strike"]
+            sk=strategy_strike(c["strike"],default_case()["strike"],name=c["name"])
+            c["strike"]=sk
+            if c["action"] not in ("BUY","SELL") or c["opt"] not in ("CE","PE"):
+                raise ValueError("Invalid option leg identity")
             if sk.get("mode")=="delta" and G["chart"]=="prem" and c["on"]:
                 raise ValueError("Delta strike selection requires spot-signal mode")
             if sk.get("mode") in ("prem","delta"):
@@ -286,10 +324,17 @@ def norm_settings(inp):
                     raise ValueError("%s: বাম সোর্স ঠিক নেই (%s)" % (c["name"], s["l"]))
                 if s["r"] not in SRC_IDS:
                     raise ValueError("%s: ডান সোর্স ঠিক নেই (%s)" % (c["name"], s["r"]))
-                for k in ("ls", "rs"):
-                    s[k] = max(int(float(s.get(k, 0))), 0)
-                s["mul"] = float(s["mul"])
-                s["num"] = float(s["num"])
+                if s["op"] not in ("above","below","rising","falling","cross_above","cross_below"):
+                    raise ValueError("Invalid condition operator")
+                for k in ("ls","rs"):
+                    v=float(s.get(k,0))
+                    if not math.isfinite(v) or v<0 or int(v)!=v:
+                        raise ValueError("Condition shift must be a nonnegative integer")
+                    s[k]=int(v)
+                s["mul"]=float(s["mul"])
+                s["num"]=float(s["num"])
+                if not all(math.isfinite(s[k]) for k in ("mul","num")):
+                    raise ValueError("Condition values must be finite")
     return st
 
 

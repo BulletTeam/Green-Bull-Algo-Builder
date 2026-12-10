@@ -87,3 +87,57 @@ class Tests(unittest.TestCase):
             r=self.holding_report();r["reports"]["holdings"]["complete"]=False
             self.assertIsNone(attach_holding_quotes(MagicMock(),"fixture-token",r,"NSE")["holdings_valuation"]["market_value"])
             d.assert_not_called()
+
+
+    def test_exact_option_catalog_evidence_never_certifies_execution(self):
+        from groww_instruments import contract_evidence
+        header=("exchange,segment,exchange_token,trading_symbol,groww_symbol,instrument_type,"
+                "underlying_symbol,underlying_exchange_token,expiry_date,strike_price,lot_size,"
+                "tick_size,freeze_quantity,buy_allowed,sell_allowed,is_reserved\n")
+        spot="NSE,CASH,1,NIFTY,NSE-NIFTY,INDEX,,,,,1,0.05,,,,\n"
+        option="NSE,FNO,2,TESTCE,NSE-TESTCE,CE,NIFTY,1,2026-12-31,25000,50,0.05,1000,true,false,false\n"
+        rows,_=parse((header+spot+option).encode())
+        args=dict(exchange="NSE",exchange_token="2",groww_symbol="NSE-TESTCE",trading_symbol="TESTCE",
+                  underlying_symbol="NIFTY",underlying_token="1",expiry="2026-12-31",strike="25000.0",
+                  option_type="CE",as_of=dt.date(2026,12,4))
+        result=contract_evidence(rows,**args)
+        self.assertEqual((result["lot_size"],result["tick_size"],result["freeze_quantity"]),(50,"0.05",1000))
+        self.assertTrue(result["buy_allowed"])
+        self.assertFalse(result["sell_allowed"])
+        self.assertFalse(result["master_date_verified"])
+        self.assertFalse(result["execution_eligible"])
+        for changes in ({"exchange_token":"3"},{"strike":"25001"},{"underlying_token":"9"},
+                        {"expiry":"2026-12-01"},{"as_of":dt.date(2027,1,1)}):
+            with self.assertRaises(NeoError):contract_evidence(rows,**dict(args,**changes))
+        rows["NSE-TESTCE"]["buy_allowed_raw"]=""
+        self.assertIsNone(contract_evidence(rows,**args)["buy_allowed"])
+        rows["NSE-TESTCE"]["freeze_quantity_raw"]=""
+        with self.assertRaisesRegex(NeoError,"contract_metadata_unavailable"):contract_evidence(rows,**args)
+
+
+    def test_quote_identity_and_fractional_staleness(self):
+        for body in ({"last_price":10,"exchange":"BSE"},{"last_price":10,"trading_symbol":"OTHER"},None):
+            with self.assertRaises(NeoError):normalize(body,"NSE","NIFTY",NOW)
+        with self.assertRaises(NeoError):
+            normalize({"last_price":10},"NSE","NIFTY",NOW.replace(tzinfo=None))
+        quote=normalize({"last_price":10,"last_trade_time":MS-60001},"NSE","NIFTY",NOW)
+        self.assertEqual(quote["freshness"],"stale_at_fetch")
+
+
+    def test_quote_identity_mismatch_never_creates_holding_total(self):
+        from kotak_portfolio_report import portfolio_totals
+        with patch("groww_quotes.download",return_value=b"fixture"), \
+             patch("groww_quotes.parse",return_value=(self.quote_catalog(),0)), \
+             patch("groww_quotes.payload",return_value={"last_price":12,"last_trade_time":MS,
+                   "exchange":"BSE","trading_symbol":"TEST"}) as request:
+            report=self.holding_report()
+            report["provider"]="groww"
+            out=attach_holding_quotes(MagicMock(),"fixture-token",report,"NSE",
+                                      clock=lambda:NOW,pause=lambda _:None)
+            self.assertIsNone(out["holdings_valuation"]["market_value"])
+            self.assertFalse(out["holdings_valuation"]["execution_eligible"])
+            request.assert_called_once()
+            totals=portfolio_totals(out)
+            self.assertEqual(totals["holding_cost"]["value"],"20")
+            self.assertTrue(totals["account_identity_verified"])
+            self.assertIsNone(totals["account_total_pnl"])

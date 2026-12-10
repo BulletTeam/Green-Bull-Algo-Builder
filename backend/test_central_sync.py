@@ -50,4 +50,32 @@ class Tests(unittest.TestCase):
         with patch.object(m.subprocess,'Popen') as popen:
             self.assertEqual(m.guarded([],self.home,{},10**18,5),'low_storage'); popen.assert_not_called()
 
+
+
+class SourceHealthTests(unittest.TestCase):
+    def test_existing_journal_states_and_no_secret_reads(self):
+        import datetime as dt
+        import tempfile
+        from pathlib import Path
+        import json
+        import central_sync as sync
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);now=dt.datetime(2026,12,6,10,tzinfo=sync.IST)
+            (home/'central_sync_state.json').write_text(json.dumps({
+                'universe':{'at':int(now.timestamp())-20,'status':'exited_zero'},
+                'equity_prices':{'at':int(now.timestamp())-1000,'status':'failed'},
+                'secret_unknown':{'at':int(now.timestamp()),'status':'secret'}}))
+            r=sync.source_health(home,now=now,env={})
+            jobs={x['job']:x for x in r['jobs']}
+            self.assertEqual(r['journal_state'],'stored')
+            self.assertEqual(jobs['universe']['state'],'recent_attempt')
+            self.assertEqual(jobs['equity_prices']['state'],'due_or_retry')
+            self.assertEqual(jobs['dhan']['state'],'not_configured')
+            self.assertNotIn('secret_unknown',jobs)
+            self.assertFalse(r['coverage_verified'])
+            (home/'.central_sync.pause').touch()
+            self.assertTrue(sync.source_health(home,now=now,env={})['paused'])
+            (home/'central_sync_state.json').write_text('bad')
+            self.assertEqual(sync.source_health(home,now=now,env={})['journal_state'],'unavailable')
+
 if __name__=='__main__': unittest.main()

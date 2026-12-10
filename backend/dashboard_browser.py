@@ -26,7 +26,7 @@ def capture_visual(page,profile,tab):
         const rect=root.getBoundingClientRect();
         const canvases=Array.from(root.querySelectorAll('canvas')).filter(c=>{
             const b=c.getBoundingClientRect();
-            return b.width>0 && b.height>0;
+            return b.width>0 && b.height>0 && getComputedStyle(c).visibility==='visible';
         });
         return {
             viewport_width: view.clientWidth,
@@ -41,8 +41,9 @@ def capture_visual(page,profile,tab):
     }""",tab)
     name=profile+'-'+tab
     page.screenshot(path=str(VISUAL_DIR/(name+'.png')),animations='disabled',timeout=10000)
-    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\\n',encoding='utf-8')
+    (VISUAL_DIR/(name+'.json')).write_text(json.dumps(metrics,indent=2)+'\n',encoding='utf-8')
     assert metrics['pane_width']>0 and metrics['pane_height']>0,(name,metrics)
+    assert metrics['empty_canvas_buffers']==0,('empty visible canvas',name,metrics)
     print('VISUAL EVIDENCE:',name,metrics,flush=True)
 
 def additional_viewports(browser,url,pages):
@@ -57,10 +58,24 @@ def additional_viewports(browser,url,pages):
             page.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
             page.goto(url,wait_until='domcontentloaded')
             page.wait_for_function("META !== null && S !== null")
+            # The intentional cold-launch overlay is not a navigation obstruction.
+            expect(page.locator("#splash")).to_be_hidden(timeout=10000)
             for tab in pages:
                 page.evaluate("(t)=>showTab(t)",tab)
                 pane=page.locator('#t-'+tab)
                 expect(pane).to_be_visible(timeout=10000)
+                expect(page.locator('#gbQuickBar')).to_be_visible()
+                assert 4<=page.locator('#gbQuickTabs button').count()<=5
+                # Legacy global nav CSS must not turn shortcuts into fixed bottom/sidebar navigation.
+                assert page.locator('#gbQuickTabs').get_attribute('role')=='navigation'
+                if not mobile:
+                    page.wait_for_function("""() => document.getElementById('side').getBoundingClientRect().top >= document.querySelector('header.top').getBoundingClientRect().bottom""")
+                assert page.evaluate("""() => {
+                    const q=document.getElementById('gbQuickTabs'), b=q.querySelector('button');
+                    const r=b.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                    return getComputedStyle(q).position!=='fixed' && r.top>=0 && r.bottom<=innerHeight && !!hit && b.contains(hit);
+                }"""),(profile,tab,'shortcut occluded')
+                assert page.evaluate("()=>Array.from(document.querySelectorAll('#gbQuickTabs button')).every(b=>b.dataset.quickTab!==CUR_TAB && b.dataset.quickTab!=='tune' && document.getElementById('t-'+b.dataset.quickTab))")
                 page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                 page.wait_for_timeout(180)
                 capture_visual(page,profile,tab)
@@ -351,8 +366,27 @@ def main():
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
                 url='http://127.0.0.1:%d/'%actual.server_port
+                catalog_requests=[]
+                page.on('request',lambda req:catalog_requests.append(req.method)
+                        if urlparse(req.url).path=='/api/mkt/universe' else None)
                 page.goto(url,wait_until='domcontentloaded')
                 page.wait_for_function("META !== null && S !== null")
+                expect(page.locator('#splash')).to_be_hidden(timeout=10000)
+                page.wait_for_function("gbUniverseCache?.symbols?.includes('TEST0000')")
+                assert catalog_requests==['GET'],catalog_requests
+                chart_shortcut=page.locator('#gbQuickTabs [data-quick-tab=mchart]')
+                chart_shortcut.click()
+                expect(page.locator('#t-mchart select').first.locator('option[value=TEST0000]')).to_have_count(1)
+                assert catalog_requests==['GET'],catalog_requests
+                page.evaluate("""()=>{
+                    const scope=gbCatalogScope;
+                    gbUniverseCache.expires=Date.now()-1;
+                    gbSyncUniverseScope();
+                    if(gbUniverseCache||UNI_CACHE)throw Error('Expired catalog retained');
+                    if(gbCatalogScope!==scope)throw Error('Unexpected data scope change');
+                }""")
+                page.evaluate("showTab('home')")
+                print('CATALOG WARM NAV PASS: one bounded stored catalog GET, shared with actual shortcut and evicted at expiry',flush=True)
                 page.evaluate("navigator.serviceWorker.ready")
                 page.evaluate("openAppPanel()")
                 expect(page.locator('#app-panel')).to_contain_text('Real order execution: DISABLED',timeout=10000)
@@ -407,7 +441,8 @@ def main():
                 page.evaluate("document.querySelector('#liq-fixture').remove();document.querySelector('#liq-basket-fixture').remove()")
                 print('TRADE DETAILS PASS: per-event and basket quantity/liquidity evidence',flush=True)
                 pages=page.evaluate("PAGES.map(p=>p[0])")
-                assert len(pages)==19
+                assert set(pages)=={'home','scan','stock','mchart','intel','sai','fund','pf','pfa','build','res','paper','pre','data','alerts','profile','settings'} and len(pages)==17, pages
+                assert page.locator('#t-ai').count()==0 and page.locator('#t-tune').count()==0
                 for tab in pages:
                     page.evaluate("(t)=>showTab(t)",tab)
                     pane=page.locator('#t-'+tab)
@@ -415,29 +450,35 @@ def main():
                     page.wait_for_function("(t)=>document.querySelector('#t-'+t).textContent.trim().length>0",arg=tab,timeout=10000)
                     page.wait_for_timeout(180)
                     assert 'Page failed:' not in pane.inner_text(),(tab,pane.inner_text()[:400])
-                    if tab=='ai':
-                        expect(pane.get_by_text('LLM কো-পাইলট (ঐচ্ছিক)',exact=False)).to_be_visible()
+                    if tab=='sai':
+                        # Exercise the advisor inside the only GB AI page, not the removed legacy tab.
+                        expect(pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True)).to_be_visible()
+                        pane.get_by_text('স্ট্র্যাটেজি অ্যাডভাইজার',exact=True).click()
+                        assistant=pane.get_by_role('button',name='GB AI-কে জিজ্ঞাসা করুন',exact=True)
+                        expect(assistant).to_have_count(1)
                         expect(pane.get_by_text('Advisor v3',exact=False)).to_have_count(0)
                         expect(pane.get_by_text('অ্যাডভাইজারকে বলুন',exact=False)).to_have_count(0)
                         expect(pane.get_by_role('button',name='🧠 বিশ্লেষণ চালান',exact=True)).to_have_count(0)
                         page.evaluate("""() => {
-                            S.cases[0].on=true; AIV4.res=null; renderAI();
+                            S.cases[0].on=true; AIV4.res=null; renderScreenAI();
                         }""")
-                        expect(pane.get_by_role('button',name='v4 বিশ্লেষণ চালান',exact=True)).to_have_count(1)
-                        pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
-                        expect(pane.get_by_text('আগে V4 বিশ্লেষণ চালান।',exact=True)).to_be_visible()
+                        expect(pane.get_by_role('button',name='বিশ্লেষণ চালান',exact=True)).to_have_count(1)
+                        explain=pane.get_by_role('button',name='যাচাইয়ের ফল বুঝুন',exact=True)
+                        explain.click()
+                        expect(pane.get_by_text('আগে Strategy Research চালান।',exact=True)).to_be_visible()
                         page.evaluate("""() => {
-                            AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX'},quant:{dsr:{dsr:0.5}}};
+                            AIV4.res={engine:'GB-QAI v4',promotion_gate:{status:'SANDBOX',message:'V4 evidence fixture'},quant:{dsr:{dsr:0.5}}};
                         }""")
-                        with page.expect_request(lambda r:r.url.endswith('/api/copilot') and r.method=='POST') as request:
-                            page.route('**/api/copilot',lambda route:route.fulfill(json={'text':'V4 explanation fixture'}))
-                            pane.get_by_role('button',name='ফলাফল ব্যাখ্যা',exact=False).click()
-                        payload=request.value.post_data_json
-                        assert payload['mode']=='explain' and payload['payload']['engine']=='GB-QAI v4'
-                        assert payload['payload']['promotion_gate']['status']=='SANDBOX'
-                        expect(pane.get_by_text('V4 explanation fixture',exact=True)).to_be_visible()
+                        copilot_calls=[]
+                        page.route('**/api/copilot',lambda route:(copilot_calls.append(route.request.url),route.abort()))
+                        explain.click()
+                        expect(pane.get_by_text('V4 evidence fixture',exact=True)).to_be_visible()
+                        assert copilot_calls==[]
                         page.unroute('**/api/copilot')
-                        page.evaluate("AIV4.res=null")
+                        assistant.click()
+                        expect(page.locator('#omni')).to_be_visible()
+                        page.evaluate("closeOmniAI()")
+                        page.evaluate("AIV4.res=null; GBAI.sub='chat'; renderScreenAI()")
                     if tab=='paper':
                         expect(pane.get_by_text('Quote unavailable:',exact=False)).to_be_visible(timeout=10000)
                         expect(pane.locator('.tick2 .btn.full')).to_be_disabled()
@@ -476,7 +517,23 @@ def main():
                 page.evaluate("location.hash='scan'")
                 expect(page.locator('#t-scan')).to_be_visible(timeout=5000)
                 assert not errors,errors
-                print('ALL 19 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
+                # The shortcut is real navigation, not a second strategy instance.
+                page.evaluate("showTab('res')")
+                expect(page.locator('#gbQuickTabs button[data-quick-tab="build"]')).to_be_visible()
+                expect(page.locator('#gbComparison')).to_have_count(1)
+                assert page.locator('#t-tune').count()==0
+                page.evaluate("showTab('tune')")
+                expect(page.locator('#t-res')).to_be_visible()
+                draft_before=page.evaluate("JSON.stringify(S)")
+                result_before=page.locator('#t-res').inner_text()
+                page.locator('#gbQuickTabs button[data-quick-tab="build"]').click()
+                expect(page.locator('#t-build')).to_be_visible()
+                assert page.evaluate("JSON.stringify(S)")==draft_before
+                page.locator('#gbQuickTabs button[data-quick-tab="res"]').click()
+                expect(page.locator('#t-res')).to_be_visible()
+                assert page.locator('#t-res').inner_text()==result_before
+                print('CONTEXTUAL SHORTCUT PASS: backtest to Builder and back without resetting draft/results',flush=True)
+                print('ALL 17 PAGE NAVIGATION PASS: actual local handlers; external feeds unavailable',flush=True)
                 page.close()
                 additional_viewports(browser,url,pages)
                 browser.close()

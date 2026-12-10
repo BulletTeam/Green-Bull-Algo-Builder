@@ -52,15 +52,7 @@ class DeskAuth:
         self.path = Path(path).expanduser().absolute()
         self.clock = clock
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.path.parent.is_symlink() or self.path.parent.stat().st_mode & 0o077:
-            raise PermissionError('Identity directory must be private (0700)')
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
-                raise PermissionError('Identity file must be private (0600)')
-        finally:
-            os.close(fd)
+        self._check_storage(create=True)
         with self.tx() as c:
             c.executescript('''CREATE TABLE IF NOT EXISTS identities(
               uid TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt BLOB NOT NULL,
@@ -74,8 +66,35 @@ class DeskAuth:
             CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, count INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS audit(at INTEGER NOT NULL, actor TEXT, action TEXT NOT NULL, target TEXT);''')
 
+    def _check_storage(self, create=False):
+        directory = self.path.parent.lstat()
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                or directory.st_mode & 0o077):
+            raise PermissionError('Identity directory must be owned and private (0700)')
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        if create:
+            flags |= os.O_CREAT
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                    or st.st_mode & 0o077 or st.st_nlink != 1):
+                raise PermissionError('Identity file must be owned, private and unaliased (0600)')
+        finally:
+            os.close(fd)
+        for suffix in ('-journal', '-wal', '-shm'):
+            sidecar = Path(str(self.path) + suffix)
+            try:
+                st = sidecar.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                    or st.st_mode & 0o077 or st.st_nlink != 1):
+                raise PermissionError('Unsafe identity database sidecar')
+
     @contextlib.contextmanager
     def tx(self):
+        self._check_storage()
         c = sqlite3.connect(self.path, timeout=10)
         c.row_factory = sqlite3.Row
         try:

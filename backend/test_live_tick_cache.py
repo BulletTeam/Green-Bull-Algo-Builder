@@ -53,3 +53,37 @@ class Tests(unittest.TestCase):
     def test_invalid_batch_atomic(self):
         with self.assertRaises(ValueError):self.cache.publish(self.gen,[tick(),{**tick('2'),'execution_eligible':True}],self.now)
         self.assertEqual(self.cache.metrics()['cached_instruments'],0)
+
+    def test_delayed_receipt_never_replaces_newer_tick(self):
+        self.cache.publish(self.gen,[tick(ltp_override="first")],self.now-1000)
+        self.cache.publish(self.gen,[{**tick(),'ltp':'105'}],self.now)
+        self.cache.publish(self.gen,[{**tick(),'ltp':'90'}],self.now-500)
+        row=self.cache.latest('nse_cm','1',1)
+        self.assertEqual(row['ltp'],'105')
+        self.assertEqual(row['local_receipt_age_ms'],0)
+        self.assertEqual(self.cache.metrics()['superseded_ticks'],1)
+
+    def test_malformed_identity_is_rejected_atomically(self):
+        for row in (None,{**tick(),'segment':[]},{**tick(),'token':None},{**tick(),'index':{}}):
+            with self.subTest(row=row),self.assertRaises(ValueError):
+                self.cache.publish(self.gen,[tick(),row],self.now)
+            self.assertEqual(self.cache.metrics()['cached_instruments'],0)
+
+    def test_invalid_clock_cannot_evict_a_valid_cache(self):
+        self.cache.publish(self.gen,[tick("1")],self.now)
+        with self.assertRaisesRegex(ValueError,"invalid receipt clock"):
+            self.cache.publish(self.gen,[tick("2"),tick("3")],self.now+1)
+        self.assertTrue(self.cache.metrics()["connected"])
+        self.assertIsNotNone(self.cache.latest("nse_cm","1",1))
+
+    def test_coalesced_batch_keeps_newer_quote_per_instrument(self):
+        self.cache.publish(self.gen,[{**tick('1'),'ltp':'105'}],self.now)
+        self.cache.publish(self.gen,[{**tick('1'),'ltp':'90'},
+                                     {**tick('2'),'ltp':'199'},
+                                     {**tick('2'),'ltp':'200'}],self.now-500000)
+        latest=self.cache.latest('nse_cm','1',1)
+        second=self.cache.latest('nse_cm','2',1)
+        self.assertEqual((latest['ltp'],latest['local_receipt_age_ms']),('105',0))
+        self.assertEqual((second['ltp'],second['local_receipt_age_ms']),('200',0.5))
+        self.assertEqual(self.cache.metrics()['superseded_ticks'],1)
+        self.assertFalse(latest['execution_eligible'] or second['execution_eligible'])

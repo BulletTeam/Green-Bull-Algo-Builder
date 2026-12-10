@@ -8,7 +8,7 @@ INSTRUMENT_HTML = """
 <div class="research-nav"><button id="researchLabOpen" type="button">Research Workspace</button><a href="#researchAI">AI Research</a><a href="#researchTechnical">Technical</a><a href="#researchFundamentals">Fundamentals</a><a href="#researchDerivatives">Derivatives</a><a href="#researchRisk">Risk</a><a href="#researchPosition">Position</a><a href="#researchNews">News</a></div>
 <article id="researchAI" class="research-card ai-research"><div class="research-row"><h3>GB AI v5 · Research Lab</h3><span class="research-state">Not connected</span></div><button id="gbResearchOpen" type="button">Ask GB AI</button><button id="gbBacktestOpen" type="button">AI Analysis Backtest Lab</button><p>Dedicated AI research workspace · Hey GB</p><p>Deep analysis, entry/exit scenarios, multi-timeframe evidence and risk reasoning require a connected AI analysis service and verified data. No AI recommendation is generated here.</p><p id="researchAIStatus" role="status"></p></article>
 <article id="researchTechnical" class="research-card"><div class="research-row"><h3>Technical research</h3><button id="researchRefresh" type="button">Refresh</button></div><p id="researchStatus" role="status"></p><div id="researchMetrics" class="research-grid"></div><p>Returns and averages use available stored observations, not verified consecutive trading sessions. RSI is based on this bounded sample.</p></article>
-<div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
+<article class="research-card" id="researchPatterns"><h3>Historical DNA &amp; instrument relationships</h3><button id="researchDNA" type="button">Analyze historical patterns</button><div id="researchDNAResult" class="research-metric" role="status"></div><form id="researchCompareForm"><label>Peer exchange<select id="researchPeerExchange"><option>NSE</option><option>BSE</option></select></label><label>Peer symbol<input id="researchPeer" maxlength="40" required></label><button>Compare instrument</button></form><div id="researchPeerResult" role="status"></div></article><div class="research-bottom"><article class="research-card"><h3>Instrument details &amp; provenance</h3><div id="researchDetails"></div></article>
 <article id="researchFundamentals" class="research-card"><h3>Fundamentals</h3><p>Valuation, ROE, ROCE, debt, ownership and peer comparison: source not connected.</p></article><article id="researchFinancials" class="research-card"><h3>Financials</h3><p>Revenue, earnings, cash flow and balance sheet: source not connected.</p></article>
 <article id="researchDerivatives" class="research-card"><h3>Derivatives</h3><p>Option chain, Greeks, OI, IV and futures: verified data unavailable. No contract mapping inferred.</p></article><article id="researchDepth" class="research-card"><h3>Market depth</h3><p>Verified bid/ask and order book unavailable.</p></article><article id="researchNews" class="research-card"><h3>News &amp; events</h3><p>Filings, announcements and news: source not connected.</p></article></div>
 <article id="researchRisk" class="research-card"><h3>Risk &amp; volatility</h3><div id="researchRiskMetrics" class="research-grid"></div><p>Historical sample only. Volatility per observed return, not annualized; drawdown is from stored closes, not portfolio P&amp;L. Corporate actions and missing sessions are unverified.</p></article>
@@ -20,14 +20,23 @@ INSTRUMENT_HTML = """
 <div id="advancedChartMount"></div>
 <div id="advancedRunPanel" hidden><p id="advancedRunStatus" role="status"></p><button id="advancedRunRefresh" type="button">Refresh checkpoint</button><div id="advancedRunChart"></div><div id="advancedRunMarkers"></div><div id="runStreamPanel"><h3>Groww market observations</h3><p>One-minute observed candles, internal one-second OHLC. Not a complete tick tape, not execution prices or fills.</p><button id="runStreamStart" type="button">Start market observations</button><button id="runStreamStop" type="button" disabled>Stop observations</button><p id="runStreamStatus" role="status"></p><div id="runStreamChart"></div></div></div>
 <div id="advancedTradeActions" class="trade-actions"><button id="advancedSell" class="sell-ticket" type="button">Sell</button><button id="advancedBuy" class="buy-ticket" type="button">Buy</button></div></section>
-<section id="orderTicket" hidden><button id="ticketBack" type="button">← Back</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
+<dialog id="orderTicket" aria-labelledby="ticketTitle"><button id="ticketBack" type="button">Close order popup</button><h2 id="ticketTitle"></h2><p id="ticketIdentity"></p>
 <p>Cash limit-order illustration only. Not a paper fill, live order, or verified instrument. No order is sent to a broker.</p>
-<form id="ticketForm"><label>Execution broker account<select id="ticketAccount" required></select></label>
+<form id="ticketForm"><label>Symbol<input id="ticketSymbol" maxlength="32" required></label>
+<label>Exchange<select id="ticketExchange" required><option value="">Choose exchange</option><option>NSE</option><option>BSE</option></select></label>
+<label>Instrument type<select id="ticketKind"><option value="cash">Cash</option><option value="index">Index</option><option value="option">Option</option><option value="future">Future</option><option value="premium">Option premium</option></select></label>
+<label>Side<select id="ticketSide" required><option value="">Choose side</option><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
+<label>Execution broker account<select id="ticketAccount" required></select></label>
 <label>Mode<input value="Preview only" readonly></label><label>Order type<input value="Cash limit" readonly></label>
 <label>Quantity<input id="ticketQuantity" type="number" min="1" max="999999999" step="1" required></label>
 <label>Limit price (INR)<input id="ticketPrice" inputmode="decimal" required pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Stop-loss price<input id="ticketStopLoss" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Target 1 price<input id="ticketTarget1" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Target 2 price<input id="ticketTarget2" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Trailing stop distance<input id="ticketTrail" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
+<label>Break-even trigger price<input id="ticketBreakEven" inputmode="decimal" maxlength="21" pattern="[0-9]{1,14}(\\.[0-9]{1,6})?"></label>
 <button id="ticketPreview" type="submit">Review preview</button></form>
-<div id="ticketResult" role="status"></div></section>
+<div id="ticketResult" role="status"></div></dialog>
 """
 INSTRUMENT_CSS = """
 .research-header h2{margin:4px 0}.research-header p{margin:6px 0;color:#a8b2c6}.research-header strong{font-size:30px;color:#e7f4ea}.research-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.research-nav{display:flex;gap:8px;overflow-x:auto;padding:12px 0}.research-nav a{white-space:nowrap;color:#adebc7;text-decoration:none;background:#20342c;border-radius:7px;padding:7px 10px;font-size:13px}.research-card{background:#171e29;border:1px solid #343e50;border-radius:10px;padding:12px;margin:12px 0}.research-card h3{margin:0 0 8px;font-size:17px}.research-card p{color:#b6c1d2;font-size:13px;line-height:1.5}.ai-research{border-color:#326f60;background:#142b29}.research-state{font-size:12px;color:#c2d2cd}.research-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.research-metric{background:#111721;border-radius:8px;padding:9px;overflow-wrap:anywhere}.research-metric span{font-size:11px;color:#a8b2c6;display:block}.research-metric strong{font-size:16px}#researchMini svg{display:block;width:100%;height:auto;touch-action:pan-y}#researchCrosshair{min-height:32px;font-size:12px;color:#b6c1d2}.research-range{font-size:12px;padding:6px 10px}#instrumentHome .trade-actions{position:sticky;bottom:0;background:#111721;padding:6px 0;border-top:1px solid #394052}
@@ -43,9 +52,17 @@ INSTRUMENT_CSS = """
 #advancedRunChart canvas,#runStreamChart canvas{display:block;max-width:100%}
 #advancedRunChart table{max-width:100%;overflow-wrap:normal}
 #advancedRunChart input[type=range]{min-width:0;max-width:100%}
-#workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
+#workspace.instrument-open>:not(#principal):not(#logout):not(#logoutAll){display:none!important}#workspace.instrument-open~#admin{display:none!important}#ticketResult{overflow-wrap:anywhere}
+#orderTicket{box-sizing:border-box;width:min(32rem,calc(100% - 24px));max-height:calc(100vh - 24px);overflow:auto;color:#eaf1f7;border:1px solid #394052;border-radius:12px;padding:16px}
+#orderTicket::backdrop{background:#000a}
+@media(max-width:600px){#orderTicket{width:100%;max-width:100%;margin:auto auto 0;border-radius:18px 18px 0 0;max-height:calc(100dvh - 12px);padding-bottom:max(16px,env(safe-area-inset-bottom))}}#ticketForm{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+#ticketForm label{min-width:0}#ticketForm input,#ticketForm select{width:100%;min-width:0;box-sizing:border-box}#instrumentHome,#instrumentAdvanced,#orderTicket{background:#111721;border-color:#394052}
 """
 INSTRUMENT_CSS += """
+#researchPatterns{position:relative;z-index:0;isolation:isolate;min-width:0;max-width:100%;overflow-wrap:anywhere}
+#researchPatterns .evidence-scroll{max-width:100%;max-height:18rem;overflow:auto}
+#researchPatterns form{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+#researchPatterns form label{min-width:0;flex:1 1 8rem}#researchPatterns form input,#researchPatterns form select{width:100%;box-sizing:border-box}
 .research-top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.research-top .research-header{min-width:0;flex:1}.research-top .research-header p{overflow-wrap:anywhere}.research-bottom{min-width:0}.research-top .research-trade{position:static!important;border:0!important;padding:0!important;min-width:160px}.research-bottom .research-card{min-width:0;overflow-wrap:anywhere}
 @media (min-width:1100px){
  main:has(>#instrumentHome:not([hidden])){max-width:none;padding:8px 16px}
@@ -53,9 +70,10 @@ INSTRUMENT_CSS += """
  #workspace.instrument-open{display:flex;align-items:center;gap:8px;padding:4px 10px;margin:0 0 6px}
  #workspace.instrument-open>#principal{font-size:13px;margin:0 auto 0 0}
  #workspace.instrument-open>button{font-size:12px;padding:5px 8px;margin:0}
- #instrumentHome:not([hidden]){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"head head head" "nav nav nav" "chart ai technical" "chart risk position" "bottom bottom bottom";gap:8px;padding:10px;margin:0;align-items:stretch}
+ #instrumentHome:not([hidden]){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr) minmax(0,1.15fr);grid-template-areas:"head head head" "nav nav nav" "chart ai technical" "chart risk position" "patterns patterns patterns" "bottom bottom bottom";gap:8px;padding:10px;margin:0;align-items:stretch}
  #instrumentHome>.research-top{grid-area:head}#instrumentHome>.research-nav{grid-area:nav;padding:0}
  #instrumentHome>.instrument-mini{grid-area:chart;min-width:0}#researchAI{grid-area:ai}#researchTechnical{grid-area:technical}#researchRisk{grid-area:risk}#researchPosition{grid-area:position}
+ #instrumentHome>#researchPatterns{grid-area:patterns}
  #instrumentHome>.research-bottom{grid-area:bottom;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
  #instrumentHome .research-card{margin:0;padding:9px;min-width:0}#instrumentHome .research-card h3{font-size:14px;margin:0 0 5px}#instrumentHome .research-card p{font-size:11px;line-height:1.35;margin:5px 0}
  #instrumentHome .research-grid{gap:4px}#instrumentHome .research-metric{padding:5px}#instrumentHome .research-metric strong{font-size:13px}#instrumentHome .research-metric span{font-size:10px}
@@ -65,7 +83,7 @@ INSTRUMENT_CSS += """
 }
 @media (max-width:1099px){
  #instrumentHome .research-top{display:block}
- #instrumentHome .research-trade{position:fixed!important;bottom:0;left:0;right:0;z-index:10;padding:8px 16px calc(8px + env(safe-area-inset-bottom))!important;border-top:1px solid #394052!important}
+ #instrumentHome .research-trade{position:fixed!important;bottom:0;left:0;right:0;z-index:100;padding:8px 16px calc(8px + env(safe-area-inset-bottom))!important;border-top:1px solid #394052!important}
  #instrumentHome:not([hidden]){padding-bottom:86px}
 }
 """
@@ -124,8 +142,8 @@ function tbl(headers,rows){
 _run_renderer = ("(() => {"+_payoff_view+_payoff_asset.read_text(encoding="utf-8")
                  +"\nreturn {drawPayoff,impliedCloseIV};})()") if _payoff_asset.is_file() else "null"
 INSTRUMENT_JS = "const runPayoffTools="+_run_renderer+";const drawRunPayoff=runPayoffTools?.drawPayoff;\n" + r"""
-let instrumentSelection=null,ticketSide=null,ticketOrigin='home',ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
-const instrumentPages=['instrumentHome','instrumentAdvanced','orderTicket'];
+let instrumentSelection=null,ticketScope=null,ticketRevision=0,instrumentAccounts=[],instrumentHoldings=[],instrumentRouting=null;
+const instrumentPages=['instrumentHome','instrumentAdvanced'];
 let researchRevision=0,researchData=null,researchRange=60;
 let storedRenderer=null,storedLayout=null,storedSaveBusy=false;
 function clearStoredHistory(){
@@ -151,68 +169,146 @@ function renderStoredHistory(){
  $('storedChartStatus').textContent=r.bars.length+' cached daily observations · '+r.source.replaceAll('_',' ')+' · Not live';
  storedDrawingControls();
 }
+function storedDrawingReceipt(layout,identity,revision=null){
+ if(!layout||layout.instrument_id!==identity||!Number.isSafeInteger(layout.revision)||layout.revision<0||
+    (revision!==null&&layout.revision!==revision)||!Array.isArray(layout.drawings)||layout.drawings.length>32)return false;
+ return layout.drawings.every(d=>{
+  if(!d||!['horizontal','trendline'].includes(d.kind)||!Array.isArray(d.anchors)||
+     d.anchors.length!==(d.kind==='horizontal'?1:2))return false;
+  return d.anchors.every(a=>a&&Number.isSafeInteger(a.time_ms)&&a.time_ms>=946684800000&&a.time_ms<=4102444800000&&
+    typeof a.price==='number'&&Number.isFinite(a.price)&&a.price>0&&a.price<1e12)&&
+    (d.anchors.length===1||d.anchors[0].time_ms!==d.anchors[1].time_ms);
+ });
+}
+function storedDrawingFingerprint(drawings){
+ return JSON.stringify(drawings.map(d=>[d.kind,d.anchors.map(a=>[a.time_ms,a.price])]));
+}
 async function preloadStoredDrawings(r,gen,rev){
  if(!r.instrument?.id||!r.bars.length)return;
  try{
   const layout=await api('/api/workspace/charts/drawings/read',{instrument_id:r.instrument.id});
   if(gen!==epoch||rev!==researchRevision||researchData!==r)return;
-  if(layout.instrument_id!==r.instrument.id||!Array.isArray(layout.drawings))throw Error('Invalid chart layout scope');
+  if(!storedDrawingReceipt(layout,r.instrument.id))throw Error('Invalid chart layout scope');
   storedLayout=layout;
   $('storedDrawingStatus').textContent='Saved drawings loaded';renderStoredHistory();
  }catch(e){if(gen===epoch&&rev===researchRevision){$('storedDrawingStatus').textContent=e.message;storedDrawingControls();}}
 }
 $('storedHorizontal').onclick=()=>{storedRenderer?.beginDrawing('horizontal');$('storedDrawingStatus').textContent='Tap chart to anchor horizontal price; then save.';};
 $('storedTrend').onclick=()=>{storedRenderer?.beginDrawing('trendline');$('storedDrawingStatus').textContent='Tap two distinct chart timestamps; then save.';};
-$('storedClear').onclick=()=>{storedRenderer?.setDrawings([]);$('storedDrawingStatus').textContent='Drawings cleared locally; save to persist.';};
+$('storedClear').onclick=()=>{storedRenderer?.setDrawings([],{record:true});$('storedDrawingStatus').textContent='Drawings cleared locally; save to persist.';};
 $('storedGPU').onclick=()=>{if(!storedRenderer)return;storedRenderer.toggleGPU();$('storedGPU').setAttribute('aria-pressed',String(storedRenderer.gpuWanted));$('storedChartStatus').textContent=storedRenderer.gpuWanted?'WebGL candle layer requested · stored data only':'SVG candle layer · stored data only';};
 $('storedSave').onclick=async()=>{
  if(!storedRenderer||!storedLayout||storedSaveBusy)return;
  const gen=epoch,rev=researchRevision,renderer=storedRenderer,layout=storedLayout;
+ const drawings=structuredClone(renderer.drawings),sent=storedDrawingFingerprint(drawings);
  storedSaveBusy=true;renderer.drawMode=null;renderer.anchor=null;storedDrawingControls();
  try{
-  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings:renderer.drawings});
+  const saved=await api('/api/workspace/charts/drawings/save',{instrument_id:layout.instrument_id,revision:layout.revision,drawings});
   if(gen!==epoch||rev!==researchRevision||renderer!==storedRenderer)return;
-  if(saved.instrument_id!==layout.instrument_id||saved.revision!==layout.revision+1)throw Error('Invalid saved drawing revision');
-  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision;
+  if(!storedDrawingReceipt(saved,layout.instrument_id,layout.revision+1)||storedDrawingFingerprint(saved.drawings)!==sent)
+   throw Error('Invalid saved drawing revision or content');
+  storedLayout=saved;$('storedDrawingStatus').textContent='Drawings saved · revision '+saved.revision+
+   (storedDrawingFingerprint(renderer.drawings)!==sent?' · Further local edits are unsaved':'');
  }catch(e){if(gen===epoch&&rev===researchRevision)$('storedDrawingStatus').textContent=e.message+' · Refresh instrument before retrying';}
  finally{if(gen===epoch&&rev===researchRevision){storedSaveBusy=false;storedDrawingControls();}}
 };
+let instrumentEvidenceRevision=0,instrumentPeerRevision=0;
+function clearInstrumentEvidence(){instrumentEvidenceRevision++;instrumentPeerRevision++;$('researchDNAResult').replaceChildren();$('researchPeerResult').replaceChildren();$('researchCompareForm').reset();$('researchDNA').disabled=false;$('researchCompareForm').querySelector('button').disabled=false;}
 function clearResearch(){
+ clearInstrumentEvidence();
  researchRevision++;researchData=null;researchRange=60;clearStoredHistory();
  for(const id of ['researchMini','researchCrosshair','researchMetrics','researchRiskMetrics','researchDetails','researchStatus','researchAIStatus'])$(id).replaceChildren();
  $('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
 }
-function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily'){
+function researchChart(bars=researchData?.bars?.slice(-researchRange),host=$('researchMini'),cursor=$('researchCrosshair'),timeframe='daily',onSelect=null){
  host.replaceChildren();cursor.textContent='';
- if(!bars?.length){host.textContent='No stored price observations';return;}
+ const period=timeframe==='monthly'||timeframe==='weekly';
+ if(!bars?.length){host.textContent=period?'No verified completed periods':'No stored price observations';return;}
+ const validated=period?deskStoredPeriodRows(bars,timeframe):null;
+ if(period&&!validated){host.textContent='No verified completed periods';return;}
+ const labelFor=b=>period?b.period_start:b.day;
  const values=bars.map(b=>Number(b.close));
  if(values.some(v=>!Number.isFinite(v)||v<=0))return;
  const low=Math.min(...values),high=Math.max(...values),pad=Math.max((high-low)*.1,high*.002);
  const lo=low-pad,hi=high+pad,w=340,h=172,left=9,right=274,top=10,bottom=140;
  const x=i=>left+(right-left)*(bars.length===1?.5:i/(bars.length-1)),y=p=>top+(hi-p)/(hi-lo)*(bottom-top);
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart, observations equally spaced');
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 340 172');svg.setAttribute('role','img');svg.setAttribute('aria-label','Stored '+timeframe+' close chart');
  const add=(tag,attrs,label)=>{const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(label!==undefined)el.textContent=label;svg.append(el);return el;};
  for(let i=0;i<4;i++){const p=hi-(hi-lo)*i/3,yy=y(p);add('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'#343e50'});add('text',{x:right+4,y:yy+3,fill:'#a8b2c6','font-size':9},p.toFixed(2));}
- add('polyline',{points:values.map((v,i)=>x(i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none'});
- add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},bars[0].day);
- add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},bars.at(-1).day);
+ let start=0;
+ const lineThrough=end=>{
+  if(end===start+1)add('circle',{cx:x(start),cy:y(values[start]),r:2,fill:'#21bba0','data-research-period':labelFor(bars[start])});
+  else add('polyline',{points:values.slice(start,end).map((v,i)=>x(start+i)+','+y(v)).join(' '),stroke:'#21bba0','stroke-width':2,fill:'none','data-research-period':labelFor(bars[start])});
+  start=end;
+ };
+ for(let i=1;i<bars.length;i++)if(period&&!deskAdjacent(validated[i-1],validated[i],null))lineThrough(i);
+ lineThrough(bars.length);
+ add('text',{x:left,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars[0]));
+ add('text',{x:right-62,y:158,fill:'#a8b2c6','font-size':10},labelFor(bars.at(-1)));
  const vline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',y1:top,y2:bottom});
  const hline=add('line',{stroke:'#a8b2c6','stroke-dasharray':'3 3',x1:left,x2:right});
  const dot=add('circle',{r:3,fill:'#21bba0',stroke:'#fff'});
- function select(i){const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=b.day+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');}
+ let selected=bars.length-1;
+ function select(i,commit=false){selected=i;const b=bars[i],xx=x(i),yy=y(values[i]);for(const k of ['x1','x2'])vline.setAttribute(k,xx);for(const k of ['y1','y2'])hline.setAttribute(k,yy);dot.setAttribute('cx',xx);dot.setAttribute('cy',yy);cursor.textContent=(period?b.period_start+' to '+b.period_end+' (exclusive)':b.day)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close+' · Volume '+(b.volume??'Unavailable');if(commit&&onSelect)onSelect(b,i);}
  svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))));});
- host.append(svg);select(bars.length-1);
+ if(onSelect){
+  svg.tabIndex=0;svg.setAttribute('aria-label','Stored close chart; click a point or use Left and Right to inspect evidence');
+  svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect(),xx=(e.clientX-rect.left)*w/rect.width;select(Math.max(0,Math.min(bars.length-1,Math.round((xx-left)/(right-left)*(bars.length-1)))),true);});
+  svg.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();select(e.key==='Home'?0:e.key==='End'?bars.length-1:Math.max(0,Math.min(bars.length-1,selected+(e.key==='ArrowLeft'?-1:1))),true);});
+ }
+ host.append(svg);select(bars.length-1,Boolean(onSelect));return i=>select(i,true);
 }
-async function loadInstrumentResearch(){
+// Short-lived, one-shot intent warming of public stored historical research.
+ // Never prefetch drawings, account data, orders, live data or credentials.
+const instrumentWarm=new Map(),instrumentWarmTaken=new Set(),instrumentWarmTTL=4000,instrumentWarmLimit=2;
+function instrumentWarmKey(item){return JSON.stringify([item.exchange,item.symbol]);}
+function dropInstrumentWarm(key,entry,abort=true){
+ if(instrumentWarm.get(key)!==entry)return;
+ instrumentWarm.delete(key);clearTimeout(entry.timer);
+ if(abort)entry.controller.abort();
+}
+function clearInstrumentWarm(){
+ for(const [key,entry] of instrumentWarm)dropInstrumentWarm(key,entry);
+ for(const entry of instrumentWarmTaken){clearTimeout(entry.timer);entry.controller.abort();}
+ instrumentWarmTaken.clear();
+}
+function warmInstrument(item,generation){
+ if(generation!==epoch||$('workspace').hidden||document.hidden)return;
+ const selection={symbol:item.symbol,exchange:item.exchange};
+ if(typeof selection.symbol!=='string'||typeof selection.exchange!=='string')return;
+ const key=instrumentWarmKey(selection);
+ if(instrumentWarm.has(key)||instrumentWarm.size+instrumentWarmTaken.size>=instrumentWarmLimit)return;
+ const controller=new AbortController(),entry={generation,controller,started:performance.now()};
+ instrumentWarm.set(key,entry);
+ entry.timer=setTimeout(()=>dropInstrumentWarm(key,entry),instrumentWarmTTL);
+ // Attach both outcomes immediately; background errors never reach global handlers.
+ entry.result=api('/api/workspace/instrument/research',selection,controller.signal).then(
+  value=>({value}),error=>({error}));
+}
+function takeInstrumentWarm(selection,generation){
+ const key=instrumentWarmKey(selection),entry=instrumentWarm.get(key);
+ if(!entry)return null;
+ if(entry.generation!==generation||performance.now()-entry.started>=instrumentWarmTTL){
+  dropInstrumentWarm(key,entry);return null;
+ }
+ instrumentWarm.delete(key);clearTimeout(entry.timer);instrumentWarmTaken.add(entry);
+ entry.timer=setTimeout(()=>entry.controller.abort(),Math.max(0,instrumentWarmTTL-(performance.now()-entry.started)));
+ return entry.result.finally(()=>{clearTimeout(entry.timer);instrumentWarmTaken.delete(entry);});
+}
+async function loadInstrumentResearch(useWarm=false){
  if(!instrumentSelection||$('instrumentHome').hidden)return;
  const gen=epoch,rev=++researchRevision,selection={...instrumentSelection};
- researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
+ clearInstrumentEvidence();researchData=null;clearStoredHistory();$('researchMini').replaceChildren();$('researchMetrics').replaceChildren();$('researchRiskMetrics').replaceChildren();$('researchDetails').replaceChildren();$('researchCrosshair').textContent='';$('researchPrice').textContent='—';$('researchDate').textContent='Stored history only · not live';
  $('researchStatus').textContent='Loading stored research…';$('researchAIStatus').textContent='Checking source coverage…';
  try{
-  const r=await api('/api/workspace/instrument/research',selection);
+  const pending=useWarm===true?takeInstrumentWarm(selection,gen):null;
+  const warmed=pending?await pending:null;
+  if(gen!==epoch||rev!==researchRevision)return;
+  const r=warmed&&!warmed.error?warmed.value:await api('/api/workspace/instrument/research',selection);
   if(gen!==epoch||rev!==researchRevision)return;
   if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid research scope');
-  researchData=r;$('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
+  researchData=r;updateOrderTicketChartReference();
+  $('researchStatus').textContent=r.status.replaceAll('_',' ')+' · '+r.bars.length+' stored daily observations · Not live';
   $('researchAIStatus').textContent='AI not connected · '+r.bars.length+' stored observations available for research; no live analysis.';
   $('researchDetails').append(node('p','Exchange: '+r.exchange+' · Symbol: '+r.symbol),node('p','Catalog ISIN: '+(r.instrument?.isin||'Unavailable')),node('p','Source: stored Yahoo daily OHLCV. Corporate actions, session coverage and broker token mapping not verified.'));
   if(r.bars.length){const last=r.bars.at(-1);$('researchPrice').textContent='₹'+last.close;$('researchDate').textContent='Stored close · '+last.day+' · fetched '+last.fetched_at;}
@@ -222,18 +318,60 @@ async function loadInstrumentResearch(){
   researchChart();renderStoredHistory();preloadStoredDrawings(r,gen,rev);
  }catch(e){if(gen===epoch&&rev===researchRevision){$('researchStatus').textContent=e.message;$('researchAIStatus').textContent='Research data unavailable; AI not connected.';}}
 }
+$('researchDNA').onclick=async()=>{
+ if(!instrumentSelection||$('instrumentHome').hidden)return;
+ const gen=epoch,rev=++instrumentEvidenceRevision,selection={...instrumentSelection,timeframe:'daily',window:120},host=$('researchDNAResult');
+ $('researchDNA').disabled=true;host.textContent='Loading historical patterns…';
+ try{
+  const r=await api('/api/workspace/research',selection);
+  if(gen!==epoch||rev!==instrumentEvidenceRevision)return;
+  if(r.symbol!==selection.symbol||r.exchange!==selection.exchange||r.live!==false||r.execution_eligible!==false)throw Error('Invalid evidence scope');
+  host.replaceChildren();const d=r.advanced_evidence?.dna;
+  if(!d){host.textContent='Historical patterns unavailable';return;}
+  host.append(node('p','Historical Instrument DNA · '+d.candidates+' candidates · '+r.evidence_sha256));
+  labTable(host,['Start','End','Distance (pp)','Returns (%)'],d.matches.map(x=>[x.start,x.end,x.distance_pp,x.returns_pct.join(', ')]));renderDNAValidation(host,d);
+ }catch(e){if(gen===epoch&&rev===instrumentEvidenceRevision)host.textContent=e.message;}
+ finally{if(gen===epoch&&rev===instrumentEvidenceRevision)$('researchDNA').disabled=false;}
+};
+$('researchCompareForm').onsubmit=async e=>{
+ e.preventDefault();if(!instrumentSelection||$('instrumentHome').hidden)return;
+ const gen=epoch,rev=++instrumentPeerRevision,host=$('researchPeerResult'),btn=$('researchCompareForm').querySelector('button');
+ const left={...instrumentSelection},right={exchange:$('researchPeerExchange').value,symbol:$('researchPeer').value.trim().toUpperCase()};
+ btn.disabled=true;host.textContent='Matching stored intervals…';
+ try{
+  const r=await api('/api/workspace/research/compare',{left,right});
+  if(gen!==epoch||rev!==instrumentPeerRevision)return;
+  if(r.left.symbol!==left.symbol||r.left.exchange!==left.exchange||r.right.symbol!==right.symbol||r.right.exchange!==right.exchange||r.execution_eligible!==false)throw Error('Invalid comparison scope');
+  host.replaceChildren(node('p',left.symbol+' vs '+right.symbol+' · '+r.pairs+' matched pairs · Pearson '+(r.correlation??'Unavailable')));renderRelationship(host,r);
+ }catch(e){if(gen===epoch&&rev===instrumentPeerRevision)host.textContent=e.message;}
+ finally{if(gen===epoch&&rev===instrumentPeerRevision)btn.disabled=false;}
+};
 $('researchRefresh').onclick=loadInstrumentResearch;
 for(const btn of document.querySelectorAll('.research-range'))btn.onclick=()=>{researchRange=Number(btn.dataset.bars);researchChart();};
 
-function hideInstrumentPages(){for(const id of instrumentPages)$(id).hidden=true;}
+let ticketPreviewController=null,ticketPreviewTimer=null,ticketPreviewCache=null;
+const ticketPreviewTTL=1500;
+function invalidateTicketPreview(){
+ ticketRevision++;clearTimeout(ticketPreviewTimer);ticketPreviewTimer=null;ticketPreviewCache=null;
+ if(ticketPreviewController){ticketPreviewController.abort();ticketPreviewController=null;}
+}
+function closeOrderTicket(){
+ invalidateTicketPreview();ticketScope=null;
+ const dialog=$('orderTicket');
+ if(dialog.open)dialog.close();
+ $('ticketForm').reset();$('ticketResult').replaceChildren();$('ticketAccount').replaceChildren();
+ $('ticketTitle').textContent='';$('ticketIdentity').textContent='';
+}
+function hideInstrumentPages(){closeOrderTicket();for(const id of instrumentPages)$(id).hidden=true;}
 function restoreChartMount(){if($('chartDiagnostic').parentElement!==$('chartOriginalMount'))$('chartOriginalMount').append($('chartDiagnostic'));}
 function resetInstrumentFlow(){
- clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketSide=null;ticketOrigin='home';instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
+ clearInstrumentWarm();clearRunChart();resetGB();clearResearch();ticketRevision++;instrumentSelection=null;ticketScope=null;instrumentAccounts=[];instrumentHoldings=[];instrumentRouting=null;
  hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');$('ticketForm').reset();$('ticketAccount').replaceChildren();
  for(const id of ['instrumentTitle','instrumentIdentity','instrumentHolding','advancedTitle','ticketTitle','ticketIdentity','ticketResult'])$(id).replaceChildren();
 }
 function updateInstrumentContext(holdings,accounts,routing){
  instrumentHoldings=holdings.slice();instrumentAccounts=accounts.slice();instrumentRouting=routing;
+ if($('orderTicket').open){populateTicketAccounts($('ticketAccount').value);scheduleTicketPreview();}
 }
 function showInstrumentPage(id){
  if(!instrumentSelection||$('workspace').hidden)return;
@@ -247,33 +385,49 @@ function showInstrumentPage(id){
 function openInstrument(item){
  if($('workspace').hidden)return;
  resetGB();
- clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};ticketSide=null;
+ clearChart();clearResearch();$('chartForm').reset();instrumentSelection={symbol:item.symbol,exchange:item.exchange};
  $('instrumentTitle').textContent=item.symbol;$('instrumentIdentity').textContent=item.exchange+' · Unverified symbol';
  const h=instrumentHoldings.find(x=>x.symbol===item.symbol&&x.exchange===item.exchange);
  $('instrumentHolding').textContent=h?'Manual quantity '+h.quantity+' · Average ₹'+h.average_price:'No manual holding recorded';
- showInstrumentPage('instrumentHome');loadInstrumentResearch();
+ showInstrumentPage('instrumentHome');loadInstrumentResearch(true);
 }
 function instrumentLink(item,generation){
  const btn=node('button',item.exchange+' '+item.symbol);btn.type='button';btn.className='instrument-link';
+ for(const event of ['pointerenter','focus','pointerdown'])btn.addEventListener(event,()=>warmInstrument(item,generation));
  btn.onclick=()=>{if(generation===epoch)openInstrument(item);};return btn;
 }
-function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();}
-function openTicket(side,origin){
- if(!instrumentSelection||!['buy','sell'].includes(side))return;
- ticketSide=side;ticketOrigin=origin;$('ticketForm').reset();$('ticketResult').replaceChildren();
- $('ticketTitle').textContent=(side==='buy'?'Buy':'Sell')+' · '+instrumentSelection.symbol;
- $('ticketIdentity').textContent=instrumentSelection.exchange+' · Cash limit preview';
- const sel=$('ticketAccount');sel.replaceChildren();const empty=node('option','Select assigned execution account');empty.value='';sel.append(empty);
+function backToWorkspace(){clearRunChart();resetGB();clearResearch();clearChart();ticketRevision++;hideInstrumentPages();restoreChartMount();$('workspace').classList.remove('instrument-open');instrumentSelection=null;}
+function populateTicketAccounts(preferred){
+ const sel=$('ticketAccount');sel.replaceChildren();
+ const empty=node('option','Select assigned execution account');empty.value='';sel.append(empty);
  for(const a of instrumentAccounts){const option=node('option',a.provider+' · '+a.account);option.value=a.id;sel.append(option);}
- const preferred=instrumentRouting?.execution_account_id;
- if(instrumentAccounts.some(a=>a.id===preferred))sel.value=preferred;
+ if(preferred&&instrumentAccounts.some(a=>a.id===preferred))sel.value=preferred;
  $('ticketPreview').disabled=!instrumentAccounts.length;
- showInstrumentPage('orderTicket');
+}
+function openTicket(side=null){
+ if($('workspace').hidden||(side!==null&&!['buy','sell'].includes(side)))return;
+ closeOrderTicket();
+ ticketScope=instrumentSelection?{...instrumentSelection,kind:'cash'}:
+   runChartSelection?{symbol:runChartSelection.instrument,exchange:'NSE',kind:'index'}:null;
+ const symbol=$('ticketSymbol'),exchange=$('ticketExchange'),kind=$('ticketKind');
+ symbol.readOnly=!!ticketScope;exchange.disabled=!!ticketScope;kind.disabled=!!ticketScope;
+ symbol.value=ticketScope?.symbol||'';exchange.value=ticketScope?.exchange||'';kind.value=ticketScope?.kind||'cash';
+ $('ticketSide').value=side||'';
+ $('ticketTitle').textContent=ticketScope&&side?(side==='buy'?'Buy':'Sell')+' · '+ticketScope.symbol:'Order setup';
+ populateTicketAccounts(instrumentRouting?.execution_account_id);
+ $('orderTicket').showModal();updateOrderTicketChartReference();scheduleTicketPreview();
+}
+function updateOrderTicketChartReference(){
+ if(!$('orderTicket').open)return;
+ const chartClose=(researchData?.symbol===ticketScope?.symbol&&researchData?.exchange===ticketScope?.exchange)
+  ?researchData?.bars?.at(-1):null;
+ $('ticketIdentity').textContent=ticketScope?ticketScope.exchange+' · '+ticketScope.kind+' · '+
+     (chartClose?'Stored chart close ₹'+chartClose.close+' ('+chartClose.day+'); not a live quote.':'No quoted price inferred.'):'Choose the exact instrument and broker account.';
 }
 let runChartSelection=null,runChartRevision=0,runChartRenderer=null,runChartTimer=null;
 let runStreamRevision=0,runStreamTimer=null,runStreamRenderer=null,runChartRoute=null;
 function clearRunStream(){
- runStreamRevision++;clearTimeout(runStreamTimer);runStreamTimer=null;runStreamRenderer=null;
+ runStreamRevision++;clearTimeout(runStreamTimer);runStreamTimer=null;runStreamRenderer?.dispose();runStreamRenderer=null;
  $('runStreamChart').replaceChildren();$('runStreamStatus').textContent='';
  $('runStreamStart').disabled=false;$('runStreamStop').disabled=true;
 }
@@ -298,6 +452,15 @@ async function runStream(action,expected=null){
      throw Error('Unexpected actual run stream scope');
   }
   if(action==='start'){
+   const bound=runChartRoute;
+   if(bound?.observationOnly){
+    const instrument=r.instrument;
+    if(r.execution_eligible!==false||r.interval_seconds!==60||!Array.isArray(instrument)||instrument.length!==3||
+     !['NSE','BSE'].includes(instrument[0])||instrument[1]!=='CASH'||typeof instrument[2]!=='string'||
+     !/^[0-9]{1,20}$/.test(instrument[2])||(bound.instrument&&JSON.stringify(instrument)!==JSON.stringify(bound.instrument)))
+     throw Error('Verified chart instrument unavailable');
+    bound.instrument=instrument;
+   }
    $('runStreamStatus').textContent='Connecting to verified run data account…';$('runStreamStop').disabled=false;
    await runStream('read',rev);return;
   }
@@ -306,28 +469,28 @@ async function runStream(action,expected=null){
    clearRunStream();$('runStreamStatus').textContent='Observations stopped';return;
   }
   if(r.chart){
-   if(!runStreamRenderer)runStreamRenderer=new DeskCandleChart($('runStreamChart'));
+   if(!runStreamRenderer)runStreamRenderer=new DeskCandleChart($('runStreamChart'),{liveRunTimeframes:item.execution_mode==='live'});
    runStreamRenderer.update(r);
    const second=r.chart.last_observed_second;
    $('runStreamStatus').textContent='Observed only · '+(second?'1s O/H/L/C '+[second.open,second.high,second.low,second.close].join(' / '):'Waiting for observation')+
      ' · No verified continuity · Account '+r.data_account_id+
      (item.execution_mode==='live'?' · Actual broker fills are time annotations; option premiums are not spot prices':'');
   }else{
-   runStreamRenderer=null;$('runStreamChart').replaceChildren();
+   runStreamRenderer?.dispose();runStreamRenderer=null;$('runStreamChart').replaceChildren();
    $('runStreamStatus').textContent='No recent observation · '+r.state;
   }
   if(['receiving','connecting','stopping'].includes(r.state)){
    $('runStreamStop').disabled=false;runStreamTimer=setTimeout(()=>runStream('read',rev),2000);
   }else{$('runStreamStart').disabled=false;$('runStreamStop').disabled=true;}
  }catch(e){
-  if(current()){runStreamRenderer=null;$('runStreamChart').replaceChildren();$('runStreamStatus').textContent=e.message;
+  if(current()){runStreamRenderer?.dispose();runStreamRenderer=null;$('runStreamChart').replaceChildren();$('runStreamStatus').textContent=e.message;
    $('runStreamStart').disabled=false;$('runStreamStop').disabled=false;}
  }
 }
 $('runStreamStart').onclick=()=>runStream('start');
 $('runStreamStop').onclick=()=>runStream('stop');
 function clearRunChart(){
- runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer=null;runChartRoute=null;
+ runChartRevision++;clearTimeout(runChartTimer);runChartTimer=null;clearRunStream();runChartSelection=null;runChartRenderer?.dispose();runChartRenderer=null;runChartRoute=null;
  $('advancedRunPanel').hidden=true;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();
  $('advancedRunStatus').textContent='';$('advancedRunRefresh').disabled=false;
  $('advancedDiagnosticNote').hidden=false;$('advancedChartMount').hidden=false;$('storedAdvancedPanel').hidden=true;
@@ -543,17 +706,23 @@ async function readRunChart(){
    if(!e||e.source!=='live_run_broker_evidence'||e.run_id!==r.run_id||e.account_id!==route.execution_account_id||
       e.execution_mode!=='live'||e.live_orders_enabled!==false||!Array.isArray(r.markers)||
       r.markers.some(m=>m.source!=='groww_order_trade_observation'))throw Error('Unexpected actual-fill scope');
-   $('advancedRunStatus').textContent='Live run · '+r.instrument+' · Read-only · Data account '+account+
+   const observationOnly=r.observation_only===true;
+   if(item.observation_only&&!observationOnly)throw Error('Unexpected read-only checkpoint identity');
+   $('advancedRunStatus').textContent=(observationOnly?'Observe only':'Live run')+' · '+r.instrument+' · Read-only · Data account '+account+
      ' · Execution account '+e.account_id+' · '+e.state+' · Real order activation disabled';
-   const spot=r.chart_spot;
-   runChartRoute=r.chart_spot_available===true&&spot&&route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id']==='groww'?
-    {data:account,execution:e.account_id,instrument:[spot.exchange,spot.segment,spot.exchange_token]}:null;
+   const spot=r.chart_spot,provider=route.providers?.[route.source_role==='backup'?'backup_account_id':'data_account_id'];
+   const prior=runChartRoute;
+   const exactSpot=r.chart_spot_available===true&&spot?[spot.exchange,spot.segment,spot.exchange_token]:
+    observationOnly&&prior?.observationOnly&&prior.data===account&&prior.execution===e.account_id?prior.instrument:null;
+   runChartRoute=provider==='groww'&&typeof account==='string'&&account&&typeof e.account_id==='string'&&e.account_id&&
+    (exactSpot||observationOnly)?{data:account,execution:e.account_id,instrument:exactSpot,observationOnly}:null;
    $('runStreamPanel').hidden=!runChartRoute;
    const historyHost=$('advancedRunChart');
-   historyHost.replaceChildren(node('p',runChartRoute?
-    'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
+   historyHost.replaceChildren(node('p',observationOnly?
+    'Read-only strategy review never places orders. Start market observations separately; no candles or signals appear until the data scope is verified.':
+    runChartRoute?'Load completed minute history for the saved session, or start same-day market observations below to overlay exact run fills. Missing candles are not reconstructed.':
     'Verified spot candles unavailable for this saved run. Actual fill timestamps are listed below; no reconstructed candles.'));
-   if(runChartRoute){
+   if(runChartRoute?.instrument){
     const historyRoute=runChartRoute,historyButton=node('button','Load session history'),historyStatus=node('p',''),plot=node('div',''),payoff=node('div','');
     historyButton.type='button';historyStatus.setAttribute('role','status');
     historyHost.append(historyButton,historyStatus,plot,payoff);
@@ -576,7 +745,7 @@ async function readRunChart(){
          h.expected_minutes<1||h.expected_minutes>375||h.missing_minutes<0||
          h.chart.closed.length+h.missing_minutes!==h.expected_minutes)
        throw Error('Unexpected actual run history scope');
-      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot);
+      if(!historyRenderer)historyRenderer=new DeskCandleChart(plot,{liveRunTimeframes:true});
       historyRenderer.update(h);
       appendActualRunPayoff(payoff,h);
       appendConfirmedRunReview(payoff,h);
@@ -585,7 +754,7 @@ async function readRunChart(){
        '/'+h.markers.length+' displayed fills match candles · Historical observations, no verified continuity';
      }catch(error){
       if(gen===epoch&&rev===runChartRevision&&runChartSelection===item){
-       historyRenderer=null;plot.replaceChildren();payoff.replaceChildren();
+       historyRenderer?.dispose();historyRenderer=null;plot.replaceChildren();payoff.replaceChildren();
        historyStatus.textContent='History unavailable: '+error.message+' · Actual fill details retained';
       }
      }finally{if(gen===epoch&&rev===runChartRevision&&runChartSelection===item)historyButton.disabled=false;}
@@ -638,6 +807,7 @@ async function readRunChart(){
     ' · Data account '+(account||'Unavailable')+' · Saved completed spot candles, not live fills or worker heartbeat';
   if(!runChartRenderer)runChartRenderer=new DeskCandleChart($('advancedRunChart'));
   runChartRenderer.update({instrument:[r.instrument,'Paper checkpoint'],interval_seconds:60,run_checkpoint:true,
+    run_id:r.run_id,execution_mode:r.execution_mode,data_account_id:account,marker_source:r.marker_source,
     chart:{closed:r.bars,current:null,generation:r.run_id},markers:r.markers});
   const out=$('advancedRunMarkers');out.replaceChildren(node('h3','Paper model trade evidence'));
   if(r.execution_evidence&&r.execution_evidence.source==='paper_model_ledger')
@@ -653,7 +823,7 @@ async function readRunChart(){
   }
   out.append(node('p','Only exact candle timestamps are marked on the underlying chart. Option premiums are not plotted on the spot price axis.'+(r.markers_truncated?' · Marker list limited.':'')));
   if(r.checkpoint_status==='running')runChartTimer=setTimeout(()=>{if(gen===epoch&&rev===runChartRevision)readRunChart();},5000);
- }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
+ }catch(e){if(gen===epoch&&rev===runChartRevision){runChartRenderer?.dispose();runChartRenderer=null;$('advancedRunChart').replaceChildren();$('advancedRunMarkers').replaceChildren();$('advancedRunStatus').textContent=e.message;}}
  finally{if(gen===epoch&&rev===runChartRevision)btn.disabled=false;}
 }
 function openRunChart(item){
@@ -669,20 +839,58 @@ $('advancedRunRefresh').onclick=readRunChart;
 $('instrumentBack').onclick=backToWorkspace;
 $('instrumentExpand').onclick=()=>showInstrumentPage('instrumentAdvanced');
 $('advancedBack').onclick=()=>{if(runChartSelection)backToWorkspace();else showInstrumentPage('instrumentHome');};
-for(const [id,side,origin] of [['instrumentBuy','buy','home'],['instrumentSell','sell','home'],['advancedBuy','buy','advanced'],['advancedSell','sell','advanced']])$(id).onclick=()=>openTicket(side,origin);
-$('ticketBack').onclick=()=>{ticketSide=null;$('ticketForm').reset();$('ticketResult').replaceChildren();showInstrumentPage(ticketOrigin==='advanced'?'instrumentAdvanced':'instrumentHome');};
-$('ticketForm').oninput=()=>{ticketRevision++;$('ticketResult').replaceChildren();$('ticketPreview').disabled=!instrumentAccounts.length;};
-$('ticketForm').onsubmit=async e=>{
- e.preventDefault();if(!instrumentSelection||!ticketSide||$('orderTicket').hidden||$('workspace').hidden)return;
- const gen=epoch,rev=++ticketRevision,btn=$('ticketPreview'),side=ticketSide;
- const body={account_id:$('ticketAccount').value,symbol:instrumentSelection.symbol,exchange:instrumentSelection.exchange,side,quantity:Number($('ticketQuantity').value),limit_price:$('ticketPrice').value};
- btn.disabled=true;$('ticketResult').textContent='Checking preview…';
+for(const [id,side] of [['instrumentBuy','buy'],['instrumentSell','sell'],['advancedBuy','buy'],['advancedSell','sell']])$(id).onclick=()=>openTicket(side);
+$('ticketBack').onclick=closeOrderTicket;
+$('orderTicket').addEventListener('cancel',e=>{e.preventDefault();closeOrderTicket();});
+const ticketProtectionFields={stop_loss:'ticketStopLoss',target1:'ticketTarget1',target2:'ticketTarget2',
+ trail_distance:'ticketTrail',break_even_trigger:'ticketBreakEven'};
+function ticketPreviewRequest(){
+ const form=$('ticketForm'),asset=ticketScope?.kind||$('ticketKind').value;
+ if(!$('orderTicket').open||$('workspace').hidden||asset!=='cash'||!form.checkValidity())return null;
+ const account=$('ticketAccount').value,side=$('ticketSide').value;
+ const symbol=ticketScope?.symbol||$('ticketSymbol').value.trim().toUpperCase(),exchange=ticketScope?.exchange||$('ticketExchange').value;
+ if(!['buy','sell'].includes(side)||!symbol||!['NSE','BSE'].includes(exchange)||!instrumentAccounts.some(a=>a.id===account))return null;
+ return {account_id:account,symbol,exchange,side,quantity:Number($('ticketQuantity').value),limit_price:$('ticketPrice').value.trim(),asset_kind:asset,
+  protection:Object.fromEntries(Object.entries(ticketProtectionFields).map(([key,id])=>[key,$(id).value.trim()||null]))};
+}
+function paintTicketPreview(result){
+ const panel=$('ticketResult');
+ panel.replaceChildren(node('p','Illustrative gross value ₹'+result.gross_value),node('p',result.safety.configured_limits_pass?'Configured quantity/gross checks passed':'Configured risk checks blocked'),
+  node('p','Policy: '+(result.safety.policy_blockers.join(', ')||'No configured-limit blocker')),node('p','Execution blocked: '+result.safety.execution_blockers.join(', ')),node('p','Not sent to broker'));
+ if(result.protection_preview){
+  const names={stop_loss:'Stop-loss',target1:'Target 1',target2:'Target 2',trail_distance:'Trailing distance',break_even_trigger:'Break-even trigger'};
+  const configured=Object.entries(names).filter(([k])=>result.protection_preview[k]!=null)
+   .map(([k,name])=>name+' ₹'+result.protection_preview[k]);
+  if(configured.length)panel.append(node('p','Reviewed settings (not placed): '+configured.join(' · ')));
+ }
+}
+async function fetchTicketPreview(){
+ clearTimeout(ticketPreviewTimer);ticketPreviewTimer=null;
+ const body=ticketPreviewRequest();if(!body)return;
+ const gen=epoch,rev=ticketRevision,key=JSON.stringify(body),button=$('ticketPreview');
+ if(ticketPreviewCache?.key===key&&performance.now()-ticketPreviewCache.at<ticketPreviewTTL){
+  paintTicketPreview(ticketPreviewCache.result);return;
+ }
+ if(ticketPreviewController)return;
+ const controller=new AbortController();ticketPreviewController=controller;
+ $('ticketResult').textContent='Checking read-only preview…';
  try{
-  const result=await api('/api/workspace/orders/preview',body);
-  if(gen!==epoch||rev!==ticketRevision||$('orderTicket').hidden)return;
-  if(result.live_orders_enabled!==false||result.safety.execution_eligible!==false||result.symbol!==body.symbol||result.exchange!==body.exchange||result.side!==body.side||result.account_id!==body.account_id){throw Error('Unexpected preview response');}
-  $('ticketResult').replaceChildren(node('p','Illustrative gross value ₹'+result.gross_value),node('p',result.safety.configured_limits_pass?'Configured quantity/gross checks passed':'Configured risk checks blocked'),node('p','Policy: '+(result.safety.policy_blockers.join(', ')||'No configured-limit blocker')),node('p','Execution blocked: '+result.safety.execution_blockers.join(', ')),node('p','Not sent to broker'));
- }catch(e){if(gen===epoch&&rev===ticketRevision)$('ticketResult').textContent=e.message;}
- finally{if(gen===epoch&&rev===ticketRevision)btn.disabled=false;}
-};
+  const result=await api('/api/workspace/orders/preview',body,controller.signal);
+  if(gen!==epoch||rev!==ticketRevision||!$('orderTicket').open||ticketPreviewController!==controller)return;
+  if(result.live_orders_enabled!==false||result.safety.execution_eligible!==false||result.symbol!==body.symbol||result.exchange!==body.exchange||
+     result.side!==body.side||result.account_id!==body.account_id||(Object.values(body.protection).some(Boolean)&&!result.protection_preview)){
+   throw Error('Unexpected preview response');}
+  ticketPreviewCache={key,result,at:performance.now()};paintTicketPreview(result);
+ }catch(e){if(gen===epoch&&rev===ticketRevision&&ticketPreviewController===controller)$('ticketResult').textContent=e.message;}
+ finally{if(ticketPreviewController===controller){ticketPreviewController=null;if($('orderTicket').open)button.disabled=!ticketPreviewRequest();}}
+}
+function scheduleTicketPreview(){
+ invalidateTicketPreview();$('ticketResult').replaceChildren();const asset=ticketScope?.kind||$('ticketKind').value;
+ if(asset!=='cash')$('ticketResult').textContent='This instrument type needs a verified broker contract route. Cash fallback is blocked.';
+ const body=ticketPreviewRequest();$('ticketPreview').disabled=!body;
+ if(body)ticketPreviewTimer=setTimeout(fetchTicketPreview,180);
+}
+$('ticketForm').addEventListener('input',scheduleTicketPreview);
+$('ticketForm').addEventListener('change',scheduleTicketPreview);
+$('ticketForm').onsubmit=e=>{e.preventDefault();fetchTicketPreview();};
 """

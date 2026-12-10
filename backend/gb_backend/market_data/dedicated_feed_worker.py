@@ -1,6 +1,7 @@
 """Process-local, read-only owner/account feed supervision; trusted backend callers only."""
 from dataclasses import dataclass
 from threading import Event, Lock, Thread, current_thread
+from time import monotonic_ns
 from uuid import UUID
 import re
 from live_tick_cache import LiveTickCache
@@ -38,6 +39,7 @@ class _Worker:
         self.state = 'connecting'
         self.error = None
         self.generation = None
+        self._last_received_ns = None
         self.dispatch = None
         self.handlers = handlers
         self.thread = Thread(target=self._run, args=(runner,), daemon=True)
@@ -57,6 +59,7 @@ class _Worker:
             if self.state != 'connecting':
                 raise FeedError('invalid_feed_transition')
             self.generation = self.cache.start()
+            self._last_received_ns = None
             if self.dispatch is not None:self.dispatch.activate(self.generation)
             self.state = 'receiving'
             return self.generation
@@ -67,7 +70,11 @@ class _Worker:
             self.check()
             if self.state != 'receiving' or generation != self.generation:
                 raise FeedError('inactive_feed_generation')
+            if (type(received_ns) is int and self._last_received_ns is not None
+                    and received_ns < self._last_received_ns):
+                raise FeedError('local_feed_receipt_regressed')
             self.cache.publish(generation, rows, received_ns)
+            self._last_received_ns = received_ns
             if self.dispatch is not None:self.dispatch.submit(generation, rows, received_ns)
 
     def disconnected(self, generation):
@@ -107,7 +114,12 @@ class _Worker:
 
     def status(self):
         with self.lock:
+            active=self.state=='receiving' and not self.cancel.is_set()
+            age=(monotonic_ns()-self._last_received_ns
+                 if active and self._last_received_ns is not None else None)
             return {'state': self.state, 'error': self.error, 'worker_alive': self.thread.is_alive(),
+                    'feed_generation': self.generation if active else None,
+                    'local_receipt_age_ms': age/1000000 if age is not None and age>=0 else None,
                     'cache': self.cache.metrics(), 'strategies': self.dispatch.metrics() if self.dispatch else {},
                     'execution_eligible': False}
 

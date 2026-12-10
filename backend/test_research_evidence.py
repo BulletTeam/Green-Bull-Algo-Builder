@@ -26,6 +26,19 @@ class ResearchEvidenceTests(TestCase):
         self.assertEqual(sum(x["count"] for x in r["distribution"]["bins"]),19)
         self.assertFalse(r["distribution"]["calibrated"])
         self.assertEqual(len(r["timeline"]),20)
+    def test_chart_xray_exact_prefix_and_unknown_volume(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        source=rows(25);source[3]["volume"]=None
+        x=chart_xray(source)
+        self.assertEqual(len(x),25)
+        self.assertIsNone(x[0]["movement"])
+        self.assertIsNone(x[20]["relative_volume20"])
+        self.assertIsNotNone(x[24]["relative_volume20"])
+        for i,entry in enumerate(x):
+            self.assertEqual(entry,chart_xray(source[:i+1])[-1])
+            self.assertEqual(entry["anatomy"]["day"],source[i]["day"])
+            self.assertEqual(entry["anatomy"]["fetched_at"],source[i]["fetched_at"])
+        self.assertEqual(chart_xray([]),[])
     def test_dna_nonoverlap_and_canonical(self):
         source=rows(120)
         r=evidence(source,[])
@@ -52,3 +65,81 @@ class ResearchEvidenceTests(TestCase):
         self.assertEqual(financial_ratios([a,b])[0]["value"],"25.0000")
         for changed in (dict(b,unit=None),dict(b,unit="USD"),dict(b,period="2024-03-31"),dict(b,value="0")):
             self.assertIsNone(financial_ratios([a,changed])[0]["value"])
+
+    def test_relative_strength_lags_and_chronological_holdouts(self):
+        sample=rows(120)
+        r=relationships(sample,sample)
+        self.assertEqual(r["lags"][3]["correlation"],"1.0000")
+        self.assertEqual(r["relative_strength"][-1]["relative_pct"],"0.0000")
+        g=relationships(sample,[x for i,x in enumerate(sample) if i!=115])
+        self.assertIsNone(g["relative_strength"][1]["relative_pct"])
+        self.assertLess(g["lags"][-1]["pairs"],g["pairs"])
+        validation=evidence(sample,[])["dna"]["validation"]
+        self.assertGreater(validation["samples"],0)
+        for fold in validation["folds"]:
+            self.assertLessEqual(fold["training_outcome_cutoff"],fold["target_start"])
+            self.assertLess(fold["target_end"],fold["outcome_end"])
+        self.assertEqual(evidence(sample[:10],[])["dna"]["validation"]["samples"],0)
+
+    def test_distribution_uncertainty_and_prior_only_calibration(self):
+        from gb_backend.ai.research_evidence import distribution,distribution_validation
+        values=[Decimal("0")]*30
+        empty=distribution([])
+        self.assertIsNone(empty["bins"][0]["wilson_low_pct"])
+        self.assertIsNone(empty["calibration"]["brier"])
+        a=distribution_validation(values+[Decimal("0")],[Decimal("0")])
+        b=distribution_validation(values+[Decimal("-1")],[Decimal("0")])
+        self.assertEqual(a["samples"],1)
+        self.assertLess(Decimal(a["brier"]),Decimal(b["brier"]))
+        self.assertEqual([x["mean_probability_pct"] for x in a["reliability"]],[x["mean_probability_pct"] for x in b["reliability"]])
+        d=distribution(rows(120))
+        self.assertEqual(d["calibration"]["samples"],89)
+        self.assertEqual(sum(x["count"] for x in d["calibration"]["reliability"]),89*8)
+        for item in d["bins"]:
+            self.assertLessEqual(Decimal(item["wilson_low_pct"]),Decimal(item["frequency_pct"]))
+            self.assertGreaterEqual(Decimal(item["wilson_high_pct"]),Decimal(item["frequency_pct"]))
+        self.assertFalse(d["calibrated"])
+
+    def test_reverse_relative_strength_not_inverted_from_rounded_value(self):
+        a=rows(2);b=rows(2);a[-1]["close"]="0.000001"
+        out=relationships(a,b)["relative_strength"][0]
+        self.assertEqual(out["relative_pct"],"-100.0000")
+        self.assertGreater(Decimal(out["reverse_relative_pct"]),0)
+
+    def test_xray_and_relationships_reject_ambiguous_observations(self):
+        from gb_backend.ai.research_evidence import chart_xray
+        sample=rows(20)
+        for invalid in (sample[::-1],sample+[sample[-1]],
+                        [dict(sample[0],day="20250101")],[dict(sample[0],close="0")],
+                        [dict(sample[0],close="NaN")],rows(121)):
+            with self.subTest(invalid=invalid[:1]),self.assertRaises(ValueError):
+                relationships(invalid,sample)
+            with self.assertRaises(ValueError):chart_xray(invalid)
+        with self.assertRaises(ValueError):chart_xray([dict(sample[0],volume="-1")])
+        with self.assertRaises(ValueError):evidence([dict(sample[0],low="200")],[])
+        close_only=[dict(day=r["day"],close=r["close"]) for r in sample]
+        self.assertEqual(relationships(close_only,sample)["correlation"],"1.0000")
+
+    def test_evidence_limitations_are_independent(self):
+        before=evidence(rows(2),[])
+        before["limitations"].append("tampered")
+        self.assertNotIn("tampered",evidence(rows(2),[])["limitations"])
+
+    def test_replay_never_counts_duplicate_or_backdated_returns_as_calibration(self):
+        from gb_backend.ai.research_evidence import distribution,dna_validation
+
+        source=rows(61)
+        prefix=source[:51]
+        first=dna_validation(prefix)
+        extended=dna_validation(source)
+        self.assertGreater(first["samples"],0)
+        self.assertEqual(extended["folds"][:first["samples"]],first["folds"])
+        self.assertEqual(distribution(prefix)["samples"],len(prefix)-1)
+        self.assertFalse(distribution(source)["calibrated"])
+        for label,malformed in (
+                ("repeated revision",prefix[:25]+[dict(prefix[24],close="999")]+prefix[25:]),
+                ("out of order",prefix[:25]+prefix[25:27][::-1]+prefix[27:]),
+                ("invalid day label",prefix[:-1]+[dict(prefix[-1],day="2025-02-30")])):
+            for method in (distribution,dna_validation):
+                with self.subTest(label=label,method=method.__name__),self.assertRaises(ValueError):
+                    method(malformed)

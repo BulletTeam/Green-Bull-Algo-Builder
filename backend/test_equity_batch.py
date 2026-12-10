@@ -37,6 +37,11 @@ class Tests(unittest.TestCase):
         def f(_): raise YFRateLimitError()
         self.assertEqual(m.run(self.c,'prices',10,f,0),2)
         self.assertEqual(self.c.execute('select isin,status from sync_state').fetchall(),[('A','error')])
+    def test_pause_does_not_advance_to_another_symbol(self):
+        with patch.object(fake,'save_prices',side_effect=InterruptedError('paused')) as save:
+            self.assertEqual(m.run(self.c,'prices',10,lambda _:None,0),3)
+            save.assert_called_once()
+        self.assertEqual(self.c.execute('select count(*) from sync_state').fetchone()[0],0)
     def test_no_data(self):
         with patch.object(fake,'save_snapshot',return_value=False):
             m.run(self.c,'fundamentals',1,lambda _:None,0)

@@ -9,8 +9,9 @@ import os
 import re
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 HOME = Path(os.environ.get('GB_HOME', str(Path.home()/'greenbull-data')))
@@ -21,8 +22,12 @@ SEGMENTS = {'NSE_EQ','NSE_FNO','BSE_EQ','BSE_FNO'}
 
 
 def source_url(source, exchange):
+    if (not isinstance(source,str) or not 1<=len(source)<=2048 or
+            any(ch.isspace() or ord(ch)<32 or ord(ch)==127 for ch in source)
+            or any(ch in source for ch in ('?', '#', '\\'))):
+        raise ValueError('official exchange source URL required')
     u = urlsplit(source)
-    if u.scheme != 'https' or u.hostname not in HOSTS[exchange] or u.username or u.password or u.port is not None or not u.path:
+    if u.scheme != 'https' or u.netloc.lower() not in HOSTS.get(exchange,()) or not u.path:
         raise ValueError('official exchange source URL required')
     return source
 
@@ -69,28 +74,46 @@ def actions_connect(path):
 
 
 def import_actions(c, raw, source):
+    from gb_backend.database.reference_plans import MAX_ROWS,action_row
     source_url(source,'NSE')
     digest=hashlib.sha256(raw).hexdigest()
-    if c.execute('SELECT 1 FROM action_reports WHERE digest=?',(digest,)).fetchone(): return 0
+    stamp=dt.datetime.now(dt.timezone.utc).isoformat()
     prepared={}
     for r in csv_rows(raw,{'SYMBOL','SERIES','PURPOSE','EX-DATE','RECORD DATE'}):
         sym,series,purpose=r['SYMBOL'],r['SERIES'],r['PURPOSE']
-        if not sym or not series or not purpose: raise ValueError('missing action identity')
         ex,record=date_value(r['EX-DATE']),date_value(r['RECORD DATE'])
         payload=json.dumps(r,sort_keys=True,ensure_ascii=False)
         key=hashlib.sha256(payload.encode()).hexdigest()
-        prepared[key]=(key,sym,series,ex,record,purpose,json.dumps(categories(purpose)),payload)
+        tags=json.dumps(categories(purpose))
+        action_row(digest,key,source,stamp,sym,series,ex,record,purpose,tags,payload)
+        prepared[key]=(key,sym,series,ex,record,purpose,tags,payload)
+        if len(prepared)>MAX_ROWS:raise ValueError('action report row limit')
     if not prepared: raise ValueError('empty actions report')
     with c:
-        c.execute('INSERT INTO action_reports VALUES (?,?,?,?)',(digest,source,dt.datetime.now(dt.timezone.utc).isoformat(),len(prepared)))
-        c.executemany('INSERT OR IGNORE INTO action_events VALUES (?,?,?,?,?,?,?,?)',prepared.values())
+        c.execute('BEGIN IMMEDIATE')
+        existing=c.execute('SELECT source,observed_at,rows FROM action_reports WHERE digest=?',(digest,)).fetchone()
+        if existing is not None:
+            if existing[0]!=source:raise ValueError('action report source conflict')
+            rows=c.execute("""SELECT e.* FROM action_observations o
+                LEFT JOIN action_events e ON o.event=e.id WHERE o.report=?""",(digest,)).fetchall()
+            if existing[2]!=len(prepared) or set(rows)!=set(prepared.values()):
+                raise ValueError('action report evidence conflict')
+            for row in rows:
+                action_row(digest,row[0],source,existing[1],*row[1:])
+            return 0
+        c.execute('INSERT INTO action_reports VALUES (?,?,?,?)',(digest,source,stamp,len(prepared)))
+        c.executemany('INSERT INTO action_events VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',prepared.values())
         c.executemany('INSERT INTO action_observations VALUES (?,?)',[(digest,k) for k in prepared])
+        rows=c.execute("""SELECT e.* FROM action_observations o
+            JOIN action_events e ON o.event=e.id WHERE o.report=?""",(digest,)).fetchall()
+        if set(rows)!=set(prepared.values()):raise ValueError('action report evidence conflict')
     return len(prepared)
 
 
-def import_sessions(c,raw):
-    # Explicit reviewed rows only: never infer holidays, normal hours, or special sessions.
+def parse_sessions(raw):
+    """One parser for reviewed cache rows and direct PostgreSQL source evidence."""
     groups={}
+    reviews={}
     for r in csv_rows(raw,{'SEGMENT','DAY','STATUS','START','END','SOURCE'}):
         segment,day,status=r['SEGMENT'],date_value(r['DAY'],True),r['STATUS']
         if segment not in SEGMENTS or status not in ('open','closed'): raise ValueError('invalid segment or status')
@@ -103,12 +126,27 @@ def import_sessions(c,raw):
             if a>=b or any(t.second or t.microsecond or t.tzinfo for t in (a,b)): raise ValueError('invalid session times')
             spans=[(a.isoformat(),b.isoformat(),source)]
         key=(segment,day)
+        meta_fields={'FETCHED_AT','VALID_FROM','VALID_THROUGH'}
+        provided=meta_fields & set(r)
+        if provided and provided!=meta_fields:raise ValueError('incomplete calendar source evidence')
+        review=dict(fetched_at=r['FETCHED_AT'],valid_from=r['VALID_FROM'],valid_through=r['VALID_THROUGH']) if provided else None
+        if key in reviews and reviews[key]!=review:raise ValueError('conflicting calendar source evidence')
+        reviews[key]=review
         if key in groups and groups[key][:2]!=(status,source): raise ValueError('conflicting session evidence')
         groups.setdefault(key,(status,source,[]))[2].extend(spans)
     if not groups: raise ValueError('empty calendar')
     for status,source,spans in groups.values():
         spans.sort()
         if any(a[1]>b[0] for a,b in zip(spans,spans[1:])): raise ValueError('overlapping session times')
+    return groups,reviews
+
+
+def import_sessions(c,raw):
+    # Explicit reviewed rows only; the cache is not canonical when PG is enabled.
+    groups,reviews=parse_sessions(raw)
+    from gb_backend.database.reference_plans import calendar_source_review
+    for key,review in reviews.items():
+        if review is not None:calendar_source_review(key[1],review)
     c.execute('''CREATE TABLE IF NOT EXISTS reviewed_days (
       segment TEXT,day TEXT,status TEXT,source TEXT,PRIMARY KEY(segment,day))''')
     with c:
@@ -129,13 +167,149 @@ def read_file(path):
     return raw
 
 
-def main():
+def load_official_calendar(pool,raw,*,today=None,check=lambda:None):
+    """Publish exact completed exchange rows directly, with their retrieval evidence."""
+    from gb_backend.database.reference_plans import official_calendar_plans,report
+    from gb_backend.database.reference_store import apply_reference
+    if pool.service!='ingest':raise ValueError('ingest service required')
+    results=[]
+    for plan in official_calendar_plans(raw,today=today):
+        check()
+        results.append(apply_reference(pool,plan,report(plan)['sha256'],check=check))
+    return results
+
+
+def _check_isins(isins):
+    if not isinstance(isins,(list,tuple)) or not 1<=len(isins)<=25:
+        raise ValueError('select 1 to 25 ISINs')
+    if any(not isinstance(i,str) or not re.fullmatch(r'[A-Z0-9]{12}',i) for i in isins) or len(set(isins))!=len(isins):
+        raise ValueError('invalid or duplicate ISIN')
+
+
+def financial_reference_plan(path,isins,first,last):
+    """Preview the canonical financial plan without opening a PostgreSQL session."""
+    from gb_backend.database.pg_market import read_plan,report
+    from normalize_data import STATEMENTS
+    _check_isins(isins)
+    plan=read_plan(path,'financial',isins,first,last)
+    statements=(*STATEMENTS,*('quarterly_'+name for name in STATEMENTS))
+    coverage={isin:{name:dict(state='missing',filing_day_known=0,filing_day_unknown=0)
+                    for name in statements} for isin in plan['instruments']}
+    for fact in plan['observations']:
+        counts=coverage[fact['isin']].get(fact['dataset'])
+        if counts is not None:
+            counts['state']='available'
+            counts['filing_day_unknown' if fact['published_day'] is None else 'filing_day_known']+=1
+    return plan,dict(report(plan),state='planned',statement_coverage=coverage)
+
+
+def load_equity_events(pool,path,isins,*,check=lambda:None):
+    """Import explicit existing equity-cache instruments, never invent source rows."""
+    from sqlalchemy import text
+    from gb_backend.database.reference_event_plans import (MAX_EVIDENCE_BYTES,MAX_OBSERVATIONS,
+        event_plan,validate_event_plan)
+    from gb_backend.database.reference_event_store import apply_event_plan
+    if pool.service!='ingest':raise ValueError('ingest service required')
+    _check_isins(isins)
+    now=dt.datetime.now(dt.timezone.utc)
+    size=count=0
+    plans={}
+    for isin in sorted(isins):  # Deterministic PostgreSQL advisory lock order.
+        check()
+        plan=event_plan(path,isin,now=now)
+        count+=len(plan['observations'])
+        size+=sum(len(row['raw_payload'].encode('utf-8')) for row in plan['observations'])
+        if count>MAX_OBSERVATIONS or size>MAX_EVIDENCE_BYTES:
+            raise ValueError('selected event batch exceeds evidence limit')
+        plans[isin]=(plan,validate_event_plan(plan,now=now))
+    check()
+    with pool.transaction() as c:
+        ready=c.execute(text("""SELECT to_regclass('gb_market.equity_event_imports') IS NOT NULL
+            AND to_regclass('gb_market.equity_event_observations') IS NOT NULL""")).scalar_one()
+        if not ready:raise RuntimeError('equity event schema unavailable; apply registered migration')
+        # Keep the canonical store's checks, but commit the whole explicit
+        # selection together. No late error can leave an earlier receipt.
+        scoped=SimpleNamespace(service='ingest',transaction=lambda:nullcontext(c))
+        results={}
+        for isin,(plan,expected) in plans.items():
+            check()
+            results[isin]=dict(apply_event_plan(scoped,plan,expected,check=check,now=now),isin=isin)
+        check()
+        return [results[isin] for isin in isins]
+
+
+def main(argv=None):
     p=argparse.ArgumentParser()
-    p.add_argument('command',choices=['actions','calendar'])
-    p.add_argument('--file',required=True,type=Path); p.add_argument('--source')
-    a=p.parse_args(); HOME.mkdir(parents=True,exist_ok=True)
+    p.add_argument('command',choices=['actions','calendar','events','financial'])
+    p.add_argument('--file',type=Path); p.add_argument('--source')
+    p.add_argument('--bundled-calendar',action='store_true',help='import exact published NSE dates; unlisted dates remain unknown')
+    p.add_argument('--central',action='store_true',help='publish official source evidence directly to PostgreSQL')
+    p.add_argument('--directory',type=Path);p.add_argument('--port',type=int,default=int(os.environ.get('GB_PG_PORT','5433')))
+    p.add_argument('--isin',action='append',help='events: exact equity ISIN, repeat up to 25 times')
+    p.add_argument('--from',dest='first',help='financial: first reporting period day')
+    p.add_argument('--to',dest='last',help='financial: last reporting period day')
+    p.add_argument('--expected-sha256',help='financial --central: the digest from a read-only preview')
+    a=p.parse_args(argv)
+    if a.command!='financial' and any(x is not None for x in (a.first,a.last,a.expected_sha256)):
+        p.error('period and SHA-256 arguments are financial-only')
+    if a.command=='financial':
+        if not a.file or not a.isin or not a.first or not a.last or a.source or a.bundled_calendar:
+            p.error('financial requires --file, --isin, --from and --to')
+        if a.central!=bool(a.expected_sha256) or (
+                a.expected_sha256 and not re.fullmatch(r'[0-9a-f]{64}',a.expected_sha256)):
+            p.error('financial --central requires the preview --expected-sha256')
+        try:
+            plan,preview=financial_reference_plan(a.file,a.isin,a.first,a.last)
+        except ValueError as exc:
+            p.error(str(exc))
+        except sqlite3.Error:
+            p.error('financial evidence archive unavailable or invalid')
+        if not a.central:
+            print(json.dumps(preview,sort_keys=True))
+            return
+        if a.expected_sha256!=preview['sha256']:
+            p.error('financial plan changed or confirmation mismatch')
+    if a.command=='events':
+        if not a.central or not a.isin or a.source or a.bundled_calendar:
+            p.error('events requires --central and --isin; no --source or bundled calendar')
+        if len(a.isin)>25 or len(set(a.isin))!=len(a.isin) or any(not re.fullmatch(r'[A-Z0-9]{12}',i) for i in a.isin):
+            p.error('events requires 1 to 25 distinct valid ISINs')
+        a.file=a.file or HOME/'gb_equity.db'
+    elif a.isin and a.command!='financial':
+        p.error('--isin requires events or financial')
+    if a.central and a.command not in ('calendar','events','financial'):
+        p.error('central source loader requires calendar, events or financial')
+    if a.bundled_calendar:
+        if a.command!='calendar' or a.file or a.source:p.error('bundled calendar is an explicit calendar-only import')
+        a.file=Path(__file__).resolve().parent/'reference_data/nse_reviewed_sessions.csv'
+    if a.file is None:p.error('--file or --bundled-calendar required')
+    HOME.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(HOME).free<5_000_000_000: p.error('storage reserve reached')
-    raw=read_file(a.file)
+    raw=read_file(a.file) if a.command in ('actions','calendar') else None
+    if a.central:
+        from gb_backend.reliability.guardian import ingestion_guard
+        from pg_provision import DEFAULT_DIR,credentials
+        from credential_vault import LocalVault
+        from pg_runtime import RuntimePool
+        volume=Path(os.environ.get('GB_PG_DATA',str(Path.home()/'greenbull-pg/data'))).expanduser()
+        def check():
+            reason=ingestion_guard(HOME,5_000_000_000,volumes=(volume,))
+            if reason:raise InterruptedError(reason)
+        check()
+        pw=credentials(LocalVault(a.directory or DEFAULT_DIR),a.port)
+        pool=RuntimePool('ingest',pw['ingest'],port=a.port,pool_size=1)
+        try:
+            if a.command=='events':
+                result=load_equity_events(pool,a.file,a.isin,check=check)
+            elif a.command=='financial':
+                from gb_backend.database.pg_market import apply_plan
+                check()
+                result=dict(apply_plan(pool,plan,a.expected_sha256),statement_coverage=preview['statement_coverage'])
+            else:
+                result=load_official_calendar(pool,raw,check=check)
+            print(json.dumps(result,sort_keys=True))
+        finally:pool.dispose()
+        return
     if a.command=='actions':
         if not a.source: p.error('--source required')
         with closing(actions_connect(HOME/'gb_actions.db')) as c: print('Action observations:',import_actions(c,raw,a.source))

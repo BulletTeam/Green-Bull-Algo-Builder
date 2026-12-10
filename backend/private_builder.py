@@ -5,6 +5,8 @@ from http.server import ThreadingHTTPServer
 import importlib.util
 import fcntl
 import ipaddress
+import json
+import sqlite3
 import os
 from pathlib import Path
 import ssl
@@ -25,7 +27,7 @@ SIGNED_IN = """<!doctype html><html lang="bn"><meta charset="utf-8"><title>Green
 <a href="/">Builder খুলুন</a><form method="post" action="/_session/logout"><button>লগআউট</button></form></html>"""
 
 
-def handler_for(base, auth, owner, origin):
+def handler_for(base, auth, owner, origin, *, review_session=None):
     authority = urlsplit(origin).netloc
 
     class PrivateHandler(base):
@@ -94,6 +96,21 @@ def handler_for(base, auth, owner, origin):
                 except Denied:
                     pass
                 return self.reply(303, location=ACCOUNT, cookie=("", 0))
+            if post and path == "/api/strategy/mapped-session" and review_session is not None:
+                if (self.headers.get_content_type() != "application/json"
+                        or self.headers.get("Transfer-Encoding")
+                        or len(self.headers.get_all("Content-Length") or []) != 1):
+                    return self.reply(400, b'{"error":"Expected a JSON draft"}', "application/json")
+                try:
+                    length = int(self.headers["Content-Length"])
+                    if not 0 < length <= 132000:
+                        return self.reply(413, b'{"error":"Draft size outside limit"}', "application/json")
+                    result = review_session(json.loads(self.rfile.read(length)))
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                    return self.reply(400, b'{"error":"Invalid instrument, date, timeframe or draft settings"}', "application/json")
+                except sqlite3.Error:
+                    return self.reply(503, b'{"error":"Historical archive read failed"}', "application/json")
+                return self.reply(200, json.dumps(result, allow_nan=False), "application/json")
             # The legacy handlers have independent loopback Host/Origin checks.
             # Translate only after TLS authority, browser origin and session checks.
             del self.headers["Cookie"]
@@ -153,7 +170,12 @@ def main(argv=None):
     def private_server(address, base):
         if not ipaddress.ip_address(address[0]).is_loopback or address[1] != args.port:
             raise ValueError("The private Builder requires its configured loopback address")
-        server = ThreadingHTTPServer(address, handler_for(base, auth, owner, origin))
+        from gb_backend.strategy.mapped_session import review
+
+        def review_session(request):
+            return review(builder, root / "market", request)
+
+        server = ThreadingHTTPServer(address, handler_for(base, auth, owner, origin, review_session=review_session))
         try:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
         except BaseException:
@@ -174,7 +196,7 @@ def main(argv=None):
         builder = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = builder
         spec.loader.exec_module(builder)
-        builder.HTML = builder.HTML.replace("</body>", '<a href="/_session">অ্যাকাউন্ট / লগআউট</a></body>', 1)
+        builder.HTML = builder.HTML.replace("<body>", '<body data-private-builder="true">', 1).replace("</body>", '<a href="/_session">অ্যাকাউন্ট / লগআউট</a></body>', 1)
         forwarded = ["--db", str(root / "market"), "--inst", args.inst, "--port", str(args.port)]
         if args.market_only:
             forwarded.append("--market-only")

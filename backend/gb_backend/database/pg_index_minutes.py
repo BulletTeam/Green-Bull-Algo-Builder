@@ -1,6 +1,7 @@
 """Explicit bounded import of existing gb.db index bars into gb_market.
-No source writes, no broker requests, no credentials in output. Source provider
-and exchange session-calendar completeness are unknown; preserve that provenance.
+Legacy archive and explicitly acquired Upstox evidence share one immutable importer.
+Provider requests are made by the existing downloader, never by the reader.
+No credentials in output and no inferred exchange-session completeness.
 """
 import argparse
 import datetime as dt
@@ -8,6 +9,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import uuid
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
@@ -16,9 +18,13 @@ from pg_market import price,volume
 from groww_paper_candles import IST
 
 SOURCE="legacy_gb_spot"
+UPSTOX_SOURCE="upstox_spot"
+SOURCES=(SOURCE,UPSTOX_SOURCE)
+UPSTOX_DOC="https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/"
+UPSTOX_FIRST=dt.date(2022,1,1)  # provider documented availability, not coverage evidence
 INSTRUMENTS=("N50","BN","SEN","FIN")
 EPOCH=dt.date(1970,1,1)
-MAX_ROWS=30*375
+MAX_ROWS=30*1440
 
 def read_plan(path,instrument,first,last,*,today=None):
     today=today or dt.datetime.now(IST).date()
@@ -33,34 +39,55 @@ def read_plan(path,instrument,first,last,*,today=None):
         rows=db.execute("SELECT t,o,h,l,c,v FROM bars WHERE instr=? AND t>=? AND t<? ORDER BY t LIMIT ?",
                         (instrument,lo,hi,MAX_ROWS+1)).fetchall()
     if not 1<=len(rows)<=MAX_ROWS:raise ValueError("Empty or oversized minute batch")
+    return dict(version=1,source=SOURCE,instrument=instrument,first=first,last=last,
+                rows=normalize_rows(rows,lo,hi))
+
+
+def normalize_rows(rows,lo,hi):
+    if not 1<=len(rows)<=MAX_ROWS:raise ValueError("Empty or oversized minute batch")
     result=[];prev=-1
     for t,o,h,l,c,v in rows:
-        if type(t) is not int or not lo<=t<hi or not 555<=t%1440<=929 or t<=prev:
+        if type(t) is not int or not lo<=t<hi or t<=prev:
             raise ValueError("Invalid minute identity")
         o,h,l,c=map(price,(o,h,l,c))
         if not l<=min(o,c)<=max(o,c)<=h:raise ValueError("Invalid OHLC")
         result.append({"minute":t,"open":str(o),"high":str(h),"low":str(l),"close":str(c),"volume":volume(v)})
         prev=t
-    return {"version":1,"source":SOURCE,"instrument":instrument,"first":first,"last":last,"rows":result}
+    return result
 
 def report(plan):
     digest=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
-    return {"sha256":digest,"source":SOURCE,"instrument":plan["instrument"],"first":plan["first"],"last":plan["last"],
+    return {"sha256":digest,"source":plan["source"],"instrument":plan["instrument"],"first":plan["first"],"last":plan["last"],
             "observations":len(plan["rows"]),"live":False,"provider_verified":False,"calendar_verified":False}
 
-def apply_plan(pool,plan,expected):
+def apply_plan(pool,plan,expected,*,check=lambda:None):
     info=report(plan)
     if pool.service!="ingest" or info["sha256"]!=expected:raise ValueError("Invalid ingest scope or confirmation")
-    if plan["source"]!=SOURCE or plan["instrument"] not in INSTRUMENTS or not 1<=len(plan["rows"])<=MAX_ROWS:
+    if plan["source"] not in SOURCES or plan["instrument"] not in INSTRUMENTS or not 1<=len(plan["rows"])<=MAX_ROWS:
         raise ValueError("Invalid plan")
+    a,b=dt.date.fromisoformat(plan["first"]),dt.date.fromisoformat(plan["last"])
+    if not 0<=(b-a).days<30 or b>=dt.datetime.now(IST).date():raise ValueError("Invalid minute scope")
+    lo,hi=(a-EPOCH).days*1440,((b-EPOCH).days+1)*1440
+    if plan["source"]==UPSTOX_SOURCE:
+        validate_spot_scope(plan["instrument"],plan["first"],plan["last"],plan.get("request"))
+    previous=-1
+    for row in plan["rows"]:
+        t=row["minute"]
+        if type(t) is not int or not lo<=t<hi or t<=previous:raise ValueError("Invalid minute identity")
+        previous=t
+        o,h,l,c=map(price,(row["open"],row["high"],row["low"],row["close"]))
+        if not l<=min(o,c)<=max(o,c)<=h or volume(row["volume"])!=row["volume"]:
+            raise ValueError("Invalid minute values")
+    check()
     with pool.transaction() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(573418684)"))
         if c.execute(text("SELECT 1 FROM gb_market.import_batches WHERE digest=:d"),{"d":expected}).scalar():
             return dict(info,state="already_imported")
         # Insert and verify typed evidence in bounded sets. Conflicts never overwrite.
         for i in range(0,len(plan["rows"]),500):
+            check()
             batch=plan["rows"][i:i+500]
-            params={"p":json.dumps(batch),"inst":plan["instrument"],"source":SOURCE}
+            params={"p":json.dumps(batch),"inst":plan["instrument"],"source":plan["source"]}
             c.execute(text("""INSERT INTO gb_market.index_minute_bars(instrument,source,minute,open,high,low,close,volume)
               SELECT :inst,:source,b.minute,b.open,b.high,b.low,b.close,b.volume
               FROM jsonb_to_recordset(CAST(:p AS jsonb)) AS b(minute bigint,open numeric,high numeric,low numeric,close numeric,volume bigint)
@@ -75,6 +102,91 @@ def apply_plan(pool,plan,expected):
         c.execute(text("""INSERT INTO gb_market.import_batches(digest,kind,instrument_count,observation_count)
                    VALUES(:d,'index_minute',1,:n)"""),{"d":expected,"n":len(plan["rows"])})
     return dict(info,state="imported")
+
+
+def spot_request(instrument,first,last):
+    from config import INSTR
+    return dict(provider="upstox",instrument_key=INSTR[instrument]["key"],first=first,last=last,
+                unit="minutes",interval=1,source_url=UPSTOX_DOC)
+
+
+def validate_spot_scope(instrument,first,last,request):
+    from .pg_market import iso_day
+    a,b=iso_day(first),iso_day(last)
+    if instrument not in INSTRUMENTS or not UPSTOX_FIRST<=a<=b<dt.datetime.now(IST).date() or (b-a).days>=28:
+        raise ValueError("invalid completed provider window")
+    if request!=spot_request(instrument,first,last):raise ValueError("provider request identity mismatch")
+    return a,b
+
+
+def provider_plan(instrument,first,last,candles):
+    request=spot_request(instrument,first,last)
+    a,b=validate_spot_scope(instrument,first,last,request)
+    lo,hi=(a-EPOCH).days*1440,((b-EPOCH).days+1)*1440
+    if not isinstance(candles,list) or len(candles)>MAX_ROWS:raise ValueError("invalid provider response")
+    rows=[]
+    for row in candles:
+        if not isinstance(row,(list,tuple)) or len(row)<6:raise ValueError("invalid provider candle")
+        stamp=dt.datetime.fromisoformat(row[0])
+        if stamp.utcoffset() is None or stamp.second or stamp.microsecond:raise ValueError("invalid minute timestamp")
+        local=stamp.astimezone(IST);minute=(local.date()-EPOCH).days*1440+local.hour*60+local.minute
+        rows.append((minute,*row[1:6]))
+    rows.sort(key=lambda x:x[0])
+    return dict(version=1,source=UPSTOX_SOURCE,instrument=instrument,first=first,last=last,
+                request=request,rows=normalize_rows(rows,lo,hi) if rows else [])
+
+
+def spot_acquisition_state(pool,instrument,first,today):
+    """A fetch cursor is not a coverage claim; reviewed missing minutes stay repairable."""
+    from gb_backend.database.market_inspector import INDEX_SEGMENTS
+    if instrument not in INSTRUMENTS:raise ValueError("invalid index")
+    with pool.transaction() as c:
+        ranges=c.execute(text("""SELECT DISTINCT scope->'request'->>'first' AS first,scope->'request'->>'last' AS last
+            FROM gb_market.sync_run_receipts WHERE dataset='index_minute' AND scope->>'kind'='upstox_acquisition'
+            AND scope->>'instrument'=:i AND scope->>'repair'='false' AND state IN ('imported','already_imported','source_empty')
+            AND scope->'request'->>'last'>=:first AND scope->'request'->>'first'<:today ORDER BY first,last"""),
+            dict(i=instrument,first=first.isoformat(),today=today.isoformat())).all()
+        cursor=first
+        for a,b in ranges:
+            a,b=dt.date.fromisoformat(a),dt.date.fromisoformat(b)
+            if a>cursor:break
+            if b>=cursor:cursor=min(today,b+dt.timedelta(days=1))
+        last=(cursor-dt.timedelta(days=1)).isoformat() if cursor>first else None
+        repair=c.execute(text("""SELECT s.trade_day FROM gb_market.reviewed_session_days s
+            WHERE s.segment=:segment AND s.status='open' AND s.trade_day>=:first AND s.trade_day<:today
+            AND (CAST(:last AS date) IS NOT NULL AND s.trade_day<=CAST(:last AS date))
+            AND NOT EXISTS(SELECT 1 FROM gb_market.sync_run_receipts r WHERE r.dataset='index_minute'
+                AND r.scope->>'kind'='upstox_acquisition' AND r.scope->>'instrument'=:i
+                AND r.scope->>'repair'='true' AND r.scope->'request'->>'first'=s.trade_day::text
+                AND r.finished_at>now()-interval '1 hour')
+            AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.spans) span
+                CROSS JOIN LATERAL generate_series((span->>0)::int,(span->>1)::int-1) m(minute)
+                WHERE NOT EXISTS(SELECT 1 FROM gb_market.index_minute_bars b WHERE b.instrument=:i
+                    AND b.source=:source AND b.minute=(s.trade_day-DATE '1970-01-01')::bigint*1440+m.minute))
+            ORDER BY s.trade_day LIMIT 1"""),dict(segment=INDEX_SEGMENTS[instrument],i=instrument,source=UPSTOX_SOURCE,
+                first=first,today=today,last=last)).scalar_one_or_none()
+    return dict(last=dt.date.fromisoformat(last) if last else None,repair=repair)
+
+
+def record_spot_attempt(pool,instrument,first,last,repair,started,state,count,digest=None,error=None):
+    from .reference_store import write_receipt
+    write_receipt(pool,dict(run_id=str(uuid.uuid4()),sequence=0,dataset="index_minute",
+        scope=dict(kind="upstox_acquisition",instrument=instrument,repair=repair,request=spot_request(instrument,first,last)),
+        state=state,observations=count,source_digest=digest,error_code=error,
+        started_at=started.isoformat(),finished_at=max(started,dt.datetime.now(dt.timezone.utc)).isoformat()))
+
+
+def spot_repair_attempts(c,indices,first,last):
+    if not indices:return {}
+    rows=c.execute(text("""SELECT DISTINCT ON(scope->>'instrument',scope->'request'->>'first')
+        scope->>'instrument' AS instrument,scope->'request'->>'first' AS day,state,finished_at,source_digest,error_code
+        FROM gb_market.sync_run_receipts WHERE dataset='index_minute' AND scope->>'kind'='upstox_acquisition'
+        AND scope->>'repair'='true' AND scope->>'instrument'=ANY(:ids)
+        AND scope->'request'->>'first' BETWEEN :first AND :last
+        ORDER BY scope->>'instrument',scope->'request'->>'first',finished_at DESC,run_id DESC"""),
+        dict(ids=list(indices),first=first,last=last)).mappings().all()
+    return {(r['instrument'],r['day']):dict(state=r['state'],finished_at=r['finished_at'].isoformat(),
+                source_digest=r['source_digest'],error_code=r['error_code']) for r in rows}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -107,12 +219,16 @@ def main():
 if __name__=="__main__":raise SystemExit(main())
 
 
-def research_minutes(pool, instrument, days, today):
-    """Read one exact index key, anchoring the calendar window at the last stored session."""
-    from gb_backend.ai.workspace_research import intraday_cycles
+def research_minutes(pool, instrument, days, today, *, study_warmup=False):
+    """One exact index and window, with optional internal-only closed study history."""
+    if type(study_warmup) is not bool:raise ValueError("invalid study history request")
+    from gb_backend.ai.workspace_research import intraday_cycles, intraday_cycle_evidence
     from gb_backend.reliability.stress import replay
+    from gb_backend.database.market_inspector import calendar_rows,index_day,INDEX_SEGMENTS
     if instrument not in INSTRUMENTS or type(days) is not int or days not in (5, 10, 20):
         raise ValueError('Select an index and a supported calendar window')
+    if type(today) is not dt.date or today>dt.datetime.now(IST).date():
+        raise ValueError('Select a completed archive cutoff')
     if pool is None:
         from desk_auth import Denied
         raise Denied('market_service_unavailable')
@@ -121,22 +237,150 @@ def research_minutes(pool, instrument, days, today):
         end = c.execute(text("""SELECT max(minute) FROM gb_market.index_minute_bars
             WHERE instrument=:i AND source=:s AND minute<:cutoff"""),
             dict(i=instrument,s=SOURCE,cutoff=(today-EPOCH).days*1440)).scalar_one()
-        rows = []
+        last_day=(EPOCH+dt.timedelta(days=end//1440) if end is not None
+                  else today-dt.timedelta(days=1))
+        first_day=last_day-dt.timedelta(days=days-1)
+        rows=[]
         if end is not None:
-            rows = c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
                 WHERE instrument=:i AND source=:s AND minute BETWEEN :first AND :last
-                ORDER BY minute LIMIT :cap"""), dict(i=instrument,s=SOURCE,
-                first=(end//1440-days+1)*1440,last=end,cap=days*375)).mappings().all()
+                ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,
+                first=(first_day-EPOCH).days*1440,last=end,cap=days*1440)).mappings().all()
+        calendar=calendar_rows(c,first_day.isoformat(),last_day.isoformat())
+    # Give every selected calendar day a state, including holidays and days
+    # with no bars at all. A foreign or unknown review cannot fill a missing
+    # session. Keep existing observations and their volume precision unchanged.
+    grouped={}
+    for r in rows:
+        day=(EPOCH+dt.timedelta(days=r["minute"]//1440)).isoformat()
+        grouped.setdefault(day,[]).append(dict(minute=r["minute"]%1440,volume=r["volume"]))
+    calendar_days=[(first_day+dt.timedelta(days=i)).isoformat() for i in range(days)]
+    coverage=dict(anchor="archived_day" if end is not None else "last_completed_day_no_archive",
+                  uncovered_recent_calendar_days=(today-last_day).days-1 if end is not None else None,
+                  days=[index_day(instrument,day,calendar,grouped.get(day,[])) for day in calendar_days])
     def label(m):
         return f'{EPOCH+dt.timedelta(days=m//1440)} {m%1440//60:02}:{m%60:02}'
     session_count = len({r['minute']//1440 for r in rows})
-    chart_minutes=[dict(start_ms=r['minute']*60000-19800000, **{
-                    k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
-                    for r in rows[-480:]]
+    exact_minutes=[]
+    # The same canonical query supplied these rows. Do not broaden the
+    # instrument, days or provider, and preserve the public chart's 480 cap.
+    for r in rows[-(1000 if study_warmup else 480):]:
+        minute=r['minute'];day=(EPOCH+dt.timedelta(days=minute//1440)).isoformat()
+        evidence=calendar.get((INDEX_SEGMENTS[instrument],day))
+        span=next(((a,b) for a,b in evidence['spans'] if a<=minute%1440<b),None) if evidence else None
+        midnight=(minute//1440)*1440*60000-19800000
+        exact_minutes.append(dict(start_ms=minute*60000-19800000,**{
+            k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')},
+            calendar_known=evidence is not None,calendar_digest=evidence['evidence_digest'] if evidence else None,
+            session_start_ms=midnight+span[0]*60000 if span else None,
+            session_end_ms=midnight+span[1]*60000 if span else None))
+    chart_minutes=exact_minutes[-480:]
     return dict(exchange='INDEX',symbol=instrument,source=SOURCE,timeframe='intraday',window=days,
+                **({'study_minutes':exact_minutes} if study_warmup else {}),
                 status='stored_history' if rows else 'no_history',live=False,execution_eligible=False,
                 observations=len(rows),sessions=session_count,first=label(rows[0]['minute']) if rows else None,
                 last=label(end) if end is not None else None,calendar_verified=False,provider_verified=False,
-                buckets=intraday_cycles(rows),chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
+                session_coverage=coverage,buckets=intraday_cycles(rows),cycle_evidence=intraday_cycle_evidence(rows,calendar,INDEX_SEGMENTS[instrument]),
+                chart_minutes=chart_minutes,stress_replay=replay(chart_minutes),bars=[dict(day=label(r['minute']), **{
                     k:str(r[k]) if r[k] is not None else None for k in ('open','high','low','close','volume')})
                     for r in rows[-120:]])
+
+def research_calendar_periods(pool,instrument,timeframe,window,today):
+    """Exact stored index reference only, never a Groww/live or option contract chart."""
+    from .market_inspector import calendar_rows, INDEX_SEGMENTS
+    from gb_backend.ai.workspace_research import selection, completed_periods, contiguous_period_suffix, time_cycles
+    from gb_backend.ai.instrument_research import summarize
+    from gb_backend.ai.research_evidence import canonical
+    from gb_backend.market_data.chart_sessions import reviewed_calendar_day
+
+    selection(timeframe,window)
+    if instrument not in INSTRUMENTS or type(today) is not dt.date or today>dt.datetime.now(IST).date():
+        raise ValueError("invalid index calendar scope")
+    if pool is None or pool.service!="reader":
+        from desk_auth import Denied
+        raise Denied("market_service_unavailable")
+    cap=185 if timeframe=="daily" else 370
+    first=today-dt.timedelta(days=cap)
+    last=today-dt.timedelta(days=1)
+    lo,hi=(first-EPOCH).days*1440,(today-EPOCH).days*1440
+    segment=INDEX_SEGMENTS[instrument]
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        c.exec_driver_sql("SET LOCAL statement_timeout = '4s'")
+        review=calendar_rows(c,first.isoformat(),last.isoformat())
+        # Uniqueness of (instrument,source,minute), 375 distinct keys and
+        # exact endpoints together prove the contiguous regular session.
+        rows=c.execute(text("""SELECT minute/1440 AS day_index,count(*) AS observed,min(minute) AS first,max(minute) AS last,
+               (array_agg(open ORDER BY minute))[1] AS open,max(high) AS high,min(low) AS low,
+               (array_agg(close ORDER BY minute DESC))[1] AS close,
+               CASE WHEN count(volume)=count(*) THEN sum(volume) END AS volume
+            FROM gb_market.index_minute_bars
+            WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
+            GROUP BY minute/1440 ORDER BY minute/1440"""),
+            dict(i=instrument,s=SOURCE,lo=lo,hi=hi)).mappings().all()
+    calendar={day:reviewed_calendar_day(review,lane,day) for lane,day in review if lane==segment}
+    daily, rejected = [], {}
+    by_day={r["day_index"]:r for r in rows}
+    for index in range(lo//1440,hi//1440):
+        day=EPOCH+dt.timedelta(days=index); key=day.isoformat()
+        reviewed=calendar.get(key)
+        obs=by_day.get(index)
+        if not reviewed or not reviewed["source_review"]:
+            rejected[key]="calendar_unknown";continue
+        if reviewed["status"]=="closed" and not obs:
+            continue
+        if reviewed["status"]!="open" or reviewed["spans"]!=[[555,930]]:
+            rejected[key]="not_reviewed_regular_session";continue
+        base=index*1440
+        if not obs or (obs["observed"],obs["first"],obs["last"])!=(375,base+555,base+929):
+            rejected[key]="minute_grid_incomplete";continue
+        daily.append(dict(day=key,**{k:str(obs[k]) if obs[k] is not None else None
+                    for k in ("open","high","low","close","volume")},
+                    period_start=key,period_end=(day+dt.timedelta(days=1)).isoformat(),
+                    coverage_state="complete_reviewed_minutes",expected_minutes=375,source_bars=375,
+                    price_basis="stored_index_spot",fetched_at=None,
+                    calendar_evidence_sha256=canonical(reviewed)[1]))
+    if timeframe=="daily":
+        complete=daily
+        cutoff=max((key for key in rejected if daily and key<daily[-1]["day"]),default="")
+        contiguous=[r for r in daily if r["day"]>cutoff]
+        status=dict(completed=len(complete),current_period_excluded=True,end_exclusive=True)
+    else:
+        # When irregular/unknown/missing days exist, the exact per-day
+        # observations cannot match the period's required reviewed date set.
+        safe_calendar={day:r for day,r in calendar.items() if rejected.get(day)!="not_reviewed_regular_session"}
+        complete,status=completed_periods(daily,safe_calendar,timeframe,today)
+        contiguous=contiguous_period_suffix(complete)
+    research=contiguous[-window:]
+    status.update(continuous_observations=len(contiguous),period_history_calendar_days=cap,
+                  rejected_day_counts={reason:sum(v==reason for v in rejected.values()) for reason in sorted(set(rejected.values()))},
+                  current_period_excluded=True)
+    result=dict(exchange="INDEX",symbol=instrument,instrument_key=instrument,source=SOURCE,timeframe=timeframe,window=window,
+                chart_periods=complete[-window:],bars=research,period_quality=status,status="stored_history" if complete else "no_proven_period",
+                live=False,execution_eligible=False,as_of=research[-1]["day"] if research else None,
+                calendar_scope="regular_reviewed_sessions_only",provider_verified=False,acquired_at_available=False,
+                technical=summarize(research),time=time_cycles(research,timeframe))
+    return dict(result,evidence_sha256=canonical(result)[1])
+
+
+def setup_scan_minutes(pool,instrument,start,end):
+    """Read only the exact stored instrument and closed date window; never fill gaps."""
+    if instrument not in INSTRUMENTS or type(start) is not dt.date or type(end) is not dt.date or not 0<=(end-start).days<7:
+        raise ValueError("invalid setup scan archive scope")
+    if end>=dt.datetime.now(IST).date():
+        raise ValueError("setup scan requires a closed date window")
+    if pool is None:
+        from desk_auth import Denied
+        raise Denied("market_service_unavailable")
+    lo,hi=(start-EPOCH).days*1440,((end-EPOCH).days+1)*1440
+    cap=((end-start).days+1)*375
+    with pool.transaction() as c:
+        c.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        rows=c.execute(text("""SELECT minute,open,high,low,close,volume FROM gb_market.index_minute_bars
+            WHERE instrument=:i AND source=:s AND minute>=:lo AND minute<:hi
+            ORDER BY minute LIMIT :cap"""),dict(i=instrument,s=SOURCE,lo=lo,hi=hi,cap=cap+1)).mappings().all()
+    if len(rows)>cap:raise ValueError("archive exceeds nominal minute bounds")
+    if any(type(r["minute"]) is not int or not lo<=r["minute"]<hi or not 555<=r["minute"]%1440<930 for r in rows):
+        raise ValueError("invalid archived minute identity")
+    return [dict(minute=r["minute"],**{k:str(r[k]) if r[k] is not None else None
+                for k in ("open","high","low","close","volume")}) for r in rows]

@@ -54,4 +54,44 @@ class Tests(unittest.TestCase):
                 for seq,limit in ((-1,1),(0,0),(0,1001),(True,1)):
                     with self.assertRaises(ValueError):j.read_after(seq,limit)
 
+    def test_late_or_future_receipt_cannot_partially_write_batch(self):
+        from datetime import datetime,timedelta,timezone
+        with tempfile.TemporaryDirectory() as d, TickJournal(Path(d)/"ticks.db") as j:
+            j.lifecycle(1,"attempt_started");j.lifecycle(1,"authenticated")
+            accepted=tick()
+            j.ticks([accepted])
+            later={**tick(),"received_at":"2026-12-02T03:46:00+00:00"}
+            earlier={**tick(),"received_at":"2026-12-02T03:44:59+00:00"}
+            future={**tick(),"received_at":(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()}
+            for invalid in (earlier,future):
+                with self.assertRaisesRegex(ValueError,"invalid_receipt_time"):
+                    j.ticks([later,invalid])
+                self.assertEqual(len(j.read_after()),3)
+            same_instant={**accepted,"received_at":"2026-12-02T03:45:00+00:00"}
+            j.ticks([same_instant,later])
+            self.assertEqual([r["payload"]["received_at"] for r in j.read_after(3)],
+                             [same_instant["received_at"],later["received_at"]])
+            self.assertFalse(j.read_after(4)[0]["payload"]["execution_eligible"])
+
+    def test_empty_batch_cannot_count_as_an_observation(self):
+        with tempfile.TemporaryDirectory() as d, TickJournal(Path(d)/"ticks.db") as j:
+            j.lifecycle(1,"attempt_started");j.lifecycle(1,"authenticated")
+            with self.assertRaisesRegex(ValueError,"invalid_tick_batch"):j.ticks([])
+            self.assertEqual(len(j.read_after()),2)
+
+
+    def test_mixed_exchange_index_batch_rejected_atomically(self):
+        with tempfile.TemporaryDirectory() as directory, TickJournal(Path(directory)/'ticks.db') as journal:
+            journal.lifecycle(1,'attempt_started')
+            journal.lifecycle(1,'authenticated')
+            nse=tick(index='Nifty 50')
+            mislabeled=tick(index='SENSEX')
+            with self.assertRaisesRegex(ValueError,'index_identity'):
+                journal.ticks([nse,mislabeled])
+            self.assertEqual([row['kind'] for row in journal.read_after()],['attempt_started','authenticated'])
+            bse={**mislabeled,'segment':'bse_cm'}
+            journal.ticks([nse,bse])
+            self.assertEqual([(row['payload']['segment'],row['payload']['index']) for row in journal.read_after(2)],
+                             [('nse_cm','Nifty 50'),('bse_cm','SENSEX')])
+
 if __name__=='__main__':unittest.main()

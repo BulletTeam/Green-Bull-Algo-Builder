@@ -44,3 +44,49 @@ class Tests(unittest.TestCase):
         r.record(Validity("a","acct","groww","r",now,now+timedelta(hours=1)),now)
         with self.assertRaises(ValueError):
             r.record(Validity("b","acct","kotak","r",now,now+timedelta(hours=1)),now)
+
+
+    def test_native_validity_and_stale_renewal_cannot_overwrite_new_evidence(self):
+        now=datetime(2026,12,2,10,tzinfo=timezone.utc)
+        for provider in ("dhan","upstox","groww","kotak"):
+            r=SessionValidity()
+            active=Validity("owner","account",provider,"revision",now,now+timedelta(hours=1))
+            r.record(active,now)
+            older=Validity("owner","account",provider,"old",now-timedelta(seconds=1),now+timedelta(hours=2))
+            with self.assertRaisesRegex(ValueError,"stale validity"):
+                r.record(older,now)
+            self.assertEqual(r.get("owner","account",provider,"revision",now),active)
+            self.assertIsNone(r.get("owner","account",provider,"old",now))
+            with self.assertRaises(ValueError):r.get("owner","account",provider,"revision",now.replace(tzinfo=None))
+            self.assertIsNone(r.get("owner","account",provider,"revision",active.expires_at))
+
+
+    def test_daily_cache_restart_and_expiry_never_extend_session(self):
+        from groww_session_cache import GrowwSessionCache
+        now=[datetime(2026,12,3,5,59,59,tzinfo=IST)]
+        def cache():return GrowwSessionCache(b"x"*32,lambda:now[0])
+        blob=cache().encode("owner","account",b"revision","fixture-issued",
+                            "2026-12-04T08:00:00+05:30")
+        issued=cache().read("owner","account",b"revision",blob)
+        self.assertEqual(issued.expires_at,now[0]+timedelta(seconds=1))
+        self.assertNotIn("fixture-issued",repr(issued))
+        self.assertIsNone(cache().read("owner","account",b"new-revision",blob))
+        now[0]+=timedelta(seconds=1)
+        self.assertIsNone(cache().read("owner","account",b"revision",blob))
+
+    def test_kotak_owner_denial_does_not_invalidate_or_extend_lease(self):
+        from kotak_sessions import KotakSessions,TTL,COOLDOWN
+        from desk_auth import Denied
+        from uuid import uuid4
+        owner,other,account=uuid4(),uuid4(),uuid4()
+        now=[0];s=KotakSessions(lambda:now[0])
+        token="a"*43
+        s.put(token,account,owner,b"revision","https://fixture",{"Auth":"fixture"},auto=True)
+        now[0]=COOLDOWN
+        with self.assertRaises(Denied):s.take(token,account,other,b"revision")
+        entry=s.take(token,account,owner,b"revision")
+        self.assertEqual(entry.expires,TTL)
+        now[0]=TTL
+        self.assertFalse(s.valid(token,account,entry))
+        self.assertTrue(s.claim_expired_auto(owner,account,b"revision"))
+        self.assertFalse(s.claim_expired_auto(owner,account,b"revision"))
