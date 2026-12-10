@@ -27,5 +27,23 @@ function find(n,fn){if(!n||typeof n!=='object')return null;if(fn(n))return n;for
   assert.equal(calls[1][0],'/api/data-center/control');
   assert.equal(calls[1][1].method,'POST');assert.deepEqual(JSON.parse(calls[1][1].body),{action:'start'});
   vm.runInContext("DMS.tab='ds'",ctx);await ctx.renderData();assert.equal(calls.length,2);
+  // An unauthorized status response must expose neither counts nor mutation controls.
+  ctx.fetch=async(url,opts)=>{calls.push([url,opts]);return {ok:false,status:403,json:async()=>({error:'forbidden'})};};
+  const denied=node('root',{});
+  await ctx.dcRender(denied);
+  assert.ok(JSON.stringify(denied).includes('forbidden'));
+  assert.equal(find(denied,n=>n.tag==='button'&&n.children.includes('Start')),null);
+  assert.equal(find(denied,n=>n.tag==='button'&&n.children.includes('Pause')),null);
+  assert.equal(calls.at(-1)[0],'/api/data-center/status');
+  // Direct rendering is also fail-closed if the authenticated admin view is hidden.
+  const inspectorSource=path.join(__dirname,'gb_backend/web/desk/market_inspector_view.py');
+  const inspector=fs.readFileSync(inspectorSource,'utf8').split('JS=r"""')[1].split('"""')[0];
+  const admin={hidden:true},elements={admin};
+  const insCtx={epoch:1,$:id=>elements[id]||(elements[id]={}),node:()=>{throw Error('private evidence rendered outside admin');}};
+  vm.createContext(insCtx);vm.runInContext(inspector,insCtx);
+  const privateHost=node('root',{});
+  insCtx.marketOverview(privateHost,{source_health:{note:'private receipt'}});
+  insCtx.marketInspectRender(privateHost,{method:'private evidence'});
+  assert.equal(privateHost.children.length,0);
   console.log('Data Center UI wiring: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
