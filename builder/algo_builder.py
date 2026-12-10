@@ -2720,7 +2720,9 @@ def _bar_at(ct, t):
     tt = ct[0]
     j = int(np.searchsorted(tt, t))
     if j < len(tt) and tt[j] == t:
-        return float(ct[1][j]), float(ct[2][j]), float(ct[3][j]), float(ct[4][j])
+        o,h,l,c=(float(ct[k][j]) for k in (1,2,3,4))
+        if all(math.isfinite(v) and v>0 for v in (o,h,l,c)) and h>=max(o,c) and l<=min(o,c):
+            return o,h,l,c
     return None
 
 
@@ -3289,6 +3291,9 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         sqt = d * 1440 + sq_m
         entry_deadline=d*1440+entry_window_minute(E["end_time"]) if E.get("end_time") else sqt
         if E.get("end_time") and te>entry_deadline:continue
+        if te>=sqt:
+            sk("Basket entry is not before square-off")
+            continue
         if time_stop and time_stop > 0:
             sqt = min(sqt, te + int(time_stop))
         strict=bool(getattr(D,"_strict_paper",False))
@@ -3373,6 +3378,8 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
         nadj = 0
         roll_pending=None
         done_reason = None
+        pending_close=None
+        last_joint_mark=None
         events = []
         all_legs = list(legs)
         t_end = te
@@ -3384,6 +3391,17 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     b = _bar_at(x["ct"], t)
                     if b is not None:
                         bars[id(x)] = b
+            if pending_close is not None:
+                # Preserve the request; close together only at the next common
+                # observed open. Do not fill a missing leg at its older mark.
+                remaining=[x for x in all_legs if x["open"]]
+                if all(id(x) in bars for x in remaining):
+                    for x in remaining:
+                        x["last"]=bars[id(x)][0];x["last_observed"]=t
+                    last_joint_mark=t
+                    done_reason=pending_close
+                    break
+                continue
             stopped = []
             # Adjustment signal is from an earlier completed candle. Use
             # exact next available open for both the close and replacement.
@@ -3444,6 +3462,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     continue
                 o_, h_, l_, c_ = bars[id(x)]
                 x["last"] = c_
+                x["last_observed"]=t
                 hit,targets=basket_leg_signal(x,bars[id(x)])
                 for p,n,tag in targets:
                     fill=(max(p,o_) if x["side"]==1 else min(p,o_)) if t>x["t_in"] else p
@@ -3490,11 +3509,14 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                 else:
                     mtm += (px - x["entry"]) * x["side"] * x["qty"]
             # side: SELL=-1 → (px-entry)*(-1) = entry-px  ✓.  BUY=+1 ✓
-            peak, low = max(peak, mtm), min(low, mtm)
+            complete=all(id(x) in bars for x in open_l)
+            if complete:
+                last_joint_mark=t
+                peak,low=max(peak,mtm),min(low,mtm)
             if not open_l and not pend:
                 done_reason = "সব লেগ SL/TP-তে"
                 break
-            mtm_reason = basket_mtm_exit_reason(mtm, peak, sl_b, tp_b, lock_at, lock_to, tr_step, tr_lock)
+            mtm_reason=basket_mtm_exit_reason(mtm,peak,sl_b,tp_b,lock_at,lock_to,tr_step,tr_lock) if complete else None
             if mtm_reason is not None:
                 done_reason = mtm_reason
             # Observe completed bars, schedule at most one bounded roll.
@@ -3507,17 +3529,27 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                     if signal is not None:roll_pending=signal
             done_reason = basket_signal_exit_reason(done_reason,t,te,xset)
             if done_reason:
-                break
+                if complete:break
+                pending_close=done_reason
+                done_reason=None
+                pend.clear()
+                roll_pending=None
         if now is not None and not done_reason and t_end < sqt:
             is_open_now = True
+        if any(x["open"] for x in all_legs) and last_joint_mark!=t_end:
+            sk("Incomplete contemporaneous basket marks")
+            if not is_open_now:continue
+        if last_joint_mark is None:
+            sk("Complete basket valuation unavailable")
+            continue
         # শেষ: সেল লেগ আগে, হেজ পরে ক্লোজ (খরচের হিসাবে একই)
         for x in sorted([y for y in all_legs if y["open"]], key=lambda y: 0 if y["act"] == "SELL" else 1):
             x["open"] = False
             x["exit_raw"] = x["last"]
             x["exit_is_mark"] = bool(is_open_now)
             x["exit"] = x["last"] - x["side"] * slip
-            x["t_out"] = t_end
-            x["why"] = done_reason or "Square-off"
+            x["t_out"]=x.get("last_observed",x["t_in"]) if is_open_now else t_end
+            x["why"]=done_reason or ("OPEN" if is_open_now else "Square-off")
         gross = costs = turn = 0.0
         ltxt = []
         for x in all_legs:
@@ -3556,7 +3588,7 @@ def sell_backtest(D, raw, progress=None, only_day=None, etimes=None, xset=None, 
                          **({"exit_details":exits,"rem":remaining//leg_lot if marked else 0} if exits else {})})
         costs += chg / 100.0 * turn
         net = gross - costs
-        reason = done_reason or "Square-off"
+        reason=done_reason or ("OPEN" if is_open_now else "Square-off")
         trades.append({"date": day_str(d), "case": cfg["name"], "side": cfg["template"], "expiry": day_str(ex), "in": hm_str(te % 1440), "out": hm_str(t_end % 1440),
                        "reason": reason, "lots": mult, "lot_size": int(lot), "qty": int(sum(x["qty"] for x in legs if x["act"] == "SELL")),
                        "liquidity": {"state":"basket_depth_unknown","liquidity_verified":False,"execution_eligible":False},
@@ -3679,9 +3711,8 @@ def sell_preview(D, raw, date_str=None, expiry_str=None):
             raise ValueError("No eligible expiry on the selected observation date")
     te = d * 1440 + hm(E["time"])
     i = int(np.searchsorted(D.t, te))
-    if i >= len(D.t) or D.t[i] // 1440 != d or D.t[i] % 1440 >= 930:
-        raise ValueError("No eligible historical spot bar at or after preview time")
-    te = int(D.t[i])
+    if i>=len(D.t) or D.t[i]!=te or not OPEN_MIN<=te%1440<930:
+        raise ValueError("Exact historical spot bar unavailable at preview time")
     # Existing selector's strict mode refuses future option bars. A shallow
     # view avoids mutating the shared historical dataset or its trading rules.
     view = copy.copy(D)
